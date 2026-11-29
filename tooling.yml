@@ -3,7 +3,7 @@
 # drift job to check against their latest releases.
 tools:
   - repo: backnotprop/plannotator
-    reviewed: v0.29.7
+    reviewed: v0.29.8
     review: >-
       The worker resumes heal sessions you answer in the Plannotator Inbox
       (packages/worker/src/InboxReplies.ts), reading each session's threads
@@ -11,9 +11,11 @@ tools:
       `threads[].unread`, `last_person_message_id` and `include_resolved`.
       Check that still works, and that the ask-inbox prompt in
       packages/worker/src/jobs/launch.ts still matches how the Inbox tool
-      behaves. Check whether the release lets the Inbox resume an ended
-      OpenCode session by itself, as backnotprop/plannotator#3937 and
-      backnotprop/plannotator#3938 propose. Once it does, running both would
+      behaves. Since v0.29.8 a saved answer has a Resume button
+      (backnotprop/plannotator#4186), which only starts on a press;
+      backnotprop/plannotator#3938, which would resume by default, was
+      closed. Check whether the release lets the Inbox resume an ended
+      OpenCode session by itself. Once it does, running both would
       start a session twice, so ask in the Plannotator Inbox whether to keep
       Upkeep's resume or switch to Plannotator's, and change nothing until
       it's answered.
