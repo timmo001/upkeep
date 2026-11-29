@@ -1075,6 +1075,26 @@ jobs, so Upkeep's [status](#status) is `degraded` and names them. A worker
 whose settings leave it nothing to take, such as `only` with an empty
 `stages`, fails to start.
 
+#### Choosing a worker's jobs
+
+`jobs` lists the jobs other than machine jobs a worker takes, every one by
+default. One always-on machine can do the background work while the
+machines you sit at only answer the dashboard, such as starting an agent or
+opening a heal's session, with `command`:
+
+```json
+{
+  "jobs": ["command"]
+}
+```
+
+A worker listing a job that isn't one, or a machine job, fails to start. Its
+machine jobs still follow `machine.stages`, and the dashboard's worker list
+shows the jobs it takes. Runs wait for a worker that takes them, so while the
+one taking the scheduled jobs is down, Upkeep's [status](#status) is
+`degraded` and names the jobs no live worker runs. Like `machine`, `jobs` is
+read once as the worker starts.
+
 ### Bump
 
 For each consumer, the `bump` job checks out the default branch in a

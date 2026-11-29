@@ -292,11 +292,33 @@ const Machine = Schema.Struct({
 
 export type Machine = typeof Machine.Type;
 
+/**
+ * The jobs other than machine jobs this worker takes, by ID, such as
+ * `["command"]` for a machine that only answers the dashboard while another
+ * does the background work. Every one by default; `machine.only` takes none.
+ * Read once at start, so a change needs a restart.
+ */
+const SharedJobs = Schema.Array(Schema.String).check(
+  Schema.makeFilter((ids) => {
+    const unknown = ids.filter(
+      (id) =>
+        !Catalogue.jobs.some((job) => job.id === id && job.stage === undefined),
+    );
+
+    return unknown.length > 0
+      ? `${unknown.join(", ")} isn't a job other than a machine job`
+      : undefined;
+  }),
+);
+
+export type SharedJobs = typeof SharedJobs.Type;
+
 export const Settings = Schema.Struct({
   attention: Schema.optionalKey(Attention),
   notify: Schema.optionalKey(Notify),
   quietHours: Schema.optionalKey(QuietHours),
   machine: Schema.optionalKey(Machine),
+  jobs: Schema.optionalKey(SharedJobs),
   /**
    * Opt in to naming tracked repositories from your own list, over their
    * README titles. The watch job runs `command` each time and reads the JSON
@@ -542,9 +564,27 @@ export const load = Effect.fnUntraced(function* () {
     );
 });
 
+/** Read the machine settings and `jobs` from the settings file. */
+const loadJobs = Effect.fnUntraced(function* (file: string) {
+  const fs = yield* FileSystem.FileSystem;
+
+  return yield* fs.readFileString(file).pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.fromJsonString(
+          Schema.Struct({
+            machine: Schema.optionalKey(Machine),
+            jobs: Schema.optionalKey(SharedJobs),
+          }),
+        ),
+      ),
+    ),
+  );
+});
+
 /**
- * Read only the machine settings, failing when they're wrong, so a typo stops
- * the worker at start rather than leaving it to take every job.
+ * Read only the machine settings, failing when they or `jobs` are wrong, so a
+ * typo stops the worker at start rather than leaving it to take every job.
  */
 export const loadMachine = Effect.fnUntraced(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -552,40 +592,56 @@ export const loadMachine = Effect.fnUntraced(function* () {
 
   if (!(yield* fs.exists(file))) return undefined;
 
-  const { machine } = yield* fs
-    .readFileString(file)
-    .pipe(
-      Effect.flatMap(
-        Schema.decodeUnknownEffect(
-          Schema.fromJsonString(
-            Schema.Struct({ machine: Schema.optionalKey(Machine) }),
-          ),
-        ),
-      ),
-    );
+  const { machine } = yield* loadJobs(file);
 
   return machine;
 });
 
 /**
- * Whether a worker with these machine settings takes a job: a machine job
- * when it lists the job's stage, or doesn't list any and the stage isn't
- * opt-in, and any other job unless it only keeps its machine current.
+ * The settings that choose a worker's jobs, read once at start: its machine
+ * settings and the shared jobs it takes.
  */
-export const takes = (
-  machine: Machine | undefined,
-  job: Domain.Job | undefined,
-) => {
-  if (job?.stage === undefined) return machine?.only !== true;
+export interface JobChoice {
+  readonly machine: Machine | undefined;
+  readonly jobs: SharedJobs | undefined;
+}
+
+/** Read what chooses the worker's jobs, failing when it's wrong. */
+export const loadJobChoice = Effect.fnUntraced(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const file = yield* path;
+
+  if (!(yield* fs.exists(file)))
+    return { machine: undefined, jobs: undefined } satisfies JobChoice;
+
+  const { machine, jobs } = yield* loadJobs(file);
+
+  return { machine, jobs } satisfies JobChoice;
+});
+
+/**
+ * Whether a worker with these settings takes a job: a machine job when it
+ * lists the job's stage, or doesn't list any and the stage isn't opt-in, and
+ * any other job unless it only keeps its machine current or leaves the job
+ * out of `jobs`.
+ */
+export const takes = (choice: JobChoice, job: Domain.Job | undefined) => {
+  const { machine, jobs } = choice;
+
+  if (job?.stage === undefined)
+    return (
+      machine?.only !== true &&
+      (jobs === undefined || (job !== undefined && jobs.includes(job.id)))
+    );
 
   if (machine?.stages === undefined) return job.optIn !== true;
 
   return machine.stages.some((stage) => stage === job.stage);
 };
 
-/** The machine stages a worker taking these jobs tells the server. */
+/** The machine stages and shared jobs a worker taking these jobs tells the server. */
 export const machineReport = (
-  machine: Machine | undefined,
+  choice: JobChoice,
   jobs: ReadonlyArray<string>,
 ): Domain.WorkerMachine => ({
   stages: jobs.flatMap((id) => {
@@ -593,6 +649,9 @@ export const machineReport = (
 
     return stage === undefined ? [] : [stage];
   }),
-  only: machine?.only === true,
-  ...(machine?.schedules !== undefined && { schedules: machine.schedules }),
+  only: choice.machine?.only === true,
+  ...(choice.machine?.schedules !== undefined && {
+    schedules: choice.machine.schedules,
+  }),
+  ...(choice.jobs !== undefined && { jobs: choice.jobs }),
 });

@@ -394,12 +394,17 @@ export const machineJobs: ReadonlyArray<Job> = [
 ];
 
 /**
- * Whether a worker runs a job, by the machine stages it told the server: any
- * job that isn't a machine job, a machine job whose stage it lists, or, for an
- * older worker that doesn't say, every machine job but the opt-in ones.
+ * Whether a worker runs a job, by what it told the server: a job that isn't a
+ * machine job unless it only keeps its machine current or leaves the job out
+ * of the jobs it takes, a machine job whose stage it lists, or, for an older
+ * worker that doesn't say, every machine job but the opt-in ones.
  */
 export const runsOn = (job: Job, machine: WorkerMachine | undefined) => {
-  if (job.stage === undefined) return true;
+  if (job.stage === undefined)
+    return (
+      machine?.only !== true &&
+      (machine?.jobs === undefined || machine.jobs.includes(job.id))
+    );
 
   if (machine === undefined) return job.optIn !== true;
 

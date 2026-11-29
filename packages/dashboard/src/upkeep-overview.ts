@@ -293,13 +293,29 @@ export class UpkeepOverview extends LitElement {
 
   /**
    * Each worker's agents, one row per role, grouped by worker, or one row for
-   * a worker that only keeps its own machine current.
+   * a worker that only keeps its own machine current, or a row of the jobs
+   * it takes for a worker that takes only some.
    */
   #agents(list: ReadonlyArray<Domain.WorkerAgents>) {
     if (list.length === 0)
       return html`<p class="muted">
         No worker has said which agents it has yet.
       </p>`;
+
+    // A worker that takes only some jobs gets a row saying which, and its
+    // agents only when it takes the heals that use them
+    const some = (worker: Domain.WorkerAgents) =>
+      worker.machine?.jobs === undefined
+        ? []
+        : [
+            {
+              id: `${worker.worker}:jobs`,
+              worker: `${worker.worker}, as of ${formatTime(worker.at)}`,
+              role: "Takes some jobs",
+              model: "None",
+              for: `Takes only ${worker.machine.jobs.join(", ")}, plus ${worker.machine.stages.map((stage) => `dot up ${stage}`).join(", ")} for its own machine`,
+            },
+          ];
 
     const rows = list.flatMap((worker) =>
       worker.machine?.only === true
@@ -312,31 +328,35 @@ export class UpkeepOverview extends LitElement {
               for: `Keeps its own machine current with ${worker.machine.stages.map((stage) => `dot up ${stage}`).join(", ")}, and takes no other jobs`,
             },
           ]
-        : [
-            {
-              id: `${worker.worker}:decisions`,
-              worker: `${worker.worker}, as of ${formatTime(worker.at)}`,
-              role: "Decisions",
-              model: worker.decisions ?? "None",
-              for:
-                worker.decisions === null
-                  ? "Without a model, lost runs are retried and other failures are left for you"
-                  : "Chooses to retry, fix, park or ask, and picks the agent for a fix",
-            },
-            ...worker.agents.map((agent, index) => ({
-              id: `${worker.worker}:${index}`,
-              worker: `${worker.worker}, as of ${formatTime(worker.at)}`,
-              role: [
-                "Fix",
-                ...(index === 0 ? ["the default", "summaries"] : []),
-                ...(index === worker.agents.length - 1
-                  ? ["the heals the decision model isn't sure about"]
-                  : []),
-              ].join(", "),
-              model: agentLabel(agent),
-              for: agent.for,
-            })),
-          ],
+        : worker.machine?.jobs !== undefined &&
+            !worker.machine.jobs.includes("heal")
+          ? some(worker)
+          : [
+              ...some(worker),
+              {
+                id: `${worker.worker}:decisions`,
+                worker: `${worker.worker}, as of ${formatTime(worker.at)}`,
+                role: "Decisions",
+                model: worker.decisions ?? "None",
+                for:
+                  worker.decisions === null
+                    ? "Without a model, lost runs are retried and other failures are left for you"
+                    : "Chooses to retry, fix, park or ask, and picks the agent for a fix",
+              },
+              ...worker.agents.map((agent, index) => ({
+                id: `${worker.worker}:${index}`,
+                worker: `${worker.worker}, as of ${formatTime(worker.at)}`,
+                role: [
+                  "Fix",
+                  ...(index === 0 ? ["the default", "summaries"] : []),
+                  ...(index === worker.agents.length - 1
+                    ? ["the heals the decision model isn't sure about"]
+                    : []),
+                ].join(", "),
+                model: agentLabel(agent),
+                for: agent.for,
+              })),
+            ],
     );
 
     const columns: TableColumn[] = [

@@ -1325,20 +1325,27 @@ export const status = Effect.fn("status")(function* () {
   const parked = [...(yield* store.parked()).keys()].toSorted();
   const inbox = yield* store.inbox(now - Api.inboxDays * 86_400_000);
 
-  // Workers that only keep their own machine current run none of the jobs,
-  // so with nothing else live, nothing runs them
-  const maintaining = live
-    .filter((worker) => worker.machine?.only === true)
-    .map((worker) => worker.worker);
+  // A worker that only keeps its own machine current, or takes only some
+  // jobs, leaves the rest to others, so with none of those live the scheduled
+  // jobs they'd run wait, such as while the one worker taking them is down
+  const scheduled = Catalogue.jobs.filter(
+    (job) => job.stage === undefined && job.schedule !== null,
+  );
+
+  const unrun = scheduled
+    .filter(
+      (job) => !live.some((worker) => Catalogue.runsOn(job, worker.machine)),
+    )
+    .map((job) => job.id);
 
   const idle =
     workers.length === 0
       ? "no worker is live"
-      : maintaining.length === workers.length
-        ? maintaining.length === 1
-          ? `no worker runs jobs: ${maintaining.join("")} only maintains itself`
-          : `no worker runs jobs: ${maintaining.slice(0, -1).join(", ")} and ${maintaining.at(-1) ?? ""} only maintain themselves`
-        : null;
+      : unrun.length === scheduled.length
+        ? "no live worker runs jobs"
+        : unrun.length > 0
+          ? `no live worker runs ${unrun.length === 1 ? (unrun[0] ?? "") : `${unrun.slice(0, -1).join(", ")} or ${unrun.at(-1) ?? ""}`}`
+          : null;
 
   const entries: ReadonlyArray<Domain.NeedsYou> = inbox.entries
     .filter((entry) => entry.kind === "needs")

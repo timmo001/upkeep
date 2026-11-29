@@ -78,7 +78,7 @@ const setup: Domain.AgentSetup = {
   resume: false,
 };
 
-test("the status says when every live worker only maintains itself", () =>
+test("the status says when no live worker runs the jobs", () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const store = yield* Store;
@@ -92,7 +92,19 @@ test("the status says when every live worker only maintains itself", () =>
 
       expect(maintaining.health).toBe("degraded");
       expect(maintaining.summary).toBe(
-        "Nothing needs you, but no worker runs jobs: nas only maintains itself",
+        "Nothing needs you, but no live worker runs jobs",
+      );
+
+      // Taking only what the dashboard asks for leaves the scheduled jobs
+      // waiting for the worker that takes them
+      yield* store.setAgents("laptop", setup, {
+        stages: ["dotfiles"],
+        only: false,
+        jobs: ["command"],
+      });
+
+      expect((yield* status()).summary).toBe(
+        "Nothing needs you, but no live worker runs jobs",
       );
 
       yield* store.setAgents("desktop", setup, {

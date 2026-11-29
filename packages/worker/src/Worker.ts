@@ -137,7 +137,7 @@ export class RunLost extends Schema.TaggedError<RunLost>()("RunLost", {
 /** The worker's settings leave it no job to take, such as no machine stages. */
 export class NoJobs extends Schema.TaggedError<NoJobs>()("NoJobs", {}) {
   override get message() {
-    return "The settings leave this worker no jobs to take: list a machine stage, or drop machine.only";
+    return "The settings leave this worker no jobs to take: list a machine stage or a job, or drop machine.only";
   }
 }
 
@@ -426,16 +426,16 @@ export const work = Effect.fn("Worker.work")(function* (
 ) {
   const client = yield* Client;
   // Read once, so the lanes and what the server is told stay as they started
-  const machineSettings = yield* Settings.loadMachine();
+  const choice = yield* Settings.loadJobChoice();
 
   const jobs = Record.keys(handlers).filter((id) =>
     Settings.takes(
-      machineSettings,
+      choice,
       Catalogue.jobs.find((job) => job.id === id),
     ),
   );
 
-  const machine = Settings.machineReport(machineSettings, jobs);
+  const machine = Settings.machineReport(choice, jobs);
 
   if (jobs.length === 0) return yield* new NoJobs();
 
@@ -621,6 +621,10 @@ export const work = Effect.fn("Worker.work")(function* (
   if (machine.only)
     yield* Effect.logInfo(
       `Only keeping this machine current, with dot up ${machine.stages.join(", ")}`,
+    );
+  else if (machine.jobs !== undefined)
+    yield* Effect.logInfo(
+      `Only taking ${machine.jobs.join(", ")}, plus this machine's dot up ${machine.stages.join(", ")}`,
     );
 
   yield* status.write;

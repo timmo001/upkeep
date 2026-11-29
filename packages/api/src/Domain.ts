@@ -482,13 +482,16 @@ export const AgentSetup = Schema.Struct({
 export interface AgentSetup extends Schema.Schema.Type<typeof AgentSetup> {}
 
 /**
- * The `dot up` stages a worker runs, any it runs on a cron of its own, and
- * whether it takes no other jobs, keeping only its own machine current.
+ * The `dot up` stages a worker runs, any it runs on a cron of its own,
+ * whether it takes no other jobs, keeping only its own machine current, and
+ * the other jobs it takes when it takes only some.
  */
 export const WorkerMachine = Schema.Struct({
   stages: Schema.Array(Schema.String),
   schedules: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   only: Schema.Boolean,
+  /** The jobs other than machine jobs it takes; every one when missing. */
+  jobs: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 export interface WorkerMachine extends Schema.Schema.Type<
