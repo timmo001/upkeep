@@ -6466,7 +6466,7 @@ export class Store extends Context.Service<
 
       const failed = yield* decodeFailed(
         yield* sql`
-          SELECT r.id, r.job, r.repo, r.error, r.queued_at AS at,
+          SELECT r.id, r.job, r.scope_repo AS repo, r.error, r.queued_at AS at,
             (SELECT group_concat(h.heal_target) FROM runs h WHERE h.heal_of = r.id)
               AS targets
           FROM runs r

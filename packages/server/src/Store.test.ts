@@ -988,6 +988,34 @@ test("the scheduled catch-up waits for its first worker, and anyone takes one as
     }),
   ));
 
+test("the Catch up page reads failures, Upkeep's changes and the rules it was sent", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      yield* finished("ci", "failed", "timmo001/a");
+
+      yield* store.recordCatchUpRules({
+        areas: [],
+        workSites: ["github.com/org"],
+        priorityRepos: [],
+        hubAt: 8,
+      });
+
+      const page = yield* store.catchUp(undefined);
+
+      expect(page.unsorted).toBe(false);
+      expect(page.marks).toEqual({ work: null, personal: null });
+      expect(page.now.map((item) => [item.kind, item.repo])).toEqual([
+        ["ci-red", "timmo001/a"],
+      ]);
+
+      yield* store.caughtUp({ contexts: "work", at: page.at });
+
+      expect((yield* store.catchUp(undefined)).marks.work).toBe(page.at);
+    }),
+  ));
+
 test("a run's period is kept through later reports", () =>
   run(
     Effect.gen(function* () {
