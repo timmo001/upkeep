@@ -7,6 +7,7 @@ import type { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
 import {
   catchUpPage,
+  headline,
   hitsOf,
   needsNow,
   personalAreas,
@@ -229,6 +230,13 @@ test("what Upkeep pushed alone makes no area, and folds into Everything else", (
     ["uses:me/busy", ["me/busy"]],
     ["other", ["me/quiet"]],
   ]);
+});
+
+test("a failure shows only the first line of its error, cut short", () => {
+  expect(
+    headline("\n  StageFailed: typecheck failed\n$ tsc\nerror TS2345 ..."),
+  ).toBe("StageFailed: typecheck failed");
+  expect(headline("x".repeat(500))).toHaveLength(160);
 });
 
 test("dependency updates go to Dependencies, whoever made them", () => {

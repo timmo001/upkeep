@@ -139,6 +139,11 @@ export class UpkeepCatchUp extends LitElement {
         font-size: var(--gw-font-size-s);
       }
 
+      .detail {
+        margin: var(--gw-space-2) 0 0;
+        overflow-wrap: anywhere;
+      }
+
       .groups {
         display: grid;
         gap: var(--gw-space-2);
@@ -405,13 +410,13 @@ export class UpkeepCatchUp extends LitElement {
                     : nothing
                 }
                 <gw-chip size="small">${item.repo}</gw-chip>
-                ${
-                  item.detail === null
-                    ? nothing
-                    : html`<gw-chip size="small">${item.detail}</gw-chip>`
-                }
                 <span class="meta">${time(item.at)}</span>
               </gw-row>
+              ${
+                item.detail === null
+                  ? nothing
+                  : html`<p class="meta detail">${item.detail}</p>`
+              }
             </gw-card>`,
         )}
       </div>

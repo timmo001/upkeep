@@ -194,6 +194,23 @@ export const isDependency = (group: Domain.TimelineGroup) =>
         dependencyTitle.test(item.title),
     ));
 
+/** The longest line of a run's error Needs doing now shows. */
+const maxDetail = 160;
+
+/**
+ * A run's error as one short line: its first line with text, cut short, as
+ * an error can carry pages of a tool's output that the run's page shows.
+ */
+export const headline = (error: string) => {
+  const line =
+    error
+      .split("\n")
+      .map((each) => each.trim())
+      .find((each) => each !== "") ?? "";
+
+  return line.length <= maxDetail ? line : `${line.slice(0, maxDetail - 1)}…`;
+};
+
 /** A revert of something that went in. */
 export const isRevert = (title: string) => /^revert\b/i.test(title);
 
@@ -323,7 +340,7 @@ export const needsNow = (input: CatchUpInput): Array<Domain.CatchUpNow> => {
             repo: run.repo,
             url: `https://github.com/${run.repo}`,
             at: run.at,
-            detail: run.error,
+            detail: run.error === null ? null : headline(run.error),
             run: run.id,
             stack: false,
             priority: priority.has(lower(run.repo)),
