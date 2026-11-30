@@ -10,8 +10,9 @@
 import { Api } from "@timmo001/effect-gh";
 import { Domain } from "@upkeep/api";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { Clock, Effect, Option, Schema } from "effect";
+import { Clock, Effect, FileSystem, Option, Schema } from "effect";
 import { Decision, DecisionModel } from "effect/ai";
 import * as Decisions from "../Decisions";
 import { reason } from "../Failure";
@@ -454,6 +455,12 @@ export const catchUp = Effect.fnUntraced(function* () {
     `Asking ${written} to write up ${page.sections.length} sections and ${page.now.length} things that need doing now`,
   );
 
+  // A week of changes is too long for one argument, so it goes as a file
+  const fs = yield* FileSystem.FileSystem;
+  const file = join(tmpdir(), `upkeep-catch-up-${now}.md`);
+
+  yield* fs.writeFileString(file, promptFor(page, period));
+
   const output = yield* run(
     opencode,
     [
@@ -462,10 +469,12 @@ export const catchUp = Effect.fnUntraced(function* () {
       written,
       "--title",
       "Upkeep catch up",
-      promptFor(page, period),
+      "--file",
+      file,
+      "Write the catch-up the attached file asks for.",
     ],
     { cwd: tmpdir(), trusted: tmpdir() },
-  );
+  ).pipe(Effect.ensuring(fs.remove(file).pipe(Effect.ignore)));
 
   const answer = writtenOf(output);
 
