@@ -20,6 +20,7 @@ import { plural } from "./entries.ts";
 import {
   phArrowClockwise,
   phBriefcase,
+  phCaretDown,
   phCheck,
   phCheckCircle,
   phRocketLaunch,
@@ -314,6 +315,7 @@ export class UpkeepCatchUp extends LitElement {
         <gw-menu-button
           appearance="filled"
           variant="accent"
+          icon=${phCaretDown}
           labels="hide"
           label="Caught up on one"
           heading="Mark caught up"
@@ -431,22 +433,17 @@ export class UpkeepCatchUp extends LitElement {
         ${page.now.map(
           (item) =>
             html`<gw-card level="3">
-              <span slot="heading">${externalLink(item.url, item.title)}</span>
-              <gw-row slot="actions" gap="s">
-                ${
+              <span slot="heading"
+                >${
+                  // A failure opens its run, which names every repository
                   item.run === null
-                    ? nothing
-                    : html`<gw-button
-                        size="xs"
-                        appearance="plain"
-                        variant="neutral"
-                        ><a href=${runHref(item.run)}
-                          >Open the run</a
-                        ></gw-button
-                      >`
-                }
-                ${this.#agent("now", Domain.catchUpNowKey(item))}
-              </gw-row>
+                    ? externalLink(item.url, item.title)
+                    : html`<a href=${runHref(item.run)}>${item.title}</a>`
+                }</span
+              >
+              <span slot="actions"
+                >${this.#agent("now", Domain.catchUpNowKey(item))}</span
+              >
               <gw-row gap="s" wrap>
                 <gw-badge size="small" tone=${nowKinds[item.kind].tone}
                   >${nowKinds[item.kind].label}</gw-badge
@@ -458,7 +455,11 @@ export class UpkeepCatchUp extends LitElement {
                       >`
                     : nothing
                 }
-                <gw-chip size="small">${item.repo}</gw-chip>
+                ${
+                  item.run === null
+                    ? html`<gw-chip size="small">${item.repo}</gw-chip>`
+                    : nothing
+                }
                 <span class="meta">${time(item.at)}</span>
               </gw-row>
               ${

@@ -237,6 +237,11 @@ test("a failure shows only the first line of its error, cut short", () => {
     headline("\n  StageFailed: typecheck failed\n$ tsc\nerror TS2345 ..."),
   ).toBe("StageFailed: typecheck failed");
   expect(headline("x".repeat(500))).toHaveLength(160);
+  expect(
+    headline(
+      "ConsumersFailed: Couldn't bump me/a, me/b:\nme/a: mise run check exited with 1\n$ tsc",
+    ),
+  ).toBe("me/a: mise run check exited with 1");
 });
 
 test("a run that failed for several repositories is one item, naming its release", () => {

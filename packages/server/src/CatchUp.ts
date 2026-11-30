@@ -201,14 +201,17 @@ const maxDetail = 160;
 
 /**
  * A run's error as one short line: its first line with text, cut short, as
- * an error can carry pages of a tool's output that the run's page shows.
+ * an error can carry pages of a tool's output that the run's page shows. A
+ * lead-in ending in a colon, such as "Couldn't bump a, b:", gives way to
+ * the line after it, which says what failed.
  */
 export const headline = (error: string) => {
-  const line =
-    error
-      .split("\n")
-      .map((each) => each.trim())
-      .find((each) => each !== "") ?? "";
+  const lines = error
+    .split("\n")
+    .map((each) => each.trim())
+    .filter((each) => each !== "");
+
+  const line = lines.find((each) => !each.endsWith(":")) ?? lines[0] ?? "";
 
   return line.length <= maxDetail ? line : `${line.slice(0, maxDetail - 1)}…`;
 };
