@@ -1244,15 +1244,17 @@ export const Command = Schema.Union([
     worker: Schema.NullOr(Schema.String),
   }),
   /**
-   * Open an agent on a Catch up section, or one group in it with `key`, on
-   * the worker named, through its `attention.launch`, with the section's
-   * write-up and what happened as the brief.
+   * Open an agent on a Catch up section, or one group in it with `key`
+   * (in `now`, an item's `catchUpNowKey`), or on one of the newest
+   * write-up's actions with `action`, on the worker named, through its
+   * `attention.launch`, with the write-up and what happened as the brief.
    */
   Schema.Struct({
     kind: Schema.Literal("catch-up-agent"),
     worker: Schema.String,
     section: Schema.String,
     key: Schema.NullOr(Schema.String),
+    action: Schema.optionalKey(Schema.String),
     prompt: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4000))),
   }),
 ]);
@@ -2230,8 +2232,15 @@ export const CatchUpNow = Schema.Struct({
   repo: RepoName,
   url: Schema.String,
   at: Schema.Finite,
-  /** Such as `changes requested` or the failed job's name. */
+  /** One short line, such as `changes requested` or the error's first line. */
   detail: Schema.NullOr(Schema.String),
+  /**
+   * For a failure, the lines of its error that say what went wrong, for the
+   * write-up and an agent to read; the page shows only `detail`.
+   */
+  excerpt: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
   /** The run behind it, for a failure. */
   run: Schema.NullOr(Schema.String),
   /** Others in its stack wait on it. */
@@ -2241,6 +2250,9 @@ export const CatchUpNow = Schema.Struct({
 });
 
 export interface CatchUpNow extends Schema.Schema.Type<typeof CatchUpNow> {}
+
+/** How the page and an agent command name a Needs doing now item. */
+export const catchUpNowKey = (item: CatchUpNow) => item.run ?? item.url;
 
 /** An issue or pull request, or a lone item, as a Catch up section lists it. */
 export const CatchUpGroup = Schema.Struct({
@@ -2290,6 +2302,24 @@ export interface CatchUpParagraph extends Schema.Schema.Type<
   typeof CatchUpParagraph
 > {}
 
+/**
+ * Something the write-up recommends doing, which the page offers to start an
+ * agent on: what it is, why, the repositories it touches, the one the agent
+ * starts in, and what to ask it.
+ */
+export const CatchUpAction = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  why: Schema.String,
+  repo: RepoName,
+  repos: Schema.Array(RepoName),
+  prompt: Schema.String.check(Schema.isMaxLength(4000)),
+});
+
+export interface CatchUpAction extends Schema.Schema.Type<
+  typeof CatchUpAction
+> {}
+
 /** A write-up the catch-up job asked an agent for. */
 export const CatchUpWrite = Schema.Struct({
   run: Schema.String,
@@ -2301,6 +2331,10 @@ export const CatchUpWrite = Schema.Struct({
   model: Schema.String,
   headline: Schema.String,
   paragraphs: Schema.Array(CatchUpParagraph),
+  /** What it recommends doing; none in a write-up from before actions. */
+  actions: Schema.Array(CatchUpAction).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
+  ),
 });
 
 export interface CatchUpWrite extends Schema.Schema.Type<typeof CatchUpWrite> {}

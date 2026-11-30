@@ -1467,10 +1467,16 @@ out like a report, in the order to read it:
 - **The write-up:** a headline and a paragraph for each section, which the
   `catch-up` job has an agent write, with when it was written and how many
   changes came in since. The one before it is folded underneath.
+- **What to do:** up to four things the write-up recommends, such as fixing
+  what several failures share, each with why and the repositories it
+  touches. Its agent starts in the repository the fix belongs in.
 - **Needs doing now,** whatever you're working on: a default branch's CI going
-  red, another job failing for a repository, a revert, a review asked of you,
-  and a review on your pull request. A pull request others in a stack wait on
-  comes first, then those in `priorityRepos`, then the newest.
+  red, another job failing, a revert, a review asked of you, and a review on
+  your pull request. A failed run is one item however many repositories it
+  failed for, naming the release it was for, with its error's first line; the
+  write-up and its agent get the error's telling lines too. A pull request
+  others in a stack wait on comes first, then those in `priorityRepos`, then
+  the newest.
 - **Each area,** those of what you're working on now first, as the attention
   job's `workTime` check says, then the rest. Each item is a card with its
   state, who did what and when.
@@ -1483,9 +1489,10 @@ marks one. It marks them as of when the page was put together, so anything
 that came in while you read it still shows next time. Before the first mark, a
 context starts a week back. **This week** and **Pick a day** look further back
 without marking anything. **Refresh** runs the `catch-up` job on the machine
-the page is open on. Every item and section has the agent button, which
-starts an agent on it through the worker's `attention.launch`, briefed with
-the write-up and what happened.
+the page is open on. Every item, section and action has the agent button,
+which starts an agent on it through the worker's `attention.launch`, briefed
+with the write-up and what happened. One started on a failure or an action
+sets out what it finds and asks before changing anything.
 
 Areas come from the `catchUp` settings. An area covers its `repos`, and the
 items its `searches` find wherever they are, with `{since}` replaced by the

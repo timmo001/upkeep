@@ -11,8 +11,10 @@ import { Domain } from "@upkeep/api";
 export interface FailedRun {
   readonly id: string;
   readonly job: string;
-  /** The repository it worked on or heals, when it was one. */
-  readonly repo: string | null;
+  /** The repositories it worked on or heals. */
+  readonly repos: ReadonlyArray<string>;
+  /** The release it was for, as `owner/name@tag`, or null. */
+  readonly release: string | null;
   readonly error: string | null;
   readonly at: number;
 }
@@ -211,6 +213,45 @@ export const headline = (error: string) => {
   return line.length <= maxDetail ? line : `${line.slice(0, maxDetail - 1)}…`;
 };
 
+/** How many lines of an error an excerpt keeps, and how long each. */
+const excerptLines = 8;
+
+const excerptWidth = 300;
+
+/**
+ * The lines of a run's error that say what went wrong: its first line, then
+ * those naming an error or failure, each once and cut short.
+ */
+export const excerptOf = (error: string) => {
+  const lines = error
+    .split("\n")
+    .map((each) => each.trim())
+    .filter((each) => each !== "");
+
+  const telling = lines.filter((each) =>
+    /error|fail|cannot|not assignable/i.test(each),
+  );
+
+  return [...new Set([lines[0] ?? "", ...telling])]
+    .filter((each) => each !== "")
+    .slice(0, excerptLines)
+    .map((each) =>
+      each.length <= excerptWidth
+        ? each
+        : `${each.slice(0, excerptWidth - 1)}…`,
+    )
+    .join("\n");
+};
+
+/** A repository's name without its owner. */
+const shortName = (repo: string) => repo.split("/").at(-1) ?? repo;
+
+/** A list in words: "a, b and c". */
+const listed = (words: ReadonlyArray<string>) =>
+  words.length <= 1
+    ? (words[0] ?? "")
+    : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+
 /** A revert of something that went in. */
 export const isRevert = (title: string) => /^revert\b/i.test(title);
 
@@ -331,26 +372,32 @@ export const needsNow = (input: CatchUpInput): Array<Domain.CatchUpNow> => {
       }),
   );
 
-  const failures = input.failed.flatMap((run): Array<Domain.CatchUpNow> =>
-    run.repo === null
-      ? []
-      : [
-          {
-            kind: run.job === input.ciJob ? "ci-red" : "job-failed",
-            title:
-              run.job === input.ciJob
-                ? `${run.repo} is red on its default branch`
-                : `${run.job} failed for ${run.repo}`,
-            repo: run.repo,
-            url: `https://github.com/${run.repo}`,
-            at: run.at,
-            detail: run.error === null ? null : headline(run.error),
-            run: run.id,
-            stack: false,
-            priority: priority.has(lower(run.repo)),
-          },
-        ],
-  );
+  // One run once, however many repositories it failed for
+  const failures = input.failed.flatMap((run): Array<Domain.CatchUpNow> => {
+    const [first] = run.repos;
+
+    if (first === undefined) return [];
+
+    const names = listed(run.repos.map(shortName));
+
+    return [
+      {
+        kind: run.job === input.ciJob ? "ci-red" : "job-failed",
+        title:
+          run.job === input.ciJob
+            ? `${names} ${run.repos.length === 1 ? "is" : "are"} red on the default branch`
+            : `${run.job}${run.release === null ? "" : ` of ${run.release}`} failed for ${names}`,
+        repo: first,
+        url: `https://github.com/${first}`,
+        at: run.at,
+        detail: run.error === null ? null : headline(run.error),
+        excerpt: run.error === null ? null : excerptOf(run.error),
+        run: run.id,
+        stack: false,
+        priority: run.repos.some((repo) => priority.has(lower(repo))),
+      },
+    ];
+  });
 
   const reverts = input.groups.flatMap((group): Array<Domain.CatchUpNow> => {
     const item = group.items.find(
@@ -370,6 +417,7 @@ export const needsNow = (input: CatchUpInput): Array<Domain.CatchUpNow> => {
         at: group.lastAt,
         detail:
           item === undefined || item.actor === null ? null : `by ${item.actor}`,
+        excerpt: null,
         run: null,
         stack: false,
         priority: priority.has(lower(repo)),
@@ -398,6 +446,7 @@ export const needsNow = (input: CatchUpInput): Array<Domain.CatchUpNow> => {
           : kinds.has("changes-requested")
             ? "changes requested"
             : "approved",
+        excerpt: null,
         run: null,
         stack: stacked.has(item.url),
         priority: priority.has(lower(item.repo)),

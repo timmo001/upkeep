@@ -9,7 +9,7 @@
  * runs the catch-up job on this machine, and every item and section has the
  * button that starts an agent on it.
  */
-import type { Domain } from "@upkeep/api";
+import { Domain } from "@upkeep/api";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import { GwDatePicker } from "@timmo001/groundwork-ui/gw-date-picker.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
@@ -193,13 +193,21 @@ export class UpkeepCatchUp extends LitElement {
     };
   }
 
-  /** The button that starts an agent on a section, or one group in it. */
-  #agent(section: string, key: string | null, size: "xs" | "small" = "xs") {
+  /**
+   * The button that starts an agent on a section, one group or item in it,
+   * or one of the write-up's actions.
+   */
+  #agent(
+    section: string,
+    key: string | null,
+    size: "xs" | "small" = "xs",
+    action?: string,
+  ) {
     const { machines, first } = this.#machines();
 
     if (first === undefined) return nothing;
 
-    const pending = `agent:${section}:${key ?? ""}`;
+    const pending = `agent:${section}:${key ?? ""}:${action ?? ""}`;
 
     return machineButton({
       machines,
@@ -211,7 +219,12 @@ export class UpkeepCatchUp extends LitElement {
         machines.length > 1 ? `Agent on ${worker}` : "Start agent",
       launch: (worker) => {
         this.#pending.add(pending);
-        registry.set(startCatchUpAgent, { worker, section, key });
+        registry.set(
+          startCatchUpAgent,
+          action === undefined
+            ? { worker, section, key }
+            : { worker, section, key, action },
+        );
         this.requestUpdate();
         setTimeout(() => {
           this.#pending.delete(pending);
@@ -343,6 +356,7 @@ export class UpkeepCatchUp extends LitElement {
           }
         </div>
       </gw-alert>
+      ${this.#actions(newest)}
       ${
         before === undefined
           ? nothing
@@ -361,6 +375,36 @@ export class UpkeepCatchUp extends LitElement {
             ></gw-expansion>`
       }
     `;
+  }
+
+  /** What the newest write-up recommends doing, each with an agent button. */
+  #actions(write: Domain.CatchUpWrite) {
+    if (write.actions.length === 0) return nothing;
+
+    return html`<gw-section
+      heading="What to do"
+      count=${write.actions.length}
+      storage-key=${sectionKey("actions")}
+    >
+      <div class="groups">
+        ${write.actions.map(
+          (action) =>
+            html`<gw-card level="3">
+              <span slot="heading">${action.title}</span>
+              <span slot="actions"
+                >${this.#agent("actions", null, "xs", action.id)}</span
+              >
+              <p class="paragraph">${action.why}</p>
+              <gw-row gap="s" wrap>
+                ${(action.repos.length === 0
+                  ? [action.repo]
+                  : action.repos
+                ).map((repo) => html`<gw-chip size="small">${repo}</gw-chip>`)}
+              </gw-row>
+            </gw-card>`,
+        )}
+      </div>
+    </gw-section>`;
   }
 
   /** A write-up's paragraph for a section, if it has one. */
@@ -382,22 +426,27 @@ export class UpkeepCatchUp extends LitElement {
       count=${page.now.length}
       storage-key=${sectionKey("now")}
     >
+      <span slot="actions">${this.#agent("now", null)}</span>
       <div class="groups">
         ${page.now.map(
           (item) =>
             html`<gw-card level="3">
               <span slot="heading">${externalLink(item.url, item.title)}</span>
-              ${
-                item.run === null
-                  ? nothing
-                  : html`<gw-button
-                      slot="actions"
-                      size="xs"
-                      appearance="plain"
-                      variant="neutral"
-                      ><a href=${runHref(item.run)}>Open the run</a></gw-button
-                    >`
-              }
+              <gw-row slot="actions" gap="s">
+                ${
+                  item.run === null
+                    ? nothing
+                    : html`<gw-button
+                        size="xs"
+                        appearance="plain"
+                        variant="neutral"
+                        ><a href=${runHref(item.run)}
+                          >Open the run</a
+                        ></gw-button
+                      >`
+                }
+                ${this.#agent("now", Domain.catchUpNowKey(item))}
+              </gw-row>
               <gw-row gap="s" wrap>
                 <gw-badge size="small" tone=${nowKinds[item.kind].tone}
                   >${nowKinds[item.kind].label}</gw-badge

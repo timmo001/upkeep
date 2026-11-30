@@ -1689,6 +1689,8 @@ const decodeFailed = Schema.decodeUnknownEffect(
       id: Schema.String,
       job: Schema.String,
       repo: Schema.NullOr(Schema.String),
+      releaseRepo: Schema.NullOr(Schema.String),
+      releaseTag: Schema.NullOr(Schema.String),
       error: Schema.NullOr(Schema.String),
       at: Schema.Finite,
       targets: Schema.NullOr(Schema.String),
@@ -6485,7 +6487,8 @@ export class Store extends Context.Service<
 
       const failed = yield* decodeFailed(
         yield* sql`
-          SELECT r.id, r.job, r.scope_repo AS repo, r.error, r.queued_at AS at,
+          SELECT r.id, r.job, r.scope_repo AS repo, r.release_repo,
+            r.release_tag, r.error, r.queued_at AS at,
             (SELECT group_concat(h.heal_target) FROM runs h WHERE h.heal_of = r.id)
               AS targets
           FROM runs r
@@ -6522,16 +6525,27 @@ export class Store extends Context.Service<
         placements: placed,
         consumers,
         tracked: tracked.map((row) => row.repo),
-        failed: failed.flatMap((run) => {
-          const repos =
+        // One entry a run, with the repositories it worked on or heals
+        failed: failed.map((run) => ({
+          id: run.id,
+          job: run.job,
+          repos:
             run.repo === null
-              ? (run.targets ?? "")
-                  .split(",")
-                  .filter((each) => each.includes("/"))
-              : [run.repo];
-
-          return repos.map((repo) => ({ ...run, repo }));
-        }),
+              ? [
+                  ...new Set(
+                    (run.targets ?? "")
+                      .split(",")
+                      .filter((each) => each.includes("/")),
+                  ),
+                ]
+              : [run.repo],
+          release:
+            run.releaseRepo === null || run.releaseTag === null
+              ? null
+              : `${run.releaseRepo}@${run.releaseTag}`,
+          error: run.error,
+          at: run.at,
+        })),
         changes: changed.flatMap((run) =>
           run.changes.map((change) => ({
             repo: change.repo,

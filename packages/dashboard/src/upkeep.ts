@@ -335,12 +335,16 @@ export const refreshCatchUp = UpkeepApi.runtime.fn((worker: string | null) =>
   ),
 );
 
-/** Open an agent on a Catch up section, or one group in it, on the worker given. */
+/**
+ * Open an agent on a Catch up section, one group or Needs doing now item in
+ * it, or one of the write-up's actions, on the worker given.
+ */
 export const startCatchUpAgent = UpkeepApi.runtime.fn(
   (payload: {
     readonly worker: string;
     readonly section: string;
     readonly key: string | null;
+    readonly action?: string;
   }) =>
     UpkeepApi.use((client) =>
       client.attention.command({

@@ -239,6 +239,58 @@ test("a failure shows only the first line of its error, cut short", () => {
   expect(headline("x".repeat(500))).toHaveLength(160);
 });
 
+test("a run that failed for several repositories is one item, naming its release", () => {
+  const page = catchUpPage({
+    now: 5000,
+    marks: { work: 100, personal: 100 },
+    from: { work: 100, personal: 100 },
+    rules: { areas: [], workSites: [], priorityRepos: [], hubAt: 8 },
+    groups: [],
+    login: "me",
+    placements: [],
+    consumers: [],
+    tracked: [],
+    failed: [
+      {
+        id: "r1",
+        job: "bump",
+        repos: ["me/a", "me/b", "me/c"],
+        release: "me/kit@1.2.0",
+        error:
+          "ConsumersFailed: Couldn't bump me/a, me/b, me/c:\n$ tsc\nerror TS2322: not assignable",
+        at: 1000,
+      },
+    ],
+    changes: [],
+    attention: {
+      items: [],
+      groups: [],
+      comments: [],
+      rules: [],
+      changes: [],
+      releases: [],
+      since: null,
+      collectedAt: null,
+      refreshAt: null,
+      workTime: true,
+      staleDays: 14,
+    },
+    ciJob: "ci",
+    writes: [],
+    writing: false,
+  });
+
+  expect(page.now.map((item) => [item.title, item.repo, item.excerpt])).toEqual(
+    [
+      [
+        "bump of me/kit@1.2.0 failed for a, b and c",
+        "me/a",
+        "ConsumersFailed: Couldn't bump me/a, me/b, me/c:\nerror TS2322: not assignable",
+      ],
+    ],
+  );
+});
+
 test("a checked area's label puts a group straight in, with no check", () => {
   const areas = [
     area("llm", ["org/core"], {
