@@ -29,6 +29,7 @@ behind a reverse proxy for HTTPS.
 | `UPKEEP_GITHUB_APP_ID`      | The GitHub App the jobs' own GitHub calls run as; optional                  |
 | `UPKEEP_GITHUB_APP_KEY`     | The App's private key, the `.pem` as it is or in base64                     |
 | `UPKEEP_GITHUB_APP_ACCOUNT` | Whose installation to use, when the App is on more than one account         |
+| `UPKEEP_BOT_TOKEN`          | timmo001-bot's token, to post the assist drafts you approve; optional       |
 
 The GitHub App settings are in [Jobs as the App](/events#jobs-as-the-app).
 
@@ -865,6 +866,79 @@ The same change can be asked for through the API, as the `change` command:
 `POST /api/attention/commands` with `{ "kind": "change", "repos": [...],
 "prompt": "..." }`.
 
+## Assist
+
+```bash
+upkeep assist https://github.com/owner/repo/issues/12 --ask "Find out why this fails on ARM and suggest a fix"
+```
+
+`upkeep assist` has an agent draft a comment for an issue or pull request, as
+a run of the `assist` job. The agent works in a [devvm](https://github.com/devvmhq/devvm) VM
+of its own, made from a fresh clone of the repository at its default branch
+or the pull request's head, with no GitHub token and the network on an
+allowlist: GitHub's hosts for reading, npm's, the model's provider and the
+hosts in `assist.allow`. It reads the issue or pull request and its comments
+from a file, as data, and writes the comment and any pictures or videos. The
+VM is removed once its work is copied out, and at most `assist.vms` run at
+once.
+
+The worker checks the draft before it goes anywhere: it fails a draft that's
+empty, over 60,000 characters, carries more than 10 pictures and videos or
+any over 10 MB (25 MB in all), has what looks like a token or private key, a
+line starting `:::`, or names the machine, its user or their home folder. A
+draft that passes is held on the server and sent to the Plannotator Inbox in
+the thread `Assist: owner/repo#12`, with a question to answer:
+
+- **Approve** has the server post it as timmo001-bot, with a signature naming
+  the model and the run. Only the server holds the bot's token, in
+  `UPKEEP_BOT_TOKEN`, so a worker can't post anything you didn't approve.
+- **Send feedback**, with a note, drafts it again with your note, with the
+  same agent.
+- **Drop** ends it, posting nothing.
+
+The worker reads the Inbox for your answer each minute and says in the thread
+what came of it. A newer draft for the same URL drops an older one still
+waiting, and an assist already queued or running for a URL is returned
+instead of a second. Pictures and videos can't be posted on a private
+repository. A failed assist is never healed.
+
+Only a worker with `assist` in its settings takes assist runs:
+
+```json
+{
+  "assist": {
+    "agents": [
+      {
+        "name": "Sonnet",
+        "for": "Most drafts",
+        "model": "github-copilot/claude-sonnet-5.5",
+        "variant": "high"
+      },
+      {
+        "name": "Opus",
+        "for": "research",
+        "model": "github-copilot/claude-opus-5.5",
+        "variant": "high"
+      }
+    ],
+    "vms": 4,
+    "minutes": 20,
+    "allow": ["pypi.org"],
+    "project": "/path/to/folder"
+  }
+}
+```
+
+The first agent is the default; `--agent` picks another by its `name`, its
+`for` or its model. `layers` names devvm layers the VM gets instead of the
+ones devvm's setup chose, such as one with a browser for screenshots.
+`project` is the folder the Inbox files the threads
+under. The worker needs devvm set up, with OpenCode signed in to the model's
+provider, and the Plannotator CLI. The same assist can be asked for on the
+job's page in the dashboard, through the MCP `run` tool, or through the API,
+as the `assist` command: `POST /api/attention/commands` with `{ "kind":
+"assist", "url": "...", "ask": "..." }`.
+
 ## Notes
 
 Notes are what the agents working on a repository should know before they
@@ -914,6 +988,7 @@ upkeep notes keep <note>
 | `skill-updates`     | Hourly           | Pushes the shared skills' updates that need no review, and starts a `skill-change` for each that needs an agent. See [Skills](#skills).                                                                                                                                                                                                                                                                                                                                    |
 | `skill-change`      | On request       | Has an agent change a skill and holds its commit as a patch for your approval, or lands, revises or starts again on a held change, or opens an agent on one. See [Skills](#skills).                                                                                                                                                                                                                                                                                        |
 | `change`            | On request       | Has one agent make a change you asked for across several repositories in one session, checking and pushing each on its own. Never healed. See [Changes](#changes).                                                                                                                                                                                                                                                                                                         |
+| `assist`            | On request       | Has an agent in a VM of its own draft a comment for an issue or pull request, and holds it for your answer in the Inbox before timmo001-bot posts it. Never healed. See [Assist](#assist).                                                                                                                                                                                                                                                                                 |
 | `attention`         | Every 15 minutes | Reads the open pull requests, issues and notifications that involve you, the open ones on tracked repositories and the worker's own searches, with GitHub's signals for each, for the Attention page. See [Attention](#attention).                                                                                                                                                                                                                                         |
 | `timeline`          | Every 15 minutes | Reads the events of each tracked repository and your own, and the timelines of your issues and pull requests elsewhere that changed, for the Activity page. Each read is conditional, so what hasn't changed costs nothing. See [Dashboard](#dashboard).                                                                                                                                                                                                                   |
 | `catch-up`          | Weekdays 08:00   | Sorts what changed since you last caught up into areas, checking items against an area's paths or topic, and has an agent write up each section, for the Catch up page. Refresh runs it too. See [Catch up](#catch-up).                                                                                                                                                                                                                                                    |

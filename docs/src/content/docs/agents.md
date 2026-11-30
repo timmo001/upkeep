@@ -45,6 +45,9 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 
 `status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule`, `inbox` and `note` operations talk to the server in `UPKEEP_SERVER` as the admin in
 `UPKEEP_ADMIN_TOKEN`, from the environment or `~/.config/upkeep/admin.env`.
+`run` with the `assist` job also takes `url`, `ask` and optionally `agent`, to
+have an agent draft a comment that waits for your approval in the Inbox; see
+[Assist](/running#assist).
 Managing tokens stays a CLI command for people, since it
 hands out secrets.
 
