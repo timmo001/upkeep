@@ -12,7 +12,10 @@ tools:
       Check that still works, and that the ask-inbox prompt in
       packages/worker/src/jobs/launch.ts still matches how the Inbox tool
       behaves. Since v0.29.8 a saved answer has a Resume button
-      (backnotprop/plannotator#4186), which only starts on a press;
+      (backnotprop/plannotator#4186), which only starts on a press, and the
+      worker skips a session already running, finding the one that button
+      started by its `PLANNOTATOR_INBOX_LAUNCHED_SESSION` environment
+      variable. Check that variable still names the session.
       backnotprop/plannotator#3938, which would resume by default, was
       closed. Check whether the release lets the Inbox resume an ended
       OpenCode session by itself. Once it does, running both would

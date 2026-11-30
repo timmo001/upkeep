@@ -5,7 +5,9 @@
  * waits there. Once a minute the worker reads the Inbox threads of each heal
  * that's left for you and whose session worked on this machine, and when you
  * replied since, it resumes the session in the background in the heal's
- * worktree, telling the agent to read your answer and carry on.
+ * worktree, telling the agent to read your answer and carry on. A session
+ * that's already running, such as one you resumed with Plannotator's own
+ * Resume button, is left to read it there.
  */
 import { Client, type Domain } from "@upkeep/api";
 import {
@@ -85,6 +87,50 @@ const waitingHere = Effect.fnUntraced(function* (
     { concurrency: 4 },
   );
 });
+
+/** The variable Plannotator's Resume starts OpenCode with, naming the session. */
+const plannotatorResumed = "PLANNOTATOR_INBOX_LAUNCHED_SESSION";
+
+/**
+ * Whether a process here already runs the session: one naming it in its
+ * arguments, such as `opencode run --session <id>` in a terminal, or one
+ * Plannotator's Resume button started for it. Two at once would interleave in
+ * one session. Without a /proc to read, it can't tell, and says no.
+ */
+const runningHere = (session: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+
+    const pids = (yield* fs.readDirectory("/proc")).filter((name) =>
+      /^\d+$/.test(name),
+    );
+
+    const names = Effect.fnUntraced(function* (pid: string) {
+      const args = (yield* fs.readFileString(`/proc/${pid}/cmdline`)).split(
+        "\0",
+      );
+
+      if (args.includes(session) || args.includes(`--session=${session}`)) {
+        return true;
+      }
+
+      // Another user's environment can't be read, and isn't Plannotator's
+      const env = yield* fs
+        .readFileString(`/proc/${pid}/environ`)
+        .pipe(Effect.orElseSucceed(() => ""));
+
+      return env.split("\0").includes(`${plannotatorResumed}=${session}`);
+    });
+
+    const found = yield* Effect.forEach(
+      pids,
+      // A process that ended while it was read runs nothing
+      (pid) => names(pid).pipe(Effect.orElseSucceed(() => false)),
+      { concurrency: 16 },
+    );
+
+    return found.includes(true);
+  }).pipe(Effect.orElseSucceed(() => false));
 
 /**
  * Your latest reply the session hasn't read, as its message ID, or none.
@@ -203,6 +249,15 @@ export const follow = Effect.gen(function* () {
       const seen = (yield* Ref.get(handled)).get(waiting.session);
 
       if (Option.isNone(reply) || seen === reply.value) continue;
+
+      // You may have resumed it yourself, such as with Plannotator's Resume
+      // button, and it reads your reply there. Checked again next minute
+      if (yield* runningHere(waiting.session)) {
+        yield* Effect.logDebug(
+          `Session ${waiting.session} is already running, so it isn't resumed for your reply ${reply.value}`,
+        );
+        continue;
+      }
 
       yield* Ref.update(handled, (before) =>
         new Map(before).set(waiting.session, reply.value),
