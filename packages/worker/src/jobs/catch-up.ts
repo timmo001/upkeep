@@ -527,6 +527,16 @@ export const catchUp = Effect.fnUntraced(function* () {
   const candidates = candidatesOf(before, areas);
   const model = settings.heal?.decisions;
 
+  // Without a model, an area's topic can't narrow it, so say so
+  const unjudged = areas.filter(
+    (area) => area.about !== undefined && area.paths === undefined,
+  );
+
+  if (model === undefined && unjudged.length > 0)
+    yield* RunLog.warn(
+      `No heal.decisions model to check ${unjudged.map((area) => area.name).join(", ")} against its topic, so everything found goes in`,
+    );
+
   const asked = candidates.filter(
     (candidate) =>
       candidate.area.paths !== undefined ||
