@@ -301,6 +301,55 @@ export const attention = UpkeepApi.query("attention", "get", {
 });
 
 /**
+ * The Catch up page from `from` (milliseconds, as a string), or from each
+ * context's mark with an empty key. What it reads moves with the timeline,
+ * the Attention page and runs, so their changes refresh it too.
+ */
+export const catchUp = Atom.family((from: string) =>
+  UpkeepApi.query("catchUp", "get", {
+    query: from === "" ? {} : { from: Number(from) },
+    reactivityKeys: [
+      ...catchUpKey,
+      ...timelineKey,
+      ...attentionKey,
+      ...runsKey,
+    ],
+  }),
+);
+
+/** Mark work, personal or both caught up, as of when the page was put together. */
+export const caughtUp = UpkeepApi.runtime.fn((payload: Api.CaughtUp) =>
+  UpkeepApi.use((client) => client.catchUp.caughtUp({ payload })).pipe(
+    asDefects,
+    Effect.ensuring(Reactivity.invalidate(catchUpKey)),
+  ),
+);
+
+/** Run the catch-up job now, on the worker given, or any that takes it. */
+export const refreshCatchUp = UpkeepApi.runtime.fn((worker: string | null) =>
+  UpkeepApi.use((client) =>
+    client.catchUp.refresh({ payload: { worker } }),
+  ).pipe(
+    asDefects,
+    Effect.ensuring(Reactivity.invalidate([...catchUpKey, ...runsKey])),
+  ),
+);
+
+/** Open an agent on a Catch up section, or one group in it, on the worker given. */
+export const startCatchUpAgent = UpkeepApi.runtime.fn(
+  (payload: {
+    readonly worker: string;
+    readonly section: string;
+    readonly key: string | null;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.attention.command({
+        payload: { kind: "catch-up-agent", ...payload, prompt: null },
+      }),
+    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
+);
+
+/**
  * Opening the Attention page: note the visit, so Since you last looked
  * starts at the one before, then queue a collection when the last is old.
  */
@@ -1088,6 +1137,7 @@ export const releaseAgent = UpkeepApi.runtime.fn(
 export type Route = Data.TaggedEnum<{
   Inbox: {};
   Activity: {};
+  CatchUp: {};
   Attention: {};
   Skills: {};
   Releases: {};
@@ -1112,6 +1162,8 @@ const runsPattern = new URLPattern({ pathname: "/runs{/}?" });
 const reposPattern = new URLPattern({ pathname: "/repos{/}?" });
 
 const attentionPattern = new URLPattern({ pathname: "/attention{/}?" });
+
+const catchUpPattern = new URLPattern({ pathname: "/catch-up{/}?" });
 
 const activityPattern = new URLPattern({ pathname: "/activity{/}?" });
 
@@ -1141,6 +1193,8 @@ const parseRoute = (): Route => {
   if (reposPattern.test({ pathname: path })) return Route.Repos();
 
   if (attentionPattern.test({ pathname: path })) return Route.Attention();
+
+  if (catchUpPattern.test({ pathname: path })) return Route.CatchUp();
 
   if (activityPattern.test({ pathname: path })) return Route.Activity();
 
@@ -1282,6 +1336,8 @@ export const runsHref = "runs";
 export const reposHref = "repos";
 
 export const attentionHref = "attention";
+
+export const catchUpHref = "catch-up";
 
 export const activityHref = "activity";
 

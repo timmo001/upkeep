@@ -916,6 +916,7 @@ upkeep notes keep <note>
 | `change`            | On request       | Has one agent make a change you asked for across several repositories in one session, checking and pushing each on its own. Never healed. See [Changes](#changes).                                                                                                                                                                                                                                                                                                         |
 | `attention`         | Every 15 minutes | Reads the open pull requests, issues and notifications that involve you, the open ones on tracked repositories and the worker's own searches, with GitHub's signals for each, for the Attention page. See [Attention](#attention).                                                                                                                                                                                                                                         |
 | `timeline`          | Every 15 minutes | Reads the events of each tracked repository and your own, and the timelines of your issues and pull requests elsewhere that changed, for the Activity page. Each read is conditional, so what hasn't changed costs nothing. See [Dashboard](#dashboard).                                                                                                                                                                                                                   |
+| `catch-up`          | Weekdays 08:00   | Sorts what changed since you last caught up into areas, checking items against an area's paths or topic, and has an agent write up each section, for the Catch up page. Refresh runs it too. See [Catch up](#catch-up).                                                                                                                                                                                                                                                    |
 | `attention-context` | Every 3 hours    | Asks an agent for a note on each Attention item that changed, a follow-up on groups whose items went, and what to do about your comments. A comment also queues it. See [Attention](#attention).                                                                                                                                                                                                                                                                           |
 | `command`           | On request       | Does one thing the dashboard asks, such as mark a notification read. A failed command shows on its run and is never healed.                                                                                                                                                                                                                                                                                                                                                |
 | `dotfiles`          | Hourly           | Pulls the dotfiles on every worker, rebuilds `dot` and stows them. See [Machines](#machines).                                                                                                                                                                                                                                                                                                                                                                              |
@@ -1452,6 +1453,86 @@ checkout an agent from the Attention page would start in:
     "resume": {
       "command": ["open-pane", "{directory}", "opencode2 --session {session}"]
     }
+  }
+}
+```
+
+### Catch up
+
+The Catch up page, at `/catch-up`, shows what changed in your repositories
+since you last caught up, leaving out what you did yourself. Others reacting
+to your work, such as a review on your pull request, still shows. It's laid
+out like a report, in the order to read it:
+
+- **The write-up:** a headline and a paragraph for each section, which the
+  `catch-up` job has an agent write, with when it was written and how many
+  changes came in since. The one before it is folded underneath.
+- **Needs doing now,** whatever you're working on: a default branch's CI going
+  red, another job failing for a repository, a revert, a review asked of you,
+  and a review on your pull request. A pull request others in a stack wait on
+  comes first, then those in `priorityRepos`, then the newest.
+- **Each area,** those of what you're working on now first, as the attention
+  job's `workTime` check says, then the rest. Each item is a card with its
+  state, who did what and when.
+- **Everything else** and **Dependencies,** folded. Dependency updates go to
+  Dependencies whoever made them. What Upkeep pushed itself folds into one
+  line per repository, with its runs.
+
+Work and personal are caught up apart: **Caught up** marks both, and its menu
+marks one. It marks them as of when the page was put together, so anything
+that came in while you read it still shows next time. Before the first mark, a
+context starts a week back. **This week** and **Pick a day** look further back
+without marking anything. **Refresh** runs the `catch-up` job on the machine
+the page is open on. Every item and section has the agent button, which
+starts an agent on it through the worker's `attention.launch`, briefed with
+the write-up and what happened.
+
+Areas come from the `catchUp` settings. An area covers its `repos`, narrowed
+to items with one of its `labels`. One with `paths` keeps only pull requests
+touching one of them, and one with `about` keeps what the decision model in
+`heal.decisions` thinks is about it, at `min` or over (0.5 by default). The
+job checks those on each run, newest first and at most 40 a run, and each
+item only once. Until it has, an item shows in the area marked as not checked
+yet. `searches` add their hits to the area wherever they are, with `{since}`
+replaced by the earlier mark's date.
+
+Personal repositories with no area of their own are grouped by what uses
+what, as the `bump` job finds when it rolls a release out. A repository used
+by `hubAt` others or more (8 by default), such as a dotfiles or tooling
+repository, stays an area of its own rather than joining everything
+together. Each group is named after the repository most of it uses.
+
+`agent` is the model that writes it up, best a quick one, or else
+`attention.agent`. A worker with neither never takes a catch-up run. The
+`catch-up` job runs at 08:00 on weekdays: `schedule` set to `first` takes it,
+and `fallback` takes it once it has waited 15 minutes, so it's written even
+when the first machine is off. A worker with an agent and no `schedule` only
+runs it when Refresh asks it to.
+
+```json
+{
+  "catchUp": {
+    "areas": [
+      {
+        "name": "Frontend AI",
+        "context": "work",
+        "repos": ["some-org/frontend"],
+        "labels": ["ai"],
+        "searches": ["repo:some-org/core label:ai updated:>={since}"],
+        "about": "the AI features: conversation agents and AI tasks",
+        "min": 0.6
+      },
+      {
+        "name": "Editor",
+        "context": "work",
+        "repos": ["some-org/frontend"],
+        "paths": ["src/panels/editor/"]
+      }
+    ],
+    "priorityRepos": ["some-org/frontend", "some-org/core"],
+    "hubAt": 8,
+    "agent": { "model": "provider/quick-model" },
+    "schedule": "first"
   }
 }
 ```

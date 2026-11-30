@@ -653,6 +653,127 @@ export const releaseAgent = Effect.fnUntraced(function* (
   yield* summary(`Started an agent to prepare ${repo}'s release`);
 });
 
+/**
+ * The brief for a Catch up section, or one group in it: what to do, the
+ * write-up's paragraph on it, then each group and what happened on it.
+ */
+export const catchUpBrief = (
+  page: Domain.CatchUp,
+  section: Domain.CatchUpSection,
+  groups: ReadonlyArray<Domain.CatchUpGroup>,
+  prompt: string | null,
+) => {
+  const paragraph = page.writes[0]?.paragraphs.find(
+    (each) => each.section === section.id,
+  )?.text;
+
+  const title =
+    groups.length === 1
+      ? (groups[0]?.subject?.title ??
+        groups[0]?.items[0]?.title ??
+        section.title)
+      : section.title;
+
+  return [
+    `# ${title}`,
+    "",
+    prompt ??
+      "Catch me up on this: read what changed, say what it means for my work and whether anything needs doing, and tell me what you'd do before changing anything.",
+    "",
+    `This brief comes from Upkeep's Catch up page, the ${section.title} section: what other people and tools changed since I last caught up. For a pull request, check out its branch with \`gh pr checkout\` before looking at its code.`,
+    ...(paragraph === undefined
+      ? []
+      : ["", "The write-up said:", "", paragraph]),
+    "",
+    ...groups.flatMap((group) => {
+      const subject = group.subject;
+      const url = subject?.url ?? group.items[0]?.url ?? "";
+
+      return [
+        `## ${subject === null ? (group.items[0]?.title ?? group.key) : `${group.repo}#${subject.number} ${subject.title}`}`,
+        "",
+        `${url}${subject === null ? "" : ` (${subject.state})`}`,
+        ...group.items.map(
+          (item) =>
+            `- ${new Date(item.at).toISOString().slice(0, 16)} ${item.action}${item.actor === null ? "" : ` by ${item.actor}`}: ${item.title}`,
+        ),
+        "",
+      ];
+    }),
+  ].join("\n");
+};
+
+/**
+ * The catch-up-agent command: open an agent on a Catch up section, or one
+ * group in it, briefed with the write-up and what happened, in the first
+ * group's repository.
+ */
+export const catchUpAgent = Effect.fnUntraced(function* (
+  command: Extract<Domain.Command, { readonly kind: "catch-up-agent" }>,
+) {
+  const settings = yield* Settings.load();
+  const setup = settings.attention?.launch;
+
+  if (setup === undefined)
+    return yield* new LaunchFailed({
+      message: "This worker has no attention.launch in its settings",
+    });
+
+  const reporter = yield* Reporter;
+  const page = yield* reporter.catchUpPage();
+  const section = page.sections.find((each) => each.id === command.section);
+
+  const groups =
+    section === undefined
+      ? []
+      : command.key === null
+        ? section.groups
+        : section.groups.filter((group) => group.key === command.key);
+
+  const [first] = groups;
+
+  if (section === undefined || first === undefined)
+    return yield* new LaunchFailed({
+      message: "Nothing to start an agent on: it's no longer on the page",
+    });
+
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const repo = first.repo;
+
+  const title =
+    command.key === null
+      ? section.title
+      : (first.subject?.title ?? first.items[0]?.title ?? section.title);
+
+  const listed = yield* Names.find(repo);
+  const directory = yield* directoryFor(repo, setup.directory, listed);
+  const briefs = `${yield* cacheRoot}/briefs`;
+  const file = path.join(briefs, `${Date.now()}.md`);
+
+  yield* fs.makeDirectory(briefs, { recursive: true });
+  yield* fs.writeFileString(
+    file,
+    catchUpBrief(page, section, groups, command.prompt),
+  );
+
+  const fill = (arg: string) =>
+    arg
+      .replaceAll("{brief}", file)
+      .replaceAll("{directory}", directory)
+      .replaceAll("{repo}", repo)
+      .replaceAll("{name}", Names.nameOf(repo, listed))
+      .replaceAll("{title}", title);
+
+  const [program = "", ...args] = setup.command.map(fill);
+
+  yield* RunLog.info(
+    `Wrote the brief to ${file}, starting the agent in ${directory}`,
+  );
+  yield* run(program, args, { cwd: directory, trusted: "" });
+  yield* summary(`Started an agent on ${title} in ${repo}`);
+});
+
 const KnownSession = Schema.Struct({
   data: Schema.Struct({
     title: Schema.optional(Schema.String),
