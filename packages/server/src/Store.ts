@@ -6499,6 +6499,7 @@ export class Store extends Context.Service<
         from,
         rules: rulesRow?.rules ?? null,
         groups,
+        login: state?.login ?? "",
         placements: placements.map(({ keep, ...placement }) => ({
           ...placement,
           keep: keep !== 0,

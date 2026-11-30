@@ -6,6 +6,7 @@
 import type { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
 import {
+  hitsOf,
   needsNow,
   personalAreas,
   placeGroup,
@@ -17,13 +18,14 @@ const subject = (
   number: number,
   title: string,
   labels: ReadonlyArray<string> = [],
+  author = "someone",
 ): Domain.TimelineSubject => ({
   key: `${repo}#${number}`,
   kind: "pull_request",
   number,
   title,
   state: "merged",
-  author: "someone",
+  author,
   url: `https://github.com/${repo}/pull/${number}`,
   labels,
 });
@@ -160,6 +162,29 @@ test("a checked area shows what it hasn't checked yet, and passes on what it lef
   expect(dropped.get("ai")).toBe(1);
 });
 
+test("a search hit shows on its own unless it's yours or the timeline has it", () => {
+  const hit = (number: number, author: string) => {
+    const about = subject("org/core", number, "A change", [], author);
+
+    return {
+      key: about.key,
+      area: "area:ai",
+      keep: true,
+      why: "found",
+      subject: about,
+      at: 1000,
+    };
+  };
+
+  expect(
+    hitsOf(
+      [hit(1, "peer"), hit(2, "Me"), hit(3, "peer")],
+      new Set(["org/core#3"]),
+      "me",
+    ).map((group) => group.key),
+  ).toEqual(["org/core#1"]);
+});
+
 test("dependency updates go to Dependencies, whoever made them", () => {
   const areas = [area("frontend", ["org/frontend"])];
 
@@ -221,6 +246,7 @@ test("what others in a stack wait on comes first, then the priority repositories
       hubAt: 8,
     },
     groups: [],
+    login: "me",
     placements: [],
     consumers: [],
     tracked: [],

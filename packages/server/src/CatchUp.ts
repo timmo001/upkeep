@@ -33,6 +33,8 @@ export interface CatchUpInput {
   readonly rules: Domain.CatchUpRules | null;
   /** Timeline groups since the earlier `from`, with only others' items. */
   readonly groups: ReadonlyArray<Domain.TimelineGroup>;
+  /** The login the timeline job reads as, which tells yours apart. */
+  readonly login: string;
   readonly placements: ReadonlyArray<Domain.CatchUpPlacement>;
   readonly consumers: ReadonlyArray<{
     readonly repo: string;
@@ -244,14 +246,21 @@ export const placeGroup = (
   return { section: "other" };
 };
 
-/** Search hits the timeline doesn't have, as groups of their own. */
-const hitsOf = (
+/**
+ * Search hits the timeline doesn't have, as groups of their own. Your own
+ * are left out: when someone else acted on one, the timeline has it already.
+ */
+export const hitsOf = (
   placements: ReadonlyArray<Domain.CatchUpPlacement>,
   known: ReadonlySet<string>,
+  login: string,
 ) => [
   ...new Map(
     placements.flatMap((placement) =>
-      placement.subject === null || !placement.keep || known.has(placement.key)
+      placement.subject === null ||
+      !placement.keep ||
+      known.has(placement.key) ||
+      lower(placement.subject.author ?? "") === lower(login)
         ? []
         : [
             [
@@ -434,25 +443,25 @@ export const catchUpPage = (input: CatchUpInput): Domain.CatchUp => {
   const known = new Set(input.groups.map((group) => group.key));
 
   // Each group keeps only what happened since its context's start
-  const groups = [...input.groups, ...hitsOf(input.placements, known)].flatMap(
-    (group) => {
-      const from = fromOf(repoOf(group));
-      const items = group.items.filter((item) => item.at >= from);
+  const groups = [
+    ...input.groups,
+    ...hitsOf(input.placements, known, input.login),
+  ].flatMap((group) => {
+    const from = fromOf(repoOf(group));
+    const items = group.items.filter((item) => item.at >= from);
 
-      return group.lastAt < from ||
-        (group.items.length > 0 && items.length === 0)
-        ? []
-        : [
-            {
-              key: group.key,
-              subject: group.subject,
-              lastAt: group.lastAt,
-              items,
-              more: group.more,
-            },
-          ];
-    },
-  );
+    return group.lastAt < from || (group.items.length > 0 && items.length === 0)
+      ? []
+      : [
+          {
+            key: group.key,
+            subject: group.subject,
+            lastAt: group.lastAt,
+            items,
+            more: group.more,
+          },
+        ];
+  });
 
   const dropped = new Map<string, number>();
   const bySection = new Map<string, Array<Domain.CatchUpGroup>>();
