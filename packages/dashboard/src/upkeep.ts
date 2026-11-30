@@ -69,6 +69,8 @@ const inboxKey = ["inbox"];
 
 const attentionKey = ["attention"];
 
+const catchUpKey = ["catch-up"];
+
 const skillsKey = ["skills"];
 
 const workersKey = ["workers"];
@@ -704,6 +706,8 @@ const touched = (change: Domain.StateChange) => {
       return inboxKey;
     case "attention":
       return attentionKey;
+    case "catch-up":
+      return catchUpKey;
     case "skills":
       return skillsKey;
     case "workers":
@@ -723,6 +727,7 @@ const everything = [
   ...runsKey,
   ...inboxKey,
   ...attentionKey,
+  ...catchUpKey,
   ...skillsKey,
   ...workersKey,
   ...themeKey,

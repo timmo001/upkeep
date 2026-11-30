@@ -51,6 +51,7 @@ test("the status counts what needs you, and says when no worker is live", () =>
         agents: [],
         launch: false,
         resume: false,
+        catchUp: null,
       });
 
       expect((yield* status()).health).toBe("ok");
@@ -76,6 +77,7 @@ const setup: Domain.AgentSetup = {
   agents: [],
   launch: false,
   resume: false,
+  catchUp: null,
 };
 
 test("the status says when no live worker runs the jobs", () =>

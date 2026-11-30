@@ -1,0 +1,282 @@
+/**
+ * The Catch up page's rules: which areas there are, where a group goes and
+ * what comes first in Needs doing now. A wrong rule hides something quietly,
+ * so they're checked here rather than through the page.
+ */
+import type { Domain } from "@upkeep/api";
+import { expect, test } from "bun:test";
+import {
+  needsNow,
+  personalAreas,
+  placeGroup,
+  type CatchUpInput,
+} from "./CatchUp";
+
+const subject = (
+  repo: string,
+  number: number,
+  title: string,
+  labels: ReadonlyArray<string> = [],
+): Domain.TimelineSubject => ({
+  key: `${repo}#${number}`,
+  kind: "pull_request",
+  number,
+  title,
+  state: "merged",
+  author: "someone",
+  url: `https://github.com/${repo}/pull/${number}`,
+  labels,
+});
+
+const group = (
+  repo: string,
+  number: number,
+  title: string,
+  options: { labels?: ReadonlyArray<string>; actor?: string } = {},
+): Domain.TimelineGroup => {
+  const about = subject(repo, number, title, options.labels);
+
+  return {
+    key: about.key,
+    subject: about,
+    lastAt: 1000,
+    items: [
+      {
+        id: `pr:${about.key}`,
+        kind: "pull_request",
+        action: "merged",
+        repo,
+        actor: options.actor ?? "someone",
+        at: 1000,
+        title,
+        url: about.url,
+        subject: about,
+      },
+    ],
+    more: 0,
+  };
+};
+
+const area = (
+  id: string,
+  repos: ReadonlyArray<string>,
+  options: Partial<Domain.CatchUpArea> = {},
+): Domain.CatchUpArea => ({
+  id,
+  name: id,
+  context: "work",
+  repos,
+  labels: [],
+  checked: false,
+  ...options,
+});
+
+test("a hub stays an area of its own and doesn't join the repositories it's used by", () => {
+  const areas = personalAreas(
+    ["me/dotfiles", "me/kit", "me/app-a", "me/app-b", "me/lonely"],
+    [
+      { repo: "me/kit", consumer: "me/app-a" },
+      { repo: "me/kit", consumer: "me/app-b" },
+      { repo: "me/dotfiles", consumer: "me/app-a" },
+      { repo: "me/dotfiles", consumer: "me/app-b" },
+      { repo: "me/dotfiles", consumer: "me/kit" },
+      { repo: "me/dotfiles", consumer: "me/lonely" },
+    ],
+    4,
+  );
+
+  expect(areas.map((each) => [each.name, each.repos])).toEqual([
+    ["dotfiles", ["me/dotfiles"]],
+    ["kit", ["me/app-a", "me/app-b", "me/kit"]],
+    ["lonely", ["me/lonely"]],
+  ]);
+});
+
+test("a group goes to the first area whose repository and labels it matches", () => {
+  const areas = [
+    area("ai", ["org/frontend"], { labels: ["AI"] }),
+    area("frontend", ["org/frontend"]),
+  ];
+
+  const dropped = new Map<string, number>();
+
+  expect(
+    placeGroup(
+      group("org/frontend", 1, "Add a prompt", { labels: ["ai"] }),
+      areas,
+      new Map(),
+      dropped,
+    ),
+  ).toEqual({ section: "ai", unchecked: false });
+
+  expect(
+    placeGroup(
+      group("org/frontend", 2, "Fix a card"),
+      areas,
+      new Map(),
+      dropped,
+    ),
+  ).toEqual({ section: "frontend", unchecked: false });
+
+  expect(
+    placeGroup(group("org/other", 3, "Fix a card"), areas, new Map(), dropped),
+  ).toEqual({ section: "other" });
+});
+
+test("a checked area shows what it hasn't checked yet, and passes on what it left out", () => {
+  const areas = [
+    area("ai", ["org/frontend"], { checked: true }),
+    area("frontend", ["org/frontend"]),
+  ];
+
+  const unchecked = group("org/frontend", 1, "Add a prompt");
+  const left = group("org/frontend", 2, "Fix a card");
+  const dropped = new Map<string, number>();
+
+  const placements = new Map([
+    [
+      `${left.key}\u0000ai`,
+      {
+        key: left.key,
+        area: "ai",
+        keep: false,
+        why: "12% about AI",
+        subject: null,
+        at: 1000,
+      },
+    ],
+  ]);
+
+  expect(placeGroup(unchecked, areas, placements, dropped)).toEqual({
+    section: "ai",
+    unchecked: true,
+  });
+
+  expect(placeGroup(left, areas, placements, dropped)).toEqual({
+    section: "frontend",
+    unchecked: false,
+  });
+
+  expect(dropped.get("ai")).toBe(1);
+});
+
+test("dependency updates go to Dependencies, whoever made them", () => {
+  const areas = [area("frontend", ["org/frontend"])];
+
+  expect(
+    placeGroup(
+      group("org/frontend", 1, "Update dependency lit to v4", {
+        actor: "renovate[bot]",
+      }),
+      areas,
+      new Map(),
+      new Map(),
+    ),
+  ).toEqual({ section: "dependencies" });
+
+  expect(
+    placeGroup(
+      group("org/frontend", 2, "chore(deps): bump vite"),
+      areas,
+      new Map(),
+      new Map(),
+    ),
+  ).toEqual({ section: "dependencies" });
+});
+
+test("what others in a stack wait on comes first, then the priority repositories", () => {
+  const item = (url: string, repo: string, changedAt: number) =>
+    ({
+      url,
+      kind: "pull",
+      repo,
+      number: 1,
+      title: url,
+      author: "peer",
+      yours: false,
+      work: true,
+      youActedLast: false,
+      involved: true,
+      activityAt: changedAt,
+      updatedAt: changedAt,
+      signals: [{ kind: "review-requested", detail: null }],
+      labels: [],
+      notification: null,
+      fingerprint: "",
+      section: "needs-you",
+      firstSeen: 0,
+      changedAt,
+      hidden: false,
+      note: null,
+    }) satisfies Domain.AttentionItem;
+
+  const input: CatchUpInput = {
+    now: 5000,
+    marks: { work: 100, personal: 100 },
+    from: { work: 100, personal: 100 },
+    rules: {
+      areas: [],
+      workSites: [],
+      priorityRepos: ["org/core"],
+      hubAt: 8,
+    },
+    groups: [],
+    placements: [],
+    consumers: [],
+    tracked: [],
+    failed: [],
+    changes: [],
+    attention: {
+      items: [
+        item("https://github.com/org/other/pull/1", "org/other", 4000),
+        item("https://github.com/org/core/pull/2", "org/core", 3000),
+        item("https://github.com/org/other/pull/3", "org/other", 2000),
+        item("https://github.com/org/other/pull/4", "org/other", 1000),
+        item("https://github.com/org/other/pull/5", "org/other", 50),
+      ],
+      groups: [
+        {
+          id: "g",
+          name: "Stack",
+          focus: "watching",
+          notes: null,
+          source: "github",
+          createdAt: 0,
+          items: [
+            {
+              url: "https://github.com/org/other/pull/3",
+              source: "github",
+              suggested: false,
+            },
+            {
+              url: "https://github.com/org/other/pull/4",
+              source: "github",
+              suggested: false,
+            },
+          ],
+          waits: [],
+          followUp: null,
+        },
+      ],
+      comments: [],
+      rules: [],
+      changes: [],
+      releases: [],
+      since: null,
+      collectedAt: null,
+      refreshAt: null,
+      workTime: true,
+      staleDays: 14,
+    },
+    ciJob: "ci",
+    writes: [],
+    writing: false,
+  };
+
+  expect(needsNow(input).map((each) => each.url)).toEqual([
+    "https://github.com/org/other/pull/3",
+    "https://github.com/org/other/pull/4",
+    "https://github.com/org/core/pull/2",
+    "https://github.com/org/other/pull/1",
+  ]);
+});

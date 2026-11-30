@@ -774,6 +774,7 @@ const timelineSubject = (
   state,
   author: "you",
   url: `https://github.com/owner/repo/pull/${number}`,
+  labels: [],
 });
 
 test("Activity groups page by their latest item, each once, newest first", () =>
@@ -934,6 +935,56 @@ test("only the worker running a run can report on it", () =>
       yield* store.finish(id, "desktop", "succeeded", null);
 
       expect((yield* store.run(id)).state).toBe("succeeded");
+    }),
+  ));
+
+test("the scheduled catch-up waits for its first worker, and anyone takes one asked for", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const setup = (catchUp: Domain.CatchUpRole | null) => ({
+        decisions: null,
+        agents: [],
+        launch: false,
+        resume: false,
+        catchUp,
+      });
+
+      yield* store.setAgents("desktop", setup("first"));
+      yield* store.setAgents("station", setup("fallback"));
+      yield* store.setAgents("laptop", setup("manual"));
+
+      const scheduled = yield* store.queueRun({
+        job: "catch-up",
+        trigger: "schedule",
+        release: null,
+      });
+
+      // Only just queued, so the fallback leaves it for the first a while
+      expect(Option.isNone(yield* store.claim(["catch-up"], "station"))).toBe(
+        true,
+      );
+      expect(Option.isNone(yield* store.claim(["catch-up"], "laptop"))).toBe(
+        true,
+      );
+      expect(
+        Option.getOrThrow(yield* store.claim(["catch-up"], "desktop")).id,
+      ).toBe(scheduled.id);
+
+      const asked = yield* store.queueRun({
+        job: "catch-up",
+        trigger: "manual",
+        release: null,
+        command: { kind: "catch-up", worker: "laptop" },
+      });
+
+      expect(Option.isNone(yield* store.claim(["catch-up"], "station"))).toBe(
+        true,
+      );
+      expect(
+        Option.getOrThrow(yield* store.claim(["catch-up"], "laptop")).id,
+      ).toBe(asked.id);
     }),
   ));
 

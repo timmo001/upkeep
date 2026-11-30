@@ -103,6 +103,9 @@ export const Issue = Schema.Struct({
   pull_request: Schema.optionalKey(
     Schema.Struct({ merged_at: Schema.NullOr(Schema.String) }),
   ),
+  labels: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ name: Schema.String })),
+  ),
 });
 
 export type Issue = typeof Issue.Type;
@@ -386,6 +389,7 @@ export const subjectOf = (
       : issue.state,
   author: issue.user?.login ?? null,
   url: issue.html_url,
+  labels: (issue.labels ?? []).map((label) => label.name),
 });
 
 /**

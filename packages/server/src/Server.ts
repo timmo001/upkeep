@@ -1922,6 +1922,15 @@ const WorkHandlers = HttpApiBuilder.group(
       attentionPage: () => store.attention().pipe(Effect.orDie),
       attentionContext: ({ payload }) =>
         store.recordContext(payload).pipe(Effect.orDie),
+      catchUpRules: ({ payload }) =>
+        store.recordCatchUpRules(payload).pipe(Effect.orDie),
+      catchUpPlacements: ({ payload }) =>
+        store.recordPlacements(payload.placements).pipe(Effect.orDie),
+      catchUpPage: () => store.catchUp(undefined).pipe(Effect.orDie),
+      catchUpWrite: ({ payload }) =>
+        store.recordCatchUpWrite(payload).pipe(Effect.orDie),
+      consumers: ({ payload }) =>
+        store.recordConsumers(payload).pipe(Effect.orDie),
       skillChanges: () => store.skillChanges().pipe(Effect.orDie),
       skillChange: ({ params }) =>
         store
@@ -1973,6 +1982,12 @@ const WorkHandlers = HttpApiBuilder.group(
   }),
 );
 
+/** The commands that run as a job of their own rather than the command job. */
+const commandJobs: Partial<Record<Domain.Command["kind"], string>> = {
+  change: Catalogue.change.id,
+  "catch-up": Catalogue.catchUp.id,
+};
+
 /** Queue a `skill-*` command as a run of the skill-change job. */
 const queueSkillCommand = (store: Store["Service"], command: Domain.Command) =>
   store
@@ -1990,6 +2005,40 @@ const queueSkillCommand = (store: Store["Service"], command: Domain.Command) =>
       ),
       Effect.orDie,
     );
+
+const CatchUpHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "catchUp",
+  Effect.fn(function* (handlers) {
+    const store = yield* Store;
+
+    return handlers.handleAll({
+      get: ({ query }) => store.catchUp(query.from).pipe(Effect.orDie),
+      caughtUp: ({ payload }) => store.caughtUp(payload).pipe(Effect.orDie),
+      refresh: Effect.fn(function* ({ payload }) {
+        const job = Catalogue.catchUp.id;
+        const [last] = yield* store.runs({ job, limit: 1 }).pipe(Effect.orDie);
+
+        if (last?.state === "queued" || last?.state === "running") return last;
+
+        const run = yield* store
+          .queueRun({
+            job,
+            trigger: "manual",
+            release: null,
+            command: { kind: "catch-up", worker: payload.worker },
+          })
+          .pipe(Effect.orDie);
+
+        yield* Effect.logInfo("Queued catch-up").pipe(
+          Effect.annotateLogs({ run: run.id, worker: payload.worker ?? "" }),
+        );
+
+        return run;
+      }),
+    });
+  }),
+);
 
 const AttentionHandlers = HttpApiBuilder.group(
   Api.Api,
@@ -2027,10 +2076,7 @@ const AttentionHandlers = HttpApiBuilder.group(
           ? queueSkillCommand(store, payload)
           : store
               .queueRun({
-                job:
-                  payload.kind === "change"
-                    ? Catalogue.change.id
-                    : Catalogue.command.id,
+                job: commandJobs[payload.kind] ?? Catalogue.command.id,
                 trigger: "manual",
                 release: null,
                 command: payload,
@@ -2458,6 +2504,7 @@ const apiRoutes = (
       StatusHandlers,
       InboxHandlers,
       AttentionHandlers,
+      CatchUpHandlers,
       WorkHandlers,
       ReposHandlers,
       SkillsHandlers,

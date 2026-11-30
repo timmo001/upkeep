@@ -171,6 +171,10 @@ export const TimelineSubject = Schema.Struct({
   state: Schema.Literals(["open", "closed", "merged"]),
   author: Schema.NullOr(Schema.String),
   url: Schema.String,
+  /** Its labels' names; empty from a worker older than labels. */
+  labels: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
+  ),
 });
 
 export interface TimelineSubject extends Schema.Schema.Type<
@@ -454,11 +458,16 @@ export const Agent = Schema.Struct({
 
 export interface Agent extends Schema.Schema.Type<typeof Agent> {}
 
+/** Which catch-up runs a worker takes, as its `catchUp.schedule` says. */
+export const CatchUpRole = Schema.Literals(["first", "fallback", "manual"]);
+
+export type CatchUpRole = typeof CatchUpRole.Type;
+
 /**
  * The agents a worker is set up with: where its heal decisions are made, as
  * `provider/model`, or null without a decision model, and its fix agents.
- * The first agent is the default and writes summaries; the last takes the
- * heals the decision model isn't sure about.
+ * The first agent is the default; the last takes the heals the decision
+ * model isn't sure about.
  */
 export const AgentSetup = Schema.Struct({
   decisions: Schema.NullOr(Schema.String),
@@ -476,6 +485,15 @@ export const AgentSetup = Schema.Struct({
    */
   resume: Schema.Boolean.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(false)),
+  ),
+  /**
+   * Which catch-up runs it takes: the scheduled one `first`, the scheduled
+   * one once the first has had 15 minutes as the `fallback`, or only those
+   * asked of it (`manual`). Null without a model to write one up; older
+   * workers don't say.
+   */
+  catchUp: Schema.NullOr(CatchUpRole).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
 });
 
@@ -1071,8 +1089,8 @@ export type ScheduleWhen = typeof ScheduleWhen.Type;
  * `release-agent` opens an agent to prepare a release on the worker named,
  * and the `schedule-*` commands change the schedules on an agent's session.
  * The `skill-*` commands run as the `skill-change` job instead, `change` as
- * the `change` job, and `machine` names the worker a machine job's run is
- * for.
+ * the `change` job and `catch-up` as the `catch-up` job, and `machine` names
+ * the worker a machine job's run is for.
  */
 export const Command = Schema.Union([
   Schema.Struct({
@@ -1216,6 +1234,26 @@ export const Command = Schema.Union([
       Schema.isMinLength(1),
       Schema.isMaxLength(4000),
     ),
+  }),
+  /**
+   * Run the catch-up job now, on the worker named, or on any worker that
+   * takes it with null. It runs as the `catch-up` job.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("catch-up"),
+    worker: Schema.NullOr(Schema.String),
+  }),
+  /**
+   * Open an agent on a Catch up section, or one group in it with `key`, on
+   * the worker named, through its `attention.launch`, with the section's
+   * write-up and what happened as the brief.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("catch-up-agent"),
+    worker: Schema.String,
+    section: Schema.String,
+    key: Schema.NullOr(Schema.String),
+    prompt: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4000))),
   }),
 ]);
 
@@ -1624,13 +1662,15 @@ export interface RunSchedules extends Schema.Schema.Type<typeof RunSchedules> {}
  * jobs, `log` a run's log, `inbox` the inbox and tracked repositories,
  * `workers` what the workers last said they're set up with, `theme` the
  * desktop's Omarchy theme, `releases` the Releases page, `timeline` the
- * Activity page and `schedules` the schedules on agents' sessions.
+ * Activity page, `schedules` the schedules on agents' sessions and
+ * `catch-up` what the Catch up page keeps of its own.
  */
 export const Topic = Schema.Literals([
   "runs",
   "log",
   "inbox",
   "attention",
+  "catch-up",
   "skills",
   "workers",
   "theme",
@@ -2073,3 +2113,218 @@ export const Attention = Schema.Struct({
 });
 
 export interface Attention extends Schema.Schema.Type<typeof Attention> {}
+
+/**
+ * Whether a URL is on one of these sites: `host/path` matches that path and
+ * anything under it, `*.host` any subdomain of it.
+ */
+export const onSite = (url: string, sites: ReadonlyArray<string>) => {
+  const bare = url.replace(/^https?:\/\//, "").toLowerCase();
+  const host = bare.split("/")[0] ?? "";
+
+  return sites.some((site) => {
+    const pattern = site.toLowerCase();
+
+    if (pattern.startsWith("*.")) {
+      const domain = pattern.slice(2);
+
+      return host === domain || host.endsWith(`.${domain}`);
+    }
+
+    return (
+      bare === pattern ||
+      bare.startsWith(`${pattern}/`) ||
+      bare.startsWith(`${pattern}#`) ||
+      bare.startsWith(`${pattern}?`)
+    );
+  });
+};
+
+/** Which side of your life a Catch up area or section is on. */
+export const CatchUpContext = Schema.Literals(["work", "personal"]);
+
+export type CatchUpContext = typeof CatchUpContext.Type;
+
+/**
+ * An area as a worker's settings describe it. `checked` says its items need
+ * the worker's placement, from their files or the decision model, before
+ * they count as in.
+ */
+export const CatchUpAreaRule = Schema.Struct({
+  name: Schema.String,
+  context: CatchUpContext,
+  repos: Schema.Array(RepoName),
+  labels: Schema.Array(Schema.String),
+  checked: Schema.Boolean,
+});
+
+export interface CatchUpAreaRule extends Schema.Schema.Type<
+  typeof CatchUpAreaRule
+> {}
+
+/** What the catch-up job sends, so the server sorts live items between runs. */
+export const CatchUpRules = Schema.Struct({
+  areas: Schema.Array(CatchUpAreaRule),
+  /** Sites whose items are work, as `attention.work` gives them. */
+  workSites: Schema.Array(Schema.String),
+  /** Repositories whose reviews come first in Needs doing now. */
+  priorityRepos: Schema.Array(RepoName),
+  /** How many repositories use a repository before it's an area of its own. */
+  hubAt: Schema.Int,
+});
+
+export interface CatchUpRules extends Schema.Schema.Type<typeof CatchUpRules> {}
+
+/** An area as the server resolved it, from settings or what uses what. */
+export const CatchUpArea = Schema.Struct({
+  /** `area:<name>` from settings, or `uses:<repo>` from the consumer graph. */
+  id: Schema.String,
+  name: Schema.String,
+  context: CatchUpContext,
+  repos: Schema.Array(RepoName),
+  labels: Schema.Array(Schema.String),
+  checked: Schema.Boolean,
+});
+
+export interface CatchUpArea extends Schema.Schema.Type<typeof CatchUpArea> {}
+
+/**
+ * The worker's call on whether one group belongs in one area, from its files
+ * or the decision model. A search hit the timeline doesn't have carries its
+ * own `subject`, which is all the page shows of it.
+ */
+export const CatchUpPlacement = Schema.Struct({
+  /** The timeline group's key, or a search hit's `owner/repo#123`. */
+  key: Schema.String,
+  /** The area's ID. */
+  area: Schema.String,
+  keep: Schema.Boolean,
+  /** Such as `touches src/panels/ai` or `73% about AI tasks`. */
+  why: Schema.String,
+  subject: Schema.NullOr(TimelineSubject),
+  at: Schema.Finite,
+});
+
+export interface CatchUpPlacement extends Schema.Schema.Type<
+  typeof CatchUpPlacement
+> {}
+
+/** Something in Needs doing now. */
+export const CatchUpNowKind = Schema.Literals([
+  "ci-red",
+  "revert",
+  "job-failed",
+  "review-requested",
+  "review-received",
+]);
+
+export type CatchUpNowKind = typeof CatchUpNowKind.Type;
+
+export const CatchUpNow = Schema.Struct({
+  kind: CatchUpNowKind,
+  title: Schema.String,
+  repo: RepoName,
+  url: Schema.String,
+  at: Schema.Finite,
+  /** Such as `changes requested` or the failed job's name. */
+  detail: Schema.NullOr(Schema.String),
+  /** The run behind it, for a failure. */
+  run: Schema.NullOr(Schema.String),
+  /** Others in its stack wait on it. */
+  stack: Schema.Boolean,
+  /** In one of the priority repositories. */
+  priority: Schema.Boolean,
+});
+
+export interface CatchUpNow extends Schema.Schema.Type<typeof CatchUpNow> {}
+
+/** An issue or pull request, or a lone item, as a Catch up section lists it. */
+export const CatchUpGroup = Schema.Struct({
+  ...TimelineGroup.fields,
+  repo: RepoName,
+  /** In a checked area, with no placement from the worker yet. */
+  unchecked: Schema.Boolean,
+});
+
+export interface CatchUpGroup extends Schema.Schema.Type<typeof CatchUpGroup> {}
+
+/** What Upkeep itself changed in a repository, as one folded line. */
+export const CatchUpAutomation = Schema.Struct({
+  repo: RepoName,
+  count: Schema.Int,
+  runs: Schema.Array(Schema.String),
+});
+
+export interface CatchUpAutomation extends Schema.Schema.Type<
+  typeof CatchUpAutomation
+> {}
+
+export const CatchUpSection = Schema.Struct({
+  /** The area's ID, `other` or `dependencies`. */
+  id: Schema.String,
+  title: Schema.String,
+  /** Null for Everything else and Dependencies, which take both. */
+  context: Schema.NullOr(CatchUpContext),
+  kind: Schema.Literals(["area", "other", "dependencies"]),
+  groups: Schema.Array(CatchUpGroup),
+  automation: Schema.Array(CatchUpAutomation),
+  /** Groups the worker's placements left out of this area. */
+  dropped: Schema.Int,
+});
+
+export interface CatchUpSection extends Schema.Schema.Type<
+  typeof CatchUpSection
+> {}
+
+/** One section's paragraph in a write-up. */
+export const CatchUpParagraph = Schema.Struct({
+  section: Schema.String,
+  text: Schema.String,
+});
+
+export interface CatchUpParagraph extends Schema.Schema.Type<
+  typeof CatchUpParagraph
+> {}
+
+/** A write-up the catch-up job asked an agent for. */
+export const CatchUpWrite = Schema.Struct({
+  run: Schema.String,
+  at: Schema.Finite,
+  /** What it covered, from the earlier of the two marks to when it ran. */
+  from: Schema.Finite,
+  to: Schema.Finite,
+  /** The model and variant that wrote it, as `provider/model#variant`. */
+  model: Schema.String,
+  headline: Schema.String,
+  paragraphs: Schema.Array(CatchUpParagraph),
+});
+
+export interface CatchUpWrite extends Schema.Schema.Type<typeof CatchUpWrite> {}
+
+/**
+ * The Catch up page: what changed since you last caught up, not by you, as
+ * Needs doing now and then sections in the order to read them.
+ */
+export const CatchUp = Schema.Struct({
+  /** When each context was last caught up, or null before the first time. */
+  marks: Schema.Struct({
+    work: Schema.NullOr(Schema.Finite),
+    personal: Schema.NullOr(Schema.Finite),
+  }),
+  /** Where each context's items start: its mark, a picked date, or a week back. */
+  from: Schema.Struct({ work: Schema.Finite, personal: Schema.Finite }),
+  /** Whether it's work time, as a worker last said, or null when unknown. */
+  workTime: Schema.NullOr(Schema.Boolean),
+  now: Schema.Array(CatchUpNow),
+  sections: Schema.Array(CatchUpSection),
+  /** The newest write-up first, then the one before it. */
+  writes: Schema.Array(CatchUpWrite),
+  /** A catch-up run is waiting or running. */
+  writing: Schema.Boolean,
+  /** No worker has sent its rules yet, so nothing is sorted into areas. */
+  unsorted: Schema.Boolean,
+  /** When it was put together, which Caught up marks, so later items stay. */
+  at: Schema.Finite,
+});
+
+export interface CatchUp extends Schema.Schema.Type<typeof CatchUp> {}

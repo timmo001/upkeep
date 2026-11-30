@@ -26,6 +26,10 @@ import {
   AttentionGroup as AttentionGroupSchema,
   AttentionRelation,
   AttentionWait,
+  CatchUp,
+  CatchUpPlacement,
+  CatchUpRules,
+  CatchUpWrite,
   Change,
   Command,
   DesktopTheme,
@@ -131,7 +135,7 @@ export class RepoNotScopable extends Schema.TaggedError<RepoNotScopable>()(
  * the server refuses older workers before handing them a run rather than
  * leaving it stranded until the lost-run sweep.
  */
-export const protocol = 6;
+export const protocol = 7;
 
 /** A worker claimed work with an older protocol than the server's. */
 export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
@@ -490,10 +494,7 @@ export const maxTimelineGroups = 100;
 /** How many days the Activity page keeps. */
 export const timelineDays = 90;
 
-/**
- * How many days of read entries the inbox shows by default, for the
- * dashboard and the summary job alike.
- */
+/** How many days of read entries the inbox shows by default. */
 export const inboxDays = 7;
 
 /** The most attention items one collection carries. */
@@ -501,6 +502,47 @@ export const maxAttention = 2000;
 
 /** How old the attention job's last run is before a refresh runs it again. */
 export const attentionRefreshMs = 5 * 60_000;
+
+/**
+ * How long a scheduled catch-up run waits for its first worker before the
+ * fallback takes it.
+ */
+export const catchUpFallbackMs = 15 * 60_000;
+
+/** How far back the Catch up page reaches before a context's first mark. */
+export const catchUpFirstDays = 7;
+
+/** The most placements one catch-up run sends. */
+export const maxPlacements = 2000;
+
+/** What the catch-up job sends of its placements. */
+export const CatchUpPlacements = Schema.Struct({
+  placements: Schema.Array(CatchUpPlacement).pipe(
+    Schema.check(Schema.isMaxLength(maxPlacements)),
+  ),
+});
+
+export interface CatchUpPlacements extends Schema.Schema.Type<
+  typeof CatchUpPlacements
+> {}
+
+/** The repositories that use a repository, as a bump found them. */
+export const RepoConsumers = Schema.Struct({
+  repo: RepoName,
+  consumers: Schema.Array(RepoName),
+});
+
+export interface RepoConsumers extends Schema.Schema.Type<
+  typeof RepoConsumers
+> {}
+
+/** Which contexts Caught up marks, and when the page it was pressed on was put together. */
+export const CaughtUp = Schema.Struct({
+  contexts: Schema.Literals(["work", "personal", "both"]),
+  at: Schema.Finite,
+});
+
+export interface CaughtUp extends Schema.Schema.Type<typeof CaughtUp> {}
 
 /**
  * What the attention job found: every item in scope. With `complete`, any
@@ -878,6 +920,41 @@ export class InboxGroup extends HttpApiGroup.make("inbox")
       title: "Inbox",
       description:
         "What changed in the tracked repositories and what needs a person, grouped by change",
+    }),
+  ) {}
+
+export class CatchUpGroup extends HttpApiGroup.make("catchUp")
+  .add(
+    /**
+     * What changed since you last caught up, not by you. Without `from`, each
+     * context starts at its mark, or a week back before its first; with it,
+     * both start there.
+     */
+    HttpApiEndpoint.get("get", "/", {
+      query: { from: Schema.optional(Schema.FiniteFromString) },
+      success: CatchUp,
+    }),
+    /** Mark work, personal or both caught up as of when the page was put together. */
+    HttpApiEndpoint.post("caughtUp", "/caught-up", {
+      payload: CaughtUp,
+      success: HttpApiSchema.NoContent,
+    }),
+    /**
+     * Run the catch-up job now, on the worker named, or any that takes it
+     * with null. One already waiting or running is returned instead.
+     */
+    HttpApiEndpoint.post("refresh", "/refresh", {
+      payload: Schema.Struct({ worker: Schema.NullOr(Schema.String) }),
+      success: Run,
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/catch-up")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Catch up",
+      description:
+        "What changed since you last caught up, sorted into areas and written up",
     }),
   ) {}
 
@@ -1315,6 +1392,36 @@ export class WorkGroup extends HttpApiGroup.make("work")
     /** What the context agent made of the items and groups it was given. */
     HttpApiEndpoint.post("attentionContext", "/attention/context", {
       payload: AttentionContext,
+      success: HttpApiSchema.NoContent,
+    }),
+    /**
+     * The catch-up job's rules, from the worker's settings, which the server
+     * keeps to sort what comes in between its runs.
+     */
+    HttpApiEndpoint.post("catchUpRules", "/catch-up/rules", {
+      payload: CatchUpRules,
+      success: HttpApiSchema.NoContent,
+    }),
+    /** The catch-up job's calls on which groups belong in which areas. */
+    HttpApiEndpoint.post("catchUpPlacements", "/catch-up/placements", {
+      payload: CatchUpPlacements,
+      success: HttpApiSchema.NoContent,
+    }),
+    /** The Catch up page as the dashboard reads it, for the catch-up job. */
+    HttpApiEndpoint.get("catchUpPage", "/catch-up", {
+      success: CatchUp,
+    }),
+    /** A write-up the catch-up job had an agent write. */
+    HttpApiEndpoint.post("catchUpWrite", "/catch-up/writes", {
+      payload: CatchUpWrite,
+      success: HttpApiSchema.NoContent,
+    }),
+    /**
+     * The repositories a bump found using a repository, which replace what
+     * was kept for it. The Catch up page groups personal repositories by them.
+     */
+    HttpApiEndpoint.post("consumers", "/consumers", {
+      payload: RepoConsumers,
       success: HttpApiSchema.NoContent,
     }),
     /**
@@ -1812,6 +1919,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(StatusGroup)
   .add(InboxGroup)
   .add(AttentionGroup)
+  .add(CatchUpGroup)
   .add(WorkGroup)
   .add(ReposGroup)
   .add(SkillsGroup)

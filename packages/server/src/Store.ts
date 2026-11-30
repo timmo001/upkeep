@@ -27,6 +27,7 @@ import {
 import { SecureRandom } from "effect/crypto";
 import { SqlClient, type Statement } from "effect/sql";
 import * as Attention from "./Attention";
+import * as CatchUp from "./CatchUp";
 import * as Entries from "./Entries";
 import * as RunStates from "./RunStates";
 
@@ -1159,6 +1160,53 @@ const migrationSteps = {
       WHERE job = 'summary' AND state IN ('queued', 'running')
     `;
   }),
+  // The Catch up page: when each context was last caught up, the rules and
+  // placements the catch-up job sends, its write-ups, which repositories use
+  // which, as the bump job finds them, and which catch-up runs each worker
+  // takes
+  "0054_catch_up": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE catch_up_marks (
+        context TEXT PRIMARY KEY,
+        at INTEGER NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE TABLE catch_up_rules (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        rules TEXT NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE TABLE catch_up_placements (
+        key TEXT NOT NULL,
+        area TEXT NOT NULL,
+        keep INTEGER NOT NULL,
+        why TEXT NOT NULL,
+        subject TEXT,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (key, area)
+      )
+    `;
+    yield* sql`
+      CREATE TABLE catch_up_writes (
+        run TEXT PRIMARY KEY,
+        at INTEGER NOT NULL,
+        write TEXT NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE TABLE repo_consumers (
+        repo TEXT NOT NULL COLLATE NOCASE,
+        consumer TEXT NOT NULL COLLATE NOCASE,
+        seen_at INTEGER NOT NULL,
+        PRIMARY KEY (repo, consumer)
+      )
+    `;
+    yield* sql`ALTER TABLE worker_agents ADD COLUMN catch_up TEXT`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1607,6 +1655,59 @@ const decodeAgents = Schema.decodeUnknownEffect(
       resume: Schema.Number,
       machine: Schema.NullOr(Schema.fromJsonString(Domain.WorkerMachine)),
     }),
+  ),
+);
+
+/** The most timeline items the Catch up page reads, newest first. */
+const maxCatchUpItems = 5000;
+
+const decodeMarks = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({ context: Domain.CatchUpContext, at: Schema.Finite }),
+  ),
+);
+
+const decodeRules = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({ rules: Schema.fromJsonString(Domain.CatchUpRules) }),
+  ),
+);
+
+const decodePlacements = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      ...Domain.CatchUpPlacement.fields,
+      keep: Schema.Number,
+      subject: Schema.NullOr(Schema.fromJsonString(Domain.TimelineSubject)),
+    }),
+  ),
+);
+
+const decodeFailed = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      job: Schema.String,
+      repo: Schema.NullOr(Schema.String),
+      error: Schema.NullOr(Schema.String),
+      at: Schema.Finite,
+      targets: Schema.NullOr(Schema.String),
+    }),
+  ),
+);
+
+const decodeChanged = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      changes: Schema.fromJsonString(Schema.Array(Domain.Change)),
+    }),
+  ),
+);
+
+const decodeWrites = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({ write: Schema.fromJsonString(Domain.CatchUpWrite) }),
   ),
 );
 
@@ -2507,8 +2608,34 @@ export class Store extends Context.Service<
       readonly who?: Domain.TimelineWho | undefined;
       readonly limit: number;
     }): Effect.Effect<Domain.Timeline, StoreError>;
-    /** Delete the Activity items from before `before`. Returns how many went. */
+    /**
+     * Delete the Activity items, and Catch up placements, from before
+     * `before`. Returns how many items went.
+     */
     pruneTimeline(before: number): Effect.Effect<number, StoreError>;
+    /** Mark work, personal or both caught up as of `at`. */
+    caughtUp(marked: Api.CaughtUp): Effect.Effect<void, StoreError>;
+    /** Keep the catch-up job's rules, replacing the last. */
+    recordCatchUpRules(
+      rules: Domain.CatchUpRules,
+    ): Effect.Effect<void, StoreError>;
+    /** Keep the catch-up job's placements, replacing earlier ones for the same group and area. */
+    recordPlacements(
+      placements: ReadonlyArray<Domain.CatchUpPlacement>,
+    ): Effect.Effect<void, StoreError>;
+    /** Keep a write-up, and only the newest few. */
+    recordCatchUpWrite(
+      write: Domain.CatchUpWrite,
+    ): Effect.Effect<void, StoreError>;
+    /** Replace the repositories kept as using a repository. */
+    recordConsumers(found: Api.RepoConsumers): Effect.Effect<void, StoreError>;
+    /**
+     * The Catch up page, each context from `from` when given, or else from
+     * its mark, or a week back before its first.
+     */
+    catchUp(
+      from: number | undefined,
+    ): Effect.Effect<Domain.CatchUp, StoreError>;
     /** Keep a regression decision from the worker running the run it was made in. */
     recordRegressionDecision(
       id: string,
@@ -3148,6 +3275,16 @@ export class Store extends Context.Service<
               -- A command for one worker waits for that one
               AND coalesce(json_extract(command, '$.worker'), ${worker})
                 = ${worker}
+              -- The scheduled catch-up goes to the first worker, or to the
+              -- fallback once the first has had a while to come on
+              AND (job <> ${Catalogue.catchUp.id} OR trigger <> 'schedule'
+                OR EXISTS (
+                  SELECT 1 FROM worker_agents w
+                  WHERE w.worker = ${worker}
+                    AND (w.catch_up = 'first'
+                      OR (w.catch_up = 'fallback'
+                        AND runs.queued_at <= ${now - Api.catchUpFallbackMs}))
+                ))
             -- What someone asked for goes before what started itself, and a
             -- batch's runs after the rest, so a batch doesn't hold up a lane
             ORDER BY trigger = 'manual' AND batch IS NULL DESC,
@@ -3735,13 +3872,15 @@ export class Store extends Context.Service<
             agents: JSON.stringify(setup.agents),
             launch: setup.launch ? 1 : 0,
             resume: setup.resume ? 1 : 0,
+            catchUp: setup.catchUp,
             machine: stored,
             at: yield* Clock.currentTimeMillis,
           })}
           ON CONFLICT (worker) DO UPDATE
           SET decisions = excluded.decisions, agents = excluded.agents,
             launch = excluded.launch, resume = excluded.resume,
-            machine = excluded.machine, at = excluded.at
+            catch_up = excluded.catch_up, machine = excluded.machine,
+            at = excluded.at
         `;
 
         if (machine === undefined || before?.machine === stored) return 0;
@@ -3780,7 +3919,7 @@ export class Store extends Context.Service<
 
     const agents = Effect.fn("Store.agents")(function* () {
       return yield* sql`
-        SELECT worker, decisions, agents, launch, resume, machine, at
+        SELECT worker, decisions, agents, launch, resume, catch_up, machine, at
         FROM worker_agents ORDER BY worker
       `.pipe(
         Effect.flatMap(decodeAgents),
@@ -6156,7 +6295,238 @@ export class Store extends Context.Service<
         RETURNING id
       `;
 
+      // A placement only matters while its group can still show
+      yield* sql`DELETE FROM catch_up_placements WHERE at < ${before}`;
+
       return rows.length;
+    }, Effect.mapError(storeError));
+
+    const caughtUp = Effect.fn("Store.caughtUp")(function* (
+      marked: Api.CaughtUp,
+    ) {
+      const contexts =
+        marked.contexts === "both" ? ["work", "personal"] : [marked.contexts];
+
+      for (const context of contexts)
+        yield* sql`
+          INSERT INTO catch_up_marks (context, at) VALUES (${context}, ${marked.at})
+          ON CONFLICT (context) DO UPDATE SET at = excluded.at
+        `;
+    }, Effect.mapError(storeError));
+
+    const recordCatchUpRules = Effect.fn("Store.recordCatchUpRules")(function* (
+      rules: Domain.CatchUpRules,
+    ) {
+      yield* sql`
+        INSERT INTO catch_up_rules (id, rules) VALUES (1, ${JSON.stringify(rules)})
+        ON CONFLICT (id) DO UPDATE SET rules = excluded.rules
+      `;
+    }, Effect.mapError(storeError));
+
+    const recordPlacements = Effect.fn("Store.recordPlacements")(
+      function* (placements: ReadonlyArray<Domain.CatchUpPlacement>) {
+        for (const placement of placements)
+          yield* sql`
+            INSERT INTO catch_up_placements ${sql.insert({
+              key: placement.key,
+              area: placement.area,
+              keep: placement.keep ? 1 : 0,
+              why: placement.why,
+              subject:
+                placement.subject === null
+                  ? null
+                  : JSON.stringify(placement.subject),
+              at: placement.at,
+            })}
+            ON CONFLICT (key, area) DO UPDATE
+            SET keep = excluded.keep, why = excluded.why,
+              subject = excluded.subject, at = excluded.at
+          `;
+      },
+      sql.withTransaction,
+      Effect.mapError(storeError),
+    );
+
+    /** The newest write-ups kept, which is plenty for the page's two. */
+    const keptWrites = 10;
+
+    const recordCatchUpWrite = Effect.fn("Store.recordCatchUpWrite")(
+      function* (write: Domain.CatchUpWrite) {
+        yield* sql`
+          INSERT OR REPLACE INTO catch_up_writes (run, at, write)
+          VALUES (${write.run}, ${write.at}, ${JSON.stringify(write)})
+        `;
+        yield* sql`
+          DELETE FROM catch_up_writes WHERE run NOT IN (
+            SELECT run FROM catch_up_writes ORDER BY at DESC LIMIT ${keptWrites}
+          )
+        `;
+      },
+      sql.withTransaction,
+      Effect.mapError(storeError),
+    );
+
+    const recordConsumers = Effect.fn("Store.recordConsumers")(
+      function* (found: Api.RepoConsumers) {
+        const at = yield* Clock.currentTimeMillis;
+
+        yield* sql`DELETE FROM repo_consumers WHERE repo = ${found.repo}`;
+
+        for (const consumer of new Set(found.consumers))
+          yield* sql`
+            INSERT OR IGNORE INTO repo_consumers ${sql.insert({
+              repo: found.repo,
+              consumer,
+              seenAt: at,
+            })}
+          `;
+      },
+      sql.withTransaction,
+      Effect.mapError(storeError),
+    );
+
+    /**
+     * The Catch up page. Each context starts at `from` when given, or else
+     * at its mark, or a week back before its first.
+     */
+    const catchUp = Effect.fn("Store.catchUp")(function* (
+      picked: number | undefined,
+    ) {
+      const now = yield* Clock.currentTimeMillis;
+      const week = now - Api.catchUpFirstDays * 86_400_000;
+
+      const marks = yield* decodeMarks(
+        yield* sql`SELECT context, at FROM catch_up_marks`,
+      );
+
+      const markOf = (context: Domain.CatchUpContext) =>
+        marks.find((mark) => mark.context === context)?.at ?? null;
+
+      const kept = { work: markOf("work"), personal: markOf("personal") };
+
+      const from = {
+        work: picked ?? kept.work ?? week,
+        personal: picked ?? kept.personal ?? week,
+      };
+
+      const earliest = Math.min(from.work, from.personal);
+
+      const [rulesRow] = yield* decodeRules(
+        yield* sql`SELECT rules FROM catch_up_rules WHERE id = 1`,
+      );
+
+      const [state] = yield* sql<{ login: string }>`
+        SELECT login FROM timeline_state WHERE id = 1
+      `;
+
+      // Others' items only: yours are what you already know about
+      const rows = yield* decodeTimelineRows(
+        yield* sql`
+          SELECT id, kind, action, repo, actor, at, title, url, group_key, subject
+          FROM timeline_items
+          WHERE at >= ${earliest}
+            AND (actor IS NULL OR actor <> ${state?.login ?? ""} COLLATE NOCASE)
+          ORDER BY at DESC, id DESC
+          LIMIT ${maxCatchUpItems}
+        `,
+      );
+
+      const byGroup = new Map<string, Array<(typeof rows)[number]>>();
+
+      for (const row of rows)
+        byGroup.set(row.groupKey, [...(byGroup.get(row.groupKey) ?? []), row]);
+
+      const groups = [...byGroup].map(([key, items]): Domain.TimelineGroup => ({
+        key,
+        subject: items[0]?.subject ?? null,
+        lastAt: items[0]?.at ?? 0,
+        items: items.map((row): Domain.TimelineItem => ({
+          id: row.id,
+          kind: row.kind,
+          action: row.action,
+          repo: row.repo,
+          actor: row.actor,
+          at: row.at,
+          title: row.title,
+          url: row.url,
+          subject: row.subject,
+        })),
+        more: 0,
+      }));
+
+      const placements = yield* decodePlacements(
+        yield* sql`SELECT key, area, keep, why, subject, at FROM catch_up_placements`,
+      );
+
+      const consumers = yield* sql<{ repo: string; consumer: string }>`
+        SELECT repo, consumer FROM repo_consumers
+      `;
+
+      const tracked = yield* sql<{ repo: string }>`SELECT repo FROM repos`;
+
+      const failed = yield* decodeFailed(
+        yield* sql`
+          SELECT r.id, r.job, r.repo, r.error, r.queued_at AS at,
+            (SELECT group_concat(h.heal_target) FROM runs h WHERE h.heal_of = r.id)
+              AS targets
+          FROM runs r
+          WHERE ${sql.in("r.state", Domain.failedStates)}
+            AND r.settled_by IS NULL AND r.heal_of IS NULL
+            AND r.queued_at >= ${earliest}
+        `,
+      );
+
+      const changed = yield* decodeChanged(
+        yield* sql`
+          SELECT id, changes FROM runs
+          WHERE queued_at >= ${earliest} AND changes != '[]'
+            AND job <> ${Catalogue.watch.id}
+        `,
+      );
+
+      const writes = yield* decodeWrites(
+        yield* sql`SELECT write FROM catch_up_writes ORDER BY at DESC LIMIT 2`,
+      );
+
+      const [waiting] = yield* sql<{ count: number }>`
+        SELECT count(*) AS count FROM runs
+        WHERE job = ${Catalogue.catchUp.id} AND state IN ('queued', 'running')
+      `;
+
+      return CatchUp.catchUpPage({
+        now,
+        marks: kept,
+        from,
+        rules: rulesRow?.rules ?? null,
+        groups,
+        placements: placements.map(({ keep, ...placement }) => ({
+          ...placement,
+          keep: keep !== 0,
+        })),
+        consumers,
+        tracked: tracked.map((row) => row.repo),
+        failed: failed.flatMap((run) => {
+          const repos =
+            run.repo === null
+              ? (run.targets ?? "")
+                  .split(",")
+                  .filter((each) => each.includes("/"))
+              : [run.repo];
+
+          return repos.map((repo) => ({ ...run, repo }));
+        }),
+        changes: changed.flatMap((run) =>
+          run.changes.map((change) => ({
+            repo: change.repo,
+            run: run.id,
+            at: change.at,
+          })),
+        ),
+        attention: yield* attention(),
+        ciJob: Catalogue.ci.id,
+        writes: writes.map((row) => row.write),
+        writing: (waiting?.count ?? 0) > 0,
+      });
     }, Effect.mapError(storeError));
 
     const recordRegressionDecision = Effect.fn(
@@ -6595,6 +6965,12 @@ export class Store extends Context.Service<
         touchesIf((pruned: number) => pruned > 0, "timeline"),
         pruneTimeline,
       ),
+      caughtUp: announce(touches("catch-up"), caughtUp),
+      recordCatchUpRules: announce(touches("catch-up"), recordCatchUpRules),
+      recordPlacements: announce(touches("catch-up"), recordPlacements),
+      recordCatchUpWrite: announce(touches("catch-up"), recordCatchUpWrite),
+      recordConsumers: announce(touches("catch-up"), recordConsumers),
+      catchUp,
       recordRegressionDecision,
       regressionDecisions,
       regressionDecided,

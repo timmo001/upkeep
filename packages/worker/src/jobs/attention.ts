@@ -8,7 +8,7 @@
  * period costs little.
  */
 import { Api, Graphql } from "@timmo001/effect-gh";
-import type { Domain } from "@upkeep/api";
+import { Domain } from "@upkeep/api";
 import { homedir } from "node:os";
 import { Clock, Effect, Schema } from "effect";
 import { reason } from "../Failure";
@@ -485,32 +485,6 @@ const notificationSignals = (thread: Thread): Array<Domain.Signal> => [
     : []),
 ];
 
-/**
- * Whether a URL is on one of these sites: `host/path` matches that path and
- * anything under it, `*.host` any subdomain of it.
- */
-export const onSite = (url: string, sites: ReadonlyArray<string>) => {
-  const bare = url.replace(/^https?:\/\//, "").toLowerCase();
-  const host = bare.split("/")[0] ?? "";
-
-  return sites.some((site) => {
-    const pattern = site.toLowerCase();
-
-    if (pattern.startsWith("*.")) {
-      const domain = pattern.slice(2);
-
-      return host === domain || host.endsWith(`.${domain}`);
-    }
-
-    return (
-      bare === pattern ||
-      bare.startsWith(`${pattern}/`) ||
-      bare.startsWith(`${pattern}#`) ||
-      bare.startsWith(`${pattern}?`)
-    );
-  });
-};
-
 const Compare = Schema.Struct({
   ahead_by: Schema.Int,
   files: Schema.optionalKey(
@@ -797,8 +771,8 @@ export const attention = Effect.fnUntraced(function* () {
     item: Read["item"],
     sites: ReadonlyArray<string> | undefined,
   ) =>
-    onSite(item.url, sites ?? []) ||
-    onSite(`https://github.com/${item.repo}`, sites ?? []);
+    Domain.onSite(item.url, sites ?? []) ||
+    Domain.onSite(`https://github.com/${item.repo}`, sites ?? []);
 
   const items = [...found.values()].flatMap(
     ({ item }): Array<Domain.AttentionFound> =>

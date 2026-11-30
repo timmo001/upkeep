@@ -546,6 +546,7 @@ export const agentSetup = (settings: Settings): Domain.AgentSetup => ({
   })),
   launch: settings.attention?.launch !== undefined,
   resume: settings.attention?.resume !== undefined,
+  catchUp: null,
 });
 
 /** Read the settings, or the defaults when there's no file. */

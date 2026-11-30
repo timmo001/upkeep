@@ -216,6 +216,17 @@ export const change: Job = {
   tracked: false,
 };
 
+export const catchUp: Job = {
+  id: "catch-up",
+  name: "Catch up",
+  description:
+    "Sort what changed since you last caught up into areas, and have an agent write up each one, for the Catch up page",
+  schedule: "0 8 * * 1-5",
+  onRelease: false,
+  lane: "quick",
+  tracked: false,
+};
+
 export const attention: Job = {
   id: "attention",
   name: "Attention",
@@ -437,6 +448,7 @@ export const jobs: ReadonlyArray<Job> = [
   skillUpdates,
   skillChange,
   change,
+  catchUp,
   attentionContext,
   command,
   ...machineJobs,
