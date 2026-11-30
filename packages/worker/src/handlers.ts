@@ -1,5 +1,6 @@
 /** What each job in the catalogue does on a worker, by job ID. */
 import { attention } from "./jobs/attention";
+import { assist } from "./jobs/assist";
 import { attentionContext } from "./jobs/attention-context";
 import { bump } from "./jobs/bump";
 import { catchUp } from "./jobs/catch-up";
@@ -44,6 +45,7 @@ export const handlers: Handlers = {
   "skill-updates": () => skillUpdates(),
   "skill-change": (_release, command) => skillChange(command),
   change: (_release, command) => change(command),
+  assist: (_release, command) => assist(command),
   "catch-up": () => catchUp(),
   "attention-context": () => attentionContext(),
   command: (_release, command) => runCommand(command),

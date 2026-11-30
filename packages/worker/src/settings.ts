@@ -68,6 +68,8 @@ export type DecisionModel = typeof DecisionModel.Type;
 const Agent = Schema.Struct({
   model: Schema.String,
   variant: Schema.optionalKey(Schema.String),
+  /** What it's called where people see it, such as a bot's signature. */
+  name: Schema.optionalKey(Schema.String),
   /** What it's for, which the decision model reads to pick one. */
   for: Schema.String,
 });
@@ -533,6 +535,38 @@ export const Settings = Schema.Struct({
       sessionMinutes: Schema.optionalKey(
         Schema.Number.check(Schema.isGreaterThan(0)),
       ),
+    }),
+  ),
+  /**
+   * Draft comments for issues and pull requests in a devvm VM of their own,
+   * for your approval in the Inbox. Only a worker with these claims assist
+   * runs.
+   */
+  assist: Schema.optionalKey(
+    Schema.Struct({
+      /**
+       * The agents a run can use, the first by default. `--agent` picks one
+       * by its `name`, its `for` or its model, ignoring case.
+       */
+      agents: Schema.Array(Agent).check(Schema.isMinLength(1)),
+      /** At most this many VMs at once, 4 by default. */
+      vms: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+      /** How long the agent has, 20 minutes by default. */
+      minutes: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0))),
+      /** Hosts the VM may reach beyond GitHub's and npm's. */
+      allow: Schema.optionalKey(Schema.Array(Schema.String)),
+      /**
+       * devvm layers the VM gets, such as one with a browser for
+       * screenshots, instead of the ones devvm's setup chose.
+       */
+      layers: Schema.optionalKey(Schema.Array(Schema.String)),
+      /**
+       * The folder the Inbox files the drafts' threads under, the folder
+       * the worker runs in by default.
+       */
+      project: Schema.optionalKey(Schema.String),
+      /** The devvm command, `devvm` by default. */
+      devvm: Schema.optionalKey(Schema.String),
     }),
   ),
 });

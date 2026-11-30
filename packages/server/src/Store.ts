@@ -1207,6 +1207,40 @@ const migrationSteps = {
     `;
     yield* sql`ALTER TABLE worker_agents ADD COLUMN catch_up TEXT`;
   }),
+  // Comments an assist run's agent drafted, held until you answer in the Inbox
+  "0055_assist_drafts": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE assist_drafts (
+        id TEXT PRIMARY KEY,
+        url TEXT NOT NULL COLLATE NOCASE,
+        ask TEXT NOT NULL,
+        body TEXT NOT NULL,
+        media TEXT NOT NULL,
+        model TEXT NOT NULL,
+        checked TEXT NOT NULL,
+        run TEXT NOT NULL,
+        worker TEXT NOT NULL,
+        thread TEXT,
+        state TEXT NOT NULL,
+        comment TEXT,
+        note TEXT,
+        at INTEGER NOT NULL
+      )
+    `;
+    yield* sql`CREATE INDEX assist_drafts_url ON assist_drafts (url)`;
+    // The bytes are kept apart, and only until the draft ends
+    yield* sql`
+      CREATE TABLE assist_media (
+        draft TEXT NOT NULL,
+        name TEXT NOT NULL,
+        type TEXT NOT NULL,
+        data TEXT NOT NULL,
+        PRIMARY KEY (draft, name)
+      )
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1722,6 +1756,25 @@ const decodeSkillChanges = Schema.decodeUnknownEffect(
   ),
 );
 
+const decodeAssistDrafts = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      ...Domain.AssistDraft.fields,
+      media: Schema.fromJsonString(Schema.Array(Domain.AssistMediaInfo)),
+    }),
+  ),
+);
+
+const decodeAssistMedia = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      type: Schema.String,
+      data: Schema.String,
+    }),
+  ),
+);
+
 const decodeSnapshots = Schema.decodeUnknownEffect(
   Schema.Array(
     Schema.Struct({ snapshot: Schema.fromJsonString(Domain.SkillsSnapshot) }),
@@ -2015,6 +2068,11 @@ export interface NewRun {
   };
 }
 
+export type AssistCommand = Extract<
+  Domain.Command,
+  { readonly kind: "assist" }
+>;
+
 export class Store extends Context.Service<
   Store,
   {
@@ -2230,6 +2288,46 @@ export class Store extends Context.Service<
       id: string,
       update: Api.SkillChangeStateUpdate,
     ): Effect.Effect<void, Api.SkillChangeNotFound | StoreError>;
+    /**
+     * Queue an assist run, unless the URL already has one queued or running,
+     * which is returned instead: one run per issue or pull request at a time.
+     */
+    queueAssist(command: AssistCommand): Effect.Effect<Domain.Run, StoreError>;
+    /**
+     * Hold a draft from the worker that made it. Any older draft still
+     * waiting on the same URL is dropped.
+     */
+    putAssistDraft(
+      id: string,
+      worker: string,
+      draft: Api.AssistDraftInput,
+    ): Effect.Effect<void, StoreError>;
+    assistDraft(
+      id: string,
+    ): Effect.Effect<Domain.AssistDraft, Api.AssistDraftNotFound | StoreError>;
+    /** The worker's drafts waiting for your answer, oldest first. */
+    waitingAssistDrafts(
+      worker: string,
+    ): Effect.Effect<ReadonlyArray<Domain.AssistDraft>, StoreError>;
+    /** A draft's pictures and videos, as base64, until it ends. */
+    assistMedia(
+      id: string,
+    ): Effect.Effect<ReadonlyArray<Api.AssistMediaInput>, StoreError>;
+    /**
+     * Move a draft on. Once it isn't waiting, its media go. Only a draft
+     * still waiting is changed unless `from` says otherwise, so two answers
+     * can't both post it; returns whether it changed.
+     */
+    setAssistDraft(
+      id: string,
+      update: {
+        readonly state?: Domain.AssistDraftState;
+        readonly from?: ReadonlyArray<Domain.AssistDraftState>;
+        readonly thread?: string;
+        readonly comment?: string;
+        readonly note?: string;
+      },
+    ): Effect.Effect<boolean, Api.AssistDraftNotFound | StoreError>;
     /** Keep a repository's skills, replacing what was last read of it. */
     putSkills(snapshot: Domain.SkillsSnapshot): Effect.Effect<void, StoreError>;
     /** The Skills page: every repository's skills, changes and workers. */
@@ -4044,6 +4142,162 @@ export class Store extends Context.Service<
       },
     );
 
+    const queueAssist = Effect.fn("Store.queueAssist")(
+      function* (command: AssistCommand) {
+        const [going] = yield* selectRuns(sql`
+          SELECT * FROM runs
+          WHERE job = ${Catalogue.assist.id}
+            AND state IN ('queued', 'running')
+            AND lower(json_extract(command, '$.url')) = ${command.url.toLowerCase()}
+          ORDER BY queued_at, id
+          LIMIT 1
+        `);
+
+        if (going !== undefined) return going;
+
+        return yield* placeRun({
+          job: Catalogue.assist.id,
+          trigger: "manual",
+          release: null,
+          command,
+        });
+      },
+      sql.withTransaction,
+      Effect.mapError(storeError),
+    );
+
+    const selectAssistDrafts = (condition: Statement.Fragment) =>
+      sql`
+        SELECT id, url, ask, body, media, model, checked, run, worker, thread,
+          state, comment, note, at
+        FROM assist_drafts WHERE ${condition}
+        ORDER BY at, id
+      `.pipe(Effect.flatMap(decodeAssistDrafts));
+
+    const putAssistDraft = Effect.fn("Store.putAssistDraft")(
+      function* (id: string, worker: string, draft: Api.AssistDraftInput) {
+        const at = yield* Clock.currentTimeMillis;
+
+        const replaced = yield* sql<{ readonly id: string }>`
+          UPDATE assist_drafts
+          SET state = 'dropped', note = 'A newer draft replaced it', at = ${at}
+          WHERE url = ${draft.url} AND state = 'waiting' AND id != ${id}
+          RETURNING id
+        `;
+
+        if (replaced.length > 0)
+          yield* sql`DELETE FROM assist_media WHERE ${sql.in(
+            "draft",
+            replaced.map((row) => row.id),
+          )}`;
+
+        const media = draft.media.map(({ name, type, data }) => ({
+          name,
+          type,
+          size: Buffer.byteLength(data, "base64"),
+        }));
+
+        yield* sql`
+          INSERT INTO assist_drafts ${sql.insert({
+            id,
+            url: draft.url,
+            ask: draft.ask,
+            body: draft.body,
+            media: JSON.stringify(media),
+            model: draft.model,
+            checked: draft.checked,
+            run: draft.run,
+            worker,
+            thread: null,
+            state: "waiting",
+            comment: null,
+            note: null,
+            at,
+          })}
+        `;
+
+        for (const each of draft.media)
+          yield* sql`
+            INSERT INTO assist_media ${sql.insert({ draft: id, ...each })}
+          `;
+      },
+      sql.withTransaction,
+      Effect.mapError(storeError),
+    );
+
+    const assistDraft = Effect.fn("Store.assistDraft")(function* (id: string) {
+      const [found] = yield* selectAssistDrafts(sql`id = ${id}`).pipe(
+        Effect.mapError(storeError),
+      );
+
+      if (found === undefined)
+        return yield* new Api.AssistDraftNotFound({ id });
+
+      return found;
+    });
+
+    const waitingAssistDrafts = Effect.fn("Store.waitingAssistDrafts")(
+      function* (worker: string) {
+        return yield* selectAssistDrafts(
+          sql`worker = ${worker} AND state = 'waiting'`,
+        );
+      },
+      Effect.mapError(storeError),
+    );
+
+    const assistMedia = Effect.fn("Store.assistMedia")(function* (id: string) {
+      return yield* sql`
+        SELECT name, type, data FROM assist_media
+        WHERE draft = ${id} ORDER BY name
+      `.pipe(Effect.flatMap(decodeAssistMedia));
+    }, Effect.mapError(storeError));
+
+    const setAssistDraft = Effect.fn("Store.setAssistDraft")(
+      function* (
+        id: string,
+        update: {
+          readonly state?: Domain.AssistDraftState;
+          readonly from?: ReadonlyArray<Domain.AssistDraftState>;
+          readonly thread?: string;
+          readonly comment?: string;
+          readonly note?: string;
+        },
+      ) {
+        const [found] = yield* sql<{ readonly state: string }>`
+          SELECT state FROM assist_drafts WHERE id = ${id}
+        `.pipe(Effect.mapError(storeError));
+
+        if (found === undefined)
+          return yield* new Api.AssistDraftNotFound({ id });
+
+        const from = update.from ?? ["waiting"];
+
+        if (!from.some((state) => state === found.state)) return false;
+
+        const state = update.state ?? found.state;
+
+        yield* sql`
+          UPDATE assist_drafts
+          SET state = ${state},
+            thread = coalesce(${update.thread ?? null}, thread),
+            comment = coalesce(${update.comment ?? null}, comment),
+            note = coalesce(${update.note ?? null}, note),
+            at = ${yield* Clock.currentTimeMillis}
+          WHERE id = ${id}
+        `.pipe(Effect.mapError(storeError));
+
+        // A draft that's over has nothing left to post
+        if (state !== "waiting" && state !== "posting")
+          yield* sql`DELETE FROM assist_media WHERE draft = ${id}`.pipe(
+            Effect.mapError(storeError),
+          );
+
+        return true;
+      },
+      sql.withTransaction,
+      Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
+    );
+
     const putSkills = Effect.fn("Store.putSkills")(function* (
       snapshot: Domain.SkillsSnapshot,
     ) {
@@ -5338,6 +5592,18 @@ export class Store extends Context.Service<
 
         yield* sql`DELETE FROM log_lines WHERE run_id IN (${doomed})`;
         yield* sql`DELETE FROM heal_sessions WHERE run_id IN (${doomed})`;
+
+        // Drafts that ended, with any media an ending left behind
+        yield* sql`
+          DELETE FROM assist_drafts
+          WHERE state NOT IN ('waiting', 'posting') AND at < ${before}
+        `;
+        yield* sql`
+          DELETE FROM assist_media
+          WHERE draft NOT IN (
+            SELECT id FROM assist_drafts WHERE state IN ('waiting', 'posting')
+          )
+        `;
 
         const deleted = yield* sql<{ readonly id: string }>`
           DELETE FROM runs WHERE id IN (${doomed}) RETURNING id
@@ -6887,6 +7153,12 @@ export class Store extends Context.Service<
         touches("skills", "runs", "inbox"),
         setSkillChangeState,
       ),
+      queueAssist: announce(touches("runs"), queueAssist),
+      putAssistDraft,
+      assistDraft,
+      waitingAssistDrafts,
+      assistMedia,
+      setAssistDraft,
       putSkills: announce(touches("skills"), putSkills),
       skillsPage,
       putRelease: announce(touches("releases"), putRelease),

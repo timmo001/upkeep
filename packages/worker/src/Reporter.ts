@@ -165,6 +165,20 @@ export class Reporter extends Context.Service<
     readonly skillCommand: (
       command: Domain.Command,
     ) => Effect.Effect<Domain.Run, unknown>;
+    /** Hold an assist draft on the server, as this worker's. */
+    readonly putAssistDraft: (
+      id: string,
+      draft: Api.AssistDraftInput,
+    ) => Effect.Effect<void, unknown>;
+    /** Record the Inbox message and question an assist draft went to. */
+    readonly assistDraftThread: (
+      id: string,
+      thread: string,
+    ) => Effect.Effect<void, unknown>;
+    /** A held assist draft, such as the one a redraft redoes. */
+    readonly assistDraft: (
+      id: string,
+    ) => Effect.Effect<Domain.AssistDraft, unknown>;
     /** Keep a repository's skills on the server, for the Skills page. */
     readonly putSkills: (
       snapshot: Domain.SkillsSnapshot,
@@ -346,6 +360,14 @@ export class Reporter extends Context.Service<
             client.work.skillChangeState({ params: { id }, payload: update }),
           skillCommand: (command) =>
             client.work.skillCommand({ payload: command }),
+          putAssistDraft: (id, draft) =>
+            client.work.putAssistDraft({ params: { id }, payload: draft }),
+          assistDraftThread: (id, thread) =>
+            client.work.assistDraftThread({
+              params: { id },
+              payload: { thread },
+            }),
+          assistDraft: (id) => client.work.assistDraft({ params: { id } }),
           putSkills: (snapshot) => client.work.putSkills({ payload: snapshot }),
           putRelease: (scan) => client.work.putRelease({ payload: scan }),
           release: (repo) => {
@@ -457,6 +479,11 @@ export class Reporter extends Context.Service<
             Effect.provide(RunLog.RunLog.console),
             Effect.andThen(Effect.fail("Nothing is queued from a local run")),
           ),
+        putAssistDraft: () =>
+          Effect.fail("Assist drafts are held on the server"),
+        assistDraftThread: () =>
+          Effect.fail("Assist drafts are held on the server"),
+        assistDraft: () => Effect.fail("Assist drafts are held on the server"),
         putSkills: (snapshot) =>
           RunLog.info(
             `Would send ${snapshot.skills.length} skills in ${snapshot.repo}`,

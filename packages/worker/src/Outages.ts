@@ -68,6 +68,7 @@ const extra = new Map<string, ReadonlyArray<Part>>([
   [Catalogue.skillUpdates.id, ["git"]],
   [Catalogue.skillChange.id, ["git"]],
   [Catalogue.change.id, ["git", "pulls"]],
+  [Catalogue.assist.id, ["git", "issues", "pulls"]],
   [Catalogue.attention.id, ["graphql", "issues", "pulls"]],
   [Catalogue.attentionContext.id, ["graphql"]],
 ]);

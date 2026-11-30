@@ -1,0 +1,160 @@
+/**
+ * timmo001-bot, which posts the assist drafts you approve in the Inbox. Only
+ * the server holds its token, in `$UPKEEP_BOT_TOKEN`, so a worker can ask it
+ * to post a draft you approved but can't post anything else as the bot.
+ * Without the token, approving a draft fails it with why.
+ */
+import { Attachment, GitHub, layer as gitHub } from "@timmo001/effect-gh";
+import { Api, type Domain } from "@upkeep/api";
+import {
+  Config,
+  Context,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Schema,
+} from "effect";
+
+/** A picture or video a draft refers to as `media/<name>`, as base64. */
+export interface Media {
+  readonly name: string;
+  readonly type: string;
+  readonly data: string;
+}
+
+const Repository = Schema.Struct({ private: Schema.Boolean });
+
+const Posted = Schema.Struct({ html_url: Schema.String });
+
+export class Bot extends Context.Service<
+  Bot,
+  {
+    /** Whether the token is set; without it, nothing can be posted. */
+    readonly enabled: boolean;
+    /** Post a draft as a comment on its issue or pull request, returning the comment's URL. */
+    readonly post: (
+      draft: Domain.AssistDraft,
+      media: ReadonlyArray<Media>,
+    ) => Effect.Effect<string, Api.AssistPostError>;
+  }
+>()("@upkeep/server/Bot") {
+  static readonly none = Layer.succeed(
+    Bot,
+    Bot.of({
+      enabled: false,
+      post: (draft) =>
+        Effect.fail(
+          new Api.AssistPostError({
+            id: draft.id,
+            reason: "set UPKEEP_BOT_TOKEN to post drafts",
+          }),
+        ),
+    }),
+  );
+
+  /** The bot with the classic token in `$UPKEEP_BOT_TOKEN`. */
+  static readonly layer = Layer.unwrap(
+    Effect.gen(function* () {
+      const token = yield* Config.Redacted("UPKEEP_BOT_TOKEN").pipe(
+        Config.option,
+      );
+
+      if (Option.isNone(token)) return Bot.none;
+
+      yield* Effect.logInfo("Posting approved assist drafts as the bot");
+
+      return Layer.effect(Bot, make).pipe(
+        Layer.provide(gitHub({ token: token.value, userAgent: "upkeep" })),
+      );
+    }),
+  );
+}
+
+/** The repository and number of an issue or pull request URL. */
+export const target = (url: string) => {
+  const [, repo = "", number = ""] =
+    /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)$/.exec(
+      url,
+    ) ?? [];
+
+  return { repo, number };
+};
+
+/** Two lines saying who and what made it. Never the machine. */
+export const signature = (draft: Domain.AssistDraft) =>
+  `<sub>🤖 Automated assistant working for @timmo001 · ${draft.model} in OpenCode<br>` +
+  `Checked: ${draft.checked} · Upkeep run \`${draft.run}\`</sub>`;
+
+const make = Effect.gen(function* () {
+  const github = yield* GitHub;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  const post = (draft: Domain.AssistDraft, media: ReadonlyArray<Media>) =>
+    Effect.gen(function* () {
+      const { repo, number } = target(draft.url);
+
+      if (media.length > 0) {
+        const repository = yield* github.rest(
+          { method: "GET", endpoint: `repos/${repo}` },
+          Repository,
+        );
+
+        // Its attachments would 404 for everyone outside it
+        if (repository.private)
+          return yield* new Api.AssistPostError({
+            id: draft.id,
+            reason:
+              "pictures and videos can't be posted on a private repository",
+          });
+      }
+
+      const body = yield* Effect.scoped(
+        Effect.gen(function* () {
+          if (media.length === 0) return draft.body;
+
+          const dir = path.join(yield* fs.makeTempDirectoryScoped(), "media");
+
+          yield* fs.makeDirectory(dir);
+
+          const files = yield* Effect.forEach(media, ({ name, data }) =>
+            fs
+              .writeFile(path.join(dir, name), Buffer.from(data, "base64"))
+              .pipe(Effect.as(path.join(dir, name))),
+          );
+
+          // The draft refers to media/<name>; point it at the files written here
+          return yield* Attachment.attachOne(
+            draft.body.replaceAll("](media/", `](${dir}/`),
+            files,
+            { repo },
+          );
+        }),
+      );
+
+      const posted = yield* github.rest(
+        {
+          method: "POST",
+          endpoint: `repos/${repo}/issues/${number}/comments`,
+          body: { body: `${body}\n\n${signature(draft)}` },
+        },
+        Posted,
+      );
+
+      return posted.html_url;
+    }).pipe(
+      Effect.provideService(GitHub, github),
+      Effect.catch((error) =>
+        error instanceof Api.AssistPostError
+          ? Effect.fail(error)
+          : Effect.fail(
+              new Api.AssistPostError({ id: draft.id, reason: error.message }),
+            ),
+      ),
+      Effect.withSpan("Bot.post"),
+    );
+
+  return Bot.of({ enabled: true, post });
+});

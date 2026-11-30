@@ -216,6 +216,17 @@ export const change: Job = {
   tracked: false,
 };
 
+export const assist: Job = {
+  id: "assist",
+  name: "Assist",
+  description:
+    "On request, have an agent in a VM of its own draft a comment for an issue or pull request, held for your approval before timmo001-bot posts it",
+  schedule: null,
+  onRelease: false,
+  lane: "agent",
+  tracked: false,
+};
+
 export const catchUp: Job = {
   id: "catch-up",
   name: "Catch up",
@@ -448,6 +459,7 @@ export const jobs: ReadonlyArray<Job> = [
   skillUpdates,
   skillChange,
   change,
+  assist,
   catchUp,
   attentionContext,
   command,

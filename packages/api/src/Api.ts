@@ -18,6 +18,8 @@ import {
   Activity,
   AgentModel,
   AgentSetup,
+  AssistDraft,
+  AssistUrl,
   Attention,
   AttentionComment,
   AttentionFocus,
@@ -135,7 +137,7 @@ export class RepoNotScopable extends Schema.TaggedError<RepoNotScopable>()(
  * the server refuses older workers before handing them a run rather than
  * leaving it stranded until the lost-run sweep.
  */
-export const protocol = 7;
+export const protocol = 8;
 
 /** A worker claimed work with an older protocol than the server's. */
 export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
@@ -195,6 +197,27 @@ export class SkillChangeNotFound extends Schema.TaggedError<SkillChangeNotFound>
 ) {
   override get message() {
     return `There's no skill change ${this.id}`;
+  }
+}
+
+export class AssistDraftNotFound extends Schema.TaggedError<AssistDraftNotFound>()(
+  "AssistDraftNotFound",
+  { id: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message() {
+    return `There's no assist draft ${this.id}`;
+  }
+}
+
+/** The bot couldn't post an approved draft, which is left failed with why. */
+export class AssistPostError extends Schema.TaggedError<AssistPostError>()(
+  "AssistPostError",
+  { id: Schema.String, reason: Schema.String },
+  { httpApiStatus: 502 },
+) {
+  override get message() {
+    return `Draft ${this.id} wasn't posted: ${this.reason}`;
   }
 }
 
@@ -264,6 +287,54 @@ export const SkillChangeStateUpdate = Schema.Struct({
 
 export interface SkillChangeStateUpdate extends Schema.Schema.Type<
   typeof SkillChangeStateUpdate
+> {}
+
+/** A picture or video a draft carries, as base64. */
+export const AssistMediaInput = Schema.Struct({
+  name: Schema.String.check(Schema.isPattern(/^[\w.-]+$/)),
+  type: Schema.String,
+  data: Schema.String,
+});
+
+export interface AssistMediaInput extends Schema.Schema.Type<
+  typeof AssistMediaInput
+> {}
+
+/** A draft as its worker sends it; the server adds the worker, state and time. */
+export const AssistDraftInput = Schema.Struct({
+  url: AssistUrl,
+  ask: Schema.String,
+  body: Schema.String,
+  model: Schema.String,
+  checked: Schema.String,
+  run: Schema.String,
+  media: Schema.Array(AssistMediaInput),
+});
+
+export interface AssistDraftInput extends Schema.Schema.Type<
+  typeof AssistDraftInput
+> {}
+
+/**
+ * Your answer to a draft in the Inbox: post it as the bot, draft it again
+ * with your note, or drop it.
+ */
+export const AssistAnswer = Schema.Union([
+  Schema.Struct({ answer: Schema.Literal("approve") }),
+  Schema.Struct({ answer: Schema.Literal("revise"), note: Schema.String }),
+  Schema.Struct({ answer: Schema.Literal("drop") }),
+]);
+
+export type AssistAnswer = typeof AssistAnswer.Type;
+
+/** What came of an answer: the draft as it is now, and a redraft's run. */
+export const AssistAnswered = Schema.Struct({
+  draft: AssistDraft,
+  run: Schema.NullOr(Schema.String),
+});
+
+export interface AssistAnswered extends Schema.Schema.Type<
+  typeof AssistAnswered
 > {}
 
 /** A worker reported on a run it isn't running, such as one that was lost. */
@@ -1460,6 +1531,45 @@ export class WorkGroup extends HttpApiGroup.make("work")
       payload: SkillChangeStateUpdate,
       success: HttpApiSchema.NoContent,
       error: SkillChangeNotFound,
+    }),
+    /**
+     * Hold an assist draft, as the worker that made it. One for a URL drops
+     * any older one still waiting there.
+     */
+    HttpApiEndpoint.put("putAssistDraft", "/assist/drafts/:id", {
+      params: { id: Schema.String },
+      payload: AssistDraftInput,
+      success: HttpApiSchema.NoContent,
+    }),
+    /** The drafts this worker made that are waiting for your answer. */
+    HttpApiEndpoint.get("assistDrafts", "/assist/drafts", {
+      success: Schema.Array(AssistDraft),
+    }),
+    /** One draft, whatever its state, such as the one a redraft redoes. */
+    HttpApiEndpoint.get("assistDraft", "/assist/drafts/:id", {
+      params: { id: Schema.String },
+      success: AssistDraft,
+      error: AssistDraftNotFound,
+    }),
+    /** Record the Inbox thread a draft was sent to. */
+    HttpApiEndpoint.post("assistDraftThread", "/assist/drafts/:id/thread", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({ thread: Schema.String }),
+      success: HttpApiSchema.NoContent,
+      error: AssistDraftNotFound,
+    }),
+    /**
+     * Your answer to a draft, as the worker read it in the Inbox. Approve has
+     * the server post it as the bot, which only the server can; revise
+     * queues a run to draft it again with your note; drop ends it. A draft
+     * that isn't waiting any more is returned as it is, so an answer read
+     * twice doesn't post twice.
+     */
+    HttpApiEndpoint.post("assistDraftAnswer", "/assist/drafts/:id/answer", {
+      params: { id: Schema.String },
+      payload: AssistAnswer,
+      success: AssistAnswered,
+      error: [AssistDraftNotFound, AssistPostError],
     }),
     /**
      * Queue a `skill-*` command as a run of the skill-change job. The same

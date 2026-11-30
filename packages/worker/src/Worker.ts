@@ -36,6 +36,7 @@ import type { FileSystem, Path } from "effect";
 import { HttpClientError, type HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 import type { Lookups } from "./deps/Datasources";
+import * as AssistReviews from "./AssistReviews";
 import { logResolved, which } from "./Environment";
 import { pretty, reason } from "./Failure";
 import * as GitHubApp from "./GitHubApp";
@@ -430,15 +431,19 @@ export const work = Effect.fn("Worker.work")(function* (
   // Read once, so the lanes and what the server is told stay as they started
   const choice = yield* Settings.loadJobChoice();
 
-  // A worker with no model to write one up leaves catch-up runs to another
-  const writesCatchUp =
-    Settings.catchUpAgent(
-      yield* Settings.load().pipe(Effect.orElseSucceed(() => ({}))),
-    ) !== undefined;
+  // A worker with no model to write one up leaves catch-up runs to another,
+  // and one without assist settings leaves assist runs
+  const loaded = yield* Settings.load().pipe(
+    Effect.orElseSucceed((): Settings.Settings => ({})),
+  );
+
+  const writesCatchUp = Settings.catchUpAgent(loaded) !== undefined;
+  const assists = loaded.assist !== undefined;
 
   const jobs = Record.keys(handlers).filter(
     (id) =>
       (id !== Catalogue.catchUp.id || writesCatchUp) &&
+      (id !== Catalogue.assist.id || assists) &&
       Settings.takes(
         choice,
         Catalogue.jobs.find((job) => job.id === id),
@@ -857,6 +862,7 @@ export const work = Effect.fn("Worker.work")(function* (
         Prompts.follow,
         Schedules.follow,
         InboxReplies.follow,
+        ...(jobs.includes(Catalogue.assist.id) ? [AssistReviews.follow] : []),
       ],
       { concurrency: "unbounded", discard: true },
     ),

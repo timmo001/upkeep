@@ -773,6 +773,80 @@ export const SkillChange = Schema.Struct({
 
 export interface SkillChange extends Schema.Schema.Type<typeof SkillChange> {}
 
+/** A GitHub issue or pull request, as its canonical URL. */
+export const AssistUrl = Schema.String.check(
+  Schema.isPattern(
+    /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(issues|pull)\/\d+$/,
+  ),
+);
+
+/**
+ * An issue or pull request's URL as `AssistUrl` takes it, without a query,
+ * a `#` part, a trailing slash or a pull request's tab such as `/files`.
+ */
+export const assistUrlOf = (url: string) =>
+  url
+    .trim()
+    .replace(/[?#].*$/, "")
+    .replace(/\/+$/, "")
+    .replace(/^(https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+)\/.*$/, "$1");
+
+/**
+ * Where a held assist draft is: `waiting` for your answer in the Inbox,
+ * `posting` as the bot while it's sent, `posted`, `revised` into a new run
+ * with your note, `dropped` by you or by a newer draft for the same URL, or
+ * `failed` to post.
+ */
+export const AssistDraftState = Schema.Literals([
+  "waiting",
+  "posting",
+  "posted",
+  "revised",
+  "dropped",
+  "failed",
+]);
+
+export type AssistDraftState = typeof AssistDraftState.Type;
+
+/** A picture or video a draft carries, without its bytes. */
+export const AssistMediaInfo = Schema.Struct({
+  name: Schema.String,
+  type: Schema.String,
+  size: Schema.Int,
+});
+
+export interface AssistMediaInfo extends Schema.Schema.Type<
+  typeof AssistMediaInfo
+> {}
+
+/**
+ * A comment an assist run's agent drafted for an issue or pull request,
+ * held on the server until you approve it in the Inbox and the bot posts it.
+ */
+export const AssistDraft = Schema.Struct({
+  id: Schema.String,
+  url: AssistUrl,
+  ask: Schema.String,
+  body: Schema.String,
+  media: Schema.Array(AssistMediaInfo),
+  /** The model as the signature names it. */
+  model: Schema.String,
+  /** What the agent checked, in one line, for the signature. */
+  checked: Schema.String,
+  run: Schema.String,
+  worker: Schema.String,
+  /** The Inbox message and question it went to, as `<message>/<question>`, once it's sent. */
+  thread: Schema.NullOr(Schema.String),
+  state: AssistDraftState,
+  /** The posted comment's URL. */
+  comment: Schema.NullOr(Schema.String),
+  /** Why it was dropped or failed, or your note on a revised one. */
+  note: Schema.NullOr(Schema.String),
+  at: Schema.Finite,
+});
+
+export interface AssistDraft extends Schema.Schema.Type<typeof AssistDraft> {}
+
 /**
  * Where a skill comes from: written here (`authored`), imported unchanged
  * (`imported`) or with local edits (`adapted`), or installed from its origin
@@ -1190,6 +1264,21 @@ export const Command = Schema.Union([
     prompt: Schema.String.check(
       Schema.isMinLength(1),
       Schema.isMaxLength(4000),
+    ),
+  }),
+  /**
+   * Have an agent in a VM of its own draft a comment for an issue or pull
+   * request, held for your approval in the Inbox before the bot posts it, on
+   * a worker with `assist` settings. `agent` picks one of its agents by label.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("assist"),
+    url: AssistUrl,
+    ask: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
+    agent: Schema.optionalKey(Schema.String),
+    /** The held draft this redoes, with your note on it. */
+    revise: Schema.optionalKey(
+      Schema.Struct({ draft: Schema.String, note: Schema.String }),
     ),
   }),
   /**

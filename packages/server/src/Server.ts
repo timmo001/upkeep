@@ -40,6 +40,7 @@ import {
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api";
 import { Addresses } from "./Addresses";
 import * as Backups from "./Backups";
+import { Bot } from "./Bot";
 import { Events } from "./Events";
 import { GitHubApp } from "./GitHubApp";
 import { Restart } from "./Restart";
@@ -454,11 +455,12 @@ const heal = Effect.fn("heal")(function* (
 ) {
   // A command or machine job that failed shows on its run, with nothing for
   // an agent to fix in a repository, and a change you asked for is yours to
-  // follow up
+  // follow up, as is a draft you asked for
   if (
     run.job === Catalogue.heal.id ||
     run.job === Catalogue.command.id ||
     run.job === Catalogue.change.id ||
+    run.job === Catalogue.assist.id ||
     run.command?.kind === "machine" ||
     (run.state !== "failed" && run.state !== "handed-off")
   ) {
@@ -1513,6 +1515,7 @@ const WorkHandlers = HttpApiBuilder.group(
     const store = yield* Store;
     const triage = yield* Triage;
     const app = yield* GitHubApp;
+    const bot = yield* Bot;
 
     return handlers.handleAll({
       claim: Effect.fn(function* ({ payload }) {
@@ -1942,6 +1945,30 @@ const WorkHandlers = HttpApiBuilder.group(
           .setSkillChangeState(params.id, payload)
           .pipe(Effect.catchTag("StoreError", Effect.die)),
       skillCommand: ({ payload }) => queueSkillCommand(store, payload),
+      putAssistDraft: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* store
+          .putAssistDraft(params.id, worker.name, payload)
+          .pipe(Effect.orDie);
+      }),
+      assistDrafts: Effect.fn(function* () {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* store.waitingAssistDrafts(worker.name).pipe(Effect.orDie);
+      }),
+      assistDraft: ({ params }) =>
+        store
+          .assistDraft(params.id)
+          .pipe(Effect.catchTag("StoreError", Effect.die)),
+      assistDraftThread: ({ params, payload }) =>
+        store
+          .setAssistDraft(params.id, { thread: payload.thread })
+          .pipe(Effect.asVoid, Effect.catchTag("StoreError", Effect.die)),
+      assistDraftAnswer: ({ params, payload }) =>
+        answerAssist(store, bot, params.id, payload).pipe(
+          Effect.catchTag("StoreError", Effect.die),
+        ),
       putSkills: ({ payload }) => store.putSkills(payload).pipe(Effect.orDie),
       putRelease: ({ payload }) => store.putRelease(payload).pipe(Effect.orDie),
       release: ({ params }) =>
@@ -1979,6 +2006,7 @@ const WorkHandlers = HttpApiBuilder.group(
 /** The commands that run as a job of their own rather than the command job. */
 const commandJobs: Partial<Record<Domain.Command["kind"], string>> = {
   change: Catalogue.change.id,
+  assist: Catalogue.assist.id,
   "catch-up": Catalogue.catchUp.id,
 };
 
@@ -1999,6 +2027,84 @@ const queueSkillCommand = (store: Store["Service"], command: Domain.Command) =>
       ),
       Effect.orDie,
     );
+
+/**
+ * Act on your answer to a held draft: approve posts it as the bot, revise
+ * queues a redraft with your note, drop ends it. A draft that isn't waiting
+ * any more is returned as it is, so an answer read twice doesn't post twice.
+ */
+export const answerAssist = Effect.fn("answerAssist")(function* (
+  store: Store["Service"],
+  bot: Bot["Service"],
+  id: string,
+  answer: Api.AssistAnswer,
+) {
+  const draft = yield* store.assistDraft(id);
+
+  if (draft.state !== "waiting") return { draft, run: null };
+
+  if (answer.answer === "drop") {
+    yield* store.setAssistDraft(id, {
+      state: "dropped",
+      note: "You dropped it",
+    });
+
+    return { draft: yield* store.assistDraft(id), run: null };
+  }
+
+  if (answer.answer === "revise") {
+    const run = yield* store.queueAssist({
+      kind: "assist",
+      url: draft.url,
+      ask: draft.ask,
+      ...agentOf(yield* store.run(draft.run).pipe(Effect.option)),
+      revise: { draft: id, note: answer.note },
+    });
+
+    yield* store.setAssistDraft(id, { state: "revised", note: answer.note });
+
+    return { draft: yield* store.assistDraft(id), run: run.id };
+  }
+
+  // Taken first, so a second answer finds it posting and leaves it
+  if (!(yield* store.setAssistDraft(id, { state: "posting" })))
+    return { draft: yield* store.assistDraft(id), run: null };
+
+  const media = yield* store.assistMedia(id);
+  const posted = yield* bot.post(draft, media).pipe(Effect.result);
+
+  if (Result.isFailure(posted)) {
+    yield* store.setAssistDraft(id, {
+      state: "failed",
+      from: ["posting"],
+      note: posted.failure.reason,
+    });
+
+    return yield* posted.failure;
+  }
+
+  yield* store.setAssistDraft(id, {
+    state: "posted",
+    from: ["posting"],
+    comment: posted.success,
+  });
+
+  yield* Effect.logInfo("Posted an assist draft").pipe(
+    Effect.annotateLogs({ draft: id, comment: posted.success }),
+  );
+
+  return { draft: yield* store.assistDraft(id), run: null };
+});
+
+/** The agent the draft's own run used, so a redraft keeps it. */
+const agentOf = (run: Option.Option<Domain.Run>) =>
+  Option.match(run, {
+    onNone: () => ({}),
+    onSome: ({ command }) =>
+      command?.kind === "assist" && command.agent !== undefined
+        ? { agent: command.agent }
+        : {},
+  });
 
 const CatchUpHandlers = HttpApiBuilder.group(
   Api.Api,
@@ -2068,27 +2174,37 @@ const AttentionHandlers = HttpApiBuilder.group(
       command: ({ payload }) =>
         payload.kind.startsWith("skill-")
           ? queueSkillCommand(store, payload)
-          : store
-              .queueRun({
-                job: commandJobs[payload.kind] ?? Catalogue.command.id,
-                trigger: "manual",
-                release: null,
-                command: payload,
-              })
-              .pipe(
+          : payload.kind === "assist"
+            ? // One per URL: an assist already going there is the answer
+              store.queueAssist(payload).pipe(
                 Effect.tap((run) =>
-                  Effect.logInfo(`Queued ${payload.kind}`).pipe(
-                    Effect.annotateLogs({ run: run.id }),
+                  Effect.logInfo("Queued assist").pipe(
+                    Effect.annotateLogs({ run: run.id, url: payload.url }),
                   ),
                 ),
-                // The page shows it read now, not after the next collection
-                Effect.tap(() =>
-                  payload.kind === "mark-read"
-                    ? store.markAttentionRead(payload.thread)
-                    : Effect.void,
-                ),
                 Effect.orDie,
-              ),
+              )
+            : store
+                .queueRun({
+                  job: commandJobs[payload.kind] ?? Catalogue.command.id,
+                  trigger: "manual",
+                  release: null,
+                  command: payload,
+                })
+                .pipe(
+                  Effect.tap((run) =>
+                    Effect.logInfo(`Queued ${payload.kind}`).pipe(
+                      Effect.annotateLogs({ run: run.id }),
+                    ),
+                  ),
+                  // The page shows it read now, not after the next collection
+                  Effect.tap(() =>
+                    payload.kind === "mark-read"
+                      ? store.markAttentionRead(payload.thread)
+                      : Effect.void,
+                  ),
+                  Effect.orDie,
+                ),
       hide: ({ payload }) =>
         store.hideAttention(payload.url, payload.hidden).pipe(Effect.orDie),
       createGroup: ({ payload }) =>
@@ -3180,6 +3296,7 @@ export const layer = (options: ServeOptions) =>
       Triage.layer,
       Events.layer,
       GitHubApp.layer,
+      Bot.layer,
       Backups.Backups.layer,
     ]),
     Layer.provideMerge(Store.layer),
