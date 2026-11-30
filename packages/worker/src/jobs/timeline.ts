@@ -542,9 +542,14 @@ const pushItem = (push: Push) =>
     })),
   );
 
-const Found = Schema.Struct({
+/** A page of GitHub's issue search, each hit with its repository's API address. */
+export const Found = Schema.Struct({
   items: Schema.Array(
-    Schema.Struct({ ...Issue.fields, repository_url: Schema.String }),
+    Schema.Struct({
+      ...Issue.fields,
+      repository_url: Schema.String,
+      updated_at: Schema.optionalKey(Schema.String),
+    }),
   ),
 });
 
@@ -612,7 +617,7 @@ export const timeline = Effect.fnUntraced(function* () {
   const events = read.flat();
 
   const found = events.flatMap(({ request, event }) =>
-    fromEvent(event).map((each) => ({ ...each, request })),
+    fromEvent(event).map(({ item, ref }) => ({ item, ref, request })),
   );
 
   // Each issue or pull request once, for the subject its items are grouped by

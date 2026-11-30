@@ -2175,6 +2175,10 @@ export const CatchUpRules = Schema.Struct({
 
 export interface CatchUpRules extends Schema.Schema.Type<typeof CatchUpRules> {}
 
+/** The ID of an area from a worker's settings, from its name. */
+export const catchUpAreaId = (name: string) =>
+  `area:${name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}`;
+
 /** An area as the server resolved it, from settings or what uses what. */
 export const CatchUpArea = Schema.Struct({
   /** `area:<name>` from settings, or `uses:<repo>` from the consumer graph. */

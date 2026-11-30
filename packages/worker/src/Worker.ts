@@ -428,11 +428,19 @@ export const work = Effect.fn("Worker.work")(function* (
   // Read once, so the lanes and what the server is told stay as they started
   const choice = yield* Settings.loadJobChoice();
 
-  const jobs = Record.keys(handlers).filter((id) =>
-    Settings.takes(
-      choice,
-      Catalogue.jobs.find((job) => job.id === id),
-    ),
+  // A worker with no model to write one up leaves catch-up runs to another
+  const writesCatchUp =
+    Settings.catchUpAgent(
+      yield* Settings.load().pipe(Effect.orElseSucceed(() => ({}))),
+    ) !== undefined;
+
+  const jobs = Record.keys(handlers).filter(
+    (id) =>
+      (id !== Catalogue.catchUp.id || writesCatchUp) &&
+      Settings.takes(
+        choice,
+        Catalogue.jobs.find((job) => job.id === id),
+      ),
   );
 
   const machine = Settings.machineReport(choice, jobs);

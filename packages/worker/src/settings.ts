@@ -146,6 +146,64 @@ const Attention = Schema.Struct({
 export type Attention = typeof Attention.Type;
 
 /**
+ * An area of the Catch up page: the repositories it covers, narrowed by
+ * labels, by the paths a pull request touches, or by what the decision model
+ * makes of it, plus searches whose hits join it wherever they are.
+ */
+const CatchUpArea = Schema.Struct({
+  name: Schema.String,
+  context: Domain.CatchUpContext,
+  repos: Schema.Array(Schema.String),
+  /** Labels an item needs one of, matched without regard to case. */
+  labels: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** Path prefixes a pull request must touch one of, read from its files. */
+  paths: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * GitHub searches whose hits join the area, such as a label or a phrase in
+   * a project you don't track. `{since}` is replaced with the earlier mark's
+   * date.
+   */
+  searches: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** What the area is about, for the decision model to keep only what fits. */
+  about: Schema.optionalKey(Schema.String),
+  /** How likely, from 0 to 1, an item must be about it to stay; 0.5 by default. */
+  min: Schema.optionalKey(
+    Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  ),
+});
+
+export type CatchUpArea = typeof CatchUpArea.Type;
+
+/** What the catch-up job sorts into areas, and who writes it up. */
+const CatchUp = Schema.Struct({
+  areas: Schema.optionalKey(Schema.Array(CatchUpArea)),
+  /** Repositories whose reviews come first in Needs doing now. */
+  priorityRepos: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * How many repositories use a repository before it's an area of its own
+   * rather than joining theirs, 8 by default.
+   */
+  hubAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(1))),
+  /**
+   * The OpenCode model and variant that writes it up, best a quick one;
+   * `attention.agent` by default.
+   */
+  agent: Schema.optionalKey(
+    Schema.Struct({
+      model: Schema.String,
+      variant: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  /**
+   * Which scheduled runs this worker takes: `first`, or `fallback` once the
+   * first has had 15 minutes. Without it, only those asked of it.
+   */
+  schedule: Schema.optionalKey(Schema.Literals(["first", "fallback"])),
+});
+
+export type CatchUp = typeof CatchUp.Type;
+
+/**
  * A rule that sets the impact of the changes it matches, ahead of the
  * policy's own. Fields are ANDed, the values in one ORed.
  */
@@ -315,6 +373,7 @@ export type SharedJobs = typeof SharedJobs.Type;
 
 export const Settings = Schema.Struct({
   attention: Schema.optionalKey(Attention),
+  catchUp: Schema.optionalKey(CatchUp),
   notify: Schema.optionalKey(Notify),
   quietHours: Schema.optionalKey(QuietHours),
   machine: Schema.optionalKey(Machine),
@@ -546,8 +605,15 @@ export const agentSetup = (settings: Settings): Domain.AgentSetup => ({
   })),
   launch: settings.attention?.launch !== undefined,
   resume: settings.attention?.resume !== undefined,
-  catchUp: null,
+  catchUp:
+    catchUpAgent(settings) === undefined
+      ? null
+      : (settings.catchUp?.schedule ?? "manual"),
 });
+
+/** The model that writes up a catch-up run, if this worker has one. */
+export const catchUpAgent = (settings: Settings) =>
+  settings.catchUp?.agent ?? settings.attention?.agent;
 
 /** Read the settings, or the defaults when there's no file. */
 export const load = Effect.fnUntraced(function* () {

@@ -155,7 +155,7 @@ export const areasOf = (
   if (rules === null) return [];
 
   const set = rules.areas.map((area): Domain.CatchUpArea => ({
-    id: `area:${area.name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}`,
+    id: Domain.catchUpAreaId(area.name),
     ...area,
   }));
 

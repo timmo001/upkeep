@@ -2,6 +2,7 @@
 import { attention } from "./jobs/attention";
 import { attentionContext } from "./jobs/attention-context";
 import { bump } from "./jobs/bump";
+import { catchUp } from "./jobs/catch-up";
 import { change } from "./jobs/change";
 import { ci } from "./jobs/ci";
 import { command as runCommand } from "./jobs/command";
@@ -43,6 +44,7 @@ export const handlers: Handlers = {
   "skill-updates": () => skillUpdates(),
   "skill-change": (_release, command) => skillChange(command),
   change: (_release, command) => change(command),
+  "catch-up": () => catchUp(),
   "attention-context": () => attentionContext(),
   command: (_release, command) => runCommand(command),
   dotfiles: () => machine("dotfiles"),

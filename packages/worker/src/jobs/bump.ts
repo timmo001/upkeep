@@ -38,7 +38,7 @@ import { reason } from "../Failure";
 import * as GitHubApp from "../GitHubApp";
 import * as RateLimits from "../RateLimits";
 import * as RunLog from "../RunLog";
-import { listed, pushed, summary, trackedRepos } from "../Reporter";
+import { listed, pushed, Reporter, summary, trackedRepos } from "../Reporter";
 import * as Regression from "../Regression";
 import * as Settings from "../settings";
 import { ConsumersFailed, HandedOff, skipped } from "../Worker";
@@ -1330,6 +1330,20 @@ export const bump = Effect.fnUntraced(function* (
 
   const consumers = new Map(
     [...found.consumers].filter(([repo]) => tracked(repo)),
+  );
+
+  // What uses what groups personal repositories on the Catch up page
+  yield* Reporter.use((reporter) =>
+    reporter.consumers({
+      repo: release.repo,
+      consumers: [...consumers.keys()],
+    }),
+  ).pipe(
+    Effect.catchCause((cause) =>
+      RunLog.warn(
+        `Couldn't record what uses ${release.repo}: ${reason(cause)}`,
+      ),
+    ),
   );
 
   if (consumers.size === 0) {

@@ -71,8 +71,6 @@ export class Reporter extends Context.Service<
     readonly repos: (
       job?: Domain.JobId,
     ) => Effect.Effect<ReadonlyArray<string>, unknown>;
-    /** The inbox, as the dashboard shows it, for the summary job. */
-    readonly inbox: () => Effect.Effect<Domain.Inbox, unknown>;
     /** Which of these commits the inbox already has. */
     readonly known: (
       commits: ReadonlyArray<Api.CommitRef>,
@@ -116,6 +114,26 @@ export class Reporter extends Context.Service<
     readonly attentionContext: (
       context: Api.AttentionContext,
     ) => Effect.Effect<void, unknown>;
+    /** Send the catch-up job's rules, which the server sorts items by. */
+    readonly catchUpRules: (
+      rules: Domain.CatchUpRules,
+    ) => Effect.Effect<void, unknown>;
+    /** Send the catch-up job's calls on which groups belong in which areas. */
+    readonly catchUpPlacements: (
+      placements: ReadonlyArray<Domain.CatchUpPlacement>,
+    ) => Effect.Effect<void, unknown>;
+    /** The Catch up page as the dashboard reads it, for the catch-up job. */
+    readonly catchUpPage: () => Effect.Effect<Domain.CatchUp, unknown>;
+    /** Send a write-up the catch-up job had an agent write. */
+    readonly catchUpWrite: (
+      write: Domain.CatchUpWrite,
+    ) => Effect.Effect<void, unknown>;
+    /** Send the repositories a bump found using a repository. */
+    readonly consumers: (
+      found: Api.RepoConsumers,
+    ) => Effect.Effect<void, unknown>;
+    /** The run the reporter reports for, or null for a local run. */
+    readonly runId: string | null;
     /**
      * Report the run's summary, a commit it pushed, or that it needs a
      * person. A report that can't be sent is logged rather than failing the run.
@@ -228,7 +246,6 @@ export class Reporter extends Context.Service<
           repos: narrowTo(repo, (job) =>
             client.work.repos({ query: job === undefined ? {} : { job } }),
           ),
-          inbox: () => client.work.inbox(),
           known: Effect.fnUntraced(function* (commits) {
             const known: Array<Api.CommitRef> = [];
 
@@ -295,6 +312,18 @@ export class Reporter extends Context.Service<
           attentionPage: () => client.work.attentionPage(),
           attentionContext: (context) =>
             client.work.attentionContext({ payload: context }),
+          catchUpRules: (rules) => client.work.catchUpRules({ payload: rules }),
+          catchUpPlacements: Effect.fnUntraced(function* (placements) {
+            for (const batch of Arr.chunksOf(placements, Api.maxPlacements)) {
+              yield* client.work.catchUpPlacements({
+                payload: { placements: batch },
+              });
+            }
+          }),
+          catchUpPage: () => client.work.catchUpPage(),
+          catchUpWrite: (write) => client.work.catchUpWrite({ payload: write }),
+          consumers: (found) => client.work.consumers({ payload: found }),
+          runId,
           report: (report) =>
             client.work
               .report({ params, payload: report })
@@ -359,7 +388,6 @@ export class Reporter extends Context.Service<
         regressionDecisions: () => Effect.succeed(0),
         regressionDecided: () => Effect.succeed(Option.none()),
         repos,
-        inbox: () => Effect.fail("The summary reads the inbox on a worker"),
         known: () => Effect.succeed([]),
         titles: () => Effect.void,
         names: (names) =>
@@ -390,6 +418,25 @@ export class Reporter extends Context.Service<
           RunLog.info(
             `Would send ${context.notes.length} notes, ${context.followUps.length} follow-ups and ${context.comments.length} answers`,
           ).pipe(Effect.provide(RunLog.RunLog.console)),
+        catchUpRules: (rules) =>
+          RunLog.info(
+            `Would send catch-up rules for ${rules.areas.length} areas`,
+          ).pipe(Effect.provide(RunLog.RunLog.console)),
+        catchUpPlacements: (placements) =>
+          RunLog.info(`Would send ${placements.length} placements`).pipe(
+            Effect.provide(RunLog.RunLog.console),
+          ),
+        catchUpPage: () =>
+          Effect.fail("The catch-up job reads the page on a worker"),
+        catchUpWrite: (write) =>
+          RunLog.info(`Would keep the write-up: ${write.headline}`).pipe(
+            Effect.provide(RunLog.RunLog.console),
+          ),
+        consumers: (found) =>
+          RunLog.info(
+            `Would keep ${found.consumers.length} repositories as using ${found.repo}`,
+          ).pipe(Effect.provide(RunLog.RunLog.console)),
+        runId: null,
         report: () => Effect.void,
         skillChanges: () =>
           Effect.fail("Held skill changes are kept on the server"),
