@@ -481,9 +481,25 @@ export const catchUpPage = (input: CatchUpInput): Domain.CatchUp => {
 
   const automation = automationOf(input.changes, fromOf);
 
-  const areaOfRepo = (repo: string) =>
-    areas.find((area) => area.repos.some((each) => lower(each) === lower(repo)))
-      ?.id ?? "other";
+  // An area shows for what others changed; what Upkeep pushed alone doesn't
+  // make one, so its line goes to Everything else instead
+  const shown = new Set(
+    areas
+      .filter(
+        (area) =>
+          (bySection.get(area.id)?.length ?? 0) > 0 ||
+          (dropped.get(area.id) ?? 0) > 0,
+      )
+      .map((area) => area.id),
+  );
+
+  const areaOfRepo = (repo: string) => {
+    const id = areas.find((area) =>
+      area.repos.some((each) => lower(each) === lower(repo)),
+    )?.id;
+
+    return id !== undefined && shown.has(id) ? id : "other";
+  };
 
   const section = (
     id: string,

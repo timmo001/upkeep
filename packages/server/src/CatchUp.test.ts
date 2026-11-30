@@ -6,6 +6,7 @@
 import type { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
 import {
+  catchUpPage,
   hitsOf,
   needsNow,
   personalAreas,
@@ -183,6 +184,51 @@ test("a search hit shows on its own unless it's yours or the timeline has it", (
       "me",
     ).map((group) => group.key),
   ).toEqual(["org/core#1"]);
+});
+
+test("what Upkeep pushed alone makes no area, and folds into Everything else", () => {
+  const page = catchUpPage({
+    now: 5000,
+    marks: { work: 100, personal: 100 },
+    from: { work: 100, personal: 100 },
+    rules: { areas: [], workSites: [], priorityRepos: [], hubAt: 8 },
+    groups: [group("me/busy", 1, "Fix a card")],
+    login: "me",
+    placements: [],
+    consumers: [],
+    tracked: ["me/busy", "me/quiet"],
+    failed: [],
+    changes: [
+      { repo: "me/busy", run: "r1", at: 1000 },
+      { repo: "me/quiet", run: "r2", at: 1000 },
+    ],
+    attention: {
+      items: [],
+      groups: [],
+      comments: [],
+      rules: [],
+      changes: [],
+      releases: [],
+      since: null,
+      collectedAt: null,
+      refreshAt: null,
+      workTime: true,
+      staleDays: 14,
+    },
+    ciJob: "ci",
+    writes: [],
+    writing: false,
+  });
+
+  expect(
+    page.sections.map((section) => [
+      section.id,
+      section.automation.map((each) => each.repo),
+    ]),
+  ).toEqual([
+    ["uses:me/busy", ["me/busy"]],
+    ["other", ["me/quiet"]],
+  ]);
 });
 
 test("dependency updates go to Dependencies, whoever made them", () => {
