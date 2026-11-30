@@ -466,6 +466,58 @@ const change = Command.make(
   ),
 );
 
+const assist = Command.make(
+  "assist",
+  {
+    url: Argument.String("url").pipe(
+      Argument.withDescription("The issue or pull request, as its GitHub URL"),
+      Argument.map(Domain.assistUrlOf),
+      Argument.withSchema(Domain.AssistUrl),
+    ),
+    ask: Flag.String("ask").pipe(
+      Flag.withDescription("What the agent should find out or write, for it"),
+    ),
+    agent: Flag.String("agent").pipe(
+      Flag.withDescription(
+        "The agent in the worker's assist.agents to use, by its name, what it's for or its model; the first by default",
+      ),
+      Flag.optional,
+    ),
+    server,
+    json,
+  },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+
+      const queued = yield* client.attention.command({
+        payload: {
+          kind: "assist",
+          url: input.url,
+          ask: input.ask,
+          ...Option.match(input.agent, {
+            onNone: () => ({}),
+            onSome: (agent) => ({ agent }),
+          }),
+        },
+      });
+
+      if (input.json) {
+        return yield* Console.log(JSON.stringify(queued, null, 2));
+      }
+
+      yield* Console.log(
+        `Queued an assist for ${input.url} as ${queued.id}. Follow it with upkeep log ${queued.id} --follow; the draft waits for you in the Inbox.`,
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Have an agent in a VM of its own draft a comment on an issue or pull request, for your approval before timmo001-bot posts it",
+  ),
+);
+
 const runs = Command.make(
   "runs",
   {
@@ -1721,6 +1773,7 @@ const upkeep = Command.make("upkeep").pipe(
     jobs,
     run,
     change,
+    assist,
     runs,
     log,
     cancel,

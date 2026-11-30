@@ -79,11 +79,14 @@ const Log = Tool.make("log", {
 
 const Run = Tool.make("run", {
   description:
-    "Queue a run of a job on the server. A run of the same job and release that's still waiting is returned instead of a second one. Give repo to work on only that tracked repository; a waiting run for it or for every repository is returned instead.",
+    "Queue a run of a job on the server. A run of the same job and release that's still waiting is returned instead of a second one. Give repo to work on only that tracked repository; a waiting run for it or for every repository is returned instead. For `assist`, give url (an issue or pull request) and ask (what to find out or write), and optionally agent (one of the worker's assist.agents by name, what it's for or its model): an agent in a VM of its own drafts a comment, held for the person's approval in the Inbox before timmo001-bot posts it, and an assist already queued or running for the URL is returned instead.",
   parameters: Schema.Struct({
     job: Domain.JobId,
     release: Schema.optionalKey(Domain.Release),
     repo: Schema.optionalKey(Domain.RepoName),
+    url: Schema.optionalKey(Schema.String),
+    ask: Schema.optionalKey(Schema.String),
+    agent: Schema.optionalKey(Schema.String),
   }),
   success: Domain.Run,
   failure: UpkeepError,
@@ -495,18 +498,46 @@ export const toolsLayer = Tools.toLayer(
         readonly job: string;
         readonly release?: Domain.Release | undefined;
         readonly repo?: string | undefined;
+        readonly url?: string | undefined;
+        readonly ask?: string | undefined;
+        readonly agent?: string | undefined;
       }) =>
-        onServer(
-          Client.use((client) =>
-            client.jobs.run({
-              params: { id: input.job },
-              payload: {
-                ...(input.release !== undefined && { release: input.release }),
-                ...(input.repo !== undefined && { repo: input.repo }),
-              },
-            }),
-          ),
-        ),
+        input.job === "assist"
+          ? onServer(
+              Effect.gen(function* () {
+                const url = Domain.assistUrlOf(input.url ?? "");
+
+                if (!Schema.is(Domain.AssistUrl)(url) || !input.ask?.trim())
+                  return yield* new UpkeepError({
+                    message:
+                      "An assist needs url, an issue or pull request's GitHub URL, and ask",
+                  });
+
+                const client = yield* Client;
+
+                return yield* client.attention.command({
+                  payload: {
+                    kind: "assist",
+                    url,
+                    ask: input.ask,
+                    ...(input.agent !== undefined && { agent: input.agent }),
+                  },
+                });
+              }),
+            )
+          : onServer(
+              Client.use((client) =>
+                client.jobs.run({
+                  params: { id: input.job },
+                  payload: {
+                    ...(input.release !== undefined && {
+                      release: input.release,
+                    }),
+                    ...(input.repo !== undefined && { repo: input.repo }),
+                  },
+                }),
+              ),
+            ),
       cancel: (input: { readonly run: string }) =>
         onServer(
           Client.use((client) =>

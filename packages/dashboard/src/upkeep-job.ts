@@ -3,14 +3,18 @@
  * its consumers waiting on the heal limit, how its latest batch is getting
  * on for a job that fans out, and its runs.
  */
-import { css, html, LitElement } from "lit";
-import { always, AtomController } from "./AtomController.ts";
-import { phArrowLeft } from "./icons.ts";
+import { Domain } from "@upkeep/api";
+import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
+import { Schema } from "effect";
+import { css, html, LitElement, nothing } from "lit";
+import { always, AtomController, registry } from "./AtomController.ts";
+import { phArrowLeft, phPlay } from "./icons.ts";
 import { empty, shared, time, view } from "./ui.ts";
-import { jobs, jobsHref, runHref } from "./upkeep.ts";
+import { assistCommand, jobs, jobsHref, runHref } from "./upkeep.ts";
 import { batchSummary, jobActions } from "./upkeep-overview.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/gw-section.ts";
 import "./upkeep-runs.ts";
@@ -24,6 +28,20 @@ export class UpkeepJob extends LitElement {
       gw-section {
         margin-top: var(--gw-space-4);
       }
+
+      form {
+        display: grid;
+        gap: var(--gw-space-3);
+      }
+
+      form .row {
+        display: flex;
+        gap: var(--gw-space-2);
+      }
+
+      .error {
+        color: var(--gw-color-danger);
+      }
     `,
   ];
 
@@ -35,6 +53,89 @@ export class UpkeepJob extends LitElement {
   }
 
   readonly #jobs = new AtomController(this, () => jobs, always);
+
+  #assistError = "";
+
+  #assist(event: SubmitEvent) {
+    event.preventDefault();
+
+    const form = event.currentTarget;
+
+    if (!(form instanceof HTMLFormElement)) return;
+
+    const field = (name: string) => {
+      const input = form.querySelector(`gw-input[name="${name}"]`);
+
+      return input instanceof GwInput ? input.value.trim() : "";
+    };
+
+    const url = Domain.assistUrlOf(field("url"));
+    const ask = field("ask");
+    const agent = field("agent");
+
+    if (!Schema.is(Domain.AssistUrl)(url)) {
+      this.#assistError = "Give an issue or pull request's GitHub URL.";
+      this.requestUpdate();
+
+      return;
+    }
+
+    if (ask === "") return;
+
+    const command: Extract<Domain.Command, { readonly kind: "assist" }> =
+      agent === ""
+        ? { kind: "assist", url, ask }
+        : { kind: "assist", url, ask, agent };
+
+    registry.set(assistCommand, command);
+
+    this.#assistError = "";
+    form.reset();
+    this.requestUpdate();
+  }
+
+  // Assist runs only on request, for an issue or pull request, so its page
+  // asks for one
+  #assistForm() {
+    return html`<gw-section
+      heading="Draft a comment"
+      storage-key="upkeep.job.section.assist"
+    >
+      <form @submit=${(event: SubmitEvent) => this.#assist(event)}>
+        <gw-input
+          name="url"
+          label="Issue or pull request"
+          placeholder="https://github.com/owner/repo/issues/1"
+          required
+        ></gw-input>
+        <gw-input
+          name="ask"
+          label="Ask"
+          hint="What the agent should find out or write"
+          multiline
+          required
+        ></gw-input>
+        <gw-input
+          name="agent"
+          label="Agent"
+          hint="One of the worker's assist agents, by name, what it's for or its model; the first by default"
+          optional
+        ></gw-input>
+        ${
+          this.#assistError === ""
+            ? nothing
+            : html`<p class="error">${this.#assistError}</p>`
+        }
+        <div class="row">
+          <gw-button type="submit" size="small" icon=${phPlay}>Draft</gw-button>
+        </div>
+      </form>
+      <p class="muted">
+        The draft waits for you in the Inbox, and nothing is posted until you
+        approve it there.
+      </p>
+    </gw-section>`;
+  }
 
   override render() {
     return view(this.#jobs.value, (list) => {
@@ -114,6 +215,7 @@ export class UpkeepJob extends LitElement {
                 once every run has ended.
               </gw-alert>`
         }
+        ${job.id === "assist" ? this.#assistForm() : null}
         <gw-section heading="Runs" storage-key="upkeep.job.section.runs">
           <upkeep-runs .job=${job.id}></upkeep-runs>
         </gw-section>

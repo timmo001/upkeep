@@ -745,6 +745,19 @@ export const scheduleCommand = UpkeepApi.runtime.fn(
     ),
 );
 
+/**
+ * Queue an assist for an issue or pull request. The draft waits for your
+ * answer in the Inbox, and one already queued or running for the URL is
+ * returned instead of a second.
+ */
+export const assistCommand = UpkeepApi.runtime.fn(
+  (payload: Extract<Domain.Command, { readonly kind: "assist" }>) =>
+    UpkeepApi.use((client) => client.attention.command({ payload })).pipe(
+      asDefects,
+      Effect.ensuring(Reactivity.invalidate(runsKey)),
+    ),
+);
+
 const ended = (state: Domain.RunState) =>
   state !== "queued" && state !== "running";
 
