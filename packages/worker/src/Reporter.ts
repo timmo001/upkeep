@@ -124,6 +124,11 @@ export class Reporter extends Context.Service<
     ) => Effect.Effect<void, unknown>;
     /** The Catch up page as the dashboard reads it, for the catch-up job. */
     readonly catchUpPage: () => Effect.Effect<Domain.CatchUp, unknown>;
+    /** Every call the catch-up job has made, so it doesn't ask again. */
+    readonly catchUpPlaced: () => Effect.Effect<
+      ReadonlyArray<Domain.CatchUpPlacement>,
+      unknown
+    >;
     /** Send a write-up the catch-up job had an agent write. */
     readonly catchUpWrite: (
       write: Domain.CatchUpWrite,
@@ -321,6 +326,7 @@ export class Reporter extends Context.Service<
             }
           }),
           catchUpPage: () => client.work.catchUpPage(),
+          catchUpPlaced: () => client.work.catchUpPlaced(),
           catchUpWrite: (write) => client.work.catchUpWrite({ payload: write }),
           consumers: (found) => client.work.consumers({ payload: found }),
           runId,
@@ -428,6 +434,7 @@ export class Reporter extends Context.Service<
           ),
         catchUpPage: () =>
           Effect.fail("The catch-up job reads the page on a worker"),
+        catchUpPlaced: () => Effect.succeed([]),
         catchUpWrite: (write) =>
           RunLog.info(`Would keep the write-up: ${write.headline}`).pipe(
             Effect.provide(RunLog.RunLog.console),

@@ -239,6 +239,35 @@ test("a failure shows only the first line of its error, cut short", () => {
   expect(headline("x".repeat(500))).toHaveLength(160);
 });
 
+test("a checked area's label puts a group straight in, with no check", () => {
+  const areas = [
+    area("llm", ["org/core"], {
+      labels: ["integration: ollama"],
+      checked: true,
+    }),
+  ];
+
+  expect(
+    placeGroup(
+      group("org/core", 1, "Add tool calls", {
+        labels: ["integration: Ollama"],
+      }),
+      areas,
+      new Map(),
+      new Map(),
+    ),
+  ).toEqual({ section: "llm", unchecked: false });
+
+  expect(
+    placeGroup(
+      group("org/core", 2, "Tidy a sensor"),
+      areas,
+      new Map(),
+      new Map(),
+    ),
+  ).toEqual({ section: "llm", unchecked: true });
+});
+
 test("dependency updates go to Dependencies, whoever made them", () => {
   const areas = [area("frontend", ["org/frontend"])];
 

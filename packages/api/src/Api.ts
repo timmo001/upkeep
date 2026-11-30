@@ -1400,6 +1400,10 @@ export class WorkGroup extends HttpApiGroup.make("work")
       payload: CatchUpPlacements,
       success: HttpApiSchema.NoContent,
     }),
+    /** Every call the catch-up job has made, so it doesn't ask again. */
+    HttpApiEndpoint.get("catchUpPlaced", "/catch-up/placements", {
+      success: Schema.Array(CatchUpPlacement),
+    }),
     /** The Catch up page as the dashboard reads it, for the catch-up job. */
     HttpApiEndpoint.get("catchUpPage", "/catch-up", {
       success: CatchUp,

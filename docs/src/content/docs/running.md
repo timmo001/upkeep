@@ -1487,14 +1487,17 @@ the page is open on. Every item and section has the agent button, which
 starts an agent on it through the worker's `attention.launch`, briefed with
 the write-up and what happened.
 
-Areas come from the `catchUp` settings. An area covers its `repos`, narrowed
-to items with one of its `labels`. One with `paths` keeps only pull requests
-touching one of them, and one with `about` keeps what the decision model in
-`heal.decisions` thinks is about it, at `min` or over (0.5 by default). The
-job checks those on each run, newest first and at most 40 a run, and each
-item only once. Until it has, an item shows in the area marked as not checked
-yet. `searches` add their hits to the area wherever they are, with `{since}`
-replaced by the earlier mark's date.
+Areas come from the `catchUp` settings. An area covers its `repos`, and the
+items its `searches` find wherever they are, with `{since}` replaced by the
+earlier mark's date. One with `paths` keeps only pull requests touching one
+of them, and one with `about` keeps what the decision model in
+`heal.decisions` thinks is about it, at `min` or over (0.5 by default). In
+an area with `about` or `paths`, an item with one of its `labels` is in
+straight away, with no check; in one with neither, `labels` narrow it to the
+items that have one. The job checks the rest on each run, newest first and
+at most 40 a run between them, and asks about each item only once. Until it
+has, an item in one of the area's repositories shows there marked as not
+checked yet, and a search hit waits for the next run.
 
 Personal repositories with no area of their own are grouped by what uses
 what, as the `bump` job finds when it rolls a release out. A repository used

@@ -1919,6 +1919,7 @@ const WorkHandlers = HttpApiBuilder.group(
         store.recordCatchUpRules(payload).pipe(Effect.orDie),
       catchUpPlacements: ({ payload }) =>
         store.recordPlacements(payload.placements).pipe(Effect.orDie),
+      catchUpPlaced: () => store.placements().pipe(Effect.orDie),
       catchUpPage: () => store.catchUp(undefined).pipe(Effect.orDie),
       catchUpWrite: ({ payload }) =>
         store.recordCatchUpWrite(payload).pipe(Effect.orDie),

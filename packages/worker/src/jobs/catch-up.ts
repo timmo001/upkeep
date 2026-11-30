@@ -3,8 +3,9 @@
  * then have an agent write it up for the Catch up page. It sends the
  * worker's area rules, so the server sorts what comes in between runs; checks
  * the groups an area hasn't placed yet, from the files a pull request touches
- * or what the decision model makes of it; adds each area's search hits; and
- * then asks a quick model for a headline and a few sentences per section. It
+ * or what the decision model makes of it; adds each area's search hits, by
+ * their labels or else the decision model, each asked about once; and then
+ * asks a quick model for a headline and a few sentences per section. It
  * runs on weekday mornings and whenever the page's Refresh asks.
  */
 import { Api } from "@timmo001/effect-gh";
@@ -263,7 +264,10 @@ const place = Effect.fnUntraced(function* (
   return Option.none<Domain.CatchUpPlacement>();
 });
 
-/** Each area's search hits since `since`, as placements carrying their subject. */
+/**
+ * Each area's search hits since `since`, as placements carrying their
+ * subject, all in until `judgeHits` settles them.
+ */
 const searchHits = Effect.fnUntraced(function* (
   areas: ReadonlyArray<Settings.CatchUpArea>,
   since: number,
@@ -315,7 +319,131 @@ const searchHits = Effect.fnUntraced(function* (
     { concurrency: 2 },
   );
 
-  return found.flat();
+  // Once per area, however many of its searches found it
+  return [
+    ...new Map(
+      found.flat().map((hit) => [`${hit.key}\u0000${hit.area}`, hit] as const),
+    ).values(),
+  ];
+});
+
+/** A search hit with the call made on it. */
+const settled = (
+  hit: Domain.CatchUpPlacement,
+  keep: boolean,
+  why: string,
+): Domain.CatchUpPlacement => ({
+  key: hit.key,
+  area: hit.area,
+  keep,
+  why,
+  subject: hit.subject,
+  at: hit.at,
+});
+
+/** The first of the area's labels a subject has, ignoring case. */
+const labelOf = (
+  subject: Domain.TimelineSubject,
+  area: Settings.CatchUpArea,
+) => {
+  const has = new Set(subject.labels.map((label) => label.toLowerCase()));
+
+  return (area.labels ?? []).find((label) => has.has(label.toLowerCase()));
+};
+
+/**
+ * Settle each search hit: one of its area's labels puts it in, then an
+ * answer kept from an earlier run, then the decision model, up to `budget`
+ * new questions. A hit in an area without a topic goes in as found, and one
+ * past the budget waits for the next run.
+ */
+const judgeHits = Effect.fnUntraced(function* (
+  hits: ReadonlyArray<Domain.CatchUpPlacement>,
+  areas: ReadonlyArray<Settings.CatchUpArea>,
+  earlier: ReadonlyArray<Domain.CatchUpPlacement>,
+  model: Settings.DecisionModel | undefined,
+  opencode: string,
+  budget: number,
+) {
+  const byId = new Map(
+    areas.map((area) => [Domain.catchUpAreaId(area.name), area]),
+  );
+
+  const kept = new Map(
+    earlier.map((placement) => [
+      `${placement.key}\u0000${placement.area}`,
+      placement,
+    ]),
+  );
+
+  let asked = 0;
+
+  const judged = yield* Effect.forEach(
+    hits,
+    (hit) => {
+      const area = byId.get(hit.area);
+      const subject = hit.subject;
+
+      if (area === undefined || subject === null)
+        return Effect.succeed(Option.none<Domain.CatchUpPlacement>());
+
+      const label = labelOf(subject, area);
+
+      if (label !== undefined)
+        return Effect.succeed(
+          Option.some(settled(hit, true, `labelled ${label}`)),
+        );
+
+      const before = kept.get(`${hit.key}\u0000${hit.area}`);
+
+      if (before !== undefined && !before.why.startsWith("found by"))
+        return Effect.succeed(
+          Option.some(settled(hit, before.keep, before.why)),
+        );
+
+      if (area.about === undefined || model === undefined)
+        return Effect.succeed(Option.some(hit));
+
+      if (asked >= budget)
+        return Effect.succeed(Option.none<Domain.CatchUpPlacement>());
+
+      asked += 1;
+
+      const about = area.about;
+      const min = area.min ?? defaultMin;
+
+      return likelihood(
+        {
+          repo: subject.key.split("#")[0] ?? "",
+          title: subject.title,
+          kind: subject.kind,
+          labels: subject.labels,
+        },
+        about,
+        model,
+        opencode,
+      ).pipe(
+        Effect.map((probability) =>
+          Option.some(
+            settled(
+              hit,
+              probability >= min,
+              `${Math.round(probability * 100)}% about ${about} (${Decisions.by(model)})`,
+            ),
+          ),
+        ),
+        // One that couldn't be checked waits for the next run
+        Effect.catchCause((cause) =>
+          RunLog.warn(
+            `Couldn't check ${hit.key} for ${area.name}: ${reason(cause)}`,
+          ).pipe(Effect.as(Option.none<Domain.CatchUpPlacement>())),
+        ),
+      );
+    },
+    { concurrency: 4 },
+  );
+
+  return judged.flatMap(Option.toArray);
 });
 
 /** A group as the agent reads it, in one line. */
@@ -424,13 +552,26 @@ export const catchUp = Effect.fnUntraced(function* () {
     { concurrency: 4 },
   );
 
-  const hits = yield* searchHits(areas, since, now);
+  // Search hits: labels first, then answers kept from earlier runs, then the
+  // decision model with what the groups left of the run's questions
+  const found = yield* searchHits(areas, since, now);
+  const earlier = yield* reporter.catchUpPlaced();
+
+  const hits = yield* judgeHits(
+    found,
+    areas,
+    earlier,
+    model,
+    opencode,
+    Math.max(0, maxDecisions - Math.min(asked.length, maxDecisions)),
+  );
+
   const placements = [...placed.flatMap(Option.toArray), ...hits];
 
   if (placements.length > 0) yield* reporter.catchUpPlacements(placements);
 
   yield* RunLog.info(
-    `Placed ${placed.filter(Option.isSome).length} groups and found ${hits.length} search hits`,
+    `Placed ${placed.filter(Option.isSome).length} groups, and ${hits.filter((hit) => hit.keep).length} of ${found.length} search hits are in their areas${hits.length < found.length ? `, ${found.length - hits.length} wait for the next run` : ""}`,
   );
 
   const page = yield* reporter.catchUpPage();

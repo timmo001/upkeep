@@ -220,10 +220,12 @@ export type Placed =
   | { readonly section: "other" | "dependencies" };
 
 /**
- * The first area a group is in. A group in a checked area with no placement
- * yet still shows there, marked as not checked, so nothing hides until the
- * next run; one the worker left out tries the next area, and counts as
- * dropped from the one it left.
+ * The first area a group is in. One of a checked area's labels puts a group
+ * straight in, with no check; in an area that isn't checked, its labels
+ * filter what's in. A group in a checked area with no placement yet still
+ * shows there, marked as not checked, so nothing hides until the next run;
+ * one the worker left out tries the next area, and counts as dropped from
+ * the one it left.
  */
 export const placeGroup = (
   group: Domain.TimelineGroup,
@@ -245,13 +247,15 @@ export const placeGroup = (
 
     if (!area.repos.some((each) => lower(each) === repo)) continue;
 
-    if (
-      area.labels.length > 0 &&
-      !area.labels.some((label) => labels.has(lower(label)))
-    )
-      continue;
+    const labelled = area.labels.some((label) => labels.has(lower(label)));
 
-    if (!area.checked) return { section: area.id, unchecked: false };
+    if (labelled) return { section: area.id, unchecked: false };
+
+    if (!area.checked) {
+      if (area.labels.length > 0) continue;
+
+      return { section: area.id, unchecked: false };
+    }
 
     if (placed === undefined) return { section: area.id, unchecked: true };
 
@@ -482,6 +486,21 @@ export const catchUpPage = (input: CatchUpInput): Domain.CatchUp => {
 
   const dropped = new Map<string, number>();
   const bySection = new Map<string, Array<Domain.CatchUpGroup>>();
+
+  // Search hits the worker left out count against their area, as groups do
+  for (const placement of input.placements) {
+    const subject = placement.subject;
+
+    if (
+      subject === null ||
+      placement.keep ||
+      known.has(placement.key) ||
+      placement.at < fromOf(subject.key.split("#")[0] ?? "")
+    )
+      continue;
+
+    dropped.set(placement.area, (dropped.get(placement.area) ?? 0) + 1);
+  }
 
   for (const group of groups) {
     const placed = placeGroup(group, areas, placements, dropped);

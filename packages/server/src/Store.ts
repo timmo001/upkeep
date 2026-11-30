@@ -2623,6 +2623,11 @@ export class Store extends Context.Service<
     recordPlacements(
       placements: ReadonlyArray<Domain.CatchUpPlacement>,
     ): Effect.Effect<void, StoreError>;
+    /** Every placement kept, for the worker to leave what it decided alone. */
+    placements(): Effect.Effect<
+      ReadonlyArray<Domain.CatchUpPlacement>,
+      StoreError
+    >;
     /** Keep a write-up, and only the newest few. */
     recordCatchUpWrite(
       write: Domain.CatchUpWrite,
@@ -6347,6 +6352,22 @@ export class Store extends Context.Service<
       Effect.mapError(storeError),
     );
 
+    const readPlacements = Effect.fnUntraced(function* () {
+      const rows = yield* decodePlacements(
+        yield* sql`SELECT key, area, keep, why, subject, at FROM catch_up_placements`,
+      );
+
+      return rows.map(({ keep, ...placement }): Domain.CatchUpPlacement => ({
+        ...placement,
+        keep: keep !== 0,
+      }));
+    });
+
+    const placements = Effect.fn("Store.placements")(
+      () => readPlacements(),
+      Effect.mapError(storeError),
+    );
+
     /** The newest write-ups kept, which is plenty for the page's two. */
     const keptWrites = 10;
 
@@ -6454,9 +6475,7 @@ export class Store extends Context.Service<
         more: 0,
       }));
 
-      const placements = yield* decodePlacements(
-        yield* sql`SELECT key, area, keep, why, subject, at FROM catch_up_placements`,
-      );
+      const placed = yield* readPlacements();
 
       const consumers = yield* sql<{ repo: string; consumer: string }>`
         SELECT repo, consumer FROM repo_consumers
@@ -6500,10 +6519,7 @@ export class Store extends Context.Service<
         rules: rulesRow?.rules ?? null,
         groups,
         login: state?.login ?? "",
-        placements: placements.map(({ keep, ...placement }) => ({
-          ...placement,
-          keep: keep !== 0,
-        })),
+        placements: placed,
         consumers,
         tracked: tracked.map((row) => row.repo),
         failed: failed.flatMap((run) => {
@@ -6969,6 +6985,7 @@ export class Store extends Context.Service<
       caughtUp: announce(touches("catch-up"), caughtUp),
       recordCatchUpRules: announce(touches("catch-up"), recordCatchUpRules),
       recordPlacements: announce(touches("catch-up"), recordPlacements),
+      placements,
       recordCatchUpWrite: announce(touches("catch-up"), recordCatchUpWrite),
       recordConsumers: announce(touches("catch-up"), recordConsumers),
       catchUp,
