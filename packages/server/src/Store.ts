@@ -1148,6 +1148,17 @@ const migrationSteps = {
       yield* sql`UPDATE repos SET jobs = ${moved} WHERE repo = ${repo}`;
     }
   }),
+  // The inbox's agent summary is gone, so its job is too: its runs keep their
+  // history, and any still waiting are cancelled
+  "0053_drop_summary": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* Clock.currentTimeMillis;
+
+    yield* sql`
+      UPDATE runs SET state = 'cancelled', finished_at = ${now}
+      WHERE job = 'summary' AND state IN ('queued', 'running')
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);

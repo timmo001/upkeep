@@ -124,13 +124,8 @@ The server serves the dashboard at its root, such as
 it in the browser.
 
 It opens on the inbox: what changed in the tracked repositories and what
-needs you, for when you haven't been watching. At the top, a few sentences
-sum up what's new since you last read it: first-party releases and where they
-went, your own commits, updates that needed a code change, how many routine
-updates there were, and whether anything needs you. Plain code writes them,
-with no agent; **Summarise in more detail** runs the `summary` job, which asks
-an agent for a longer write-up of what's unread and shows it folded away
-beneath. Below that:
+needs you, for when you haven't been watching. The header counts what you
+haven't read since you last looked. Below that:
 
 - **Needs you** holds only what won't settle without you: a parked job, a
   heal that asked for you or left a fix unfinished, any other run that left
@@ -166,7 +161,7 @@ and `upkeep inbox rule <repo> bumps|worth|upkeep` does it from the CLI. Your
 own move wins over a rule,
 and a rule only applies when every repository an entry touched has the same
 one. A moved entry counts where it was moved everywhere: the tabs, the
-unread count, the summary and notifications.
+unread count and notifications.
 
 An opened entry links to the job behind it and, while it's kept, the run.
 An entry is unread until you open it or mark everything read, and comes back
@@ -919,7 +914,6 @@ upkeep notes keep <note>
 | `skill-updates`     | Hourly           | Pushes the shared skills' updates that need no review, and starts a `skill-change` for each that needs an agent. See [Skills](#skills).                                                                                                                                                                                                                                                                                                                                    |
 | `skill-change`      | On request       | Has an agent change a skill and holds its commit as a patch for your approval, or lands, revises or starts again on a held change, or opens an agent on one. See [Skills](#skills).                                                                                                                                                                                                                                                                                        |
 | `change`            | On request       | Has one agent make a change you asked for across several repositories in one session, checking and pushing each on its own. Never healed. See [Changes](#changes).                                                                                                                                                                                                                                                                                                         |
-| `summary`           | On request       | Asks the first of the worker's `heal.agents` for a longer write-up of the unread inbox, or all of it when everything's read, through OpenCode. The write-up is the run's summary, which the inbox shows. See [Dashboard](#dashboard).                                                                                                                                                                                                                                      |
 | `attention`         | Every 15 minutes | Reads the open pull requests, issues and notifications that involve you, the open ones on tracked repositories and the worker's own searches, with GitHub's signals for each, for the Attention page. See [Attention](#attention).                                                                                                                                                                                                                                         |
 | `timeline`          | Every 15 minutes | Reads the events of each tracked repository and your own, and the timelines of your issues and pull requests elsewhere that changed, for the Activity page. Each read is conditional, so what hasn't changed costs nothing. See [Dashboard](#dashboard).                                                                                                                                                                                                                   |
 | `attention-context` | Every 3 hours    | Asks an agent for a note on each Attention item that changed, a follow-up on groups whose items went, and what to do about your comments. A comment also queues it. See [Attention](#attention).                                                                                                                                                                                                                                                                           |

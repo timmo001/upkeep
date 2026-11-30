@@ -1,16 +1,15 @@
 /**
- * `upkeep-inbox`: the home page. A summary of what's new since the inbox was
- * last read, what needs a person with the button that settles it, then what
- * changed: kinds as tabs, each explained, the other filters in a sheet, and
- * a feed windowed so it stays quick however long it gets. Built from
- * groundwork's components.
+ * `upkeep-inbox`: the home page. What needs a person with the button that
+ * settles it, then what changed: kinds as tabs, each explained, the other
+ * filters in a sheet, and a feed windowed so it stays quick however long it
+ * gets. Built from groundwork's components.
  */
 import { Domain } from "@upkeep/api";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
 import { ActionTracker } from "./ActionTracker.ts";
 import { always, AtomController, registry } from "./AtomController.ts";
-import { plural, summarise, titlesOf, type Titles } from "./entries.ts";
+import { plural, titlesOf, type Titles } from "./entries.ts";
 import { hereOf } from "./machines.ts";
 import { sessionActions } from "./sessions.ts";
 import {
@@ -36,27 +35,16 @@ import {
 } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
-import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/gw-section.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-feed.ts";
 import "./upkeep-filters.ts";
-import "./upkeep-summary.ts";
 
 export class UpkeepInbox extends LitElement {
   static override styles = [
     shared,
     css`
-      .tldr p {
-        margin: 0;
-        line-height: 1.5;
-      }
-
-      .tldr gw-row {
-        margin-top: var(--gw-space-2);
-      }
-
       .session-actions {
         display: grid;
         gap: var(--gw-space-2);
@@ -187,17 +175,9 @@ export class UpkeepInbox extends LitElement {
     const parked = this.#parked();
     const needs = box.entries.filter((entry) => entry.kind === "needs");
     const others = box.entries.filter((entry) => entry.kind !== "needs");
-    const worth = others.filter(Domain.worthReading);
-    const routine = others.filter((entry) => entry.routine);
     const fresh = others.filter((entry) => entry.readAt === null);
-    const unread = worth.filter((entry) => entry.readAt === null).length;
+    const unread = fresh.filter(Domain.worthReading).length;
     const shown = others.filter((entry) => matches(entry, this.#filters));
-
-    const touched = new Set(
-      others.flatMap((entry) =>
-        entry.items.map((item) => item.repo.toLowerCase()),
-      ),
-    );
 
     return html`
       <gw-stack gap="l">
@@ -222,29 +202,6 @@ export class UpkeepInbox extends LitElement {
                 >`
           }
         </gw-page-header>
-
-        <div class="tldr">
-          <p>
-            ${
-              fresh.length === 0 && needs.length === 0
-                ? "Nothing new since you last looked."
-                : summarise(fresh, needs.length, titles)
-            }
-          </p>
-          <gw-row gap="s">
-            <gw-chip size="small" tone="accent"
-              >${plural(worth.length, "change")} worth reading</gw-chip
-            >
-            <gw-chip size="small" tone="success"
-              >${plural(routine.length, "version bump")}, no code
-              changed</gw-chip
-            >
-            <gw-chip size="small"
-              >${plural(touched.size, "repository", "repositories")}</gw-chip
-            >
-          </gw-row>
-          <upkeep-summary></upkeep-summary>
-        </div>
 
         ${
           needs.length === 0

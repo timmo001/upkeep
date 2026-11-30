@@ -1,7 +1,7 @@
 /**
  * How inbox entries read: repository titles, what an entry did as a heading
- * and a line, its kind, the day it belongs to, and the summary of what's
- * new. Shared by the inbox and the repository pages.
+ * and a line, its kind and the day it belongs to. Shared by the inbox and the
+ * repository pages.
  */
 import { Domain } from "@upkeep/api";
 
@@ -56,7 +56,7 @@ export const listed = (words: ReadonlyArray<string>) =>
     ? (words[0] ?? "")
     : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
 
-/** Commits that say little on their own, left out of a summary. */
+/** Commits that say little on their own, left out of a heading. */
 const filler =
   /^(Release |Merge |Bump version|Update (dependency |lockfile|\S+ (digest|action))|Format|Lint|wip$)/i;
 
@@ -145,94 +145,4 @@ export const dayOf = (millis: number) => {
     day: "numeric",
     month: "long",
   });
-};
-
-/**
- * A few sentences on what's new: releases and where they went, what you
- * changed and where, updates that needed a change, the routine count, and
- * whether anything needs you.
- */
-export const summarise = (
-  fresh: ReadonlyArray<Domain.Entry>,
-  needs: number,
-  titles: Titles,
-) => {
-  const sentences: Array<string> = [];
-  const releases = fresh.filter((entry) => entry.kind === "release");
-
-  for (const release of releases.slice(0, 3)) {
-    sentences.push(`${describe(release, titles).heading}.`);
-  }
-
-  if (releases.length > 3) {
-    sentences.push(`${plural(releases.length - 3, "more release")} went out.`);
-  }
-
-  const yours = fresh.filter(
-    (entry) => entry.kind === "commit" && entry.you && !entry.routine,
-  );
-
-  if (yours.length > 0) {
-    const byRepo = new Map<string, number>();
-
-    for (const entry of yours) {
-      for (const repo of reposOf(entry, titles)) {
-        byRepo.set(repo, (byRepo.get(repo) ?? 0) + entry.items.length);
-      }
-    }
-
-    const busiest = [...byRepo]
-      .toSorted(([, a], [, b]) => b - a)
-      .slice(0, 4)
-      .map(([repo, count]) => `${repo} (${count})`);
-
-    sentences.push(
-      `You pushed to ${listed(busiest)}${byRepo.size > 4 ? ` and ${byRepo.size - 4} more` : ""}.`,
-    );
-  }
-
-  const others = fresh.filter(
-    (entry) => entry.kind === "commit" && !entry.you && !entry.routine,
-  );
-
-  if (others.length > 0) {
-    sentences.push(
-      `Others pushed to ${listed([...new Set(others.flatMap((entry) => reposOf(entry, titles)))].slice(0, 4))}.`,
-    );
-  }
-
-  const changed = fresh.filter(
-    (entry) =>
-      (entry.kind === "update" || entry.kind === "drift") && !entry.routine,
-  );
-
-  if (changed.length > 0) {
-    sentences.push(
-      `${plural(changed.length, "update")} needed a code or config change.`,
-    );
-  }
-
-  const fixed = fresh.filter((entry) => entry.kind === "fix");
-
-  if (fixed.length > 0) {
-    sentences.push(
-      `Upkeep fixed ${listed(fixed.flatMap((entry) => reposOf(entry, titles)))}.`,
-    );
-  }
-
-  const routine = fresh.filter((entry) => entry.routine);
-
-  if (routine.length > 0) {
-    sentences.push(
-      `${plural(routine.length, "version bump")} across ${plural(new Set(routine.flatMap((entry) => reposOf(entry, titles))).size, "repository", "repositories")} changed no code.`,
-    );
-  }
-
-  sentences.push(
-    needs === 0
-      ? "Nothing needs you."
-      : `${needs === 1 ? "One thing needs" : `${needs} things need`} you.`,
-  );
-
-  return sentences.join(" ");
 };

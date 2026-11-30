@@ -16,7 +16,6 @@ import { releases } from "./jobs/releases";
 import { skillChange } from "./jobs/skill-changes";
 import { skillConsumers, skillUpdates } from "./jobs/skills";
 import { stalledUpdates } from "./jobs/stalled-updates";
-import { summary } from "./jobs/summary";
 import { sync } from "./jobs/sync";
 import { timeline } from "./jobs/timeline";
 import { unreleased } from "./jobs/unreleased";
@@ -44,7 +43,6 @@ export const handlers: Handlers = {
   "skill-updates": () => skillUpdates(),
   "skill-change": (_release, command) => skillChange(command),
   change: (_release, command) => change(command),
-  summary: () => summary(),
   "attention-context": () => attentionContext(),
   command: (_release, command) => runCommand(command),
   dotfiles: () => machine("dotfiles"),

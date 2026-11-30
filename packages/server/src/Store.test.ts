@@ -937,19 +937,19 @@ test("only the worker running a run can report on it", () =>
     }),
   ));
 
-test("a summary's period is kept through later reports", () =>
+test("a run's period is kept through later reports", () =>
   run(
     Effect.gen(function* () {
       const store = yield* Store;
 
       yield* store.queueRun({
-        job: "summary",
+        job: "timeline",
         trigger: "manual",
         release: null,
       });
 
       const id = Option.getOrThrow(
-        yield* store.claim(["summary"], "desktop"),
+        yield* store.claim(["timeline"], "desktop"),
       ).id;
 
       expect((yield* store.run(id)).period).toBeNull();
