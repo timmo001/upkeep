@@ -1,10 +1,17 @@
 /** The worker that runs Upkeep's jobs, and what each job does. */
+import { layer as cliLayer } from "@timmo001/effect-gh/cli";
+import { Layer } from "effect";
+import { machineLayer } from "./GitHubApp";
+
 export * as RunLog from "./RunLog";
 
 export { Reporter } from "./Reporter";
 
-/** `gh`, which jobs run GitHub reads through, on the machine's own login. */
-export { layer as ghLayer } from "@timmo001/effect-gh";
+/**
+ * `gh`, for cloning, and GitHub's API, which jobs read through, both on the
+ * machine's own login.
+ */
+export const ghLayer = () => machineLayer.pipe(Layer.provideMerge(cliLayer()));
 
 export { handlers } from "./handlers";
 

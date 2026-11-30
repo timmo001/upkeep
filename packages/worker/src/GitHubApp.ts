@@ -13,20 +13,25 @@
  */
 import {
   Api,
-  Gh,
-  layer as ghLayer,
-  type Interface as GhInterface,
+  Auth,
+  GitHub,
+  layerHttpClient,
+  type Interface as GitHubInterface,
 } from "@timmo001/effect-gh";
+import { Gh, layer as ghLayer } from "@timmo001/effect-gh/cli";
 import { Catalogue, Client, type Domain } from "@upkeep/api";
 import {
   Clock,
   Context,
   Effect,
+  FileSystem,
   Layer,
   Option,
+  Redacted,
   Schema,
   SynchronizedRef,
 } from "effect";
+import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as RateLimits from "./RateLimits";
 
@@ -85,27 +90,101 @@ export const coAuthorTrailer = Effect.map(CoAuthor, (coAuthor) =>
 );
 
 /**
- * The machine's own `gh`, for a run that acts as the App. None when the run
- * keeps the machine's login anyway.
+ * The machine's own GitHub client, for a run that acts as the App. None when
+ * the run keeps the machine's login anyway.
  */
-export const MachineGh = Context.Reference<Option.Option<GhInterface>>(
-  "@upkeep/worker/GitHubApp/MachineGh",
-  { defaultValue: () => Option.none() },
+export const MachineGitHub = Context.Reference<Option.Option<GitHubInterface>>(
+  "@upkeep/worker/GitHubApp/MachineGitHub",
+  {
+    defaultValue: () => Option.none(),
+  },
 );
 
 /**
- * Run `gh` calls with the machine's login, even in a run that acts as the App.
- * Code search with an installation token reports every match in its count but
- * returns only some of them, differing from one call to the next, and
+ * Make GitHub calls with the machine's login, even in a run that acts as the
+ * App. Code search with an installation token reports every match in its count
+ * but returns only some of them, differing from one call to the next, and
  * notifications belong to a user, so an installation token can't read them.
  */
 export const withMachineLogin = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.flatMap(MachineGh, (machine) =>
+  Effect.flatMap(MachineGitHub, (machine) =>
     Option.match(machine, {
       onNone: () => effect,
-      onSome: (gh) => Effect.provideService(effect, Gh, gh),
+      onSome: (github) => Effect.provideService(effect, GitHub, github),
     }),
   );
+
+/** A client that signs each request with the token current when it's sent. */
+const signed = (
+  client: HttpClient.HttpClient,
+  token: Effect.Effect<string, unknown>,
+) =>
+  HttpClient.mapRequestEffect(client, (request) =>
+    token.pipe(
+      Effect.map((value) => HttpClientRequest.bearerToken(request, value)),
+      Effect.mapError(
+        (cause) =>
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({
+              request,
+              cause,
+              description: "Couldn't get a GitHub token",
+            }),
+          }),
+      ),
+    ),
+  );
+
+/** How long a request to GitHub can take before it's cut off. */
+const requestTimeout = "2 minutes";
+
+/**
+ * GitHub's API with a token read as each request is sent, so a long run
+ * carries on past the hour an App token lasts.
+ */
+const gitHubWith = Effect.fnUntraced(function* (
+  token: Effect.Effect<string, unknown>,
+) {
+  const client = yield* HttpClient.HttpClient;
+  const fileSystem = yield* FileSystem.FileSystem;
+
+  return yield* GitHub.pipe(
+    Effect.provide(
+      layerHttpClient({
+        token: Redacted.make("per-request"),
+        timeout: requestTimeout,
+      }).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(HttpClient.HttpClient, signed(client, token)),
+            Layer.succeed(FileSystem.FileSystem, fileSystem),
+          ),
+        ),
+      ),
+    ),
+  );
+});
+
+/**
+ * GitHub as the machine's login: the token of the account `gh` is signed in
+ * to, read when first needed and again every few minutes.
+ */
+export const machineLayer = Layer.effect(
+  GitHub,
+  Effect.gen(function* () {
+    const gh = yield* Gh;
+
+    const token = yield* Effect.cachedWithTTL(
+      Auth.Token.fromGhCli().pipe(
+        Effect.provideService(Gh, gh),
+        Effect.map(Redacted.value),
+      ),
+      "5 minutes",
+    );
+
+    return yield* gitHubWith(token);
+  }),
+);
 
 const User = Schema.Struct({ login: Schema.String });
 
@@ -158,7 +237,16 @@ interface Held {
 export const make = Effect.gen(function* () {
   const client = yield* Client;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const machine = yield* Gh;
+  const machine = yield* GitHub;
+  const machineCli = yield* Gh;
+
+  const machineToken = yield* Effect.cachedWithTTL(
+    Auth.Token.fromGhCli().pipe(
+      Effect.provideService(Gh, machineCli),
+      Effect.map(Redacted.value),
+    ),
+    "5 minutes",
+  );
 
   const held = yield* SynchronizedRef.make<Held>({
     token: Option.none(),
@@ -206,7 +294,7 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  const appGh = yield* Gh.pipe(
+  const appCli = yield* Gh.pipe(
     Effect.provide(
       ghLayer().pipe(
         Layer.provide(
@@ -216,9 +304,20 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  const appGitHub = yield* gitHubWith(
+    current.pipe(
+      Effect.flatMap((token) =>
+        Option.match(token, {
+          onNone: () => machineToken,
+          onSome: ({ token }) => Effect.succeed(token),
+        }),
+      ),
+    ),
+  );
+
   // The App's own limits, read as often as the machine login's
   const appLow = yield* Effect.cachedWithTTL(
-    RateLimits.low().pipe(Effect.provideService(Gh, appGh)),
+    RateLimits.low().pipe(Effect.provideService(GitHub, appGitHub)),
     "30 seconds",
   );
 
@@ -258,10 +357,11 @@ export const make = Effect.gen(function* () {
 
     return Layer.mergeAll(
       spawning,
-      Layer.succeed(Gh, appGh),
+      Layer.succeed(Gh, appCli),
+      Layer.succeed(GitHub, appGitHub),
       Layer.succeed(Account, Option.some(token.value.account)),
       Layer.succeed(CoAuthor, Option.fromUndefinedOr(token.value.coAuthor)),
-      Layer.succeed(MachineGh, Option.some(machine)),
+      Layer.succeed(MachineGitHub, Option.some(machine)),
     );
   });
 

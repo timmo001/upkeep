@@ -2,9 +2,9 @@
  * Which GitHub releases' notes an update takes in, and that runs on one
  * worker share their lookups.
  */
-import { Gh } from "@timmo001/effect-gh";
+import { layerHttpClient } from "@timmo001/effect-gh";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Layer, Path, Stream } from "effect";
+import { Effect, FileSystem, Layer, Path, Redacted } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { Datasources, Lookups, notesBetween } from "./Datasources";
 import type { Dependency, Release } from "./Policy";
@@ -19,15 +19,6 @@ test("runs on a worker share what one of them looked up", async () => {
       return HttpClientResponse.fromWeb(request, new Response("1.0.0\n1.1.0"));
     }),
   );
-
-  const unused = Effect.die("gh isn't read for a custom datasource");
-
-  const gh = Gh.of({
-    execute: () => unused,
-    json: () => unused,
-    stream: () => Stream.die("unused"),
-    interactive: () => unused,
-  });
 
   const dependency: Dependency = {
     manager: "regex",
@@ -56,17 +47,21 @@ test("runs on a worker share what one of them looked up", async () => {
     Effect.all([run, run]).pipe(
       Effect.provide(Lookups.layer),
       Effect.provide(
-        Layer.mergeAll(
-          Layer.succeed(Gh, gh),
-          Layer.succeed(HttpClient.HttpClient, http),
-          // Kept reads and writes nothing, so the real cache is left alone
-          FileSystem.layerNoop({
-            readFileString: () => Effect.succeed("{}"),
-            makeDirectory: () => Effect.void,
-            writeFileString: () => Effect.void,
-            rename: () => Effect.void,
-          }),
-          Path.layer,
+        // GitHub isn't read for a custom datasource
+        layerHttpClient({ token: Redacted.make("unused") }).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              Layer.succeed(HttpClient.HttpClient, http),
+              // Kept reads and writes nothing, so the real cache is left alone
+              FileSystem.layerNoop({
+                readFileString: () => Effect.succeed("{}"),
+                makeDirectory: () => Effect.void,
+                writeFileString: () => Effect.void,
+                rename: () => Effect.void,
+              }),
+              Path.layer,
+            ),
+          ),
         ),
       ),
     ),

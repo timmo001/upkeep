@@ -10,7 +10,8 @@
  * for many repositories, falling back to REST reads for each while the
  * GraphQL limit is low.
  */
-import { Api, Graphql, Repository } from "@timmo001/effect-gh";
+import { Api, Graphql } from "@timmo001/effect-gh";
+import { Repository } from "@timmo001/effect-gh/cli";
 import { Catalogue, type Domain } from "@upkeep/api";
 import { highestImpact } from "@upkeep/api/releases";
 import {

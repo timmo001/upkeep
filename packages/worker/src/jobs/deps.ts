@@ -8,7 +8,7 @@
  * watched once for them all, as a dry run unless that's turned off (#5). A group in a repository that opts in to regression checks
  * runs them, or is held for an agent, when its updates need one.
  */
-import { Api, Gh, GhCommandError } from "@timmo001/effect-gh";
+import { Api, GitHub, GitHubHttpError } from "@timmo001/effect-gh";
 import { Catalogue } from "@upkeep/api";
 import { Cache, Effect, FileSystem, Option, Path, Schema } from "effect";
 import * as Applier from "../deps/Applier";
@@ -18,7 +18,7 @@ import * as Planner from "../deps/Planner";
 import { type Dependency, DepsError, type Policy } from "../deps/Policy";
 import * as Rules from "../deps/Rules";
 import { type ReadFile, Updaters } from "../deps/Updaters";
-import { ghReason, reason } from "../Failure";
+import { gitHubReason, isGitHub, reason } from "../Failure";
 import * as GitHubApp from "../GitHubApp";
 import * as Regression from "../Regression";
 import { listed, pushed, summary, trackedRepos } from "../Reporter";
@@ -38,15 +38,15 @@ const OwnedRepository = Schema.Struct({
 });
 
 const missing = (cause: unknown) =>
-  cause instanceof GhCommandError && /\b404\b|Not Found/.test(cause.stderr);
+  cause instanceof GitHubHttpError && cause.status === 404;
 
 const forbidden = (cause: unknown) =>
-  cause instanceof GhCommandError && /\b403\b|Forbidden/.test(cause.stderr);
+  cause instanceof GitHubHttpError && cause.status === 403;
 
 /** What went wrong in a GitHub call, in one line. */
 const ghMessage = (cause: unknown) =>
-  cause instanceof GhCommandError
-    ? ghReason(cause)
+  isGitHub(cause)
+    ? gitHubReason(cause)
     : cause instanceof Error
       ? cause.message
       : String(cause);
@@ -209,7 +209,7 @@ const planRepository = Effect.fnUntraced(function* (
 ) {
   const updaters = yield* Updaters;
   const datasources = yield* Datasources;
-  const gh = yield* Gh;
+  const gh = yield* GitHub;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
@@ -244,7 +244,7 @@ const planRepository = Effect.fnUntraced(function* (
   const read: ReadFile = (from, file, ref) =>
     from === repo && ref === undefined
       ? readLocal(file)
-      : readFile(from, file, ref).pipe(Effect.provideService(Gh, gh));
+      : readFile(from, file, ref).pipe(Effect.provideService(GitHub, gh));
 
   const detected = updaters.detect(paths);
 

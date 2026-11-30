@@ -7,7 +7,8 @@
  * the repository picked, the item's by default, which opens the agent with
  * it. The agent is yours to steer; Upkeep only starts it.
  */
-import { Graphql, Repository, Workflow } from "@timmo001/effect-gh";
+import { Graphql, Workflow } from "@timmo001/effect-gh";
+import { Repository } from "@timmo001/effect-gh/cli";
 import { Api, Domain } from "@upkeep/api";
 import { Config, Effect, FileSystem, Path, Schema } from "effect";
 import { reason } from "../Failure";

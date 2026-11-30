@@ -12,7 +12,7 @@
  * need them, such as a heal left for you or a held skill change, and go once
  * it's done with them.
  */
-import { Repository } from "@timmo001/effect-gh";
+import { Repository } from "@timmo001/effect-gh/cli";
 import {
   ByteSize,
   Clock,

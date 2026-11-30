@@ -1760,9 +1760,12 @@ upkeep.pipe(
     Layer.mergeAll(
       Jobs.catalogue,
       ghLayer(),
-      FetchHttpClient.layer,
       layerOptions.pipe(Layer.provide(layerAdminEnv)),
-    ).pipe(Layer.provideMerge(BunServices.layer)),
+    ).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(FetchHttpClient.layer, BunServices.layer),
+      ),
+    ),
   ),
   BunRuntime.runMain({
     teardown: (exit, onExit) =>

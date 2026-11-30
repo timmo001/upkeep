@@ -171,7 +171,7 @@
       "dependencies": {
         "@effect/ai-cloudflare": "4.1.7",
         "@effect/ai-typesafe": "4.1.7",
-        "@timmo001/effect-gh": "0.14.1",
+        "@timmo001/effect-gh": "1.0.1",
         "@upkeep/api": "workspace:*",
         "effect": "4.1.7",
         "jsonata": "2.3.0",
@@ -1115,7 +1115,7 @@
 
     "@timmo001/docs-kit": ["@timmo001/docs-kit@0.53.0", "", { "dependencies": { "@timmo001/groundwork-tokens": "0.53.0", "@timmo001/groundwork-ui": "0.53.0", "sharp": "0.35.6" }, "peerDependencies": { "blume": "^2.2.6" } }, "sha512-EDPQL5FVm6et40Ik9qth+fc5CwdiqLYvBFQJ8JAS9iW7lnsD5sbl39t6h2n2t2BMAQ6+Xvl4KH+yHmsOKZRjBA=="],
 
-    "@timmo001/effect-gh": ["@timmo001/effect-gh@0.14.1", "", { "dependencies": { "graphql": "17.1.0" }, "peerDependencies": { "effect": "^4.1.0" } }, "sha512-JjsVrBM1g6GLzM+E8yxZSwI9hrF9eUkBN1ST1DLHTGOwmSQuuqk1IxJFDgO3oxJc8al8sBPgG3RifyK7OxlBIQ=="],
+    "@timmo001/effect-gh": ["@timmo001/effect-gh@1.0.1", "", { "dependencies": { "graphql": "17.1.0" }, "peerDependencies": { "effect": "^4.1.0" } }, "sha512-JiiywTQLVlaPR27nUgHJBLoEOnnwrIHcNe9mSM+KLAXEpw6keFb/zjJAdkD/f4kBdMPB/Uz0D6KbATjRdnyYEA=="],
 
     "@timmo001/effect-triage": ["@timmo001/effect-triage@0.27.0", "", { "peerDependencies": { "effect": "^4.1.2" } }, "sha512-WnpiBoioAzMaT81WHkHUSOg2HPX02ri9FxYv3JaYIlrYVO+pHtxExwjLyq69zzrykfLO6VTKuPOVt9T+M6ShuQ=="],
 

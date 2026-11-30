@@ -13,7 +13,8 @@
  * finishes the runs it has and stops, rather than cutting them off, unless
  * they take longer than the drain's limit.
  */
-import type { Gh } from "@timmo001/effect-gh";
+import type { GitHub } from "@timmo001/effect-gh";
+import type { Gh } from "@timmo001/effect-gh/cli";
 import { Api, Catalogue, Client, Domain } from "@upkeep/api";
 import {
   Cause,
@@ -79,6 +80,7 @@ export type Handler = (
   | RunLog
   | Reporter
   | Gh
+  | GitHub
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
   | Path.Path

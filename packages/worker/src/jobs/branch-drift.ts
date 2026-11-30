@@ -9,7 +9,7 @@
  * One an agent couldn't finish keeps its worktree and session for you, and
  * is skipped until it's in step again.
  */
-import { Api, GhCommandError } from "@timmo001/effect-gh";
+import { Api, GitHubHttpError } from "@timmo001/effect-gh";
 import { Catalogue, EventJobs } from "@upkeep/api";
 import { Effect, FileSystem, Option, Path, Result, Schema } from "effect";
 import { Yaml } from "effect/encoding";
@@ -158,7 +158,7 @@ const keeping = new Set<string>();
 const again = new Set<string>();
 
 const missing = (cause: unknown) =>
-  cause instanceof GhCommandError && /\b404\b|Not Found/.test(cause.stderr);
+  cause instanceof GitHubHttpError && cause.status === 404;
 
 /** A branch's file through the GitHub API, none when it has none. */
 const readBranchFile = (repo: string, branch: string) =>

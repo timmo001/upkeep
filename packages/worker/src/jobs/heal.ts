@@ -6,18 +6,13 @@
  * the heal's record. Without a decision model in the settings, a lost run is
  * retried and anything else is left for you.
  */
-import {
-  GhCommandError,
-  GhTimeoutError,
-  isRateLimited,
-  isTransient,
-} from "@timmo001/effect-gh";
+import { isRateLimited, isTransient } from "@timmo001/effect-gh";
 import { Catalogue, Domain } from "@upkeep/api";
 import { Cause, Clock, Duration, Effect, Match, Option, Schema } from "effect";
 import { Decision, DecisionModel } from "effect/ai";
 import type { HttpClient } from "effect/http";
 import * as Decisions from "../Decisions";
-import { reason as failureReason } from "../Failure";
+import { isGitHub, reason as failureReason } from "../Failure";
 import * as Names from "../Names";
 import * as Outages from "../Outages";
 import * as RateLimits from "../RateLimits";
@@ -324,22 +319,9 @@ const decideByAgent = Effect.fnUntraced(function* (
 /** How many times a heal starts its agent again after a temporary failure. */
 const startRetries = 3;
 
-const isGh = (error: unknown): error is GhCommandError | GhTimeoutError =>
-  error instanceof GhCommandError || error instanceof GhTimeoutError;
-
-/**
- * Whether gh failed in a way waiting can get past. One that printed nothing
- * was most likely stopped or cut off, as in a GitHub or network outage.
- */
-const ghTransient = (error: GhCommandError | GhTimeoutError) =>
-  isTransient(error) ||
-  (error instanceof GhCommandError &&
-    error.stderr.trim() === "" &&
-    error.stdout.trim() === "");
-
-/** Whether a run failed on a gh command, from its error's first line. */
+/** Whether a run failed on a GitHub request, from its error's first line. */
 const failedOnGh = (run: Domain.Run) =>
-  /^Gh(Command|Timeout)Error\b/.test(run.error ?? "");
+  /^GitHub(Http|Network|Timeout)Error\b/.test(run.error ?? "");
 
 /**
  * How long to wait before starting the agent again: until GitHub's rate limit
@@ -354,7 +336,7 @@ const startDelay = Effect.fnUntraced(function* (
 ) {
   const error = Cause.squash(cause);
 
-  if (!isGh(error) || !ghTransient(error))
+  if (!isGitHub(error) || !isTransient(error))
     return Option.none<Duration.Duration>();
 
   const backoff = Duration.minutes(2 ** attempt);
@@ -446,7 +428,7 @@ const handOff = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         // gh failing for the run and for the agent too looks like an outage,
         // not something an agent can fix, so the job runs again instead.
-        if (!started && isGh(Cause.squash(cause)) && failedOnGh(run)) {
+        if (!started && isGitHub(Cause.squash(cause)) && failedOnGh(run)) {
           const queued = yield* reporter.retry();
 
           return {

@@ -11,7 +11,7 @@
  * pushed for it, and the repository fails with what to review, which the
  * heal hands to an agent.
  */
-import { Api, GhCommandError, Search } from "@timmo001/effect-gh";
+import { Api, GitHubHttpError, Search } from "@timmo001/effect-gh";
 import { Catalogue, EventJobs } from "@upkeep/api";
 import {
   type Cause,
@@ -312,7 +312,7 @@ const latest = Effect.fnUntraced(function* (tool: Tool, options: Options) {
 });
 
 const missing = (cause: unknown) =>
-  cause instanceof GhCommandError && /\b404\b|Not Found/.test(cause.stderr);
+  cause instanceof GitHubHttpError && cause.status === 404;
 
 /** Whether a repository has a tooling.yml on its default branch. */
 const hasToolingFile = (repo: string) =>

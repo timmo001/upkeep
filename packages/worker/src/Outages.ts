@@ -9,13 +9,12 @@
  */
 import {
   Api,
-  GhCommandError,
-  GhTimeoutError,
+  GitHubTimeoutError,
   Graphql,
   isRateLimited,
   isTransient,
-  type Gh,
-  type GhError,
+  type GitHub,
+  type GitHubError,
 } from "@timmo001/effect-gh";
 import { Catalogue } from "@upkeep/api";
 import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
@@ -96,19 +95,23 @@ const checked = "cli/cli";
 const timeout = Duration.seconds(30);
 
 /**
- * Whether gh got no answer from GitHub: it timed out, the network failed, it
- * got a 5xx, or it printed nothing, as when it's cut off. A spent rate limit
- * is an answer, which the rate limit handling waits out.
+ * Whether GitHub gave no answer: the request timed out, the network failed,
+ * or it got a 5xx. A spent rate limit is an answer, which the rate limit
+ * handling waits out.
  */
-const unanswered = (error: GhError | Graphql.ResponseError) =>
-  error instanceof GhTimeoutError ||
-  (error instanceof GhCommandError &&
-    !isRateLimited(error) &&
-    (isTransient(error) ||
-      (error.stderr.trim() === "" && error.stdout.trim() === "")));
+const unanswered = (error: GitHubError) =>
+  !isRateLimited(error) && isTransient(error);
+
+const answered = <A, R>(request: Effect.Effect<A, GitHubError, R>) =>
+  request.pipe(
+    Effect.timeoutOrElse({
+      duration: timeout,
+      orElse: () => Effect.fail(new GitHubTimeoutError({ timeoutMs: 30_000 })),
+    }),
+  );
 
 const read = (endpoint: string) =>
-  Api.empty({ endpoint, method: "GET", options: { timeout } });
+  answered(Api.empty({ endpoint, method: "GET" }));
 
 /** Whether `git ls-remote` reaches GitHub. */
 const git = Effect.scoped(
@@ -149,19 +152,18 @@ export const probe = (
 ): Effect.Effect<
   boolean,
   never,
-  Gh | ChildProcessSpawner.ChildProcessSpawner
+  GitHub | ChildProcessSpawner.ChildProcessSpawner
 > => {
   if (part === "git") return git;
 
   const request =
     part === "graphql"
-      ? Graphql.query(
-          "query { rateLimit { remaining } }",
-          undefined,
-          Schema.Unknown,
-          {
-            timeout,
-          },
+      ? answered(
+          Graphql.query(
+            "query { rateLimit { remaining } }",
+            undefined,
+            Schema.Unknown,
+          ),
         )
       : read(
           {

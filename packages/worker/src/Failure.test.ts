@@ -1,60 +1,52 @@
 /** How a failure reads in a run's error and log. */
-import { GhCommandError, GhTimeoutError } from "@timmo001/effect-gh";
+import {
+  GitHubGraphQLError,
+  GitHubHttpError,
+  GitHubTimeoutError,
+} from "@timmo001/effect-gh";
 import { expect, test } from "bun:test";
 import { Cause, Schema } from "effect";
 import { pretty, reason } from "./Failure";
 
-const failure = (output: {
-  stdout?: string;
-  stderr?: string;
-  exitCode?: number;
-}) =>
-  new GhCommandError({
-    executable: "gh",
-    exitCode: output.exitCode ?? 1,
-    stdout: output.stdout ?? "",
-    stdoutTruncated: false,
-    stderr: output.stderr ?? "",
-    stderrTruncated: false,
+const failure = (status: number, message: string) =>
+  new GitHubHttpError({
+    status,
+    method: "GET",
+    url: "https://api.github.com/user",
+    message,
+    documentationUrl: null,
+    retryAfter: null,
+    rateLimit: null,
   });
 
-test("a gh failure reads as what gh printed", () => {
+test("a GitHub failure reads as what GitHub said", () => {
+  expect(
+    reason(Cause.fail(failure(403, "API rate limit exceeded for user ID 1."))),
+  ).toBe("GitHub: API rate limit exceeded for user ID 1. (HTTP 403)");
+
   expect(
     reason(
       Cause.fail(
-        failure({
-          stderr:
-            "\ngh: API rate limit exceeded for user ID 1. (HTTP 403)\nmore\n",
+        new GitHubGraphQLError({
+          errors: [{ message: "Could not resolve to a Repository" }],
         }),
       ),
     ),
-  ).toBe("gh: API rate limit exceeded for user ID 1. (HTTP 403)");
-
-  expect(
-    reason(Cause.fail(failure({ stdout: '{"message":"Not Found"}' }))),
-  ).toBe("gh: Not Found");
-
-  expect(reason(Cause.fail(failure({})))).toBe(
-    "gh: exited with 1, printing nothing",
-  );
+  ).toBe("GitHub: Could not resolve to a Repository");
 });
 
-test("a gh failure that printed nothing says how it ended", () => {
-  expect(reason(Cause.fail(failure({ exitCode: 143 })))).toBe(
-    "gh: was stopped by signal 15 (exit 143), printing nothing",
-  );
-
+test("a GitHub timeout says how long it waited", () => {
   expect(
-    reason(
-      Cause.fail(new GhTimeoutError({ executable: "gh", timeoutMs: 120_000 })),
-    ),
-  ).toBe("gh: timed out after 2m");
+    reason(Cause.fail(new GitHubTimeoutError({ timeoutMs: 120_000 }))),
+  ).toBe("GitHub: timed out after 2m");
 });
 
-test("a run's error names gh's reason on its first line", () => {
-  const text = pretty(Cause.fail(failure({ stderr: "gh: Bad credentials" })));
+test("a run's error names GitHub's reason on its first line", () => {
+  const text = pretty(Cause.fail(failure(401, "Bad credentials")));
 
-  expect(text.split("\n")[0]).toBe("GhCommandError: gh: Bad credentials");
+  expect(text.split("\n")[0]).toBe(
+    "GitHubHttpError: GitHub: Bad credentials (HTTP 401)",
+  );
 });
 
 test("a run's error leaves the stack out for an expected error, not a defect", () => {

@@ -5,7 +5,11 @@
  * last of it, and runs, heals and CI watches wait for a spent limit to reset
  * rather than failing on it.
  */
-import { isRateLimited, RateLimit, type GhError } from "@timmo001/effect-gh";
+import {
+  isRateLimited,
+  RateLimit,
+  type GitHubError,
+} from "@timmo001/effect-gh";
 import { Clock, Duration, Effect, Option } from "effect";
 import * as RunLog from "./RunLog";
 
@@ -82,7 +86,7 @@ const waits = 3;
  * a secondary limit, which has no reset to wait for. Only for reads, since a
  * write can land even when it reports a failure.
  */
-export const waitOut = <A, E extends GhError, R>(
+export const waitOut = <A, E extends GitHubError, R>(
   effect: Effect.Effect<A, E, R>,
   what: string,
 ) => {

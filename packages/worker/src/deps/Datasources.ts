@@ -11,7 +11,7 @@
  * datasources are fetched and run through their JSONata transforms. An
  * update's release notes come from its source's GitHub releases.
  */
-import { Gh, GhCommandError } from "@timmo001/effect-gh";
+import { GitHub } from "@timmo001/effect-gh";
 import jsonata from "jsonata";
 import {
   Cache,
@@ -31,7 +31,7 @@ import {
   type HttpClientResponse,
 } from "effect/http";
 import semver from "semver";
-import { ghReason } from "../Failure";
+import { gitHubReason, isGitHub } from "../Failure";
 import * as Kept from "../Kept";
 import { goPseudo, render } from "./Managers";
 import { compareVersions, dockerVersion } from "./Planner";
@@ -330,8 +330,8 @@ const githubRepository = (name: string) =>
 const failed = (datasource: string) => (cause: unknown) =>
   new DepsError({
     message: `${datasource} lookup failed: ${
-      cause instanceof GhCommandError
-        ? ghReason(cause)
+      isGitHub(cause)
+        ? gitHubReason(cause)
         : cause instanceof Error
           ? cause.message
           : String(cause)
@@ -479,13 +479,13 @@ export class Datasources extends Context.Service<
   static readonly layer = Layer.effect(
     Datasources,
     Effect.gen(function* () {
-      const gh = yield* Gh;
+      const gh = yield* GitHub;
       const http = yield* HttpClient.HttpClient;
       // A run narrowed to one repository mustn't drop what the others read
       const kept = yield* Kept.make("deps", { keepFor: "7 days" });
 
-      const provide = <A, E>(effect: Effect.Effect<A, E, Gh>) =>
-        Effect.provideService(effect, Gh, gh);
+      const provide = <A, E>(effect: Effect.Effect<A, E, GitHub>) =>
+        Effect.provideService(effect, GitHub, gh);
 
       /** A conditional GitHub GET, a page of a list when `page` is given. */
       const get = (

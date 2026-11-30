@@ -15,7 +15,7 @@
   "dependencies": {
     "@effect/ai-cloudflare": "4.1.7",
     "@effect/ai-typesafe": "4.1.7",
-    "@timmo001/effect-gh": "0.14.1",
+    "@timmo001/effect-gh": "1.0.1",
     "@upkeep/api": "workspace:*",
     "effect": "4.1.7",
     "jsonata": "2.3.0",
