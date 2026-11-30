@@ -1108,9 +1108,12 @@ a failed run fails that consumer. One consumer failing doesn't stop the
 others; the run fails at the end, naming them. A release nothing uses ends
 `skipped`. The dashboard's runs lists show only the runs waiting, going or
 failed until the State filter is changed, so skipped runs are left out. The
-presets beside Filters switch it to Everything, Failures, Waiting on you or
-Running, and back to Default. Default, Failures and Waiting on you leave out
-heal runs whose failure has since been settled; Everything shows them.
+presets beside Filters switch it to Everything, Failures, Waiting on you,
+Running or Offline, and back to Default. Default, Failures and Waiting on you
+leave out heal runs whose failure has since been settled; Everything shows
+them. Default also leaves out runs queued for a machine that hasn't asked for
+work in 10 minutes, as they can't start until it's back; Offline shows only
+those, with how many there are on its button.
 
 A package is only bumped once its version is on npm, waiting up to 20
 minutes for the publish.

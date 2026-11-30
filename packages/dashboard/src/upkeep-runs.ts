@@ -11,7 +11,9 @@
  * beside Filters pick the State filter in one press. The default and the
  * presets for failures leave out heal runs whose failure has been settled,
  * and commands that failed, seen as they happened, since nothing about them
- * waits on you. The filters
+ * waits on you. The default also leaves out runs queued for a machine that's
+ * offline, which can't start until it's back; the Offline preset shows only
+ * those. The filters
  * are kept in the page's query, so a link keeps them; the table's own view
  * state stays in groundwork's shared store.
  * Older runs load a page at a time as the table scrolls to its end.
@@ -33,6 +35,7 @@ import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { always, AtomController, registry } from "./AtomController.ts";
+import { upFor } from "./machines.ts";
 import {
   phBookBookmark,
   phBriefcase,
@@ -59,6 +62,7 @@ import {
 } from "./ui.ts";
 import { type CellContent, type CellSize, cell } from "./upkeep-cell.ts";
 import {
+  agents,
   jobHref,
   jobs,
   olderRuns,
@@ -233,6 +237,12 @@ const shownByDefault: ReadonlySet<string> = new Set<Domain.RunState>([
 ]);
 
 /**
+ * What a preset does with the runs queued for a machine that's offline:
+ * leaves them out, shows only them, or keeps them with the rest.
+ */
+type Offline = "hide" | "only" | "keep";
+
+/**
  * A quick pick of the State filter beside Filters, by the states it shows:
  * none for the default, which takes the filter off. `done` keeps the failed
  * runs nothing waits on: heal runs whose failure has been settled, and
@@ -244,6 +254,7 @@ interface Preset {
   readonly hint: string;
   readonly states: ReadonlyArray<Domain.RunState> | null;
   readonly done: boolean;
+  readonly offline: Offline;
 }
 
 /** Whether a failed run is one nothing waits on, as `Preset.done` says. */
@@ -256,9 +267,10 @@ const presets: ReadonlyArray<Preset> = [
   {
     value: "default",
     label: "Default",
-    hint: "Queued, running and failures nothing has settled",
+    hint: "Queued, running and failures nothing has settled, without the runs waiting for a machine that's offline",
     states: null,
     done: false,
+    offline: "hide",
   },
   {
     value: "everything",
@@ -266,6 +278,7 @@ const presets: ReadonlyArray<Preset> = [
     hint: "Every run, whatever its state",
     states: Domain.RunState.literals,
     done: true,
+    offline: "keep",
   },
   {
     value: "failures",
@@ -273,6 +286,7 @@ const presets: ReadonlyArray<Preset> = [
     hint: "Failures nothing has settled, healing or not",
     states: Domain.openStates,
     done: false,
+    offline: "keep",
   },
   {
     value: "waiting",
@@ -280,6 +294,7 @@ const presets: ReadonlyArray<Preset> = [
     hint: "Needs you and parked",
     states: ["needs-you", "parked"],
     done: false,
+    offline: "keep",
   },
   {
     value: "running",
@@ -287,16 +302,40 @@ const presets: ReadonlyArray<Preset> = [
     hint: "Queued and running",
     states: ["queued", "running"],
     done: true,
+    offline: "keep",
+  },
+  {
+    value: "offline",
+    label: "Offline",
+    hint: "Queued for a machine that's offline, which start once it's back",
+    states: ["queued"],
+    done: true,
+    offline: "only",
   },
 ];
 
-/** The preset the State filter's chosen states are, or none. */
-const presetOf = (chosen: ReadonlyArray<string> | undefined) =>
-  presets.find(({ states }) =>
-    states === null
-      ? chosen === undefined
-      : chosen !== undefined && sameValues(chosen, states),
+/**
+ * The preset the State filter's chosen states are, with only the runs for
+ * offline machines when `offline`, or none.
+ */
+const presetOf = (
+  chosen: ReadonlyArray<string> | undefined,
+  offline: boolean,
+) =>
+  presets.find(
+    (preset) =>
+      (preset.offline === "only") === offline &&
+      (preset.states === null
+        ? chosen === undefined
+        : chosen !== undefined && sameValues(chosen, preset.states)),
   );
+
+/**
+ * The worker a run's command names, as a machine job's run does, which only
+ * that worker takes.
+ */
+const workerFor = (run: Domain.Run) =>
+  run.command !== null && "worker" in run.command ? run.command.worker : null;
 
 /**
  * The release a run is for, or the one repository it was narrowed to, marked
@@ -426,6 +465,27 @@ export class UpkeepRuns extends LitElement {
   );
 
   readonly #jobs = new AtomController(this, () => jobs, always);
+
+  readonly #workers = new AtomController(this, () => agents, always);
+
+  /** Whether the list keeps only the runs queued for an offline machine. */
+  get #offlineOnly() {
+    return query().has("offline");
+  }
+
+  /**
+   * The workers that haven't asked for work lately, so a run queued for one
+   * can't start. None until the workers load, so nothing hides before then.
+   */
+  #down(now = Date.now()) {
+    const list = AsyncResult.isSuccess(this.#workers.value)
+      ? this.#workers.value.value
+      : [];
+
+    return new Set(
+      list.flatMap((each) => (now - each.at < upFor ? [] : [each.worker])),
+    );
+  }
 
   /** The runs each older page was loaded before, oldest page last. */
   #cursors: string[] = [];
@@ -615,8 +675,13 @@ export class UpkeepRuns extends LitElement {
   }
 
   /** Shows a preset's states, or takes the State filter off for the default. */
-  #setPreset({ states }: Preset) {
-    setQuery(new Map([["state", states === null ? null : states.join(",")]]));
+  #setPreset({ states, offline }: Preset) {
+    setQuery(
+      new Map([
+        ["state", states === null ? null : states.join(",")],
+        ["offline", offline === "only" ? "" : null],
+      ]),
+    );
 
     // Older pages were loaded for the states shown before
     this.#resetPages();
@@ -629,6 +694,12 @@ export class UpkeepRuns extends LitElement {
 
     // Older pages were loaded for the runs shown before
     this.#resetPages();
+    this.requestUpdate();
+  }
+
+  /** Takes off keeping only the runs queued for an offline machine. */
+  #showOnline() {
+    setQuery(new Map([["offline", null]]));
     this.requestUpdate();
   }
 
@@ -702,22 +773,30 @@ export class UpkeepRuns extends LitElement {
       readonly on: boolean;
       readonly shown: boolean;
     }>,
+    offline: number,
   ) {
     const on = filters.filter((each) => each.on);
     const day = this.#day;
     const open = this.#open;
-    const count = on.length + (day === "" ? 0 : 1) + (open ? 1 : 0);
+    const offlineOnly = this.#offlineOnly;
 
-    // The button and its chips share one size, so neither dwarfs the other
+    const count =
+      on.length + (day === "" ? 0 : 1) + (open ? 1 : 0) + (offlineOnly ? 1 : 0);
+
+    // The button and its chips share one size, so neither dwarfs the other.
+    // Offline counts its runs, so the ones the default leaves out are seen
     return html`<gw-segmented
         slot="toolbar"
         size="small"
         overflow
         label="Show"
-        value=${presetOf(listedAt("state"))?.value ?? ""}
+        value=${presetOf(listedAt("state"), offlineOnly)?.value ?? ""}
         .options=${presets.map(({ value, label, hint }) => ({
           value,
-          label,
+          label:
+            value === "offline" && offline > 0
+              ? `${label} (${offline})`
+              : label,
           hint,
         }))}
         @change=${(event: Event) => {
@@ -750,6 +829,20 @@ export class UpkeepRuns extends LitElement {
               label="Remove Still open"
               @click=${() => this.#setOpen(false)}
               >Still open</gw-button
+            >`
+          : null
+      }
+      ${
+        offlineOnly
+          ? html`<gw-button
+              slot="toolbar"
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              icon=${phX}
+              label="Remove Offline machines"
+              @click=${() => this.#showOnline()}
+              >Offline machines</gw-button
             >`
           : null
       }
@@ -854,12 +947,27 @@ export class UpkeepRuns extends LitElement {
 
     // Older pages come from the server in only the states shown
     const states = this.#serverStates(listedAt("state"));
-    const done = presetOf(listedAt("state"))?.done ?? true;
+    const preset = presetOf(listedAt("state"), this.#offlineOnly);
+    const done = preset?.done ?? true;
+
+    // A run queued for a machine that's offline can't start until it's back
+    const down = this.#down();
+
+    const waitsOffline = (run: Domain.Run) => {
+      const worker = workerFor(run);
+
+      return run.state === "queued" && worker !== null && down.has(worker);
+    };
+
+    const offline: Offline = this.#offlineOnly
+      ? "only"
+      : (preset?.offline ?? "keep");
 
     const list = all.filter(
       (run) =>
         (!this.#open || Domain.isStillOpen(run)) &&
         (done || !isDone(run)) &&
+        (offline === "keep" || (offline === "only") === waitsOffline(run)) &&
         filters.every(({ filter, value }) => {
           const of = filter.of(run);
 
@@ -947,11 +1055,15 @@ export class UpkeepRuns extends LitElement {
         header: "Worker",
         cell: draw(
           (run) =>
-            run.state === "queued"
+            waitsOffline(run)
               ? html`<span class="muted"
-                  >waiting in the ${this.#laneOf(run.job)} lane</span
+                  >waiting for ${workerFor(run)}, offline</span
                 >`
-              : (run.worker ?? ""),
+              : run.state === "queued"
+                ? html`<span class="muted"
+                    >waiting in the ${this.#laneOf(run.job)} lane</span
+                  >`
+                : (run.worker ?? ""),
           "fit",
         ),
       },
@@ -1001,7 +1113,7 @@ export class UpkeepRuns extends LitElement {
         queued: run.queuedAt,
       }))}
     >
-      ${this.#toolbar(filters)}
+      ${this.#toolbar(filters, all.filter(waitsOffline).length)}
     </gw-table>`;
   }
 
