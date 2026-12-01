@@ -34,6 +34,13 @@ const Comments = Schema.Array(Schema.Struct({ id: Schema.Int }));
 
 const Pull = Schema.Struct({ head: Schema.Struct({ sha: Schema.String }) });
 
+const Author = Schema.Struct({
+  user: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+});
+
+/** The comment ID in a posted comment's URL, `…#issuecomment-<id>`. */
+export const commentId = (url: string) => /#issuecomment-(\d+)$/.exec(url)?.[1];
+
 export class Bot extends Context.Service<
   Bot,
   {
@@ -53,6 +60,18 @@ export class Bot extends Context.Service<
       draft: Domain.AssistDraft,
       media: ReadonlyArray<Media>,
     ) => Effect.Effect<string, Api.AssistPostError>;
+    /**
+     * Whether a draft may be posted without your approval: the issue or pull
+     * request is in a repository of `$UPKEEP_BOT_AUTO_POST_FOR`'s and they
+     * opened it. Never without that setting.
+     */
+    readonly mayPostNow: (
+      draft: Domain.AssistDraft,
+    ) => Effect.Effect<boolean, Api.AssistPostError>;
+    /** Delete a draft's posted comment. */
+    readonly remove: (
+      draft: Domain.AssistDraft,
+    ) => Effect.Effect<void, Api.AssistPostError>;
   }
 >()("@upkeep/server/Bot") {
   static readonly none = Layer.succeed(
@@ -66,6 +85,14 @@ export class Bot extends Context.Service<
           new Api.AssistPostError({
             id: draft.id,
             reason: "set UPKEEP_BOT_TOKEN to post drafts",
+          }),
+        ),
+      mayPostNow: () => Effect.succeed(false),
+      remove: (draft) =>
+        Effect.fail(
+          new Api.AssistPostError({
+            id: draft.id,
+            reason: "set UPKEEP_BOT_TOKEN to delete comments",
           }),
         ),
     }),
@@ -88,7 +115,17 @@ export class Bot extends Context.Service<
         Config.option,
       );
 
-      return Layer.effect(Bot, make(uploads)).pipe(
+      // Whose own issues and pull requests are posted on without approval
+      const postsFor = yield* Config.String("UPKEEP_BOT_AUTO_POST_FOR").pipe(
+        Config.option,
+      );
+
+      if (Option.isSome(postsFor))
+        yield* Effect.logInfo(
+          `Posting drafts straight away on ${postsFor.value}'s own issues and pull requests`,
+        );
+
+      return Layer.effect(Bot, make(uploads, postsFor)).pipe(
         Layer.provide(gitHub({ token: token.value, userAgent: "upkeep" })),
       );
     }),
@@ -114,7 +151,10 @@ export const signature = (draft: Domain.AssistDraft) =>
  * The bot, uploading a draft's media against `uploads` when set, else against
  * the repository it posts on, which the bot must be able to write to.
  */
-const make = Effect.fnUntraced(function* (uploads: Option.Option<string>) {
+const make = Effect.fnUntraced(function* (
+  uploads: Option.Option<string>,
+  postsFor: Option.Option<string>,
+) {
   const github = yield* GitHub;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -237,5 +277,49 @@ const make = Effect.fnUntraced(function* (uploads: Option.Option<string>) {
       Effect.withSpan("Bot.post"),
     );
 
-  return Bot.of({ enabled: true, changes, post });
+  const failed = (draft: Domain.AssistDraft) => (error: { message: string }) =>
+    error instanceof Api.AssistPostError
+      ? error
+      : new Api.AssistPostError({ id: draft.id, reason: error.message });
+
+  const mayPostNow = (draft: Domain.AssistDraft) =>
+    Effect.gen(function* () {
+      if (Option.isNone(postsFor)) return false;
+
+      const login = postsFor.value.toLowerCase();
+      const { repo, number } = target(draft.url);
+
+      if (repo.split("/")[0]?.toLowerCase() !== login) return false;
+
+      const item = yield* github.rest(
+        { method: "GET", endpoint: `repos/${repo}/issues/${number}` },
+        Author,
+      );
+
+      return item.user?.login.toLowerCase() === login;
+    }).pipe(Effect.mapError(failed(draft)), Effect.withSpan("Bot.mayPostNow"));
+
+  const remove = (draft: Domain.AssistDraft) =>
+    Effect.gen(function* () {
+      const id = commentId(draft.comment ?? "");
+
+      if (id === undefined)
+        return yield* new Api.AssistPostError({
+          id: draft.id,
+          reason: "it has no posted comment to delete",
+        });
+
+      // GitHub answers 204 with no body, which isn't JSON to decode
+      yield* github
+        .rest(
+          {
+            method: "DELETE",
+            endpoint: `repos/${target(draft.url).repo}/issues/comments/${id}`,
+          },
+          Schema.Unknown,
+        )
+        .pipe(Effect.catchTag("GitHubDecodeError", () => Effect.void));
+    }).pipe(Effect.mapError(failed(draft)), Effect.withSpan("Bot.remove"));
+
+  return Bot.of({ enabled: true, changes, post, mayPostNow, remove });
 });

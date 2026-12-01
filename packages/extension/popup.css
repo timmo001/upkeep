@@ -50,12 +50,14 @@ fieldset {
   border: 0;
 }
 
-fieldset label {
+fieldset label,
+label.hold {
   display: block;
   font-weight: 600;
 }
 
-fieldset .detail {
+fieldset .detail,
+label.hold .detail {
   display: block;
   margin-left: 22px;
 }

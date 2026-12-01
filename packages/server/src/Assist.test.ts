@@ -9,7 +9,7 @@ import { Api, type Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
 import { Effect, Ref } from "effect";
 import { Bot } from "./Bot";
-import { answerAssist } from "./Server";
+import { answerAssist, postOnArrival } from "./Server";
 import { Store } from "./Store";
 
 const url = "https://github.com/timmo001/a/issues/1";
@@ -26,6 +26,7 @@ const draft = (
   body: string,
   at = url,
   head: string | null = null,
+  run = "run-1",
 ): Api.AssistDraftInput => ({
   url: at,
   ask: "Why does it fail?",
@@ -33,21 +34,30 @@ const draft = (
   model: "Sonnet",
   checked: "Read the logs",
   head,
-  run: "run-1",
+  run,
   media: [],
 });
 
 /**
- * A bot that counts what it posts, failing when `fails` is set, and finding
- * `changed` on the issue since the draft.
+ * A bot that counts what it posts and deletes, failing to post when `fails`
+ * is set, finding `changed` on the issue since the draft, and allowed to
+ * post straight away when `now` is set.
  */
-const counting = (fails = false, changed: ReadonlyArray<string> = []) =>
+const counting = (
+  fails = false,
+  changed: ReadonlyArray<string> = [],
+  now = false,
+) =>
   Effect.gen(function* () {
     const posted = yield* Ref.make<ReadonlyArray<string>>([]);
+    const removed = yield* Ref.make<ReadonlyArray<string>>([]);
 
     const bot = Bot.of({
       enabled: true,
       changes: () => Effect.succeed(changed),
+      mayPostNow: () => Effect.succeed(now),
+      remove: (held: Domain.AssistDraft) =>
+        Ref.update(removed, (all) => [...all, held.id]),
       post: (held: Domain.AssistDraft) =>
         fails
           ? Effect.fail(
@@ -61,8 +71,100 @@ const counting = (fails = false, changed: ReadonlyArray<string> = []) =>
             ),
     });
 
-    return { bot, posted };
+    return { bot, posted, removed };
   });
+
+/** Queue and claim an assist run, so a draft's `run` names a real one. */
+const assistRun = (at: string, hold: boolean) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+
+    const queued = yield* store.queueAssist({
+      kind: "assist",
+      url: at,
+      ask: "Why?",
+      ...(hold && { hold }),
+    });
+
+    return queued.id;
+  });
+
+test("a draft the rule allows is posted on arrival, unless its run said hold or the rule says no", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const allowed = yield* counting(false, [], true);
+      const refused = yield* counting(false, [], false);
+
+      const heldUrl = "https://github.com/timmo001/a/issues/3";
+      const free = yield* assistRun(url, false);
+
+      yield* store.putAssistDraft(
+        "now",
+        "desktop",
+        draft("Hello", url, null, free),
+      );
+      yield* postOnArrival(store, allowed.bot, "now");
+
+      expect((yield* store.assistDraft("now")).state).toBe("posted");
+
+      const held = yield* assistRun(heldUrl, true);
+
+      yield* store.putAssistDraft(
+        "held",
+        "desktop",
+        draft("Hello", heldUrl, null, held),
+      );
+      yield* postOnArrival(store, allowed.bot, "held");
+
+      expect((yield* store.assistDraft("held")).state).toBe("waiting");
+
+      yield* store.putAssistDraft(
+        "other",
+        "desktop",
+        draft("Hello", "https://github.com/timmo001/a/issues/2"),
+      );
+      yield* postOnArrival(store, refused.bot, "other");
+
+      expect((yield* store.assistDraft("other")).state).toBe("waiting");
+      expect(yield* Ref.get(allowed.posted)).toEqual(["now"]);
+    }),
+  ));
+
+test("a post on arrival that fails leaves the draft waiting for you, with why", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const { bot } = yield* counting(true, [], true);
+
+      yield* store.putAssistDraft("one", "desktop", draft("Hello"));
+      yield* postOnArrival(store, bot, "one");
+
+      const held = yield* store.assistDraft("one");
+
+      expect(held.state).toBe("waiting");
+      expect(held.note).toBe("Couldn't post it straight away: GitHub said no");
+    }),
+  ));
+
+test("Delete it removes a posted comment once, and the draft ends dropped", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const { bot, removed } = yield* counting(false, [], true);
+
+      yield* store.putAssistDraft("one", "desktop", draft("Hello"));
+      yield* postOnArrival(store, bot, "one");
+      yield* answerAssist(store, bot, "one", { answer: "delete" });
+      yield* answerAssist(store, bot, "one", { answer: "delete" });
+
+      const deleted = yield* store.assistDraft("one");
+
+      expect(deleted.state).toBe("dropped");
+      expect(deleted.note).toBe("You deleted it after it was posted");
+      expect(yield* Ref.get(removed)).toEqual(["one"]);
+    }),
+  ));
 
 test("an assist already queued or running for a URL is returned, and a finished one doesn't block", () =>
   run(

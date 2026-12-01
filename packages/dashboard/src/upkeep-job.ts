@@ -98,11 +98,14 @@ export class UpkeepJob extends LitElement {
       return;
     }
 
+    const holdBox = form.querySelector(`gw-checkbox[name="hold"]`);
+
     const command: Extract<Domain.Command, { readonly kind: "assist" }> = {
       kind: "assist",
       url,
       ask,
       ...(evidence.length > 0 && { evidence }),
+      ...(holdBox instanceof GwCheckbox && holdBox.checked && { hold: true }),
       ...(agent !== "" && { agent }),
     };
 
@@ -158,6 +161,11 @@ export class UpkeepJob extends LitElement {
           name="triage"
           label="Triage"
           hint="For an issue: what triage has seen of the same failure on your machines, names hidden"
+        ></gw-checkbox>
+        <gw-checkbox
+          name="hold"
+          label="Hold for my approval"
+          hint="Even on your own issues and pull requests, where the bot may post straight away"
         ></gw-checkbox>
         <gw-input
           name="agent"

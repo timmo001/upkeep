@@ -328,6 +328,8 @@ export const AssistAnswer = Schema.Union([
   }),
   Schema.Struct({ answer: Schema.Literal("revise"), note: Schema.String }),
   Schema.Struct({ answer: Schema.Literal("drop") }),
+  /** Remove a comment the bot posted straight away, as your own work's. */
+  Schema.Struct({ answer: Schema.Literal("delete") }),
 ]);
 
 export type AssistAnswer = typeof AssistAnswer.Type;

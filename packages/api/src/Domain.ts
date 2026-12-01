@@ -1334,6 +1334,8 @@ export const Command = Schema.Union([
     url: AssistUrl,
     ask: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
     evidence: Schema.optionalKey(Schema.Array(AssistEvidence)),
+    /** Wait for your approval even where the bot would post straight away. */
+    hold: Schema.optionalKey(Schema.Boolean),
     agent: Schema.optionalKey(Schema.String),
     /** The held draft this redoes, with your note on it. */
     revise: Schema.optionalKey(

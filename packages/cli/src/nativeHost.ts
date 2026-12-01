@@ -36,6 +36,7 @@ const Request = Schema.fromJsonString(
       url: Schema.String,
       ask: Schema.String,
       evidence: Schema.optionalKey(Schema.Array(Domain.AssistEvidence)),
+      hold: Schema.optionalKey(Schema.Boolean),
       agent: Schema.optionalKey(Schema.String),
     }),
   ]),
@@ -129,6 +130,7 @@ const answer = Effect.gen(function* () {
         url,
         ask: request.ask.trim() || Domain.evidenceAsk(evidence),
         ...(evidence.length > 0 && { evidence }),
+        ...(request.hold === true && { hold: true }),
         ...(request.agent?.trim() && { agent: request.agent.trim() }),
       },
     });

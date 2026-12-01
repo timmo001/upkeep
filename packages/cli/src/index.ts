@@ -511,6 +511,12 @@ const assist = Command.make(
       ),
       Flag.withDefault(false),
     ),
+    hold: Flag.Boolean("hold").pipe(
+      Flag.withDescription(
+        "Wait for your approval in the Inbox even where the bot would post straight away, on your own issues and pull requests",
+      ),
+      Flag.withDefault(false),
+    ),
     agent: Flag.String("agent").pipe(
       Flag.withDescription(
         "The agent in the worker's assist.agents to use, by its name, what it's for or its model; the first by default",
@@ -552,6 +558,7 @@ const assist = Command.make(
           url: input.url,
           ask,
           ...(evidence.length > 0 && { evidence }),
+          ...(input.hold && { hold: true }),
           ...Option.match(input.agent, {
             onNone: () => ({}),
             onSome: (agent) => ({ agent }),

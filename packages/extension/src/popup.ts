@@ -35,6 +35,13 @@ const field = (name: string) => {
     : undefined;
 };
 
+/** Whether "Hold for my approval" is ticked. */
+const held = () => {
+  const box = field("hold");
+
+  return box instanceof HTMLInputElement && box.checked;
+};
+
 const showStatus = (text: string, state: "info" | "error" = "info") => {
   status.replaceChildren(text);
   status.dataset.state = state;
@@ -112,6 +119,7 @@ const submit = async (url: string) => {
       url,
       ask,
       ...(chosen.length > 0 && { evidence: chosen }),
+      ...(held() && { hold: true }),
       ...(agent !== "" && { agent }),
     });
 

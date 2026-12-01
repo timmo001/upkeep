@@ -17,6 +17,7 @@ export type Request =
       readonly url: string;
       readonly ask: string;
       readonly evidence?: ReadonlyArray<Domain.AssistEvidence>;
+      readonly hold?: boolean;
       readonly agent?: string;
     };
 

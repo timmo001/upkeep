@@ -5,7 +5,8 @@
  * has the server post it as timmo001-bot, Send feedback drafts it again with
  * your note, Drop ends it. An approved draft whose issue or pull request
  * changed since it was drafted is asked about again in the same thread:
- * post anyway, draft it again or drop. A reply you write after a draft
+ * post anyway, draft it again or drop. One posted straight away, as your
+ * own work's, asks Keep it or Delete it. A reply you write after a draft
  * ended is answered too, saying nothing came of it. Then it says what came of it, and
  * archives the thread once nothing is left to do there. Run folders older
  * than 14 days go, once the Inbox no longer needs their pictures.
@@ -253,14 +254,16 @@ const askAgain = Effect.fnUntraced(function* (
 });
 
 /**
- * Answer your replies in an ended draft's thread, once each, saying nothing
- * came of them and what to do instead, then archive the thread again.
+ * Act on an ended draft's thread: for one posted straight away, your Keep it
+ * or Delete it; otherwise answer your replies there, once each, saying
+ * nothing came of them and what to do instead. Then archive it again.
  */
 const answerLate = Effect.fnUntraced(function* (
   draft: Domain.AssistDraft,
   project: string,
 ) {
-  const [message = ""] = (draft.thread ?? "").split("/");
+  const client = yield* Client;
+  const [message = "", key = ""] = (draft.thread ?? "").split("/");
 
   if (message === "") return;
 
@@ -275,6 +278,48 @@ const answerLate = Effect.fnUntraced(function* (
     },
     project,
   ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Thread)));
+
+  // A draft posted straight away asks whether to keep it, until you answer
+  const asked = read.thread.messages
+    .find(({ id }) => id === message)
+    ?.questions?.find((question) => question.key === key);
+
+  if (draft.state === "posted" && asked?.state === "sent") {
+    const deleting = asked.answer?.selected?.[0] === "Delete it";
+
+    const reply = deleting
+      ? yield* client.work
+          .assistDraftAnswer({
+            params: { id: draft.id },
+            payload: { answer: "delete" },
+          })
+          .pipe(
+            Effect.as(`Deleted the comment: ${draft.comment ?? draft.url}.`),
+            Effect.catchTag("AssistPostError", (error) =>
+              Effect.succeed(`Couldn't delete the comment: ${error.reason}.`),
+            ),
+          )
+      : "Kept the comment.";
+
+    yield* Effect.logInfo(
+      `You answered ${deleting ? "delete" : "keep"} to the posted assist draft for ${draft.url}`,
+    );
+
+    yield* inbox(
+      "send_message",
+      {
+        project_path: project,
+        reply_to: message,
+        body: reply,
+        idempotency_key: `upkeep-assist-${draft.id}-${deleting ? "deleted" : "kept"}`,
+      },
+      project,
+    );
+
+    yield* inbox("resolve_message", { message_id: message }, project);
+
+    return;
+  }
 
   const late = lateReplies(read.thread.messages).at(-1);
 

@@ -30,6 +30,7 @@ behind a reverse proxy for HTTPS.
 | `UPKEEP_GITHUB_APP_KEY`        | The App's private key, the `.pem` as it is or in base64                                                                                                                |
 | `UPKEEP_GITHUB_APP_ACCOUNT`    | Whose installation to use, when the App is on more than one account                                                                                                    |
 | `UPKEEP_BOT_TOKEN`             | timmo001-bot's token, to post the assist drafts you approve; optional                                                                                                  |
+| `UPKEEP_BOT_AUTO_POST_FOR`     | A GitHub login whose own issues and pull requests, in their own repositories, get assist drafts posted straight away; optional                                         |
 | `UPKEEP_BOT_UPLOAD_REPOSITORY` | A public repository of the bot's, such as `timmo001-bot/attachments`, its pictures and videos are uploaded against, so it can post them where it can't write; optional |
 
 The GitHub App settings are in [Jobs as the App](/events#jobs-as-the-app).
@@ -925,6 +926,16 @@ the thread `Assist: owner/repo#12`, with a question to answer:
 - **Send feedback**, with a note, drafts it again with your note, with the
   same agent.
 - **Drop** ends it, posting nothing.
+
+With `UPKEEP_BOT_AUTO_POST_FOR` set on the server, a draft for an issue or
+pull request that login opened, in a repository it owns, is posted as soon as
+it's held, without waiting for Approve. Its Inbox message says it was posted,
+with the link, and asks **Keep it** or **Delete it**, which removes the
+comment. A post that fails then, such as pictures on a private repository,
+leaves the draft waiting for your Approve as usual, with why. `--hold`, or
+the box of that name on the dashboard and in the extension, keeps one run
+waiting for your approval anyway. The rule is the server's, as it holds the
+bot's token, so a worker still can't have anything else posted.
 
 Under the draft, the Inbox message lists the sites the VM reached and any it
 was refused, from devvm's network log; they're never posted. The worker reads

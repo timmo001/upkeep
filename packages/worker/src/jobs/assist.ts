@@ -538,6 +538,8 @@ const message = (
   vm: {
     readonly network: "internet" | "allowlist";
     readonly reached: Vms.Network;
+    /** The draft as the server holds it, posted already when its rule allowed. */
+    readonly held: Domain.AssistDraft;
   },
 ) => {
   const { repo, number } = target(command.url);
@@ -556,8 +558,42 @@ const message = (
         ]),
   ];
 
+  const posted = vm.held.state === "posted";
+
+  // Posted straight away as your own work's, you can still take it back
+  const question = posted
+    ? [
+        ":::question",
+        `Keep the comment timmo001-bot posted on ${repo}#${number}?`,
+        "",
+        `It went up straight away, as your own ${command.url.includes("/pull/") ? "pull request" : "issue"} in your own repository: ${vm.held.comment ?? command.url}. Delete it removes the comment.`,
+        "",
+        "- [ ] Keep it",
+        "- [ ] Delete it",
+        "",
+        "Recommended: Keep it",
+        ":::",
+      ]
+    : [
+        ":::question",
+        `Post this as timmo001-bot on ${repo}#${number}?`,
+        "",
+        "Approve posts it with the signature. Send feedback with a note drafts it again with your note. Drop ends it.",
+        "",
+        "- [ ] Approve",
+        "- [ ] Send feedback",
+        "- [ ] Drop",
+        "",
+        "Recommended: Approve",
+        ":::",
+      ];
+
   return [
-    `A draft comment for ${command.url}. You asked: ${command.ask}`,
+    posted
+      ? `Posted as timmo001-bot on ${command.url}: ${vm.held.comment ?? ""}. You asked: ${command.ask}`
+      : `A draft comment for ${command.url}. You asked: ${command.ask}`,
+    // Why a draft the rule allowed is waiting after all
+    ...(!posted && vm.held.note !== null ? ["", vm.held.note] : []),
     "",
     "---",
     "",
@@ -568,17 +604,7 @@ const message = (
     `Checked: ${draft.checked} · ${model} · Upkeep run \`${runId}\``,
     "",
     ...(sites.length === 0 ? [] : [...sites, ""]),
-    ":::question",
-    `Post this as timmo001-bot on ${repo}#${number}?`,
-    "",
-    "Approve posts it with the signature. Send feedback with a note drafts it again with your note. Drop ends it.",
-    "",
-    "- [ ] Approve",
-    "- [ ] Send feedback",
-    "- [ ] Drop",
-    "",
-    "Recommended: Approve",
-    ":::",
+    ...question,
   ].join("\n");
 };
 
@@ -812,6 +838,9 @@ export const assist = Effect.fnUntraced(function* (
     media,
   });
 
+  // The server posts it straight away when its rule allows, or says why not
+  const held = yield* reporter.assistDraft(id);
+
   const sent = yield* run(
     "plannotator",
     [
@@ -825,6 +854,7 @@ export const assist = Effect.fnUntraced(function* (
         body: message(command, draft, output, model, runId, {
           network,
           reached: outcome.reached,
+          held,
         }),
         attachments: [path.join(output, "draft.md")],
         idempotency_key: `upkeep-assist-${id}`,
@@ -841,6 +871,8 @@ export const assist = Effect.fnUntraced(function* (
   yield* reporter.assistDraftThread(id, `${sent.message_id}/${question.key}`);
 
   yield* summary(
-    `Drafted a comment for ${command.url}, waiting for you in the Inbox`,
+    held.state === "posted"
+      ? `Posted a comment on ${command.url} straight away, as your own: ${held.comment ?? ""}`
+      : `Drafted a comment for ${command.url}, waiting for you in the Inbox`,
   );
 });

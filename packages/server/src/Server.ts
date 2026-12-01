@@ -1951,6 +1951,11 @@ const WorkHandlers = HttpApiBuilder.group(
         yield* store
           .putAssistDraft(params.id, worker.name, payload)
           .pipe(Effect.orDie);
+
+        yield* postOnArrival(store, bot, params.id).pipe(
+          Effect.catchTag("StoreError", Effect.die),
+          Effect.catchTag("AssistDraftNotFound", Effect.die),
+        );
       }),
       assistDrafts: Effect.fn(function* () {
         const worker = yield* Api.CurrentWorker;
@@ -2040,7 +2045,8 @@ const queueSkillCommand = (store: Store["Service"], command: Domain.Command) =>
 /**
  * Act on your answer to a held draft: approve posts it as the bot, unless its
  * issue or pull request changed since it was drafted, revise queues a redraft
- * with your note, drop ends it. A draft that isn't waiting any more is
+ * with your note, drop ends it, and delete removes a comment that was posted
+ * straight away. A draft that isn't waiting any more is
  * returned as it is, so an answer read twice doesn't post twice.
  */
 export const answerAssist = Effect.fn("answerAssist")(function* (
@@ -2050,6 +2056,21 @@ export const answerAssist = Effect.fn("answerAssist")(function* (
   answer: Api.AssistAnswer,
 ) {
   const draft = yield* store.assistDraft(id);
+
+  // Delete is for a comment already posted straight away, once
+  if (answer.answer === "delete") {
+    if (draft.state !== "posted") return { draft, run: null };
+
+    yield* bot.remove(draft);
+
+    yield* store.setAssistDraft(id, {
+      state: "dropped",
+      from: ["posted"],
+      note: "You deleted it after it was posted",
+    });
+
+    return { draft: yield* store.assistDraft(id), run: null };
+  }
 
   if (draft.state !== "waiting") return { draft, run: null };
 
@@ -2123,6 +2144,67 @@ export const answerAssist = Effect.fn("answerAssist")(function* (
   return { draft: yield* store.assistDraft(id), run: null };
 });
 
+/**
+ * Post a new draft straight away when the bot's rule allows it (your own
+ * repository, an issue or pull request you opened) and its run didn't say
+ * hold. A post that fails leaves it waiting for your approval, with why, so
+ * you're still asked rather than it failing.
+ */
+export const postOnArrival = Effect.fn("postOnArrival")(function* (
+  store: Store["Service"],
+  bot: Bot["Service"],
+  id: string,
+) {
+  const draft = yield* store.assistDraft(id);
+  const run = yield* store.run(draft.run).pipe(Effect.option);
+
+  const held = Option.match(run, {
+    onNone: () => false,
+    onSome: ({ command }) =>
+      command?.kind === "assist" && command.hold === true,
+  });
+
+  if (held) return draft;
+
+  const allowed = yield* bot
+    .mayPostNow(draft)
+    .pipe(
+      Effect.catchTag("AssistPostError", (error) =>
+        Effect.logWarning(
+          `Couldn't tell whether to post ${draft.url} straight away: ${error.reason}`,
+        ).pipe(Effect.as(false)),
+      ),
+    );
+
+  if (!allowed) return draft;
+
+  if (!(yield* store.setAssistDraft(id, { state: "posting" }))) return draft;
+
+  const posted = yield* bot
+    .post(draft, yield* store.assistMedia(id))
+    .pipe(Effect.result);
+
+  yield* Result.isFailure(posted)
+    ? store.setAssistDraft(id, {
+        state: "waiting",
+        from: ["posting"],
+        note: `Couldn't post it straight away: ${posted.failure.reason}`,
+      })
+    : store.setAssistDraft(id, {
+        state: "posted",
+        from: ["posting"],
+        comment: posted.success,
+      });
+
+  yield* Effect.logInfo(
+    Result.isFailure(posted)
+      ? "Couldn't post an assist draft straight away, so it waits"
+      : "Posted an assist draft straight away",
+  ).pipe(Effect.annotateLogs({ draft: id }));
+
+  return yield* store.assistDraft(id);
+});
+
 /** The agent and evidence the draft's own run had, so a redraft keeps them. */
 const agentOf = (run: Option.Option<Domain.Run>) =>
   Option.match(run, {
@@ -2134,6 +2216,7 @@ const agentOf = (run: Option.Option<Domain.Run>) =>
             ...(command.evidence !== undefined && {
               evidence: command.evidence,
             }),
+            ...(command.hold === true && { hold: true }),
           }
         : {},
   });
