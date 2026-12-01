@@ -1,0 +1,27 @@
+{
+  "name": "@upkeep/extension",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "rm -rf dist && bun build src/background.ts src/popup.ts --target=browser --format=iife --minify --outdir=dist",
+    "test": "bun test --pass-with-no-tests",
+    "lint": "oxlint .",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@upkeep/api": "workspace:*",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.74.1",
+    "@oxlint/plugins": "1.95.0",
+    "@timmo001/oxlint-rules": "0.7.1",
+    "@types/bun": "1.4.5",
+    "@types/chrome": "0.3.9",
+    "oxlint": "1.95.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "7.0.2"
+  }
+}

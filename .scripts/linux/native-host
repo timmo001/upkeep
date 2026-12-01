@@ -1,0 +1,4 @@
+#!/bin/sh
+# The Upkeep extension's native messaging host. Chromium runs a host by its
+# path alone, with no arguments, so this hands over to the CLI.
+exec /usr/bin/upkeep native-host

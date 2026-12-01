@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Upkeep</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script src="dist/popup.js" defer></script>
+  </head>
+  <body>
+    <h1>Assist <span id="target"></span></h1>
+    <form id="assist" hidden>
+      <label>
+        Ask
+        <textarea
+          name="ask"
+          rows="4"
+          placeholder="What the agent should find out or write"
+        ></textarea>
+      </label>
+      <fieldset id="evidence" hidden>
+        <label
+          ><input type="checkbox" name="screenshots" /> Screenshots
+          <span class="detail"
+            >Before and after pictures of what it changes</span
+          ></label
+        >
+        <label
+          ><input type="checkbox" name="tests" /> Tests
+          <span class="detail"
+            >Run its checks and report the results</span
+          ></label
+        >
+      </fieldset>
+      <label>
+        Agent
+        <input
+          name="agent"
+          placeholder="The first by default, or what it's for, such as research"
+        />
+      </label>
+      <button type="submit">Draft</button>
+      <p class="detail">
+        The draft waits for you in the Inbox, and nothing is posted until you
+        approve it there.
+      </p>
+    </form>
+    <p id="status" aria-live="polite"></p>
+  </body>
+</html>

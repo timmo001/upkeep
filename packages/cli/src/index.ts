@@ -31,6 +31,7 @@ import { call, manifest } from "./agent";
 import { adminClient, workerClient } from "./clients";
 import { Jobs } from "./jobs/Jobs";
 import { runSession, serveMcp } from "./mcp";
+import { extensionPath, nativeHost, setupExtension } from "./nativeHost";
 import { toolNames } from "./operations";
 import { layerAdminEnv, layerOptions } from "./options";
 import * as Status from "./status";
@@ -550,6 +551,58 @@ const assist = Command.make(
   Command.withDescription(
     "Have an agent in a VM of its own draft a comment on an issue or pull request, for your approval before timmo001-bot posts it",
   ),
+);
+
+const nativeHostCommand = Command.make(
+  "native-host",
+  {},
+  () => nativeHost,
+).pipe(
+  Command.withDescription(
+    "The Upkeep Chromium extension's native messaging host, which Chromium runs through /usr/lib/upkeep/native-host: answers one request on stdin, status or assist, queueing an assist with this CLI's server and admin token, so the extension holds no token",
+  ),
+);
+
+const extensionSetup = Command.make(
+  "setup",
+  {
+    browserDir: Flag.String("browser-dir").pipe(
+      Flag.withDescription(
+        "A Chromium-family browser's user data folder, such as ~/.config/chromium, repeatable; the usual browsers' that exist by default",
+      ),
+      Flag.atLeast(0),
+    ),
+  },
+  Effect.fn("extension setup")(function* (input) {
+    const { written, missing } = yield* setupExtension(input.browserDir);
+
+    for (const folder of missing)
+      yield* Console.error(`No browser data in ${folder}, so skipped it`);
+
+    if (written.length === 0)
+      return yield* new UsageError({
+        message:
+          "Found no browser to set up: give its user data folder with --browser-dir",
+      });
+
+    for (const folder of written)
+      yield* Console.log(`Registered the native host for ${folder}`);
+
+    yield* Console.log(
+      `Load the extension once in chrome://extensions, with Developer mode on and Load unpacked: ${extensionPath}`,
+    );
+  }),
+).pipe(
+  Command.withDescription(
+    "Register the Upkeep extension's native messaging host with your Chromium-family browsers, and say where the extension is to load",
+  ),
+);
+
+const extension = Command.make("extension").pipe(
+  Command.withDescription(
+    "The Upkeep Chromium extension, which starts an assist from a GitHub issue or pull request",
+  ),
+  Command.withSubcommands([extensionSetup]),
 );
 
 const runs = Command.make(
@@ -1808,6 +1861,8 @@ const upkeep = Command.make("upkeep").pipe(
     run,
     change,
     assist,
+    extension,
+    nativeHostCommand,
     runs,
     log,
     cancel,

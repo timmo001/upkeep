@@ -1,0 +1,110 @@
+:root {
+  color-scheme: light dark;
+  --muted: color-mix(in srgb, currentColor 65%, transparent);
+  --border: color-mix(in srgb, currentColor 18%, transparent);
+  --danger: #e5534b;
+  --accent: #4493f8;
+}
+
+body {
+  margin: 0;
+  padding: 12px;
+  width: 340px;
+  font:
+    13px/1.4 system-ui,
+    sans-serif;
+}
+
+h1 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+#target {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+form {
+  display: grid;
+  gap: 10px;
+}
+
+label {
+  display: grid;
+  gap: 4px;
+  font-weight: 600;
+}
+
+fieldset {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+fieldset label {
+  display: block;
+  font-weight: 600;
+}
+
+fieldset .detail {
+  display: block;
+  margin-left: 22px;
+}
+
+textarea,
+input:not([type="checkbox"]) {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
+
+button {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:hover:enabled {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.detail {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.35;
+}
+
+#status {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+#status:empty {
+  display: none;
+}
+
+#status[data-state="error"] {
+  color: var(--danger);
+}

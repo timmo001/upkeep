@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Upkeep",
+  "version": "1.0.0",
+  "description": "Have an Upkeep agent draft a comment on a GitHub issue or pull request, with screenshots and test results, for your approval before timmo001-bot posts it.",
+  "permissions": ["contextMenus", "nativeMessaging", "storage", "tabs"],
+  "background": {
+    "service_worker": "dist/background.js"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Upkeep",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtDmhfqFqnjIVbKuQiqRsiJ9Uaf4+lfiOnU+te0YXZKEeZFcOUX6C1EOIJLQS/6gHaOO38mWSA4QPqlt2pnMZnUwJlaDRGqTrssFxQ4KvPp6b+sXrXZhNe6SsVdnfvy5wT9QXkTRS5c5Y7s8VXvdP8RGwdPdaVsL/4fo5BggbL/GgQn84x1vXrQU4qj3X7DYhsQxkVy5gSjSbVi0Ndq77S77j7iDGnzpBZPKio5bd7cnoAo7ZRPPgR9VoZ0JSygSdPnL4b6Wyy3FfBp0BtswOZx6VNswjmT3OVB3MHyrrN6mLp2um7m1GaaIzkBCFTLxBLd9IuiS1H7isb7UiYMXkjQIDAQAB"
+}

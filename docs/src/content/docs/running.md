@@ -958,10 +958,34 @@ ones devvm's setup chose, such as one with a browser for screenshots.
 `project` is the folder the Inbox files the threads
 under. The worker needs devvm set up, with OpenCode signed in to the model's
 provider, and the Plannotator CLI. The same assist can be asked for on the
-job's page in the dashboard, through the MCP `run` tool, or through the API,
-as the `assist` command: `POST /api/attention/commands` with `{ "kind":
-"assist", "url": "...", "ask": "...", "evidence": ["screenshots", "tests"] }`,
-`evidence` being for pull requests only.
+job's page in the dashboard, from the [browser extension](#browser-extension),
+through the MCP `run` tool, or through the API, as the `assist` command:
+`POST /api/attention/commands` with `{ "kind": "assist", "url": "...", "ask":
+"...", "evidence": ["screenshots", "tests"] }`, `evidence` being for pull
+requests only.
+
+### Browser extension
+
+The `upkeep-git` package ships a Chromium extension. On a GitHub issue or
+pull request, its button, or "Assist with Upkeep…" on the right-click menu of
+the page or of a link to one, opens a popup: what to ask, Screenshots and
+Tests for a pull request, and the agent. Draft queues the assist and links to
+its run on the dashboard.
+
+The extension holds no token. It asks `upkeep native-host`, which Chromium
+runs through `/usr/lib/upkeep/native-host`, and that queues the assist with
+the CLI's own `UPKEEP_SERVER` and `UPKEEP_ADMIN_TOKEN`, from
+`~/.config/upkeep/admin.env` as Chromium starts it without your shell's
+environment. Set it up once on each machine you use it on:
+
+```bash
+upkeep extension setup --browser-dir ~/.config/chromium
+```
+
+Without `--browser-dir`, it registers the host with the usual browsers whose
+folders exist. Then in `chrome://extensions`, turn on Developer mode and use
+Load unpacked on `/usr/share/upkeep/chromium-extension`. Its ID is fixed, so
+each upgrade of the package updates it in place.
 
 ## Notes
 
