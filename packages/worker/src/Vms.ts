@@ -14,6 +14,20 @@ const slots = Semaphore.makeUnsafe(4);
 /** A word as a POSIX shell reads it, for the command line ssh sends. */
 export const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
 
+/**
+ * The ssh host name in what `devvm host` prints, such as `devvm-website`.
+ * devvm 0.1.0 prints it inside a sentence, "Connect with ssh devvm-website,
+ * or with Remote-SSH: ...", among notes such as where the project folder is
+ * in the VM, and has no `--json` for it, so the name is the `devvm-` word
+ * after `ssh`, or failing that a line that is only that word.
+ */
+export const hostFrom = (output: string) =>
+  [...output.matchAll(/\bssh (devvm-[\w.-]*[\w-])/g)].at(-1)?.[1] ??
+  output
+    .split("\n")
+    .map((line) => line.trim())
+    .findLast((line) => /^devvm-[\w.-]+$/.test(line));
+
 /** A running VM, reached over the ssh config devvm writes; devvm has no exec. */
 export interface Vm {
   /** Run a command in the VM's clone and return its stdout. */
@@ -119,13 +133,9 @@ export const use = <A, E, R>(
           yield* run(devvm, ["network", "allow", ...options.allow], here);
 
         // The alias is the folder's name only while no other VM has it, so ask
-        const host = (yield* run(devvm, ["--no-input", "host"], here))
-          .trim()
-          .split("\n")
-          .at(-1)
-          ?.trim();
+        const host = hostFrom(yield* run(devvm, ["--no-input", "host"], here));
 
-        if (host === undefined || host === "")
+        if (host === undefined)
           return yield* Effect.fail(`devvm named no host for ${folder}`);
 
         const vm: Vm = {
