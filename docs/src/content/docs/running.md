@@ -915,7 +915,9 @@ the thread `Assist: owner/repo#12`, with a question to answer:
 
 Under the draft, the Inbox message lists the sites the VM reached and any it
 was refused, from devvm's network log; they're never posted. The worker reads
-the Inbox for your answer each minute and says in the thread what came of it. A newer draft for the same URL drops an older one still
+the Inbox for your answer each minute and says in the thread what came of it.
+A reply you write in the thread after the draft was posted, dropped or failed
+is answered there too, saying nothing came of it and what to do instead. A newer draft for the same URL drops an older one still
 waiting, and an assist already queued or running for a URL is returned
 instead of a second. Pictures and videos can't be posted on a private
 repository. A failed assist is never healed.

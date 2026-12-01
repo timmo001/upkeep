@@ -1957,6 +1957,14 @@ const WorkHandlers = HttpApiBuilder.group(
 
         return yield* store.waitingAssistDrafts(worker.name).pipe(Effect.orDie);
       }),
+      endedAssistDrafts: Effect.fn(function* () {
+        const worker = yield* Api.CurrentWorker;
+        const now = yield* Clock.currentTimeMillis;
+
+        return yield* store
+          .endedAssistDrafts(worker.name, now - 14 * 24 * 60 * 60 * 1000)
+          .pipe(Effect.orDie);
+      }),
       assistDraft: ({ params }) =>
         store
           .assistDraft(params.id)

@@ -5,7 +5,8 @@
  * has the server post it as timmo001-bot, Send feedback drafts it again with
  * your note, Drop ends it. An approved draft whose issue or pull request
  * changed since it was drafted is asked about again in the same thread:
- * post anyway, draft it again or drop. Then it says what came of it, and
+ * post anyway, draft it again or drop. A reply you write after a draft
+ * ended is answered too, saying nothing came of it. Then it says what came of it, and
  * archives the thread once nothing is left to do there. Run folders older
  * than 14 days go, once the Inbox no longer needs their pictures.
  */
@@ -43,6 +44,7 @@ const Thread = Schema.fromJsonString(
       messages: Schema.Array(
         Schema.Struct({
           id: Schema.String,
+          author: Schema.optionalKey(Schema.Struct({ kind: Schema.String })),
           questions: Schema.optionalKey(
             Schema.Array(
               Schema.Struct({
@@ -57,6 +59,54 @@ const Thread = Schema.fromJsonString(
     }),
   }),
 );
+
+/**
+ * Your replies in a thread after its last agent message: on a draft that has
+ * ended, nothing acts on them, so they get an answer saying so.
+ */
+export const lateReplies = (
+  messages: ReadonlyArray<{
+    readonly id: string;
+    readonly author?: { readonly kind: string };
+  }>,
+) =>
+  messages
+    .slice(messages.findLastIndex(({ author }) => author?.kind === "agent") + 1)
+    .filter(({ author }) => author?.kind === "person");
+
+/**
+ * The ended drafts whose threads are worth checking: the newest for each
+ * URL, and none whose URL has a draft still waiting, as your replies there
+ * answer that one.
+ */
+export const latestEnded = (
+  ended: ReadonlyArray<Domain.AssistDraft>,
+  waiting: ReadonlyArray<Domain.AssistDraft>,
+) => {
+  const newest = new Map<string, Domain.AssistDraft>();
+
+  for (const draft of ended)
+    if ((newest.get(draft.url)?.at ?? -1) <= draft.at)
+      newest.set(draft.url, draft);
+
+  return [...newest.values()].filter(
+    ({ url }) => !waiting.some((draft) => draft.url === url),
+  );
+};
+
+/** What a reply after a draft ended is told: why nothing came of it, and what to do instead. */
+const tooLate = (draft: Domain.AssistDraft) => {
+  const again = `run upkeep assist ${draft.url} --ask "…" to draft a new one`;
+
+  switch (draft.state) {
+    case "posted":
+      return `This draft was already posted (${draft.comment ?? draft.url}), so your reply wasn't acted on. Edit that comment on GitHub, or ${again}.`;
+    case "failed":
+      return `This draft couldn't be posted (${draft.note ?? "no reason given"}), so your reply wasn't acted on. To try again, ${again}.`;
+    default:
+      return `This draft was dropped, so your reply wasn't acted on. To try again, ${again}.`;
+  }
+};
 
 /** Your answer as the server takes it, from the question's. */
 export const answerOf = (
@@ -202,6 +252,52 @@ const askAgain = Effect.fnUntraced(function* (
   });
 });
 
+/**
+ * Answer your replies in an ended draft's thread, once each, saying nothing
+ * came of them and what to do instead, then archive the thread again.
+ */
+const answerLate = Effect.fnUntraced(function* (
+  draft: Domain.AssistDraft,
+  project: string,
+) {
+  const [message = ""] = (draft.thread ?? "").split("/");
+
+  if (message === "") return;
+
+  const read = yield* inbox(
+    "read_thread",
+    {
+      project_path: project,
+      message_id: message,
+      format: "full",
+      include_resolved: true,
+      limit: 20,
+    },
+    project,
+  ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Thread)));
+
+  const late = lateReplies(read.thread.messages).at(-1);
+
+  if (late === undefined) return;
+
+  yield* Effect.logInfo(
+    `You replied after the assist draft for ${draft.url} ended, so saying so`,
+  );
+
+  yield* inbox(
+    "send_message",
+    {
+      project_path: project,
+      reply_to: late.id,
+      body: tooLate(draft),
+      idempotency_key: `upkeep-assist-${draft.id}-late-${late.id}`,
+    },
+    project,
+  );
+
+  yield* inbox("resolve_message", { message_id: message }, project);
+});
+
 /** Remove run folders older than 14 days. */
 const sweep = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -229,7 +325,9 @@ export const follow = Effect.gen(function* () {
     const settings = (yield* Settings.load()).assist;
     const project = settings?.project ?? process.cwd();
 
-    for (const draft of yield* client.work.assistDrafts()) {
+    const waiting = yield* client.work.assistDrafts();
+
+    for (const draft of waiting) {
       const answer = yield* readAnswer(draft, project).pipe(
         Effect.catchCause((cause) =>
           Effect.logDebug(
@@ -287,6 +385,18 @@ export const follow = Effect.gen(function* () {
       )
         yield* inbox("resolve_message", { message_id: message }, project);
     }
+
+    // A reply in an ended draft's thread is answered, so it isn't lost
+    const ended = yield* client.work.endedAssistDrafts();
+
+    for (const draft of latestEnded(ended, waiting))
+      yield* answerLate(draft, project).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `Couldn't check the thread of the ended assist draft ${draft.id}: ${reason(cause)}`,
+          ),
+        ),
+      );
 
     yield* sweep;
   }).pipe(

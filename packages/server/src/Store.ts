@@ -2315,6 +2315,11 @@ export class Store extends Context.Service<
     waitingAssistDrafts(
       worker: string,
     ): Effect.Effect<ReadonlyArray<Domain.AssistDraft>, StoreError>;
+    /** The worker's drafts posted, dropped or failed since `since`, with a thread, oldest first. */
+    endedAssistDrafts(
+      worker: string,
+      since: number,
+    ): Effect.Effect<ReadonlyArray<Domain.AssistDraft>, StoreError>;
     /** A draft's pictures and videos, as base64, until it ends. */
     assistMedia(
       id: string,
@@ -4251,6 +4256,16 @@ export class Store extends Context.Service<
       },
       Effect.mapError(storeError),
     );
+
+    const endedAssistDrafts = Effect.fn("Store.endedAssistDrafts")(function* (
+      worker: string,
+      since: number,
+    ) {
+      return yield* selectAssistDrafts(
+        sql`worker = ${worker} AND state IN ('posted', 'dropped', 'failed')
+            AND thread IS NOT NULL AND at >= ${since}`,
+      );
+    }, Effect.mapError(storeError));
 
     const assistMedia = Effect.fn("Store.assistMedia")(function* (id: string) {
       return yield* sql`
@@ -7164,6 +7179,7 @@ export class Store extends Context.Service<
       putAssistDraft,
       assistDraft,
       waitingAssistDrafts,
+      endedAssistDrafts,
       assistMedia,
       setAssistDraft,
       putSkills: announce(touches("skills"), putSkills),

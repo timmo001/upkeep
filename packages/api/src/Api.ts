@@ -1555,6 +1555,13 @@ export class WorkGroup extends HttpApiGroup.make("work")
     HttpApiEndpoint.get("assistDrafts", "/assist/drafts", {
       success: Schema.Array(AssistDraft),
     }),
+    /**
+     * The drafts this worker made that were posted, dropped or failed in the
+     * last 14 days, so a reply you write after one ended is answered.
+     */
+    HttpApiEndpoint.get("endedAssistDrafts", "/assist/ended-drafts", {
+      success: Schema.Array(AssistDraft),
+    }),
     /** One draft, whatever its state, such as the one a redraft redoes. */
     HttpApiEndpoint.get("assistDraft", "/assist/drafts/:id", {
       params: { id: Schema.String },
