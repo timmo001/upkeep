@@ -570,6 +570,13 @@ export const Settings = Schema.Struct({
       /** Hosts the VM may reach beyond GitHub's and the package registries, on `allowlist`. */
       allow: Schema.optionalKey(Schema.Array(Schema.String)),
       /**
+       * devvm secrets the VM may use, saved on this machine with `devvm
+       * secret set`, such as `github` for a read-only token that lifts
+       * GitHub's rate limit. The VM only gets a placeholder: devvm's proxy
+       * puts the value in on the secret's hosts.
+       */
+      secrets: Schema.optionalKey(Schema.Array(Schema.String)),
+      /**
        * devvm layers the VM gets, such as one with a browser for
        * screenshots, instead of the ones devvm's setup chose.
        */

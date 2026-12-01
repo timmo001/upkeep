@@ -945,6 +945,7 @@ Only a worker with `assist` in its settings takes assist runs:
     "minutes": 20,
     "evidenceMinutes": 45,
     "network": "internet",
+    "secrets": ["github"],
     "layers": ["assist-browser"],
     "project": "/path/to/folder"
   }
@@ -953,7 +954,12 @@ Only a worker with `assist` in its settings takes assist runs:
 
 The first agent is the default; `--agent` picks another by its `name`, its
 `for` or its model. Adding or removing `assist` changes the jobs a worker
-takes, so it drains and restarts on its own within a minute. `layers` names devvm layers the VM gets instead of the
+takes, so it drains and restarts on its own within a minute. `secrets` names
+devvm secrets each VM uses, saved on the worker's machine with `devvm secret
+set`: `github`, a fine-grained token that can only read public repositories,
+lifts GitHub's rate limit for the VM's tools, and the VM only ever gets a
+placeholder, which devvm's proxy swaps for the token on GitHub's hosts.
+`layers` names devvm layers the VM gets instead of the
 ones devvm's setup chose, such as one with a browser for screenshots.
 `project` is the folder the Inbox files the threads
 under. The worker needs devvm set up, with OpenCode signed in to the model's

@@ -315,6 +315,8 @@ export const prompt = (
     readonly revising: boolean;
     readonly minutes: number;
     readonly network: "internet" | "allowlist";
+    /** Whether the VM uses devvm's `github` secret, a read-only token. */
+    readonly github: boolean;
   },
 ) => {
   const evidence = command.evidence ?? [];
@@ -362,9 +364,12 @@ export const prompt = (
       : `Write .assist/output/meta.json as {"checked": "At ${short}: <one line: what you checked>"}: you're checking commit ${context.head}, so name it in the comment too.`,
     "In both, write an issue or pull request in another repository in full, as owner/repo#123, never shortened such as repo#123, so GitHub links it.",
     "Don't post anything, don't sign it, and don't name this machine, its user or its paths.",
+    context.github
+      ? "GH_TOKEN is a read-only GitHub token, for GitHub's API rate limit only: it can't post or push. Tools that read GITHUB_TOKEN instead, such as mise, can be given it with export GITHUB_TOKEN=$GH_TOKEN."
+      : "You have no GitHub token.",
     context.network === "internet"
-      ? "You have no GitHub token. The network reaches public sites, for research, but not this machine's network."
-      : "You have no GitHub token, and the network only reaches GitHub and the package registries.",
+      ? "The network reaches public sites, for research, but not this machine's network."
+      : "The network only reaches GitHub and the package registries.",
     `You have ${context.minutes} minutes.`,
   ].join("\n");
 };
@@ -605,6 +610,7 @@ export const assist = Effect.fnUntraced(function* (
           ),
           ...(settings.allow ?? []),
         ],
+        secrets: settings.secrets ?? [],
         layers: settings.layers ?? [],
         devvm: settings.devvm ?? "devvm",
         vms: settings.vms ?? 4,
@@ -636,6 +642,7 @@ export const assist = Effect.fnUntraced(function* (
               revising: Option.isSome(earlier),
               minutes,
               network,
+              github: (settings.secrets ?? []).includes("github"),
             }),
           ])
           .pipe(

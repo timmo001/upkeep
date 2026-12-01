@@ -91,14 +91,15 @@ const sshConfig = Effect.gen(function* () {
 
 /**
  * Make a VM for `folder`, the top of a git clone with a branch checked out,
- * on the `network` tier, let it reach `allow` on `allowlist`, run `work` with
- * it and remove it, whatever happens.
+ * on the `network` tier, let it reach `allow` on `allowlist` and use the devvm
+ * `secrets`, run `work` with it and remove it, whatever happens.
  */
 export const use = <A, E, R>(
   options: {
     readonly folder: string;
     readonly network: "internet" | "allowlist";
     readonly allow: ReadonlyArray<string>;
+    readonly secrets: ReadonlyArray<string>;
     readonly layers: ReadonlyArray<string>;
     readonly devvm: string;
     readonly vms: number;
@@ -171,6 +172,11 @@ export const use = <A, E, R>(
         // On the internet tier an allow changes nothing, and devvm says so
         if (options.network === "allowlist" && options.allow.length > 0)
           yield* run(devvm, ["network", "allow", ...options.allow], here);
+
+        // Placeholders only: devvm's proxy puts each value in on its hosts.
+        // Bound before `host`, which readies the VM as a launch does
+        for (const secret of options.secrets)
+          yield* run(devvm, ["--no-input", "secret", "use", secret], here);
 
         // The alias is the folder's name only while no other VM has it, so ask
         const host = hostFrom(yield* run(devvm, ["--no-input", "host"], here));
