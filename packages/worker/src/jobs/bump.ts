@@ -34,6 +34,7 @@ import {
 import { HttpClient } from "effect/http";
 import { run } from "../Command";
 import * as CiTimings from "../CiTimings";
+import * as Lockfiles from "../deps/Lockfiles";
 import { reason } from "../Failure";
 import * as GitHubApp from "../GitHubApp";
 import * as RateLimits from "../RateLimits";
@@ -555,8 +556,50 @@ export const tool = (
     : run(command, args, options);
 
 /**
+ * Share one copy of each package in a bun.lock an install just wrote. Bun
+ * keeps a nested copy while its range allows, so a library pinning a newer
+ * @codemirror/view leaves the older one under its own CodeMirror
+ * dependencies, and the two copies fail its typecheck. Drops those copies and
+ * installs again; a lockfile it can't parse is left as it is.
+ */
+const dedupeBunLock = Effect.fnUntraced(function* (
+  folder: string,
+  lockfile: string,
+  options: { readonly trusted: string; readonly mise: boolean },
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const file = path.join(folder, "bun.lock");
+  const text = yield* fs.readFileString(file);
+
+  const deduped = yield* Effect.try({
+    try: () => Lockfiles.dedupeBunLock(text),
+    catch: (cause) => cause,
+  }).pipe(
+    Effect.tapError((cause) =>
+      RunLog.info(`${lockfile} couldn't be read to dedupe: ${String(cause)}`),
+    ),
+    Effect.option,
+  );
+
+  if (Option.isNone(deduped) || deduped.value.dropped.length === 0) return;
+
+  yield* RunLog.info(
+    `${lockfile}: sharing one copy for ${deduped.value.dropped.join(", ")}`,
+  );
+
+  yield* fs.writeFileString(file, deduped.value.text);
+
+  yield* tool(options.mise, "bun", ["install"], {
+    cwd: folder,
+    trusted: options.trusted,
+  });
+});
+
+/**
  * Install where a changed manifest has a lockfile, in its own directory or
- * the repository's root. Returns the lockfiles to commit.
+ * the repository's root, sharing one copy of each package in a bun.lock.
+ * Returns the lockfiles to commit.
  */
 export const install = Effect.fnUntraced(function* (
   directory: string,
@@ -596,6 +639,9 @@ export const install = Effect.fnUntraced(function* (
             times: 5,
           }),
         );
+
+        if (found[0] === "bun.lock")
+          yield* dedupeBunLock(path.join(directory, folder), lockfile, options);
 
         done.add(lockfile);
       }

@@ -3,9 +3,10 @@
  * read from bun.lock, pnpm-lock.yaml, package-lock.json or yarn.lock the way
  * Renovate's npm manager reads its lockfiles, so a range can move within
  * itself. Renovate's bun manager reads no versions, so bun.lock goes further.
+ * bun.lock can also be deduped, as Bun has no dedupe of its own.
  */
 import semver from "semver";
-import { Predicate, Schema } from "effect";
+import { Option, Predicate, Schema } from "effect";
 import { Yaml } from "effect/encoding";
 
 /** The lockfiles read, in the order the job installs with them. */
@@ -93,6 +94,102 @@ const bunLock = (text: string): Locked => {
     return Predicate.isString(entry)
       ? valid(entry.slice(entry.lastIndexOf("@") + 1))
       : undefined;
+  };
+};
+
+/**
+ * A bun.lock package entry's third item: the ranges it gives its
+ * dependencies, and whether it ships inside its parent.
+ */
+const BunInfo = Schema.Struct({
+  dependencies: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  optionalDependencies: Schema.optional(
+    Schema.Record(Schema.String, Schema.String),
+  ),
+  peerDependencies: Schema.optional(
+    Schema.Record(Schema.String, Schema.String),
+  ),
+  bundled: Schema.optional(Schema.Boolean),
+});
+
+/** A bun.lock key's package names, `a/@b/c/d` being `a`, `@b/c` and `d`. */
+const bunKeyNames = (key: string) => key.match(/(@[^/]+\/)?[^/]+/g) ?? [];
+
+/**
+ * Drop the nested bun.lock entries an install left behind: a parent's own
+ * copy of a package that's older than the copy it would get without one, the
+ * nearest above it, where that copy takes its range too. Bun keeps a locked
+ * copy as long as its range allows it, so when a dependency moves the
+ * top-level copy on, its siblings' copies stay put, and two copies of one
+ * package can fail a typecheck. Newer and bundled copies stay, as do entries
+ * with their own nested ones, and installing again settles the rest. Throws
+ * when the lockfile can't be parsed.
+ */
+export const dedupeBunLock = (text: string) => {
+  const packages =
+    Schema.decodeUnknownSync(BunLock)(Bun.JSONC.parse(text)).packages ?? {};
+
+  const keys = Object.keys(packages);
+
+  const version = (key: string) => {
+    const id = packages[key]?.[0];
+
+    return Predicate.isString(id)
+      ? valid(id.slice(id.lastIndexOf("@") + 1))
+      : undefined;
+  };
+
+  const info = (key: string) =>
+    Option.getOrUndefined(
+      Schema.decodeUnknownOption(BunInfo)(packages[key]?.[2]),
+    );
+
+  const dropped = keys.filter((key) => {
+    const names = bunKeyNames(key);
+    const name = names.at(-1);
+    const parents = names.slice(0, -1);
+    const own = version(key);
+
+    if (name === undefined || parents.length === 0 || own === undefined)
+      return false;
+
+    if (info(key)?.bundled === true) return false;
+
+    if (keys.some((other) => other.startsWith(`${key}/`))) return false;
+
+    const parent = info(parents.join("/"));
+
+    const range =
+      parent?.dependencies?.[name] ??
+      parent?.optionalDependencies?.[name] ??
+      parent?.peerDependencies?.[name];
+
+    const above = parents
+      .map((_, index) => [...parents.slice(0, index), name].join("/"))
+      .reverse()
+      .find((candidate) => packages[candidate] !== undefined);
+
+    const shared = above === undefined ? undefined : version(above);
+
+    return (
+      range !== undefined &&
+      shared !== undefined &&
+      semver.lt(own, shared) &&
+      semver.satisfies(shared, range)
+    );
+  });
+
+  // Each entry sits on one line, starting with its quoted key
+  const starts = dropped.map((key) => `${JSON.stringify(key)}: [`);
+
+  return {
+    dropped,
+    text: text
+      .split("\n")
+      .filter(
+        (line) => !starts.some((start) => line.trimStart().startsWith(start)),
+      )
+      .join("\n"),
   };
 };
 
