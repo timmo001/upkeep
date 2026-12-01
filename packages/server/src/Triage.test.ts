@@ -3,7 +3,27 @@
  * so no machine's name may survive in them.
  */
 import { expect, test } from "bun:test";
-import { maskMachines } from "./Triage";
+import { maskMachines, upkeepsOwn } from "./Triage";
+
+test("Upkeep's own failures are left out of an assist's matches, your machines' kept", () => {
+  // As a search for system-bridge found them in triage
+  expect(
+    upkeepsOwn({
+      title:
+        "upkeep-ci: timmo001/system-bridge: ConsumersFailed: Couldn't get CI green on timmo001/system-bridge",
+      hosts: ["upkeep"],
+    }),
+  ).toBe(true);
+  expect(
+    upkeepsOwn({ title: "upkeep-bump: timmo001/system-bridge", hosts: [] }),
+  ).toBe(true);
+  expect(
+    upkeepsOwn({
+      title: "system-bridge.service failed (exit-code)",
+      hosts: ["workbench"],
+    }),
+  ).toBe(false);
+});
 
 const match = (
   hosts: ReadonlyArray<string>,

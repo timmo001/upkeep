@@ -285,11 +285,12 @@ const make = Effect.fnUntraced(function* (options: {
     function* (terms: ReadonlyArray<string>) {
       const found = new Map<string, TriageApi.IssueSummary>();
 
+      // More than are kept, as Upkeep's own reports name repositories too
       for (const term of terms.slice(0, maxSearchTerms))
         for (const issue of yield* admin.issues.list({
-          query: { search: term, limit: maxMatches },
+          query: { search: term, limit: maxMatches * 4 },
         }))
-          found.set(issue.id, issue);
+          if (!upkeepsOwn(issue)) found.set(issue.id, issue);
 
       const reviews = yield* Effect.forEach(
         [...found.values()].slice(0, maxMatches),
@@ -327,6 +328,18 @@ const make = Effect.fnUntraced(function* (options: {
 const maxSearchTerms = 4;
 
 const maxMatches = 5;
+
+/**
+ * Whether a triage issue is one of Upkeep's own failures, which `report`
+ * sends as host `upkeep` with an `upkeep-<job>` title, rather than something
+ * your machines saw. Older servers send no hosts, so the title decides then.
+ */
+export const upkeepsOwn = (issue: {
+  readonly title: string;
+  readonly hosts: ReadonlyArray<string>;
+}) =>
+  issue.title.startsWith("upkeep-") ||
+  (issue.hosts.length > 0 && issue.hosts.every((host) => host === "upkeep"));
 
 /** How many of a match's latest messages come with it. */
 const maxMessages = 3;
