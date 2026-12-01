@@ -31,7 +31,7 @@ export const hostFrom = (output: string) =>
 
 /** A running VM, reached over the ssh config devvm writes; devvm has no exec. */
 export interface Vm {
-  /** Run a command in the VM's clone and return its stdout. */
+  /** Run a command in the VM's clone, in a login shell, and return its stdout. */
   readonly exec: (
     command: string,
     args: ReadonlyArray<string>,
@@ -194,9 +194,17 @@ export const use = <A, E, R>(
                   config,
                   host,
                   "--",
-                  ["cd", quote(folder), "&&", command, ...args.map(quote)].join(
-                    " ",
-                  ),
+                  // A login shell, as devvm sets a secret's placeholder and
+                  // the layers' variables only there
+                  `bash -lc ${quote(
+                    [
+                      "cd",
+                      quote(folder),
+                      "&&",
+                      command,
+                      ...args.map(quote),
+                    ].join(" "),
+                  )}`,
                 ],
                 here,
               ),
