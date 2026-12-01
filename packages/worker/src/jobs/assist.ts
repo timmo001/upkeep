@@ -337,6 +337,7 @@ export const prompt = (
           "",
           "Show what this pull request changes, with pictures:",
           `- This folder is after. For the before pictures, check out the base branch beside it: git worktree add .assist/base ${context.base}`,
+          "- Take them from a production build or preview server where there is one, so no dev toolbar or overlay is in the pictures; hide one if it's there anyway.",
           '- Use Playwright\'s Chromium (import { chromium } from "playwright"), 1280x800 unless the change is about another size. Save them as .assist/output/media/before-<what>.png and after-<what>.png, and put each pair one above the other in the comment.',
           "- Record a video (recordVideo, which writes webm, 20 seconds at most) only when the change moves: an animation, a transition or a flow. Save it as .assist/output/media/<what>.webm.",
         ]
@@ -355,7 +356,7 @@ export const prompt = (
         ]
       : []),
     "",
-    "Write the comment to .assist/output/draft.md in GitHub Markdown, and put any pictures or videos (png, jpg, gif, webp, mp4, mov or webm) in .assist/output/media/, referred to in the comment as media/<name>.",
+    "Write the comment to .assist/output/draft.md in GitHub Markdown, and put any pictures or videos (png, jpg, gif, webp, mp4, mov or webm) in .assist/output/media/. Refer to each in the comment as ![what it shows](media/<name>), on a line of its own, never as an HTML tag.",
     context.head === null
       ? 'Write .assist/output/meta.json as {"checked": "<one line: what you checked>"}.'
       : `Write .assist/output/meta.json as {"checked": "At ${short}: <one line: what you checked>"}: you're checking commit ${context.head}, so name it in the comment too.`,
@@ -380,6 +381,23 @@ export const root = Effect.gen(function* () {
   return path.join(stateHome, "upkeep", "assist");
 });
 
+/**
+ * A draft's HTML `<video>` and `<img>` tags for its own media as Markdown,
+ * `![name](media/name)`, the one form the Inbox and the bot's upload turn
+ * into the file and its URL. A tag left as it was would be a dead link.
+ */
+export const mediaLinks = (body: string) =>
+  body
+    .replace(/<video\b[^>]*>[\s\S]*?<\/video>|<video\b[^>]*\/>/gi, (tag) => {
+      const name = /\bsrc=["']media\/([\w.-]+)["']/i.exec(tag)?.[1];
+
+      return name === undefined ? tag : `![${name}](media/${name})`;
+    })
+    .replace(
+      /<img\b[^>]*\bsrc=["']media\/([\w.-]+)["'][^>]*>/gi,
+      (_tag, name: string) => `![${name}](media/${name})`,
+    );
+
 /** The draft the agent left in `output`, with its media's sizes. */
 const readDraft = Effect.fnUntraced(function* (output: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -389,7 +407,7 @@ const readDraft = Effect.fnUntraced(function* (output: string) {
   if (!(yield* fs.exists(draftFile)))
     return yield* Effect.fail("The agent wrote no draft");
 
-  const body = yield* fs.readFileString(draftFile);
+  const body = mediaLinks(yield* fs.readFileString(draftFile));
 
   const { checked } = yield* fs
     .readFileString(path.join(output, "meta.json"))

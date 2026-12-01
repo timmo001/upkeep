@@ -1,6 +1,23 @@
 /** The checks a draft passes before it's held or shown to anyone. */
 import { expect, test } from "bun:test";
-import { check, type Draft } from "./assist";
+import { check, type Draft, mediaLinks } from "./assist";
+
+test("a video or picture given as an HTML tag becomes a Markdown link the bot can upload", () => {
+  // The tag the agent wrote on the first pull request trial
+  expect(
+    mediaLinks(
+      'Video:\n\n<video src="media/demo-light-dark-picker.webm" controls muted></video>\n\n<img alt="x" src="media/after.png">',
+    ),
+  ).toBe(
+    "Video:\n\n![demo-light-dark-picker.webm](media/demo-light-dark-picker.webm)\n\n![after.png](media/after.png)",
+  );
+});
+
+test("a tag for something other than the draft's own media is left alone", () => {
+  const body = '<img src="https://example.com/a.png">';
+
+  expect(mediaLinks(body)).toBe(body);
+});
 
 const forbidden = ["workbench", "sam", "/home/sam"];
 
