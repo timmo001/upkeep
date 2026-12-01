@@ -870,17 +870,29 @@ The same change can be asked for through the API, as the `change` command:
 
 ```bash
 upkeep assist https://github.com/owner/repo/issues/12 --ask "Find out why this fails on ARM and suggest a fix"
+upkeep assist https://github.com/owner/repo/pull/34 --screenshots --tests
 ```
 
 `upkeep assist` has an agent draft a comment for an issue or pull request, as
 a run of the `assist` job. The agent works in a [devvm](https://github.com/devvmhq/devvm) VM
 of its own, made from a fresh clone of the repository at its default branch
-or the pull request's head, with no GitHub token and the network on an
-allowlist: GitHub's hosts for reading, npm's, the model's provider and the
-hosts in `assist.allow`. It reads the issue or pull request and its comments
-from a file, as data, and writes the comment and any pictures or videos. The
-VM is removed once its work is copied out, and at most `assist.vms` run at
-once.
+or the pull request's head, with no GitHub token. `assist.network` picks
+devvm's network tier: `internet` by default, every public host, so the agent
+can research, but never this machine or its network; or `allowlist`, only
+GitHub's hosts for reading, the package registries, the model's provider and
+the hosts in `assist.allow`. It reads the issue or pull request and its
+comments from a file, as data, and writes the comment and any pictures or
+videos. The VM is removed once its work is copied out, and at most
+`assist.vms` run at once.
+
+For a pull request, `--screenshots` has the agent build it and take before
+and after screenshots of what it changes, with the base branch beside it,
+plus a short webm video when something moves. `--tests` has it run the
+repository's checks and report each command, whether it passed and its
+counts. Either one makes `--ask` optional and gives the agent
+`assist.evidenceMinutes`, 45 by default, instead of `assist.minutes`. The
+draft names the commit it checked, and the VM gets Playwright's Chromium from
+a devvm layer in `assist.layers`.
 
 The worker checks the draft before it goes anywhere: it fails a draft that's
 empty, over 60,000 characters, carries more than 10 pictures and videos or
@@ -893,15 +905,17 @@ the thread `Assist: owner/repo#12`, with a question to answer:
   the model and the run. Only the server holds the bot's token, in
   `UPKEEP_BOT_TOKEN`, so a worker can't post anything you didn't approve.
   A draft waits for you as long as it takes, so the server reads the issue or
-  pull request again first: if it was closed, or comments were added or
-  edited since the run read it, nothing is posted and you're asked again in
-  the thread, to post it anyway, draft it again or drop it.
+  pull request again first: if it was closed, new commits were pushed to the
+  pull request, or comments were added or edited since the run read it,
+  nothing is posted and you're asked again in the thread, to post it anyway,
+  draft it again or drop it.
 - **Send feedback**, with a note, drafts it again with your note, with the
   same agent.
 - **Drop** ends it, posting nothing.
 
-The worker reads the Inbox for your answer each minute and says in the thread
-what came of it. A newer draft for the same URL drops an older one still
+Under the draft, the Inbox message lists the sites the VM reached and any it
+was refused, from devvm's network log; they're never posted. The worker reads
+the Inbox for your answer each minute and says in the thread what came of it. A newer draft for the same URL drops an older one still
 waiting, and an assist already queued or running for a URL is returned
 instead of a second. Pictures and videos can't be posted on a private
 repository. A failed assist is never healed.
@@ -927,7 +941,9 @@ Only a worker with `assist` in its settings takes assist runs:
     ],
     "vms": 4,
     "minutes": 20,
-    "allow": ["pypi.org"],
+    "evidenceMinutes": 45,
+    "network": "internet",
+    "layers": ["assist-browser"],
     "project": "/path/to/folder"
   }
 }
@@ -942,7 +958,8 @@ under. The worker needs devvm set up, with OpenCode signed in to the model's
 provider, and the Plannotator CLI. The same assist can be asked for on the
 job's page in the dashboard, through the MCP `run` tool, or through the API,
 as the `assist` command: `POST /api/attention/commands` with `{ "kind":
-"assist", "url": "...", "ask": "..." }`.
+"assist", "url": "...", "ask": "...", "evidence": ["screenshots", "tests"] }`,
+`evidence` being for pull requests only.
 
 ## Notes
 

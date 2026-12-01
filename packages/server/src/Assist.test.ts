@@ -22,12 +22,17 @@ const run = <A, E>(effect: Effect.Effect<A, E, Store>) =>
     ),
   );
 
-const draft = (body: string, at = url): Api.AssistDraftInput => ({
+const draft = (
+  body: string,
+  at = url,
+  head: string | null = null,
+): Api.AssistDraftInput => ({
   url: at,
   ask: "Why does it fail?",
   body,
   model: "Sonnet",
   checked: "Read the logs",
+  head,
   run: "run-1",
   media: [],
 });
@@ -92,6 +97,23 @@ test("an assist already queued or running for a URL is returned, and a finished 
       const next = yield* store.queueAssist(command);
 
       expect(next.id).not.toBe(first.id);
+    }),
+  ));
+
+test("a pull request's draft keeps the commit it checked, for the re-check before posting", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      yield* store.putAssistDraft(
+        "pr",
+        "desktop",
+        draft("Hello", "https://github.com/timmo001/a/pull/3", "abc1234"),
+      );
+      yield* store.putAssistDraft("issue", "desktop", draft("Hello"));
+
+      expect((yield* store.assistDraft("pr")).head).toBe("abc1234");
+      expect((yield* store.assistDraft("issue")).head).toBeNull();
     }),
   ));
 

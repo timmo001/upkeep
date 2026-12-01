@@ -1241,6 +1241,12 @@ const migrationSteps = {
       )
     `;
   }),
+  // The pull request commit a draft checked, so a newer one asks you again
+  "0056_assist_draft_head": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE assist_drafts ADD COLUMN head TEXT`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -4168,8 +4174,8 @@ export class Store extends Context.Service<
 
     const selectAssistDrafts = (condition: Statement.Fragment) =>
       sql`
-        SELECT id, url, ask, body, media, model, checked, run, worker, thread,
-          state, comment, note, at
+        SELECT id, url, ask, body, media, model, checked, head, run, worker,
+          thread, state, comment, note, at
         FROM assist_drafts WHERE ${condition}
         ORDER BY at, id
       `.pipe(Effect.flatMap(decodeAssistDrafts));
@@ -4206,6 +4212,7 @@ export class Store extends Context.Service<
             media: JSON.stringify(media),
             model: draft.model,
             checked: draft.checked,
+            head: draft.head ?? null,
             run: draft.run,
             worker,
             thread: null,

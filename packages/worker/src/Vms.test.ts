@@ -1,6 +1,25 @@
 /** Reading the ssh host name out of what `devvm host` prints. */
 import { expect, test } from "bun:test";
-import { hostFrom } from "./Vms";
+import { hostFrom, networkFrom } from "./Vms";
+
+test("the sites a VM reached and was refused are read from its network log, each once", () => {
+  // The shape devvm 0.1.0's `network log --json` documents
+  expect(
+    networkFrom({
+      events: [
+        { event: "tunnel", host: "github.com", port: 443 },
+        { event: "forward", host: "api.github.com", port: 443 },
+        { event: "tunnel", host: "github.com", port: 443 },
+        { event: "intercept", host: "example.com", port: 8443 },
+        { event: "blocked", host: "pastebin.com", port: 443 },
+        { event: "nix-cache", host: "cache.nixos.org", port: 443 },
+      ],
+    }),
+  ).toEqual({
+    visited: ["github.com", "api.github.com", "example.com:8443"],
+    refused: ["pastebin.com"],
+  });
+});
 
 test("the host name is read from devvm's sentence, not its last line", () => {
   // What devvm 0.1.0 prints for a fresh --clone VM, before the Include line is in ~/.ssh/config

@@ -307,6 +307,7 @@ export const AssistDraftInput = Schema.Struct({
   body: Schema.String,
   model: Schema.String,
   checked: Schema.String,
+  head: Schema.optionalKey(Schema.NullOr(Schema.String)),
   run: Schema.String,
   media: Schema.Array(AssistMediaInput),
 });

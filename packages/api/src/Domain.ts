@@ -792,6 +792,26 @@ export const assistUrlOf = (url: string) =>
     .replace(/^(https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+)\/.*$/, "$1");
 
 /**
+ * What an assist on a pull request gathers besides what you ask: before and
+ * after `screenshots` of what it changes, and the results of its `tests`.
+ */
+export const AssistEvidence = Schema.Literals(["screenshots", "tests"]);
+
+export type AssistEvidence = typeof AssistEvidence.Type;
+
+/** The ask an assist gets when it's only asked for evidence. */
+export const evidenceAsk = (evidence: ReadonlyArray<AssistEvidence>) =>
+  [
+    evidence.includes("screenshots")
+      ? "show what this pull request changes"
+      : "",
+    evidence.includes("tests") ? "run its checks and report the results" : "",
+  ]
+    .filter((part) => part !== "")
+    .join(", and ")
+    .replace(/^./, (first) => first.toUpperCase());
+
+/**
  * Where a held assist draft is: `waiting` for your answer in the Inbox,
  * `posting` as the bot while it's sent, `posted`, `revised` into a new run
  * with your note, `dropped` by you or by a newer draft for the same URL, or
@@ -833,6 +853,8 @@ export const AssistDraft = Schema.Struct({
   model: Schema.String,
   /** What the agent checked, in one line, for the signature. */
   checked: Schema.String,
+  /** A pull request's head commit the run checked, to tell when new commits come. */
+  head: Schema.NullOr(Schema.String),
   run: Schema.String,
   worker: Schema.String,
   /** The Inbox message and question it went to, as `<message>/<question>`, once it's sent. */
@@ -1270,17 +1292,26 @@ export const Command = Schema.Union([
    * Have an agent in a VM of its own draft a comment for an issue or pull
    * request, held for your approval in the Inbox before the bot posts it, on
    * a worker with `assist` settings. `agent` picks one of its agents by label.
+   * `evidence`, for a pull request only, has it take before and after
+   * screenshots of what it changes or run its checks, or both.
    */
   Schema.Struct({
     kind: Schema.Literal("assist"),
     url: AssistUrl,
     ask: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
+    evidence: Schema.optionalKey(Schema.Array(AssistEvidence)),
     agent: Schema.optionalKey(Schema.String),
     /** The held draft this redoes, with your note on it. */
     revise: Schema.optionalKey(
       Schema.Struct({ draft: Schema.String, note: Schema.String }),
     ),
-  }),
+  }).check(
+    Schema.makeFilter((assist) =>
+      (assist.evidence?.length ?? 0) > 0 && !assist.url.includes("/pull/")
+        ? "screenshots and tests are for pull requests"
+        : undefined,
+    ),
+  ),
   /**
    * Open an agent to prepare a repository's release, with its comparison as
    * the brief, on the worker named, through its `attention.launch`.

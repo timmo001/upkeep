@@ -32,6 +32,8 @@ const Item = Schema.Struct({ closed_at: Schema.NullOr(Schema.String) });
 
 const Comments = Schema.Array(Schema.Struct({ id: Schema.Int }));
 
+const Pull = Schema.Struct({ head: Schema.Struct({ sha: Schema.String }) });
+
 export class Bot extends Context.Service<
   Bot,
   {
@@ -39,8 +41,8 @@ export class Bot extends Context.Service<
     readonly enabled: boolean;
     /**
      * What changed on a draft's issue or pull request since `since`, when
-     * its run read it, in words: closed, or comments added or edited. Empty
-     * when nothing did.
+     * its run read it, in words: closed, new commits on a pull request, or
+     * comments added or edited. Empty when nothing did.
      */
     readonly changes: (
       draft: Domain.AssistDraft,
@@ -130,8 +132,17 @@ const make = Effect.gen(function* () {
       const closed =
         item.closed_at !== null && Date.parse(item.closed_at) >= since;
 
+      // A pull request's draft names the commit it checked
+      const pushed =
+        draft.head !== null &&
+        (yield* github.rest(
+          { method: "GET", endpoint: `repos/${repo}/pulls/${number}` },
+          Pull,
+        )).head.sha !== draft.head;
+
       return [
         ...(closed ? [`the ${kind} was closed`] : []),
+        ...(pushed ? ["new commits were pushed"] : []),
         ...(comments.length === 0
           ? []
           : [

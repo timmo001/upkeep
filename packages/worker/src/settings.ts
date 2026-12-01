@@ -553,7 +553,21 @@ export const Settings = Schema.Struct({
       vms: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
       /** How long the agent has, 20 minutes by default. */
       minutes: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThan(0))),
-      /** Hosts the VM may reach beyond GitHub's and npm's. */
+      /**
+       * How long the agent has when it's asked for screenshots or tests,
+       * which build the pull request first, 45 minutes by default.
+       */
+      evidenceMinutes: Schema.optionalKey(
+        Schema.Number.check(Schema.isGreaterThan(0)),
+      ),
+      /**
+       * devvm's network tier for the VM: `internet` by default, every public
+       * host but never this machine or its network, so the agent can
+       * research; `allowlist` for only GitHub, the package registries and
+       * the hosts in `allow`.
+       */
+      network: Schema.optionalKey(Schema.Literals(["internet", "allowlist"])),
+      /** Hosts the VM may reach beyond GitHub's and the package registries, on `allowlist`. */
       allow: Schema.optionalKey(Schema.Array(Schema.String)),
       /**
        * devvm layers the VM gets, such as one with a browser for

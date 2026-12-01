@@ -1,10 +1,11 @@
 /**
  * The devvm VMs assist runs work in: one per run, made in the run's clone so
- * the VM gets a copy of it and never this machine's folder, with the network
- * on an allowlist, and removed once the run is done with it. At most
+ * the VM gets a copy of it and never this machine's folder, on devvm's
+ * internet or allowlist network tier, never reaching this machine or its
+ * network, and removed once the run is done with it. At most
  * `assist.vms` run at once, 4 by default, for the machine's memory.
  */
-import { Config, Effect, Path, Semaphore } from "effect";
+import { Config, Effect, Path, Schema, Semaphore } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 import { run } from "./Command";
 
@@ -39,7 +40,43 @@ export interface Vm {
   readonly copyIn: (folder: string) => Effect.Effect<void, unknown>;
   /** Copy a folder from the VM back to this machine, at the same path. */
   readonly copyOut: (folder: string) => Effect.Effect<void, unknown>;
+  /** The hosts the VM reached and the ones it was refused, from its network log. */
+  readonly network: Effect.Effect<Network, unknown>;
 }
+
+/** The hosts a VM reached and was refused, each once, as `host` or `host:port` off 443. */
+export interface Network {
+  readonly visited: ReadonlyArray<string>;
+  readonly refused: ReadonlyArray<string>;
+}
+
+const Log = Schema.fromJsonString(
+  Schema.Struct({
+    events: Schema.Array(
+      Schema.Struct({
+        event: Schema.String,
+        host: Schema.String,
+        port: Schema.Number,
+      }),
+    ),
+  }),
+);
+
+/** The hosts in what `devvm network log --json` prints, each once, in the order first seen. */
+export const networkFrom = (log: typeof Log.Type): Network => {
+  const named = (kinds: ReadonlyArray<string>) => [
+    ...new Set(
+      log.events
+        .filter(({ event }) => kinds.includes(event))
+        .map(({ host, port }) => (port === 443 ? host : `${host}:${port}`)),
+    ),
+  ];
+
+  return {
+    visited: named(["tunnel", "intercept", "forward"]),
+    refused: named(["blocked"]),
+  };
+};
 
 const sshConfig = Effect.gen(function* () {
   const path = yield* Path.Path;
@@ -54,11 +91,13 @@ const sshConfig = Effect.gen(function* () {
 
 /**
  * Make a VM for `folder`, the top of a git clone with a branch checked out,
- * let it reach `allow`, run `work` with it and remove it, whatever happens.
+ * on the `network` tier, let it reach `allow` on `allowlist`, run `work` with
+ * it and remove it, whatever happens.
  */
 export const use = <A, E, R>(
   options: {
     readonly folder: string;
+    readonly network: "internet" | "allowlist";
     readonly allow: ReadonlyArray<string>;
     readonly layers: ReadonlyArray<string>;
     readonly devvm: string;
@@ -115,7 +154,7 @@ export const use = <A, E, R>(
           ? []
           : ["--layers", options.layers.join(",")]),
         "--network",
-        "allowlist",
+        options.network,
         "--ports",
         "none",
         "--cpus",
@@ -129,7 +168,8 @@ export const use = <A, E, R>(
     return yield* Effect.acquireUseRelease(
       create,
       Effect.fnUntraced(function* () {
-        if (options.allow.length > 0)
+        // On the internet tier an allow changes nothing, and devvm says so
+        if (options.network === "allowlist" && options.allow.length > 0)
           yield* run(devvm, ["network", "allow", ...options.allow], here);
 
         // The alias is the folder's name only while no other VM has it, so ask
@@ -185,6 +225,16 @@ export const use = <A, E, R>(
                 here,
               ),
             ).pipe(Effect.asVoid),
+          network: inVm(
+            run(
+              devvm,
+              ["--no-input", "network", "log", "--json", "--lines", "100000"],
+              here,
+            ),
+          ).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Log)),
+            Effect.map(networkFrom),
+          ),
         };
 
         return yield* work(vm);

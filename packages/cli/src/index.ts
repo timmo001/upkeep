@@ -475,7 +475,20 @@ const assist = Command.make(
       Argument.withSchema(Domain.AssistUrl),
     ),
     ask: Flag.String("ask").pipe(
-      Flag.withDescription("What the agent should find out or write, for it"),
+      Flag.withDescription(
+        "What the agent should find out or write, for it; optional with --screenshots or --tests",
+      ),
+      Flag.optional,
+    ),
+    screenshots: Flag.Boolean("screenshots").pipe(
+      Flag.withDescription(
+        "For a pull request: take before and after screenshots of what it changes, and a short video when something moves",
+      ),
+    ),
+    tests: Flag.Boolean("tests").pipe(
+      Flag.withDescription(
+        "For a pull request: run its checks and tests, and report the results with the commit they ran on",
+      ),
     ),
     agent: Flag.String("agent").pipe(
       Flag.withDescription(
@@ -490,11 +503,32 @@ const assist = Command.make(
     function* (input) {
       const client = yield* Client;
 
+      const evidence: ReadonlyArray<Domain.AssistEvidence> = [
+        ...(input.screenshots ? (["screenshots"] as const) : []),
+        ...(input.tests ? (["tests"] as const) : []),
+      ];
+
+      const ask = Option.getOrElse(
+        Option.filter(input.ask, (text) => text.trim() !== ""),
+        () => Domain.evidenceAsk(evidence),
+      );
+
+      if (ask === "")
+        return yield* new UsageError({
+          message: "Give --ask, --screenshots or --tests",
+        });
+
+      if (evidence.length > 0 && !input.url.includes("/pull/"))
+        return yield* new UsageError({
+          message: "--screenshots and --tests are for pull requests",
+        });
+
       const queued = yield* client.attention.command({
         payload: {
           kind: "assist",
           url: input.url,
-          ask: input.ask,
+          ask,
+          ...(evidence.length > 0 && { evidence }),
           ...Option.match(input.agent, {
             onNone: () => ({}),
             onSome: (agent) => ({ agent }),

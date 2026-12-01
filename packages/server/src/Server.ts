@@ -2114,13 +2114,18 @@ export const answerAssist = Effect.fn("answerAssist")(function* (
   return { draft: yield* store.assistDraft(id), run: null };
 });
 
-/** The agent the draft's own run used, so a redraft keeps it. */
+/** The agent and evidence the draft's own run had, so a redraft keeps them. */
 const agentOf = (run: Option.Option<Domain.Run>) =>
   Option.match(run, {
     onNone: () => ({}),
     onSome: ({ command }) =>
-      command?.kind === "assist" && command.agent !== undefined
-        ? { agent: command.agent }
+      command?.kind === "assist"
+        ? {
+            ...(command.agent !== undefined && { agent: command.agent }),
+            ...(command.evidence !== undefined && {
+              evidence: command.evidence,
+            }),
+          }
         : {},
   });
 

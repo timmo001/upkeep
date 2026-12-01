@@ -4,6 +4,7 @@
  * on for a job that fans out, and its runs.
  */
 import { Domain } from "@upkeep/api";
+import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { Schema } from "effect";
 import { css, html, LitElement, nothing } from "lit";
@@ -14,6 +15,7 @@ import { assistCommand, jobs, jobsHref, runHref } from "./upkeep.ts";
 import { batchSummary, jobActions } from "./upkeep-overview.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/gw-section.ts";
@@ -69,23 +71,39 @@ export class UpkeepJob extends LitElement {
       return input instanceof GwInput ? input.value.trim() : "";
     };
 
+    const ticked = (name: Domain.AssistEvidence) => {
+      const box = form.querySelector(`gw-checkbox[name="${name}"]`);
+
+      return box instanceof GwCheckbox && box.checked ? [name] : [];
+    };
+
     const url = Domain.assistUrlOf(field("url"));
-    const ask = field("ask");
+    const evidence = [...ticked("screenshots"), ...ticked("tests")];
+    const ask = field("ask") || Domain.evidenceAsk(evidence);
     const agent = field("agent");
 
-    if (!Schema.is(Domain.AssistUrl)(url)) {
-      this.#assistError = "Give an issue or pull request's GitHub URL.";
+    const wrong = !Schema.is(Domain.AssistUrl)(url)
+      ? "Give an issue or pull request's GitHub URL."
+      : ask === ""
+        ? "Say what to ask, or tick screenshots or tests."
+        : evidence.length > 0 && !url.includes("/pull/")
+          ? "Screenshots and tests are for pull requests."
+          : "";
+
+    if (wrong !== "") {
+      this.#assistError = wrong;
       this.requestUpdate();
 
       return;
     }
 
-    if (ask === "") return;
-
-    const command: Extract<Domain.Command, { readonly kind: "assist" }> =
-      agent === ""
-        ? { kind: "assist", url, ask }
-        : { kind: "assist", url, ask, agent };
+    const command: Extract<Domain.Command, { readonly kind: "assist" }> = {
+      kind: "assist",
+      url,
+      ask,
+      ...(evidence.length > 0 && { evidence }),
+      ...(agent !== "" && { agent }),
+    };
 
     registry.set(assistCommand, command);
 
@@ -111,10 +129,20 @@ export class UpkeepJob extends LitElement {
         <gw-input
           name="ask"
           label="Ask"
-          hint="What the agent should find out or write"
+          hint="What the agent should find out or write; optional for screenshots or tests"
           multiline
-          required
+          optional
         ></gw-input>
+        <gw-checkbox
+          name="screenshots"
+          label="Screenshots"
+          hint="For a pull request: before and after pictures of what it changes"
+        ></gw-checkbox>
+        <gw-checkbox
+          name="tests"
+          label="Tests"
+          hint="For a pull request: run its checks and report the results"
+        ></gw-checkbox>
         <gw-input
           name="agent"
           label="Agent"
