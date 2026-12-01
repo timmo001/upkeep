@@ -16,20 +16,21 @@ It listens on `127.0.0.1:7272` by default. Set `UPKEEP_HOSTNAME` and
 `UPKEEP_PORT`, or pass `--hostname` and `--port`, to change that, and put it
 behind a reverse proxy for HTTPS.
 
-| Setting                     | Use                                                                         |
-| --------------------------- | --------------------------------------------------------------------------- |
-| `UPKEEP_SERVER_DB`          | Where the SQLite database lives                                             |
-| `UPKEEP_SERVER_ADMIN_TOKEN` | An admin token of at least 32 characters, for the first admin commands      |
-| `UPKEEP_HEALS_PER_DAY`      | How many heals a job can have for each target in any 24 hours, 3 by default |
-| `UPKEEP_KEEP_DAYS`          | How many days finished runs and their logs are kept, 30 by default          |
-| `UPKEEP_KEEP_RUNS`          | How many of each job's latest finished runs are kept however old, 20        |
-| `UPKEEP_TRIAGE_URL`         | Triage's address, for the failure memory below; optional                    |
-| `UPKEEP_TRIAGE_HOST_TOKEN`  | A triage host token, to send failures as events                             |
-| `UPKEEP_TRIAGE_ADMIN_TOKEN` | A triage admin token, to read and resolve their issues                      |
-| `UPKEEP_GITHUB_APP_ID`      | The GitHub App the jobs' own GitHub calls run as; optional                  |
-| `UPKEEP_GITHUB_APP_KEY`     | The App's private key, the `.pem` as it is or in base64                     |
-| `UPKEEP_GITHUB_APP_ACCOUNT` | Whose installation to use, when the App is on more than one account         |
-| `UPKEEP_BOT_TOKEN`          | timmo001-bot's token, to post the assist drafts you approve; optional       |
+| Setting                        | Use                                                                                                                                                                    |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UPKEEP_SERVER_DB`             | Where the SQLite database lives                                                                                                                                        |
+| `UPKEEP_SERVER_ADMIN_TOKEN`    | An admin token of at least 32 characters, for the first admin commands                                                                                                 |
+| `UPKEEP_HEALS_PER_DAY`         | How many heals a job can have for each target in any 24 hours, 3 by default                                                                                            |
+| `UPKEEP_KEEP_DAYS`             | How many days finished runs and their logs are kept, 30 by default                                                                                                     |
+| `UPKEEP_KEEP_RUNS`             | How many of each job's latest finished runs are kept however old, 20                                                                                                   |
+| `UPKEEP_TRIAGE_URL`            | Triage's address, for the failure memory below; optional                                                                                                               |
+| `UPKEEP_TRIAGE_HOST_TOKEN`     | A triage host token, to send failures as events                                                                                                                        |
+| `UPKEEP_TRIAGE_ADMIN_TOKEN`    | A triage admin token, to read and resolve their issues                                                                                                                 |
+| `UPKEEP_GITHUB_APP_ID`         | The GitHub App the jobs' own GitHub calls run as; optional                                                                                                             |
+| `UPKEEP_GITHUB_APP_KEY`        | The App's private key, the `.pem` as it is or in base64                                                                                                                |
+| `UPKEEP_GITHUB_APP_ACCOUNT`    | Whose installation to use, when the App is on more than one account                                                                                                    |
+| `UPKEEP_BOT_TOKEN`             | timmo001-bot's token, to post the assist drafts you approve; optional                                                                                                  |
+| `UPKEEP_BOT_UPLOAD_REPOSITORY` | A public repository of the bot's, such as `timmo001-bot/attachments`, its pictures and videos are uploaded against, so it can post them where it can't write; optional |
 
 The GitHub App settings are in [Jobs as the App](/events#jobs-as-the-app).
 
@@ -920,7 +921,7 @@ A reply you write in the thread after the draft was posted, dropped or failed
 is answered there too, saying nothing came of it and what to do instead. A newer draft for the same URL drops an older one still
 waiting, and an assist already queued or running for a URL is returned
 instead of a second. Pictures and videos can't be posted on a private
-repository. A failed assist is never healed.
+repository: they'd be uploaded where anyone with the link can see them. A failed assist is never healed.
 
 Only a worker with `assist` in its settings takes assist runs:
 

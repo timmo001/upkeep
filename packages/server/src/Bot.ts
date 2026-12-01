@@ -82,7 +82,13 @@ export class Bot extends Context.Service<
 
       yield* Effect.logInfo("Posting approved assist drafts as the bot");
 
-      return Layer.effect(Bot, make).pipe(
+      // A public repository of the bot's own, so it can attach media to a
+      // post on a repository it can't write to
+      const uploads = yield* Config.String("UPKEEP_BOT_UPLOAD_REPOSITORY").pipe(
+        Config.option,
+      );
+
+      return Layer.effect(Bot, make(uploads)).pipe(
         Layer.provide(gitHub({ token: token.value, userAgent: "upkeep" })),
       );
     }),
@@ -104,7 +110,11 @@ export const signature = (draft: Domain.AssistDraft) =>
   `<sub>🤖 Automated assistant working for @timmo001 · ${draft.model} in OpenCode<br>` +
   `Checked: ${draft.checked} · Upkeep run \`${draft.run}\`</sub>`;
 
-const make = Effect.gen(function* () {
+/**
+ * The bot, uploading a draft's media against `uploads` when set, else against
+ * the repository it posts on, which the bot must be able to write to.
+ */
+const make = Effect.fnUntraced(function* (uploads: Option.Option<string>) {
   const github = yield* GitHub;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -172,7 +182,8 @@ const make = Effect.gen(function* () {
           Repository,
         );
 
-        // Its attachments would 404 for everyone outside it
+        // Its attachments would 404 for everyone outside it, and ones in
+        // the public upload repository would show its private work to anyone
         if (repository.private)
           return yield* new Api.AssistPostError({
             id: draft.id,
@@ -199,7 +210,7 @@ const make = Effect.gen(function* () {
           return yield* Attachment.attachOne(
             draft.body.replaceAll("](media/", `](${dir}/`),
             files,
-            { repo },
+            { repo: Option.getOrElse(uploads, () => repo) },
           );
         }),
       );
