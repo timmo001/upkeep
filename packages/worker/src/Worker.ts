@@ -422,25 +422,20 @@ const execute = Effect.fnUntraced(function* (
   );
 });
 
-/** Take and run jobs from the server until the worker is stopped. */
-export const work = Effect.fn("Worker.work")(function* (
+/**
+ * The jobs a worker with these handlers takes under these settings. One with
+ * no model to write one up leaves catch-up runs to another, and one without
+ * assist settings leaves assist runs.
+ */
+export const jobsFor = (
   handlers: Handlers,
-  options: WorkOptions = {},
-) {
-  const client = yield* Client;
-  // Read once, so the lanes and what the server is told stay as they started
-  const choice = yield* Settings.loadJobChoice();
+  choice: Settings.JobChoice,
+  settings: Settings.Settings,
+) => {
+  const writesCatchUp = Settings.catchUpAgent(settings) !== undefined;
+  const assists = settings.assist !== undefined;
 
-  // A worker with no model to write one up leaves catch-up runs to another,
-  // and one without assist settings leaves assist runs
-  const loaded = yield* Settings.load().pipe(
-    Effect.orElseSucceed((): Settings.Settings => ({})),
-  );
-
-  const writesCatchUp = Settings.catchUpAgent(loaded) !== undefined;
-  const assists = loaded.assist !== undefined;
-
-  const jobs = Record.keys(handlers).filter(
+  return Record.keys(handlers).filter(
     (id) =>
       (id !== Catalogue.catchUp.id || writesCatchUp) &&
       (id !== Catalogue.assist.id || assists) &&
@@ -449,6 +444,23 @@ export const work = Effect.fn("Worker.work")(function* (
         Catalogue.jobs.find((job) => job.id === id),
       ),
   );
+};
+
+/** Take and run jobs from the server until the worker is stopped. */
+export const work = Effect.fn("Worker.work")(function* (
+  handlers: Handlers,
+  options: WorkOptions = {},
+) {
+  const client = yield* Client;
+  // Read once, so the lanes and what the server is told stay as they started.
+  // Settings that would choose other jobs later have it drain and restart.
+  const choice = yield* Settings.loadJobChoice();
+
+  const loaded = yield* Settings.load().pipe(
+    Effect.orElseSucceed((): Settings.Settings => ({})),
+  );
+
+  const jobs = jobsFor(handlers, choice, loaded);
 
   const machine = Settings.machineReport(choice, jobs);
 
@@ -629,6 +641,35 @@ export const work = Effect.fn("Worker.work")(function* (
       "Updated: finishing the runs in hand, then restarting on the new binary",
     );
     yield* Deferred.succeed(draining, undefined);
+  });
+
+  // When the settings would choose other jobs, such as once assist settings
+  // arrive, it drains and restarts on them, as after an upgrade. Settings
+  // that can't be read, as while they're written, are read again next time.
+  const followSettings = Effect.gen(function* () {
+    const started = [...jobs].sort().join(",");
+
+    while (!(yield* Deferred.isDone(draining))) {
+      yield* Effect.sleep("1 minute");
+
+      const now = yield* Effect.all([
+        Settings.loadJobChoice(),
+        Settings.load(),
+      ]).pipe(
+        Effect.map(([nowChoice, nowSettings]) =>
+          jobsFor(handlers, nowChoice, nowSettings),
+        ),
+        Effect.option,
+      );
+
+      if (Option.isNone(now) || [...now.value].sort().join(",") === started)
+        continue;
+
+      yield* Effect.logInfo(
+        `The settings now choose ${now.value.join(", ")}: finishing the runs in hand, then restarting on them`,
+      );
+      yield* Deferred.succeed(draining, undefined);
+    }
   });
 
   yield* Effect.logInfo(`Waiting for runs of ${jobs.join(", ")}`);
@@ -862,6 +903,7 @@ export const work = Effect.fn("Worker.work")(function* (
         Prompts.follow,
         Schedules.follow,
         InboxReplies.follow,
+        followSettings,
         ...(jobs.includes(Catalogue.assist.id) ? [AssistReviews.follow] : []),
       ],
       { concurrency: "unbounded", discard: true },
