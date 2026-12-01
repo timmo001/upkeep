@@ -191,7 +191,7 @@ const Repository = Schema.Struct({ default_branch: Schema.String });
 const Meta = Schema.fromJsonString(Schema.Struct({ checked: Schema.String }));
 
 /** What the Inbox says when a message is sent: its ID and its questions. */
-const Sent = Schema.fromJsonString(
+export const Sent = Schema.fromJsonString(
   Schema.Struct({
     message_id: Schema.String,
     questions: Schema.Array(Schema.Struct({ key: Schema.String })),
@@ -300,6 +300,7 @@ const prompt = (
     "",
     "Write the comment to .assist/output/draft.md in GitHub Markdown, and put any pictures or videos (png, jpg, gif, webp, mp4 or mov) in .assist/output/media/, referred to in the comment as media/<name>.",
     'Write .assist/output/meta.json as {"checked": "<one line: what you checked>"}.',
+    "In both, write an issue or pull request in another repository in full, as owner/repo#123, never shortened such as repo#123, so GitHub links it.",
     "Don't post anything, don't sign it, and don't name this machine, its user or its paths.",
     "You have no GitHub token, and the network only reaches a few hosts.",
     `You have ${minutes} minutes.`,

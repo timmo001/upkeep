@@ -1,7 +1,8 @@
 /**
  * Assist's guarantees on the server: one run per URL at a time, a newer draft
  * replacing a waiting one, and a draft posted as the bot only once you
- * approve it, and only once however often the answer is read.
+ * approve it, only once however often the answer is read, and only when its
+ * issue hasn't changed since or you've said to post it anyway.
  */
 import { BunServices } from "@effect/platform-bun";
 import { Api, type Domain } from "@upkeep/api";
@@ -31,13 +32,17 @@ const draft = (body: string, at = url): Api.AssistDraftInput => ({
   media: [],
 });
 
-/** A bot that counts what it posts, failing when `fails` is set. */
-const counting = (fails = false) =>
+/**
+ * A bot that counts what it posts, failing when `fails` is set, and finding
+ * `changed` on the issue since the draft.
+ */
+const counting = (fails = false, changed: ReadonlyArray<string> = []) =>
   Effect.gen(function* () {
     const posted = yield* Ref.make<ReadonlyArray<string>>([]);
 
     const bot = Bot.of({
       enabled: true,
+      changes: () => Effect.succeed(changed),
       post: (held: Domain.AssistDraft) =>
         fails
           ? Effect.fail(
@@ -122,6 +127,32 @@ test("approving posts a draft once, however often the answer is read", () =>
 
       expect(answered.draft.state).toBe("posted");
       expect(answered.draft.comment).toBe(`${url}#issuecomment-1`);
+      expect(yield* Ref.get(posted)).toEqual(["one"]);
+    }),
+  ));
+
+test("an approved draft whose issue changed waits to ask again, until it's posted anyway", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const { bot, posted } = yield* counting(false, ["the issue was closed"]);
+
+      yield* store.putAssistDraft("one", "desktop", draft("Hello"));
+
+      const asked = yield* answerAssist(store, bot, "one", {
+        answer: "approve",
+      });
+
+      expect(asked.changed).toEqual(["the issue was closed"]);
+      expect((yield* store.assistDraft("one")).state).toBe("waiting");
+      expect(yield* Ref.get(posted)).toEqual([]);
+
+      const anyway = yield* answerAssist(store, bot, "one", {
+        answer: "approve",
+        anyway: true,
+      });
+
+      expect(anyway.draft.state).toBe("posted");
       expect(yield* Ref.get(posted)).toEqual(["one"]);
     }),
   ));

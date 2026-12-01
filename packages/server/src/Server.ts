@@ -2029,9 +2029,10 @@ const queueSkillCommand = (store: Store["Service"], command: Domain.Command) =>
     );
 
 /**
- * Act on your answer to a held draft: approve posts it as the bot, revise
- * queues a redraft with your note, drop ends it. A draft that isn't waiting
- * any more is returned as it is, so an answer read twice doesn't post twice.
+ * Act on your answer to a held draft: approve posts it as the bot, unless its
+ * issue or pull request changed since it was drafted, revise queues a redraft
+ * with your note, drop ends it. A draft that isn't waiting any more is
+ * returned as it is, so an answer read twice doesn't post twice.
  */
 export const answerAssist = Effect.fn("answerAssist")(function* (
   store: Store["Service"],
@@ -2064,6 +2065,23 @@ export const answerAssist = Effect.fn("answerAssist")(function* (
     yield* store.setAssistDraft(id, { state: "revised", note: answer.note });
 
     return { draft: yield* store.assistDraft(id), run: run.id };
+  }
+
+  // A draft can wait days for you, so unless you've been asked already, the
+  // issue or pull request is read again: what changed since its run read it
+  // leaves the draft waiting, to ask you again
+  if (answer.anyway !== true) {
+    const since = Option.match(
+      yield* store.run(draft.run).pipe(Effect.option),
+      {
+        onNone: () => draft.at,
+        onSome: ({ startedAt }) => startedAt ?? draft.at,
+      },
+    );
+
+    const changed = yield* bot.changes(draft, since);
+
+    if (changed.length > 0) return { draft, run: null, changed };
   }
 
   // Taken first, so a second answer finds it posting and leaves it

@@ -28,11 +28,24 @@ const Repository = Schema.Struct({ private: Schema.Boolean });
 
 const Posted = Schema.Struct({ html_url: Schema.String });
 
+const Item = Schema.Struct({ closed_at: Schema.NullOr(Schema.String) });
+
+const Comments = Schema.Array(Schema.Struct({ id: Schema.Int }));
+
 export class Bot extends Context.Service<
   Bot,
   {
     /** Whether the token is set; without it, nothing can be posted. */
     readonly enabled: boolean;
+    /**
+     * What changed on a draft's issue or pull request since `since`, when
+     * its run read it, in words: closed, or comments added or edited. Empty
+     * when nothing did.
+     */
+    readonly changes: (
+      draft: Domain.AssistDraft,
+      since: number,
+    ) => Effect.Effect<ReadonlyArray<string>, Api.AssistPostError>;
     /** Post a draft as a comment on its issue or pull request, returning the comment's URL. */
     readonly post: (
       draft: Domain.AssistDraft,
@@ -44,6 +57,8 @@ export class Bot extends Context.Service<
     Bot,
     Bot.of({
       enabled: false,
+      // Posting fails anyway, and says why
+      changes: () => Effect.succeed([]),
       post: (draft) =>
         Effect.fail(
           new Api.AssistPostError({
@@ -91,6 +106,50 @@ const make = Effect.gen(function* () {
   const github = yield* GitHub;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+
+  const changes = (draft: Domain.AssistDraft, since: number) =>
+    Effect.gen(function* () {
+      const { repo, number } = target(draft.url);
+      const kind = draft.url.includes("/pull/") ? "pull request" : "issue";
+
+      const item = yield* github.rest(
+        { method: "GET", endpoint: `repos/${repo}/issues/${number}` },
+        Item,
+      );
+
+      // GitHub counts a comment edited since then too
+      const comments = yield* github.rest(
+        {
+          method: "GET",
+          endpoint: `repos/${repo}/issues/${number}/comments`,
+          query: { since: new Date(since).toISOString(), per_page: 100 },
+        },
+        Comments,
+      );
+
+      const closed =
+        item.closed_at !== null && Date.parse(item.closed_at) >= since;
+
+      return [
+        ...(closed ? [`the ${kind} was closed`] : []),
+        ...(comments.length === 0
+          ? []
+          : [
+              comments.length === 1
+                ? "a comment was added or edited"
+                : `${comments.length} comments were added or edited`,
+            ]),
+      ];
+    }).pipe(
+      Effect.mapError(
+        (error) =>
+          new Api.AssistPostError({
+            id: draft.id,
+            reason: `couldn't read it again before posting: ${error.message}`,
+          }),
+      ),
+      Effect.withSpan("Bot.changes"),
+    );
 
   const post = (draft: Domain.AssistDraft, media: ReadonlyArray<Media>) =>
     Effect.gen(function* () {
@@ -156,5 +215,5 @@ const make = Effect.gen(function* () {
       Effect.withSpan("Bot.post"),
     );
 
-  return Bot.of({ enabled: true, post });
+  return Bot.of({ enabled: true, changes, post });
 });

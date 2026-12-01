@@ -892,6 +892,10 @@ the thread `Assist: owner/repo#12`, with a question to answer:
 - **Approve** has the server post it as timmo001-bot, with a signature naming
   the model and the run. Only the server holds the bot's token, in
   `UPKEEP_BOT_TOKEN`, so a worker can't post anything you didn't approve.
+  A draft waits for you as long as it takes, so the server reads the issue or
+  pull request again first: if it was closed, or comments were added or
+  edited since the run read it, nothing is posted and you're asked again in
+  the thread, to post it anyway, draft it again or drop it.
 - **Send feedback**, with a note, drafts it again with your note, with the
   same agent.
 - **Drop** ends it, posting nothing.
@@ -930,7 +934,8 @@ Only a worker with `assist` in its settings takes assist runs:
 ```
 
 The first agent is the default; `--agent` picks another by its `name`, its
-`for` or its model. `layers` names devvm layers the VM gets instead of the
+`for` or its model. Adding or removing `assist` changes the jobs a worker
+takes, so it drains and restarts on its own within a minute. `layers` names devvm layers the VM gets instead of the
 ones devvm's setup chose, such as one with a browser for screenshots.
 `project` is the folder the Inbox files the threads
 under. The worker needs devvm set up, with OpenCode signed in to the model's
@@ -1163,7 +1168,9 @@ machine jobs still follow `machine.stages`, and the dashboard's worker list
 shows the jobs it takes. Runs wait for a worker that takes them, so while the
 one taking the scheduled jobs is down, Upkeep's [status](#status) is
 `degraded` and names the jobs no live worker runs. Like `machine`, `jobs` is
-read once as the worker starts.
+read as the worker starts. It checks them each minute, and when they, or the
+`assist` and catch-up settings, would change the jobs it takes, it
+[drains](#machines) and restarts on them.
 
 ### Bump
 

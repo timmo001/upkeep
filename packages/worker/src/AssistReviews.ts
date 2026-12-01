@@ -3,7 +3,9 @@
  * minute the worker reads the Inbox message of each draft it made that's
  * waiting, and when you've answered its question, tells the server: Approve
  * has the server post it as timmo001-bot, Send feedback drafts it again with
- * your note, Drop ends it. Then it says what came of it in the thread, and
+ * your note, Drop ends it. An approved draft whose issue or pull request
+ * changed since it was drafted is asked about again in the same thread:
+ * post anyway, draft it again or drop. Then it says what came of it, and
  * archives the thread once nothing is left to do there. Run folders older
  * than 14 days go, once the Inbox no longer needs their pictures.
  */
@@ -18,7 +20,7 @@ import {
   Schema,
 } from "effect";
 import { reason } from "./Failure";
-import { root } from "./jobs/assist";
+import { root, Sent } from "./jobs/assist";
 import { run } from "./Command";
 import * as Settings from "./settings";
 
@@ -67,6 +69,18 @@ export const answerOf = (
     .join("\n\n");
 
   if (chosen === "Approve") return Option.some({ answer: "approve" });
+
+  // Asked again once the issue or pull request changed since the draft
+  if (chosen === "Post anyway")
+    return Option.some({ answer: "approve", anyway: true });
+
+  if (chosen === "Draft it again")
+    return Option.some({
+      answer: "revise",
+      note:
+        note ||
+        "It changed since the last draft: write it again with what's new.",
+    });
 
   if (chosen === "Drop") return Option.some({ answer: "drop" });
 
@@ -135,6 +149,59 @@ const said = (answered: { draft: Domain.AssistDraft; run: string | null }) => {
   }
 };
 
+/**
+ * Ask again in the draft's thread, once you've approved it but its issue or
+ * pull request changed since it was drafted, and point the draft at the new
+ * question.
+ */
+const askAgain = Effect.fnUntraced(function* (
+  draft: Domain.AssistDraft,
+  changed: ReadonlyArray<string>,
+  project: string,
+) {
+  const client = yield* Client;
+  const [message = ""] = (draft.thread ?? "").split("/");
+
+  if (message === "") return;
+
+  const body = [
+    `This wasn't posted yet: since it was drafted, ${changed.join(", and ")}. Have a look at ${draft.url} first.`,
+    "",
+    ":::question",
+    "Post this as timmo001-bot anyway?",
+    "",
+    "Post anyway posts the draft above as it is. Draft it again reads the latest comments and writes it again, with your note if you add one. Drop ends it.",
+    "",
+    "- [ ] Post anyway",
+    "- [ ] Draft it again",
+    "- [ ] Drop",
+    "",
+    "Recommended: Draft it again",
+    ":::",
+  ].join("\n");
+
+  const sent = yield* inbox(
+    "send_message",
+    {
+      project_path: project,
+      reply_to: message,
+      body,
+      idempotency_key: `upkeep-assist-${draft.id}-changed`,
+    },
+    project,
+  ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Sent)));
+
+  const question = sent.questions.at(-1);
+
+  if (question === undefined)
+    return yield* Effect.fail("The Inbox message has no question to answer");
+
+  yield* client.work.assistDraftThread({
+    params: { id: draft.id },
+    payload: { thread: `${sent.message_id}/${question.key}` },
+  });
+});
+
 /** Remove run folders older than 14 days. */
 const sweep = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -178,7 +245,7 @@ export const follow = Effect.gen(function* () {
         `You answered ${answer.value.answer} to the assist draft for ${draft.url}`,
       );
 
-      const answered = yield* client.work
+      const answered: Api.AssistAnswered = yield* client.work
         .assistDraftAnswer({ params: { id: draft.id }, payload: answer.value })
         .pipe(
           Effect.catchTag("AssistPostError", (error) =>
@@ -187,6 +254,15 @@ export const follow = Effect.gen(function* () {
               .pipe(Effect.map((failed) => ({ draft: failed, run: null }))),
           ),
         );
+
+      if (answered.changed !== undefined && answered.changed.length > 0) {
+        yield* Effect.logInfo(
+          `${draft.url} changed since it was drafted, so asking again`,
+        );
+        yield* askAgain(draft, answered.changed, project);
+
+        continue;
+      }
 
       const reply = said(answered);
       const [message = ""] = (draft.thread ?? "").split("/");

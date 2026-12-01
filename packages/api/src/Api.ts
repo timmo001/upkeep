@@ -317,20 +317,29 @@ export interface AssistDraftInput extends Schema.Schema.Type<
 
 /**
  * Your answer to a draft in the Inbox: post it as the bot, draft it again
- * with your note, or drop it.
+ * with your note, or drop it. `anyway` posts it even though the issue or
+ * pull request changed since it was drafted, once you've been asked.
  */
 export const AssistAnswer = Schema.Union([
-  Schema.Struct({ answer: Schema.Literal("approve") }),
+  Schema.Struct({
+    answer: Schema.Literal("approve"),
+    anyway: Schema.optionalKey(Schema.Boolean),
+  }),
   Schema.Struct({ answer: Schema.Literal("revise"), note: Schema.String }),
   Schema.Struct({ answer: Schema.Literal("drop") }),
 ]);
 
 export type AssistAnswer = typeof AssistAnswer.Type;
 
-/** What came of an answer: the draft as it is now, and a redraft's run. */
+/**
+ * What came of an answer: the draft as it is now, and a redraft's run. An
+ * approved draft whose issue or pull request changed since it was drafted
+ * isn't posted: it stays waiting, with what changed, to ask you again.
+ */
 export const AssistAnswered = Schema.Struct({
   draft: AssistDraft,
   run: Schema.NullOr(Schema.String),
+  changed: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 export interface AssistAnswered extends Schema.Schema.Type<
