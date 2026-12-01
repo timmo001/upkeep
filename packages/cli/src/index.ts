@@ -477,7 +477,7 @@ const assist = Command.make(
     ),
     ask: Flag.String("ask").pipe(
       Flag.withDescription(
-        "What the agent should find out or write, for it; optional with --screenshots or --tests",
+        "What the agent should find out or write, for it; optional with any of the evidence flags below",
       ),
       Flag.optional,
     ),
@@ -485,11 +485,31 @@ const assist = Command.make(
       Flag.withDescription(
         "For a pull request: take before and after screenshots of what it changes, and a short video when something moves",
       ),
+      Flag.withDefault(false),
     ),
     tests: Flag.Boolean("tests").pipe(
       Flag.withDescription(
         "For a pull request: run its checks and tests, and report the results with the commit they ran on",
       ),
+      Flag.withDefault(false),
+    ),
+    details: Flag.Boolean("details").pipe(
+      Flag.withDescription(
+        "For an issue: find its duplicates and related issues and pull requests, and ask only for what it's missing",
+      ),
+      Flag.withDefault(false),
+    ),
+    reproduce: Flag.Boolean("reproduce").pipe(
+      Flag.withDescription(
+        "For an issue: try its steps in the VM and report exactly what happened",
+      ),
+      Flag.withDefault(false),
+    ),
+    triage: Flag.Boolean("triage").pipe(
+      Flag.withDescription(
+        "For an issue: bring in what triage has seen of the same failure on your machines, with their names hidden",
+      ),
+      Flag.withDefault(false),
     ),
     agent: Flag.String("agent").pipe(
       Flag.withDescription(
@@ -504,10 +524,9 @@ const assist = Command.make(
     function* (input) {
       const client = yield* Client;
 
-      const evidence: ReadonlyArray<Domain.AssistEvidence> = [
-        ...(input.screenshots ? (["screenshots"] as const) : []),
-        ...(input.tests ? (["tests"] as const) : []),
-      ];
+      const evidence = Domain.AssistEvidence.literals.filter(
+        (kind) => input[kind],
+      );
 
       const ask = Option.getOrElse(
         Option.filter(input.ask, (text) => text.trim() !== ""),
@@ -516,12 +535,15 @@ const assist = Command.make(
 
       if (ask === "")
         return yield* new UsageError({
-          message: "Give --ask, --screenshots or --tests",
+          message:
+            "Give --ask, or --screenshots or --tests for a pull request, or --details, --reproduce or --triage for an issue",
         });
 
-      if (evidence.length > 0 && !input.url.includes("/pull/"))
+      const mismatch = Domain.evidenceMismatch(input.url, evidence);
+
+      if (mismatch !== undefined)
         return yield* new UsageError({
-          message: "--screenshots and --tests are for pull requests",
+          message: mismatch.replace(/^./, (first) => first.toUpperCase()),
         });
 
       const queued = yield* client.attention.command({

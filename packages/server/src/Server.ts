@@ -1957,6 +1957,7 @@ const WorkHandlers = HttpApiBuilder.group(
 
         return yield* store.waitingAssistDrafts(worker.name).pipe(Effect.orDie);
       }),
+      assistTriage: ({ payload }) => triage.search(payload.terms),
       endedAssistDrafts: Effect.fn(function* () {
         const worker = yield* Api.CurrentWorker;
         const now = yield* Clock.currentTimeMillis;

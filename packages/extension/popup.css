@@ -6,6 +6,11 @@
   --accent: #4493f8;
 }
 
+/* The display rules below would otherwise beat the hidden attribute */
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   padding: 12px;

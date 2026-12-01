@@ -118,11 +118,10 @@ const answer = Effect.gen(function* () {
 
     const evidence = request.evidence ?? [];
 
-    if (evidence.length > 0 && !url.includes("/pull/"))
-      return {
-        ok: false,
-        error: "Screenshots and tests are for pull requests",
-      } satisfies Reply;
+    const mismatch = Domain.evidenceMismatch(url, evidence);
+
+    if (mismatch !== undefined)
+      return { ok: false, error: mismatch } satisfies Reply;
 
     const run = yield* client.attention.command({
       payload: {

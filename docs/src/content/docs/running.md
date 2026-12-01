@@ -895,6 +895,18 @@ counts. Either one makes `--ask` optional and gives the agent
 draft names the commit it checked, and the VM gets Playwright's Chromium from
 a devvm layer in `assist.layers`.
 
+For an issue, `--details` has the agent look for its duplicates and related
+issues and pull requests, read the code it touches and ask only for what's
+missing. `--reproduce` has it follow the reported steps in the VM and end with
+reproduced, not reproduced or can't be tried here, with what that would need,
+as a VM is no stand-in for real hardware or a desktop session. `--triage`
+brings in what [triage](#triage) has seen of the same failure on your
+machines: the server searches it for the repository's name and the words the
+issue gives in backticks, and replaces each machine's name with "machine 1",
+"machine 2" and on before the matches reach the VM, so a draft can say how
+many machines but never which. These also make `--ask` optional and get
+`assist.evidenceMinutes`.
+
 The worker checks the draft before it goes anywhere: it fails a draft that's
 empty, over 60,000 characters, carries more than 10 pictures and videos or
 any over 10 MB (25 MB in all), has what looks like a token or private key, a
@@ -968,8 +980,8 @@ provider, and the Plannotator CLI. The same assist can be asked for on the
 job's page in the dashboard, from the [browser extension](#browser-extension),
 through the MCP `run` tool, or through the API, as the `assist` command:
 `POST /api/attention/commands` with `{ "kind": "assist", "url": "...", "ask":
-"...", "evidence": ["screenshots", "tests"] }`, `evidence` being for pull
-requests only.
+"...", "evidence": ["screenshots", "tests"] }`, with `screenshots` and
+`tests` for pull requests and `details`, `reproduce` and `triage` for issues.
 
 ### Browser extension
 

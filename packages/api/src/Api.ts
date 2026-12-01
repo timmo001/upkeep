@@ -333,6 +333,28 @@ export const AssistAnswer = Schema.Union([
 export type AssistAnswer = typeof AssistAnswer.Type;
 
 /**
+ * A failure triage has seen on your machines that may be the one an issue
+ * reports, with the machines' names already replaced by "machine 1" and on,
+ * the same name for the same machine throughout one answer.
+ */
+export const AssistTriageMatch = Schema.Struct({
+  title: Schema.String,
+  kind: Schema.String,
+  state: Schema.String,
+  count: Schema.Int,
+  firstSeen: Schema.Finite,
+  lastSeen: Schema.Finite,
+  /** How many of your machines it happened on. */
+  machines: Schema.Int,
+  /** Its latest messages, newest first. */
+  messages: Schema.Array(Schema.String),
+});
+
+export interface AssistTriageMatch extends Schema.Schema.Type<
+  typeof AssistTriageMatch
+> {}
+
+/**
  * What came of an answer: the draft as it is now, and a redraft's run. An
  * approved draft whose issue or pull request changed since it was drafted
  * isn't posted: it stays waiting, with what changed, to ask you again.
@@ -1561,6 +1583,15 @@ export class WorkGroup extends HttpApiGroup.make("work")
      */
     HttpApiEndpoint.get("endedAssistDrafts", "/assist/ended-drafts", {
       success: Schema.Array(AssistDraft),
+    }),
+    /**
+     * What triage has seen that matches an issue's terms, such as its
+     * repository's name, for an assist run's `triage`. The worker never
+     * holds triage's token, and machines' names never leave the server.
+     */
+    HttpApiEndpoint.post("assistTriage", "/assist/triage", {
+      payload: Schema.Struct({ terms: Schema.Array(Schema.String) }),
+      success: Schema.Array(AssistTriageMatch),
     }),
     /** One draft, whatever its state, such as the one a redraft redoes. */
     HttpApiEndpoint.get("assistDraft", "/assist/drafts/:id", {

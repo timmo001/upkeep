@@ -792,22 +792,56 @@ export const assistUrlOf = (url: string) =>
     .replace(/^(https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+)\/.*$/, "$1");
 
 /**
- * What an assist on a pull request gathers besides what you ask: before and
- * after `screenshots` of what it changes, and the results of its `tests`.
+ * What an assist gathers besides what you ask. On a pull request: before and
+ * after `screenshots` of what it changes, and the results of its `tests`. On
+ * an issue: the `details` it's missing and its duplicates, an attempt to
+ * `reproduce` it, and what `triage` has seen of the same failure on your
+ * machines.
  */
-export const AssistEvidence = Schema.Literals(["screenshots", "tests"]);
+export const AssistEvidence = Schema.Literals([
+  "screenshots",
+  "tests",
+  "details",
+  "reproduce",
+  "triage",
+]);
 
 export type AssistEvidence = typeof AssistEvidence.Type;
 
+/** The evidence a pull request takes; the rest is for issues. */
+export const pullEvidence: ReadonlyArray<AssistEvidence> = [
+  "screenshots",
+  "tests",
+];
+
+/** The evidence kinds that fit an issue or pull request URL. */
+export const evidenceFor = (url: string): ReadonlyArray<AssistEvidence> =>
+  url.includes("/pull/")
+    ? pullEvidence
+    : AssistEvidence.literals.filter((kind) => !pullEvidence.includes(kind));
+
+/** Why the evidence doesn't fit the URL, or undefined when it does. */
+export const evidenceMismatch = (
+  url: string,
+  evidence: ReadonlyArray<AssistEvidence>,
+) =>
+  evidence.every((kind) => evidenceFor(url).includes(kind))
+    ? undefined
+    : "screenshots and tests are for pull requests; details, reproduce and triage for issues";
+
+const evidencePhrases: Record<AssistEvidence, string> = {
+  screenshots: "show what this pull request changes",
+  tests: "run its checks and report the results",
+  details: "find what this issue is missing and anything it duplicates",
+  reproduce: "try to reproduce it",
+  triage: "check what triage has seen of the same failure",
+};
+
 /** The ask an assist gets when it's only asked for evidence. */
 export const evidenceAsk = (evidence: ReadonlyArray<AssistEvidence>) =>
-  [
-    evidence.includes("screenshots")
-      ? "show what this pull request changes"
-      : "",
-    evidence.includes("tests") ? "run its checks and report the results" : "",
-  ]
-    .filter((part) => part !== "")
+  AssistEvidence.literals
+    .filter((kind) => evidence.includes(kind))
+    .map((kind) => evidencePhrases[kind])
     .join(", and ")
     .replace(/^./, (first) => first.toUpperCase());
 
@@ -1292,8 +1326,8 @@ export const Command = Schema.Union([
    * Have an agent in a VM of its own draft a comment for an issue or pull
    * request, held for your approval in the Inbox before the bot posts it, on
    * a worker with `assist` settings. `agent` picks one of its agents by label.
-   * `evidence`, for a pull request only, has it take before and after
-   * screenshots of what it changes or run its checks, or both.
+   * `evidence` asks for more, by kind: see {@link AssistEvidence}, whose
+   * kinds fit either issues or pull requests.
    */
   Schema.Struct({
     kind: Schema.Literal("assist"),
@@ -1307,9 +1341,7 @@ export const Command = Schema.Union([
     ),
   }).check(
     Schema.makeFilter((assist) =>
-      (assist.evidence?.length ?? 0) > 0 && !assist.url.includes("/pull/")
-        ? "screenshots and tests are for pull requests"
-        : undefined,
+      evidenceMismatch(assist.url, assist.evidence ?? []),
     ),
   ),
   /**

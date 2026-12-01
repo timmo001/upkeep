@@ -79,7 +79,7 @@ const Log = Tool.make("log", {
 
 const Run = Tool.make("run", {
   description:
-    "Queue a run of a job on the server. A run of the same job and release that's still waiting is returned instead of a second one. Give repo to work on only that tracked repository; a waiting run for it or for every repository is returned instead. For `assist`, give url (an issue or pull request) and ask (what to find out or write), and optionally agent (one of the worker's assist.agents by name, what it's for or its model) and, for a pull request, evidence: \"screenshots\" for before and after screenshots of what it changes, \"tests\" to run its checks, or both, in which case ask may be left out: an agent in a VM of its own drafts a comment, held for the person's approval in the Inbox before timmo001-bot posts it, and an assist already queued or running for the URL is returned instead.",
+    'Queue a run of a job on the server. A run of the same job and release that\'s still waiting is returned instead of a second one. Give repo to work on only that tracked repository; a waiting run for it or for every repository is returned instead. For `assist`, give url (an issue or pull request) and ask (what to find out or write), and optionally agent (one of the worker\'s assist.agents by name, what it\'s for or its model) and evidence, in which case ask may be left out: for a pull request "screenshots" for before and after screenshots of what it changes and "tests" to run its checks, for an issue "details" to find its duplicates and ask only for what it\'s missing, "reproduce" to try its steps in a VM and "triage" to bring in what triage has seen of the same failure, with machine names hidden: an agent in a VM of its own drafts a comment, held for the person\'s approval in the Inbox before timmo001-bot posts it, and an assist already queued or running for the URL is returned instead.',
   parameters: Schema.Struct({
     job: Domain.JobId,
     release: Schema.optionalKey(Domain.Release),
@@ -520,10 +520,10 @@ export const toolsLayer = Tools.toLayer(
                       "An assist needs url, an issue or pull request's GitHub URL, and ask or evidence",
                   });
 
-                if (evidence.length > 0 && !url.includes("/pull/"))
-                  return yield* new UpkeepError({
-                    message: "evidence is for pull requests",
-                  });
+                const mismatch = Domain.evidenceMismatch(url, evidence);
+
+                if (mismatch !== undefined)
+                  return yield* new UpkeepError({ message: mismatch });
 
                 const client = yield* Client;
 

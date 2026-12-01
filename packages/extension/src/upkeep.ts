@@ -41,9 +41,6 @@ export const assistTarget = (url: string | undefined) => {
   return Schema.is(Domain.AssistUrl)(target) ? target : undefined;
 };
 
-/** Whether an assist target is a pull request, which screenshots and tests need. */
-export const isPullRequest = (url: string) => url.includes("/pull/");
-
 /** `owner/repo#12` for an issue or pull request URL. */
 export const shortName = (url: string) => {
   const [, owner = "", repo = "", , number = ""] = new URL(url).pathname.split(

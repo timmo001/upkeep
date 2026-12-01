@@ -74,20 +74,21 @@ export class UpkeepJob extends LitElement {
     const ticked = (name: Domain.AssistEvidence) => {
       const box = form.querySelector(`gw-checkbox[name="${name}"]`);
 
-      return box instanceof GwCheckbox && box.checked ? [name] : [];
+      return box instanceof GwCheckbox && box.checked;
     };
 
     const url = Domain.assistUrlOf(field("url"));
-    const evidence = [...ticked("screenshots"), ...ticked("tests")];
+    const evidence = Domain.AssistEvidence.literals.filter(ticked);
     const ask = field("ask") || Domain.evidenceAsk(evidence);
     const agent = field("agent");
+    const mismatch = Domain.evidenceMismatch(url, evidence);
 
     const wrong = !Schema.is(Domain.AssistUrl)(url)
       ? "Give an issue or pull request's GitHub URL."
       : ask === ""
-        ? "Say what to ask, or tick screenshots or tests."
-        : evidence.length > 0 && !url.includes("/pull/")
-          ? "Screenshots and tests are for pull requests."
+        ? "Say what to ask, or tick one of the boxes."
+        : mismatch !== undefined
+          ? `${mismatch.replace(/^./, (first) => first.toUpperCase())}.`
           : "";
 
     if (wrong !== "") {
@@ -129,7 +130,7 @@ export class UpkeepJob extends LitElement {
         <gw-input
           name="ask"
           label="Ask"
-          hint="What the agent should find out or write; optional for screenshots or tests"
+          hint="What the agent should find out or write; optional when you tick a box"
           multiline
           optional
         ></gw-input>
@@ -142,6 +143,21 @@ export class UpkeepJob extends LitElement {
           name="tests"
           label="Tests"
           hint="For a pull request: run its checks and report the results"
+        ></gw-checkbox>
+        <gw-checkbox
+          name="details"
+          label="Details"
+          hint="For an issue: find its duplicates and ask only for what it's missing"
+        ></gw-checkbox>
+        <gw-checkbox
+          name="reproduce"
+          label="Reproduce"
+          hint="For an issue: try its steps in the VM and report what happened"
+        ></gw-checkbox>
+        <gw-checkbox
+          name="triage"
+          label="Triage"
+          hint="For an issue: what triage has seen of the same failure on your machines, names hidden"
         ></gw-checkbox>
         <gw-input
           name="agent"

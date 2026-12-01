@@ -179,6 +179,10 @@ export class Reporter extends Context.Service<
     readonly assistDraft: (
       id: string,
     ) => Effect.Effect<Domain.AssistDraft, unknown>;
+    /** What triage has seen matching an issue's terms, machines' names masked. */
+    readonly assistTriage: (
+      terms: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<Api.AssistTriageMatch>, unknown>;
     /** Keep a repository's skills on the server, for the Skills page. */
     readonly putSkills: (
       snapshot: Domain.SkillsSnapshot,
@@ -368,6 +372,8 @@ export class Reporter extends Context.Service<
               payload: { thread },
             }),
           assistDraft: (id) => client.work.assistDraft({ params: { id } }),
+          assistTriage: (terms) =>
+            client.work.assistTriage({ payload: { terms } }),
           putSkills: (snapshot) => client.work.putSkills({ payload: snapshot }),
           putRelease: (scan) => client.work.putRelease({ payload: scan }),
           release: (repo) => {
@@ -484,6 +490,8 @@ export class Reporter extends Context.Service<
         assistDraftThread: () =>
           Effect.fail("Assist drafts are held on the server"),
         assistDraft: () => Effect.fail("Assist drafts are held on the server"),
+        // Triage is read through the server, which a local run hasn't got
+        assistTriage: () => Effect.succeed([]),
         putSkills: (snapshot) =>
           RunLog.info(
             `Would send ${snapshot.skills.length} skills in ${snapshot.repo}`,

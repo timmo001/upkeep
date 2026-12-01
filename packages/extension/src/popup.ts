@@ -7,7 +7,6 @@ import { Domain } from "@upkeep/api";
 import { Option, Schema } from "effect";
 import {
   assistTarget,
-  isPullRequest,
   pendingTarget,
   type QueuedRun,
   sendToUpkeep,
@@ -23,7 +22,6 @@ const element = <T extends HTMLElement>(id: string, type: new () => T): T => {
 };
 
 const form = element("assist", HTMLFormElement);
-const evidence = element("evidence", HTMLFieldSetElement);
 const status = element("status", HTMLParagraphElement);
 const target = element("target", HTMLSpanElement);
 
@@ -86,19 +84,18 @@ const findTarget = async () => {
 const submit = async (url: string) => {
   const text = (name: string) => field(name)?.value.trim() ?? "";
 
-  const chosen: ReadonlyArray<Domain.AssistEvidence> = isPullRequest(url)
-    ? Domain.AssistEvidence.literals.filter((name) => {
-        const box = field(name);
+  // Only the boxes shown for this kind of page count
+  const chosen = Domain.evidenceFor(url).filter((name) => {
+    const box = field(name);
 
-        return box instanceof HTMLInputElement && box.checked;
-      })
-    : [];
+    return box instanceof HTMLInputElement && box.checked;
+  });
 
   const ask = text("ask") || Domain.evidenceAsk(chosen);
   const agent = text("agent");
 
   if (ask === "") {
-    showStatus("Say what to ask, or tick screenshots or tests.", "error");
+    showStatus("Say what to ask, or tick one of the boxes.", "error");
 
     return;
   }
@@ -141,7 +138,16 @@ const start = async () => {
   }
 
   target.textContent = shortName(url);
-  evidence.hidden = !isPullRequest(url);
+
+  // The boxes that fit this page: an issue's or a pull request's
+  const fits = Domain.evidenceFor(url);
+
+  for (const kind of Domain.AssistEvidence.literals) {
+    const box = field(kind)?.closest("label");
+
+    if (box) box.hidden = !fits.includes(kind);
+  }
+
   form.hidden = false;
   form.addEventListener("submit", (event) => {
     event.preventDefault();

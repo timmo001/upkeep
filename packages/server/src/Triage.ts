@@ -6,7 +6,7 @@
  * nothing.
  */
 import { Api as TriageApi, Event, Fingerprint } from "@timmo001/effect-triage";
-import { Domain } from "@upkeep/api";
+import { Api, Domain } from "@upkeep/api";
 import {
   Clock,
   Config,
@@ -51,6 +51,13 @@ export class Triage extends Context.Service<
     readonly resolve: (issue: string, note: string) => Effect.Effect<void>;
     /** Whether an issue has been resolved. */
     readonly resolved: (issue: string) => Effect.Effect<boolean>;
+    /**
+     * Failures matching any of `terms`, with machines' names masked, for an
+     * assist run's `triage`. None when triage can't be reached.
+     */
+    readonly search: (
+      terms: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<Api.AssistTriageMatch>>;
   }
 >()("@upkeep/server/Triage") {
   static readonly none = Layer.succeed(
@@ -60,6 +67,7 @@ export class Triage extends Context.Service<
       precedents: () => Effect.succeed([]),
       resolve: () => Effect.void,
       resolved: () => Effect.succeed(false),
+      search: () => Effect.succeed([]),
     }),
   );
 
@@ -273,5 +281,99 @@ const make = Effect.fnUntraced(function* (options: {
       ),
     );
 
-  return Triage.of({ report, precedents, resolve, resolved });
+  const search = Effect.fnUntraced(
+    function* (terms: ReadonlyArray<string>) {
+      const found = new Map<string, TriageApi.IssueSummary>();
+
+      for (const term of terms.slice(0, maxSearchTerms))
+        for (const issue of yield* admin.issues.list({
+          query: { search: term, limit: maxMatches },
+        }))
+          found.set(issue.id, issue);
+
+      const reviews = yield* Effect.forEach(
+        [...found.values()].slice(0, maxMatches),
+        (issue) => admin.issues.get({ params: { id: issue.id } }),
+      );
+
+      return maskMachines(
+        reviews.map((review) => ({
+          title: review.issue.title,
+          kind: review.issue.kind,
+          state: review.issue.state,
+          count: review.issue.count,
+          firstSeen: review.issue.firstSeen,
+          lastSeen: review.issue.lastSeen,
+          hosts: review.hosts.map(({ host }) => host),
+          messages: review.events
+            .slice(0, maxMessages)
+            .map((event) =>
+              "message" in event ? event.message : review.issue.title,
+            ),
+        })),
+      );
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Couldn't search triage for an assist", cause).pipe(
+        Effect.as<ReadonlyArray<Api.AssistTriageMatch>>([]),
+      ),
+    ),
+  );
+
+  return Triage.of({ report, precedents, resolve, resolved, search });
 });
+
+/** How many of an issue's terms are searched for, and matches kept. */
+const maxSearchTerms = 4;
+
+const maxMatches = 5;
+
+/** How many of a match's latest messages come with it. */
+const maxMessages = 3;
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Matches with each machine's name replaced by "machine 1", "machine 2" and
+ * on, the same for the same machine throughout, in its title and messages
+ * as well, so an answer can say how many machines but never which.
+ */
+export const maskMachines = (
+  matches: ReadonlyArray<{
+    readonly title: string;
+    readonly kind: string;
+    readonly state: string;
+    readonly count: number;
+    readonly firstSeen: number;
+    readonly lastSeen: number;
+    readonly hosts: ReadonlyArray<string>;
+    readonly messages: ReadonlyArray<string>;
+  }>,
+): ReadonlyArray<Api.AssistTriageMatch> => {
+  const names = [...new Set(matches.flatMap(({ hosts }) => hosts))].filter(
+    (host) => host.trim() !== "",
+  );
+
+  // Whole names only, longest first, so a short one such as nas leaves
+  // nasty alone and a name inside another doesn't split it
+  const replacements = names
+    .map((host) => ({ host, alias: `machine ${names.indexOf(host) + 1}` }))
+    .toSorted((a, b) => b.host.length - a.host.length);
+
+  const mask = (text: string) =>
+    replacements.reduce(
+      (masked, { host, alias }) =>
+        masked.replace(
+          new RegExp(`(?<![\\w-])${escape(host)}(?![\\w-])`, "gi"),
+          alias,
+        ),
+      text,
+    );
+
+  return matches.map(({ hosts, messages, title, ...match }) => ({
+    ...match,
+    title: mask(title),
+    machines: new Set(hosts).size,
+    messages: messages.map(mask),
+  }));
+};

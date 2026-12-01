@@ -17,7 +17,7 @@
           placeholder="What the agent should find out or write"
         ></textarea>
       </label>
-      <fieldset id="evidence" hidden>
+      <fieldset id="evidence">
         <label
           ><input type="checkbox" name="screenshots" /> Screenshots
           <span class="detail"
@@ -28,6 +28,24 @@
           ><input type="checkbox" name="tests" /> Tests
           <span class="detail"
             >Run its checks and report the results</span
+          ></label
+        >
+        <label
+          ><input type="checkbox" name="details" /> Details
+          <span class="detail"
+            >Find its duplicates and ask only for what it's missing</span
+          ></label
+        >
+        <label
+          ><input type="checkbox" name="reproduce" /> Reproduce
+          <span class="detail"
+            >Try its steps in a VM and report what happened</span
+          ></label
+        >
+        <label
+          ><input type="checkbox" name="triage" /> Triage
+          <span class="detail"
+            >What triage has seen of the same failure, names hidden</span
           ></label
         >
       </fieldset>
