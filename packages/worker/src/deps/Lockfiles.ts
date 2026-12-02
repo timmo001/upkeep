@@ -6,7 +6,7 @@
  * bun.lock can also be deduped, as Bun has no dedupe of its own.
  */
 import semver from "semver";
-import { Option, Predicate, Schema } from "effect";
+import { Option, Predicate, Result, Schema } from "effect";
 import { Yaml } from "effect/encoding";
 
 /** The lockfiles read, in the order the job installs with them. */
@@ -218,7 +218,7 @@ const PnpmLock = Schema.Struct({
  */
 const pnpmLock = (text: string): Locked => {
   const lock = Schema.decodeUnknownSync(PnpmLock)(
-    Yaml.parse(text.split(/^---\s*$/m).at(-1) ?? ""),
+    Result.getOrThrow(Yaml.parse(text.split(/^---\s*$/m).at(-1) ?? "")),
   );
 
   return (directory, depType, depName) => {

@@ -20,6 +20,7 @@ import {
   FileSystem,
   Path,
   Schedule,
+  Result,
   Schema,
 } from "effect";
 import { Yaml } from "effect/encoding";
@@ -82,7 +83,7 @@ const sameRepository = (a: string, b: string) =>
 /** Decode tooling.yml, rejecting malformed or repeated repositories. */
 export const decode = Effect.fnUntraced(function* (text: string) {
   const value = yield* Effect.try({
-    try: () => Yaml.parse(text),
+    try: () => Result.getOrThrow(Yaml.parse(text)),
     catch: (cause) =>
       new DriftError({
         message: `${toolingFile} isn't valid YAML: ${String(cause)}`,
@@ -129,11 +130,9 @@ export const decode = Effect.fnUntraced(function* (text: string) {
 
 /** Quote tags YAML would read as something else, such as 20261028.0. */
 const yamlTag = (tag: string) => {
-  try {
-    if (Yaml.parse(tag) === tag) return tag;
-  } catch {
-    // Not a plain scalar, so it needs quoting
-  }
+  const parsed = Yaml.parse(tag);
+
+  if (Result.isSuccess(parsed) && parsed.success === tag) return tag;
 
   return JSON.stringify(tag);
 };

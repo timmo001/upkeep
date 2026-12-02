@@ -10,7 +10,15 @@
  * files a policy points them at.
  */
 import jsonata from "jsonata";
-import { Cause, Effect, Match, Option, Predicate, Schema } from "effect";
+import {
+  Cause,
+  Effect,
+  Match,
+  Option,
+  Predicate,
+  Result,
+  Schema,
+} from "effect";
 import { Yaml } from "effect/encoding";
 import * as Lockfiles from "./Lockfiles";
 import type { CustomManager, Dependency, Policy } from "./Policy";
@@ -534,7 +542,7 @@ const decodeCompose = Schema.decodeUnknownOption(Compose);
 
 /** The `image:` of each service in a Compose file. */
 const extractCompose = (file: string, text: string): Extraction => {
-  const decoded = decodeCompose(Yaml.parse(text));
+  const decoded = decodeCompose(Result.getOrThrow(Yaml.parse(text)));
 
   if (Option.isNone(decoded))
     return { dependencies: [], notes: [`${file} couldn't be read`] };
@@ -569,7 +577,7 @@ const Workflow = Schema.Struct({
 const decodeWorkflow = Schema.decodeUnknownOption(Workflow);
 
 const extractActions = (file: string, text: string): Extraction => {
-  const decoded = decodeWorkflow(Yaml.parse(text));
+  const decoded = decodeWorkflow(Result.getOrThrow(Yaml.parse(text)));
 
   if (Option.isNone(decoded))
     return { dependencies: [], notes: [`${file} couldn't be read`] };
@@ -1143,7 +1151,7 @@ const extractJsonata = Effect.fnUntraced(function* (
 
   const data = yield* Effect.try(() =>
     Match.value(manager.format).pipe(
-      Match.when("yaml", () => Yaml.parse(text)),
+      Match.when("yaml", () => Result.getOrThrow(Yaml.parse(text))),
       Match.when("toml", () => Bun.TOML.parse(text)),
       Match.orElse(() => JSON.parse(text)),
     ),

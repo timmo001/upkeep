@@ -6,7 +6,7 @@
  */
 import { Api } from "@timmo001/effect-gh";
 import type { Domain } from "@upkeep/api";
-import { Clock, Effect, FileSystem, Path, Schema } from "effect";
+import { Clock, Effect, FileSystem, Path, Result, Schema } from "effect";
 import { Yaml } from "effect/encoding";
 import { reason } from "../Failure";
 import { Reporter } from "../Reporter";
@@ -76,7 +76,7 @@ const readYaml = Effect.fnUntraced(function* <A>(
 
   const text = yield* fs.readFileString(file);
 
-  return yield* Effect.try(() => Yaml.parse(text)).pipe(
+  return yield* Effect.try(() => Result.getOrThrow(Yaml.parse(text))).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(schema)),
   );
 });
@@ -92,7 +92,9 @@ const description = Effect.fnUntraced(function* (file: string) {
 
   if (frontmatter === undefined) return "";
 
-  return yield* Effect.try(() => Yaml.parse(frontmatter)).pipe(
+  return yield* Effect.try(() =>
+    Result.getOrThrow(Yaml.parse(frontmatter)),
+  ).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Frontmatter)),
     Effect.map((parsed) => parsed.description),
     Effect.orElseSucceed(() => ""),

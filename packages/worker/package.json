@@ -13,11 +13,11 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@effect/ai-cloudflare": "4.1.7",
-    "@effect/ai-typesafe": "4.1.7",
+    "@effect/ai-cloudflare": "4.2.0",
+    "@effect/ai-typesafe": "4.2.0",
     "@timmo001/effect-gh": "1.0.1",
     "@upkeep/api": "workspace:*",
-    "effect": "4.1.7",
+    "effect": "4.2.0",
     "jsonata": "2.3.0",
     "minimatch": "11.0.10",
     "semver": "7.8.6"

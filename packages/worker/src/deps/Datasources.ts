@@ -22,6 +22,7 @@ import {
   Layer,
   Match,
   Option,
+  Result,
   Schema,
 } from "effect";
 import { Yaml } from "effect/encoding";
@@ -1192,7 +1193,7 @@ export class Datasources extends Context.Service<
                 .split(/\r?\n/)
                 .map((line) => ({ version: line.trim() })),
             })),
-            Match.when("yaml", () => Yaml.parse(text)),
+            Match.when("yaml", () => Result.getOrThrow(Yaml.parse(text))),
             Match.when("toml", () => Bun.TOML.parse(text)),
             Match.orElse(() => JSON.parse(text)),
           ),

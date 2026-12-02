@@ -174,7 +174,7 @@ const readBranchFile = (repo: string, branch: string) =>
 
 const decode = (text: string) =>
   Effect.try({
-    try: () => Yaml.parse(text),
+    try: () => Result.getOrThrow(Yaml.parse(text)),
     catch: (cause) => `isn't valid YAML: ${String(cause)}`,
   }).pipe(
     Effect.flatMap((value) =>
