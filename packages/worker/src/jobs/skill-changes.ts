@@ -17,6 +17,7 @@ import {
   Path,
   Schedule,
   Schema,
+  Semaphore,
 } from "effect";
 import { reason as why } from "../Failure";
 import * as Lane from "../Lane";
@@ -281,12 +282,34 @@ const collect = Effect.fnUntraced(function* (
   return { patch, subject };
 });
 
+// One push at a time to a repository from this worker. Skill changes run side
+// by side and often finish together, and a push's pre-push hook can run the
+// repository's whole validation after git has read the branch, so another
+// push landing meanwhile rejects it however often it's retried
+const pushLocks = new Map<string, Semaphore.Semaphore>();
+
+const pushLockOf = (repo: string) => {
+  const key = repo.toLowerCase();
+  const found = pushLocks.get(key);
+
+  if (found !== undefined) return found;
+
+  const lock = Semaphore.makeUnsafe(1);
+  pushLocks.set(key, lock);
+
+  return lock;
+};
+
 /**
- * Push the checkout's HEAD, rebasing onto the branch when it moved. Skill
- * changes run side by side and often finish together, so the branch can move
- * again between the rebase and the push; that's tried a few more times.
+ * Push the checkout's HEAD, rebasing onto the branch when it moved. Pushes
+ * from this worker take turns, and one from another worker can still move
+ * the branch between the rebase and the push; that's tried a few more times.
  */
-const push = Effect.fnUntraced(function* (branch: string, options: Options) {
+const push = Effect.fnUntraced(function* (
+  repo: string,
+  branch: string,
+  options: Options,
+) {
   const attempt = run(
     "git",
     ["push", "--quiet", "origin", `HEAD:${branch}`],
@@ -304,6 +327,7 @@ const push = Effect.fnUntraced(function* (branch: string, options: Options) {
         Effect.retry({ schedule: Schedule.exponential("2 seconds"), times: 4 }),
       ),
     ),
+    Semaphore.withPermits(pushLockOf(repo), 1),
   );
 
   return (yield* run("git", ["rev-parse", "HEAD"], options)).trim();
@@ -377,7 +401,7 @@ const settle = Effect.fnUntraced(function* (
   }
 
   if (isTagOnly(result.patch)) {
-    const sha = yield* push(prepared.branch, prepared.options);
+    const sha = yield* push(held.repo, prepared.branch, prepared.options);
 
     yield* reporter.putSkillChange(id, {
       ...held,
@@ -504,7 +528,7 @@ const approve = Effect.fnUntraced(function* (id: string) {
     );
     yield* validate(prepared.options);
 
-    const sha = yield* push(prepared.branch, prepared.options);
+    const sha = yield* push(change.repo, prepared.branch, prepared.options);
 
     yield* Worktrees.discard(prepared.directory);
 
