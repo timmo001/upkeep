@@ -1,80 +1,80 @@
 {
-  "version": 2,
   "skills": {
     "changeset-scope": {
-      "source": "timmo001/skills",
-      "ref": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
       "commit": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
-      "sourceType": "github",
-      "skillPath": "changeset-scope/SKILL.md",
       "computedHash": "82ba455dbb6c63a024998c4c2941875f188ed07acd53f405942efd638db82961",
-      "installMode": "copy"
+      "installMode": "copy",
+      "ref": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
+      "skillPath": "changeset-scope/SKILL.md",
+      "source": "timmo001/skills",
+      "sourceType": "github"
     },
     "code-review": {
-      "source": "timmo001/skills",
+      "computedHash": "62d8744e3a6fa14cd0d8e198f62e040538f5160926af81d93f0ff35fa64e7e59",
       "ref": "015ecd3caf78341f86a3320adbbf7adc6933fb0d",
-      "sourceType": "github",
       "skillPath": "code-review/SKILL.md",
-      "computedHash": "62d8744e3a6fa14cd0d8e198f62e040538f5160926af81d93f0ff35fa64e7e59"
+      "source": "timmo001/skills",
+      "sourceType": "github"
     },
     "docs-kit": {
-      "source": "timmo001/groundwork",
-      "ref": "5731709248bbf8f765fe1bbbd98350ac9abddafa",
-      "commit": "5731709248bbf8f765fe1bbbd98350ac9abddafa",
-      "sourceType": "github",
+      "commit": "b36b4711e5c9ff0fecbafbbefd5097396024186b",
+      "computedHash": "853f37ec1dc091b94284fd4b8ab916017e2a00c5eb90f1419bb87f0522755035",
+      "installMode": "copy",
+      "ref": "b36b4711e5c9ff0fecbafbbefd5097396024186b",
       "skillPath": "skills/docs-kit/SKILL.md",
-      "computedHash": "aaa2804d692d96c89618a77898bf9b814942439917d105e39946f192e5c12422",
-      "installMode": "copy"
+      "source": "timmo001/groundwork",
+      "sourceType": "github"
     },
     "effect": {
-      "source": "kitlangton/skills",
+      "computedHash": "08df6d7dd3d3f3d5a6658c17b90f6b776912fd566d15c85ac6140030fafc1a9c",
       "ref": "a1537921969c7cfc4d985befaba7752313da0fce",
-      "sourceType": "github",
       "skillPath": "skills/effect/SKILL.md",
-      "computedHash": "08df6d7dd3d3f3d5a6658c17b90f6b776912fd566d15c85ac6140030fafc1a9c"
+      "source": "kitlangton/skills",
+      "sourceType": "github"
     },
     "effect-service-design": {
-      "source": "dmmulroy/skills",
+      "computedHash": "930773d96339c6decd50293d9d711d69419b0d0165e2c2ae35599dee8467567a",
       "ref": "8603380821fee6a77c82639f364ce8fe4f5a92be",
-      "sourceType": "github",
       "skillPath": "effect-service-design/SKILL.md",
-      "computedHash": "930773d96339c6decd50293d9d711d69419b0d0165e2c2ae35599dee8467567a"
+      "source": "dmmulroy/skills",
+      "sourceType": "github"
     },
     "task-runners": {
-      "source": "timmo001/skills",
-      "ref": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
       "commit": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
-      "sourceType": "github",
-      "skillPath": "task-runners/SKILL.md",
       "computedHash": "4d9559262d7ce63b6b42a8994fd9c488ee96cfd3d71a412a562297d2dcc26098",
-      "installMode": "copy"
+      "installMode": "copy",
+      "ref": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
+      "skillPath": "task-runners/SKILL.md",
+      "source": "timmo001/skills",
+      "sourceType": "github"
     },
     "testing": {
-      "source": "timmo001/skills",
-      "ref": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
       "commit": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
-      "sourceType": "github",
-      "skillPath": "testing/SKILL.md",
       "computedHash": "6381e6a69a5c377a6e829597abfd89dda0f578949e373ff8cc8b4f6c58a0c5f3",
-      "installMode": "copy"
+      "installMode": "copy",
+      "ref": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
+      "skillPath": "testing/SKILL.md",
+      "source": "timmo001/skills",
+      "sourceType": "github"
     },
     "types-enforce-ts": {
-      "source": "timmo001/skills",
-      "ref": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
       "commit": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
-      "sourceType": "github",
-      "skillPath": "types-enforce-ts/SKILL.md",
       "computedHash": "58c1bdc6a0978143d0b220c881f5b4974f90c35da1133d43f30990cf82c6c7b4",
-      "installMode": "copy"
+      "installMode": "copy",
+      "ref": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
+      "skillPath": "types-enforce-ts/SKILL.md",
+      "source": "timmo001/skills",
+      "sourceType": "github"
     },
     "writing-style": {
-      "source": "timmo001/skills",
-      "ref": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
       "commit": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
-      "sourceType": "github",
-      "skillPath": "writing-style/SKILL.md",
       "computedHash": "af8d08637eb9e503dd4bffc6df3b55e86f1563522285a3023f7602cdd1129a12",
-      "installMode": "copy"
+      "installMode": "copy",
+      "ref": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
+      "skillPath": "writing-style/SKILL.md",
+      "source": "timmo001/skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

@@ -23,6 +23,9 @@ on `main`, follow the installed release.
 2. Build `blume.config.ts` with `docsConfig` from `@timmo001/docs-kit/blume`,
    passing `title`, `description`, `site`, `github` and the sidebar. Only set
    other options where the site differs from the defaults the README lists.
+   The site publishes the repository's `skills/` at
+   `/.well-known/agent-skills/` by default; set `agents.skills` only when the
+   skills live somewhere else.
 3. Import the components directly in `components.ts`. Blume reads that file
    without running it, so re-exports or helper functions there won't work.
 4. Start `theme.css` with `@import "@timmo001/docs-kit/blume/theme.css";`, then
