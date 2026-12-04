@@ -1975,6 +1975,22 @@ const WorkHandlers = HttpApiBuilder.group(
         store
           .assistDraft(params.id)
           .pipe(Effect.catchTag("StoreError", Effect.die)),
+      needsThreads: Effect.fn(function* () {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* store.needsThreads(worker.name).pipe(Effect.orDie);
+      }),
+      needsThread: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* store
+          .setNeedsThread(params.id, worker.name, payload)
+          .pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
+      needsArchived: ({ params, payload }) =>
+        store
+          .setNeedsArchived(params.id, payload.archived)
+          .pipe(Effect.catchTag("StoreError", Effect.die)),
       assistDraftThread: ({ params, payload }) =>
         store
           .setAssistDraft(params.id, { thread: payload.thread })

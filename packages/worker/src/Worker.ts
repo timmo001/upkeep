@@ -41,6 +41,7 @@ import { logResolved, which } from "./Environment";
 import { pretty, reason } from "./Failure";
 import * as GitHubApp from "./GitHubApp";
 import * as InboxReplies from "./InboxReplies";
+import * as NeedsThreads from "./NeedsThreads";
 import * as Lane from "./Lane";
 import * as Notify from "./Notify";
 import * as Outages from "./Outages";
@@ -864,7 +865,8 @@ export const work = Effect.fn("Worker.work")(function* (
 
   // Telling you what's new that needs you runs beside the lanes, once a minute,
   // and so do following the desktop's Omarchy theme, the permission prompts
-  // its agents wait on and your Inbox replies to heals left for you. Telling you is held in the quiet hours, so
+  // its agents wait on, your Inbox replies to heals left for you and, on the
+  // worker with `needs`, each Needs you item's thread. Telling you is held in the quiet hours, so
   // what came up overnight is told when they end.
   const notify = (yield* Notify.make).pipe(
     Effect.when(Effect.map(quiet, (resting) => !resting)),
@@ -903,6 +905,7 @@ export const work = Effect.fn("Worker.work")(function* (
         Prompts.follow,
         Schedules.follow,
         InboxReplies.follow,
+        NeedsThreads.follow,
         followSettings,
         ...(jobs.includes(Catalogue.assist.id) ? [AssistReviews.follow] : []),
       ],

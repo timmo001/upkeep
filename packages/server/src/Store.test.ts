@@ -2562,6 +2562,50 @@ test("parking needs a person until the job is unparked", () =>
     }),
   ));
 
+test("a Needs you item keeps one worker's thread until it's archived", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      yield* store.park("bump", "It keeps failing", null);
+
+      const [item] = yield* store.needsThreads("desk");
+
+      expect(item?.thread).toBeNull();
+      expect(item?.settled).toBe(false);
+
+      const id = item?.entry.id ?? "";
+
+      yield* store.setNeedsThread(id, "desk", {
+        thread: "msg_1",
+        session: "ses_1",
+        directory: "/work",
+      });
+
+      // Taken by one worker, it's no other's to open again
+      expect(yield* store.needsThreads("laptop")).toEqual([]);
+      expect((yield* store.needsThreads("desk"))[0]?.thread).toBe("msg_1");
+
+      yield* store.unpark("bump");
+
+      // Settled, it waits for its thread to be archived, then goes
+      expect((yield* store.needsThreads("desk"))[0]?.settled).toBe(true);
+
+      yield* store.setNeedsArchived(id, true);
+
+      expect(yield* store.needsThreads("desk")).toEqual([]);
+
+      // Back again, it comes back with its thread, archived
+      yield* store.park("bump", "It keeps failing", null);
+
+      const [back] = yield* store.needsThreads("desk");
+
+      expect(back?.thread).toBe("msg_1");
+      expect(back?.archived).toBe(true);
+      expect(back?.settled).toBe(false);
+    }),
+  ));
+
 test("a permission prompt needs you once, until it's answered", () =>
   run(
     Effect.gen(function* () {

@@ -1680,6 +1680,24 @@ export const Entry = Schema.Struct({
 
 export interface Entry extends Schema.Schema.Type<typeof Entry> {}
 
+/**
+ * A Needs you item as the worker that keeps its Plannotator Inbox thread
+ * reads it: the entry, the thread its agent opened or replied in, that
+ * agent's session and the folder it ran in, whether the item has settled and
+ * whether the thread has been archived since.
+ */
+export const NeedsThread = Schema.Struct({
+  entry: Entry,
+  key: Schema.String,
+  thread: Schema.NullOr(Schema.String),
+  session: Schema.NullOr(Schema.String),
+  directory: Schema.NullOr(Schema.String),
+  settled: Schema.Boolean,
+  archived: Schema.Boolean,
+});
+
+export interface NeedsThread extends Schema.Schema.Type<typeof NeedsThread> {}
+
 /** The prefix of an item that's a fix Upkeep pushed, such as for a release. */
 export const fixPrefix = "Fixed: ";
 

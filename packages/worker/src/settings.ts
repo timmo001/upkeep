@@ -608,6 +608,31 @@ export const Settings = Schema.Struct({
       devvm: Schema.optionalKey(Schema.String),
     }),
   ),
+  /**
+   * Keep a Plannotator Inbox thread for each Needs you item, each run by an
+   * agent of its own that explains the item and asks you one decision at a
+   * time. Give it to one worker only.
+   */
+  needs: Schema.optionalKey(
+    Schema.Struct({
+      /** The OpenCode model and variant; the first of `heal.agents` by default. */
+      agent: Schema.optionalKey(
+        Schema.Struct({
+          model: Schema.String,
+          variant: Schema.optionalKey(Schema.String),
+        }),
+      ),
+      /**
+       * The folder the agents run in and the Inbox files their threads
+       * under: `assist.project`, or else the folder the worker runs in.
+       */
+      project: Schema.optionalKey(Schema.String),
+      /** How long an agent has each time, 15 minutes by default. */
+      sessionMinutes: Schema.optionalKey(
+        Schema.Number.check(Schema.isGreaterThan(0)),
+      ),
+    }),
+  ),
 });
 
 export type Settings = typeof Settings.Type;

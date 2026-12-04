@@ -97,7 +97,7 @@ const plannotatorResumed = "PLANNOTATOR_INBOX_LAUNCHED_SESSION";
  * Plannotator's Resume button started for it. Two at once would interleave in
  * one session. Without a /proc to read, it can't tell, and says no.
  */
-const runningHere = (session: string) =>
+export const runningHere = (session: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
 
@@ -136,7 +136,7 @@ const runningHere = (session: string) =>
  * Your latest reply the session hasn't read, as its message ID, or none.
  * The Inbox files threads by project, found from the heal's worktree.
  */
-const unreadReply = Effect.fnUntraced(function* (
+export const unreadReply = Effect.fnUntraced(function* (
   session: string,
   directory: string,
 ) {

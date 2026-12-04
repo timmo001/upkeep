@@ -45,6 +45,7 @@ import {
   JobStatus,
   LogEntry,
   LogLine,
+  NeedsThread,
   Note,
   NoteScope,
   OmarchyTheme,
@@ -1653,6 +1654,35 @@ export class WorkGroup extends HttpApiGroup.make("work")
       params: { id: Schema.String },
       success: AssistDraft,
       error: AssistDraftNotFound,
+    }),
+    /**
+     * The Needs you items this worker keeps Inbox threads for: every one
+     * still open that no other worker has taken, and the settled ones whose
+     * thread isn't archived yet.
+     */
+    HttpApiEndpoint.get("needsThreads", "/needs/threads", {
+      success: Schema.Array(NeedsThread),
+    }),
+    /**
+     * Record the Inbox thread an item's agent opened or replied in, with the
+     * agent's session and folder, taking the item for this worker.
+     */
+    HttpApiEndpoint.post("needsThread", "/needs/:id/thread", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({
+        thread: Schema.String,
+        session: Schema.String,
+        directory: Schema.String,
+      }),
+      success: HttpApiSchema.NoContent,
+      error: EntryNotFound,
+    }),
+    /** Note whether an item's thread is archived, once it settles or comes back. */
+    HttpApiEndpoint.post("needsArchived", "/needs/:id/archived", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({ archived: Schema.Boolean }),
+      success: HttpApiSchema.NoContent,
+      error: EntryNotFound,
     }),
     /** Record the Inbox thread a draft was sent to. */
     HttpApiEndpoint.post("assistDraftThread", "/assist/drafts/:id/thread", {

@@ -1250,6 +1250,18 @@ const migrationSteps = {
   }),
   // Shepherd's pull requests, their sessions and the repositories' settings
   "0057_shepherd": Shepherd.migration,
+  // The Plannotator Inbox thread each Needs you item's agent keeps with you
+  "0058_needs_threads": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE entries ADD COLUMN inbox_thread TEXT`;
+    yield* sql`ALTER TABLE entries ADD COLUMN inbox_session TEXT`;
+    yield* sql`ALTER TABLE entries ADD COLUMN inbox_directory TEXT`;
+    yield* sql`ALTER TABLE entries ADD COLUMN inbox_worker TEXT`;
+    yield* sql`
+      ALTER TABLE entries ADD COLUMN inbox_archived INTEGER NOT NULL DEFAULT 0
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -2342,6 +2354,29 @@ export class Store extends Context.Service<
         readonly note?: string;
       },
     ): Effect.Effect<boolean, Api.AssistDraftNotFound | StoreError>;
+    /**
+     * The Needs you items `worker` keeps Inbox threads for: every one still
+     * open that no other worker has taken, and the settled ones whose thread
+     * isn't archived yet.
+     */
+    needsThreads(
+      worker: string,
+    ): Effect.Effect<ReadonlyArray<Domain.NeedsThread>, StoreError>;
+    /** Record the thread an item's agent keeps, taking the item for `worker`. */
+    setNeedsThread(
+      id: string,
+      worker: string,
+      thread: {
+        readonly thread: string;
+        readonly session: string;
+        readonly directory: string;
+      },
+    ): Effect.Effect<void, Api.EntryNotFound | StoreError>;
+    /** Note whether an item's thread is archived. */
+    setNeedsArchived(
+      id: string,
+      archived: boolean,
+    ): Effect.Effect<void, Api.EntryNotFound | StoreError>;
     /** Keep a repository's skills, replacing what was last read of it. */
     putSkills(snapshot: Domain.SkillsSnapshot): Effect.Effect<void, StoreError>;
     /** The Skills page: every repository's skills, changes and workers. */
@@ -6091,6 +6126,118 @@ export class Store extends Context.Service<
       return { since, entries };
     }, Effect.mapError(storeError));
 
+    // Each Needs you item gets one thread, kept by the first worker to take
+    // it, which archives it once the item settles
+    const needsThreads = Effect.fn("Store.needsThreads")(function* (
+      worker: string,
+    ) {
+      const entries = yield* selectEntries(sql`
+        SELECT
+          entries.id, entries.key, entries.kind, entries.title,
+          entries.detail, entries.url, entries.job, entries.run,
+          entries.routine, entries.you, entries.count, entries.first_at,
+          entries.last_at, entries.read_at,
+          coalesce(entries.session, CASE WHEN asker.id IS NOT NULL THEN
+            json_object(
+              'worker', asker.worker, 'session', asker.heal_session,
+              'directory', asker.heal_directory, 'title', entries.title
+            )
+          END) AS session,
+          CASE WHEN entries.session IS NULL THEN asker.id END AS ask,
+          (SELECT runs.job FROM runs WHERE runs.id = entries.run) AS run_job
+        FROM entries
+        LEFT JOIN runs AS asker ON asker.id = entries.run
+          AND asker.attention = 1
+          AND asker.heal_session IS NOT NULL
+          AND asker.heal_directory IS NOT NULL
+          AND asker.worker IS NOT NULL
+        WHERE entries.kind = 'needs'
+          AND (entries.inbox_worker IS NULL OR entries.inbox_worker = ${worker})
+          AND (
+            entries.dismissed_at IS NULL
+            OR (entries.inbox_thread IS NOT NULL AND entries.inbox_archived = 0)
+          )
+        ORDER BY entries.last_at DESC, entries.id DESC
+        LIMIT 100
+      `);
+
+      if (entries.length === 0) return [];
+
+      const rows = yield* sql<{
+        readonly id: string;
+        readonly key: string;
+        readonly thread: string | null;
+        readonly session: string | null;
+        readonly directory: string | null;
+        readonly dismissedAt: number | null;
+        readonly archived: number;
+      }>`
+        SELECT
+          id, key, inbox_thread AS thread, inbox_session AS session,
+          inbox_directory AS directory, dismissed_at,
+          inbox_archived AS archived
+        FROM entries
+        WHERE ${sql.in(
+          "id",
+          entries.map((entry) => entry.id),
+        )}
+      `;
+
+      const byId = new Map(rows.map((row) => [row.id, row]));
+
+      return entries.flatMap((entry): ReadonlyArray<Domain.NeedsThread> => {
+        const row = byId.get(entry.id);
+
+        return row === undefined
+          ? []
+          : [
+              {
+                entry,
+                key: row.key,
+                thread: row.thread,
+                session: row.session,
+                directory: row.directory,
+                settled: row.dismissedAt !== null,
+                archived: row.archived !== 0,
+              },
+            ];
+      });
+    }, Effect.mapError(storeError));
+
+    const setNeedsThread = Effect.fn("Store.setNeedsThread")(function* (
+      id: string,
+      worker: string,
+      thread: {
+        readonly thread: string;
+        readonly session: string;
+        readonly directory: string;
+      },
+    ) {
+      const updated = yield* sql<{ readonly id: string }>`
+        UPDATE entries
+        SET inbox_thread = ${thread.thread}, inbox_session = ${thread.session},
+          inbox_directory = ${thread.directory}, inbox_worker = ${worker},
+          inbox_archived = 0
+        WHERE id = ${id} AND kind = 'needs'
+        RETURNING id
+      `.pipe(Effect.mapError(storeError));
+
+      if (updated.length === 0) return yield* new Api.EntryNotFound({ id });
+    });
+
+    const setNeedsArchived = Effect.fn("Store.setNeedsArchived")(function* (
+      id: string,
+      archived: boolean,
+    ) {
+      const updated = yield* sql<{ readonly id: string }>`
+        UPDATE entries SET inbox_archived = ${archived ? 1 : 0}
+        WHERE id = ${id} AND kind = 'needs'
+        RETURNING id
+      `.pipe(Effect.mapError(storeError));
+
+      if (updated.length === 0) return yield* new Api.EntryNotFound({ id });
+    });
+
     const markRead = Effect.fn("Store.markRead")(function* (
       ids: ReadonlyArray<string> | undefined,
     ) {
@@ -7187,6 +7334,9 @@ export class Store extends Context.Service<
       endedAssistDrafts,
       assistMedia,
       setAssistDraft,
+      needsThreads,
+      setNeedsThread,
+      setNeedsArchived,
       putSkills: announce(touches("skills"), putSkills),
       skillsPage,
       putRelease: announce(touches("releases"), putRelease),

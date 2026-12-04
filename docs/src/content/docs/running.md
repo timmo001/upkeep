@@ -142,6 +142,40 @@ button pressed, as `notify-send --wait` does. Closed without an answer, the
 question comes back in half an hour, and one answered on another machine or
 the dashboard stops being asked. Without `ask`, `command` tells you once.
 
+### Needs you threads
+
+Each item that needs you, such as a parked job, a job that keeps failing on
+one machine, a heal that left work for you or an agent waiting on a
+permission prompt, gets a thread of its own in the Plannotator Inbox. The
+worker with `needs` in its config file keeps them. Once a minute it reads the
+items from the server, and for a new one starts an agent of its own, briefed
+with the item, its run and job and how to settle it. The agent opens the
+thread the way the `interview` skill does: what Upkeep raised and why, what
+happened, where it stands and what you can do, then one decision at a time.
+When the agent that left the item already opened a thread on it, the new
+agent replies there instead of opening another.
+
+Your reply resumes the agent, which does what you decided, such as
+`upkeep unpark`, `upkeep run` or `upkeep dismiss`, and answers in the thread.
+Once the item settles, however it settled, the worker archives the thread. An
+item that comes back resumes the same agent, which posts in the same thread.
+The status keeps counting each item until it settles.
+
+```json
+{
+  "needs": {
+    "agent": { "model": "anthropic/claude-sonnet-5-5" },
+    "project": "/path/to/a/folder",
+    "sessionMinutes": 15
+  }
+}
+```
+
+`agent` is the first of `heal.agents` by default. `project` is where the
+agents run and the folder the Inbox files the threads under: `assist.project`
+by default, or else the folder the worker runs in. Give `needs` to one worker
+only. An agent that fails or opens no thread is tried again after an hour.
+
 ## Dashboard
 
 The server serves the dashboard at its root, such as
