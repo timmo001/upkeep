@@ -1165,7 +1165,10 @@ first, and reused by later fixes. Without a session, it starts from a
 write-up of the pull request, with the first of `heal.agents`. The agent is
 told which session it's a copy of and which worktree, branch and pull request
 it's on, and never creates, switches or removes worktrees. It commits each
-fix without pushing and picks the fix's row from the table. The rules can
+fix without pushing and picks the fix's row from the table. With
+`heal.decisions` set, the decision model's first read of each item's row is
+in its prompt, as one input it checks against the code rather than the
+answer. The rules can
 only move the fix to a stricter row: 60 or more lines or 3 or more files, by
 its own commits, or a change to selectors, types, config or translation
 keys, and a row it didn't name properly counts as the strictest. Ship and

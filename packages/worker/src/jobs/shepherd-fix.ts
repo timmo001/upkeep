@@ -24,6 +24,7 @@ import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import * as PullRequests from "../shepherd/PullRequests";
 import * as Rows from "../shepherd/Rows";
+import * as Suggest from "../shepherd/Suggest";
 import * as Worktrees from "../Worktrees";
 import { AgentFailed, createSession, lastWords } from "./agent";
 import { usesMise } from "./bump";
@@ -483,6 +484,8 @@ const promptFor = (input: {
   readonly from: "reused" | "copied" | "fresh";
   readonly base: Base;
   readonly writeUp: string | null;
+  /** A decision model's first read of each item's row, one input among the rest. */
+  readonly suggested: ReadonlyArray<string>;
   readonly notes: string;
   readonly minutes: number;
 }) => {
@@ -521,6 +524,14 @@ const promptFor = (input: {
     "",
     "Picking the row: when in doubt, the stricter row wins. Sizes are measured against the merge base. Upkeep checks the size and the files you touched, and can only move the fix to a stricter row.",
     "",
+    ...(input.suggested.length === 0
+      ? []
+      : [
+          `A decision model's first read of each item's row, from its title alone. It's one input: check it against the code and the threads, and decide for yourself.`,
+          "",
+          ...input.suggested,
+          "",
+        ]),
     "How to work:",
     "- Triage each item against the code before acting on it. Read every reply in a thread, not only the first comment.",
     "- Commit each fix here with a plain message saying what it does. Never push: Upkeep pushes once it has checked the row.",
@@ -696,6 +707,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     from,
     base,
     writeUp: from === "fresh" ? yield* writeUp(pr, full, options) : null,
+    suggested: yield* Suggest.suggest(left, settings.heal?.decisions, opencode),
     notes: yield* Notes.prompt([pr.repo]),
     minutes,
   });
