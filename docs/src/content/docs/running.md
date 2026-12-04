@@ -1099,6 +1099,45 @@ upkeep shepherd resume owner/name#123
 upkeep shepherd remove owner/name#123
 ```
 
+### What Shepherd notices
+
+The `shepherd` job reads what happened on each pull request every 5 minutes,
+and at once when one is added or a [GitHub event](/events) arrives for it. A
+branch waiting for its pull request looks for one, and one that merged or
+closed is let go, with everything kept of it. Each open one is glanced at,
+then read in full only when it moved: a new head or a change in its checks,
+a notification about it since the last read, an App event, or never read
+before. Your notifications are read conditionally and kept between runs, so a
+quiet pass costs none of the rate limit.
+
+A full read notices each failed check on the head (only the latest run of
+each, so a check a newer run superseded doesn't count), each review asking
+for changes or saying something, each unresolved thread someone else spoke
+last in, each comment since Shepherd took the pull request, and a conflict
+with the base branch, which GitHub sends no event for. Each is kept once, by
+what it is. Shepherd acts only on what you, people with write access,
+Copilot and the bots in the worker's `shepherd.trusted` say; anyone else's is
+kept to show but never acted on.
+
+```json
+{
+  "shepherd": { "trusted": ["renovate[bot]"] }
+}
+```
+
+`upkeep shepherd watch` follows a pull request's checks and reviews until
+they settle, a line for each as it comes, and `upkeep shepherd reviews`
+prints its checks, reviews and every unresolved thread once. Both take any
+pull request, not only Shepherd's, and replace `dot pr watch` and
+`dot pr reviews`. `watch` exits 0 when everything passed, 1 on a failed
+check, 3 when `--stop-on review` or `--stop-on failure` stopped it early, and
+124 when it ran out of time.
+
+```bash
+upkeep shepherd watch owner/name#123 --stop-on review
+upkeep shepherd reviews https://github.com/owner/name/pull/123 --json
+```
+
 ## Jobs
 
 | Job                 | Runs             | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -1125,6 +1164,7 @@ upkeep shepherd remove owner/name#123
 | `attention`         | Every 15 minutes | Reads the open pull requests, issues and notifications that involve you, the open ones on tracked repositories and the worker's own searches, with GitHub's signals for each, for the Attention page. See [Attention](#attention).                                                                                                                                                                                                                                         |
 | `timeline`          | Every 15 minutes | Reads the events of each tracked repository and your own, and the timelines of your issues and pull requests elsewhere that changed, for the Activity page. Each read is conditional, so what hasn't changed costs nothing. See [Dashboard](#dashboard).                                                                                                                                                                                                                   |
 | `catch-up`          | Weekdays 08:00   | Sorts what changed since you last caught up into areas, checking items against an area's paths or topic, and has an agent write up each section, for the Catch up page. Refresh runs it too. See [Catch up](#catch-up).                                                                                                                                                                                                                                                    |
+| `shepherd`          | Every 5 minutes  | Reads what happened on the pull requests Shepherd looks after, from your notifications and the App's events: failed checks, reviews, comments and conflicts, and which merged, closed or opened. See [Shepherd](#shepherd).                                                                                                                                                                                                                                                |
 | `attention-context` | Every 3 hours    | Asks an agent for a note on each Attention item that changed, a follow-up on groups whose items went, and what to do about your comments. A comment also queues it. See [Attention](#attention).                                                                                                                                                                                                                                                                           |
 | `command`           | On request       | Does one thing the dashboard asks, such as mark a notification read. A failed command shows on its run and is never healed.                                                                                                                                                                                                                                                                                                                                                |
 | `dotfiles`          | Hourly           | Pulls the dotfiles on every worker, rebuilds `dot` and stows them. See [Machines](#machines).                                                                                                                                                                                                                                                                                                                                                                              |

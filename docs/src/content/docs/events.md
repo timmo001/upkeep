@@ -5,7 +5,8 @@ description: Let GitHub tell Upkeep about releases, pushes and workflow runs thr
 
 Upkeep finds new work by polling on its schedules. GitHub can tell it
 instead: a GitHub App sends every `release`, `push` and `workflow_run` from
-your repositories to a Cloudflare Worker, which checks each delivery and adds
+your repositories, and what happens on pull requests for Shepherd, to a
+Cloudflare Worker, which checks each delivery and adds
 what Upkeep reads to a Cloudflare Queue. The server pulls from the queue
 every few seconds, so nothing on it is opened to the internet, and events
 wait out a restart: GitHub doesn't send a failed delivery again by itself,
@@ -24,9 +25,11 @@ tags, which GitHub sends no events for, or a tick lost to a restart.
 2. The **events Worker** (`packages/events`) answers the webhook. It checks
    `X-Hub-Signature-256` against the webhook secret, rejecting everything
    when no secret is set, and queues only what Upkeep reads: the delivery ID,
-   event, action, repository, ref, tag, the paths a push changed (up to 300)
-   and the workflow run's name, branch and conclusion. A queue message is
-   capped at 128 KB, and a push payload can be far bigger.
+   event, action, repository, ref, tag, the paths a push changed (up to 300),
+   the workflow run's name, branch and conclusion, and the pull requests a
+   pull request, review or check is on. Checks are only queued once they
+   complete. A queue message is capped at 128 KB, and a push payload can be
+   far bigger.
 3. The **queue** has HTTP pull turned on.
 4. The **server** pulls a batch, records each delivery by its ID so a repeat
    is dropped, then acknowledges the batch. A batch it can't record isn't
@@ -37,12 +40,13 @@ kept for as long as runs are (`keep_days`).
 
 ## What each event starts
 
-| Event                                                            | What it does                                                                                                                                                                                                                |
-| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `release` published, or promoted from a pre-release (`released`) | Records the release and queues `bump` if it's new, as the `releases` job does. The scheduled `releases` run then finds it recorded and queues nothing. A paused or parked `bump` holds it until it's let go.                |
-| `push` to the default branch                                     | Queues `watch` for the repository, and `sync` for it when it's tracked for sync. A push to groundwork queues `sync` for every app, and one to the skills repository queues `skill-consumers`.                               |
-| `push` that changes the Renovate config or `tooling.yml`         | Also queues `deps` or `drift` for the repository. A push with more changed paths than the event carries (300) queues both.                                                                                                  |
-| `workflow_run` completed on the default branch                   | Queues `ci` for the repository. A successful publish run in `arch-repo` (named `Publish <package>`) also queues `first-party` on each worker that runs it, so each machine upgrades its first-party packages straight away. |
+| Event                                                                                                            | What it does                                                                                                                                                                                                                |
+| ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `release` published, or promoted from a pre-release (`released`)                                                 | Records the release and queues `bump` if it's new, as the `releases` job does. The scheduled `releases` run then finds it recorded and queues nothing. A paused or parked `bump` holds it until it's let go.                |
+| `push` to the default branch                                                                                     | Queues `watch` for the repository, and `sync` for it when it's tracked for sync. A push to groundwork queues `sync` for every app, and one to the skills repository queues `skill-consumers`.                               |
+| `push` that changes the Renovate config or `tooling.yml`                                                         | Also queues `deps` or `drift` for the repository. A push with more changed paths than the event carries (300) queues both.                                                                                                  |
+| `workflow_run` completed on the default branch                                                                   | Queues `ci` for the repository. A successful publish run in `arch-repo` (named `Publish <package>`) also queues `first-party` on each worker that runs it, so each machine upgrades its first-party packages straight away. |
+| `pull_request`, `pull_request_review`, `pull_request_review_comment`, and `check_run` or `check_suite` completed | Only on [Shepherd](/running#shepherd)'s pull requests: one closed is let go, one opened joins its waiting branch, and anything else has the `shepherd` job read it in full, queued at once rather than within 5 minutes.    |
 
 A run for one repository is only queued when the repository is tracked for
 the job, or tracked at all for `watch`, and a waiting run for it or for every
@@ -74,7 +78,11 @@ release's workflow pins don't wait at all.
 3. Create the GitHub App under your account: its webhook URL is the Worker's,
    with a long random webhook secret, such as from `openssl rand -hex 32`.
    Give it read access to Contents and Actions, subscribe it to Release, Push
-   and Workflow run, and install it on all your repositories.
+   and Workflow run, and install it on all your repositories. For Shepherd,
+   also give it read access to Pull requests and Checks, and subscribe it to
+   Pull request, Pull request review, Pull request review comment, Check run
+   and Check suite. Repositories without the App are read from your
+   notifications instead.
 4. Give the Worker and the Deploy events workflow the same secret. With it
    kept in 1Password, pipe it into the repository secret so it never shows on
    screen, then deploy the Worker again:
