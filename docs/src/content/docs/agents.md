@@ -32,10 +32,6 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `schedules`    | Read   | Lists the schedules on a run's agent session            |
 | `schedule`     | Write  | Pauses, resumes or deletes one of those schedules       |
 | `schedule_add` | Write  | Schedules a prompt in a run's agent session             |
-| `inbox`        | Read   | Lists the inbox's entries and where each is             |
-| `inbox_move`   | Write  | Moves an entry to the version bumps or worth reading    |
-| `inbox_rules`  | Read   | Lists the inbox's repository rules                      |
-| `inbox_rule`   | Write  | Sets which inbox tab a repository's entries go to       |
 | `notes`        | Read   | Lists the notes agents read, and any flagged stale      |
 | `note_add`     | Write  | Keeps a note for a repository, Upkeep or attention      |
 | `note_edit`    | Write  | Changes a note's text or expiry                         |
@@ -43,7 +39,7 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `note_stale`   | Write  | Flags a note as out of date, asking you about it        |
 | `note_keep`    | Write  | Keeps a flagged note, clearing the flag                 |
 
-`status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule`, `inbox` and `note` operations talk to the server in `UPKEEP_SERVER` as the admin in
+`status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule` and `note` operations talk to the server in `UPKEEP_SERVER` as the admin in
 `UPKEEP_ADMIN_TOKEN`, from the environment or `~/.config/upkeep/admin.env`.
 `run` with the `assist` job also takes `url`, `ask` and optionally `agent`, to
 have an agent draft a comment that waits for your approval in the Inbox; see

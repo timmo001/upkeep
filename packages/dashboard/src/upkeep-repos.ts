@@ -1,49 +1,20 @@
 /**
  * `upkeep-repos`: every tracked repository by its title, searchable, with
- * how much is unread in it, when it last changed and the jobs it's opted
- * into. Each card opens the repository's own page.
+ * the jobs it's opted into. Each card opens the repository's own page.
  */
-import { Domain } from "@upkeep/api";
-import { AsyncResult } from "effect/reactivity";
-import { css, html, LitElement, nothing } from "lit";
+import type { Domain } from "@upkeep/api";
+import { css, html, LitElement } from "lit";
 import { always, AtomController } from "./AtomController.ts";
 import { plural, titlesOf } from "./entries.ts";
 import { phMagnifyingGlass } from "./icons.ts";
-import { empty, shared, time, view } from "./ui.ts";
-import { inbox, repoHref, repos } from "./upkeep.ts";
+import { empty, shared, view } from "./ui.ts";
+import { repoHref, repos } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
-
-/** What the inbox holds for one repository. */
-interface Activity {
-  readonly unread: number;
-  readonly lastAt: number | null;
-}
-
-const activityOf = (
-  repo: string,
-  entries: ReadonlyArray<Domain.Entry>,
-): Activity => {
-  const name = repo.toLowerCase();
-
-  const touching = entries.filter((entry) =>
-    entry.items.some((item) => item.repo.toLowerCase() === name),
-  );
-
-  return {
-    unread: touching.filter(
-      (entry) => entry.readAt === null && Domain.worthReading(entry),
-    ).length,
-    lastAt: touching.reduce<number | null>(
-      (last, entry) => Math.max(last ?? 0, entry.lastAt),
-      null,
-    ),
-  };
-};
 
 export class UpkeepRepos extends LitElement {
   static override styles = [
@@ -52,24 +23,15 @@ export class UpkeepRepos extends LitElement {
       gw-input {
         max-width: 24rem;
       }
-
-      .when {
-        color: var(--gw-color-text-secondary);
-        font-size: var(--gw-font-size-s);
-      }
     `,
   ];
 
   readonly #repos = new AtomController(this, () => repos, always);
 
-  readonly #inbox = new AtomController(this, () => inbox);
-
   #search = "";
 
   #render(tracked: ReadonlyArray<Domain.TrackedRepo>) {
     const titles = titlesOf(tracked);
-    const box = this.#inbox.value;
-    const entries = AsyncResult.isSuccess(box) ? box.value.entries : [];
     const search = this.#search.trim().toLowerCase();
 
     const shown = tracked
@@ -84,21 +46,15 @@ export class UpkeepRepos extends LitElement {
           title.toLowerCase().includes(search) ||
           repo.repo.toLowerCase().includes(search);
 
-        return matches
-          ? [{ repo, title, activity: activityOf(repo.repo, entries) }]
-          : [];
+        return matches ? [{ repo, title }] : [];
       })
-      .toSorted(
-        (a, b) =>
-          (b.activity.lastAt ?? 0) - (a.activity.lastAt ?? 0) ||
-          a.title.localeCompare(b.title),
-      );
+      .toSorted((a, b) => a.title.localeCompare(b.title));
 
     return html`
       <gw-stack gap="l">
         <gw-page-header
           heading="Repositories"
-          description=${`${plural(tracked.length, "repository", "repositories")} Upkeep looks after, most recently changed first`}
+          description=${`${plural(tracked.length, "repository", "repositories")} Upkeep looks after`}
         ></gw-page-header>
         <gw-input
           label="Search repositories"
@@ -118,30 +74,16 @@ export class UpkeepRepos extends LitElement {
             ? empty(phMagnifyingGlass, "No repository matches.")
             : html`<gw-grid>
                 ${shown.map(
-                  ({ repo, title, activity }) =>
+                  ({ repo, title }) =>
                     html`<gw-card
                       heading=${title}
                       description=${repo.repo}
                       href=${repoHref(repo.repo)}
                     >
                       <gw-row gap="s">
-                        ${
-                          activity.unread === 0
-                            ? nothing
-                            : html`<gw-chip size="xs" tone="accent"
-                                >${plural(activity.unread, "unread change")}</gw-chip
-                              >`
-                        }
                         <gw-chip size="xs"
                           >${plural(repo.jobs.length, "job")}</gw-chip
                         >
-                        ${
-                          activity.lastAt === null
-                            ? html`<span class="when">Nothing lately</span>`
-                            : html`<span class="when"
-                                >Changed ${time(activity.lastAt)}</span
-                              >`
-                        }
                       </gw-row>
                     </gw-card>`,
                 )}

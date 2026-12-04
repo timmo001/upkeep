@@ -124,7 +124,7 @@ const Retry = Tool.make("retry", {
 
 const Dismiss = Tool.make("dismiss", {
   description:
-    "Clear what a run left for a person: it stops needing attention and its inbox entry is dismissed",
+    "Clear what a run left for a person: it stops needing attention and its Needs you item is settled",
   parameters: Schema.Struct({ run: Schema.String }),
   success: Domain.Run,
   failure: UpkeepError,
@@ -226,56 +226,6 @@ const Activity = Tool.make("activity", {
   failure: UpkeepError,
   failureMode: "return",
 }).annotate(Tool.Readonly, true);
-
-const Inbox = Tool.make("inbox", {
-  description:
-    "The inbox: each entry's ID, what it is, and whether it's worth reading or a version bump (routine), with placedBy saying whether Upkeep, a repository rule or a person put it there. An entry with `you` set is the person's own commits or release, left out of what's worth reading unless it holds a fix by Upkeep or was put there. `days` defaults to 7, up to 30.",
-  parameters: Schema.Struct({ days: Schema.optionalKey(Schema.Finite) }),
-  success: Domain.Inbox,
-  failure: UpkeepError,
-  failureMode: "return",
-}).annotate(Tool.Readonly, true);
-
-const InboxMove = Tool.make("inbox_move", {
-  description:
-    "Move an inbox entry to the version bumps (routine true) or what's worth reading (routine false), or hand it back to Upkeep's call (routine null). The move holds for later versions of the same update or drift. Something that needs a person stays where it is.",
-  parameters: Schema.Struct({
-    entry: Schema.String,
-    routine: Schema.NullOr(Schema.Boolean),
-  }),
-  success: Domain.Entry,
-  failure: UpkeepError,
-  failureMode: "return",
-})
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
-
-const InboxRules = Tool.make("inbox_rules", {
-  description:
-    "List the inbox's repository rules: every entry from the repository goes to the version bumps (routine) or to what's worth reading",
-  success: Schema.Struct({ rules: Schema.Array(Domain.InboxRule) }),
-  failure: UpkeepError,
-  failureMode: "return",
-}).annotate(Tool.Readonly, true);
-
-const InboxRule = Tool.make("inbox_rule", {
-  description:
-    "Put every inbox entry from a repository in the version bumps (routine true) or what's worth reading (routine false), or let Upkeep decide again (routine null). An entry moved in the dashboard stays where it was moved.",
-  parameters: Schema.Struct({
-    repo: Domain.RepoName,
-    routine: Schema.NullOr(Schema.Boolean),
-  }),
-  success: Schema.Struct({
-    repo: Domain.RepoName,
-    routine: Schema.NullOr(Schema.Boolean),
-  }),
-  failure: UpkeepError,
-  failureMode: "return",
-})
-  .annotate(Tool.Readonly, false)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true);
 
 const Schedules = Tool.make("schedules", {
   description:
@@ -416,10 +366,6 @@ export const Tools = Toolkit.make(
   Track,
   Rename,
   Untrack,
-  Inbox,
-  InboxMove,
-  InboxRules,
-  InboxRule,
   Notes,
   NoteAdd,
   NoteEdit,
@@ -686,39 +632,6 @@ export const toolsLayer = Tools.toLayer(
             client.repos
               .untrack({ params: repoParams(input.repo) })
               .pipe(Effect.as({ repo: input.repo })),
-          ),
-        ),
-      inbox: (input: { readonly days?: number | undefined }) =>
-        onServer(
-          Client.use((client) =>
-            client.inbox.get({ query: { days: input.days } }),
-          ),
-        ),
-      inbox_move: (input: {
-        readonly entry: string;
-        readonly routine: boolean | null;
-      }) =>
-        onServer(
-          Client.use((client) =>
-            client.inbox.place({
-              params: { id: input.entry },
-              payload: { routine: input.routine },
-            }),
-          ),
-        ),
-      inbox_rules: () =>
-        onServer(
-          Client.use((client) =>
-            client.inbox.rules().pipe(Effect.map((rules) => ({ rules }))),
-          ),
-        ),
-      inbox_rule: (input: {
-        readonly repo: string;
-        readonly routine: boolean | null;
-      }) =>
-        onServer(
-          Client.use((client) =>
-            client.inbox.rule({ payload: input }).pipe(Effect.as(input)),
           ),
         ),
       notes: (input: { readonly scope?: string | undefined }) =>

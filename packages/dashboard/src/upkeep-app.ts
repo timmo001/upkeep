@@ -10,7 +10,6 @@ import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-theme-picker.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
-import { Domain } from "@upkeep/api";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
 import { ref } from "lit/directives/ref.js";
@@ -22,11 +21,9 @@ import { impactTone, shared } from "./ui.ts";
 import {
   activityHref,
   attentionHref,
-  catchUpHref,
   desktopTheme,
   homeAssistantKiosk,
   homeHref,
-  inbox,
   jobsHref,
   live,
   releasesHref,
@@ -47,7 +44,6 @@ import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-activity.ts";
 import "./upkeep-attention.ts";
 import "./upkeep-catch-up.ts";
-import "./upkeep-inbox.ts";
 import "./upkeep-job.ts";
 import "./upkeep-overview.ts";
 import "./upkeep-pwa.ts";
@@ -137,8 +133,6 @@ export class UpkeepApp extends LitElement {
 
   readonly #version = new AtomController(this, () => serverVersion);
 
-  readonly #inbox = new AtomController(this, () => inbox);
-
   readonly #skills = new AtomController(this, () => skillsPage);
 
   readonly #releases = new AtomController(this, () => releasesPage);
@@ -199,17 +193,6 @@ export class UpkeepApp extends LitElement {
     }));
   }
 
-  /** How many entries worth reading are unread, for the menu. */
-  #unread() {
-    const result = this.#inbox.value;
-
-    return AsyncResult.isSuccess(result)
-      ? result.value.entries.filter(
-          (entry) => entry.readAt === null && Domain.worthReading(entry),
-        ).length
-      : 0;
-  }
-
   #link(
     href: string,
     label: string,
@@ -236,7 +219,6 @@ export class UpkeepApp extends LitElement {
 
   override render() {
     const current = this.#route.value;
-    const onInbox = Route.$is("Inbox")(current);
     const onActivity = Route.$is("Activity")(current);
     const onRepos = Route.$is("Repos")(current) || Route.$is("Repo")(current);
     const onAttention = Route.$is("Attention")(current);
@@ -281,8 +263,7 @@ export class UpkeepApp extends LitElement {
               : nothing
           }</a
         >
-        ${this.#link(homeHref, "Inbox", onInbox, counted(this.#unread()))}
-        ${this.#link(catchUpHref, "Catch up", onCatchUp)}
+        ${this.#link(homeHref, "Catch up", onCatchUp)}
         ${this.#link(activityHref, "Activity", onActivity)}
         ${this.#link(attentionHref, "Attention", onAttention)}
         ${this.#link(skillsHref, "Skills", onSkills, counted(this.#waiting()))}
@@ -358,7 +339,6 @@ export class UpkeepApp extends LitElement {
       <main>
         <gw-page size="wide">
           ${Route.$match(current, {
-            Inbox: () => html`<upkeep-inbox></upkeep-inbox>`,
             Activity: () => html`<upkeep-activity></upkeep-activity>`,
             CatchUp: () => html`<upkeep-catch-up></upkeep-catch-up>`,
             Attention: () => html`<upkeep-attention></upkeep-attention>`,

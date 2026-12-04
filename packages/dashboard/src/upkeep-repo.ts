@@ -1,7 +1,7 @@
 /**
  * `upkeep-repo`: one tracked repository's page. Its name, a way to rename
- * it, its GitHub link, the jobs it's opted into, and what changed in it from
- * the inbox, with the same kind tabs, filters and windowed feed as the inbox.
+ * it, its GitHub link, the jobs it's opted into, its notes for agents, and
+ * a link to the Activity page narrowed to it, for what changed in it.
  */
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
@@ -10,26 +10,23 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { Catalogue, type Domain } from "@upkeep/api";
 import { css, html, LitElement, nothing } from "lit";
 import { ref } from "lit/directives/ref.js";
-import { always, AtomController, registry } from "./AtomController.ts";
+import { AtomController, registry } from "./AtomController.ts";
 import { titleOf, titlesOf } from "./entries.ts";
 import {
   phArrowCounterClockwise,
   phCheck,
-  phCheckCircle,
+  phClockCounterClockwise,
   phGithubLogo,
   phPencilSimple,
 } from "./icons.ts";
-import { empty, shared, view } from "./ui.ts";
-import { type Filters, matches, noFilters } from "./upkeep-filters.ts";
-import { inbox, jobHref, renameRepo, repos } from "./upkeep.ts";
+import { shared, view } from "./ui.ts";
+import { narrowActivityTo } from "./upkeep-activity.ts";
+import { activityHref, jobHref, renameRepo, repos } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
-import "@timmo001/groundwork-ui/define/gw-section.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
-import "./upkeep-feed.ts";
-import "./upkeep-filters.ts";
 import "./upkeep-notes.ts";
 
 export class UpkeepRepo extends LitElement {
@@ -51,10 +48,6 @@ export class UpkeepRepo extends LitElement {
   declare repo: string;
 
   readonly #repos = new AtomController(this, () => repos);
-
-  readonly #inbox = new AtomController(this, () => inbox, always);
-
-  #filters: Filters = noFilters;
 
   #rename: GwPopover | undefined;
 
@@ -153,18 +146,10 @@ export class UpkeepRepo extends LitElement {
     </gw-popover>`;
   }
 
-  #render(tracked: ReadonlyArray<Domain.TrackedRepo>, box: Domain.Inbox) {
+  #render(tracked: ReadonlyArray<Domain.TrackedRepo>) {
     const name = this.repo.toLowerCase();
     const found = tracked.find((repo) => repo.repo.toLowerCase() === name);
     const titles = titlesOf(tracked);
-
-    const touching = box.entries.filter(
-      (entry) =>
-        entry.kind !== "needs" &&
-        entry.items.some((item) => item.repo.toLowerCase() === name),
-    );
-
-    const shown = touching.filter((entry) => matches(entry, this.#filters));
     const jobs = Catalogue.jobs.filter((job) => found?.jobs.includes(job.id));
 
     return html`
@@ -176,6 +161,17 @@ export class UpkeepRepo extends LitElement {
           }
         >
           ${found === undefined ? nothing : this.#renameButton(found)}
+          <gw-button
+            slot="actions"
+            appearance="outlined"
+            variant="neutral"
+            icon=${phClockCounterClockwise}
+            ><a
+              href=${activityHref}
+              @click=${() => narrowActivityTo(found?.repo ?? this.repo)}
+              >Activity</a
+            ></gw-button
+          >
           <gw-button
             slot="actions"
             appearance="outlined"
@@ -214,42 +210,13 @@ export class UpkeepRepo extends LitElement {
             empty="None yet. Agents add what they learn here, and so can you."
           ></upkeep-notes>
         </gw-card>
-
-        <gw-section
-          heading="What changed"
-          count=${shown.length}
-          storage-key="upkeep.repo.section.changes"
-        >
-          <gw-stack>
-            <upkeep-filters
-              .entries=${touching}
-              .titles=${titles}
-              .filters=${this.#filters}
-              @filters-change=${(event: CustomEvent<Filters>) => {
-                this.#filters = event.detail;
-                this.requestUpdate();
-              }}
-            ></upkeep-filters>
-            ${
-              shown.length === 0
-                ? empty(phCheckCircle, "Nothing here with these filters.")
-                : html`<upkeep-feed
-                    storage-key="upkeep.repo.days"
-                    .entries=${shown}
-                    .titles=${titles}
-                  ></upkeep-feed>`
-            }
-          </gw-stack>
-        </gw-section>
       </gw-stack>
       ${found === undefined ? nothing : this.#renamePopover(found)}
     `;
   }
 
   override render() {
-    return view(this.#repos.value, (tracked) =>
-      view(this.#inbox.value, (box) => this.#render(tracked, box)),
-    );
+    return view(this.#repos.value, (tracked) => this.#render(tracked));
   }
 }
 

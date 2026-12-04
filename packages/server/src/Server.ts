@@ -1479,35 +1479,6 @@ const StatusHandlers = HttpApiBuilder.group(
   }),
 );
 
-const InboxHandlers = HttpApiBuilder.group(
-  Api.Api,
-  "inbox",
-  Effect.fn(function* (handlers) {
-    const store = yield* Store;
-
-    return handlers.handleAll({
-      get: Effect.fn(function* ({ query }) {
-        const now = yield* Clock.currentTimeMillis;
-        const days = Math.min(Math.max(query.days ?? Api.inboxDays, 1), 30);
-
-        return yield* store.inbox(now - days * 86_400_000).pipe(Effect.orDie);
-      }),
-      read: ({ payload }) => store.markRead(payload.ids).pipe(Effect.orDie),
-      dismiss: ({ params }) =>
-        store
-          .dismiss(params.id)
-          .pipe(Effect.catchTag("StoreError", Effect.die)),
-      place: ({ params, payload }) =>
-        store
-          .place(params.id, payload.routine)
-          .pipe(Effect.catchTag("StoreError", Effect.die)),
-      rules: () => store.rules().pipe(Effect.orDie),
-      rule: ({ payload }) =>
-        store.rule(payload.repo, payload.routine).pipe(Effect.orDie),
-    });
-  }),
-);
-
 const WorkHandlers = HttpApiBuilder.group(
   Api.Api,
   "work",
@@ -2848,7 +2819,6 @@ const apiRoutes = (
       ActivityHandlers,
       TimelineHandlers,
       StatusHandlers,
-      InboxHandlers,
       AttentionHandlers,
       CatchUpHandlers,
       WorkHandlers,

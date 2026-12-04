@@ -182,60 +182,11 @@ The server serves the dashboard at its root, such as
 `http://127.0.0.1:7272/`. It asks for an admin token the first time and keeps
 it in the browser.
 
-It opens on the inbox: what changed in the tracked repositories and what
-needs you, for when you haven't been watching. The header counts what you
-haven't read since you last looked. Below that:
-
-- **Needs you** holds only what won't settle without you: a parked job, a
-  heal that asked for you or left a fix unfinished, any other run that left
-  something for you, or an OpenCode agent that's waited a minute on a
-  permission prompt. Each comes once however often it happened, with the
-  button that settles it, and stays until it's settled or dismissed, however
-  long ago it came up or whether you've read it. When several heals of a job
-  share one, dismissing or retrying the latest moves it to the next still
-  waiting. One left by an agent has **Ask me in the Inbox**, which has the
-  agent's session ask you what it needs in the Plannotator Inbox, without
-  opening the run.
-- **What changed** is one entry per change, by day. A change that reached
-  many repositories, such as a release rolled out by `bump`, a tool moved by
-  `drift` or the same Renovate update, is one entry that opens to each
-  repository and commit. Your own commits are grouped by repository and day.
-- **Routine** folds every update that only moved versions, lockfiles, pins
-  or tool versions into one line, which opens to the list. That includes the
-  updates `deps`, `stalled-updates` and `skill-updates` push, groundwork's
-  copies `sync` pushes to the apps and the skill changes that only move pins,
-  each grouped by update like Renovate's, and a heal's fix whose commits only
-  moved versions, lockfiles or pins. Once you've read an entry, what joins it
-  later is placed on its own, so a routine update after one that wasn't
-  folds away again.
-
-When Upkeep gets one wrong, an opened entry's **Move** menu puts it in the
-version bumps or back in what's worth reading. The move holds for the
-entry's key, so every later version of the same update or drift goes the
-same way; a release or a day's commits is a one-off. **Back to Upkeep's
-call** undoes it. From the CLI, `upkeep inbox list` shows each entry's ID
-and `upkeep inbox move <entry> bumps|worth|upkeep` moves it. The same menu
-sets a rule for the entry's repository, so every entry from it goes one way,
-and `upkeep inbox rule <repo> bumps|worth|upkeep` does it from the CLI. Your
-own move wins over a rule,
-and a rule only applies when every repository an entry touched has the same
-one. A moved entry counts where it was moved everywhere: the tabs, the
-unread count and notifications.
-
-An opened entry links to the job behind it and, while it's kept, the run.
-An entry is unread until you open it or mark everything read, and comes back
-unread when something new joins it. Your own doing, your commits, the
-releases of your repositories, the skill changes you approved and your app
-edits `sync` carries back to groundwork, starts read
-and stays read as more of it
-joins, such as the bumps a release is rolled out with: it's kept as history,
-but it isn't counted as new, summed up as unread or shown under worth
-reading, only under its own tab. A release Upkeep had to fix something for
-comes back unread and is worth reading, and so is anything of yours moved
-there. Read and dismissed entries are deleted 30
-days after they last changed. The first time the server starts with the
-inbox, it fills it from the commits runs pushed in the last 48 hours, and the
-`watch` job adds the commits made outside Upkeep.
+It opens on **Catch up**, at its root and at `/catch-up`: what changed in your
+repositories since you last caught up, written up. See [Catch up](#catch-up).
+What needs you isn't on a page: each item gets a thread in the Plannotator
+Inbox (see [Needs you threads](#needs-you-threads)), and `upkeep status` and
+the bar count them.
 
 **Attention** is what needs you on GitHub, by section, with what changed
 since you last looked on any device, and a Work, Personal or All filter. See
@@ -267,8 +218,12 @@ cancelled from there.
 paused, and each worker's agents. Jobs can be run, paused or unparked from
 there.
 
-The inbox is `GET /api/inbox?days=7`. What happened in the last day, by run,
-is `GET /api/activity?hours=24`, and the `activity` tool in MCP and Code Mode.
+**Repositories** lists the tracked repositories. Each one's page has its jobs,
+its notes for agents and an **Activity** button, which opens Activity
+narrowed to it.
+
+What happened in the last day, by run, is `GET /api/activity?hours=24`, and
+the `activity` tool in MCP and Code Mode.
 
 ### Theme
 

@@ -35,12 +35,9 @@ import {
   Change,
   Command,
   DesktopTheme,
-  Entry,
   GitHubToken,
   Heal,
   HealDecision,
-  Inbox,
-  InboxRule,
   JobId,
   JobStatus,
   LogEntry,
@@ -1019,66 +1016,6 @@ export class StatusGroup extends HttpApiGroup.make("status")
     OpenApi.annotations({
       title: "Status",
       description: "How Upkeep is as a whole, and what needs you",
-    }),
-  ) {}
-
-export class InboxGroup extends HttpApiGroup.make("inbox")
-  .add(
-    /**
-     * Every entry that's unread or changed in the last `days`, `inboxDays`
-     * by default, newest first.
-     */
-    HttpApiEndpoint.get("get", "/", {
-      query: { days: Schema.optional(Schema.FiniteFromString) },
-      success: Inbox,
-    }),
-    /** Mark entries read, or every unread one without `ids`. */
-    HttpApiEndpoint.post("read", "/read", {
-      payload: Schema.Struct({
-        ids: Schema.optionalKey(Schema.Array(Schema.String)),
-      }),
-      success: HttpApiSchema.NoContent,
-    }),
-    /** Take an entry out of the inbox until something new is added to it. */
-    HttpApiEndpoint.post("dismiss", "/:id/dismiss", {
-      params: { id: Schema.String },
-      success: Entry,
-      error: EntryNotFound,
-    }),
-    /**
-     * Move an entry to the version bumps (`true`) or to what's worth reading
-     * (`false`), or hand it back to Upkeep's own call with `null`. The move
-     * holds for its key, so every later version of an update stays there.
-     */
-    HttpApiEndpoint.put("place", "/:id/routine", {
-      params: { id: Schema.String },
-      payload: Schema.Struct({ routine: Schema.NullOr(Schema.Boolean) }),
-      success: Entry,
-      error: EntryNotFound,
-    }),
-    /** Every repository rule. */
-    HttpApiEndpoint.get("rules", "/rules", {
-      success: Schema.Array(InboxRule),
-    }),
-    /**
-     * Make every entry from a repository a version bump (`true`) or worth
-     * reading (`false`), or drop its rule with `null`.
-     */
-    HttpApiEndpoint.put("rule", "/rules", {
-      payload: Schema.Struct({
-        repo: RepoName,
-        routine: Schema.NullOr(Schema.Boolean),
-      }),
-      success: HttpApiSchema.NoContent,
-    }),
-  )
-  .middleware(AdminAuthorization)
-  .prefix("/api/inbox")
-  .annotateMerge(
-    OpenApi.annotations({
-      title: "Inbox",
-      description:
-        "What changed in the tracked repositories and what needs a person, grouped by change",
     }),
   ) {}
 
@@ -2222,7 +2159,6 @@ export class Api extends HttpApi.make("upkeep")
   .add(ActivityGroup)
   .add(TimelineGroup)
   .add(StatusGroup)
-  .add(InboxGroup)
   .add(AttentionGroup)
   .add(CatchUpGroup)
   .add(WorkGroup)

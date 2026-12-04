@@ -14,8 +14,8 @@ export default definePwaConfig({
   // leans dark
   mode: "dark",
   shortcuts: [
-    { name: "Inbox", url: "./" },
-    { name: "Catch up", url: "./catch-up" },
+    { name: "Catch up", url: "./" },
+    { name: "Attention", url: "./attention" },
     { name: "Activity", url: "./activity" },
     { name: "Jobs", url: "./jobs" },
     { name: "Releases", url: "./releases" },

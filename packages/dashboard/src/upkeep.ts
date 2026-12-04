@@ -221,66 +221,6 @@ export const repos = UpkeepApi.query("repos", "list", {
   reactivityKeys: inboxKey,
 });
 
-/** The inbox: what changed lately, and what needs a person. */
-export const inbox = UpkeepApi.query("inbox", "get", {
-  query: {},
-  reactivityKeys: [...inboxKey, ...runsKey],
-});
-
-/** Mark entries read, or every unread one without `ids`. */
-export const markRead = UpkeepApi.runtime.fn(
-  (ids: ReadonlyArray<string> | undefined) =>
-    UpkeepApi.use((client) =>
-      client.inbox.read({ payload: ids === undefined ? {} : { ids } }),
-    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(inboxKey))),
-);
-
-/** Take an entry out of the inbox until something new joins it. */
-export const dismissEntry = UpkeepApi.runtime.fn((id: string) =>
-  UpkeepApi.use((client) => client.inbox.dismiss({ params: { id } })).pipe(
-    asDefects,
-    Effect.ensuring(Reactivity.invalidate(inboxKey)),
-  ),
-);
-
-/**
- * Move an entry to the version bumps or to what's worth reading, or hand it
- * back to Upkeep's call with null.
- */
-export const placeEntry = UpkeepApi.runtime.fn(
-  ({
-    id,
-    routine,
-  }: {
-    readonly id: string;
-    readonly routine: boolean | null;
-  }) =>
-    UpkeepApi.use((client) =>
-      client.inbox.place({ params: { id }, payload: { routine } }),
-    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(inboxKey))),
-);
-
-/**
- * Put every entry from these repositories in the version bumps or what's
- * worth reading, or drop their rules with null.
- */
-export const setInboxRules = UpkeepApi.runtime.fn(
-  ({
-    repos,
-    routine,
-  }: {
-    readonly repos: ReadonlyArray<string>;
-    readonly routine: boolean | null;
-  }) =>
-    UpkeepApi.use((client) =>
-      Effect.forEach(
-        repos,
-        (repo) => client.inbox.rule({ payload: { repo, routine } }),
-        { discard: true },
-      ),
-    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(inboxKey))),
-);
-
 /**
  * Name a tracked repository by hand, or clear its name with null so a
  * worker's name or its README title shows again.
@@ -1152,7 +1092,6 @@ export const releaseAgent = UpkeepApi.runtime.fn(
 );
 
 export type Route = Data.TaggedEnum<{
-  Inbox: {};
   Activity: {};
   CatchUp: {};
   Attention: {};
@@ -1241,8 +1180,9 @@ const parseRoute = (): Route => {
 
   const id = runPattern.exec({ pathname: path })?.pathname.groups["id"];
 
+  // Catch up is home, at the root and at its own path
   return id === undefined
-    ? Route.Inbox()
+    ? Route.CatchUp()
     : Route.Run({ id: decodeURIComponent(id) });
 };
 

@@ -55,6 +55,13 @@ import "@timmo001/groundwork-ui/define/layout.ts";
 /** Where the filters are kept. */
 const storageKey = "upkeep.activity";
 
+/**
+ * Narrow the Activity page to one repository, with every kind and anyone's,
+ * for a link that opens it there, such as a repository page's.
+ */
+export const narrowActivityTo = (repo: string) =>
+  keep(storageKey, { kinds: null, repos: [repo], who: null });
+
 const kindLabels: Record<Domain.TimelineKind, string> = {
   commit: "Commits",
   push: "Pushes",
