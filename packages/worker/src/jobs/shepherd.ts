@@ -6,10 +6,11 @@
  * or check state, a notification about it since the last read, an App event,
  * or never read yet. Notifications are read conditionally, so a quiet pass
  * costs none of the rate limit. What it finds goes to the server, which
- * keeps each event once and queues a fix for what's trusted. It also clears
- * the worktrees of pull requests that are done, or idle for a week.
+ * keeps each event once and queues a fix for what's trusted. Notifications
+ * about a pull request Shepherd has handled are then marked read. It also
+ * clears the worktrees of pull requests that are done, or idle for a week.
  */
-import { PullRequest } from "@timmo001/effect-gh";
+import { Api as GitHubApi, PullRequest } from "@timmo001/effect-gh";
 import type { Api, Domain } from "@upkeep/api";
 import { Clock, Effect, Option, Schema } from "effect";
 import { pretty } from "../Failure";
@@ -22,6 +23,7 @@ import * as Worktrees from "../Worktrees";
 import { worktreeId, worktreeKind } from "./shepherd-fix";
 
 const Thread = Schema.Struct({
+  id: Schema.String,
   updated_at: Schema.String,
   subject: Schema.Struct({
     type: Schema.String,
@@ -41,10 +43,15 @@ const seenAs = (seen: Api.ShepherdSeen) => seen;
 const nameOf = (pr: Domain.ShepherdPr) =>
   pr.number === null ? `${pr.repo}:${pr.branch}` : `${pr.repo}#${pr.number}`;
 
+/** A pull request's unread notifications: when the latest came, and their threads. */
+export interface Notified {
+  readonly at: number;
+  readonly threads: ReadonlyArray<string>;
+}
+
 /**
- * When each pull request was last notified about, by `owner/name#number`,
- * from your unread notifications. Read conditionally and kept between runs,
- * so an unchanged list costs nothing.
+ * Each pull request's unread notifications, by `owner/name#number`. Read
+ * conditionally and kept between runs, so an unchanged list costs nothing.
  */
 const notified = Effect.fnUntraced(function* (kept: Kept.Kept) {
   const { value } = yield* kept.get({
@@ -53,7 +60,7 @@ const notified = Effect.fnUntraced(function* (kept: Kept.Kept) {
   });
 
   const threads = yield* decodeThreads(value);
-  const latest = new Map<string, number>();
+  const latest = new Map<string, Notified>();
 
   for (const thread of threads) {
     const match = /\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(
@@ -63,12 +70,58 @@ const notified = Effect.fnUntraced(function* (kept: Kept.Kept) {
     if (thread.subject.type !== "PullRequest" || match === null) continue;
 
     const key = keyOf(match[1] ?? "", Number(match[2]));
-    const at = Date.parse(thread.updated_at);
+    const before = latest.get(key);
 
-    latest.set(key, Math.max(latest.get(key) ?? 0, at));
+    latest.set(key, {
+      at: Math.max(before?.at ?? 0, Date.parse(thread.updated_at)),
+      threads: [...(before?.threads ?? []), thread.id],
+    });
   }
 
   return latest;
+});
+
+/**
+ * Whether Shepherd has handled what a pull request's notifications are
+ * about: it read the pull request since the latest came, and nothing trusted
+ * waits for a fix nor is one under way.
+ */
+export const handled = (pr: Domain.ShepherdPr, note: Notified) =>
+  pr.waiting === 0 &&
+  pr.state !== "fixing" &&
+  pr.readAt !== null &&
+  note.at <= pr.readAt;
+
+/**
+ * Mark read the notifications of each pull request Shepherd has handled.
+ * Ones you replied to yourself go too. Returns how many.
+ */
+const markHandled = Effect.fnUntraced(function* (
+  prs: ReadonlyArray<Domain.ShepherdPr>,
+  notes: ReadonlyMap<string, Notified>,
+) {
+  let marked = 0;
+
+  for (const pr of prs) {
+    if (pr.number === null) continue;
+
+    const note = notes.get(keyOf(pr.repo, pr.number));
+
+    if (note === undefined || !handled(pr, note)) continue;
+
+    for (const thread of note.threads)
+      yield* GitHubApi.empty({
+        endpoint: `notifications/threads/${thread}`,
+        method: "PATCH",
+      });
+
+    marked += note.threads.length;
+    yield* RunLog.info(
+      `Marked ${note.threads.length} notification${note.threads.length === 1 ? "" : "s"} on ${nameOf(pr)} read, as Shepherd has handled them`,
+    );
+  }
+
+  return marked;
 });
 
 /** A branch waiting for its pull request: the open one from it, if there is one yet. */
@@ -217,7 +270,7 @@ export const shepherd = Effect.fnUntraced(function* () {
   const lastNotified = yield* notified(kept).pipe(
     Effect.catchCause((cause) =>
       RunLog.warn(`Couldn't read your notifications: ${pretty(cause)}`).pipe(
-        Effect.as(new Map<string, number>()),
+        Effect.as(new Map<string, Notified>()),
       ),
     ),
   );
@@ -235,7 +288,7 @@ export const shepherd = Effect.fnUntraced(function* () {
         ? waiting(pr)
         : look(
             { ...pr, number },
-            lastNotified.get(keyOf(pr.repo, number)),
+            lastNotified.get(keyOf(pr.repo, number))?.at,
             trust,
           )
     ).pipe(
@@ -253,6 +306,18 @@ export const shepherd = Effect.fnUntraced(function* () {
 
   const reported = yield* reporter.shepherdReport(seen);
 
+  // As the server has them now, after what this pass read
+  const read = yield* markHandled(
+    (yield* reporter.shepherd()).prs,
+    lastNotified,
+  ).pipe(
+    Effect.catchCause((cause) =>
+      RunLog.warn(
+        `Couldn't mark handled notifications read: ${pretty(cause)}`,
+      ).pipe(Effect.as(0)),
+    ),
+  );
+
   const ended = new Set(
     seen.flatMap((one) =>
       one.state === "merged" || one.state === "closed" ? [one.id] : [],
@@ -267,6 +332,7 @@ export const shepherd = Effect.fnUntraced(function* () {
       `${reported.added} new things to look at`,
       ...(reported.joined > 0 ? [`${reported.joined} joined`] : []),
       ...(reported.ended > 0 ? [`${reported.ended} merged or closed`] : []),
+      ...(read > 0 ? [`${read} notifications marked read`] : []),
       ...(failed > 0 ? [`${failed} couldn't be read`] : []),
     ].join(", "),
   );

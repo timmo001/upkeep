@@ -1253,6 +1253,11 @@ A held fix that changed nothing, such as turning a comment down, says its
 replies once you choose Agree, change nothing. Sent back, what it took up
 comes back to the next fix with your note.
 
+Each pass then marks read your notifications about a pull request Shepherd
+has handled: one it read since they came, with nothing trusted waiting for a
+fix and none under way. That includes ones about your own replies, and
+comments from people it doesn't act on, which its Shepherd page still shows.
+
 ## Jobs
 
 | Job                 | Runs             | Does                                                                                                                                                                                                                                                                                                                                                                                                                                  |
