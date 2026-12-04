@@ -942,6 +942,15 @@ export const ShepherdSetting = Schema.Literals([
 export type ShepherdSetting = typeof ShepherdSetting.Type;
 
 /**
+ * When a pull request may be read and fixed: `work` only in working time,
+ * as the worker's work-time check says, or `any` time. Where nothing is
+ * chosen, a repository on one of your work sites is `work`.
+ */
+export const ShepherdHours = Schema.Literals(["work", "any"]);
+
+export type ShepherdHours = typeof ShepherdHours.Type;
+
+/**
  * Where a pull request Shepherd looks after is: `pending` while its branch
  * waits for a pull request to open, `watching` for what comes in, `fixing`
  * while a fix runs, `off-hours` while it's work outside working time, when
@@ -1189,6 +1198,8 @@ export const ShepherdPr = Schema.Struct({
   setting: ShepherdSetting,
   /** Its own setting over the repository's, or null to take the repository's. */
   override: Schema.NullOr(ShepherdSetting),
+  /** Its own hours over the repository's, or null to take the repository's. */
+  hours: Schema.NullOr(ShepherdHours),
   state: ShepherdState,
   /** Why it stopped, while it's stopped. */
   stopped: Schema.NullOr(Schema.String),
@@ -1238,6 +1249,8 @@ export const ShepherdRepo = Schema.Struct({
   repo: RepoName,
   setting: ShepherdSetting,
   chosen: Schema.Boolean,
+  /** The hours you chose for it, or null for where its work sites put it. */
+  hours: Schema.NullOr(ShepherdHours),
 });
 
 export interface ShepherdRepo extends Schema.Schema.Type<typeof ShepherdRepo> {}
@@ -1247,6 +1260,8 @@ export interface ShepherdRepo extends Schema.Schema.Type<typeof ShepherdRepo> {}
  * one for or that have a pull request in it.
  */
 export const Shepherd = Schema.Struct({
+  /** All of Shepherd is paused: nothing is read or fixed until it carries on. */
+  paused: Schema.Boolean,
   prs: Schema.Array(ShepherdPr),
   repos: Schema.Array(ShepherdRepo),
   /** Fixes held for your answer, oldest first. */

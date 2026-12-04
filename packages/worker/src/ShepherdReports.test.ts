@@ -12,6 +12,7 @@ const pr = {
   title: "Tidy the menu",
   setting: "standard",
   override: null,
+  hours: null,
   state: "watching",
   stopped: null,
   theirs: false,

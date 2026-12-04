@@ -47,6 +47,9 @@ import {
   attention,
   levelShepherdPr,
   mergeShepherdPr,
+  pauseShepherd,
+  setShepherdHours,
+  setShepherdRepoHours,
   removeShepherdPr,
   resumeShepherdPr,
   runHref,
@@ -173,6 +176,43 @@ const stateChip = (pr: Domain.ShepherdPr) =>
 const fact = (label: string, value: string | TemplateResult) =>
   html`<dt>${label}</dt>
     <dd>${value}</dd>`;
+
+const hoursLabel: Record<Domain.ShepherdHours, string> = {
+  work: "Working hours only",
+  any: "Any time",
+};
+
+const isHours = (value: string): value is Domain.ShepherdHours =>
+  value === "work" || value === "any";
+
+/** A menu choosing hours, with a way back to where they'd be otherwise. */
+const hoursMenu = (
+  label: string,
+  current: Domain.ShepherdHours | null,
+  back: string,
+  pick: (hours: Domain.ShepherdHours | null) => void,
+) =>
+  html`<gw-menu-button
+    size="small"
+    appearance="outlined"
+    variant="neutral"
+    label=${label}
+    heading=${label}
+    .items=${[
+      ...(["work", "any"] as const).map((hours) => ({
+        value: hours,
+        label:
+          hours === current ? `${hoursLabel[hours]} (now)` : hoursLabel[hours],
+      })),
+      ...(current === null ? [] : [{ value: "back", label: back }]),
+    ]}
+    @select=${(event: Event) => {
+      const value = chosen(event);
+
+      if (value === "back") pick(null);
+      else if (isHours(value)) pick(value);
+    }}
+  ></gw-menu-button>`;
 
 /** A menu choosing a setting, with a way back to where it would be otherwise. */
 const settingMenu = (
@@ -624,9 +664,10 @@ export class UpkeepShepherd extends LitElement {
     >
       <gw-stack gap="s">
         <p class="muted">
-          Each pull request takes its repository's setting unless it has its
-          own. Home Assistant's start on Standard, your own on Light and the
-          rest on Strict.
+          Each pull request takes its repository's setting and hours unless it
+          has its own. Home Assistant's start on Standard, your own on Light and
+          the rest on Strict. Repositories on your work sites wait for working
+          hours unless you choose Any time.
         </p>
         <div class="table">
           <table>
@@ -634,6 +675,7 @@ export class UpkeepShepherd extends LitElement {
               <tr>
                 <th>Repository</th>
                 <th>Setting</th>
+                <th>Hours</th>
                 <th><span class="visually-hidden">Change</span></th>
               </tr>
             </thead>
@@ -648,15 +690,32 @@ export class UpkeepShepherd extends LitElement {
                         >${repo.chosen ? "chosen" : "where it starts"}</span
                       >
                     </td>
+                    <td>
+                      ${
+                        repo.hours === null
+                          ? html`<span class="muted">by your work sites</span>`
+                          : hoursLabel[repo.hours]
+                      }
+                    </td>
                     <td class="actions">
                       ${settingMenu(
-                        "Change",
+                        "Setting",
                         repo.setting,
                         repo.chosen ? "Back to where it starts" : undefined,
                         (setting) =>
                           registry.set(setShepherdRepo, {
                             repo: repo.repo,
                             setting,
+                          }),
+                      )}
+                      ${hoursMenu(
+                        "Hours",
+                        repo.hours,
+                        "Back to your work sites'",
+                        (hours) =>
+                          registry.set(setShepherdRepoHours, {
+                            repo: repo.repo,
+                            hours,
                           }),
                       )}
                     </td>
@@ -682,7 +741,25 @@ export class UpkeepShepherd extends LitElement {
                 ? "Looks after your pull requests once you push"
                 : `Looking after ${plural(prs.length, "pull request", "pull requests")}${fixing === 0 ? "" : `, fixing ${fixing} now`}`
             }
-          ></gw-page-header>
+          >
+            <gw-button
+              slot="actions"
+              size="small"
+              appearance="outlined"
+              variant="neutral"
+              icon=${page.paused ? phPlay : phPause}
+              @click=${() => registry.set(pauseShepherd, !page.paused)}
+              >${page.paused ? "Carry on" : "Pause Shepherd"}</gw-button
+            >
+          </gw-page-header>
+          ${
+            page.paused
+              ? html`<gw-alert tone="warning"
+                  >Shepherd is paused: nothing is read or fixed until you carry
+                  on. Your answers to held fixes still go through.</gw-alert
+                >`
+              : nothing
+          }
           ${this.#waiting(page)}
           ${
             prs.length === 0
@@ -928,6 +1005,14 @@ export class UpkeepShepherdPr extends LitElement {
             ? `${settingLabel[pr.setting]}, its repository's`
             : `${settingLabel[pr.setting]}, its own`,
         )}
+        ${fact(
+          "Hours",
+          pr.hours === null
+            ? html`<span class="muted"
+                >its repository's, or by your work sites</span
+              >`
+            : `${hoursLabel[pr.hours]}, its own`,
+        )}
         ${
           pr.theirs
             ? fact("Whose", "Someone else's, which you pushed to")
@@ -950,6 +1035,9 @@ export class UpkeepShepherdPr extends LitElement {
           pr.setting,
           pr.override === null ? undefined : "Its repository's",
           (setting) => registry.set(levelShepherdPr, { id: pr.id, setting }),
+        )}
+        ${hoursMenu("Hours", pr.hours, "Its repository's", (hours) =>
+          registry.set(setShepherdHours, { id: pr.id, hours }),
         )}
         ${
           pr.state === "stopped"

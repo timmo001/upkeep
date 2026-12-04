@@ -1184,6 +1184,44 @@ export const answerShepherdFix = UpkeepApi.runtime.fn(
     ).pipe(asDefects, afterShepherd),
 );
 
+/** A pull request's own hours, or null to take its repository's. */
+export const setShepherdHours = UpkeepApi.runtime.fn(
+  ({
+    id,
+    hours,
+  }: {
+    readonly id: string;
+    readonly hours: Domain.ShepherdHours | null;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.shepherd.hours({ params: { id }, payload: { hours } }),
+    ).pipe(asDefects, afterShepherd),
+);
+
+/** A repository's hours, or null for where its work sites put it. */
+export const setShepherdRepoHours = UpkeepApi.runtime.fn(
+  ({
+    repo,
+    hours,
+  }: {
+    readonly repo: string;
+    readonly hours: Domain.ShepherdHours | null;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.shepherd.repoHours({
+        params: repoParams(repo),
+        payload: { hours },
+      }),
+    ).pipe(asDefects, afterShepherd),
+);
+
+/** Pause all of Shepherd, or carry on. */
+export const pauseShepherd = UpkeepApi.runtime.fn((paused: boolean) =>
+  UpkeepApi.use((client) =>
+    client.shepherd.pause({ payload: { paused } }),
+  ).pipe(asDefects, afterShepherd),
+);
+
 /** Stop fixing a pull request until it's resumed. */
 export const stopShepherdPr = UpkeepApi.runtime.fn((id: string) =>
   UpkeepApi.use((client) =>

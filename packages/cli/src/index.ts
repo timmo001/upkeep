@@ -1681,6 +1681,11 @@ const shepherdPr = Effect.fnUntraced(function* (text: string) {
   return found.value;
 });
 
+const repoHoursWords: Record<Domain.ShepherdHours, string> = {
+  work: "working hours only",
+  any: "any time",
+};
+
 const shepherdList = Command.make(
   "list",
   { json, server },
@@ -1690,16 +1695,26 @@ const shepherdList = Command.make(
 
       if (input.json) return yield* Console.log(JSON.stringify(page, null, 2));
 
+      if (page.paused)
+        yield* Console.log(
+          "Shepherd is paused: nothing is read or fixed until upkeep shepherd carry-on.\n",
+        );
+
       if (page.prs.length === 0)
         yield* Console.log("Shepherd isn't looking after any pull requests.");
 
       for (const pr of page.prs) yield* Console.log(Shepherd.line(pr));
 
+      if (page.held.length > 0)
+        yield* Console.log(
+          `\n${page.held.length} held for your answer: upkeep shepherd answer <run> approve|send-back|drop`,
+        );
+
       if (page.repos.length > 0) yield* Console.log("\nRepositories:");
 
       for (const repo of page.repos)
         yield* Console.log(
-          `  ${repo.repo}  ${repo.setting}${repo.chosen ? "" : " (where it starts)"}`,
+          `  ${repo.repo}  ${repo.setting}${repo.chosen ? "" : " (where it starts)"}${repo.hours === null ? "" : `, ${repoHoursWords[repo.hours]}`}`,
         );
     },
     (effect, input) => Effect.provide(effect, adminClient(input.server)),
@@ -1870,6 +1885,133 @@ const shepherdLevel = Command.make(
 ).pipe(
   Command.withDescription(
     "Set how much Shepherd does without asking, for one pull request or a whole repository",
+  ),
+);
+
+const shepherdHours = Command.make(
+  "hours",
+  {
+    target: Argument.String("target").pipe(
+      Argument.withDescription(
+        "A pull request, as for upkeep shepherd remove, or owner/name for the repository's hours",
+      ),
+    ),
+    hours: Argument.Literals("hours", ["work", "any", "default"] as const).pipe(
+      Argument.withDescription(
+        "work for working hours only, any for any time; default takes the repository's on a pull request, or where your work sites put a repository",
+      ),
+    ),
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+      const target = Shepherd.targetOf(input.target);
+      const hours = input.hours === "default" ? null : input.hours;
+      const words = { work: "working hours only", any: "any time" } as const;
+
+      if (target.kind === "repo") {
+        const [owner = "", name = ""] = target.repo.split("/");
+
+        const saved = yield* client.shepherd.repoHours({
+          params: { owner, name },
+          payload: { hours },
+        });
+
+        return yield* Console.log(
+          `${saved.repo} is ${saved.hours === null ? "on your work sites' hours" : words[saved.hours]}`,
+        );
+      }
+
+      const pr = yield* shepherdPr(input.target);
+
+      const saved = yield* client.shepherd.hours({
+        params: { id: pr.id },
+        payload: { hours },
+      });
+
+      yield* Console.log(
+        `${Shepherd.nameOf(saved)} is ${saved.hours === null ? "on its repository's hours" : words[saved.hours]}`,
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Set when Shepherd may read and fix a pull request or a repository's: working hours only, or any time",
+  ),
+);
+
+/** Pause all of Shepherd, or carry on, and say which. */
+const pauseShepherd = (paused: boolean, said: string) =>
+  Effect.gen(function* () {
+    yield* (yield* Client).shepherd.pause({ payload: { paused } });
+    yield* Console.log(said);
+  });
+
+const shepherdPause = Command.make("pause", { server }, (input) =>
+  pauseShepherd(
+    true,
+    "Shepherd is paused: nothing is read or fixed until upkeep shepherd carry-on",
+  ).pipe(Effect.provide(adminClient(input.server))),
+).pipe(Command.withDescription("Pause all of Shepherd"));
+
+const shepherdCarryOn = Command.make("carry-on", { server }, (input) =>
+  pauseShepherd(false, "Shepherd is carrying on").pipe(
+    Effect.provide(adminClient(input.server)),
+  ),
+).pipe(Command.withDescription("Carry on after pausing Shepherd"));
+
+const answered = {
+  approve: "Approved",
+  "send-back": "Sent back",
+  drop: "Dropped",
+} as const;
+
+const shepherdAnswerFix = Command.make(
+  "answer",
+  {
+    run: Argument.String("run").pipe(
+      Argument.withDescription(
+        "The held fix's run, as upkeep shepherd events shows it",
+      ),
+    ),
+    answer: Argument.Literals("answer", [
+      "approve",
+      "send-back",
+      "drop",
+    ] as const).pipe(
+      Argument.withDescription(
+        "approve pushes it, or agrees with one that changed nothing; send-back gives the next fix your note; drop lets it go",
+      ),
+    ),
+    note: Flag.String("note").pipe(
+      Flag.withDescription("What the next fix should do differently"),
+      Flag.optional,
+    ),
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const answer = input.answer === "send-back" ? "revise" : input.answer;
+
+      const fix = yield* (yield* Client).shepherd.answer({
+        params: { run: input.run },
+        payload: Option.match(input.note, {
+          onNone: () => ({ answer }),
+          onSome: (note) => ({ answer, note }),
+        }),
+      });
+
+      yield* Console.log(
+        `${answered[input.answer]}: ${fix.worker} acts on it within a minute`,
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Answer a fix Shepherd holds for you, as its Inbox question and the dashboard do",
   ),
 );
 
@@ -2054,8 +2196,12 @@ const shepherd = Command.make("shepherd").pipe(
     shepherdAdd,
     shepherdRemove,
     shepherdLevel,
+    shepherdHours,
     shepherdStop,
     shepherdResume,
+    shepherdPause,
+    shepherdCarryOn,
+    shepherdAnswerFix,
     shepherdEvents,
     shepherdWatch,
     shepherdReviews,

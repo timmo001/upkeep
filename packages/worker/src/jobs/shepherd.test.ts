@@ -1,7 +1,7 @@
 /** When the Shepherd pass marks a pull request's notifications read. */
 import type { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
-import { handled, offHours } from "./shepherd";
+import { handled, hoursOf, offHours } from "./shepherd";
 
 const pr = {
   id: "01PR",
@@ -11,6 +11,7 @@ const pr = {
   title: null,
   setting: "standard",
   override: null,
+  hours: null,
   state: "watching",
   stopped: null,
   theirs: false,
@@ -36,14 +37,31 @@ const pr = {
 
 const note = { at: 90, threads: ["1"] };
 
-test("only work repositories wait, and only when the check says it isn't work time", () => {
+test("work sites keep working hours unless you choose otherwise, for a repository or a pull request", () => {
   const work = ["github.com/home-assistant"];
+  const core = { ...pr, repo: "home-assistant/core" };
 
-  expect(offHours("home-assistant/frontend", work, false)).toBe(true);
-  expect(offHours("home-assistant/frontend", work, true)).toBe(false);
+  const repo = (hours: Domain.ShepherdHours | null) => ({
+    repo: "home-assistant/core",
+    setting: "standard" as const,
+    chosen: false,
+    hours,
+  });
+
+  expect(hoursOf(core, [], work)).toBe("work");
+  expect(hoursOf(pr, [], work)).toBe("any");
+  // An exception for a repository, and a pull request's own over it
+  expect(hoursOf(core, [repo("any")], work)).toBe("any");
+  expect(hoursOf({ ...core, hours: "work" }, [repo("any")], work)).toBe("work");
+  expect(hoursOf({ ...pr, hours: "work" }, [], work)).toBe("work");
+});
+
+test("only working hours wait, and only when the check says it isn't work time", () => {
+  expect(offHours("work", false)).toBe(true);
+  expect(offHours("work", true)).toBe(false);
   // Without a work-time check, nothing waits
-  expect(offHours("home-assistant/frontend", work, null)).toBe(false);
-  expect(offHours("timmo001/upkeep", work, false)).toBe(false);
+  expect(offHours("work", null)).toBe(false);
+  expect(offHours("any", false)).toBe(false);
 });
 
 test("notifications are read once Shepherd read past them with nothing left to fix", () => {

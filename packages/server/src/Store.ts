@@ -1270,6 +1270,8 @@ const migrationSteps = {
   "0061_shepherd_reports": Shepherd.reportsMigration,
   // What each Shepherd fix says on GitHub once it lands
   "0062_shepherd_talk": Shepherd.talkMigration,
+  // Working hours per pull request and repository, and pausing all of Shepherd
+  "0063_shepherd_controls": Shepherd.controlsMigration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -7238,6 +7240,9 @@ export class Store extends Context.Service<
             reported: announce(shepherdTouched, shepherd.reported),
             answer: announce(shepherdTouched, shepherd.answer),
             settle: announce(shepherdTouched, shepherd.settle),
+            hours: announce(shepherdTouched, shepherd.hours),
+            setRepoHours: announce(shepherdTouched, shepherd.setRepoHours),
+            pause: announce(shepherdTouched, shepherd.pause),
           } satisfies Shepherd.ShepherdStore;
         }),
       ),

@@ -127,6 +127,7 @@ test("settings start by owner, a pick overrides that, and a pull request's own w
         repo: "me/project",
         setting: "light",
         chosen: false,
+        hours: null,
       });
     }),
   ));
@@ -444,6 +445,29 @@ test("work outside working time waits unfixed, and watches again once it's back"
 
       expect((yield* shepherd.pr(pr.id)).state).toBe("watching");
       expect(yield* shepherd.needsFix()).toBe(true);
+
+      // Paused, nothing is fixed, and carrying on picks it up again
+      yield* shepherd.pause(true);
+
+      expect((yield* shepherd.page()).paused).toBe(true);
+      expect(yield* shepherd.needsFix()).toBe(false);
+      expect(
+        Option.isNone(yield* shepherd.claim(yield* fixRun, "station")),
+      ).toBe(true);
+
+      yield* shepherd.pause(false);
+
+      expect(yield* shepherd.needsFix()).toBe(true);
+
+      // Its own hours over its repository's, kept for the worker to read
+      yield* shepherd.setRepoHours("org/work", "any");
+
+      expect((yield* shepherd.pr(pr.id)).hours).toBeNull();
+      expect((yield* shepherd.hours(pr.id, "work")).hours).toBe("work");
+      expect(
+        (yield* shepherd.page()).repos.find((repo) => repo.repo === "org/work")
+          ?.hours,
+      ).toBe("any");
     }),
   ));
 

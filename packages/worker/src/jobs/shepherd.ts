@@ -85,16 +85,29 @@ const notified = Effect.fnUntraced(function* (kept: Kept.Kept) {
 });
 
 /**
- * Whether a repository's pull requests wait for working time: it's one of
- * your work sites, such as `github.com/home-assistant`, and the work-time
- * check says it isn't work time. Without a check, they never wait.
+ * When a pull request may be read and fixed: its own hours, else its
+ * repository's, else working hours for one on your work sites, such as
+ * `github.com/home-assistant`, and any time for the rest.
+ */
+export const hoursOf = (
+  pr: Domain.ShepherdPr,
+  repos: ReadonlyArray<Domain.ShepherdRepo>,
+  workSites: ReadonlyArray<string>,
+): Domain.ShepherdHours =>
+  pr.hours ??
+  repos.find((repo) => repo.repo.toLowerCase() === pr.repo.toLowerCase())
+    ?.hours ??
+  (Domain.onSite(`https://github.com/${pr.repo}`, workSites) ? "work" : "any");
+
+/**
+ * Whether a pull request waits for working time: its hours are working
+ * hours, and the work-time check says it isn't work time. Without a check,
+ * nothing waits.
  */
 export const offHours = (
-  repo: string,
-  workSites: ReadonlyArray<string>,
+  hours: Domain.ShepherdHours,
   workNow: boolean | null,
-) =>
-  workNow === false && Domain.onSite(`https://github.com/${repo}`, workSites);
+) => hours === "work" && workNow === false;
 
 /**
  * Whether Shepherd has handled what a pull request's notifications are
@@ -275,7 +288,9 @@ const tidy = Effect.fnUntraced(
 export const shepherd = Effect.fnUntraced(function* () {
   const reporter = yield* Reporter;
   const settings = yield* Settings.load();
-  const { prs } = yield* reporter.shepherd();
+  const { prs, repos, paused } = yield* reporter.shepherd();
+
+  if (paused) return yield* summary("Shepherd is paused, so nothing was read");
 
   if (prs.length === 0)
     return yield* summary("Shepherd isn't looking after any pull requests");
@@ -304,7 +319,7 @@ export const shepherd = Effect.fnUntraced(function* () {
     const number = pr.number;
 
     // Work waits for working time, unread, so nothing is fixed meanwhile
-    if (number !== null && offHours(pr.repo, workSites, workNow)) {
+    if (number !== null && offHours(hoursOf(pr, repos, workSites), workNow)) {
       away += 1;
       seen.push({
         id: pr.id,

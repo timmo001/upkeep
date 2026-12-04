@@ -148,6 +148,29 @@ export const talkMigration = Effect.gen(function* () {
   `;
 });
 
+/**
+ * When pull requests may be read and fixed, per pull request and per
+ * repository, over where their work sites put them; and pausing all of
+ * Shepherd.
+ */
+export const controlsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN hours TEXT`;
+  yield* sql`
+    CREATE TABLE shepherd_repo_hours (
+      repo TEXT PRIMARY KEY COLLATE NOCASE,
+      hours TEXT NOT NULL
+    )
+  `;
+  yield* sql`
+    CREATE TABLE shepherd_control (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      paused INTEGER NOT NULL
+    )
+  `;
+});
+
 const decodeTalk = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Array(Domain.ShepherdTalk)),
 );
@@ -207,6 +230,7 @@ const PrRow = Schema.Struct({
   machine: Schema.NullOr(Schema.String),
   reportThread: Schema.NullOr(Schema.String),
   carry: Schema.NullOr(Schema.String),
+  hours: Schema.NullOr(Domain.ShepherdHours),
   head: Schema.NullOr(Schema.String),
   base: Schema.NullOr(Schema.String),
   fork: Schema.NullOr(Schema.String),
@@ -302,6 +326,7 @@ interface Changed {
   readonly confirm?: number;
   readonly state?: Domain.ShepherdState;
   readonly stopped?: string | null;
+  readonly hours?: Domain.ShepherdHours | null;
 }
 
 export class ShepherdError extends Schema.TaggedError<ShepherdError>()(
@@ -443,6 +468,24 @@ export interface ShepherdStore {
     how: Api.ShepherdSettle,
   ) => Effect.Effect<void, ShepherdError>;
   /**
+   * When a pull request may be read and fixed, over its repository's, or
+   * null to take its repository's.
+   */
+  readonly hours: (
+    id: string,
+    hours: Domain.ShepherdHours | null,
+  ) => Effect.Effect<Domain.ShepherdPr, Api.ShepherdPrNotFound | ShepherdError>;
+  /**
+   * When a repository's pull requests may be read and fixed, or null for
+   * where its work sites put it.
+   */
+  readonly setRepoHours: (
+    repo: string,
+    hours: Domain.ShepherdHours | null,
+  ) => Effect.Effect<Domain.ShepherdRepo, ShepherdError>;
+  /** Pause all of Shepherd, or carry on: while paused, nothing is read or fixed. */
+  readonly pause: (paused: boolean) => Effect.Effect<boolean, ShepherdError>;
+  /**
    * The pull request and event a fix's evidence is about, only for an event
    * that fix took up.
    */
@@ -483,22 +526,49 @@ export const make = Effect.gen(function* () {
     Effect.flatMap(decodeRepos),
   );
 
-  /** Each repository's setting, chosen or starting, by its lowercased name. */
+  const repoHours = sql<{ repo: string; hours: string }>`
+    SELECT repo, hours FROM shepherd_repo_hours
+  `.pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.Array(
+          Schema.Struct({ repo: Schema.String, hours: Domain.ShepherdHours }),
+        ),
+      ),
+    ),
+  );
+
+  /** Each repository's setting, chosen or starting, and its hours, by its lowercased name. */
   const settingOf = Effect.gen(function* () {
     const chosen = new Map(
       (yield* chosenRepos).map((row) => [row.repo.toLowerCase(), row.setting]),
+    );
+
+    const hours = new Map(
+      (yield* repoHours).map((row) => [row.repo.toLowerCase(), row.hours]),
     );
 
     const mine = yield* yours;
 
     return (repo: string): Domain.ShepherdRepo => {
       const picked = chosen.get(repo.toLowerCase());
+      const when = hours.get(repo.toLowerCase()) ?? null;
 
       return picked === undefined
-        ? { repo, setting: startingSetting(repo, mine), chosen: false }
-        : { repo, setting: picked, chosen: true };
+        ? {
+            repo,
+            setting: startingSetting(repo, mine),
+            chosen: false,
+            hours: when,
+          }
+        : { repo, setting: picked, chosen: true, hours: when };
     };
   });
+
+  /** Whether all of Shepherd is paused. */
+  const isPaused = sql<{ paused: number }>`
+    SELECT paused FROM shepherd_control WHERE id = 1
+  `.pipe(Effect.map(([row]) => (row?.paused ?? 0) !== 0));
 
   const select = (where: Statement.Fragment) =>
     sql`
@@ -573,10 +643,11 @@ export const make = Effect.gen(function* () {
     const { repoSetting, toPr } = yield* withSettings;
     const prs = (yield* select(sql`1 = 1`)).map(toPr);
     const chosen = yield* chosenRepos;
+    const hours = yield* repoHours;
 
     const repos = new Map<string, Domain.ShepherdRepo>();
 
-    for (const { repo } of [...chosen, ...prs])
+    for (const { repo } of [...chosen, ...hours, ...prs])
       if (!repos.has(repo.toLowerCase()))
         repos.set(repo.toLowerCase(), repoSetting(repo));
 
@@ -585,6 +656,7 @@ export const make = Effect.gen(function* () {
     `.pipe(Effect.flatMap(decodeFixes))).map(toFix);
 
     return {
+      paused: yield* isPaused,
       prs,
       repos: [...repos.values()].toSorted((a, b) =>
         a.repo.localeCompare(b.repo),
@@ -941,6 +1013,39 @@ export const make = Effect.gen(function* () {
     });
   });
 
+  const hours = Effect.fn("Shepherd.hours")(function* (
+    id: string,
+    when: Domain.ShepherdHours | null,
+  ) {
+    return yield* change(id, { hours: when });
+  });
+
+  const setRepoHours = Effect.fn("Shepherd.setRepoHours")(
+    function* (repo: string, when: Domain.ShepherdHours | null) {
+      yield* when === null
+        ? sql`DELETE FROM shepherd_repo_hours WHERE repo = ${repo}`
+        : sql`
+            INSERT INTO shepherd_repo_hours (repo, hours) VALUES (${repo}, ${when})
+            ON CONFLICT (repo) DO UPDATE SET hours = excluded.hours
+          `;
+
+      return (yield* settingOf)(repo);
+    },
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(failed(cause)),
+      SchemaError: (cause) => Effect.fail(failed(cause)),
+    }),
+  );
+
+  const pause = Effect.fn("Shepherd.pause")(function* (paused: boolean) {
+    yield* sql`
+      INSERT INTO shepherd_control (id, paused) VALUES (1, ${paused ? 1 : 0})
+      ON CONFLICT (id) DO UPDATE SET paused = excluded.paused
+    `;
+
+    return paused;
+  }, Effect.mapError(failed));
+
   const setRepo = Effect.fn("Shepherd.setRepo")(
     function* (repo: string, setting: Domain.ShepherdSetting | null) {
       yield* setting === null
@@ -1200,7 +1305,7 @@ export const make = Effect.gen(function* () {
   `;
 
   const needsFix = Effect.fn("Shepherd.needsFix")(function* () {
-    return (yield* select(fixable)).length > 0;
+    return !(yield* isPaused) && (yield* select(fixable)).length > 0;
   }, Effect.mapError(failed));
 
   /** Give a fix's events back for the next one. */
@@ -1233,9 +1338,12 @@ export const make = Effect.gen(function* () {
         `;
       }
 
-      const [next] = (yield* select(fixable)).toSorted(
-        (a, b) => a.updatedAt - b.updatedAt,
-      );
+      // Paused, nothing is fixed until it carries on
+      const [next] = (yield* isPaused)
+        ? []
+        : (yield* select(fixable)).toSorted(
+            (a, b) => a.updatedAt - b.updatedAt,
+          );
 
       if (next === undefined) return Option.none<Api.ShepherdClaim>();
 
@@ -1380,5 +1488,8 @@ export const make = Effect.gen(function* () {
     answer,
     settle,
     evidenceFor,
+    hours,
+    setRepoHours,
+    pause,
   } satisfies ShepherdStore;
 });

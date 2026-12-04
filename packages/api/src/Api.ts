@@ -65,6 +65,7 @@ import {
   ShepherdDecision,
   ShepherdEvent,
   ShepherdFix,
+  ShepherdHours,
   ShepherdOutcome,
   ShepherdPr,
   ShepherdRepo,
@@ -2232,6 +2233,24 @@ export class ShepherdGroup extends HttpApiGroup.make("shepherd")
       payload: ShepherdFixAnswer,
       success: ShepherdFix,
       error: ShepherdFixNotFound,
+    }),
+    /** A pull request's own hours, or null to take its repository's. */
+    HttpApiEndpoint.put("hours", "/prs/:id/hours", {
+      params: shepherdPr,
+      payload: Schema.Struct({ hours: Schema.NullOr(ShepherdHours) }),
+      success: ShepherdPr,
+      error: ShepherdPrNotFound,
+    }),
+    /** A repository's hours, or null for where its work sites put it. */
+    HttpApiEndpoint.put("repoHours", "/repos/:owner/:name/hours", {
+      params: { owner: Schema.String, name: Schema.String },
+      payload: Schema.Struct({ hours: Schema.NullOr(ShepherdHours) }),
+      success: ShepherdRepo,
+    }),
+    /** Pause all of Shepherd, or carry on. */
+    HttpApiEndpoint.put("pause", "/paused", {
+      payload: Schema.Struct({ paused: Schema.Boolean }),
+      success: Schema.Struct({ paused: Schema.Boolean }),
     }),
     /** Set a repository's setting, or null for the one it starts on. */
     HttpApiEndpoint.put("repo", "/repos/:owner/:name", {

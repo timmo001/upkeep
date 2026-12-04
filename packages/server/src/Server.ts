@@ -2169,6 +2169,14 @@ const answerShepherd = Effect.fn("answerShepherd")(function* (
 const shepherdName = (pr: Domain.ShepherdPr) =>
   pr.number === null ? `${pr.repo} ${pr.branch}` : `${pr.repo}#${pr.number}`;
 
+/** Shepherd's hours as its log says them, and where none was chosen. */
+const hoursWords: Record<Domain.ShepherdHours | "repo" | "sites", string> = {
+  work: "working hours only",
+  any: "any time",
+  repo: "the repository's hours",
+  sites: "on its work sites' hours",
+};
+
 const ShepherdHandlers = HttpApiBuilder.group(
   Api.Api,
   "shepherd",
@@ -2263,6 +2271,45 @@ const ShepherdHandlers = HttpApiBuilder.group(
         );
 
         return fix;
+      }),
+      hours: ({ params, payload }) =>
+        shepherd
+          .hours(params.id, payload.hours)
+          .pipe(
+            Effect.catchTag("ShepherdError", Effect.die),
+            Effect.flatMap(
+              logged(`set ${hoursWords[payload.hours ?? "repo"]} on`),
+            ),
+          ),
+      repoHours: Effect.fn(function* ({ params, payload }) {
+        const admin = yield* Api.CurrentAdmin;
+
+        const saved = yield* shepherd
+          .setRepoHours(`${params.owner}/${params.name}`, payload.hours)
+          .pipe(Effect.orDie);
+
+        yield* Effect.logInfo(
+          `Shepherd: ${saved.repo} is ${hoursWords[saved.hours ?? "sites"]}`,
+        ).pipe(Effect.annotateLogs({ admin: admin.name }));
+
+        return saved;
+      }),
+      pause: Effect.fn(function* ({ payload }) {
+        const admin = yield* Api.CurrentAdmin;
+        const paused = yield* shepherd.pause(payload.paused).pipe(Effect.orDie);
+
+        yield* Effect.logInfo(
+          `Shepherd: ${paused ? "paused" : "carrying on"}`,
+        ).pipe(Effect.annotateLogs({ admin: admin.name }));
+
+        // Carrying on, what waited is fixed now
+        if (!paused)
+          yield* queueFix().pipe(
+            Effect.provideService(Store, store),
+            Effect.orDie,
+          );
+
+        return { paused };
       }),
       repo: Effect.fn(function* ({ params, payload }) {
         const admin = yield* Api.CurrentAdmin;

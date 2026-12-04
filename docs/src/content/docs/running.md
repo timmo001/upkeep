@@ -1253,6 +1253,30 @@ A held fix that changed nothing, such as turning a comment down, says its
 replies once you choose Agree, change nothing. Sent back, what it took up
 comes back to the next fix with your note.
 
+### Working hours and pausing
+
+A pull request on one of your work sites (the worker's `attention.work`,
+such as `github.com/home-assistant`) waits for working time, as the worker's
+`attention.workTime` check says it, such as `dot work-time`, which knows
+your holidays too. Outside it, the pull request isn't read or fixed, and its
+state is **Outside working hours** until working time is back. Without a
+work-time check, nothing waits.
+
+A repository or a pull request can be an exception: **Working hours only**
+or **Any time**, from its row or page on the dashboard, or
+`upkeep shepherd hours`. A pull request's own hours win over its
+repository's, and those over where its work sites put it.
+
+**Pause Shepherd** at the top of its page, or `upkeep shepherd pause`, stops
+all of it: no pass reads anything and no fix starts until you carry on
+(`upkeep shepherd carry-on`). Your answers to held fixes still go through.
+
+```bash
+upkeep shepherd hours home-assistant/core#123 any
+upkeep shepherd hours timmo001/upkeep work
+upkeep shepherd answer <run> send-back --note "Keep the old name"
+```
+
 Each pass then marks read your notifications about a pull request Shepherd
 has handled: one it read since they came, with nothing trusted waiting for a
 fix and none under way. That includes ones about your own replies, and
