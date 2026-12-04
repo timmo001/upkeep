@@ -1136,6 +1136,43 @@ upkeep shepherd watch owner/name#123 --stop-on review
 upkeep shepherd reviews https://github.com/owner/name/pull/123 --json
 ```
 
+### How Shepherd fixes
+
+Trusted events waiting on a pull request queue a `shepherd-fix` run. Each
+run takes the pull request that's waited longest, one fix per pull request
+at a time; anything that comes in while it works waits for the next fix.
+The fix works in the pull request's own worktree, at its branch's tip,
+reused by each fix and cleared once the pull request is done or no fix has
+used it for a week. Branches on forks aren't fixed yet: such a pull request
+stops and says so.
+
+Code does what needs no agent first, and pushes it at once:
+
+- A conflict with the base, the base moving under a stacked pull request, or
+  a branch GitHub says is behind brings it up to date: a stack with
+  `gh stack sync`, and anything else, or a stack that won't sync, with a merge
+  commit. Open pull requests are never rebased or force-pushed otherwise.
+- A failed format check runs the repository's formatter, a mise `format`
+  task or a package `format` script.
+
+The rest goes to an agent in a copy of the session the pull request was
+pushed from: forked on this machine, or imported from the server's export
+first, and reused by later fixes. Without a session, it starts from a
+write-up of the pull request, with the first of `heal.agents`. The agent is
+told which session it's a copy of and which worktree, branch and pull request
+it's on, and never creates, switches or removes worktrees. It commits each
+fix without pushing and picks the fix's row from the table. The rules can
+only move the fix to a stricter row: 60 or more lines or 3 or more files, by
+its own commits, or a change to selectors, types, config or translation
+keys, and a row it didn't name properly counts as the strictest. Ship and
+Show push it, merging in anything pushed meanwhile rather than forcing; Ask
+and a follow-up hold it, kept by a ref under `refs/upkeep/shepherd/`.
+
+A pull request stops and waits for you when the agent says to, such as
+Copilot contradicting itself, or after three fixes in a row fail. A push to a
+pull request that others are stacked on brings each of those up to date in
+turn. `upkeep shepherd resume` starts it again.
+
 ## Jobs
 
 | Job                 | Runs             | Does                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -1162,6 +1199,7 @@ upkeep shepherd reviews https://github.com/owner/name/pull/123 --json
 | `attention`         | Every 15 minutes | Reads the open pull requests, issues and notifications that involve you, the open ones on tracked repositories and the worker's own searches, with GitHub's signals for each, for the Attention page. See [Attention](#attention).                                                                                                                                                                                                    |
 | `timeline`          | Every 15 minutes | Reads the events of each tracked repository and your own, and the timelines of your issues and pull requests elsewhere that changed, for the Activity page. Each read is conditional, so what hasn't changed costs nothing. See [Dashboard](#dashboard).                                                                                                                                                                              |
 | `catch-up`          | Weekdays 08:00   | Sorts what changed since you last caught up into areas, checking items against an area's paths or topic, and has an agent write up each section, for the Catch up page. Refresh runs it too. See [Catch up](#catch-up).                                                                                                                                                                                                               |
+| `shepherd-fix`      | On request       | Fixes what came in on one of Shepherd's pull requests, in its own worktree from a copy of the session it was pushed from, pushing what its setting lets it. See [How Shepherd fixes](#how-shepherd-fixes).                                                                                                                                                                                                                            |
 | `shepherd`          | Every 5 minutes  | Reads what happened on the pull requests Shepherd looks after, from your notifications and the App's events: failed checks, reviews, comments and conflicts, and which merged, closed or opened. See [Shepherd](#shepherd).                                                                                                                                                                                                           |
 | `attention-context` | Every 3 hours    | Asks an agent for a note on each Attention item that changed, a follow-up on groups whose items went, and what to do about your comments. A comment also queues it. See [Attention](#attention).                                                                                                                                                                                                                                      |
 | `command`           | On request       | Does one thing the dashboard asks, such as mark a notification read. A failed command shows on its run and is never healed.                                                                                                                                                                                                                                                                                                           |
