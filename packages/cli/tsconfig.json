@@ -22,5 +22,5 @@
       }
     ]
   },
-  "include": ["src", "oxlint.config.ts"]
+  "include": ["src", "oxlint.config.ts", "../worker/src/types/markdown.d.ts"]
 }

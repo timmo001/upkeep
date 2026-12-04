@@ -68,12 +68,19 @@ The TUI part puts the count of what needs you in the prompt footer, from
 `upkeep status --json`, so it matches the bar. It reads it again every minute,
 shows nothing while nothing needs you, and lists each item when clicked.
 
-## Skill
+## Skills
 
-Install it with the [Skills CLI](https://skills.sh):
+`upkeep` reads, starts and cancels Upkeep's runs. `upkeep-shepherd` drives
+[Shepherd](./running/#shepherd): what it's doing on a pull request, handing
+one over, its settings and hours, pausing it and answering a fix it holds,
+and it tells an agent not to watch or fix a pull request Shepherd looks
+after. `upkeep-shepherd-fixing` is what Shepherd's own fixing agent works
+by; the worker builds it into the agent's prompt, so it needs no install.
+
+Install them with the [Skills CLI](https://skills.sh):
 
 ```bash
-npx skills add timmo001/upkeep --skill upkeep
+npx skills add timmo001/upkeep --skill upkeep --skill upkeep-shepherd
 ```
 
 Or in Claude Code:

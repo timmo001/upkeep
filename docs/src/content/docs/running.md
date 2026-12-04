@@ -1199,6 +1199,23 @@ keys, and a row it didn't name properly counts as the strictest. Ship and
 Show push it, merging in anything pushed meanwhile rather than forcing; Ask
 and a follow-up hold it, kept by a ref under `refs/upkeep/shepherd/`.
 
+The agent works by the `upkeep-shepherd-fixing` skill in this repository's
+`skills/`, which the worker builds into its prompt: triage each item against
+the code, read every reply in a thread, and the rules for turning things
+down. A repository can add its own rules for pull requests as a `steward`
+skill, at `.claude/skills/steward/SKILL.md` with a link to it from
+`.agents/skills/steward`; the agent reads it first when it's there.
+
+```markdown
+---
+name: steward
+description: How pull requests in this repository are fixed and answered.
+---
+
+- Run `mise run check` before committing.
+- Snapshot tests are updated with `mise run test -- -u`, never by hand.
+```
+
 A pull request stops and waits for you when the agent says to, such as
 Copilot contradicting itself, or after three fixes in a row fail. A push to a
 pull request that others are stacked on brings each of those up to date in

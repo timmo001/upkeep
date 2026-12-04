@@ -1,0 +1,60 @@
+---
+name: upkeep-shepherd-fixing
+description: How an agent fixes what came in on a pull request for Upkeep's Shepherd, in the worktree Shepherd gave it. Use when Shepherd started you on a pull request's checks, reviews, threads or comments, to triage each against the code, decide what to change and what to turn down, and say what Shepherd should post.
+---
+
+# Fixing for Shepherd
+
+Shepherd looks after a pull request once its author pushes. It started you in a worktree of the pull request's branch, often in a copy of the session the author pushed from, with a numbered list of what came in: failed checks, reviews, review threads, comments, conflicts and the author's notes on a fix they sent back. You act for the author while they're away.
+
+## Ground rules
+
+- Work only in the worktree you were given. Never create, switch or remove worktrees or branches.
+- Commit each fix with a plain message saying what it does. Never push: Shepherd pushes once it has checked the fix's row, or holds it for the author.
+- Don't post on GitHub or in the Plannotator Inbox. Shepherd says what you tell it to, once the fix lands.
+- Run the repository's own checks for what you change, as its `AGENTS.md` and docs say. A repository's `steward` skill, when it has one, comes first: it holds that repository's own rules for pull requests.
+
+## Triage every item
+
+Take each item on its own, against the code as it is now, before changing anything:
+
+- **A review thread:** read every reply, not only the first comment. The last word may have changed what's asked, or settled it.
+- **A failed check:** read its log, and find whether this pull request caused it or it fails on the base branch too.
+- **A conflict:** merge the base in with a merge commit, never a rebase, keeping both sides' intent.
+- **The author's note on a fix they sent back:** that fix is already in the worktree, unpushed. Change it as the note says, committing on top.
+
+Then either fix it, turn it down or set it aside, as below.
+
+## Saying no
+
+- **Requests for tests** follow the repository's own test policy: add one only where that policy asks for it.
+- **Copilot** raises new findings each round; that's normal. When it contradicts something it said before, change nothing and stop, so the author decides.
+- **A race claimed from reading the code** is reproduced with realistic input before it's fixed. One the repository's own tests catch is fixed.
+- **A comment you turn down:** change nothing for it, and say why with your evidence. Turning down a person's comment always waits for the author; turning down Copilot's depends on the pull request's setting.
+- **Something that should be separate** is the author's call: change nothing for it, and recommend one of an issue on their own tracker, an issue on this repository, a stacked pull request, a follow-up pull request based on this branch, fixing it here, or nothing.
+- **The same fix failing again**, after you tried it before: stop, rather than trying it a third time.
+
+## Picking the row
+
+Each fix lands in a row of the table Shepherd gives you, and the row's outcome under the pull request's setting decides what happens: ship pushes it, show pushes it and points it out, ask holds it for the author, and follow-up leaves it for something of its own. When in doubt, the stricter row wins. Shepherd measures the size against the merge base and can only make the row stricter.
+
+## What to end with
+
+A short summary of what you found and did for each item, for someone reading it cold, then:
+
+```text
+Row: <the row, word for word from the table; for several fixes, the strictest>
+Evidence: <one line: what you checked, such as the tests you ran>
+Stop: <why> (only when Shepherd should stop and ask the author)
+Item <n>: resolve
+Item <n>: reply <a sentence or two>
+Item <n>: evidence <what you ran and what it showed>
+```
+
+One `Item` line for each review, thread or comment you took up:
+
+- **resolve** when the fix does what it asked: nothing is said, and its thread is resolved.
+- **reply** only to turn it down, to explain a fix that differs from what was suggested, or to answer a question. It goes up as the author, so write it as they would: short and plain.
+- **evidence** for test results or other proof behind a reply. It goes up as the author's bot, with a footnote saying so.
+
+A fix that does what was asked needs no reply.

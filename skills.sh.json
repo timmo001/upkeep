@@ -3,8 +3,13 @@
   "groupings": [
     {
       "title": "Use",
-      "description": "Read what Upkeep runs from an agent.",
-      "skills": ["upkeep"]
+      "description": "Read what Upkeep runs from an agent, and drive Shepherd on your pull requests.",
+      "skills": ["upkeep", "upkeep-shepherd"]
+    },
+    {
+      "title": "Shepherd's own",
+      "description": "What Shepherd's fixing agent works by, built into the worker; install it only to read it.",
+      "skills": ["upkeep-shepherd-fixing"]
     }
   ]
 }

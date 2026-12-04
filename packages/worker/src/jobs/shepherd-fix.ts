@@ -25,6 +25,7 @@ import * as Settings from "../settings";
 import * as PullRequests from "../shepherd/PullRequests";
 import * as Rows from "../shepherd/Rows";
 import * as Suggest from "../shepherd/Suggest";
+import { fixingSkill } from "../shepherd/Fixing";
 import * as Talk from "../shepherd/Talk";
 import * as Worktrees from "../Worktrees";
 import { AgentFailed, createSession, lastWords } from "./agent";
@@ -510,6 +511,8 @@ const promptFor = (input: {
   readonly suggested: ReadonlyArray<string>;
   readonly notes: string;
   readonly minutes: number;
+  /** The repository's own steward skill, when it has one, by its path. */
+  readonly steward: string | null;
 }) => {
   const { pr, full } = input;
 
@@ -560,20 +563,20 @@ const promptFor = (input: {
           ...input.suggested,
           "",
         ]),
-    "How to work:",
-    "- Triage each item against the code before acting on it. Read every reply in a thread, not only the first comment.",
-    "- Commit each fix here with a plain message saying what it does. Never push: Upkeep pushes once it has checked the row.",
-    "- Run the repository's own checks for what you changed, as its AGENTS.md and docs say.",
-    "- Requests for tests follow the repository's own test policy.",
-    "- New Copilot findings each round are normal. When Copilot contradicts something it said before, change nothing and stop.",
-    "- A race claimed from reading the code alone is reproduced with realistic input before it's fixed; one the repository's own tests catch is fixed.",
-    "- To turn a comment down, change nothing for it and say why, with your evidence, in your summary. Upkeep replies later.",
-    "- Something that should be separate: change nothing for it, and recommend one of an issue on the person's own tracker, an issue on this repository, a stacked pull request, a follow-up pull request based on this branch, fixing it here, or nothing.",
-    "- Don't post on GitHub or in the Plannotator Inbox: Upkeep does both.",
+    ...(input.steward === null
+      ? []
+      : [
+          `This repository has a steward skill at ${input.steward}, with its own rules for pull requests. Read it first; it comes before the rules below.`,
+          "",
+        ]),
+    "How to work, as the upkeep-shepherd-fixing skill says:",
+    "",
+    fixingSkill,
+    "",
     containers,
     input.notes,
     "",
-    `You have ${input.minutes} minutes. End with a short summary of what you found and did for each item, for a person reading it cold, then these lines:`,
+    `You have ${input.minutes} minutes. End as the skill says, with these lines after your summary:`,
     "",
     "Row: <the row the fix lands in, word for word from the table; for several fixes, the strictest>",
     "Evidence: <one line: what you checked, such as the tests you ran>",
@@ -582,6 +585,28 @@ const promptFor = (input: {
     Talk.instructions,
   ].join("\n");
 };
+
+/** Where a repository may carry its own skill for its pull requests. */
+const stewardPaths = [
+  ".claude/skills/steward/SKILL.md",
+  ".agents/skills/steward/SKILL.md",
+];
+
+/** The worktree's steward skill, by its path in it, or null without one. */
+const stewardOf = Effect.fnUntraced(function* (directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  for (const relative of stewardPaths)
+    if (
+      yield* fs
+        .exists(path.join(directory, relative))
+        .pipe(Effect.orElseSucceed(() => false))
+    )
+      return relative;
+
+  return null;
+});
 
 /** A line `Name: value` from what the agent said last. */
 const lineOf = (said: string | null, name: string) =>
@@ -830,6 +855,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     writeUp: from === "fresh" ? yield* writeUp(pr, full, options) : null,
     suggested: yield* Suggest.suggest(left, settings.heal?.decisions, opencode),
     notes: yield* Notes.prompt([pr.repo]),
+    steward: yield* stewardOf(directory),
     minutes,
   });
 
