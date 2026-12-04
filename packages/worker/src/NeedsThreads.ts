@@ -47,6 +47,13 @@ const brief = (item: Domain.NeedsThread) => {
   ].join("\n");
 };
 
+/**
+ * How a question reads, as the `interview` skill writes one: what each choice
+ * means goes above the card, and the card itself stays short.
+ */
+const asking =
+  "Write each question the way the `interview` skill does: what's being decided, then each choice under a plain heading of its own with a line or two on what it means, above the `:::question` block. In the block, keep each choice's label to a few words with nothing after it, put your recommendation only on the `Recommended:` line, the same words as its label, with the reason on a `Why:` line, and don't repeat it in the question.";
+
 /** What settles an item, for the agent to do once they've decided. */
 const settling = [
   "Look things up before you ask: `upkeep status`, `upkeep runs`, `upkeep log <run>` and `upkeep jobs`, or Upkeep's MCP tools.",
@@ -60,7 +67,8 @@ const openPrompt = (item: Domain.NeedsThread) =>
     "Upkeep has something that needs the person, and you're the agent that settles it with them in the Plannotator Inbox. Nobody asked you in a chat: you start the conversation.",
     "Load the `plannotator` and `interview` skills. Open the way `interview` says: they read it cold, away from the terminal, so say that Upkeep raised it and why, what happened, where it stands and what they can do.",
     `First list this project's threads (read_thread with no id and asked_by "anyone") for one about the same work, such as one the agent that left it already opened. If there is one, reply in it with that context instead of opening another. Otherwise start a thread named "Upkeep: ${item.entry.title.slice(0, 80)}".`,
-    "Ask one decision at a time, as `:::question` blocks with your recommendation, then end your turn. Upkeep resumes this session when they answer.",
+    "Ask one decision at a time, then end your turn. Upkeep resumes this session when they answer.",
+    asking,
     settling,
     "",
     "The item:",
@@ -72,6 +80,7 @@ const replyPrompt = [
   "The person has answered you in the Plannotator Inbox, and Upkeep resumed this session for you to carry on.",
   "Load the `plannotator` skill and read your thread for their reply.",
   "Do what they decided, reply in the same thread with what you did, and ask the next decision there if one is left, then end your turn.",
+  asking,
   settling,
 ].join(" ");
 
@@ -80,6 +89,7 @@ const backPrompt = (item: Domain.NeedsThread) =>
   [
     "The item this session settled with the person has come back, so Upkeep resumed you.",
     "Load the `plannotator` skill and post in the same thread, which Upkeep has archived: say it's back, what's new since, and what they can do, asking as before. Then end your turn.",
+    asking,
     settling,
     "",
     "The item now:",
