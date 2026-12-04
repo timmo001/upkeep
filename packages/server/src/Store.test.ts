@@ -1419,14 +1419,7 @@ test("dismissing a heal's entry or run clears what it needs", () =>
       const first = yield* needing("timmo001/a");
       const second = yield* needing("timmo001/b");
 
-      const needs = () =>
-        store
-          .inbox(0)
-          .pipe(
-            Effect.map(({ entries }) =>
-              entries.filter((entry) => entry.kind === "needs"),
-            ),
-          );
+      const needs = () => store.needsYou();
 
       const [entry] = yield* needs();
 
@@ -1482,14 +1475,7 @@ test("dismissing the latest of a job's heals keeps the entry for the ones still 
       const first = yield* needing("timmo001/a");
       const second = yield* needing("timmo001/b");
 
-      const needs = () =>
-        store
-          .inbox(0)
-          .pipe(
-            Effect.map(({ entries }) =>
-              entries.filter((entry) => entry.kind === "needs"),
-            ),
-          );
+      const needs = () => store.needsYou();
 
       yield* store.dismissRun(second);
 
@@ -1516,14 +1502,7 @@ test("a run that isn't a heal needs you when it leaves something for you", () =>
       yield* store.report(id, "desktop", { attention: true });
       yield* store.report(id, "desktop", { summary: "Held an update back" });
 
-      const needs = () =>
-        store
-          .inbox(0)
-          .pipe(
-            Effect.map(({ entries }) =>
-              entries.filter((entry) => entry.kind === "needs"),
-            ),
-          );
+      const needs = () => store.needsYou();
 
       const [entry] = yield* needs();
 
@@ -1538,9 +1517,7 @@ test("a run that isn't a heal needs you when it leaves something for you", () =>
   ));
 
 const needsEntries = Effect.gen(function* () {
-  const { entries } = yield* (yield* Store).inbox(0);
-
-  return entries.filter((entry) => entry.kind === "needs");
+  return yield* (yield* Store).needsYou();
 });
 
 test("a failure that needs you stops needing you once a later run passes", () =>
@@ -1658,14 +1635,7 @@ test("settling a job's heals clears its entry once none still needs a person", (
       const first = yield* needing("timmo001/a");
       const second = yield* needing("timmo001/b");
 
-      const needs = () =>
-        store
-          .inbox(0)
-          .pipe(
-            Effect.map(({ entries }) =>
-              entries.filter((entry) => entry.kind === "needs"),
-            ),
-          );
+      const needs = () => store.needsYou();
 
       expect((yield* store.healsNeeding("sync")).map(({ id }) => id)).toEqual([
         first,
@@ -2248,271 +2218,6 @@ test("a tag with or without its leading v is the same release", () =>
     }),
   ));
 
-test("a release's bumps across repositories land in one inbox entry", () =>
-  run(
-    Effect.gen(function* () {
-      const store = yield* Store;
-      const v1 = { repo: "timmo001/lib", tag: "v1", url: "" };
-      const v2 = { ...v1, tag: "v2", url: "https://example.com/v2" };
-
-      yield* store.recordReleases([v1]);
-      yield* store.recordReleases([v2]);
-
-      yield* store.queueRun({ job: "bump", trigger: "release", release: v2 });
-
-      const id = Option.getOrThrow(yield* store.claim(["bump"], "desktop")).id;
-
-      for (const repo of ["timmo001/a", "timmo001/b"]) {
-        yield* store.report(id, "desktop", {
-          change: {
-            repo,
-            sha: `${repo}-sha`,
-            subject: "Update timmo001/lib to v2",
-            url: "",
-            at: 1,
-          },
-        });
-      }
-
-      const { entries } = yield* store.inbox(0);
-
-      expect(entries).toHaveLength(1);
-      expect(entries[0]?.kind).toBe("release");
-      expect(entries[0]?.title).toBe("lib v2");
-      expect(entries[0]?.url).toBe(v2.url);
-      // A release is yours, and its bumps don't bring it back unread
-      expect(entries[0]?.you).toBe(true);
-      expect(entries[0]?.readAt).not.toBeNull();
-      expect(entries[0]?.items.map((item) => item.repo)).toEqual([
-        "timmo001/a",
-        "timmo001/b",
-      ]);
-    }),
-  ));
-
-test("every version of the same update shares one inbox entry", () =>
-  run(
-    Effect.gen(function* () {
-      const store = yield* Store;
-
-      const update = (sha: string, subject: string) => ({
-        repo: "timmo001/a",
-        sha,
-        subject,
-        url: "",
-        at: 1,
-        group: `update:${subject}`,
-        title: subject,
-        kind: "update" as const,
-        routine: true,
-      });
-
-      yield* store.seen([
-        update("a1", "Update Upkeep to 0.7.1 (#3)"),
-        update("a2", "Update Upkeep to 0.7.2"),
-        update("a3", "Update timmo001/checks digest to c0562b3"),
-        update("a4", "Update timmo001/checks digest to 130f993"),
-        update("a5", "Update github actions"),
-        update(
-          "a6",
-          "Update @timmo001/ui to 0.26.0, @timmo001/tokens to 0.26.0",
-        ),
-        update(
-          "a7",
-          "Update @timmo001/ui to 0.27.0, @timmo001/tokens to 0.27.0",
-        ),
-      ]);
-
-      const { entries } = yield* store.inbox(0);
-
-      expect(
-        entries
-          .map((entry) => [entry.title, entry.items.length])
-          .toSorted(([a], [b]) => String(a).localeCompare(String(b))),
-      ).toEqual([
-        ["Update @timmo001/ui, @timmo001/tokens", 2],
-        ["Update github actions", 1],
-        ["Update timmo001/checks", 2],
-        ["Update Upkeep", 2],
-      ]);
-    }),
-  ));
-
-test("a read update is placed by what joins it, an unread one by all of it", () =>
-  run(
-    Effect.gen(function* () {
-      const store = yield* Store;
-
-      const update = (sha: string, subject: string, routine: boolean) => ({
-        repo: "timmo001/a",
-        sha,
-        subject,
-        url: "",
-        at: 1,
-        group: `update:${subject}`,
-        title: subject,
-        kind: "update" as const,
-        routine,
-      });
-
-      const routine = Effect.map(
-        store.inbox(0),
-        ({ entries }) => entries[0]?.routine,
-      );
-
-      yield* store.seen([update("a1", "Update lit to 3.3.0", false)]);
-      yield* store.seen([update("a2", "Update lit to 3.3.1", true)]);
-
-      expect(yield* routine).toBe(false);
-
-      yield* store.markRead(undefined);
-      yield* store.seen([update("a3", "Update lit to 3.3.2", true)]);
-
-      expect(yield* routine).toBe(true);
-    }),
-  ));
-
-test("a move holds for later versions, and wins over a repository rule", () =>
-  run(
-    Effect.gen(function* () {
-      const store = yield* Store;
-
-      const update = (repo: string, sha: string, subject: string) => ({
-        repo,
-        sha,
-        subject,
-        url: "",
-        at: 1,
-        group: `update:${subject}`,
-        title: subject,
-        kind: "update" as const,
-        routine: true,
-      });
-
-      const placing = Effect.gen(function* () {
-        const { entries } = yield* store.inbox(0);
-
-        return entries
-          .map((entry) => [entry.title, entry.routine, entry.placedBy])
-          .toSorted(([a], [b]) => String(a).localeCompare(String(b)));
-      });
-
-      yield* store.seen([
-        update("timmo001/a", "a1", "Update effect to 4.1.1"),
-        update("timmo001/b", "b1", "Update lit to 3.3.0"),
-      ]);
-
-      const effect = (yield* store.inbox(0)).entries.find(
-        (entry) => entry.title === "Update effect",
-      );
-
-      yield* store.place(effect?.id ?? "", false);
-      yield* store.seen([update("timmo001/a", "a2", "Update effect to 4.1.2")]);
-      yield* store.rule("Timmo001/A", true);
-      yield* store.rule("timmo001/b", false);
-
-      expect(yield* placing).toEqual([
-        ["Update effect", false, "you"],
-        ["Update lit", false, "repository"],
-      ]);
-      expect((yield* store.rules()).map((rule) => rule.repo)).toEqual([
-        "timmo001/a",
-        "timmo001/b",
-      ]);
-
-      yield* store.place(effect?.id ?? "", null);
-      yield* store.rule("timmo001/b", null);
-
-      expect(yield* placing).toEqual([
-        ["Update effect", true, "repository"],
-        ["Update lit", true, "upkeep"],
-      ]);
-    }),
-  ));
-
-test("a run's commit replaces the same commit the watch job found", () =>
-  run(
-    Effect.gen(function* () {
-      const store = yield* Store;
-      const commit = { repo: "timmo001/a", sha: "abc", url: "", at: 1 };
-
-      expect(
-        yield* store.seen([
-          {
-            ...commit,
-            subject: "Update hk",
-            group: "you:timmo001/a:2026-11-04",
-            title: "Your commits to a",
-            kind: "commit",
-            you: true,
-          },
-        ]),
-      ).toBe(1);
-      expect(
-        yield* store.known([
-          { repo: "Timmo001/A", sha: "abc" },
-          { repo: "timmo001/a", sha: "def" },
-        ]),
-      ).toEqual([{ repo: "Timmo001/A", sha: "abc" }]);
-
-      yield* store.queueRun({ job: "drift", trigger: "manual", release: null });
-
-      const id = Option.getOrThrow(yield* store.claim(["drift"], "desktop")).id;
-
-      yield* store.report(id, "desktop", {
-        change: { ...commit, subject: "Update jdx/hk to v1" },
-      });
-
-      const { entries } = yield* store.inbox(0);
-
-      expect(entries.map((entry) => [entry.kind, entry.routine])).toEqual([
-        ["drift", true],
-      ]);
-    }),
-  ));
-
-test("your own commits start read, and stay read as more of yours join", () =>
-  run(
-    Effect.gen(function* () {
-      const store = yield* Store;
-
-      const yours = (sha: string, at: number) => ({
-        repo: "timmo001/a",
-        sha,
-        url: "",
-        at,
-        subject: `Change ${sha}`,
-        group: "you:timmo001/a:2026-11-07",
-        title: "Your commits to a",
-        kind: "commit" as const,
-        you: true,
-      });
-
-      yield* store.seen([
-        yours("abc", 1),
-        {
-          repo: "timmo001/b",
-          sha: "def",
-          url: "",
-          at: 2,
-          subject: "Someone else's change",
-        },
-      ]);
-      yield* store.seen([yours("ghi", 3)]);
-
-      const { entries } = yield* store.inbox(0);
-
-      expect(
-        Object.fromEntries(
-          entries.map((entry) => [entry.title, entry.readAt !== null]),
-        ),
-      ).toEqual({
-        "Someone else's change": false,
-        "Your commits to a": true,
-      });
-    }),
-  ));
-
 test("a held release keeps the latest per repository until it's taken", () =>
   run(
     Effect.gen(function* () {
@@ -2545,20 +2250,15 @@ test("parking needs a person until the job is unparked", () =>
       yield* store.park("bump", "It keeps failing", null);
       yield* store.park("bump", "It keeps failing", null);
 
-      const [parked] = (yield* store.inbox(0)).entries;
+      const [parked] = yield* store.needsYou();
 
       expect(parked?.kind).toBe("needs");
       expect(parked?.count).toBe(2);
       expect(parked?.job).toBe("bump");
 
-      yield* store.markRead(undefined);
-
-      // Read and old, it still needs you
-      expect((yield* store.inbox(Date.now() + 1)).entries.length).toBe(1);
-
       yield* store.unpark("bump");
 
-      expect((yield* store.inbox(0)).entries).toEqual([]);
+      expect(yield* store.needsYou()).toEqual([]);
     }),
   ));
 
@@ -2620,7 +2320,7 @@ test("a permission prompt needs you once, until it's answered", () =>
         resources: ["rm -rf dist"],
       });
 
-      const titles = Effect.map(store.inbox(0), ({ entries }) =>
+      const titles = Effect.map(store.needsYou(), (entries) =>
         entries.map((entry) => `${entry.title}: ${entry.detail}`),
       );
 
@@ -2628,7 +2328,7 @@ test("a permission prompt needs you once, until it's answered", () =>
       yield* store.putPrompts("desk", [prompt("per_1"), prompt("per_2")]);
       yield* store.putPrompts("laptop", [prompt("per_3")]);
 
-      const entries = (yield* store.inbox(0)).entries;
+      const entries = yield* store.needsYou();
 
       expect(entries.map((entry) => entry.count)).toEqual([1, 1, 1]);
       expect(yield* titles).toContain(
@@ -2647,7 +2347,7 @@ test("a permission prompt needs you once, until it's answered", () =>
       yield* store.dismiss(desk?.id ?? "");
       yield* store.putPrompts("desk", [prompt("per_1"), prompt("per_2")]);
 
-      expect((yield* store.inbox(0)).entries.length).toBe(2);
+      expect((yield* store.needsYou()).length).toBe(2);
 
       yield* store.putPrompts("desk", []);
 

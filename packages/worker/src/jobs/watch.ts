@@ -1,18 +1,15 @@
 /**
  * The watch job: read the commits on each tracked repository's default branch
- * from the last 48 hours and add the ones the inbox doesn't have yet, so it
+ * from the last 48 hours for the Activity page, which keeps each once, so it
  * shows what happened outside Upkeep's own runs. A branch that hasn't moved
  * since the last run isn't listed again, and READMEs are read conditionally,
- * so an unchanged repository costs no rate limit. Renovate's and Dependabot's
- * commits are dependency updates, grouped by update across repositories; the
- * rest are grouped by repository and day. A commit is routine when it only
- * moves versions, lockfiles, pins or tool versions. It also reads each
+ * so an unchanged repository costs no rate limit. It also reads each
  * repository's title from its README, and, when the worker opts in with its
- * `names` setting, the names to show them by, for the dashboard. The commits
- * it reads go to the Activity page too.
+ * `names` setting, the names to show them by, for the dashboard. `routine`,
+ * whether a commit only moves versions, lockfiles, pins or tool versions, is
+ * here for the commits runs push.
  */
 import { Api } from "@timmo001/effect-gh";
-import type { Api as UpkeepApi, Domain } from "@upkeep/api";
 import { Clock, Effect, Schema } from "effect";
 import { reason } from "../Failure";
 import * as GitHubApp from "../GitHubApp";
@@ -21,7 +18,7 @@ import * as Names from "../Names";
 import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 
-/** How far back each run looks; commits the inbox has are skipped. */
+/** How far back each run looks; Activity skips commits it has. */
 const lookbackHours = 48;
 
 const Commit = Schema.Struct({
@@ -34,8 +31,6 @@ const Commit = Schema.Struct({
   author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
   parents: Schema.Array(Schema.Struct({ sha: Schema.String })),
 });
-
-type Commit = typeof Commit.Type;
 
 export const CommitFiles = Schema.Struct({
   files: Schema.Array(
@@ -125,56 +120,6 @@ export const routine = (files: ReadonlyArray<Touched>, bot = false) =>
       versionLine.some((pattern) => pattern.test(line)),
     );
   });
-
-const bots = /\[bot\]$|^(renovate|dependabot)$/i;
-
-/** A subject without its pull request number, so the same update matches. */
-const withoutNumber = (subject: string) => subject.replace(/\s*\(#\d+\)$/, "");
-
-/** Where a commit goes in the inbox, from who made it and when. */
-export const place = (
-  repo: string,
-  commit: Commit,
-  touched: ReadonlyArray<Touched>,
-  you: string,
-): Domain.Change => {
-  const subject = commit.commit.message.split("\n")[0] ?? commit.sha;
-  const login = commit.author?.login ?? "";
-  const at = Date.parse(commit.commit.committer?.date ?? "") || 0;
-  const name = repo.split("/").at(-1) ?? repo;
-  const day = new Date(at).toISOString().slice(0, 10);
-  const bot = bots.test(login);
-
-  const base = {
-    repo,
-    sha: commit.sha,
-    subject,
-    url: commit.html_url,
-    at,
-    routine: routine(touched, bot),
-  };
-
-  if (bot) {
-    const update = withoutNumber(subject);
-
-    return {
-      ...base,
-      group: `update:${update}`,
-      title: update,
-      kind: "update",
-    };
-  }
-
-  const yours = login.toLowerCase() === you.toLowerCase();
-
-  return {
-    ...base,
-    group: `${yours ? "you" : "commit"}:${repo.toLowerCase()}:${day}`,
-    title: yours ? `Your commits to ${name}` : `Commits to ${name}`,
-    kind: "commit",
-    you: yours,
-  };
-};
 
 /** One repository's commits since `since`, leaving out merge commits. */
 const commitsOf = (repo: string, since: string) =>
@@ -302,43 +247,8 @@ export const watch = Effect.fnUntraced(function* () {
     { concurrency: 4 },
   )).flat();
 
-  const known = new Set(
-    (yield* reporter.known(
-      found.map(({ repo, commit }) => ({ repo, sha: commit.sha })),
-    )).map(
-      (ref: UpkeepApi.CommitRef) => `${ref.repo.toLowerCase()}@${ref.sha}`,
-    ),
-  );
-
-  const fresh = found.filter(
-    ({ repo, commit }) => !known.has(`${repo.toLowerCase()}@${commit.sha}`),
-  );
-
-  // Only new commits are read in full, for the files they touched. One that
-  // can't be read leaves its repository to be listed again next run.
-  const changes = yield* Effect.forEach(
-    fresh,
-    ({ repo, commit }) =>
-      Api.json(
-        { endpoint: `repos/${repo}/commits/${commit.sha}`, method: "GET" },
-        CommitFiles,
-      ).pipe(
-        Effect.map(({ files }) => place(repo, commit, files, login)),
-        Effect.catchCause((cause) =>
-          RunLog.warn(
-            `${repo}: couldn't read ${commit.sha.slice(0, 7)}: ${reason(cause)}`,
-          ).pipe(Effect.andThen(kept.forget(headOf(repo))), Effect.as(null)),
-        ),
-      ),
-    { concurrency: 4 },
-  );
-
-  const added = yield* reporter.seen(
-    changes.filter((change) => change !== null),
-  );
-
-  // The Activity page lists them too, each once however often it's sent
-  yield* reporter.timeline(
+  // The Activity page lists each once, however often it's sent
+  const added = yield* reporter.timeline(
     login,
     found.map(({ repo, commit }) => ({
       id: `commit:${repo.toLowerCase()}@${commit.sha}`,
@@ -366,7 +276,7 @@ export const watch = Effect.fnUntraced(function* () {
   if (names.length > 0) yield* reporter.names(names);
 
   yield* summary(
-    `Added ${added} of ${found.length} commits to the inbox${failed.length > 0 ? `, couldn't read ${failed.length} repositories` : ""}`,
+    `Added ${added} of ${found.length} commits to Activity${failed.length > 0 ? `, couldn't read ${failed.length} repositories` : ""}`,
   );
 
   // One repository GitHub won't answer for is left for the next run; none

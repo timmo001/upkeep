@@ -1315,8 +1315,8 @@ const counted = (parts: ReadonlyArray<string | null>) =>
   parts.filter((part) => part !== null).join(", ");
 
 /**
- * Upkeep's one status: what needs you (inbox entries that need a person,
- * such as a heal that asked or a parked job, skill changes waiting for
+ * Upkeep's one status: what needs you (each item that needs a person, such
+ * as a heal that asked or a parked job, skill changes waiting for
  * approval and releases suggested), the parked jobs and the live workers.
  */
 export const status = Effect.fn("status")(function* () {
@@ -1325,7 +1325,7 @@ export const status = Effect.fn("status")(function* () {
   const live = yield* liveWorkers();
   const workers = live.map((worker) => worker.worker);
   const parked = [...(yield* store.parked()).keys()].toSorted();
-  const inbox = yield* store.inbox(now - Api.inboxDays * 86_400_000);
+  const needing = yield* store.needsYou();
 
   // A worker that only keeps its own machine current, or takes only some
   // jobs, leaves the rest to others, so with none of those live the scheduled
@@ -1349,19 +1349,17 @@ export const status = Effect.fn("status")(function* () {
           ? `no live worker runs ${unrun.length === 1 ? (unrun[0] ?? "") : `${unrun.slice(0, -1).join(", ")} or ${unrun.at(-1) ?? ""}`}`
           : null;
 
-  const entries: ReadonlyArray<Domain.NeedsYou> = inbox.entries
-    .filter((entry) => entry.kind === "needs")
-    .map((entry) => ({
-      kind: "needs",
-      title: entry.title,
-      path:
-        entry.run !== null
-          ? `runs/${encodeURIComponent(entry.run)}`
-          : entry.job !== null
-            ? `jobs/${encodeURIComponent(entry.job)}`
-            : "",
-      at: entry.lastAt,
-    }));
+  const entries: ReadonlyArray<Domain.NeedsYou> = needing.map((entry) => ({
+    kind: "needs",
+    title: entry.title,
+    path:
+      entry.run !== null
+        ? `runs/${encodeURIComponent(entry.run)}`
+        : entry.job !== null
+          ? `jobs/${encodeURIComponent(entry.job)}`
+          : "",
+    at: entry.lastAt,
+  }));
 
   // A note an agent flagged as out of date waits for you to keep or drop it
   const staleNotes: ReadonlyArray<Domain.NeedsYou> = (yield* store.notes(true))
@@ -1850,24 +1848,11 @@ const WorkHandlers = HttpApiBuilder.group(
       titles: ({ payload }) =>
         store.setTitles(payload.titles).pipe(Effect.orDie),
       names: ({ payload }) => store.setNames(payload.names).pipe(Effect.orDie),
-      known: ({ payload }) =>
-        store.known(payload.commits).pipe(
-          Effect.map((known) => ({ known })),
-          Effect.orDie,
-        ),
-      seen: Effect.fn(function* ({ payload }) {
-        const worker = yield* Api.CurrentWorker;
-
-        const added = yield* store.seen(payload.commits).pipe(Effect.orDie);
-
-        if (added > 0) {
-          yield* Effect.logInfo(`Added ${added} commits to the inbox`).pipe(
-            Effect.annotateLogs({ worker: worker.name }),
-          );
-        }
-
-        return { added };
-      }),
+      // The inbox's What changed is gone. A worker not yet updated, such as
+      // one installed from a release, still asks: every commit reads as
+      // known, so its watch job reads no more of them, and none is added.
+      known: ({ payload }) => Effect.succeed({ known: payload.commits }),
+      seen: () => Effect.succeed({ added: 0 }),
       timeline: ({ payload }) =>
         store.recordTimeline(payload.login, payload.items).pipe(
           Effect.map((added) => ({ added })),

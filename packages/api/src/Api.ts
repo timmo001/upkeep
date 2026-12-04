@@ -1457,7 +1457,10 @@ export class WorkGroup extends HttpApiGroup.make("work")
       }),
       success: HttpApiSchema.NoContent,
     }),
-    /** Which of these commits the inbox already has, for the watch job. */
+    /**
+     * Which of these commits the inbox has, for a watch job from before its
+     * What changed was dropped: every one, so it reads no more of them.
+     */
     HttpApiEndpoint.post("known", "/inbox/known", {
       payload: Schema.Struct({
         commits: Schema.Array(CommitRef).pipe(
@@ -1467,8 +1470,8 @@ export class WorkGroup extends HttpApiGroup.make("work")
       success: Schema.Struct({ known: Schema.Array(CommitRef) }),
     }),
     /**
-     * Commits the watch job found, made outside Upkeep's own runs. One the
-     * inbox already has is skipped. `added` is how many were new.
+     * Commits a watch job from before the inbox's What changed was dropped
+     * found. None is kept, so `added` is always 0.
      */
     HttpApiEndpoint.post("seen", "/inbox/seen", {
       payload: Schema.Struct({

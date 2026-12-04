@@ -2021,9 +2021,6 @@ const firstLookHours = 24;
 /** How far back the page's history of what went reaches. */
 const goneDays = 7;
 
-/** How far back the inbox is filled from runs the first time it starts. */
-const backfillHours = 48;
-
 const jobName = (id: string) =>
   Catalogue.jobs.find((job) => job.id === id)?.name ?? id;
 
@@ -2593,35 +2590,12 @@ export class Store extends Context.Service<
     recordReleases(
       releases: ReadonlyArray<Domain.Release>,
     ): Effect.Effect<ReadonlyArray<Domain.Release>, StoreError>;
-    /**
-     * The inbox: entries unread or changed since `since`, newest first,
-     * leaving out dismissed ones.
-     */
-    inbox(since: number): Effect.Effect<Domain.Inbox, StoreError>;
-    /** Mark entries read, or every unread one when `ids` is undefined. */
-    markRead(
-      ids: ReadonlyArray<string> | undefined,
-    ): Effect.Effect<void, StoreError>;
-    /** Dismiss an entry until something new joins it. */
+    /** What needs you, newest first, until each is settled or dismissed. */
+    needsYou(): Effect.Effect<ReadonlyArray<Domain.Entry>, StoreError>;
+    /** Dismiss what needs you until it comes up again. */
     dismiss(
       id: string,
     ): Effect.Effect<Domain.Entry, Api.EntryNotFound | StoreError>;
-    /**
-     * Move an entry to the version bumps or to what's worth reading, by its
-     * key, or hand it back to Upkeep's call with `null`. Something that needs
-     * a person stays where it is.
-     */
-    place(
-      id: string,
-      routine: boolean | null,
-    ): Effect.Effect<Domain.Entry, Api.EntryNotFound | StoreError>;
-    /** Every repository rule for the inbox. */
-    rules(): Effect.Effect<ReadonlyArray<Domain.InboxRule>, StoreError>;
-    /** Set a repository's inbox rule, or drop it with `null`. */
-    rule(
-      repo: string,
-      routine: boolean | null,
-    ): Effect.Effect<void, StoreError>;
     /**
      * Clear what a run left for a person: its attention, and the entry that
      * raised it, while it's still about this run.
@@ -2681,17 +2655,6 @@ export class Store extends Context.Service<
       ids: ReadonlyArray<string>,
       by: string,
     ): Effect.Effect<void, StoreError>;
-    /** Which of these commits are already in the inbox. */
-    known(
-      commits: ReadonlyArray<Api.CommitRef>,
-    ): Effect.Effect<ReadonlyArray<Api.CommitRef>, StoreError>;
-    /**
-     * Add commits found outside Upkeep's runs to the inbox, skipping ones it
-     * has. Returns how many were added.
-     */
-    seen(
-      commits: ReadonlyArray<Domain.Change>,
-    ): Effect.Effect<number, StoreError>;
     /** Raise or update an entry that needs a person. */
     needs(needs: Needs): Effect.Effect<void, StoreError>;
     /** Settle an entry that needed a person, so it leaves the inbox. */
@@ -3664,12 +3627,6 @@ export class Store extends Context.Service<
           })}
           WHERE id = ${id}
         `.pipe(Effect.mapError(storeError));
-
-        if (update.change !== undefined) {
-          yield* placeChange(update.change, current).pipe(
-            Effect.mapError(storeError),
-          );
-        }
 
         // A heal that leaves something for a person needs them, unless it
         // parked the job, which raises its own entry.
@@ -5713,23 +5670,6 @@ export class Store extends Context.Service<
           if (previous === undefined) continue;
 
           changed.push(release);
-
-          // A release of a repository you own is yours, so it starts read
-          yield* upsertEntry(
-            {
-              key: Entries.releaseKey(release),
-              kind: "release",
-              title: Entries.releaseTitle(release),
-              detail: null,
-              url: release.url,
-              job: null,
-              run: null,
-              routine: false,
-              you: true,
-              at: now,
-            },
-            false,
-          );
         }
 
         return changed;
@@ -5807,71 +5747,6 @@ export class Store extends Context.Service<
       }
 
       return id;
-    });
-
-    /**
-     * Put a commit in the inbox. A run's own commit takes the place of the
-     * same commit the watch job found first; one from the watch job is
-     * skipped when the inbox has it. Returns whether it was added.
-     */
-    const placeChange = Effect.fnUntraced(function* (
-      change: Domain.Change,
-      from: Domain.Run | null,
-    ) {
-      const existing = yield* sql<{ entryId: string }>`
-        SELECT entry_id FROM entry_items
-        WHERE repo = ${change.repo} AND sha = ${change.sha}
-      `;
-
-      if (existing.length > 0) {
-        if (from === null) return false;
-
-        yield* sql`
-          DELETE FROM entry_items WHERE repo = ${change.repo} AND sha = ${change.sha}
-        `;
-        yield* sql`
-          DELETE FROM entries
-          WHERE ${sql.in(
-            "id",
-            existing.map((row) => row.entryId),
-          )}
-            AND kind IN ('commit', 'update')
-            AND NOT EXISTS (
-              SELECT 1 FROM entry_items WHERE entry_id = entries.id
-            )
-        `;
-      }
-
-      const place = Entries.placement(change, from);
-
-      const id = yield* upsertEntry(
-        {
-          key: place.key,
-          kind: place.kind,
-          title: place.title,
-          detail: null,
-          url: null,
-          job: null,
-          run: from?.id ?? null,
-          routine: place.routine,
-          you: place.you,
-          at: change.at,
-        },
-        false,
-      );
-
-      yield* sql`
-        INSERT INTO entry_items ${sql.insert({
-          entryId: id,
-          repo: change.repo,
-          sha: change.sha,
-          text: place.text,
-          url: change.url,
-          at: change.at,
-        })}
-      `;
-
-      return true;
     });
 
     const needs = Effect.fn("Store.needs")(function* (raised: Needs) {
@@ -6093,10 +5968,10 @@ export class Store extends Context.Service<
     `;
 
     // What needs you stays until it's dealt with, however long ago it came
-    // up or whether it was read. An entry for a run whose agent left work for
-    // you gets the agent's session, which can ask you in the Inbox.
-    const inbox = Effect.fn("Store.inbox")(function* (since: number) {
-      const entries = yield* selectEntries(sql`
+    // up. An entry for a run whose agent left work for you gets the agent's
+    // session, which can ask you in the Inbox.
+    const needsYou = Effect.fn("Store.needsYou")(function* () {
+      return yield* selectEntries(sql`
         SELECT
           entries.id, entries.key, entries.kind, entries.title,
           entries.detail, entries.url, entries.job, entries.run,
@@ -6116,16 +5991,10 @@ export class Store extends Context.Service<
           AND asker.heal_session IS NOT NULL
           AND asker.heal_directory IS NOT NULL
           AND asker.worker IS NOT NULL
-        WHERE entries.dismissed_at IS NULL
-          AND (
-            entries.last_at >= ${since} OR entries.read_at IS NULL
-            OR entries.kind = 'needs'
-          )
+        WHERE entries.kind = 'needs' AND entries.dismissed_at IS NULL
         ORDER BY entries.last_at DESC, entries.id DESC
         LIMIT 500
       `);
-
-      return { since, entries };
     }, Effect.mapError(storeError));
 
     // Each Needs you item gets one thread, kept by the first worker to take
@@ -6240,25 +6109,6 @@ export class Store extends Context.Service<
       if (updated.length === 0) return yield* new Api.EntryNotFound({ id });
     });
 
-    const markRead = Effect.fn("Store.markRead")(function* (
-      ids: ReadonlyArray<string> | undefined,
-    ) {
-      const now = yield* Clock.currentTimeMillis;
-
-      if (ids === undefined) {
-        yield* sql`UPDATE entries SET read_at = ${now} WHERE read_at IS NULL`;
-
-        return;
-      }
-
-      if (ids.length === 0) return;
-
-      yield* sql`
-        UPDATE entries SET read_at = ${now}
-        WHERE read_at IS NULL AND ${sql.in("id", ids)}
-      `;
-    }, Effect.mapError(storeError));
-
     const dismiss = Effect.fn("Store.dismiss")(
       function* (id: string) {
         const now = yield* Clock.currentTimeMillis;
@@ -6302,74 +6152,6 @@ export class Store extends Context.Service<
       sql.withTransaction,
       Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
     );
-
-    const place = Effect.fn("Store.place")(
-      function* (id: string, routine: boolean | null) {
-        const [row] = yield* sql<{ key: string; kind: string }>`
-          SELECT key, kind FROM entries WHERE id = ${id}
-        `;
-
-        if (row === undefined) return yield* new Api.EntryNotFound({ id });
-
-        if (row.kind !== "needs") {
-          yield* routine === null
-            ? sql`DELETE FROM entry_moves WHERE key = ${row.key}`
-            : sql`
-                INSERT INTO entry_moves ${sql.insert({
-                  key: row.key,
-                  routine: routine ? 1 : 0,
-                  at: yield* Clock.currentTimeMillis,
-                })}
-                ON CONFLICT (key) DO UPDATE
-                SET routine = excluded.routine, at = excluded.at
-              `;
-        }
-
-        const [entry] = yield* selectEntries(sql`
-          SELECT
-            id, key, kind, title, detail, url, job, run, routine, you, count,
-            first_at, last_at, read_at, session,
-            (SELECT runs.job FROM runs WHERE runs.id = entries.run) AS run_job
-          FROM entries
-          WHERE id = ${id}
-        `).pipe(Effect.mapError(storeError));
-
-        if (entry === undefined) return yield* new Api.EntryNotFound({ id });
-
-        return entry;
-      },
-      sql.withTransaction,
-      Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
-    );
-
-    const rules = Effect.fn("Store.rules")(function* () {
-      const rows = yield* ruleRows;
-
-      return rows.map((rule): Domain.InboxRule => ({
-        repo: rule.place,
-        routine: rule.routine !== 0,
-        at: rule.at,
-      }));
-    }, Effect.mapError(storeError));
-
-    const rule = Effect.fn("Store.rule")(function* (
-      repo: string,
-      routine: boolean | null,
-    ) {
-      const key = repo.toLowerCase();
-
-      yield* routine === null
-        ? sql`DELETE FROM inbox_rules WHERE repo = ${key}`
-        : sql`
-            INSERT INTO inbox_rules ${sql.insert({
-              repo: key,
-              routine: routine ? 1 : 0,
-              at: yield* Clock.currentTimeMillis,
-            })}
-            ON CONFLICT (repo) DO UPDATE
-            SET routine = excluded.routine, at = excluded.at
-          `;
-    }, Effect.mapError(storeError));
 
     const dismissRun = Effect.fn("Store.dismissRun")(
       function* (id: string) {
@@ -6454,42 +6236,6 @@ export class Store extends Context.Service<
       },
       sql.withTransaction,
       Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
-    );
-
-    const known = Effect.fn("Store.known")(function* (
-      commits: ReadonlyArray<Api.CommitRef>,
-    ) {
-      if (commits.length === 0) return [];
-
-      const rows = yield* sql<{ repo: string; sha: string }>`
-        SELECT repo, sha FROM entry_items
-        WHERE ${sql.in(
-          "sha",
-          commits.map((commit) => commit.sha),
-        )}
-      `;
-
-      const found = new Set(
-        rows.map((row) => `${row.repo.toLowerCase()}@${row.sha}`),
-      );
-
-      return commits.filter((commit) =>
-        found.has(`${commit.repo.toLowerCase()}@${commit.sha}`),
-      );
-    }, Effect.mapError(storeError));
-
-    const seen = Effect.fn("Store.seen")(
-      function* (commits: ReadonlyArray<Domain.Change>) {
-        let added = 0;
-
-        for (const commit of commits) {
-          if (yield* placeChange(commit, null)) added += 1;
-        }
-
-        return added;
-      },
-      sql.withTransaction,
-      Effect.mapError(storeError),
     );
 
     const pruneInbox = Effect.fn("Store.pruneInbox")(function* (
@@ -7067,35 +6813,6 @@ export class Store extends Context.Service<
       return rows.length;
     }, Effect.mapError(storeError));
 
-    /**
-     * Fill an empty inbox from the commits runs pushed in the last
-     * `backfillHours`, so it starts with what happened lately. The watch
-     * job fills in the commits made outside Upkeep.
-     */
-    const backfill = Effect.gen(function* () {
-      const [count] = yield* sql<{ count: number }>`
-        SELECT count(*) AS count FROM entries
-      `;
-
-      if ((count?.count ?? 0) > 0) return;
-
-      const now = yield* Clock.currentTimeMillis;
-
-      const pushed = yield* selectRuns(sql`
-        SELECT * FROM runs
-        WHERE queued_at >= ${now - backfillHours * 3_600_000} AND changes != '[]'
-        ORDER BY queued_at, id
-      `);
-
-      for (const from of pushed) {
-        for (const change of from.changes) yield* placeChange(change, from);
-      }
-
-      if (pushed.length > 0) {
-        yield* Effect.logInfo(`Filled the inbox from ${pushed.length} runs`);
-      }
-    }).pipe(sql.withTransaction, Effect.mapError(storeError));
-
     const selectRepos = (
       statement: Effect.Effect<ReadonlyArray<unknown>, unknown>,
     ) => statement.pipe(Effect.flatMap(decodeRepos));
@@ -7229,7 +6946,26 @@ export class Store extends Context.Service<
       yield* sql`VACUUM INTO ${path}`;
     }, Effect.mapError(storeError));
 
-    yield* backfill.pipe(Effect.catchCause(Effect.logError));
+    // The inbox's What changed is gone, so only what needs you is kept. A
+    // cleanup rather than a migration, so it can't come before one in flight.
+    yield* Effect.gen(function* () {
+      const dropped = yield* sql`
+        DELETE FROM entries WHERE kind != 'needs' RETURNING id
+      `;
+
+      yield* sql`
+        DELETE FROM entry_items
+        WHERE entry_id NOT IN (SELECT id FROM entries)
+      `;
+      yield* sql`DELETE FROM entry_moves`;
+      yield* sql`DELETE FROM inbox_rules`;
+
+      if (dropped.length > 0) {
+        yield* Effect.logInfo(
+          `Dropped ${dropped.length} inbox entries of what changed`,
+        );
+      }
+    }).pipe(sql.withTransaction, Effect.catchCause(Effect.logError));
 
     // A change goes out once its write has succeeded, so whoever hears of it
     // reads what was written. A reader that falls behind loses the oldest.
@@ -7401,12 +7137,8 @@ export class Store extends Context.Service<
         ),
         recordReleases,
       ),
-      inbox,
-      markRead: announce(touches("inbox"), markRead),
+      needsYou,
       dismiss: announce(touches("inbox"), dismiss),
-      place: announce(touches("inbox"), place),
-      rules,
-      rule: announce(touches("inbox"), rule),
       dismissRun: announce(touchesRun("runs", "inbox"), dismissRun),
       healsNeeding,
       settleHeals: announce(
@@ -7422,8 +7154,6 @@ export class Store extends Context.Service<
         ({ args: [ids] }) => (ids.length === 0 ? [] : [{ topic: "runs" }]),
         settleRuns,
       ),
-      known,
-      seen: announce(touches("inbox"), seen),
       needs: announce(touches("inbox"), needs),
       settle: announce(touches("inbox"), settle),
       putPrompts: announce(touches("inbox"), putPrompts),

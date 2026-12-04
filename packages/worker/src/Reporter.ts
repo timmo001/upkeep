@@ -71,10 +71,6 @@ export class Reporter extends Context.Service<
     readonly repos: (
       job?: Domain.JobId,
     ) => Effect.Effect<ReadonlyArray<string>, unknown>;
-    /** Which of these commits the inbox already has. */
-    readonly known: (
-      commits: ReadonlyArray<Api.CommitRef>,
-    ) => Effect.Effect<ReadonlyArray<Api.CommitRef>, unknown>;
     /** Record tracked repositories' titles. */
     readonly titles: (
       titles: ReadonlyArray<Api.RepoTitle>,
@@ -83,10 +79,6 @@ export class Reporter extends Context.Service<
     readonly names: (
       names: ReadonlyArray<Api.RepoLabel>,
     ) => Effect.Effect<void, unknown>;
-    /** Add commits found outside Upkeep's runs to the inbox. Returns how many were new. */
-    readonly seen: (
-      commits: ReadonlyArray<Domain.Change>,
-    ) => Effect.Effect<number, unknown>;
     /**
      * Keep what happened on GitHub for the Activity page, read as `login`.
      * Returns how many items were new.
@@ -275,19 +267,6 @@ export class Reporter extends Context.Service<
           repos: narrowTo(repo, (job) =>
             client.work.repos({ query: job === undefined ? {} : { job } }),
           ),
-          known: Effect.fnUntraced(function* (commits) {
-            const known: Array<Api.CommitRef> = [];
-
-            for (const batch of Arr.chunksOf(commits, Api.maxCommits)) {
-              const result = yield* client.work.known({
-                payload: { commits: batch },
-              });
-
-              known.push(...result.known);
-            }
-
-            return known;
-          }),
           titles: Effect.fnUntraced(function* (titles) {
             for (const batch of Arr.chunksOf(titles, Api.maxCommits)) {
               yield* client.work.titles({ payload: { titles: batch } });
@@ -297,19 +276,6 @@ export class Reporter extends Context.Service<
             for (const batch of Arr.chunksOf(names, Api.maxCommits)) {
               yield* client.work.names({ payload: { names: batch } });
             }
-          }),
-          seen: Effect.fnUntraced(function* (commits) {
-            let added = 0;
-
-            for (const batch of Arr.chunksOf(commits, Api.maxCommits)) {
-              const result = yield* client.work.seen({
-                payload: { commits: batch },
-              });
-
-              added += result.added;
-            }
-
-            return added;
           }),
           timeline: Effect.fnUntraced(function* (login, items) {
             let added = 0;
@@ -431,16 +397,10 @@ export class Reporter extends Context.Service<
         regressionDecisions: () => Effect.succeed(0),
         regressionDecided: () => Effect.succeed(Option.none()),
         repos,
-        known: () => Effect.succeed([]),
         titles: () => Effect.void,
         names: (names) =>
           RunLog.info(`Would name ${names.length} repositories`).pipe(
             Effect.provide(RunLog.RunLog.console),
-          ),
-        seen: (commits) =>
-          RunLog.info(`Would add ${commits.length} commits to the inbox`).pipe(
-            Effect.provide(RunLog.RunLog.console),
-            Effect.as(commits.length),
           ),
         timeline: (_, items) =>
           RunLog.info(`Would add ${items.length} items to Activity`).pipe(
