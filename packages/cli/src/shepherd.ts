@@ -1,12 +1,14 @@
 /**
  * What `upkeep shepherd` reads from its arguments and prints: pull requests
  * named as a URL, `owner/name#123` or `owner/name:branch`, found among
- * Shepherd's, and one line for each. The commands themselves are in
- * `index.ts` with the rest of the tree.
+ * Shepherd's, one line for each, and what `watch` and `reviews` show of a
+ * pull request, in place of `dot pr watch` and `dot pr reviews`. The commands
+ * themselves are in `index.ts` with the rest of the tree.
  */
 import { PullRequest } from "@timmo001/effect-gh";
 import type { Domain } from "@upkeep/api";
-import { Effect, Option, Schema } from "effect";
+import { ShepherdPullRequests } from "@upkeep/worker";
+import { Clock, Console, Duration, Effect, Option, Schema } from "effect";
 
 /** A pull request or pushed branch as it was named, or a Shepherd ID. */
 export type Target =
@@ -114,6 +116,189 @@ export const resolve = Effect.fnUntraced(function* (
     branch: target.branch,
     title: open?.title ?? null,
   };
+});
+
+/**
+ * A full read as Markdown, as `dot pr reviews` printed it: the checks, the
+ * reviews newest first, every unresolved thread with each comment in full,
+ * and how many threads are resolved.
+ */
+export const reviewsMarkdown = (
+  repo: string,
+  full: ShepherdPullRequests.Full,
+) => {
+  const failed = full.checksRun.filter((check) =>
+    ShepherdPullRequests.failedStates.has(check.state),
+  );
+
+  const open = full.threads.filter((thread) => !thread.isResolved);
+  const quote = (text: string) => text.trim().replaceAll("\n", "\n  ");
+
+  const who = (author: { readonly login: string } | null) =>
+    author?.login ?? "someone";
+
+  return [
+    `# ${repo}#${full.number}: ${full.title}`,
+    "",
+    full.url,
+    "",
+    `Checks: ${full.checks.toLowerCase()}${failed.length === 0 ? "" : `, failed: ${failed.map((check) => check.name).join(", ")}`}`,
+    `Mergeable: ${full.mergeable.toLowerCase()}`,
+    "",
+    "## Reviews",
+    "",
+    ...(full.reviews.length === 0
+      ? ["None."]
+      : full.reviews
+          .toReversed()
+          .map(
+            (review) =>
+              `- ${who(review.author)}, ${review.state.toLowerCase().replaceAll("_", " ")}${review.submittedAt === null ? "" : ` at ${review.submittedAt}`}${review.body.trim() === "" ? "" : `:\n  ${quote(review.body)}`}`,
+          )),
+    "",
+    `## Unresolved threads (${open.length})`,
+    ...open.flatMap((thread) => [
+      "",
+      `### ${thread.path}${thread.line === null ? "" : `:${thread.line}`}${thread.isOutdated ? " (outdated)" : ""}`,
+      "",
+      ...thread.comments.nodes.map(
+        (comment) =>
+          `- ${who(comment.author)} (${comment.url}):\n  ${quote(comment.body)}`,
+      ),
+    ]),
+    "",
+    `Resolved threads: ${full.threads.length - open.length}`,
+  ].join("\n");
+};
+
+/** A check state that hasn't finished. */
+const pendingStates: ReadonlySet<string> = new Set(["PENDING", "EXPECTED"]);
+
+/** What `upkeep shepherd watch` stops early on. */
+export const stopOns = ["failure", "review"] as const;
+
+export type StopOn = (typeof stopOns)[number];
+
+/**
+ * How a watch ended, as its exit code: 0 when everything passed, 1 when a
+ * check failed, 3 when it stopped early on review feedback, and 124 when it
+ * ran out of time, as `dot pr watch` did.
+ */
+export type WatchEnd = 0 | 1 | 3 | 124;
+
+/**
+ * Follow a pull request's checks and reviews until they settle, printing a
+ * line for each check that finishes, each new push, and each review, thread
+ * or comment as it comes. Threads already unanswered at the start count as
+ * feedback. It ends after two polls with nothing running, on the first
+ * failure or feedback when told to stop on it, or when it runs out of time.
+ */
+export const watch = Effect.fnUntraced(function* (
+  repo: string,
+  number: number,
+  options: {
+    readonly stopOn: ReadonlySet<StopOn>;
+    readonly timeout: Duration.Duration;
+    readonly interval: Duration.Duration;
+  },
+) {
+  const started = yield* Clock.currentTimeMillis;
+  const trust = yield* ShepherdPullRequests.makeTrust([]);
+  const states = new Map<string, string>();
+  const told = new Set<string>();
+  let head: string | null = null;
+  let settled = 0;
+
+  yield* Console.log(`Watching ${repo}#${number}`);
+
+  for (;;) {
+    const now = yield* Clock.currentTimeMillis;
+
+    if (now - started > Duration.toMillis(options.timeout)) {
+      yield* Console.log("Ran out of time with checks still running");
+
+      return 124 satisfies WatchEnd;
+    }
+
+    const full = yield* ShepherdPullRequests.read(repo, number);
+
+    if (full.state !== "OPEN") {
+      yield* Console.log(`It ${full.state === "MERGED" ? "merged" : "closed"}`);
+
+      return 0 satisfies WatchEnd;
+    }
+
+    if (head !== full.head) {
+      if (head !== null)
+        yield* Console.log(`New push: ${full.head.slice(0, 7)}`);
+
+      head = full.head;
+      states.clear();
+      settled = 0;
+    }
+
+    for (const check of full.checksRun) {
+      if (states.get(check.name) === check.state) continue;
+
+      states.set(check.name, check.state);
+
+      if (pendingStates.has(check.state)) continue;
+
+      yield* Console.log(
+        `${ShepherdPullRequests.failedStates.has(check.state) ? "Failed" : "Finished"}: ${check.name}, ${check.state.toLowerCase()}${check.url === null ? "" : ` ${check.url}`}`,
+      );
+    }
+
+    const feedback = (yield* ShepherdPullRequests.eventsOf(
+      repo,
+      full,
+      started,
+      trust,
+      now,
+    )).filter((event) => event.kind !== "check" && !told.has(event.key));
+
+    for (const event of feedback) {
+      told.add(event.key);
+      yield* Console.log(
+        `${event.kind === "conflict" ? "Conflict" : `New ${event.kind}`}: ${event.title}${event.url === null ? "" : ` ${event.url}`}`,
+      );
+    }
+
+    if (
+      options.stopOn.has("review") &&
+      feedback.some((event) => event.kind !== "conflict")
+    ) {
+      yield* Console.log("Stopped on review feedback");
+
+      return 3 satisfies WatchEnd;
+    }
+
+    const failed = full.checksRun.some((check) =>
+      ShepherdPullRequests.failedStates.has(check.state),
+    );
+
+    if (failed && options.stopOn.has("failure")) {
+      yield* Console.log("Stopped on a failed check");
+
+      return 1 satisfies WatchEnd;
+    }
+
+    const running = full.checksRun.some((check) =>
+      pendingStates.has(check.state),
+    );
+
+    settled = running ? 0 : settled + 1;
+
+    if (settled >= 2) {
+      yield* Console.log(
+        failed ? "Settled with failed checks" : "Settled: everything passed",
+      );
+
+      return (failed ? 1 : 0) satisfies WatchEnd;
+    }
+
+    yield* Effect.sleep(options.interval);
+  }
 });
 
 const decodeExport = Schema.decodeUnknownOption(

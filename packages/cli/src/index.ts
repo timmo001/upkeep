@@ -10,12 +10,14 @@ import {
   Outages,
   RunLog,
   selfUpdate,
+  ShepherdPullRequests,
   Worker,
 } from "@upkeep/worker";
 import {
   Cause,
   Config,
   Console,
+  Duration,
   Effect,
   Exit,
   FileSystem,
@@ -1919,6 +1921,92 @@ const shepherdResume = Command.make(
   ),
 ).pipe(Command.withDescription("Start fixing a stopped pull request again"));
 
+/**
+ * The repository and number a target names: a pull request as given, read
+ * without the server, or one of Shepherd's, looked up on it.
+ */
+const pullOf = Effect.fnUntraced(function* (
+  text: string,
+  server: Option.Option<string>,
+) {
+  const target = Shepherd.targetOf(text);
+
+  if (target.kind === "pr") return { repo: target.repo, number: target.number };
+
+  if (Option.isNone(server))
+    return yield* new UsageError({
+      message: `Give ${text} as a pull request URL or owner/name#123, or set $UPKEEP_SERVER to find it among Shepherd's`,
+    });
+
+  const pr = yield* shepherdPr(text).pipe(
+    Effect.provide(adminClient(server.value)),
+  );
+
+  if (pr.number === null)
+    return yield* new UsageError({
+      message: `${Shepherd.nameOf(pr)} has no pull request yet`,
+    });
+
+  return { repo: pr.repo, number: pr.number };
+});
+
+const shepherdReviews = Command.make(
+  "reviews",
+  { pr: shepherdTarget, json, server: Flag.optional(server) },
+  Effect.fn("shepherdReviews")(function* (input) {
+    const { repo, number } = yield* pullOf(input.pr, input.server);
+    const full = yield* ShepherdPullRequests.read(repo, number);
+
+    yield* Console.log(
+      input.json
+        ? JSON.stringify({ repo, ...full }, null, 2)
+        : Shepherd.reviewsMarkdown(repo, full),
+    );
+  }),
+).pipe(
+  Command.withDescription(
+    "Print a pull request's checks, reviews and review threads once: every unresolved thread in full, newest review first",
+  ),
+);
+
+/** What a watch exited with, read when the CLI ends. */
+let watchEnd: Shepherd.WatchEnd | null = null;
+
+const shepherdWatch = Command.make(
+  "watch",
+  {
+    pr: shepherdTarget,
+    stopOn: Flag.Literals("stop-on", Shepherd.stopOns).pipe(
+      Flag.withDescription(
+        "Stop early on a failed check, or on review feedback: a new review, thread or comment, or a thread already unanswered at the start",
+      ),
+      Flag.atLeast(0),
+    ),
+    timeout: Flag.Int("timeout").pipe(
+      Flag.withDescription("Minutes before it gives up, 60 by default"),
+      Flag.withDefault(60),
+    ),
+    interval: Flag.Int("interval").pipe(
+      Flag.withDescription("Seconds between reads, 30 by default"),
+      Flag.withDefault(30),
+    ),
+    server: Flag.optional(server),
+  },
+  Effect.fn("shepherdWatch")(function* (input) {
+    const { repo, number } = yield* pullOf(input.pr, input.server);
+
+    watchEnd = yield* Shepherd.watch(repo, number, {
+      stopOn: new Set(input.stopOn),
+      timeout: Duration.minutes(input.timeout),
+      interval: Duration.seconds(input.interval),
+    });
+  }),
+).pipe(
+  Command.withDescription(
+    "Follow a pull request's checks and reviews until they settle, a line for each as it comes. Exits 0 when everything passed, 1 on a failed check, 3 when stopped on review feedback, and 124 out of time.",
+  ),
+);
+
 const shepherd = Command.make("shepherd").pipe(
   Command.withDescription(
     "Look after your pull requests once you push: CI, checks, reviews and conflicts, fixed from a copy of your session",
@@ -1930,6 +2018,8 @@ const shepherd = Command.make("shepherd").pipe(
     shepherdLevel,
     shepherdStop,
     shepherdResume,
+    shepherdWatch,
+    shepherdReviews,
   ]),
 );
 
@@ -2055,10 +2145,12 @@ upkeep.pipe(
     teardown: (exit, onExit) =>
       drained && Exit.isSuccess(exit)
         ? onExit(drainedExitCode)
-        : terminated &&
-            Exit.isFailure(exit) &&
-            Cause.hasInterruptsOnly(exit.cause)
-          ? onExit(0)
-          : Runtime.defaultTeardown(exit, onExit),
+        : watchEnd !== null && Exit.isSuccess(exit)
+          ? onExit(watchEnd)
+          : terminated &&
+              Exit.isFailure(exit) &&
+              Cause.hasInterruptsOnly(exit.cause)
+            ? onExit(0)
+            : Runtime.defaultTeardown(exit, onExit),
   }),
 );
