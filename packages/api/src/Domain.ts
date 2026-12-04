@@ -904,6 +904,88 @@ export const AssistDraft = Schema.Struct({
 export interface AssistDraft extends Schema.Schema.Type<typeof AssistDraft> {}
 
 /**
+ * How much Shepherd does on a pull request without asking, loosest first:
+ * `hands-off` ships everything, `light` shows the bigger fixes, `standard`
+ * asks about changes in behaviour and `strict` asks about anything past the
+ * routine. Each repository has one, and a pull request can override it.
+ */
+export const ShepherdSetting = Schema.Literals([
+  "hands-off",
+  "light",
+  "standard",
+  "strict",
+]);
+
+export type ShepherdSetting = typeof ShepherdSetting.Type;
+
+/**
+ * Where a pull request Shepherd looks after is: `pending` while its branch
+ * waits for a pull request to open, `watching` for what comes in, `fixing`
+ * while a fix runs, and `stopped`, by you or after it gave up, until resumed.
+ */
+export const ShepherdState = Schema.Literals([
+  "pending",
+  "watching",
+  "fixing",
+  "stopped",
+]);
+
+export type ShepherdState = typeof ShepherdState.Type;
+
+/** A pull request Shepherd looks after, or a pushed branch waiting for one. */
+export const ShepherdPr = Schema.Struct({
+  id: Schema.String,
+  repo: RepoName,
+  /** Null while the branch has no pull request. */
+  number: Schema.NullOr(Schema.Int),
+  branch: Schema.String,
+  title: Schema.NullOr(Schema.String),
+  /** The setting it works by: its own, or its repository's. */
+  setting: ShepherdSetting,
+  /** Its own setting over the repository's, or null to take the repository's. */
+  override: Schema.NullOr(ShepherdSetting),
+  state: ShepherdState,
+  /** Why it stopped, while it's stopped. */
+  stopped: Schema.NullOr(Schema.String),
+  /** Someone else's pull request you pushed to. */
+  theirs: Schema.Boolean,
+  /** Someone else's pull request still waiting for you to pick a setting or remove it. */
+  confirm: Schema.Boolean,
+  /** The OpenCode session it was pushed from, its fixes start from a copy of. */
+  session: Schema.NullOr(Schema.String),
+  /** Whether the server holds an export of that session. */
+  exported: Schema.Boolean,
+  /** The Plannotator Inbox thread it was pushed from. */
+  thread: Schema.NullOr(Schema.String),
+  /** The machine it was pushed from. */
+  machine: Schema.NullOr(Schema.String),
+  addedAt: Schema.Finite,
+  updatedAt: Schema.Finite,
+});
+
+export interface ShepherdPr extends Schema.Schema.Type<typeof ShepherdPr> {}
+
+/** A repository's Shepherd setting, and whether you chose it or it's where it starts. */
+export const ShepherdRepo = Schema.Struct({
+  repo: RepoName,
+  setting: ShepherdSetting,
+  chosen: Schema.Boolean,
+});
+
+export interface ShepherdRepo extends Schema.Schema.Type<typeof ShepherdRepo> {}
+
+/**
+ * Shepherd's pull requests, and the settings of the repositories you chose
+ * one for or that have a pull request in it.
+ */
+export const Shepherd = Schema.Struct({
+  prs: Schema.Array(ShepherdPr),
+  repos: Schema.Array(ShepherdRepo),
+});
+
+export interface Shepherd extends Schema.Schema.Type<typeof Shepherd> {}
+
+/**
  * Where a skill comes from: written here (`authored`), imported unchanged
  * (`imported`) or with local edits (`adapted`), or installed from its origin
  * at a pinned SHA instead of committed (`external`).

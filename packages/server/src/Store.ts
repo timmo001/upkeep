@@ -30,6 +30,7 @@ import * as Attention from "./Attention";
 import * as CatchUp from "./CatchUp";
 import * as Entries from "./Entries";
 import * as RunStates from "./RunStates";
+import * as Shepherd from "./Shepherd";
 
 export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
   cause: Schema.Defect(),
@@ -1247,6 +1248,8 @@ const migrationSteps = {
 
     yield* sql`ALTER TABLE assist_drafts ADD COLUMN head TEXT`;
   }),
+  // Shepherd's pull requests, their sessions and the repositories' settings
+  "0057_shepherd": Shepherd.migration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -2825,6 +2828,8 @@ export class Store extends Context.Service<
      * exist yet, while it stays in use.
      */
     copyTo(path: string): Effect.Effect<void, StoreError>;
+    /** Shepherd's pull requests and settings. */
+    readonly shepherd: Shepherd.ShepherdStore;
     /** Every change from now on, as it's written. */
     readonly changes: Stream.Stream<Domain.StateChange>;
     /**
@@ -7313,6 +7318,7 @@ export class Store extends Context.Service<
       tokens,
       removeToken,
       copyTo,
+      shepherd: yield* Shepherd.make,
       changes: Stream.fromPubSub(changes),
       subscribe: PubSub.subscribe(changes),
     });

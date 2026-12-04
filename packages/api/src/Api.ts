@@ -63,6 +63,10 @@ import {
   RunState,
   RunSchedules,
   SessionSchedules,
+  Shepherd,
+  ShepherdPr,
+  ShepherdRepo,
+  ShepherdSetting,
   SkillChange,
   SkillChangeState,
   SkillsPage,
@@ -221,6 +225,16 @@ export class AssistPostError extends Schema.TaggedError<AssistPostError>()(
   }
 }
 
+export class ShepherdPrNotFound extends Schema.TaggedError<ShepherdPrNotFound>()(
+  "ShepherdPrNotFound",
+  { id: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message() {
+    return `Shepherd isn't looking after ${this.id}`;
+  }
+}
+
 export class SessionNotFound extends Schema.TaggedError<SessionNotFound>()(
   "SessionNotFound",
   { id: Schema.String },
@@ -268,6 +282,45 @@ export const SessionExport = Schema.Struct({
 export interface SessionExport extends Schema.Schema.Type<
   typeof SessionExport
 > {}
+
+/**
+ * Hand Shepherd a pull request, or a pushed branch with none yet, which joins
+ * once one opens for it. Adding one it already has updates it: a push sends
+ * the session it came from again, so the export is always the latest.
+ */
+export const ShepherdAdd = Schema.Struct({
+  repo: RepoName,
+  /** The pull request, or null for a branch with none yet. */
+  number: Schema.optionalKey(
+    Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+  ),
+  branch: Schema.String.check(Schema.isMinLength(1)),
+  title: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Someone else's pull request you pushed to: it starts at Strict and asks you. */
+  theirs: Schema.optionalKey(Schema.Boolean),
+  /** The OpenCode session it was pushed from. */
+  session: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** That session as `opencode session export` wrote it. */
+  export: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The Plannotator Inbox thread it was pushed from. */
+  thread: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The machine it was pushed from. */
+  machine: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+export interface ShepherdAdd extends Schema.Schema.Type<typeof ShepherdAdd> {}
+
+/** Your answer to someone else's pull request joining: a setting, or remove it. */
+export const ShepherdAnswer = Schema.Struct({
+  answer: Schema.Union([ShepherdSetting, Schema.Literal("remove")]),
+});
+
+export interface ShepherdAnswer extends Schema.Schema.Type<
+  typeof ShepherdAnswer
+> {}
+
+/** A Shepherd pull request, by its ID. */
+const shepherdPr = { id: Schema.String };
 
 /** A held skill change as its worker sends it; the server adds its ID, the worker and the time. */
 export const SkillChangeInput = SkillChange.mapFields(
@@ -1677,6 +1730,18 @@ export class WorkGroup extends HttpApiGroup.make("work")
       payload: SessionSchedules,
       success: HttpApiSchema.NoContent,
     }),
+    /** Shepherd's pull requests, such as those waiting for you to pick a setting. */
+    HttpApiEndpoint.get("shepherd", "/shepherd", { success: Shepherd }),
+    /**
+     * Your answer to someone else's pull request joining, as a notification's
+     * button gave it: a setting for it, or remove it.
+     */
+    HttpApiEndpoint.post("shepherdAnswer", "/shepherd/prs/:id/answer", {
+      params: shepherdPr,
+      payload: ShepherdAnswer,
+      success: HttpApiSchema.NoContent,
+      error: ShepherdPrNotFound,
+    }),
   )
   .middleware(WorkerAuthorization)
   .prefix("/api/work")
@@ -1917,6 +1982,59 @@ export class NotesGroup extends HttpApiGroup.make("notes")
     }),
   ) {}
 
+export class ShepherdGroup extends HttpApiGroup.make("shepherd")
+  .add(
+    /** Every pull request Shepherd looks after, and the repositories' settings. */
+    HttpApiEndpoint.get("get", "/", { success: Shepherd }),
+    HttpApiEndpoint.post("add", "/prs", {
+      payload: ShepherdAdd,
+      success: ShepherdPr,
+    }),
+    /** Stop looking after a pull request, deleting what's kept of it. */
+    HttpApiEndpoint.delete("remove", "/prs/:id", {
+      params: shepherdPr,
+      success: HttpApiSchema.NoContent,
+      error: ShepherdPrNotFound,
+    }),
+    /**
+     * Give a pull request its own setting, or null to take its repository's.
+     * Either answers someone else's pull request waiting for one.
+     */
+    HttpApiEndpoint.put("level", "/prs/:id/setting", {
+      params: shepherdPr,
+      payload: Schema.Struct({ setting: Schema.NullOr(ShepherdSetting) }),
+      success: ShepherdPr,
+      error: ShepherdPrNotFound,
+    }),
+    /** Stop fixing a pull request until it's resumed. */
+    HttpApiEndpoint.post("stop", "/prs/:id/stop", {
+      params: shepherdPr,
+      payload: Schema.Struct({ reason: Schema.optionalKey(Schema.String) }),
+      success: ShepherdPr,
+      error: ShepherdPrNotFound,
+    }),
+    HttpApiEndpoint.post("resume", "/prs/:id/resume", {
+      params: shepherdPr,
+      success: ShepherdPr,
+      error: ShepherdPrNotFound,
+    }),
+    /** Set a repository's setting, or null for the one it starts on. */
+    HttpApiEndpoint.put("repo", "/repos/:owner/:name", {
+      params: { owner: Schema.String, name: Schema.String },
+      payload: Schema.Struct({ setting: Schema.NullOr(ShepherdSetting) }),
+      success: ShepherdRepo,
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/shepherd")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Shepherd",
+      description:
+        "The pull requests Shepherd looks after once you push, and how much it does on each without asking",
+    }),
+  ) {}
+
 export class SessionsGroup extends HttpApiGroup.make("sessions")
   .add(
     /** A session a worker shared, for `upkeep open` to import and open. */
@@ -2082,6 +2200,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(SkillsGroup)
   .add(ReleasesGroup)
   .add(SessionsGroup)
+  .add(ShepherdGroup)
   .add(NotesGroup)
   .add(ThemeGroup)
   .add(TokensGroup)

@@ -2013,6 +2013,111 @@ const WorkHandlers = HttpApiBuilder.group(
           .putSchedules(worker.name, payload.schedules)
           .pipe(Effect.orDie);
       }),
+      shepherd: () => store.shepherd.page().pipe(Effect.orDie),
+      shepherdAnswer: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* answerShepherd(params.id, payload.answer).pipe(
+          Effect.provideService(Store, store),
+          Effect.catchTag("ShepherdError", Effect.die),
+        );
+        yield* Effect.logInfo(
+          `Shepherd: ${payload.answer} for ${params.id}, from a notification`,
+        ).pipe(Effect.annotateLogs({ worker: worker.name }));
+      }),
+    });
+  }),
+);
+
+/**
+ * Answer someone else's pull request joining Shepherd: remove it, or give it
+ * a setting of its own, which confirms it.
+ */
+const answerShepherd = Effect.fn("answerShepherd")(function* (
+  id: string,
+  answer: Api.ShepherdAnswer["answer"],
+) {
+  const store = yield* Store;
+
+  if (answer === "remove") return yield* store.shepherd.remove(id);
+
+  yield* store.shepherd.level(id, answer);
+});
+
+/** How a Shepherd pull request reads in the server's log. */
+const shepherdName = (pr: Domain.ShepherdPr) =>
+  pr.number === null ? `${pr.repo} ${pr.branch}` : `${pr.repo}#${pr.number}`;
+
+const ShepherdHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "shepherd",
+  Effect.fn(function* (handlers) {
+    const store = yield* Store;
+    const { shepherd } = store;
+
+    /** Log what an admin did to a pull request, and return it. */
+    const logged = (what: string) => (pr: Domain.ShepherdPr) =>
+      Api.CurrentAdmin.pipe(
+        Effect.flatMap((admin) =>
+          Effect.logInfo(`Shepherd: ${what} ${shepherdName(pr)}`).pipe(
+            Effect.annotateLogs({ admin: admin.name }),
+          ),
+        ),
+        Effect.as(pr),
+      );
+
+    return handlers.handleAll({
+      get: () => shepherd.page().pipe(Effect.orDie),
+      add: ({ payload }) =>
+        shepherd
+          .add(payload)
+          .pipe(Effect.orDie, Effect.flatMap(logged("looking after"))),
+      remove: Effect.fn(function* ({ params }) {
+        const pr = yield* shepherd
+          .pr(params.id)
+          .pipe(Effect.catchTag("ShepherdError", Effect.die));
+
+        yield* shepherd
+          .remove(params.id)
+          .pipe(Effect.catchTag("ShepherdError", Effect.die));
+        yield* logged("removed")(pr);
+      }),
+      level: ({ params, payload }) =>
+        shepherd
+          .level(params.id, payload.setting)
+          .pipe(
+            Effect.catchTag("ShepherdError", Effect.die),
+            Effect.flatMap(
+              logged(`set ${payload.setting ?? "the repository's setting"} on`),
+            ),
+          ),
+      stop: ({ params, payload }) =>
+        shepherd
+          .stop(params.id, payload.reason ?? "Stopped by you")
+          .pipe(
+            Effect.catchTag("ShepherdError", Effect.die),
+            Effect.flatMap(logged("stopped")),
+          ),
+      resume: ({ params }) =>
+        shepherd
+          .resume(params.id)
+          .pipe(
+            Effect.catchTag("ShepherdError", Effect.die),
+            Effect.flatMap(logged("resumed")),
+          ),
+      repo: Effect.fn(function* ({ params, payload }) {
+        const admin = yield* Api.CurrentAdmin;
+
+        const saved = yield* shepherd
+          .setRepo(`${params.owner}/${params.name}`, payload.setting)
+          .pipe(Effect.orDie);
+
+        yield* Effect.logInfo(
+          `Shepherd: ${saved.repo} is ${saved.setting}${saved.chosen ? "" : ", where it starts"}`,
+        ).pipe(Effect.annotateLogs({ admin: admin.name }));
+
+        return saved;
+      }),
     });
   }),
 );
@@ -2735,6 +2840,7 @@ const apiRoutes = (
       SkillsHandlers,
       ReleasesHandlers,
       SessionsHandlers,
+      ShepherdHandlers,
       NotesHandlers,
       ThemeHandlers,
       TokensHandlers,
