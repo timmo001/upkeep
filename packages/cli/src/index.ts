@@ -34,6 +34,7 @@ import { runSession, serveMcp } from "./mcp";
 import { extensionPath, nativeHost, setupExtension } from "./nativeHost";
 import { toolNames } from "./operations";
 import { layerAdminEnv, layerOptions } from "./options";
+import * as Shepherd from "./shepherd";
 import * as Status from "./status";
 
 const json = Flag.Boolean("json").pipe(
@@ -1820,6 +1821,280 @@ const schedules = Command.make("schedules").pipe(
   ]),
 );
 
+const shepherdTarget = Argument.String("pr").pipe(
+  Argument.withDescription(
+    "The pull request: its URL, owner/name#123, owner/name:branch for a branch waiting for one, or its ID from upkeep shepherd list",
+  ),
+);
+
+/** The Shepherd pull request a target names, or a usage error. */
+const shepherdPr = Effect.fnUntraced(function* (text: string) {
+  const client = yield* Client;
+  const { prs } = yield* client.shepherd.get();
+  const found = Shepherd.find(prs, Shepherd.targetOf(text));
+
+  if (Option.isNone(found))
+    return yield* new UsageError({
+      message: `Shepherd isn't looking after ${text}; see upkeep shepherd list`,
+    });
+
+  return found.value;
+});
+
+const shepherdList = Command.make(
+  "list",
+  { json, server },
+  Effect.fn(
+    function* (input) {
+      const page = yield* (yield* Client).shepherd.get();
+
+      if (input.json) return yield* Console.log(JSON.stringify(page, null, 2));
+
+      if (page.prs.length === 0)
+        yield* Console.log("Shepherd isn't looking after any pull requests.");
+
+      for (const pr of page.prs) yield* Console.log(Shepherd.line(pr));
+
+      if (page.repos.length > 0) yield* Console.log("\nRepositories:");
+
+      for (const repo of page.repos)
+        yield* Console.log(
+          `  ${repo.repo}  ${repo.setting}${repo.chosen ? "" : " (where it starts)"}`,
+        );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "List the pull requests Shepherd looks after, with their settings and states, and the repositories' settings",
+  ),
+);
+
+const shepherdAdd = Command.make(
+  "add",
+  {
+    target: Argument.String("pr").pipe(
+      Argument.withDescription(
+        "The pull request, as its URL or owner/name#123, or a pushed branch as owner/name:branch, which joins once its pull request opens",
+      ),
+    ),
+    theirs: Flag.Boolean("theirs").pipe(
+      Flag.withDescription(
+        "It's someone else's pull request: it starts at strict, and asks you to pick a setting",
+      ),
+      Flag.withDefault(false),
+    ),
+    session: Flag.String("session").pipe(
+      Flag.withDescription("The OpenCode session it was pushed from"),
+      Flag.optional,
+    ),
+    export: Flag.String("export").pipe(
+      Flag.withDescription(
+        "A file holding that session as opencode session export wrote it, which fixes start from a copy of",
+      ),
+      Flag.optional,
+    ),
+    thread: Flag.String("thread").pipe(
+      Flag.withDescription("The Plannotator Inbox thread it was pushed from"),
+      Flag.optional,
+    ),
+    machine: Flag.String("machine").pipe(
+      Flag.withDescription("The machine it was pushed from"),
+      Flag.optional,
+    ),
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+      const fs = yield* FileSystem.FileSystem;
+      const target = Shepherd.targetOf(input.target);
+
+      if (target.kind !== "pr" && target.kind !== "branch")
+        return yield* new UsageError({
+          message: `Give a pull request's URL, owner/name#123 or owner/name:branch, not ${input.target}`,
+        });
+
+      const found = yield* Shepherd.resolve(target);
+
+      const exported = yield* Option.match(input.export, {
+        onNone: () => Effect.succeed(Option.none<string>()),
+        onSome: (file) => fs.readFileString(file).pipe(Effect.map(Option.some)),
+      });
+
+      const session = Option.orElse(input.session, () =>
+        Option.flatMap(exported, Shepherd.exportedSession),
+      );
+
+      if (Option.isSome(exported) && Option.isNone(session))
+        return yield* new UsageError({
+          message: `${Option.getOrElse(input.export, () => "The export")} isn't an OpenCode session export; give its session with --session`,
+        });
+
+      const pr = yield* client.shepherd.add({
+        payload: {
+          ...found,
+          theirs: input.theirs,
+          ...(Option.isSome(session) && { session: session.value }),
+          ...(Option.isSome(exported) && { export: exported.value }),
+          ...(Option.isSome(input.thread) && { thread: input.thread.value }),
+          ...(Option.isSome(input.machine) && {
+            machine: input.machine.value,
+          }),
+        },
+      });
+
+      yield* Console.log(
+        pr.number === null
+          ? `Shepherd has ${Shepherd.nameOf(pr)}, and takes its pull request once it opens`
+          : `Shepherd is looking after ${Shepherd.nameOf(pr)} at ${pr.setting}${pr.confirm ? ", until you pick a setting" : ""}`,
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Hand Shepherd a pull request, or a pushed branch with none yet, with the session it was pushed from. Adding one again updates it.",
+  ),
+);
+
+const shepherdRemove = Command.make(
+  "remove",
+  { pr: shepherdTarget, server },
+  Effect.fn(
+    function* (input) {
+      const pr = yield* shepherdPr(input.pr);
+
+      yield* (yield* Client).shepherd.remove({ params: { id: pr.id } });
+      yield* Console.log(
+        `Shepherd stopped looking after ${Shepherd.nameOf(pr)}, and deleted what it kept of it`,
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Stop looking after a pull request, deleting its session export. What Shepherd pushed stays.",
+  ),
+);
+
+const shepherdLevels = [...Domain.ShepherdSetting.literals, "default"] as const;
+
+const shepherdLevel = Command.make(
+  "level",
+  {
+    target: Argument.String("target").pipe(
+      Argument.withDescription(
+        "A pull request, as for upkeep shepherd remove, or owner/name for the repository's setting",
+      ),
+    ),
+    setting: Argument.Literals("setting", shepherdLevels).pipe(
+      Argument.withDescription(
+        "hands-off, light, standard or strict; default takes the repository's on a pull request, or where a repository starts",
+      ),
+    ),
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+      const target = Shepherd.targetOf(input.target);
+      const setting = input.setting === "default" ? null : input.setting;
+
+      if (target.kind === "repo") {
+        const [owner = "", name = ""] = target.repo.split("/");
+
+        const saved = yield* client.shepherd.repo({
+          params: { owner, name },
+          payload: { setting },
+        });
+
+        return yield* Console.log(
+          `${saved.repo} is ${saved.setting}${saved.chosen ? "" : ", where it starts"}`,
+        );
+      }
+
+      const pr = yield* shepherdPr(input.target);
+
+      const saved = yield* client.shepherd.level({
+        params: { id: pr.id },
+        payload: { setting },
+      });
+
+      yield* Console.log(
+        `${Shepherd.nameOf(saved)} is ${saved.setting}${saved.override === null ? ", its repository's" : ""}`,
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Set how much Shepherd does without asking, for one pull request or a whole repository",
+  ),
+);
+
+const shepherdStop = Command.make(
+  "stop",
+  {
+    pr: shepherdTarget,
+    reason: Flag.String("reason").pipe(
+      Flag.withDescription("Why, shown with it until it's resumed"),
+      Flag.optional,
+    ),
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const pr = yield* shepherdPr(input.pr);
+
+      yield* (yield* Client).shepherd.stop({
+        params: { id: pr.id },
+        payload: Option.match(input.reason, {
+          onNone: () => ({}),
+          onSome: (reason) => ({ reason }),
+        }),
+      });
+
+      yield* Console.log(`Shepherd stopped fixing ${Shepherd.nameOf(pr)}`);
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Stop fixing a pull request until it's resumed, keeping it in the list",
+  ),
+);
+
+const shepherdResume = Command.make(
+  "resume",
+  { pr: shepherdTarget, server },
+  Effect.fn(
+    function* (input) {
+      const pr = yield* shepherdPr(input.pr);
+
+      yield* (yield* Client).shepherd.resume({ params: { id: pr.id } });
+      yield* Console.log(
+        `Shepherd is looking after ${Shepherd.nameOf(pr)} again`,
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(Command.withDescription("Start fixing a stopped pull request again"));
+
+const shepherd = Command.make("shepherd").pipe(
+  Command.withDescription(
+    "Look after your pull requests once you push: CI, checks, reviews and conflicts, fixed from a copy of your session",
+  ),
+  Command.withSubcommands([
+    shepherdList,
+    shepherdAdd,
+    shepherdRemove,
+    shepherdLevel,
+    shepherdStop,
+    shepherdResume,
+  ]),
+);
+
 /** A session from `upkeep://open/<session>?directory=…&title=…`, or its bare ID. */
 const sessionOf = (target: string) => {
   if (!target.startsWith("upkeep:")) return { session: target, directory: "" };
@@ -1904,6 +2179,7 @@ const upkeep = Command.make("upkeep").pipe(
     inbox,
     notes,
     schedules,
+    shepherd,
     open,
     serve,
     worker,
