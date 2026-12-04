@@ -1119,6 +1119,19 @@ export const shepherdFixes = Atom.family((id: string) =>
 
 const afterShepherd = Effect.ensuring(Reactivity.invalidate(shepherdKey));
 
+/** Hand Shepherd one of your open pull requests; its first read finds its branch. */
+export const addShepherdPr = UpkeepApi.runtime.fn(
+  (pull: {
+    readonly repo: string;
+    readonly number: number;
+    readonly title: string;
+  }) =>
+    UpkeepApi.use((client) => client.shepherd.add({ payload: pull })).pipe(
+      asDefects,
+      afterShepherd,
+    ),
+);
+
 /**
  * Give a pull request its own setting, or null for its repository's. Either
  * answers someone else's pull request waiting for one.

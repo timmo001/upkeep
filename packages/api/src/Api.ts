@@ -287,7 +287,8 @@ export interface SessionExport extends Schema.Schema.Type<
 /**
  * Hand Shepherd a pull request, or a pushed branch with none yet, which joins
  * once one opens for it. Adding one it already has updates it: a push sends
- * the session it came from again, so the export is always the latest.
+ * the session it came from again, so the export is always the latest. A pull
+ * request may come without its branch, which its first read fills in.
  */
 export const ShepherdAdd = Schema.Struct({
   repo: RepoName,
@@ -295,7 +296,7 @@ export const ShepherdAdd = Schema.Struct({
   number: Schema.optionalKey(
     Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
   ),
-  branch: Schema.String.check(Schema.isMinLength(1)),
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   title: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Someone else's pull request you pushed to: it starts at Strict and asks you. */
   theirs: Schema.optionalKey(Schema.Boolean),
@@ -307,7 +308,14 @@ export const ShepherdAdd = Schema.Struct({
   thread: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** The machine it was pushed from. */
   machine: Schema.optionalKey(Schema.NullOr(Schema.String)),
-});
+}).check(
+  Schema.makeFilter(
+    (added) =>
+      (added.number ?? null) !== null ||
+      added.branch !== undefined ||
+      "A branch with no pull request needs its name",
+  ),
+);
 
 export interface ShepherdAdd extends Schema.Schema.Type<typeof ShepherdAdd> {}
 
@@ -341,6 +349,8 @@ export const ShepherdSeen = Schema.Struct({
   /** Merged or closed ones are forgotten, with what's kept of them. */
   state: Schema.Literals(["waiting", "open", "merged", "closed"]),
   head: Schema.NullOr(Schema.String),
+  /** Its own branch, for one added by its number alone. */
+  branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** The branch it merges into. */
   base: Schema.optionalKey(Schema.String),
   /** What a full read covered, as `<sha>:<checks state>`, when it was read in full. */

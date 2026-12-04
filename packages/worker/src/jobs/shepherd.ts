@@ -144,6 +144,7 @@ const look = Effect.fnUntraced(function* (
       state: "open",
       title: glance.title,
       head: glance.head,
+      branch: glance.branch,
       base: glance.base,
       events: PullRequests.conflictOf(glance, now),
     });
@@ -167,6 +168,7 @@ const look = Effect.fnUntraced(function* (
     state: "open",
     title: full.title,
     head: full.head,
+    branch: full.branch,
     base: full.base,
     readMark: PullRequests.markOf(full),
     events,

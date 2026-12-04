@@ -52,6 +52,43 @@ test("a pushed branch joins its pull request once it opens, keeping the latest s
     }),
   ));
 
+test("a pull request added by its number alone takes its branch from its first read", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      // A branch of the same repository with no pull request stays apart
+      const waiting = yield* shepherd.add({ repo: "me/app", branch: "other" });
+
+      const added = yield* shepherd.add({
+        repo: "me/app",
+        number: 7,
+        title: "From the dashboard",
+      });
+
+      expect(added.id).not.toBe(waiting.id);
+      expect(added.branch).toBe("");
+      expect(added.state).toBe("watching");
+
+      yield* shepherd.report([
+        {
+          id: added.id,
+          state: "open",
+          head: "abc",
+          branch: "tidy-menu",
+          events: [],
+        },
+      ]);
+
+      expect((yield* shepherd.pr(added.id)).branch).toBe("tidy-menu");
+
+      // Adding it again without a branch keeps the one it read
+      yield* shepherd.add({ repo: "me/app", number: 7 });
+
+      expect((yield* shepherd.pr(added.id)).branch).toBe("tidy-menu");
+    }),
+  ));
+
 test("settings start by owner, a pick overrides that, and a pull request's own wins", () =>
   run(
     Effect.gen(function* () {

@@ -554,11 +554,15 @@ export const make = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const number = added.number ?? null;
 
+      // A pull request added by its number alone has its branch filled in
+      // by its first read
+      const branch = added.branch ?? null;
+
       // The pull request itself, or else its branch still waiting for it
       const rows = yield* select(
         number === null
-          ? sql`repo = ${added.repo} AND branch = ${added.branch} AND number IS NULL`
-          : sql`repo = ${added.repo} AND (number = ${number} OR (number IS NULL AND branch = ${added.branch}))`,
+          ? sql`repo = ${added.repo} AND branch = ${branch} AND number IS NULL`
+          : sql`repo = ${added.repo} AND (number = ${number} OR (number IS NULL AND branch = ${branch}))`,
       );
 
       const match =
@@ -573,7 +577,7 @@ export const make = Effect.gen(function* () {
             id,
             repo: added.repo,
             number,
-            branch: added.branch,
+            branch: branch ?? "",
             title: added.title ?? null,
             override: theirs ? "strict" : null,
             state: number === null ? "pending" : "watching",
@@ -610,7 +614,7 @@ export const make = Effect.gen(function* () {
           session: kept(added.session, existing.session),
           thread: kept(added.thread, existing.thread),
           machine: kept(added.machine, existing.machine),
-          branch: added.branch,
+          branch: branch ?? existing.branch,
           theirs: theirs ? 1 : existing.theirs,
           confirm: theirs ? 1 : existing.confirm,
           override: theirs
@@ -668,6 +672,7 @@ export const make = Effect.gen(function* () {
         yield* sql`
           UPDATE shepherd_prs SET
             head = coalesce(${one.head}, head),
+            branch = coalesce(${one.branch ?? null}, branch),
             base = coalesce(${one.base ?? null}, base),
             title = coalesce(${one.title ?? null}, title),
             read_mark = coalesce(${one.readMark ?? null}, read_mark),

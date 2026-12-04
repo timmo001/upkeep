@@ -11,6 +11,7 @@ import type {
   TableRow,
 } from "@timmo001/groundwork-ui/gw-table.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
+import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { AtomController, registry } from "./AtomController.ts";
@@ -20,6 +21,7 @@ import {
   phGitPullRequest,
   phPause,
   phPlay,
+  phPlus,
   phTrash,
 } from "./icons.ts";
 import { cell } from "./upkeep-cell.ts";
@@ -33,6 +35,8 @@ import {
   view,
 } from "./ui.ts";
 import {
+  addShepherdPr,
+  attention,
   levelShepherdPr,
   removeShepherdPr,
   resumeShepherdPr,
@@ -227,6 +231,84 @@ export class UpkeepShepherd extends LitElement {
   static override styles = [shared, styles];
 
   readonly #page = new AtomController(this, () => shepherdPage);
+
+  /** Your open pull requests, as the Attention job last found them. */
+  readonly #attention = new AtomController(this, () => attention);
+
+  /** Your open pull requests Shepherd isn't looking after, each with Add. */
+  #others(prs: ReadonlyArray<Domain.ShepherdPr>) {
+    const result = this.#attention.value;
+
+    if (!AsyncResult.isSuccess(result)) return nothing;
+
+    const kept = new Set(
+      prs.map((pr) => `${pr.repo.toLowerCase()}#${pr.number ?? ""}`),
+    );
+
+    const others = result.value.items
+      .filter(
+        (item) =>
+          item.kind === "pull" &&
+          item.yours &&
+          item.number !== null &&
+          !kept.has(`${item.repo.toLowerCase()}#${item.number}`),
+      )
+      .toSorted((a, b) => b.activityAt - a.activityAt);
+
+    if (others.length === 0) return nothing;
+
+    return html`<gw-section
+      heading="Your other open pull requests"
+      count=${others.length}
+      collapsed
+      storage-key="upkeep.shepherd.section.others"
+    >
+      <gw-stack gap="s">
+        <p class="muted">
+          As the Attention job last found them. Add hands one to Shepherd at its
+          repository's setting.
+        </p>
+        <div class="table">
+          <table>
+            <thead>
+              <tr>
+                <th>Pull request</th>
+                <th>Active</th>
+                <th><span class="visually-hidden">Add</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              ${others.map(
+                (item) =>
+                  html`<tr>
+                    <td>
+                      ${externalLink(item.url, item.title)}
+                      <span class="muted">${item.repo}#${item.number}</span>
+                    </td>
+                    <td>${time(item.activityAt)}</td>
+                    <td class="actions">
+                      <gw-button
+                        size="small"
+                        appearance="outlined"
+                        variant="neutral"
+                        icon=${phPlus}
+                        @click=${() =>
+                          registry.set(addShepherdPr, {
+                            repo: item.repo,
+                            number: item.number ?? 0,
+                            title: item.title,
+                          })}
+                        >Add</gw-button
+                      >
+                    </td>
+                  </tr>`,
+              )}
+            </tbody>
+          </table>
+        </div>
+      </gw-stack>
+    </gw-section>`;
+  }
 
   /** Someone else's pull requests waiting for a setting, and stopped ones. */
   #waiting(prs: ReadonlyArray<Domain.ShepherdPr>) {
@@ -454,6 +536,7 @@ export class UpkeepShepherd extends LitElement {
               )
             : this.#prs(prs)
         }
+        ${this.#others(prs)}
         ${page.repos.length === 0 ? nothing : this.#repos(page.repos)}
       </gw-stack>`;
     });

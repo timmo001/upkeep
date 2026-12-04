@@ -211,6 +211,9 @@ ones, and the menu counts them. Each pull request's page can change its
 setting, stop, resume or remove it, and has a timeline of what Shepherd
 noticed and each fix it made, with its outcome, row and what it checked.
 Comments from people Shepherd doesn't act on show there too, marked as such.
+**Your other open pull requests**, as the Attention job last found them, each
+have an **Add** button, which hands one to Shepherd at its repository's
+setting; its first read fills in its branch.
 
 **Releases** compares each repository with its last stable release, suggests
 the release its changes need, and hands it to an agent to publish. See
