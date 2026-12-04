@@ -63,6 +63,8 @@ import {
   SessionSchedules,
   Shepherd,
   ShepherdEvent,
+  ShepherdFix,
+  ShepherdOutcome,
   ShepherdPr,
   ShepherdRepo,
   ShepherdSetting,
@@ -339,6 +341,8 @@ export const ShepherdSeen = Schema.Struct({
   /** Merged or closed ones are forgotten, with what's kept of them. */
   state: Schema.Literals(["waiting", "open", "merged", "closed"]),
   head: Schema.NullOr(Schema.String),
+  /** The branch it merges into. */
+  base: Schema.optionalKey(Schema.String),
   /** What a full read covered, as `<sha>:<checks state>`, when it was read in full. */
   readMark: Schema.optionalKey(Schema.String),
   /** What it noticed; one seen before, by its key, is skipped. */
@@ -358,6 +362,44 @@ export const ShepherdReported = Schema.Struct({
 
 export interface ShepherdReported extends Schema.Schema.Type<
   typeof ShepherdReported
+> {}
+
+/**
+ * A fix a run took: the pull request, the trusted events it takes up, and
+ * the latest export of the session it was pushed from, when there is one.
+ */
+export const ShepherdClaim = Schema.Struct({
+  pr: ShepherdPr,
+  events: Schema.Array(ShepherdEvent),
+  session: Schema.NullOr(SessionExport),
+});
+
+export interface ShepherdClaim extends Schema.Schema.Type<
+  typeof ShepherdClaim
+> {}
+
+/** How a fix ended, as its run reports it. */
+export const ShepherdFixResult = Schema.Struct({
+  /** It couldn't be done; its events wait for the next fix, and the third such stops the pull request. */
+  failed: Schema.Boolean,
+  row: Schema.NullOr(Schema.String),
+  outcome: Schema.NullOr(ShepherdOutcome),
+  summary: Schema.NullOr(Schema.String),
+  commit: Schema.NullOr(Schema.String),
+  pushed: Schema.Boolean,
+  evidence: Schema.NullOr(Schema.String),
+  /** Stop the pull request, and why, such as Copilot contradicting itself. */
+  stop: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The copy of the session it worked in, for the next fix to reuse. */
+  fork: Schema.optionalKey(Schema.NullOr(Schema.String)),
+}).check(
+  Schema.makeFilter(({ pushed, commit }) =>
+    pushed && commit === null ? "a pushed fix needs its commit" : undefined,
+  ),
+);
+
+export interface ShepherdFixResult extends Schema.Schema.Type<
+  typeof ShepherdFixResult
 > {}
 
 /** A held skill change as its worker sends it; the server adds its ID, the worker and the time. */
@@ -1761,6 +1803,21 @@ export class WorkGroup extends HttpApiGroup.make("work")
       payload: Schema.Struct({ prs: Schema.Array(ShepherdSeen) }),
       success: ShepherdReported,
     }),
+    /**
+     * Take the next fix, as the run `id`: the pull request waiting longest
+     * with trusted events no fix has taken up, one fix per pull request at a
+     * time. Null when nothing waits.
+     */
+    HttpApiEndpoint.post("shepherdClaim", "/shepherd/fixes/:id/claim", {
+      params: { id: Schema.String },
+      success: Schema.NullOr(ShepherdClaim),
+    }),
+    /** End the fix the run `id` took, with what came of it. */
+    HttpApiEndpoint.post("shepherdFinish", "/shepherd/fixes/:id/finish", {
+      params: { id: Schema.String },
+      payload: ShepherdFixResult,
+      success: HttpApiSchema.NoContent,
+    }),
   )
   .middleware(WorkerAuthorization)
   .prefix("/api/work")
@@ -2029,6 +2086,12 @@ export class ShepherdGroup extends HttpApiGroup.make("shepherd")
     HttpApiEndpoint.get("events", "/prs/:id/events", {
       params: shepherdPr,
       success: Schema.Array(ShepherdEvent),
+      error: ShepherdPrNotFound,
+    }),
+    /** The fixes made on a pull request, newest first. */
+    HttpApiEndpoint.get("fixes", "/prs/:id/fixes", {
+      params: shepherdPr,
+      success: Schema.Array(ShepherdFix),
       error: ShepherdPrNotFound,
     }),
     /** Stop fixing a pull request until it's resumed. */

@@ -271,6 +271,17 @@ export const shepherd: Job = {
   tracked: false,
 };
 
+export const shepherdFix: Job = {
+  id: "shepherd-fix",
+  name: "Shepherd fix",
+  description:
+    "Fix what came in on one of Shepherd's pull requests, in its own worktree from a copy of the session it was pushed from: code alone where no agent is needed, then an agent that picks the fix's row, pushing what the pull request's setting lets it",
+  schedule: null,
+  onRelease: false,
+  lane: "agent",
+  tracked: false,
+};
+
 export const command: Job = {
   id: "command",
   name: "Command",
@@ -474,6 +485,7 @@ export const jobs: ReadonlyArray<Job> = [
   catchUp,
   attentionContext,
   shepherd,
+  shepherdFix,
   command,
   ...machineJobs,
 ];

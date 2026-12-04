@@ -1998,7 +1998,49 @@ const WorkHandlers = HttpApiBuilder.group(
             `Shepherd: ${reported.added} new events, ${reported.joined} joined, ${reported.ended} merged or closed`,
           ).pipe(Effect.annotateLogs({ worker: worker.name }));
 
+        yield* queueFix().pipe(
+          Effect.provideService(Store, store),
+          Effect.orDie,
+        );
+
         return reported;
+      }),
+      shepherdClaim: Effect.fn(function* ({ params }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* store
+          .claimed(params.id, worker.name)
+          .pipe(Effect.catchTag("StoreError", Effect.die), Effect.orDie);
+
+        const claimed = yield* store.shepherd
+          .claim(params.id, worker.name)
+          .pipe(Effect.orDie);
+
+        if (Option.isNone(claimed)) return null;
+
+        yield* Effect.logInfo(
+          `Shepherd: fixing ${shepherdName(claimed.value.pr)}, ${claimed.value.events.length} things to look at`,
+        ).pipe(Effect.annotateLogs({ worker: worker.name, run: params.id }));
+
+        // Another pull request may be waiting too, for another fix run
+        yield* queueFix().pipe(
+          Effect.provideService(Store, store),
+          Effect.orDie,
+        );
+
+        return claimed.value;
+      }),
+      shepherdFinish: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* store.shepherd.finish(params.id, payload).pipe(Effect.orDie);
+        yield* Effect.logInfo(
+          `Shepherd: fix ${params.id} ${payload.failed ? "failed" : `ended as ${payload.outcome ?? "nothing to do"}${payload.pushed ? ", pushed" : ""}`}${payload.stop === undefined || payload.stop === null ? "" : `, stopped: ${payload.stop}`}`,
+        ).pipe(Effect.annotateLogs({ worker: worker.name }));
+        yield* queueFix().pipe(
+          Effect.provideService(Store, store),
+          Effect.orDie,
+        );
       }),
       shepherdAnswer: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
@@ -2014,6 +2056,24 @@ const WorkHandlers = HttpApiBuilder.group(
     });
   }),
 );
+
+/**
+ * Queue a Shepherd fix when a pull request has trusted events waiting and no
+ * fix under way. A fix already waiting to start is reused, and each fix run
+ * takes one pull request, queueing the next as it does.
+ */
+const queueFix = Effect.fn("queueFix")(function* () {
+  const store = yield* Store;
+
+  if (!(yield* store.shepherd.needsFix())) return;
+
+  yield* queue({
+    job: Catalogue.shepherdFix.id,
+    trigger: "event",
+    release: null,
+    repo: null,
+  });
+});
 
 /**
  * Answer someone else's pull request joining Shepherd: remove it, or give it
@@ -2058,6 +2118,10 @@ const ShepherdHandlers = HttpApiBuilder.group(
         shepherd
           .events(params.id)
           .pipe(Effect.catchTag("ShepherdError", Effect.die)),
+      fixes: ({ params }) =>
+        shepherd
+          .fixes(params.id)
+          .pipe(Effect.catchTag("ShepherdError", Effect.die)),
       add: ({ payload }) =>
         shepherd.add(payload).pipe(
           Effect.orDie,
@@ -2099,12 +2163,14 @@ const ShepherdHandlers = HttpApiBuilder.group(
             Effect.flatMap(logged("stopped")),
           ),
       resume: ({ params }) =>
-        shepherd
-          .resume(params.id)
-          .pipe(
-            Effect.catchTag("ShepherdError", Effect.die),
-            Effect.flatMap(logged("resumed")),
+        shepherd.resume(params.id).pipe(
+          Effect.catchTag("ShepherdError", Effect.die),
+          Effect.flatMap(logged("resumed")),
+          // What waited while it was stopped is fixed now
+          Effect.tap(() =>
+            queueFix().pipe(Effect.provideService(Store, store), Effect.orDie),
           ),
+        ),
       repo: Effect.fn(function* ({ params, payload }) {
         const admin = yield* Api.CurrentAdmin;
 

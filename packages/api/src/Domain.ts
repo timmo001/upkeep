@@ -967,6 +967,8 @@ export const ShepherdEventKind = Schema.Literals([
   "thread",
   "comment",
   "conflict",
+  /** The pull request it's stacked on was pushed to, so it's brought up to date. */
+  "base",
 ]);
 
 export type ShepherdEventKind = typeof ShepherdEventKind.Type;
@@ -995,6 +997,130 @@ export const ShepherdEvent = Schema.Struct({
 export interface ShepherdEvent extends Schema.Schema.Type<
   typeof ShepherdEvent
 > {}
+
+/**
+ * What happens to a fix: `ship` pushes it, `show` pushes it and marks it out
+ * for you, `ask` holds it until you approve, and `follow-up` leaves it for a
+ * follow-up issue, as it doesn't belong in the pull request.
+ */
+export const ShepherdOutcome = Schema.Literals([
+  "ship",
+  "show",
+  "ask",
+  "follow-up",
+]);
+
+export type ShepherdOutcome = typeof ShepherdOutcome.Type;
+
+/** A kind of fix, and its outcome under each setting. */
+export interface ShepherdRow {
+  readonly row: string;
+  readonly outcomes: Readonly<Record<ShepherdSetting, ShepherdOutcome>>;
+}
+
+const outcomes = (
+  strict: ShepherdOutcome,
+  standard: ShepherdOutcome,
+  light: ShepherdOutcome,
+  handsOff: ShepherdOutcome,
+) => ({ strict, standard, light, "hands-off": handsOff });
+
+/**
+ * Every kind of fix and what each setting does with it, loosest first, as
+ * the agent picks from. Rules can only move a fix to a stricter row.
+ */
+export const shepherdRows: ReadonlyArray<ShepherdRow> = [
+  {
+    row: "Check fixed in tests or fixtures only",
+    outcomes: outcomes("ship", "ship", "ship", "ship"),
+  },
+  {
+    row: "Base branch merge, lockfile",
+    outcomes: outcomes("ship", "ship", "ship", "ship"),
+  },
+  {
+    row: "Small docs, strings, skill text",
+    outcomes: outcomes("ship", "ship", "ship", "ship"),
+  },
+  {
+    row: "Conflict only in lockfiles, generated files or untouched lines",
+    outcomes: outcomes("show", "show", "ship", "ship"),
+  },
+  {
+    row: "Small fix for a Copilot comment",
+    outcomes: outcomes("ask", "show", "ship", "ship"),
+  },
+  {
+    row: "Turning down a Copilot comment",
+    outcomes: outcomes("ask", "show", "ship", "ship"),
+  },
+  {
+    row: "Check fix in real code, behaviour unchanged",
+    outcomes: outcomes("ask", "show", "ship", "ship"),
+  },
+  {
+    row: "Check fix that changes behaviour",
+    outcomes: outcomes("ask", "ask", "show", "ship"),
+  },
+  {
+    row: "Conflict that needed choices in real code",
+    outcomes: outcomes("ask", "ask", "show", "ship"),
+  },
+  {
+    row: "New state or timing logic, or 60+ lines or 3+ files",
+    outcomes: outcomes("ask", "ask", "show", "ship"),
+  },
+  {
+    row: "A maintainer's decision: rename, design, scope",
+    outcomes: outcomes("ask", "ask", "show", "ship"),
+  },
+  {
+    row: "Selectors, types, config or translation keys",
+    outcomes: outcomes("ask", "ask", "show", "ship"),
+  },
+  {
+    row: "Turning down a person's comment",
+    outcomes: outcomes("ask", "ask", "ask", "ship"),
+  },
+  {
+    row: "Something that should be separate",
+    outcomes: outcomes("ask", "ask", "ask", "follow-up"),
+  },
+];
+
+/** How strict an outcome is: nothing is pushed from `ask` up. */
+export const outcomeRank: Readonly<Record<ShepherdOutcome, number>> = {
+  ship: 0,
+  show: 1,
+  ask: 2,
+  "follow-up": 2,
+};
+
+/** Where a fix stands: `running`, or ended as `done` or `failed`. */
+export const ShepherdFixState = Schema.Literals(["running", "done", "failed"]);
+
+export type ShepherdFixState = typeof ShepherdFixState.Type;
+
+/** One fix on a pull request: the run that made it, what it did and what came of it. */
+export const ShepherdFix = Schema.Struct({
+  run: Schema.String,
+  pr: Schema.String,
+  worker: Schema.String,
+  state: ShepherdFixState,
+  /** The row it landed in, after the rules. */
+  row: Schema.NullOr(Schema.String),
+  outcome: Schema.NullOr(ShepherdOutcome),
+  summary: Schema.NullOr(Schema.String),
+  /** Its last commit, pushed or held. */
+  commit: Schema.NullOr(Schema.String),
+  pushed: Schema.Boolean,
+  /** What the agent checked, in a line. */
+  evidence: Schema.NullOr(Schema.String),
+  at: Schema.Finite,
+  endedAt: Schema.NullOr(Schema.Finite),
+});
+
+export interface ShepherdFix extends Schema.Schema.Type<typeof ShepherdFix> {}
 
 /** A pull request Shepherd looks after, or a pushed branch waiting for one. */
 export const ShepherdPr = Schema.Struct({
@@ -1025,6 +1151,13 @@ export const ShepherdPr = Schema.Struct({
   machine: Schema.NullOr(Schema.String),
   /** Its head commit when it was last read. */
   head: Schema.NullOr(Schema.String),
+  /** The branch it merges into, when it was last read. */
+  base: Schema.NullOr(Schema.String),
+  /** The copy of its session fixes work in, and the worker that has it. */
+  fork: Schema.NullOr(Schema.String),
+  forkWorker: Schema.NullOr(Schema.String),
+  /** Fixes that failed in a row; the third stops it. */
+  attempts: Schema.Int,
   /**
    * What it last read in full: the head commit and the checks' state, as
    * `<sha>:<state>`, so a pass reads it again only once either moves.

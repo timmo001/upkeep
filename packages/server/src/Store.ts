@@ -1264,6 +1264,8 @@ const migrationSteps = {
   }),
   // What Shepherd's passes read and noticed on its pull requests
   "0059_shepherd_events": Shepherd.eventsMigration,
+  // Shepherd's fixes, and what each needs of its pull request
+  "0060_shepherd_fixes": Shepherd.fixesMigration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);

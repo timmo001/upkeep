@@ -215,6 +215,156 @@ test("App events join a waiting branch, mark what to read, and let closed ones g
     }),
   ));
 
+/** A run of the fix job, taken by `desktop`, as a fix's claim needs. */
+const fixRun = Effect.gen(function* () {
+  const store = yield* Store;
+
+  const queued = yield* store.queueRun({
+    job: "shepherd-fix",
+    trigger: "event",
+    release: null,
+  });
+
+  yield* store.claim(["shepherd-fix"], "desktop");
+
+  return queued.id;
+});
+
+const failed = (key: string) => ({
+  key,
+  kind: "check" as const,
+  title: `${key} failed`,
+  url: null,
+  author: null,
+  trusted: true,
+  at: 1,
+});
+
+const nothing = {
+  failed: false,
+  row: null,
+  outcome: null,
+  summary: null,
+  commit: null,
+  pushed: false,
+  evidence: null,
+};
+
+test("one fix per pull request at a time, and what comes in meanwhile waits for the next", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      const pr = yield* shepherd.add({
+        repo: "me/app",
+        number: 1,
+        branch: "a",
+      });
+
+      yield* shepherd.report([
+        { id: pr.id, state: "open", head: "x", events: [failed("one")] },
+      ]);
+
+      expect(yield* shepherd.needsFix()).toBe(true);
+
+      const first = yield* fixRun;
+      const claimed = yield* shepherd.claim(first, "desktop");
+
+      expect(
+        Option.map(claimed, ({ events }) => events.map((e) => e.key)),
+      ).toEqual(Option.some(["one"]));
+      expect((yield* shepherd.pr(pr.id)).state).toBe("fixing");
+
+      yield* shepherd.report([
+        { id: pr.id, state: "open", head: "x", events: [failed("two")] },
+      ]);
+
+      // Fixing, so the new event waits rather than starting a second fix
+      expect(yield* shepherd.needsFix()).toBe(false);
+      expect(
+        Option.isNone(yield* shepherd.claim(yield* fixRun, "desktop")),
+      ).toBe(true);
+
+      yield* shepherd.finish(first, {
+        ...nothing,
+        row: "Check fixed in tests or fixtures only",
+        outcome: "ship",
+        commit: "abc",
+        pushed: true,
+      });
+
+      const after = yield* shepherd.pr(pr.id);
+
+      expect(after.state).toBe("watching");
+      expect(after.waiting).toBe(1);
+
+      const second = yield* shepherd.claim(yield* fixRun, "desktop");
+
+      expect(
+        Option.map(second, ({ events }) => events.map((e) => e.key)),
+      ).toEqual(Option.some(["two"]));
+    }),
+  ));
+
+test("three failed fixes in a row stop the pull request, and a push brings those stacked on it up to date", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      const lower = yield* shepherd.add({
+        repo: "me/app",
+        number: 1,
+        branch: "lower",
+      });
+
+      const upper = yield* shepherd.add({
+        repo: "me/app",
+        number: 2,
+        branch: "upper",
+      });
+
+      yield* shepherd.report([
+        { id: lower.id, state: "open", head: "x", events: [failed("lint")] },
+        { id: upper.id, state: "open", head: "y", base: "lower", events: [] },
+      ]);
+
+      for (const attempt of [1, 2, 3]) {
+        const fix = yield* fixRun;
+
+        expect(Option.isSome(yield* shepherd.claim(fix, "desktop"))).toBe(true);
+
+        yield* shepherd.finish(fix, { ...nothing, failed: true });
+
+        expect((yield* shepherd.pr(lower.id)).attempts).toBe(attempt);
+      }
+
+      const stopped = yield* shepherd.pr(lower.id);
+
+      expect(stopped.state).toBe("stopped");
+      expect(stopped.stopped).toBe("3 fixes in a row failed");
+      expect(stopped.waiting).toBe(1);
+
+      yield* shepherd.resume(lower.id);
+
+      const fix = yield* fixRun;
+
+      yield* shepherd.claim(fix, "desktop");
+      yield* shepherd.finish(fix, {
+        ...nothing,
+        outcome: "ship",
+        commit: "def",
+        pushed: true,
+      });
+
+      expect((yield* shepherd.pr(lower.id)).attempts).toBe(0);
+
+      const [moved] = yield* shepherd.events(upper.id);
+
+      expect(moved?.kind).toBe("base");
+      expect(moved?.key).toBe("base:def");
+    }),
+  ));
+
 test("someone else's pull request starts at Strict and waits until you pick", () =>
   run(
     Effect.gen(function* () {

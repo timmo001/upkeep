@@ -88,6 +88,42 @@ export const eventsMigration = Effect.gen(function* () {
 });
 
 /**
+ * The fixes made on each pull request, and what a fix needs of it: the
+ * branch it merges into, the copy of its session fixes reuse, and how many
+ * fixes in a row failed.
+ */
+export const fixesMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN base TEXT`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN fork TEXT`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN fork_worker TEXT`;
+  yield* sql`
+    ALTER TABLE shepherd_prs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0
+  `;
+  yield* sql`
+    CREATE TABLE shepherd_fixes (
+      run TEXT PRIMARY KEY,
+      pr TEXT NOT NULL,
+      worker TEXT NOT NULL,
+      state TEXT NOT NULL,
+      row TEXT,
+      outcome TEXT,
+      summary TEXT,
+      commit_sha TEXT,
+      pushed INTEGER NOT NULL DEFAULT 0,
+      evidence TEXT,
+      at INTEGER NOT NULL,
+      ended_at INTEGER
+    )
+  `;
+  yield* sql`CREATE INDEX shepherd_fixes_pr ON shepherd_fixes (pr)`;
+});
+
+/** After this many fixes in a row fail, the pull request stops. */
+export const maxAttempts = 3;
+
+/**
  * Where a repository's setting starts until you pick one: Standard for Home
  * Assistant's, Light for your own (owned by the login the timeline job reads
  * as, or tracked on the server), and Strict for everything else. Hands-off
@@ -127,6 +163,10 @@ const PrRow = Schema.Struct({
   thread: Schema.NullOr(Schema.String),
   machine: Schema.NullOr(Schema.String),
   head: Schema.NullOr(Schema.String),
+  base: Schema.NullOr(Schema.String),
+  fork: Schema.NullOr(Schema.String),
+  forkWorker: Schema.NullOr(Schema.String),
+  attempts: Schema.Int,
   readMark: Schema.NullOr(Schema.String),
   readAt: Schema.NullOr(Schema.Finite),
   stale: Schema.Int,
@@ -158,6 +198,33 @@ const toEvent = ({
 }: typeof EventRow.Type): Domain.ShepherdEvent => ({
   ...row,
   trusted: trusted !== 0,
+});
+
+const FixRow = Schema.Struct({
+  run: Schema.String,
+  pr: Schema.String,
+  worker: Schema.String,
+  state: Domain.ShepherdFixState,
+  row: Schema.NullOr(Schema.String),
+  outcome: Schema.NullOr(Domain.ShepherdOutcome),
+  summary: Schema.NullOr(Schema.String),
+  commitSha: Schema.NullOr(Schema.String),
+  pushed: Schema.Int,
+  evidence: Schema.NullOr(Schema.String),
+  at: Schema.Finite,
+  endedAt: Schema.NullOr(Schema.Finite),
+});
+
+const decodeFixes = Schema.decodeUnknownEffect(Schema.Array(FixRow));
+
+const toFix = ({
+  commitSha,
+  pushed,
+  ...row
+}: typeof FixRow.Type): Domain.ShepherdFix => ({
+  ...row,
+  commit: commitSha,
+  pushed: pushed !== 0,
 });
 
 const decodeRepos = Schema.decodeUnknownEffect(
@@ -256,6 +323,34 @@ export interface ShepherdStore {
     },
     ShepherdError
   >;
+  /** The fixes made on a pull request, newest first. */
+  readonly fixes: (
+    id: string,
+  ) => Effect.Effect<
+    ReadonlyArray<Domain.ShepherdFix>,
+    Api.ShepherdPrNotFound | ShepherdError
+  >;
+  /** Whether a pull request has trusted events waiting and no fix under way. */
+  readonly needsFix: () => Effect.Effect<boolean, ShepherdError>;
+  /**
+   * Take the next fix for the run `run` on `worker`: the pull request
+   * waiting longest with trusted events no fix has taken up, which is fixing
+   * until the fix ends. A fix whose run ended without saying so first frees
+   * its pull request. None when nothing waits.
+   */
+  readonly claim: (
+    run: string,
+    worker: string,
+  ) => Effect.Effect<Option.Option<Api.ShepherdClaim>, ShepherdError>;
+  /**
+   * End the fix the run `run` took. One that failed gives its events back
+   * for the next fix, and the third in a row stops the pull request; one
+   * that pushed brings the pull requests stacked on it up to date.
+   */
+  readonly finish: (
+    run: string,
+    result: Api.ShepherdFixResult,
+  ) => Effect.Effect<void, ShepherdError>;
 }
 
 export const make = Effect.gen(function* () {
@@ -416,6 +511,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* sql`DELETE FROM shepherd_sessions WHERE pr = ${id}`;
       yield* sql`DELETE FROM shepherd_events WHERE pr = ${id}`;
+      yield* sql`DELETE FROM shepherd_fixes WHERE pr = ${id}`;
       yield* sql`DELETE FROM shepherd_prs WHERE id = ${id}`;
     });
 
@@ -572,6 +668,7 @@ export const make = Effect.gen(function* () {
         yield* sql`
           UPDATE shepherd_prs SET
             head = coalesce(${one.head}, head),
+            base = coalesce(${one.base ?? null}, base),
             title = coalesce(${one.title ?? null}, title),
             read_mark = coalesce(${one.readMark ?? null}, read_mark),
             read_at = ${one.readMark === undefined ? sql`read_at` : now},
@@ -742,6 +839,192 @@ export const make = Effect.gen(function* () {
       : Option.some({ repo: current.repo, export: row.export });
   });
 
+  const fixes = Effect.fn("Shepherd.fixes")(function* (id: string) {
+    yield* pr(id);
+
+    return (yield* sql`
+      SELECT * FROM shepherd_fixes WHERE pr = ${id} ORDER BY at DESC, run DESC
+    `.pipe(Effect.flatMap(decodeFixes), Effect.mapError(failed))).map(toFix);
+  });
+
+  /** Pull requests with trusted events waiting, that a fix can take. */
+  const fixable = sql`
+    state = 'watching' AND number IS NOT NULL AND EXISTS (
+      SELECT 1 FROM shepherd_events
+      WHERE pr = shepherd_prs.id AND trusted = 1 AND run IS NULL
+    )
+  `;
+
+  const needsFix = Effect.fn("Shepherd.needsFix")(function* () {
+    return (yield* select(fixable)).length > 0;
+  }, Effect.mapError(failed));
+
+  /** Give a fix's events back for the next one. */
+  const release = (run: string) =>
+    sql`UPDATE shepherd_events SET run = NULL WHERE run = ${run}`;
+
+  const claim = Effect.fn("Shepherd.claim")(
+    function* (run: string, worker: string) {
+      const now = yield* Clock.currentTimeMillis;
+
+      // A fix whose run ended without saying how, such as one lost with its
+      // worker, frees its pull request and its events
+      const lost = yield* sql<{ run: string; pr: string }>`
+        SELECT run, pr FROM shepherd_fixes
+        WHERE state = 'running' AND run NOT IN (
+          SELECT id FROM runs WHERE state IN ('queued', 'running')
+        )
+      `;
+
+      for (const fix of lost) {
+        yield* sql`
+          UPDATE shepherd_fixes SET state = 'failed', ended_at = ${now},
+            summary = 'Its run ended before the fix did'
+          WHERE run = ${fix.run}
+        `;
+        yield* release(fix.run);
+        yield* sql`
+          UPDATE shepherd_prs SET state = 'watching'
+          WHERE id = ${fix.pr} AND state = 'fixing'
+        `;
+      }
+
+      const [next] = (yield* select(fixable)).toSorted(
+        (a, b) => a.updatedAt - b.updatedAt,
+      );
+
+      if (next === undefined) return Option.none<Api.ShepherdClaim>();
+
+      yield* sql`
+        UPDATE shepherd_prs SET state = 'fixing', updated_at = ${now}
+        WHERE id = ${next.id}
+      `;
+      yield* sql`
+        UPDATE shepherd_events SET run = ${run}
+        WHERE pr = ${next.id} AND trusted = 1 AND run IS NULL
+      `;
+      yield* sql`
+        INSERT INTO shepherd_fixes ${sql.insert({
+          run,
+          pr: next.id,
+          worker,
+          state: "running",
+          at: now,
+        })}
+      `;
+
+      const taken = (yield* sql`
+        SELECT * FROM shepherd_events WHERE run = ${run} ORDER BY at, id
+      `.pipe(Effect.flatMap(decodeEvents))).map(toEvent);
+
+      const [kept] = yield* sql<{ export: string }>`
+        SELECT export FROM shepherd_sessions WHERE pr = ${next.id}
+      `;
+
+      return Option.some({
+        pr: yield* written(next.id),
+        events: taken,
+        session:
+          kept === undefined ? null : { repo: next.repo, export: kept.export },
+      });
+    },
+    sql.withTransaction,
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(failed(cause)),
+      SchemaError: (cause) => Effect.fail(failed(cause)),
+    }),
+  );
+
+  const finish = Effect.fn("Shepherd.finish")(
+    function* (run: string, result: Api.ShepherdFixResult) {
+      const now = yield* Clock.currentTimeMillis;
+
+      const [fix] = yield* sql`
+        SELECT * FROM shepherd_fixes WHERE run = ${run}
+      `.pipe(Effect.flatMap(decodeFixes));
+
+      // Told twice, or about a fix it never took, it has nothing to do
+      if (fix === undefined || fix.state !== "running") return;
+
+      yield* sql`
+        UPDATE shepherd_fixes SET ${sql.update({
+          state: result.failed ? "failed" : "done",
+          row: result.row,
+          outcome: result.outcome,
+          summary: result.summary,
+          commitSha: result.commit,
+          pushed: result.pushed ? 1 : 0,
+          evidence: result.evidence,
+          endedAt: now,
+        })}
+        WHERE run = ${run}
+      `;
+
+      const [current] = yield* select(sql`id = ${fix.pr}`);
+
+      // Removed while it was fixing, there's nothing left to move on
+      if (current === undefined) return;
+
+      const attempts = result.failed ? current.attempts + 1 : 0;
+
+      if (result.failed) yield* release(run);
+
+      const stop =
+        result.stop ??
+        (attempts >= maxAttempts
+          ? `${maxAttempts} fixes in a row failed`
+          : null);
+
+      yield* sql`
+        UPDATE shepherd_prs SET ${sql.update({
+          attempts,
+          // Stopped by you while it was fixing, it stays stopped
+          state:
+            stop !== null || current.state === "stopped"
+              ? "stopped"
+              : "watching",
+          stopped: stop ?? current.stopped,
+          fork: result.fork ?? current.fork,
+          forkWorker:
+            result.fork === undefined || result.fork === null
+              ? current.forkWorker
+              : fix.worker,
+          updatedAt: now,
+        })}
+        WHERE id = ${current.id}
+      `;
+
+      if (!result.pushed || result.commit === null) return;
+
+      // Each pull request stacked on this one is brought up to date with it
+      const stacked = yield* select(
+        sql`repo = ${current.repo} AND base = ${current.branch} AND number IS NOT NULL`,
+      );
+
+      for (const above of stacked)
+        yield* sql`
+          INSERT INTO shepherd_events ${sql.insert({
+            id: yield* random.ulid,
+            pr: above.id,
+            key: `base:${result.commit}`,
+            kind: "base",
+            title: `${current.branch} moved, so it's brought up to date`,
+            url: null,
+            author: null,
+            trusted: 1,
+            at: now,
+            run: null,
+          })}
+          ON CONFLICT (pr, key) DO NOTHING
+        `;
+    },
+    sql.withTransaction,
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(failed(cause)),
+      SchemaError: (cause) => Effect.fail(failed(cause)),
+    }),
+  );
+
   return {
     page,
     pr,
@@ -755,5 +1038,9 @@ export const make = Effect.gen(function* () {
     events,
     report,
     onEvent,
+    fixes,
+    needsFix,
+    claim,
+    finish,
   } satisfies ShepherdStore;
 });
