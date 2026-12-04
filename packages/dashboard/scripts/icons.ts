@@ -41,6 +41,7 @@ const names = [
   "folder-plus",
   "funnel-simple",
   "git-commit",
+  "git-merge",
   "git-pull-request",
   "github-logo",
   "hourglass",

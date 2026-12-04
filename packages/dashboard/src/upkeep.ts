@@ -1149,6 +1149,19 @@ export const levelShepherdPr = UpkeepApi.runtime.fn(
     ).pipe(asDefects, afterShepherd),
 );
 
+/**
+ * Merge one of Shepherd's pull requests through a worker: a squash now when
+ * it's ready, else auto-merge, so it merges once it is.
+ */
+export const mergeShepherdPr = UpkeepApi.runtime.fn(
+  (pull: { readonly repo: string; readonly number: number }) =>
+    UpkeepApi.use((client) =>
+      client.attention.command({
+        payload: { kind: "shepherd-merge", ...pull },
+      }),
+    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
+);
+
 /** Stop fixing a pull request until it's resumed. */
 export const stopShepherdPr = UpkeepApi.runtime.fn((id: string) =>
   UpkeepApi.use((client) =>

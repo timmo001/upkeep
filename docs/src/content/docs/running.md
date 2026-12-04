@@ -208,7 +208,9 @@ each one's setting, state and the last thing it noticed, and each
 repository's setting, which you can change there. **Waiting on you** at the
 top holds someone else's pull requests waiting for a setting and stopped
 ones, and the menu counts them. Each pull request's page can change its
-setting, stop, resume or remove it, and has a timeline of what Shepherd
+setting, stop, resume or remove it, and merge it: **Merge** has a worker
+squash-merge it now when GitHub says it's ready, or turn on auto-merge so it
+merges once its checks and reviews allow. It has a timeline of what Shepherd
 noticed and each fix it made, with its outcome, row and what it checked.
 Comments from people Shepherd doesn't act on show there too, marked as such.
 **Your other open pull requests**, as the Attention job last found them, each

@@ -14,10 +14,12 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
+import { ActionTracker } from "./ActionTracker.ts";
 import { AtomController, registry } from "./AtomController.ts";
 import { plural } from "./entries.ts";
 import {
   phArrowLeft,
+  phGitMerge,
   phGitPullRequest,
   phPause,
   phPlay,
@@ -38,6 +40,7 @@ import {
   addShepherdPr,
   attention,
   levelShepherdPr,
+  mergeShepherdPr,
   removeShepherdPr,
   resumeShepherdPr,
   runHref,
@@ -569,7 +572,39 @@ export class UpkeepShepherdPr extends LitElement {
 
   readonly #fixes = new AtomController(this, () => shepherdFixes(this.prId));
 
+  /** What Merge asked a worker for, under the buttons. */
+  readonly #tracker = new ActionTracker(this);
+
   #popover: GwPopover | undefined;
+
+  #mergePopover: GwPopover | undefined;
+
+  /** The pull request Merge's confirmation is about. */
+  #merging: { readonly repo: string; readonly number: number } | undefined;
+
+  /** Merge it, as the confirmation closed with Merge. */
+  #mergeConfirmed() {
+    const pull = this.#merging;
+
+    this.#merging = undefined;
+
+    if (this.#mergePopover?.returnValue !== "merge" || pull === undefined)
+      return;
+
+    this.#tracker.track(
+      this.prId,
+      "merge",
+      {
+        sending: "Asking for the merge…",
+        waiting: "Waiting for a worker to merge it…",
+        running: "Merging it, or turning on auto-merge…",
+        done: "Merged, or set to merge once it's ready",
+        failed: "Couldn't merge it",
+      },
+      mergeShepherdPr,
+      pull,
+    );
+  }
 
   constructor() {
     super();
@@ -742,6 +777,26 @@ export class UpkeepShepherdPr extends LitElement {
                 >Stop</gw-button
               >`
         }
+        ${
+          pr.number === null
+            ? nothing
+            : html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                icon=${phGitMerge}
+                ?loading=${this.#tracker.busy(this.prId, "merge")}
+                @click=${(event: Event) => {
+                  this.#merging = { repo: pr.repo, number: pr.number ?? 0 };
+                  this.#mergePopover?.show(
+                    event.currentTarget instanceof Element
+                      ? event.currentTarget
+                      : undefined,
+                  );
+                }}
+                >Merge</gw-button
+              >`
+        }
         <gw-button
           size="small"
           appearance="plain"
@@ -756,6 +811,37 @@ export class UpkeepShepherdPr extends LitElement {
           >Remove</gw-button
         >
       </gw-row>
+      ${this.#tracker.status(this.prId)}
+      <gw-popover
+        heading="Merge it?"
+        confirm
+        ${ref((element) => {
+          this.#mergePopover =
+            element instanceof GwPopover ? element : undefined;
+        })}
+        @close=${() => this.#mergeConfirmed()}
+      >
+        <p>
+          A worker squash-merges it now if GitHub says it's ready. Otherwise it
+          turns on auto-merge, so it merges once its checks and reviews allow.
+        </p>
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          value="cancel"
+          >Cancel</gw-button
+        >
+        <gw-button
+          slot="actions"
+          size="small"
+          variant="accent"
+          value="merge"
+          icon=${phGitMerge}
+          >Merge</gw-button
+        >
+      </gw-popover>
       <gw-popover
         heading="Stop looking after it?"
         confirm

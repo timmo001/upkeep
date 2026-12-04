@@ -1510,7 +1510,8 @@ export type ScheduleWhen = typeof ScheduleWhen.Type;
  * `open-session` opens an agent's OpenCode session on the worker named, and
  * `ask-inbox` has that session ask you in the Plannotator Inbox there,
  * `release-agent` opens an agent to prepare a release on the worker named,
- * and the `schedule-*` commands change the schedules on an agent's session.
+ * the `schedule-*` commands change the schedules on an agent's session, and
+ * `shepherd-merge` merges one of Shepherd's pull requests.
  * The `skill-*` commands run as the `skill-change` job instead, `change` as
  * the `change` job and `catch-up` as the `catch-up` job, and `machine` names
  * the worker a machine job's run is for.
@@ -1703,6 +1704,15 @@ export const Command = Schema.Union([
     key: Schema.NullOr(Schema.String),
     action: Schema.optionalKey(Schema.String),
     prompt: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4000))),
+  }),
+  /**
+   * Merge one of Shepherd's pull requests with a squash: now when GitHub says
+   * it's ready, else by turning on auto-merge, so it merges once it is.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("shepherd-merge"),
+    repo: RepoName,
+    number: Schema.Int.check(Schema.isGreaterThan(0)),
   }),
 ]);
 

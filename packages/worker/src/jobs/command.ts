@@ -3,16 +3,17 @@
  * a GitHub notification read from the Attention page, start an agent on
  * an item there, on a Catch up section or to prepare a release, open an
  * agent's session, have a
- * session ask you in the Plannotator Inbox, or change the schedules on an
- * agent's session. Each run carries its
+ * session ask you in the Plannotator Inbox, change the schedules on an
+ * agent's session, or merge one of Shepherd's pull requests. Each run carries its
  * command; a run without one, such as from the run button, has nothing to do.
  */
-import { Api } from "@timmo001/effect-gh";
+import { Api, PullRequest } from "@timmo001/effect-gh";
 import type { Domain } from "@upkeep/api";
 import { Effect } from "effect";
 import { summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Schedules from "../Schedules";
+import * as PullRequests from "../shepherd/PullRequests";
 import { skipped } from "../Worker";
 import { askInbox, catchUpAgent, launch, releaseAgent, resume } from "./launch";
 
@@ -56,5 +57,40 @@ export const command = Effect.fnUntraced(function* (
     case "schedule-delete":
     case "schedule-add":
       return yield* Schedules.change(command);
+
+    case "shepherd-merge":
+      return yield* shepherdMerge(command);
   }
+});
+
+/** What GitHub says of a pull request that can be merged now. */
+const mergeableNow = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
+
+/**
+ * Squash-merge a pull request when it's ready, else turn on auto-merge so it
+ * merges once its checks and reviews allow.
+ */
+const shepherdMerge = Effect.fnUntraced(function* (
+  command: Extract<Domain.Command, { readonly kind: "shepherd-merge" }>,
+) {
+  const name = `${command.repo}#${command.number}`;
+  const glance = yield* PullRequests.glance(command.repo, command.number);
+
+  if (glance.state !== "OPEN") {
+    yield* summary(`${name} is already ${glance.state.toLowerCase()}`);
+
+    return;
+  }
+
+  const now = mergeableNow.has(glance.mergeState);
+
+  yield* RunLog.info(
+    `${name} is ${glance.mergeState.toLowerCase()}, so it's ${now ? "merged now" : "set to merge once it's ready"}`,
+  );
+  yield* PullRequest.merge(command.number, {
+    repository: command.repo,
+    method: "squash",
+    auto: !now,
+  });
+  yield* summary(now ? `Merged ${name}` : `Turned on auto-merge for ${name}`);
 });
