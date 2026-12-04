@@ -59,6 +59,8 @@ const full: Full = {
   base: "main",
   defaultBranch: "main",
   fork: false,
+  headRepo: "a/b",
+  maintainersCanPush: true,
   checks: "FAILURE",
   checksRun: [
     { name: "Lint", state: "FAILURE", url: "lint", at: null },

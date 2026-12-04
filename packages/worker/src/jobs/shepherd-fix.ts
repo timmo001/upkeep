@@ -48,15 +48,26 @@ const headOf = (options: Options) =>
 const nameOf = (pr: Domain.ShepherdPr) => `${pr.repo}#${pr.number ?? "?"}`;
 
 /**
+ * Where a pull request's branch is pushed: origin's branch, or a fork's,
+ * reached at its own URL.
+ */
+export interface Target {
+  readonly remote: string;
+  readonly branch: string;
+}
+
+/**
  * Push the worktree's tip to the pull request's branch. When the branch moved
  * on GitHub since, it's merged in and pushed again, never forced.
  */
 export const push = Effect.fnUntraced(function* (
-  branch: string,
+  target: Target,
   options: Options,
 ) {
+  const { remote, branch } = target;
+
   const attempt = git(
-    ["push", "--quiet", "origin", `HEAD:refs/heads/${branch}`],
+    ["push", "--quiet", remote, `HEAD:refs/heads/${branch}`],
     options,
   );
 
@@ -67,20 +78,27 @@ export const push = Effect.fnUntraced(function* (
           `${branch} moved on GitHub, so it's merged in first`,
         );
         yield* git(
-          [
-            "fetch",
-            "--quiet",
-            "origin",
-            `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
-          ],
+          ["fetch", "--quiet", remote, `refs/heads/${branch}`],
           options,
         );
-        yield* git(["merge", "--no-edit", `origin/${branch}`], options);
+        yield* git(["merge", "--no-edit", "FETCH_HEAD"], options);
         yield* attempt;
       }),
     ),
   );
 });
+
+/**
+ * A fork's URL as origin is reached, such as over SSH, with the fork's
+ * `owner/name` in place of the base repository's.
+ */
+export const forkUrl = (origin: string, base: string, fork: string) => {
+  const at = origin.toLowerCase().indexOf(base.toLowerCase());
+
+  return at === -1
+    ? `https://github.com/${fork}.git`
+    : `${origin.slice(0, at)}${fork}${origin.slice(at + base.length)}`;
+};
 
 /** Lockfiles a merge conflict in is settled by installing again, and with what. */
 const lockfiles: ReadonlyMap<string, string> = new Map([
@@ -203,8 +221,11 @@ export const updateBase = Effect.fnUntraced(function* (
   full: PullRequests.Full,
   options: Options,
 ) {
+  // gh stack works on origin's branches, so a fork's always takes a merge
   const stacked =
-    full.defaultBranch !== null && full.base !== full.defaultBranch;
+    !full.fork &&
+    full.defaultBranch !== null &&
+    full.base !== full.defaultBranch;
 
   if (stacked) {
     const synced = yield* syncStack(full, options);
@@ -583,11 +604,23 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       summary: `${name} ${full.state === "MERGED" ? "merged" : "closed"} before the fix`,
     } satisfies Api.ShepherdFixResult;
 
-  if (full.fork)
+  // A fork's branch can only be pushed to by its owner, or by the base
+  // repository's maintainers when the fork lets them
+  const forkOwner = full.headRepo?.split("/")[0]?.toLowerCase();
+
+  const blocked = !full.fork
+    ? null
+    : full.headRepo === null
+      ? "Its fork is gone, so there's nowhere to push"
+      : !full.maintainersCanPush && forkOwner !== full.viewer.toLowerCase()
+        ? `${full.headRepo} doesn't let maintainers push to its branch`
+        : null;
+
+  if (blocked !== null)
     return {
       ...nothing,
-      summary: `${name}'s branch is on a fork, which Shepherd can't push to yet`,
-      stop: "Its branch is on a fork, which Shepherd can't push to yet",
+      summary: `${name}: ${blocked}`,
+      stop: blocked,
     } satisfies Api.ShepherdFixResult;
 
   const place = (yield* Worktrees.forAgent(
@@ -596,8 +629,35 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     worktreeId(pr),
   )).place(pr.repo);
 
-  const directory = yield* Worktrees.checkout(pr.repo, full.branch, place);
+  // A fork's branch isn't on origin, but its pull request's head is
+  const directory = yield* Worktrees.checkout(
+    pr.repo,
+    full.branch,
+    place,
+    undefined,
+    full.fork
+      ? {
+          from: {
+            ref: `refs/pull/${full.number}/head`,
+            as: `pull/${full.number}`,
+          },
+        }
+      : {},
+  );
+
   const options = { cwd: directory, trusted };
+
+  const target: Target = {
+    branch: full.branch,
+    remote:
+      full.fork && full.headRepo !== null
+        ? forkUrl(
+            (yield* git(["remote", "get-url", "origin"], options)).trim(),
+            pr.repo,
+            full.headRepo,
+          )
+        : "origin",
+  };
 
   if (yield* usesMise(directory))
     yield* run("mise", ["trust"], { cwd: directory, trusted: "" });
@@ -649,7 +709,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   // What code did lands first, whatever the agent makes of the rest
   if (afterCode !== start && !synced) {
-    yield* push(full.branch, options);
+    yield* push(target, options);
     yield* RunLog.info(`${name}: pushed what code fixed: ${done.join(", ")}`);
   }
 
@@ -795,7 +855,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   // A rebased stack can only go up through gh stack, which pushes each branch
   if (pushes && base === "rebase") yield* Stack.push({}, { cwd: directory });
-  else if (pushes) yield* push(full.branch, options);
+  else if (pushes) yield* push(target, options);
   else if (madeChanges) {
     // Held for approval: kept by a ref, as the worktree is reset by the next fix
     yield* git(

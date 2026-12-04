@@ -59,7 +59,7 @@ const Thread = Schema.Struct({
 export interface Thread extends Schema.Schema.Type<typeof Thread> {}
 
 const baseFields =
-  "number title url state merged mergeable mergeStateStatus headRefOid headRefName baseRefName isCrossRepository";
+  "number title url state merged mergeable mergeStateStatus headRefOid headRefName baseRefName isCrossRepository maintainerCanModify headRepository { nameWithOwner }";
 
 const Light = {
   number: Schema.Int,
@@ -73,6 +73,10 @@ const Light = {
   headRefName: Schema.String,
   baseRefName: Schema.String,
   isCrossRepository: Schema.Boolean,
+  maintainerCanModify: Schema.Boolean,
+  headRepository: Schema.NullOr(
+    Schema.Struct({ nameWithOwner: Schema.String }),
+  ),
 };
 
 const DefaultBranch = Schema.NullOr(Schema.Struct({ name: Schema.String }));
@@ -211,6 +215,10 @@ export interface Glance {
   readonly defaultBranch: string | null;
   /** Whether its branch is on a fork. */
   readonly fork: boolean;
+  /** The repository its branch is on, as `owner/name`, or null when that's gone. */
+  readonly headRepo: string | null;
+  /** Whether the base repository's maintainers may push to a fork's branch. */
+  readonly maintainersCanPush: boolean;
   /** The checks on its head, such as SUCCESS, PENDING or FAILURE; NONE without any. */
   readonly checks: string;
 }
@@ -270,6 +278,8 @@ export const glance = Effect.fnUntraced(function* (
     base: pull.baseRefName,
     defaultBranch: data.repository?.defaultBranchRef?.name ?? null,
     fork: pull.isCrossRepository,
+    headRepo: pull.headRepository?.nameWithOwner ?? null,
+    maintainersCanPush: pull.maintainerCanModify,
     checks: pull.commits.nodes[0]?.commit.statusCheckRollup?.state ?? "NONE",
   } satisfies Glance;
 });
@@ -323,6 +333,8 @@ export const read = Effect.fnUntraced(function* (repo: string, number: number) {
     base: pull.baseRefName,
     defaultBranch: data.repository?.defaultBranchRef?.name ?? null,
     fork: pull.isCrossRepository,
+    headRepo: pull.headRepository?.nameWithOwner ?? null,
+    maintainersCanPush: pull.maintainerCanModify,
     checks: rollup?.state ?? "NONE",
     checksRun: latestChecks(
       (rollup?.contexts.nodes ?? []).map((context): Check =>

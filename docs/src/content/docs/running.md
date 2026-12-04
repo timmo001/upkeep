@@ -1148,8 +1148,11 @@ run takes the pull request that's waited longest, one fix per pull request
 at a time; anything that comes in while it works waits for the next fix.
 The fix works in the pull request's own worktree, at its branch's tip,
 reused by each fix and cleared once the pull request is done or no fix has
-used it for a week. Branches on forks aren't fixed yet: such a pull request
-stops and says so.
+used it for a week. A pull request from a fork is checked out from its head
+on the base repository and pushed to the fork, reached the way origin is.
+One whose fork doesn't let maintainers push, and isn't yours, stops and says
+so, and so does one whose fork is gone. A fork's branch always takes a merge
+commit, as gh stack works on the base repository's branches.
 
 Code does what needs no agent first, and pushes it at once:
 

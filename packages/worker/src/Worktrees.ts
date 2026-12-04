@@ -206,8 +206,8 @@ const clearStaleLocks = Effect.fnUntraced(
   ),
 );
 
-/** Fetch the branch's tip into `origin/<branch>`, without touching anything checked out. */
-const fetch = (directory: string, branch: string) =>
+/** Fetch a ref of origin's, such as a branch's tip, into `origin/<as>`, without touching anything checked out. */
+const fetch = (directory: string, ref: string, as: string) =>
   run(
     "git",
     [
@@ -215,7 +215,7 @@ const fetch = (directory: string, branch: string) =>
       "--quiet",
       "--no-write-fetch-head",
       "origin",
-      `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+      `+${ref}:refs/remotes/origin/${as}`,
     ],
     { cwd: directory, trusted: "" },
   );
@@ -234,6 +234,12 @@ export interface CheckoutOptions {
    * that only reads the tree, such as planning updates, leaves them out.
    */
   readonly submodules?: boolean;
+  /**
+   * Another ref of origin's to check out instead of the branch, and the name
+   * it's kept by under `origin/`, such as a pull request's head from a fork,
+   * `refs/pull/<n>/head`, which origin's own branches don't hold.
+   */
+  readonly from?: { readonly ref: string; readonly as: string };
 }
 
 /**
@@ -251,7 +257,8 @@ export const checkout = Effect.fnUntraced(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const trusted = yield* root;
-  const tip = `refs/remotes/origin/${branch}`;
+  const source = how.from ?? { ref: `refs/heads/${branch}`, as: branch };
+  const tip = `refs/remotes/origin/${source.as}`;
 
   const directory = yield* lockOf(repo).withPermit(
     Effect.gen(function* () {
@@ -269,7 +276,7 @@ export const checkout = Effect.fnUntraced(function* (
       )).trim();
 
       yield* clearStaleLocks(common, sharedLocks, false);
-      yield* fetch(base.directory, branch);
+      yield* fetch(base.directory, source.ref, source.as);
 
       if (yield* fs.exists(directory)) {
         const options = { cwd: directory, trusted };

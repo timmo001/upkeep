@@ -11,7 +11,7 @@ import { Effect, FileSystem, Layer, Path, type Scope } from "effect";
 import { run } from "../Command";
 import * as RunLog from "../RunLog";
 import type * as PullRequests from "../shepherd/PullRequests";
-import { push, sizeOf, updateBase } from "./shepherd-fix";
+import { forkUrl, push, sizeOf, updateBase } from "./shepherd-fix";
 
 const services = Layer.mergeAll(
   RunLog.RunLog.console,
@@ -78,6 +78,8 @@ const full = {
   base: "main",
   defaultBranch: "main",
   fork: false,
+  headRepo: "a/b",
+  maintainersCanPush: true,
   checks: "SUCCESS",
   viewer: "me",
   checksRun: [],
@@ -147,6 +149,61 @@ test("a merge that conflicts only in a lockfile is settled by installing again",
     }),
   ));
 
+test("a fork is reached the way origin is, with its own owner and name", () => {
+  expect(
+    forkUrl(
+      "git@github.com:home-assistant/frontend.git",
+      "home-assistant/frontend",
+      "me/frontend",
+    ),
+  ).toBe("git@github.com:me/frontend.git");
+  expect(
+    forkUrl(
+      "https://github.com/Home-Assistant/frontend",
+      "home-assistant/frontend",
+      "me/frontend",
+    ),
+  ).toBe("https://github.com/me/frontend");
+  expect(forkUrl("/srv/git/app.git", "owner/app", "me/app")).toBe(
+    "https://github.com/me/app.git",
+  );
+});
+
+test("a fix to a fork's branch goes to the fork, merging in what moved there", () =>
+  runIt(
+    Effect.gen(function* () {
+      const { seed, work, path } = yield* setUp;
+      const fork = path.join(path.dirname(work), "fork.git");
+      const options = { cwd: work, trusted: "" };
+
+      yield* git(
+        path.dirname(work),
+        "clone",
+        "--quiet",
+        "--bare",
+        path.join(path.dirname(work), "origin.git"),
+        fork,
+      );
+      yield* write(path.join(seed, "f.txt"), "on the fork\n");
+      yield* git(seed, "add", "f.txt");
+      yield* git(seed, "commit", "--quiet", "-m", "Pushed to the fork");
+      yield* git(seed, "push", "--quiet", fork, "HEAD:fix");
+
+      yield* write(path.join(work, "g.txt"), "shepherd\n");
+      yield* git(work, "add", "g.txt");
+      yield* git(work, "commit", "--quiet", "-m", "Shepherd's fix");
+
+      yield* push({ remote: fork, branch: "fix" }, options);
+
+      const files = (yield* git(fork, "ls-tree", "--name-only", "fix"))
+        .trim()
+        .split("\n");
+
+      expect(files).toContain("f.txt");
+      expect(files).toContain("g.txt");
+    }),
+  ));
+
 test("a push after the branch moved on GitHub merges it in rather than forcing", () =>
   runIt(
     Effect.gen(function* () {
@@ -162,7 +219,7 @@ test("a push after the branch moved on GitHub merges it in rather than forcing",
       yield* git(work, "add", "e.txt");
       yield* git(work, "commit", "--quiet", "-m", "Shepherd's fix");
 
-      yield* push("fix", options);
+      yield* push({ remote: "origin", branch: "fix" }, options);
 
       yield* git(seed, "pull", "--quiet", "--no-rebase", "origin", "fix");
 
