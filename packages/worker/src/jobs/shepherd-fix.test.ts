@@ -88,66 +88,78 @@ const full = {
   comments: [],
 } satisfies PullRequests.Full;
 
-test("a base that moved is merged in, and one that conflicts is undone for the agent", () =>
-  runIt(
-    Effect.gen(function* () {
-      const { seed, work, path } = yield* setUp;
-      const options = { cwd: work, trusted: "" };
+// These run real git, and an install, which can take past bun's five seconds
+// on a busy machine such as CI's
+const gitTimeout = 30_000;
 
-      yield* git(seed, "checkout", "--quiet", "main");
-      yield* write(path.join(seed, "c.txt"), "base\n");
-      yield* git(seed, "add", "c.txt");
-      yield* git(seed, "commit", "--quiet", "-m", "Base moved");
-      yield* git(seed, "push", "--quiet", "origin", "HEAD:main");
+test(
+  "a base that moved is merged in, and one that conflicts is undone for the agent",
+  () =>
+    runIt(
+      Effect.gen(function* () {
+        const { seed, work, path } = yield* setUp;
+        const options = { cwd: work, trusted: "" };
 
-      expect(yield* updateBase(full, options)).toBe("merged");
-      expect(
-        (yield* git(work, "log", "-1", "--format=%P")).trim().split(" "),
-      ).toHaveLength(2);
+        yield* git(seed, "checkout", "--quiet", "main");
+        yield* write(path.join(seed, "c.txt"), "base\n");
+        yield* git(seed, "add", "c.txt");
+        yield* git(seed, "commit", "--quiet", "-m", "Base moved");
+        yield* git(seed, "push", "--quiet", "origin", "HEAD:main");
 
-      // Only the fix's own commit counts towards its size
-      expect(yield* sizeOf("origin/main", options)).toEqual({
-        lines: 1,
-        files: ["b.txt"],
-      });
+        expect(yield* updateBase(full, options)).toBe("merged");
+        expect(
+          (yield* git(work, "log", "-1", "--format=%P")).trim().split(" "),
+        ).toHaveLength(2);
 
-      yield* write(path.join(seed, "a.txt"), "two\n");
-      yield* git(seed, "commit", "--quiet", "-am", "Change a on main");
-      yield* git(seed, "push", "--quiet", "origin", "HEAD:main");
-      yield* write(path.join(work, "a.txt"), "three\n");
-      yield* git(work, "commit", "--quiet", "-am", "Change a on fix");
+        // Only the fix's own commit counts towards its size
+        expect(yield* sizeOf("origin/main", options)).toEqual({
+          lines: 1,
+          files: ["b.txt"],
+        });
 
-      expect(yield* updateBase(full, options)).toBe("conflict");
-      expect((yield* git(work, "status", "--porcelain")).trim()).toBe("");
-    }),
-  ));
+        yield* write(path.join(seed, "a.txt"), "two\n");
+        yield* git(seed, "commit", "--quiet", "-am", "Change a on main");
+        yield* git(seed, "push", "--quiet", "origin", "HEAD:main");
+        yield* write(path.join(work, "a.txt"), "three\n");
+        yield* git(work, "commit", "--quiet", "-am", "Change a on fix");
 
-test("a merge that conflicts only in a lockfile is settled by installing again", () =>
-  runIt(
-    Effect.gen(function* () {
-      const { seed, work, path } = yield* setUp;
-      const options = { cwd: work, trusted: "" };
-      const manifest = '{ "name": "app", "private": true }\n';
+        expect(yield* updateBase(full, options)).toBe("conflict");
+        expect((yield* git(work, "status", "--porcelain")).trim()).toBe("");
+      }),
+    ),
+  gitTimeout,
+);
 
-      yield* git(seed, "checkout", "--quiet", "main");
-      yield* write(path.join(seed, "package.json"), manifest);
-      yield* write(path.join(seed, "bun.lock"), "from main\n");
-      yield* git(seed, "add", "package.json", "bun.lock");
-      yield* git(seed, "commit", "--quiet", "-m", "Lockfile on main");
-      yield* git(seed, "push", "--quiet", "origin", "HEAD:main");
+test(
+  "a merge that conflicts only in a lockfile is settled by installing again",
+  () =>
+    runIt(
+      Effect.gen(function* () {
+        const { seed, work, path } = yield* setUp;
+        const options = { cwd: work, trusted: "" };
+        const manifest = '{ "name": "app", "private": true }\n';
 
-      yield* write(path.join(work, "package.json"), manifest);
-      yield* write(path.join(work, "bun.lock"), "from fix\n");
-      yield* git(work, "add", "package.json", "bun.lock");
-      yield* git(work, "commit", "--quiet", "-m", "Lockfile on fix");
+        yield* git(seed, "checkout", "--quiet", "main");
+        yield* write(path.join(seed, "package.json"), manifest);
+        yield* write(path.join(seed, "bun.lock"), "from main\n");
+        yield* git(seed, "add", "package.json", "bun.lock");
+        yield* git(seed, "commit", "--quiet", "-m", "Lockfile on main");
+        yield* git(seed, "push", "--quiet", "origin", "HEAD:main");
 
-      expect(yield* updateBase(full, options)).toBe("lockfiles");
-      expect((yield* git(work, "status", "--porcelain")).trim()).toBe("");
-      expect(
-        (yield* git(work, "log", "-1", "--format=%P")).trim().split(" "),
-      ).toHaveLength(2);
-    }),
-  ));
+        yield* write(path.join(work, "package.json"), manifest);
+        yield* write(path.join(work, "bun.lock"), "from fix\n");
+        yield* git(work, "add", "package.json", "bun.lock");
+        yield* git(work, "commit", "--quiet", "-m", "Lockfile on fix");
+
+        expect(yield* updateBase(full, options)).toBe("lockfiles");
+        expect((yield* git(work, "status", "--porcelain")).trim()).toBe("");
+        expect(
+          (yield* git(work, "log", "-1", "--format=%P")).trim().split(" "),
+        ).toHaveLength(2);
+      }),
+    ),
+  gitTimeout,
+);
 
 test("a fork is reached the way origin is, with its own owner and name", () => {
   expect(
@@ -169,63 +181,71 @@ test("a fork is reached the way origin is, with its own owner and name", () => {
   );
 });
 
-test("a fix to a fork's branch goes to the fork, merging in what moved there", () =>
-  runIt(
-    Effect.gen(function* () {
-      const { seed, work, path } = yield* setUp;
-      const fork = path.join(path.dirname(work), "fork.git");
-      const options = { cwd: work, trusted: "" };
+test(
+  "a fix to a fork's branch goes to the fork, merging in what moved there",
+  () =>
+    runIt(
+      Effect.gen(function* () {
+        const { seed, work, path } = yield* setUp;
+        const fork = path.join(path.dirname(work), "fork.git");
+        const options = { cwd: work, trusted: "" };
 
-      yield* git(
-        path.dirname(work),
-        "clone",
-        "--quiet",
-        "--bare",
-        path.join(path.dirname(work), "origin.git"),
-        fork,
-      );
-      yield* write(path.join(seed, "f.txt"), "on the fork\n");
-      yield* git(seed, "add", "f.txt");
-      yield* git(seed, "commit", "--quiet", "-m", "Pushed to the fork");
-      yield* git(seed, "push", "--quiet", fork, "HEAD:fix");
+        yield* git(
+          path.dirname(work),
+          "clone",
+          "--quiet",
+          "--bare",
+          path.join(path.dirname(work), "origin.git"),
+          fork,
+        );
+        yield* write(path.join(seed, "f.txt"), "on the fork\n");
+        yield* git(seed, "add", "f.txt");
+        yield* git(seed, "commit", "--quiet", "-m", "Pushed to the fork");
+        yield* git(seed, "push", "--quiet", fork, "HEAD:fix");
 
-      yield* write(path.join(work, "g.txt"), "shepherd\n");
-      yield* git(work, "add", "g.txt");
-      yield* git(work, "commit", "--quiet", "-m", "Shepherd's fix");
+        yield* write(path.join(work, "g.txt"), "shepherd\n");
+        yield* git(work, "add", "g.txt");
+        yield* git(work, "commit", "--quiet", "-m", "Shepherd's fix");
 
-      yield* push({ remote: fork, branch: "fix" }, options);
+        yield* push({ remote: fork, branch: "fix" }, options);
 
-      const files = (yield* git(fork, "ls-tree", "--name-only", "fix"))
-        .trim()
-        .split("\n");
+        const files = (yield* git(fork, "ls-tree", "--name-only", "fix"))
+          .trim()
+          .split("\n");
 
-      expect(files).toContain("f.txt");
-      expect(files).toContain("g.txt");
-    }),
-  ));
+        expect(files).toContain("f.txt");
+        expect(files).toContain("g.txt");
+      }),
+    ),
+  gitTimeout,
+);
 
-test("a push after the branch moved on GitHub merges it in rather than forcing", () =>
-  runIt(
-    Effect.gen(function* () {
-      const { seed, work, path } = yield* setUp;
-      const options = { cwd: work, trusted: "" };
+test(
+  "a push after the branch moved on GitHub merges it in rather than forcing",
+  () =>
+    runIt(
+      Effect.gen(function* () {
+        const { seed, work, path } = yield* setUp;
+        const options = { cwd: work, trusted: "" };
 
-      yield* write(path.join(seed, "d.txt"), "someone else\n");
-      yield* git(seed, "add", "d.txt");
-      yield* git(seed, "commit", "--quiet", "-m", "Pushed meanwhile");
-      yield* git(seed, "push", "--quiet", "origin", "HEAD:fix");
+        yield* write(path.join(seed, "d.txt"), "someone else\n");
+        yield* git(seed, "add", "d.txt");
+        yield* git(seed, "commit", "--quiet", "-m", "Pushed meanwhile");
+        yield* git(seed, "push", "--quiet", "origin", "HEAD:fix");
 
-      yield* write(path.join(work, "e.txt"), "shepherd\n");
-      yield* git(work, "add", "e.txt");
-      yield* git(work, "commit", "--quiet", "-m", "Shepherd's fix");
+        yield* write(path.join(work, "e.txt"), "shepherd\n");
+        yield* git(work, "add", "e.txt");
+        yield* git(work, "commit", "--quiet", "-m", "Shepherd's fix");
 
-      yield* push({ remote: "origin", branch: "fix" }, options);
+        yield* push({ remote: "origin", branch: "fix" }, options);
 
-      yield* git(seed, "pull", "--quiet", "--no-rebase", "origin", "fix");
+        yield* git(seed, "pull", "--quiet", "--no-rebase", "origin", "fix");
 
-      const files = (yield* git(seed, "ls-files")).trim().split("\n");
+        const files = (yield* git(seed, "ls-files")).trim().split("\n");
 
-      expect(files).toContain("d.txt");
-      expect(files).toContain("e.txt");
-    }),
-  ));
+        expect(files).toContain("d.txt");
+        expect(files).toContain("e.txt");
+      }),
+    ),
+  gitTimeout,
+);
