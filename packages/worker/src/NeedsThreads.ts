@@ -13,6 +13,7 @@ import { reason } from "./Failure";
 import { runningHere, unreadReply } from "./InboxReplies";
 import { createSession } from "./jobs/agent";
 import { run } from "./jobs/bump";
+import { threadName } from "./jobs/fix";
 import * as Settings from "./settings";
 
 /** How long before an item whose agent opened no thread is tried again. */
@@ -66,7 +67,7 @@ const openPrompt = (item: Domain.NeedsThread) =>
   [
     "Upkeep has something that needs the person, and you're the agent that settles it with them in the Plannotator Inbox. Nobody asked you in a chat: you start the conversation.",
     "Load the `plannotator` and `interview` skills. Open the way `interview` says: they read it cold, away from the terminal, so say that Upkeep raised it and why, what happened, where it stands and what they can do.",
-    `First list this project's threads (read_thread with no id and asked_by "anyone") for one about the same work, such as one the agent that left it already opened. If there is one, reply in it with that context instead of opening another. Otherwise start a thread named "Upkeep: ${item.entry.title.slice(0, 80)}".`,
+    `First list this project's threads (read_thread with no id and asked_by "anyone") for one about the same work, such as one the agent that left it already opened. If there is one, reply in it with that context instead of opening another. Otherwise start a new thread once you've read what happened. ${threadName} Upkeep's own title for the item, below, often doesn't say enough on its own.`,
     "Ask one decision at a time, then end your turn. Upkeep resumes this session when they answer.",
     asking,
     settling,
