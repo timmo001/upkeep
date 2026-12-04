@@ -109,3 +109,61 @@ test("a release and a workflow run keep what the server reads", () => {
   expect(slim("push", "d", "{}", 1)).toBeNull();
   expect(slim("push", "d", "not json", 1)).toBeNull();
 });
+
+test("a review, a closed pull request and a check keep the pull requests they're on", () => {
+  const review = slim(
+    "pull_request_review",
+    "d",
+    JSON.stringify({
+      action: "submitted",
+      pull_request: { number: 12, title: "Fix it", head: { ref: "fix-it" } },
+      review: { state: "changes_requested" },
+      repository,
+    }),
+    1,
+  );
+
+  const closed = slim(
+    "pull_request",
+    "d",
+    JSON.stringify({
+      action: "closed",
+      pull_request: { number: 12, merged: true, head: { ref: "fix-it" } },
+      repository,
+    }),
+    1,
+  );
+
+  const check = slim(
+    "check_run",
+    "d",
+    JSON.stringify({
+      action: "completed",
+      check_run: {
+        check_suite: { head_branch: "fix-it" },
+        pull_requests: [{ number: 12 }, { number: 13 }],
+      },
+      repository,
+    }),
+    1,
+  );
+
+  expect(review?.pullRequest).toEqual({
+    numbers: [12],
+    branch: "fix-it",
+    title: "Fix it",
+    merged: false,
+  });
+  expect(closed?.pullRequest?.merged).toBe(true);
+  expect(check?.pullRequest).toEqual({
+    numbers: [12, 13],
+    branch: "fix-it",
+    title: null,
+    merged: false,
+  });
+  expect(
+    Schema.decodeUnknownSync(Schema.fromJsonString(Domain.GitHubEvent))(
+      JSON.stringify(check),
+    ).pullRequest?.numbers,
+  ).toEqual([12, 13]);
+});

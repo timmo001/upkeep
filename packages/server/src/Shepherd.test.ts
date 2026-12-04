@@ -1,5 +1,6 @@
 /** Shepherd's rules for joining pull requests and their settings, against an in-memory store. */
 import { BunServices } from "@effect/platform-bun";
+import type { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
 import { Effect, Option } from "effect";
 import { Store } from "./Store";
@@ -90,6 +91,127 @@ test("settings start by owner, a pick overrides that, and a pull request's own w
         setting: "light",
         chosen: false,
       });
+    }),
+  ));
+
+const event = (
+  name: Domain.GitHubEventName,
+  action: string,
+  pullRequest: NonNullable<Domain.GitHubEvent["pullRequest"]>,
+): Domain.GitHubEvent => ({
+  delivery: `${name}-${action}`,
+  event: name,
+  action,
+  repo: "me/app",
+  defaultBranch: "main",
+  sender: "someone",
+  ref: null,
+  paths: [],
+  truncated: false,
+  release: null,
+  workflow: null,
+  pullRequest,
+  at: 1,
+});
+
+test("a pass's events are kept once each, and a merged pull request is let go", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      const pr = yield* shepherd.add({
+        repo: "me/app",
+        number: 3,
+        branch: "b",
+      });
+
+      const failed = {
+        key: "check:abc:Lint",
+        kind: "check",
+        title: "Lint failed",
+        url: null,
+        author: null,
+        trusted: true,
+        at: 1,
+      } as const;
+
+      const first = yield* shepherd.report([
+        {
+          id: pr.id,
+          state: "open",
+          head: "abc",
+          readMark: "abc:FAILURE",
+          events: [failed],
+        },
+      ]);
+
+      const again = yield* shepherd.report([
+        { id: pr.id, state: "open", head: "abc", events: [failed] },
+      ]);
+
+      expect(first.added).toBe(1);
+      expect(again.added).toBe(0);
+
+      const read = yield* shepherd.pr(pr.id);
+
+      expect(read.readMark).toBe("abc:FAILURE");
+      expect(read.waiting).toBe(1);
+      expect(read.lastEvent?.title).toBe("Lint failed");
+
+      const ended = yield* shepherd.report([
+        { id: pr.id, state: "merged", head: "abc", events: [] },
+      ]);
+
+      expect(ended.ended).toBe(1);
+      expect((yield* shepherd.page()).prs).toHaveLength(0);
+    }),
+  ));
+
+test("App events join a waiting branch, mark what to read, and let closed ones go", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+      const waiting = yield* shepherd.add({ repo: "me/app", branch: "fix" });
+
+      const opened = yield* shepherd.onEvent(
+        event("pull_request", "opened", {
+          numbers: [9],
+          branch: "fix",
+          title: "Fix",
+          merged: false,
+        }),
+      );
+
+      expect(opened.joined).toBe(1);
+
+      const joined = yield* shepherd.pr(waiting.id);
+
+      expect(joined.number).toBe(9);
+      expect(joined.state).toBe("watching");
+      expect(joined.stale).toBe(true);
+
+      const elsewhere = yield* shepherd.onEvent(
+        event("check_run", "completed", {
+          numbers: [10],
+          branch: "other",
+          title: null,
+          merged: false,
+        }),
+      );
+
+      expect(elsewhere.stale).toBe(0);
+
+      const closed = yield* shepherd.onEvent(
+        event("pull_request", "closed", {
+          numbers: [9],
+          branch: "fix",
+          title: null,
+          merged: true,
+        }),
+      );
+
+      expect(closed.ended).toBe(1);
+      expect((yield* shepherd.page()).prs).toHaveLength(0);
     }),
   ));
 

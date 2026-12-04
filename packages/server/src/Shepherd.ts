@@ -60,6 +60,34 @@ export const migration = Effect.gen(function* () {
 });
 
 /**
+ * What a pass last read of each pull request, and what it noticed: each
+ * event once, by its key, with the fix run that took it up.
+ */
+export const eventsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN head TEXT`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN read_mark TEXT`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN read_at INTEGER`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN stale INTEGER NOT NULL DEFAULT 0`;
+  yield* sql`
+    CREATE TABLE shepherd_events (
+      id TEXT PRIMARY KEY,
+      pr TEXT NOT NULL,
+      key TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL,
+      url TEXT,
+      author TEXT,
+      trusted INTEGER NOT NULL,
+      at INTEGER NOT NULL,
+      run TEXT,
+      UNIQUE (pr, key)
+    )
+  `;
+});
+
+/**
  * Where a repository's setting starts until you pick one: Standard for Home
  * Assistant's, Light for your own (owned by the login the timeline job reads
  * as, or tracked on the server), and Strict for everything else. Hands-off
@@ -98,11 +126,39 @@ const PrRow = Schema.Struct({
   exported: Schema.Int,
   thread: Schema.NullOr(Schema.String),
   machine: Schema.NullOr(Schema.String),
+  head: Schema.NullOr(Schema.String),
+  readMark: Schema.NullOr(Schema.String),
+  readAt: Schema.NullOr(Schema.Finite),
+  stale: Schema.Int,
+  waiting: Schema.Int,
   addedAt: Schema.Finite,
   updatedAt: Schema.Finite,
 });
 
 const decodePrs = Schema.decodeUnknownEffect(Schema.Array(PrRow));
+
+const EventRow = Schema.Struct({
+  id: Schema.String,
+  pr: Schema.String,
+  key: Schema.String,
+  kind: Domain.ShepherdEventKind,
+  title: Schema.String,
+  url: Schema.NullOr(Schema.String),
+  author: Schema.NullOr(Schema.String),
+  trusted: Schema.Int,
+  at: Schema.Finite,
+  run: Schema.NullOr(Schema.String),
+});
+
+const decodeEvents = Schema.decodeUnknownEffect(Schema.Array(EventRow));
+
+const toEvent = ({
+  trusted,
+  ...row
+}: typeof EventRow.Type): Domain.ShepherdEvent => ({
+  ...row,
+  trusted: trusted !== 0,
+});
 
 const decodeRepos = Schema.decodeUnknownEffect(
   Schema.Array(
@@ -171,6 +227,35 @@ export interface ShepherdStore {
     Option.Option<Api.SessionExport>,
     Api.ShepherdPrNotFound | ShepherdError
   >;
+  /** What was noticed on a pull request, newest first. */
+  readonly events: (
+    id: string,
+  ) => Effect.Effect<
+    ReadonlyArray<Domain.ShepherdEvent>,
+    Api.ShepherdPrNotFound | ShepherdError
+  >;
+  /**
+   * Take what a pass saw: forget merged and closed pull requests, join
+   * branches to their pull requests, keep what it read and each event not
+   * seen before.
+   */
+  readonly report: (
+    seen: ReadonlyArray<Api.ShepherdSeen>,
+  ) => Effect.Effect<Api.ShepherdReported, ShepherdError>;
+  /**
+   * Take an App event about pull requests: a closed one is forgotten, an
+   * opened one joins its waiting branch, and anything else on a kept one
+   * has the next pass read it in full. Returns how many it marked, joined
+   * and forgot.
+   */
+  readonly onEvent: (event: Domain.GitHubEvent) => Effect.Effect<
+    {
+      readonly stale: number;
+      readonly joined: number;
+      readonly ended: number;
+    },
+    ShepherdError
+  >;
 }
 
 export const make = Effect.gen(function* () {
@@ -217,33 +302,59 @@ export const make = Effect.gen(function* () {
   const select = (where: Statement.Fragment) =>
     sql`
       SELECT shepherd_prs.*,
-        EXISTS (SELECT 1 FROM shepherd_sessions WHERE pr = shepherd_prs.id) AS exported
+        EXISTS (SELECT 1 FROM shepherd_sessions WHERE pr = shepherd_prs.id) AS exported,
+        (
+          SELECT count(*) FROM shepherd_events
+          WHERE pr = shepherd_prs.id AND trusted = 1 AND run IS NULL
+        ) AS waiting
       FROM shepherd_prs
       WHERE ${where}
       ORDER BY added_at, id
     `.pipe(Effect.flatMap(decodePrs));
 
-  const toPr =
-    (repoSetting: (repo: string) => Domain.ShepherdRepo) =>
-    ({
-      theirs,
-      confirm,
-      exported,
-      ...row
-    }: typeof PrRow.Type): Domain.ShepherdPr => ({
-      ...row,
-      setting: row.override ?? repoSetting(row.repo).setting,
-      theirs: theirs !== 0,
-      confirm: confirm !== 0,
-      exported: exported !== 0,
-    });
+  /** The newest event of each pull request, by its ID. */
+  const lastEvents = sql`
+    SELECT * FROM shepherd_events AS event
+    WHERE event.id = (
+      SELECT id FROM shepherd_events
+      WHERE pr = event.pr ORDER BY at DESC, id DESC LIMIT 1
+    )
+  `.pipe(
+    Effect.flatMap(decodeEvents),
+    Effect.map((rows) => new Map(rows.map((row) => [row.pr, toEvent(row)]))),
+  );
+
+  /** Pull request rows as the API has them, with what decides their settings. */
+  const withSettings = Effect.gen(function* () {
+    const repoSetting = yield* settingOf;
+    const last = yield* lastEvents;
+
+    return {
+      repoSetting,
+      toPr: ({
+        theirs,
+        confirm,
+        exported,
+        stale,
+        ...row
+      }: typeof PrRow.Type): Domain.ShepherdPr => ({
+        ...row,
+        setting: row.override ?? repoSetting(row.repo).setting,
+        theirs: theirs !== 0,
+        confirm: confirm !== 0,
+        exported: exported !== 0,
+        stale: stale !== 0,
+        lastEvent: last.get(row.id) ?? null,
+      }),
+    };
+  });
 
   const found = Effect.fnUntraced(function* (id: string) {
     const [row] = yield* select(sql`id = ${id}`);
 
     if (row === undefined) return yield* new Api.ShepherdPrNotFound({ id });
 
-    return toPr(yield* settingOf)(row);
+    return (yield* withSettings).toPr(row);
   });
 
   /** One just written, which is there. */
@@ -251,8 +362,8 @@ export const make = Effect.gen(function* () {
     found(id).pipe(Effect.catchTag("ShepherdPrNotFound", Effect.die));
 
   const page = Effect.fn("Shepherd.page")(function* () {
-    const repoSetting = yield* settingOf;
-    const prs = (yield* select(sql`1 = 1`)).map(toPr(repoSetting));
+    const { repoSetting, toPr } = yield* withSettings;
+    const prs = (yield* select(sql`1 = 1`)).map(toPr);
     const chosen = yield* chosenRepos;
 
     const repos = new Map<string, Domain.ShepherdRepo>();
@@ -300,19 +411,64 @@ export const make = Effect.gen(function* () {
     `;
   });
 
+  /** Delete a pull request and everything kept of it. */
+  const forget = (id: string) =>
+    Effect.gen(function* () {
+      yield* sql`DELETE FROM shepherd_sessions WHERE pr = ${id}`;
+      yield* sql`DELETE FROM shepherd_events WHERE pr = ${id}`;
+      yield* sql`DELETE FROM shepherd_prs WHERE id = ${id}`;
+    });
+
+  /**
+   * A branch that was waiting takes its pull request: it moves on to
+   * watching, unless it's stopped. When that pull request is already kept
+   * apart, the waiting branch goes and the pull request stays. Returns the
+   * one kept.
+   */
+  const join = Effect.fnUntraced(function* (
+    waiting: { readonly id: string; readonly repo: string },
+    number: number,
+    title: string | null,
+    now: number,
+  ) {
+    const [other] = yield* select(
+      sql`repo = ${waiting.repo} AND number = ${number} AND id != ${waiting.id}`,
+    );
+
+    if (other !== undefined) {
+      yield* forget(waiting.id);
+
+      return other.id;
+    }
+
+    yield* sql`
+      UPDATE shepherd_prs SET
+        number = ${number},
+        title = coalesce(${title}, title),
+        state = CASE WHEN state = 'pending' THEN 'watching' ELSE state END,
+        updated_at = ${now}
+      WHERE id = ${waiting.id}
+    `;
+
+    return waiting.id;
+  });
+
   const add = Effect.fn("Shepherd.add")(
     function* (added: Api.ShepherdAdd) {
       const now = yield* Clock.currentTimeMillis;
       const number = added.number ?? null;
 
       // The pull request itself, or else its branch still waiting for it
-      const [existing] = yield* select(
+      const rows = yield* select(
         number === null
           ? sql`repo = ${added.repo} AND branch = ${added.branch} AND number IS NULL`
           : sql`repo = ${added.repo} AND (number = ${number} OR (number IS NULL AND branch = ${added.branch}))`,
       );
 
-      if (existing === undefined) {
+      const match =
+        rows.find((row) => number !== null && row.number === number) ?? rows[0];
+
+      if (match === undefined) {
         const id = yield* random.ulid;
         const theirs = added.theirs === true;
 
@@ -340,7 +496,13 @@ export const make = Effect.gen(function* () {
         return yield* written(id);
       }
 
-      const joining = existing.number === null && number !== null;
+      // A waiting branch takes its pull request, or gives way to it
+      const id =
+        match.number === null && number !== null
+          ? yield* join(match, number, added.title ?? null, now)
+          : match.id;
+
+      const [existing = match] = yield* select(sql`id = ${id}`);
 
       // Someone else's pull request found out late still asks you, once
       const theirs = added.theirs === true && existing.theirs === 0;
@@ -352,9 +514,7 @@ export const make = Effect.gen(function* () {
           session: kept(added.session, existing.session),
           thread: kept(added.thread, existing.thread),
           machine: kept(added.machine, existing.machine),
-          number: number ?? existing.number,
           branch: added.branch,
-          state: joining ? "watching" : existing.state,
           theirs: theirs ? 1 : existing.theirs,
           confirm: theirs ? 1 : existing.confirm,
           override: theirs
@@ -375,11 +535,133 @@ export const make = Effect.gen(function* () {
     }),
   );
 
+  const events = Effect.fn("Shepherd.events")(function* (id: string) {
+    yield* pr(id);
+
+    return (yield* sql`
+      SELECT * FROM shepherd_events WHERE pr = ${id} ORDER BY at DESC, id DESC
+    `.pipe(Effect.flatMap(decodeEvents), Effect.mapError(failed))).map(toEvent);
+  });
+
+  const report = Effect.fn("Shepherd.report")(
+    function* (seen: ReadonlyArray<Api.ShepherdSeen>) {
+      const now = yield* Clock.currentTimeMillis;
+      let added = 0;
+      let joined = 0;
+      let ended = 0;
+
+      for (const one of seen) {
+        const [current] = yield* select(sql`id = ${one.id}`);
+
+        if (current === undefined) continue;
+
+        if (one.state === "merged" || one.state === "closed") {
+          yield* forget(current.id);
+          ended += 1;
+
+          continue;
+        }
+
+        const id =
+          current.number === null && one.number !== undefined
+            ? yield* join(current, one.number, one.title ?? null, now)
+            : current.id;
+
+        if (current.number === null && one.number !== undefined) joined += 1;
+
+        yield* sql`
+          UPDATE shepherd_prs SET
+            head = coalesce(${one.head}, head),
+            title = coalesce(${one.title ?? null}, title),
+            read_mark = coalesce(${one.readMark ?? null}, read_mark),
+            read_at = ${one.readMark === undefined ? sql`read_at` : now},
+            stale = ${one.readMark === undefined ? sql`stale` : 0}
+          WHERE id = ${id}
+        `;
+
+        for (const event of one.events) {
+          const rows = yield* sql`
+            INSERT INTO shepherd_events ${sql.insert({
+              id: yield* random.ulid,
+              pr: id,
+              key: event.key,
+              kind: event.kind,
+              title: event.title,
+              url: event.url,
+              author: event.author,
+              trusted: event.trusted ? 1 : 0,
+              at: event.at,
+              run: null,
+            })}
+            ON CONFLICT (pr, key) DO NOTHING
+            RETURNING id
+          `;
+
+          added += rows.length;
+        }
+      }
+
+      return { added, joined, ended };
+    },
+    sql.withTransaction,
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(failed(cause)),
+      SchemaError: (cause) => Effect.fail(failed(cause)),
+    }),
+  );
+
+  const onEvent = Effect.fn("Shepherd.onEvent")(
+    function* (event: Domain.GitHubEvent) {
+      const about = event.pullRequest;
+
+      if (about === undefined || about === null)
+        return { stale: 0, joined: 0, ended: 0 };
+
+      const now = yield* Clock.currentTimeMillis;
+
+      const matched = yield* select(
+        sql`repo = ${event.repo} AND (${
+          about.numbers.length === 0 ? sql`0` : sql.in("number", about.numbers)
+        } OR (number IS NULL AND branch = ${about.branch ?? ""}))`,
+      );
+
+      if (event.event === "pull_request" && event.action === "closed") {
+        const closed = matched.filter((row) => row.number !== null);
+
+        for (const row of closed) yield* forget(row.id);
+
+        return { stale: 0, joined: 0, ended: closed.length };
+      }
+
+      const [number] = about.numbers;
+      let joined = 0;
+
+      if (event.event === "pull_request" && number !== undefined)
+        for (const row of matched)
+          if (row.number === null) {
+            yield* join(row, number, about.title, now);
+            joined += 1;
+          }
+
+      // Anything else on a kept pull request has the next pass read it in full
+      const ids = matched.map((row) => row.id);
+
+      if (ids.length > 0)
+        yield* sql`UPDATE shepherd_prs SET stale = 1 WHERE ${sql.in("id", ids)}`;
+
+      return { stale: ids.length, joined, ended: 0 };
+    },
+    sql.withTransaction,
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(failed(cause)),
+      SchemaError: (cause) => Effect.fail(failed(cause)),
+    }),
+  );
+
   const remove = Effect.fn("Shepherd.remove")(
     function* (id: string) {
       yield* found(id);
-      yield* sql`DELETE FROM shepherd_sessions WHERE pr = ${id}`;
-      yield* sql`DELETE FROM shepherd_prs WHERE id = ${id}`;
+      yield* forget(id);
     },
     sql.withTransaction,
     Effect.catchTags({
@@ -470,5 +752,8 @@ export const make = Effect.gen(function* () {
     resume,
     setRepo,
     session,
+    events,
+    report,
+    onEvent,
   } satisfies ShepherdStore;
 });

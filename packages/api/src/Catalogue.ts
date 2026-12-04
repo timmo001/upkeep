@@ -260,6 +260,17 @@ export const attentionContext: Job = {
   tracked: false,
 };
 
+export const shepherd: Job = {
+  id: "shepherd",
+  name: "Shepherd",
+  description:
+    "Read what happened on the pull requests Shepherd looks after, from your notifications and the App's events: failed checks, reviews, comments and conflicts, and which merged, closed or opened",
+  schedule: "*/5 * * * *",
+  onRelease: false,
+  lane: "quick",
+  tracked: false,
+};
+
 export const command: Job = {
   id: "command",
   name: "Command",
@@ -462,6 +473,7 @@ export const jobs: ReadonlyArray<Job> = [
   assist,
   catchUp,
   attentionContext,
+  shepherd,
   command,
   ...machineJobs,
 ];

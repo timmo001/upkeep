@@ -92,11 +92,19 @@ export const RepoName = Schema.String.check(
   Schema.isPattern(/^[\w.-]+\/[\w.-]+$/),
 );
 
-/** The GitHub webhook events Upkeep takes. */
+/**
+ * The GitHub webhook events Upkeep takes. The pull request, review and check
+ * events are for Shepherd's pull requests, and only matter on those.
+ */
 export const GitHubEventName = Schema.Literals([
   "release",
   "push",
   "workflow_run",
+  "pull_request",
+  "pull_request_review",
+  "pull_request_review_comment",
+  "check_run",
+  "check_suite",
 ]);
 
 export type GitHubEventName = typeof GitHubEventName.Type;
@@ -136,6 +144,21 @@ export const GitHubEvent = Schema.Struct({
       branch: Schema.NullOr(Schema.String),
       conclusion: Schema.NullOr(Schema.String),
     }),
+  ),
+  /**
+   * For a pull request, review or check: the pull requests it's about, their
+   * head branch, and for a closed pull request whether it merged. Missing
+   * from events queued before Shepherd.
+   */
+  pullRequest: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        numbers: Schema.Array(Schema.Int),
+        branch: Schema.NullOr(Schema.String),
+        title: Schema.NullOr(Schema.String),
+        merged: Schema.Boolean,
+      }),
+    ),
   ),
   /** When the Worker received it. */
   at: Schema.Finite,
@@ -932,6 +955,47 @@ export const ShepherdState = Schema.Literals([
 
 export type ShepherdState = typeof ShepherdState.Type;
 
+/**
+ * What happened on a pull request that Shepherd noticed: a failed `check` on
+ * its head commit, a `review`, an unresolved review `thread` someone else
+ * spoke last in, a `comment` on its conversation, or a `conflict` with its
+ * base branch.
+ */
+export const ShepherdEventKind = Schema.Literals([
+  "check",
+  "review",
+  "thread",
+  "comment",
+  "conflict",
+]);
+
+export type ShepherdEventKind = typeof ShepherdEventKind.Type;
+
+/** Something Shepherd noticed on a pull request, and the fix that took it up. */
+export const ShepherdEvent = Schema.Struct({
+  id: Schema.String,
+  pr: Schema.String,
+  /** What makes it the same event when it's seen again, such as `review:<id>`. */
+  key: Schema.String,
+  kind: ShepherdEventKind,
+  title: Schema.String,
+  url: Schema.NullOr(Schema.String),
+  /** Who wrote it, by login; null for a check or conflict. */
+  author: Schema.NullOr(Schema.String),
+  /**
+   * Whether it's acted on: from you, someone with write access, Copilot or a
+   * bot you added, or a check or conflict. Anyone else's is only shown.
+   */
+  trusted: Schema.Boolean,
+  at: Schema.Finite,
+  /** The fix run that took it up, or null while it waits for one. */
+  run: Schema.NullOr(Schema.String),
+});
+
+export interface ShepherdEvent extends Schema.Schema.Type<
+  typeof ShepherdEvent
+> {}
+
 /** A pull request Shepherd looks after, or a pushed branch waiting for one. */
 export const ShepherdPr = Schema.Struct({
   id: Schema.String,
@@ -959,6 +1023,20 @@ export const ShepherdPr = Schema.Struct({
   thread: Schema.NullOr(Schema.String),
   /** The machine it was pushed from. */
   machine: Schema.NullOr(Schema.String),
+  /** Its head commit when it was last read. */
+  head: Schema.NullOr(Schema.String),
+  /**
+   * What it last read in full: the head commit and the checks' state, as
+   * `<sha>:<state>`, so a pass reads it again only once either moves.
+   */
+  readMark: Schema.NullOr(Schema.String),
+  readAt: Schema.NullOr(Schema.Finite),
+  /** An App event said something happened, so the next pass reads it in full. */
+  stale: Schema.Boolean,
+  /** The newest thing noticed on it. */
+  lastEvent: Schema.NullOr(ShepherdEvent),
+  /** How many trusted events wait for a fix. */
+  waiting: Schema.Int,
   addedAt: Schema.Finite,
   updatedAt: Schema.Finite,
 });

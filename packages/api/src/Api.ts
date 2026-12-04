@@ -62,6 +62,7 @@ import {
   RunSchedules,
   SessionSchedules,
   Shepherd,
+  ShepherdEvent,
   ShepherdPr,
   ShepherdRepo,
   ShepherdSetting,
@@ -319,6 +320,45 @@ export interface ShepherdAnswer extends Schema.Schema.Type<
 
 /** A Shepherd pull request, by its ID. */
 const shepherdPr = { id: Schema.String };
+
+/** Something a pass noticed, as the worker sends it; the server adds its ID and PR. */
+export const ShepherdEventInput = ShepherdEvent.mapFields(
+  Struct.omit(["id", "pr", "run"]),
+);
+
+export interface ShepherdEventInput extends Schema.Schema.Type<
+  typeof ShepherdEventInput
+> {}
+
+/** What a pass saw of one of Shepherd's pull requests. */
+export const ShepherdSeen = Schema.Struct({
+  id: Schema.String,
+  /** The pull request a branch that was waiting for one has now. */
+  number: Schema.optionalKey(Schema.Int),
+  title: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Merged or closed ones are forgotten, with what's kept of them. */
+  state: Schema.Literals(["waiting", "open", "merged", "closed"]),
+  head: Schema.NullOr(Schema.String),
+  /** What a full read covered, as `<sha>:<checks state>`, when it was read in full. */
+  readMark: Schema.optionalKey(Schema.String),
+  /** What it noticed; one seen before, by its key, is skipped. */
+  events: Schema.Array(ShepherdEventInput),
+});
+
+export interface ShepherdSeen extends Schema.Schema.Type<typeof ShepherdSeen> {}
+
+/** What the server made of a pass. */
+export const ShepherdReported = Schema.Struct({
+  /** Events it hadn't seen. */
+  added: Schema.Int,
+  joined: Schema.Int,
+  /** Pull requests forgotten as merged or closed. */
+  ended: Schema.Int,
+});
+
+export interface ShepherdReported extends Schema.Schema.Type<
+  typeof ShepherdReported
+> {}
 
 /** A held skill change as its worker sends it; the server adds its ID, the worker and the time. */
 export const SkillChangeInput = SkillChange.mapFields(
@@ -1709,6 +1749,15 @@ export class WorkGroup extends HttpApiGroup.make("work")
       success: HttpApiSchema.NoContent,
       error: ShepherdPrNotFound,
     }),
+    /**
+     * What a Shepherd pass saw: branches whose pull request opened, pull
+     * requests that merged or closed, and what happened on the rest. A pull
+     * request no longer kept is skipped.
+     */
+    HttpApiEndpoint.post("shepherdReport", "/shepherd/report", {
+      payload: Schema.Struct({ prs: Schema.Array(ShepherdSeen) }),
+      success: ShepherdReported,
+    }),
   )
   .middleware(WorkerAuthorization)
   .prefix("/api/work")
@@ -1971,6 +2020,12 @@ export class ShepherdGroup extends HttpApiGroup.make("shepherd")
       params: shepherdPr,
       payload: Schema.Struct({ setting: Schema.NullOr(ShepherdSetting) }),
       success: ShepherdPr,
+      error: ShepherdPrNotFound,
+    }),
+    /** What Shepherd noticed on a pull request, newest first. */
+    HttpApiEndpoint.get("events", "/prs/:id/events", {
+      params: shepherdPr,
+      success: Schema.Array(ShepherdEvent),
       error: ShepherdPrNotFound,
     }),
     /** Stop fixing a pull request until it's resumed. */

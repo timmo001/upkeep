@@ -8,6 +8,19 @@ import { Option, Schema } from "effect";
 
 const Paths = Schema.optional(Schema.Array(Schema.String));
 
+/** The parts of a check run or suite that say which pull requests it's on. */
+const CheckPart = Schema.Struct({
+  head_branch: Schema.optional(Schema.NullOr(Schema.String)),
+  check_suite: Schema.optional(
+    Schema.Struct({
+      head_branch: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
+  ),
+  pull_requests: Schema.optional(
+    Schema.Array(Schema.Struct({ number: Schema.Int })),
+  ),
+});
+
 /** The parts of a webhook payload Upkeep reads; the rest is dropped. */
 const Payload = Schema.Struct({
   action: Schema.optional(Schema.String),
@@ -32,6 +45,16 @@ const Payload = Schema.Struct({
       conclusion: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
+  pull_request: Schema.optional(
+    Schema.Struct({
+      number: Schema.Int,
+      title: Schema.optional(Schema.String),
+      merged: Schema.optional(Schema.NullOr(Schema.Boolean)),
+      head: Schema.optional(Schema.Struct({ ref: Schema.String })),
+    }),
+  ),
+  check_run: Schema.optional(CheckPart),
+  check_suite: Schema.optional(CheckPart),
 });
 
 type Payload = typeof Payload.Type;
@@ -94,6 +117,45 @@ const changedPaths = (payload: Payload) => [
 ];
 
 /**
+ * The pull requests a pull request, review or check event is about, or null
+ * for another event. A check names only its own repository's pull requests.
+ */
+const pullRequestOf = (
+  event: Domain.GitHubEventName,
+  payload: Payload,
+): NonNullable<Domain.GitHubEvent["pullRequest"]> | null => {
+  const check = event === "check_run" ? payload.check_run : payload.check_suite;
+
+  if (event === "check_run" || event === "check_suite") {
+    if (check === undefined) return null;
+
+    return {
+      numbers: (check.pull_requests ?? []).map(({ number }) => number),
+      branch: check.head_branch ?? check.check_suite?.head_branch ?? null,
+      title: null,
+      merged: false,
+    };
+  }
+
+  const pull = payload.pull_request;
+
+  if (
+    pull === undefined ||
+    (event !== "pull_request" &&
+      event !== "pull_request_review" &&
+      event !== "pull_request_review_comment")
+  )
+    return null;
+
+  return {
+    numbers: [pull.number],
+    branch: pull.head?.ref ?? null,
+    title: pull.title ?? null,
+    merged: pull.merged === true,
+  };
+};
+
+/**
  * What Upkeep reads from a delivery, or null for an event it doesn't take or
  * a body that isn't a payload with a repository.
  */
@@ -110,6 +172,15 @@ export const slim = (
     return null;
 
   const found = payload.value;
+
+  // Checks start and update far more often than they end, and only an end
+  // can need a fix
+  if (
+    (event.value === "check_run" || event.value === "check_suite") &&
+    found.action !== "completed"
+  )
+    return null;
+
   const paths = event.value === "push" ? changedPaths(found) : [];
   const run = found.workflow_run;
 
@@ -135,6 +206,7 @@ export const slim = (
             conclusion: run.conclusion ?? null,
           }
         : null,
+    pullRequest: pullRequestOf(event.value, found),
     at,
   };
 };

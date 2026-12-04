@@ -2001,6 +2001,20 @@ const WorkHandlers = HttpApiBuilder.group(
           .pipe(Effect.orDie);
       }),
       shepherd: () => store.shepherd.page().pipe(Effect.orDie),
+      shepherdReport: Effect.fn(function* ({ payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        const reported = yield* store.shepherd
+          .report(payload.prs)
+          .pipe(Effect.orDie);
+
+        if (reported.added + reported.joined + reported.ended > 0)
+          yield* Effect.logInfo(
+            `Shepherd: ${reported.added} new events, ${reported.joined} joined, ${reported.ended} merged or closed`,
+          ).pipe(Effect.annotateLogs({ worker: worker.name }));
+
+        return reported;
+      }),
       shepherdAnswer: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
 
@@ -2055,10 +2069,24 @@ const ShepherdHandlers = HttpApiBuilder.group(
 
     return handlers.handleAll({
       get: () => shepherd.page().pipe(Effect.orDie),
-      add: ({ payload }) =>
+      events: ({ params }) =>
         shepherd
-          .add(payload)
-          .pipe(Effect.orDie, Effect.flatMap(logged("looking after"))),
+          .events(params.id)
+          .pipe(Effect.catchTag("ShepherdError", Effect.die)),
+      add: ({ payload }) =>
+        shepherd.add(payload).pipe(
+          Effect.orDie,
+          Effect.flatMap(logged("looking after")),
+          // Read at once rather than within the next 5 minutes
+          Effect.tap(() =>
+            queue({
+              job: Catalogue.shepherd.id,
+              trigger: "manual",
+              release: null,
+              repo: null,
+            }).pipe(Effect.orDie),
+          ),
+        ),
       remove: Effect.fn(function* ({ params }) {
         const pr = yield* shepherd
           .pr(params.id)
@@ -3259,6 +3287,23 @@ const handleEvent = Effect.fn("handleEvent")(function* (
   }
 
   const store = yield* Store;
+
+  // A pull request, review or check only matters on Shepherd's pull requests,
+  // which the next pass reads in full, queued now rather than on the schedule
+  if (event.pullRequest !== undefined && event.pullRequest !== null) {
+    const touched = yield* store.shepherd.onEvent(event);
+
+    if (touched.stale === 0) return [];
+
+    const run = yield* queue({
+      job: Catalogue.shepherd.id,
+      trigger: "event",
+      release: null,
+      repo: null,
+    });
+
+    return Option.toArray(run);
+  }
 
   const tracked = (yield* store.repos()).find(
     (repo) => repo.repo.toLowerCase() === event.repo.toLowerCase(),

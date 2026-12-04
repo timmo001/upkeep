@@ -1262,6 +1262,8 @@ const migrationSteps = {
       ALTER TABLE entries ADD COLUMN inbox_archived INTEGER NOT NULL DEFAULT 0
     `;
   }),
+  // What Shepherd's passes read and noticed on its pull requests
+  "0059_shepherd_events": Shepherd.eventsMigration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
