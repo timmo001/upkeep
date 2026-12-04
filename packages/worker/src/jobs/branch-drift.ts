@@ -22,6 +22,7 @@ import { skipped } from "../Worker";
 import * as Worktrees from "../Worktrees";
 import { AgentFailed, createSession, lastWords } from "./agent";
 import { run, usesMise } from "./bump";
+import { inbox } from "./fix";
 
 /** The file at a branch's root that says how it's kept in step. */
 export const branchFile = EventJobs.branchFile;
@@ -450,6 +451,7 @@ const prompt = (entry: Managed, target: string, base: string, own: number) =>
     "Run the checks AGENTS.md names once the rebase is done, and fix what the rebase broke in the commit it came from.",
     "The worker's push runs the repository's pre-push hooks, such as hk or husky, and a hook that fails leaves the rebase for a person, so run what they run too, and make it pass.",
     "Don't push: the worker pushes once you've finished.",
+    inbox,
     `If AGENTS.md says to ask before something the rebase needs, or a conflict needs a decision only a person can make, stop where you are and end with the line \`${needsYouLine}\`.`,
     "End with a short summary of what conflicted and how you settled it, for someone reading it cold.",
     `Make the summary's last line \`${changeLine} <what now works differently in ${entry.branch}, in one line like a commit subject>\` when you changed what any of its own commits do, such as settling a conflict or fixing what the rebase broke. Say what changed, not that it was rebased or which commits moved. When its commits only replayed, or you only regenerated a generated file, make it \`${changeLine} none\`.`,

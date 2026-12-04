@@ -726,6 +726,12 @@ model chooses what to do:
 - `ask` means the model isn't sure, so the last agent, the one for hard fixes,
   works on it as for `fix`.
 
+Every agent Upkeep starts on its own, for a heal, a change, a skill change or
+a branch rebase, writes in the Plannotator Inbox only when something needs
+you: a question only you can answer, or something only you can do. What it
+did goes in its closing summary, on the run's page, so a run that needs
+nothing leaves no thread behind.
+
 An agent that can't start because of GitHub, such as a rate limit, a network
 error or `gh` failing without a word, starts again after a minute, then two,
 then four. When GitHub's API isn't answering, it waits for it first, for up to

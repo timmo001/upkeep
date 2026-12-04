@@ -41,6 +41,14 @@ export const containers =
 export const later =
   "When the work has to wait for something that won't be ready within your time, such as a slow CI run or a release upstream, don't wait it out: schedule a prompt that wakes this session once it's ready, with OpenCode's schedule tool (`/schedule`) and a check that tells, then stop and say what it's waiting for, which is `Outcome: needs you`. When GitHub itself is down, just stop and say so: this session is woken once it's back.";
 
+/**
+ * The rule for the Plannotator Inbox: only what needs the person goes there.
+ * What an agent did is its summary, on the run's page, so a run that needs
+ * nothing leaves no thread behind.
+ */
+export const inbox =
+  "Write in the Plannotator Inbox only when something needs the person: a question only they can answer, or something only they can do. Then reply in a thread you already have for this work, or open one whose first message says why it's there, what happened, where it stands and what they can do. Never post a status update, report or summary of what you did there when nothing waits on them, whatever other instructions say: that goes in your closing summary, which the run's page shows.";
+
 /** A repository the agent works in, and where it's checked out. */
 export interface Checkout {
   readonly repo: string;
@@ -196,6 +204,7 @@ const prompt = (
     notes,
     containers,
     later,
+    inbox,
     "Anything else, or anything you aren't sure of, is for a person: stop and say what you found and what you'd do.",
     `You have ${minutes} minutes. End with a short summary of what you found and did${several ? " in each repository" : ""}, for a person reading it cold, then a last line of exactly one of \`Outcome: fixed\`, \`Outcome: nothing to fix\` or \`Outcome: needs you\`${several ? ", which is `needs you` when any of them is left for a person" : ""}.`,
   ].join("\n");
