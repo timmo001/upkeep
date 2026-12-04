@@ -120,6 +120,24 @@ export const fixesMigration = Effect.gen(function* () {
   yield* sql`CREATE INDEX shepherd_fixes_pr ON shepherd_fixes (pr)`;
 });
 
+/**
+ * How each fix is reported in the Plannotator Inbox and, while it's held,
+ * your answer and what came of it; and per pull request, a held fix you sent
+ * back for the next fix to start from, and Shepherd's own thread for it.
+ */
+export const reportsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`ALTER TABLE shepherd_fixes ADD COLUMN from_sha TEXT`;
+  yield* sql`ALTER TABLE shepherd_fixes ADD COLUMN reported TEXT`;
+  yield* sql`ALTER TABLE shepherd_fixes ADD COLUMN answer TEXT`;
+  yield* sql`ALTER TABLE shepherd_fixes ADD COLUMN note TEXT`;
+  yield* sql`ALTER TABLE shepherd_fixes ADD COLUMN settled TEXT`;
+  yield* sql`ALTER TABLE shepherd_fixes ADD COLUMN settled_note TEXT`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN carry TEXT`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN report_thread TEXT`;
+});
+
 /** After this many fixes in a row fail, the pull request stops. */
 export const maxAttempts = 3;
 
@@ -162,6 +180,8 @@ const PrRow = Schema.Struct({
   exported: Schema.Int,
   thread: Schema.NullOr(Schema.String),
   machine: Schema.NullOr(Schema.String),
+  reportThread: Schema.NullOr(Schema.String),
+  carry: Schema.NullOr(Schema.String),
   head: Schema.NullOr(Schema.String),
   base: Schema.NullOr(Schema.String),
   fork: Schema.NullOr(Schema.String),
@@ -208,21 +228,29 @@ const FixRow = Schema.Struct({
   row: Schema.NullOr(Schema.String),
   outcome: Schema.NullOr(Domain.ShepherdOutcome),
   summary: Schema.NullOr(Schema.String),
+  fromSha: Schema.NullOr(Schema.String),
   commitSha: Schema.NullOr(Schema.String),
   pushed: Schema.Int,
   evidence: Schema.NullOr(Schema.String),
   at: Schema.Finite,
   endedAt: Schema.NullOr(Schema.Finite),
+  reported: Schema.NullOr(Schema.String),
+  answer: Schema.NullOr(Domain.ShepherdDecision),
+  note: Schema.NullOr(Schema.String),
+  settled: Schema.NullOr(Domain.ShepherdSettled),
+  settledNote: Schema.NullOr(Schema.String),
 });
 
 const decodeFixes = Schema.decodeUnknownEffect(Schema.Array(FixRow));
 
 const toFix = ({
+  fromSha,
   commitSha,
   pushed,
   ...row
 }: typeof FixRow.Type): Domain.ShepherdFix => ({
   ...row,
+  from: fromSha,
   commit: commitSha,
   pushed: pushed !== 0,
 });
@@ -351,6 +379,38 @@ export interface ShepherdStore {
     run: string,
     result: Api.ShepherdFixResult,
   ) => Effect.Effect<void, ShepherdError>;
+  /**
+   * The worker's fixes still to report in the Inbox, and its held ones
+   * waiting on your answer or for it to act on one, oldest first.
+   */
+  readonly reports: (
+    worker: string,
+  ) => Effect.Effect<ReadonlyArray<Api.ShepherdReport>, ShepherdError>;
+  /**
+   * Keep where a fix was reported, and the thread Shepherd opened for its
+   * pull request when it had none.
+   */
+  readonly reported: (
+    run: string,
+    at: string,
+    thread: string | null,
+  ) => Effect.Effect<void, ShepherdError>;
+  /**
+   * Take your answer to a held fix. The first one stands. Sending it back
+   * leaves your note for the next fix, which starts from the held commit.
+   */
+  readonly answer: (
+    run: string,
+    given: Api.ShepherdFixAnswer,
+  ) => Effect.Effect<
+    Domain.ShepherdFix,
+    Api.ShepherdFixNotFound | ShepherdError
+  >;
+  /** Record what came of a held fix once its worker acted on your answer. */
+  readonly settle: (
+    run: string,
+    how: Api.ShepherdSettle,
+  ) => Effect.Effect<void, ShepherdError>;
 }
 
 export const make = Effect.gen(function* () {
@@ -407,6 +467,12 @@ export const make = Effect.gen(function* () {
       ORDER BY added_at, id
     `.pipe(Effect.flatMap(decodePrs));
 
+  /** A fix held for your answer that nothing has come of yet. */
+  const heldFix = sql`
+    state = 'done' AND outcome IN ('ask', 'follow-up') AND pushed = 0
+    AND settled IS NULL AND pr IN (SELECT id FROM shepherd_prs)
+  `;
+
   /** The newest event of each pull request, by its ID. */
   const lastEvents = sql`
     SELECT * FROM shepherd_events AS event
@@ -431,6 +497,7 @@ export const make = Effect.gen(function* () {
         confirm,
         exported,
         stale,
+        carry: _carry,
         ...row
       }: typeof PrRow.Type): Domain.ShepherdPr => ({
         ...row,
@@ -467,11 +534,16 @@ export const make = Effect.gen(function* () {
       if (!repos.has(repo.toLowerCase()))
         repos.set(repo.toLowerCase(), repoSetting(repo));
 
+    const held = (yield* sql`
+      SELECT * FROM shepherd_fixes WHERE ${heldFix} ORDER BY at, run
+    `.pipe(Effect.flatMap(decodeFixes))).map(toFix);
+
     return {
       prs,
       repos: [...repos.values()].toSorted((a, b) =>
         a.repo.localeCompare(b.repo),
       ),
+      held,
     };
   }, Effect.mapError(failed));
 
@@ -852,6 +924,177 @@ export const make = Effect.gen(function* () {
     `.pipe(Effect.flatMap(decodeFixes), Effect.mapError(failed))).map(toFix);
   });
 
+  const fixOf = (run: string) =>
+    sql`SELECT * FROM shepherd_fixes WHERE run = ${run}`.pipe(
+      Effect.flatMap(decodeFixes),
+      Effect.map(([row]) => (row === undefined ? undefined : toFix(row))),
+    );
+
+  const reports = Effect.fn("Shepherd.reports")(function* (worker: string) {
+    const rows = (yield* sql`
+      SELECT * FROM shepherd_fixes
+      WHERE worker = ${worker} AND state = 'done'
+        AND pr IN (SELECT id FROM shepherd_prs)
+        AND (
+          (reported IS NULL AND outcome IS NOT NULL
+            AND (commit_sha IS NOT NULL OR outcome IN ('ask', 'follow-up')))
+          OR (${heldFix})
+        )
+      ORDER BY at, run
+    `.pipe(Effect.flatMap(decodeFixes))).map(toFix);
+
+    const { toPr } = yield* withSettings;
+
+    const prs = new Map(
+      (yield* select(sql`1 = 1`)).map((row) => [row.id, toPr(row)]),
+    );
+
+    return rows.flatMap((fix) => {
+      const pr = prs.get(fix.pr);
+
+      return pr === undefined ? [] : [{ fix, pr }];
+    });
+  }, Effect.mapError(failed));
+
+  const reported = Effect.fn("Shepherd.reported")(
+    function* (run: string, at: string, thread: string | null) {
+      const fix = yield* fixOf(run);
+
+      if (fix === undefined) return;
+
+      yield* sql`UPDATE shepherd_fixes SET reported = ${at} WHERE run = ${run}`;
+
+      // The first report with no thread to go in opened Shepherd's own
+      if (thread !== null)
+        yield* sql`
+          UPDATE shepherd_prs SET report_thread = ${thread}
+          WHERE id = ${fix.pr} AND report_thread IS NULL
+        `;
+    },
+    sql.withTransaction,
+    Effect.mapError(failed),
+  );
+
+  const answer = Effect.fn("Shepherd.answer")(
+    function* (run: string, given: Api.ShepherdFixAnswer) {
+      const now = yield* Clock.currentTimeMillis;
+
+      const [held] = yield* sql`
+        SELECT * FROM shepherd_fixes WHERE run = ${run} AND ${heldFix}
+      `.pipe(Effect.flatMap(decodeFixes));
+
+      // Approving needs something to push
+      if (
+        held === undefined ||
+        (given.answer === "approve" && held.commitSha === null)
+      )
+        return yield* new Api.ShepherdFixNotFound({ run });
+
+      // The first answer stands; a second, from the other place, changes nothing
+      if (held.answer !== null) return toFix(held);
+
+      const note = given.note?.trim() || null;
+
+      yield* sql`
+        UPDATE shepherd_fixes SET answer = ${given.answer}, note = ${note}
+        WHERE run = ${run}
+      `;
+
+      // Sent back: your note waits for the next fix, which starts from the
+      // held commit
+      if (given.answer === "revise") {
+        yield* sql`
+          INSERT INTO shepherd_events ${sql.insert({
+            id: yield* random.ulid,
+            pr: held.pr,
+            key: `feedback:${run}`,
+            kind: "feedback",
+            title: note ?? "Sent back without a note: try it another way",
+            url: null,
+            author: null,
+            trusted: 1,
+            at: now,
+            run: null,
+          })}
+          ON CONFLICT (pr, key) DO NOTHING
+        `;
+        yield* sql`
+          UPDATE shepherd_prs SET carry = ${held.commitSha}, updated_at = ${now}
+          WHERE id = ${held.pr}
+        `;
+      }
+
+      const fix = yield* fixOf(run);
+
+      return fix ?? toFix(held);
+    },
+    sql.withTransaction,
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(failed(cause)),
+      SchemaError: (cause) => Effect.fail(failed(cause)),
+    }),
+  );
+
+  /** Pull requests stacked on one that was pushed to are brought up to date with it. */
+  const moved = Effect.fnUntraced(function* (
+    current: typeof PrRow.Type,
+    commit: string,
+    now: number,
+  ) {
+    const stacked = yield* select(
+      sql`repo = ${current.repo} AND base = ${current.branch} AND number IS NOT NULL`,
+    );
+
+    for (const above of stacked)
+      yield* sql`
+        INSERT INTO shepherd_events ${sql.insert({
+          id: yield* random.ulid,
+          pr: above.id,
+          key: `base:${commit}`,
+          kind: "base",
+          title: `${current.branch} moved, so it's brought up to date`,
+          url: null,
+          author: null,
+          trusted: 1,
+          at: now,
+          run: null,
+        })}
+        ON CONFLICT (pr, key) DO NOTHING
+      `;
+  });
+
+  const settle = Effect.fn("Shepherd.settle")(
+    function* (run: string, how: Api.ShepherdSettle) {
+      const now = yield* Clock.currentTimeMillis;
+      const fix = yield* fixOf(run);
+
+      if (fix === undefined || fix.settled !== null) return;
+
+      const commit = how.commit ?? fix.commit;
+      const pushed = how.settled === "pushed";
+
+      yield* sql`
+        UPDATE shepherd_fixes SET ${sql.update({
+          settled: how.settled,
+          settledNote: how.note ?? null,
+          pushed: pushed ? 1 : 0,
+          commitSha: commit,
+        })}
+        WHERE run = ${run}
+      `;
+
+      const [current] = yield* select(sql`id = ${fix.pr}`);
+
+      if (pushed && commit !== null && current !== undefined)
+        yield* moved(current, commit, now);
+    },
+    sql.withTransaction,
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(failed(cause)),
+      SchemaError: (cause) => Effect.fail(failed(cause)),
+    }),
+  );
+
   /** Pull requests with trusted events waiting, that a fix can take. */
   const fixable = sql`
     state = 'watching' AND number IS NOT NULL AND EXISTS (
@@ -900,8 +1143,10 @@ export const make = Effect.gen(function* () {
 
       if (next === undefined) return Option.none<Api.ShepherdClaim>();
 
+      // A held fix sent back goes to this fix, once
       yield* sql`
-        UPDATE shepherd_prs SET state = 'fixing', updated_at = ${now}
+        UPDATE shepherd_prs SET state = 'fixing', carry = NULL,
+          updated_at = ${now}
         WHERE id = ${next.id}
       `;
       yield* sql`
@@ -931,6 +1176,7 @@ export const make = Effect.gen(function* () {
         events: taken,
         session:
           kept === undefined ? null : { repo: next.repo, export: kept.export },
+        carry: next.carry,
       });
     },
     sql.withTransaction,
@@ -957,6 +1203,7 @@ export const make = Effect.gen(function* () {
           row: result.row,
           outcome: result.outcome,
           summary: result.summary,
+          fromSha: result.from ?? null,
           commitSha: result.commit,
           pushed: result.pushed ? 1 : 0,
           evidence: result.evidence,
@@ -1001,27 +1248,7 @@ export const make = Effect.gen(function* () {
 
       if (!result.pushed || result.commit === null) return;
 
-      // Each pull request stacked on this one is brought up to date with it
-      const stacked = yield* select(
-        sql`repo = ${current.repo} AND base = ${current.branch} AND number IS NOT NULL`,
-      );
-
-      for (const above of stacked)
-        yield* sql`
-          INSERT INTO shepherd_events ${sql.insert({
-            id: yield* random.ulid,
-            pr: above.id,
-            key: `base:${result.commit}`,
-            kind: "base",
-            title: `${current.branch} moved, so it's brought up to date`,
-            url: null,
-            author: null,
-            trusted: 1,
-            at: now,
-            run: null,
-          })}
-          ON CONFLICT (pr, key) DO NOTHING
-        `;
+      yield* moved(current, result.commit, now);
     },
     sql.withTransaction,
     Effect.catchTags({
@@ -1047,5 +1274,9 @@ export const make = Effect.gen(function* () {
     needsFix,
     claim,
     finish,
+    reports,
+    reported,
+    answer,
+    settle,
   } satisfies ShepherdStore;
 });

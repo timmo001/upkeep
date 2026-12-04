@@ -37,6 +37,7 @@ import { HttpClientError, type HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 import type { Lookups } from "./deps/Datasources";
 import * as AssistReviews from "./AssistReviews";
+import * as ShepherdReports from "./ShepherdReports";
 import { logResolved, which } from "./Environment";
 import { pretty, reason } from "./Failure";
 import * as GitHubApp from "./GitHubApp";
@@ -908,6 +909,9 @@ export const work = Effect.fn("Worker.work")(function* (
         NeedsThreads.follow,
         followSettings,
         ...(jobs.includes(Catalogue.assist.id) ? [AssistReviews.follow] : []),
+        ...(jobs.includes(Catalogue.shepherdFix.id)
+          ? [ShepherdReports.follow]
+          : []),
       ],
       { concurrency: "unbounded", discard: true },
     ),

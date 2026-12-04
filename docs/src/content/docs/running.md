@@ -206,8 +206,9 @@ fills it, and the `watch` job adds the commits it reads. It's
 **Shepherd** lists the pull requests [Shepherd](#shepherd) looks after, with
 each one's setting, state and the last thing it noticed, and each
 repository's setting, which you can change there. **Waiting on you** at the
-top holds someone else's pull requests waiting for a setting and stopped
-ones, and the menu counts them. Each pull request's page can change its
+top holds fixes held for your answer, with Approve, Send back and Drop (see
+[How Shepherd reports](#how-shepherd-reports)), someone else's pull requests
+waiting for a setting, and stopped ones, and the menu counts them. Each pull request's page can change its
 setting, stop, resume or remove it, and merge it: **Merge** has a worker
 squash-merge it now when GitHub says it's ready, or turn on auto-merge so it
 merges once its checks and reviews allow. It has a timeline of what Shepherd
@@ -1202,6 +1203,36 @@ A pull request stops and waits for you when the agent says to, such as
 Copilot contradicting itself, or after three fixes in a row fail. A push to a
 pull request that others are stacked on brings each of those up to date in
 turn. `upkeep shepherd resume` starts it again.
+
+### How Shepherd reports
+
+The worker that made a fix reports it in the Plannotator Inbox within a
+minute: in the thread the pull request was pushed from, or else in a
+"Shepherd: owner/name#123" thread it opens and keeps for that pull request.
+Plannotator's ship log can't be used, as only a Ship you start in the Inbox
+has one, so each fix is a message:
+
+- **Ship** is one line, with its commit and the first line of what the agent
+  said.
+- **Show** has a heading, what the agent did and checked, and its diff. A
+  diff past 300 lines is cut short, with the whole of it attached.
+- **Ask** is the same with a question: Approve, Send back or Drop. One that
+  changed nothing, such as turning a person's comment down, asks Agree,
+  change nothing or Send back.
+- **Follow-up** asks Fix it here or Leave it. Opening an issue or a pull
+  request for it is yours to do for now.
+
+You can answer in the Inbox or on the dashboard's Shepherd page, and the first
+answer stands. The worker that holds the fix acts on it within a minute and
+says what came of it in the same thread:
+
+- **Approve** merges the held commit onto the branch's tip in the pull
+  request's worktree and pushes it, once no fix is under way there. One that
+  no longer applies, or a pull request merged or closed first, pushes nothing
+  and says why.
+- **Send back** gives the next fix your note, starting from the held commit,
+  so the fix is decided again with what the agent changes.
+- **Drop** lets it go, and the ref it was kept by goes too.
 
 ## Jobs
 

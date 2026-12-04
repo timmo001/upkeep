@@ -62,12 +62,14 @@ import {
   RunSchedules,
   SessionSchedules,
   Shepherd,
+  ShepherdDecision,
   ShepherdEvent,
   ShepherdFix,
   ShepherdOutcome,
   ShepherdPr,
   ShepherdRepo,
   ShepherdSetting,
+  ShepherdSettled,
   SkillChange,
   SkillChangeState,
   SkillsPage,
@@ -382,6 +384,8 @@ export const ShepherdClaim = Schema.Struct({
   pr: ShepherdPr,
   events: Schema.Array(ShepherdEvent),
   session: Schema.NullOr(SessionExport),
+  /** A held fix you sent back, for this fix to start from. */
+  carry: Schema.NullOr(Schema.String),
 });
 
 export interface ShepherdClaim extends Schema.Schema.Type<
@@ -395,6 +399,8 @@ export const ShepherdFixResult = Schema.Struct({
   row: Schema.NullOr(Schema.String),
   outcome: Schema.NullOr(ShepherdOutcome),
   summary: Schema.NullOr(Schema.String),
+  /** The commit it started from, so its own changes are `from..commit`. */
+  from: Schema.optionalKey(Schema.NullOr(Schema.String)),
   commit: Schema.NullOr(Schema.String),
   pushed: Schema.Boolean,
   evidence: Schema.NullOr(Schema.String),
@@ -411,6 +417,47 @@ export const ShepherdFixResult = Schema.Struct({
 export interface ShepherdFixResult extends Schema.Schema.Type<
   typeof ShepherdFixResult
 > {}
+
+/** Your answer to a held fix, with a note for the next fix when it's sent back. */
+export const ShepherdFixAnswer = Schema.Struct({
+  answer: ShepherdDecision,
+  note: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+export interface ShepherdFixAnswer extends Schema.Schema.Type<
+  typeof ShepherdFixAnswer
+> {}
+
+/** A fix its worker has yet to report in the Inbox, or a held one waiting on your answer. */
+export const ShepherdReport = Schema.Struct({
+  fix: ShepherdFix,
+  pr: ShepherdPr,
+});
+
+export interface ShepherdReport extends Schema.Schema.Type<
+  typeof ShepherdReport
+> {}
+
+/** What came of a held fix once its worker acted on your answer. */
+export const ShepherdSettle = Schema.Struct({
+  settled: ShepherdSettled,
+  /** The commit pushed, which may be a merge onto the branch's newer tip. */
+  commit: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  note: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+export interface ShepherdSettle extends Schema.Schema.Type<
+  typeof ShepherdSettle
+> {}
+
+export class ShepherdFixNotFound extends Schema.TaggedError<ShepherdFixNotFound>()(
+  "ShepherdFixNotFound",
+  { run: Schema.String },
+) {
+  override get message() {
+    return `No fix of Shepherd's is held for an answer as ${this.run}`;
+  }
+}
 
 /** A held skill change as its worker sends it; the server adds its ID, the worker and the time. */
 export const SkillChangeInput = SkillChange.mapFields(
@@ -1828,6 +1875,38 @@ export class WorkGroup extends HttpApiGroup.make("work")
       payload: ShepherdFixResult,
       success: HttpApiSchema.NoContent,
     }),
+    /**
+     * This worker's fixes to report in the Inbox, and its held ones waiting
+     * on an answer or for it to act on one, oldest first.
+     */
+    HttpApiEndpoint.get("shepherdReports", "/shepherd/reports", {
+      success: Schema.Array(ShepherdReport),
+    }),
+    /**
+     * Where a fix was reported in the Inbox, and the thread Shepherd opened
+     * for its pull request when it had none to report in.
+     */
+    HttpApiEndpoint.post("shepherdReported", "/shepherd/fixes/:id/reported", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({
+        reported: Schema.String,
+        thread: Schema.NullOr(Schema.String),
+      }),
+      success: HttpApiSchema.NoContent,
+    }),
+    /** Your answer to a held fix, as its Inbox question gave it. */
+    HttpApiEndpoint.post("shepherdFixAnswer", "/shepherd/fixes/:id/answer", {
+      params: { id: Schema.String },
+      payload: ShepherdFixAnswer,
+      success: ShepherdFix,
+      error: ShepherdFixNotFound,
+    }),
+    /** What came of your answer to a held fix, once its worker acted on it. */
+    HttpApiEndpoint.post("shepherdSettle", "/shepherd/fixes/:id/settle", {
+      params: { id: Schema.String },
+      payload: ShepherdSettle,
+      success: HttpApiSchema.NoContent,
+    }),
   )
   .middleware(WorkerAuthorization)
   .prefix("/api/work")
@@ -2115,6 +2194,16 @@ export class ShepherdGroup extends HttpApiGroup.make("shepherd")
       params: shepherdPr,
       success: ShepherdPr,
       error: ShepherdPrNotFound,
+    }),
+    /**
+     * Answer a held fix: Approve has its worker push it, Send back gives the
+     * next fix your note, and Drop lets it go.
+     */
+    HttpApiEndpoint.post("answer", "/fixes/:run/answer", {
+      params: { run: Schema.String },
+      payload: ShepherdFixAnswer,
+      success: ShepherdFix,
+      error: ShepherdFixNotFound,
     }),
     /** Set a repository's setting, or null for the one it starts on. */
     HttpApiEndpoint.put("repo", "/repos/:owner/:name", {

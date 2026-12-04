@@ -41,6 +41,15 @@ export class RunLog extends Context.Service<
   );
 
   /**
+   * Log each line as the worker's own, for work done outside any run, such
+   * as acting on an answer to one of Shepherd's held fixes.
+   */
+  static readonly worker = Layer.succeed(
+    RunLog,
+    RunLog.of({ write: (level, message) => logAt[level](message) }),
+  );
+
+  /**
    * Send lines to the server in batches every couple of seconds, and the rest
    * when the scope closes. A batch that fails to send is logged and dropped
    * rather than failing the run.

@@ -2042,6 +2042,45 @@ const WorkHandlers = HttpApiBuilder.group(
           Effect.orDie,
         );
       }),
+      shepherdReports: Effect.fn(function* () {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* store.shepherd.reports(worker.name).pipe(Effect.orDie);
+      }),
+      shepherdReported: Effect.fn(function* ({ params, payload }) {
+        yield* store.shepherd
+          .reported(params.id, payload.reported, payload.thread)
+          .pipe(Effect.orDie);
+      }),
+      shepherdFixAnswer: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        const fix = yield* store.shepherd
+          .answer(params.id, payload)
+          .pipe(Effect.catchTag("ShepherdError", Effect.die));
+
+        yield* Effect.logInfo(
+          `Shepherd: ${payload.answer} for the held fix ${params.id}, from the Inbox`,
+        ).pipe(Effect.annotateLogs({ worker: worker.name }));
+        yield* queueFix().pipe(
+          Effect.provideService(Store, store),
+          Effect.orDie,
+        );
+
+        return fix;
+      }),
+      shepherdSettle: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* store.shepherd.settle(params.id, payload).pipe(Effect.orDie);
+        yield* Effect.logInfo(
+          `Shepherd: the held fix ${params.id} ${payload.settled}${payload.note === undefined || payload.note === null ? "" : `: ${payload.note}`}`,
+        ).pipe(Effect.annotateLogs({ worker: worker.name }));
+        yield* queueFix().pipe(
+          Effect.provideService(Store, store),
+          Effect.orDie,
+        );
+      }),
       shepherdAnswer: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
 
@@ -2171,6 +2210,24 @@ const ShepherdHandlers = HttpApiBuilder.group(
             queueFix().pipe(Effect.provideService(Store, store), Effect.orDie),
           ),
         ),
+      answer: Effect.fn(function* ({ params, payload }) {
+        const admin = yield* Api.CurrentAdmin;
+
+        const fix = yield* shepherd
+          .answer(params.run, payload)
+          .pipe(Effect.catchTag("ShepherdError", Effect.die));
+
+        yield* Effect.logInfo(
+          `Shepherd: ${payload.answer} for the held fix ${params.run}`,
+        ).pipe(Effect.annotateLogs({ admin: admin.name }));
+        // Sent back, the next fix can start now
+        yield* queueFix().pipe(
+          Effect.provideService(Store, store),
+          Effect.orDie,
+        );
+
+        return fix;
+      }),
       repo: Effect.fn(function* ({ params, payload }) {
         const admin = yield* Api.CurrentAdmin;
 

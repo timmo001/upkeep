@@ -10,6 +10,7 @@ import type {
   TableColumn,
   TableRow,
 } from "@timmo001/groundwork-ui/gw-table.ts";
+import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
@@ -18,13 +19,16 @@ import { ActionTracker } from "./ActionTracker.ts";
 import { AtomController, registry } from "./AtomController.ts";
 import { plural } from "./entries.ts";
 import {
+  phArrowCounterClockwise,
   phArrowLeft,
+  phCheck,
   phGitMerge,
   phGitPullRequest,
   phPause,
   phPlay,
   phPlus,
   phTrash,
+  phX,
 } from "./icons.ts";
 import { cell } from "./upkeep-cell.ts";
 import {
@@ -35,9 +39,11 @@ import {
   shared,
   time,
   view,
+  written,
 } from "./ui.ts";
 import {
   addShepherdPr,
+  answerShepherdFix,
   attention,
   levelShepherdPr,
   mergeShepherdPr,
@@ -55,6 +61,7 @@ import {
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
@@ -117,7 +124,33 @@ const kindLabel: Record<Domain.ShepherdEventKind, string> = {
   comment: "Comment",
   conflict: "Conflict",
   base: "Base moved",
+  feedback: "Your note",
 };
+
+const settledLabel: Record<Domain.ShepherdSettled, string> = {
+  pushed: "Pushed once you approved",
+  revised: "Sent back",
+  dropped: "Dropped",
+  failed: "Couldn't push",
+};
+
+/** What your answer to a held fix is doing, until its worker settles it. */
+const answeredText: Record<
+  Domain.ShepherdDecision,
+  (fix: Domain.ShepherdFix) => string
+> = {
+  approve: (fix) => `Approved: ${fix.worker} is pushing it.`,
+  revise: () => "Sent back: the next fix takes your note.",
+  drop: () => "Dropped.",
+};
+
+/** What a held fix's buttons say, by what it can do, as its Inbox question does. */
+const heldChoices = (fix: Domain.ShepherdFix) =>
+  fix.outcome === "follow-up"
+    ? { approve: null, revise: "Fix it here", drop: "Leave it" }
+    : fix.commit === null
+      ? { approve: null, revise: "Send back", drop: "Agree, change nothing" }
+      : { approve: "Approve", revise: "Send back", drop: "Drop" };
 
 /** A pull request by `owner/name#number`, or its branch while it has none. */
 const nameOf = (pr: Domain.ShepherdPr) =>
@@ -313,18 +346,131 @@ export class UpkeepShepherd extends LitElement {
     </gw-section>`;
   }
 
-  /** Someone else's pull requests waiting for a setting, and stopped ones. */
-  #waiting(prs: ReadonlyArray<Domain.ShepherdPr>) {
+  #sendBack: GwPopover | undefined;
+
+  #sendBackNote: GwInput | undefined;
+
+  /** The held fix Send back's note is for. */
+  #sendingBack: string | undefined;
+
+  #askNote(event: Event, run: string) {
+    if (this.#sendBack === undefined || this.#sendBackNote === undefined)
+      return;
+
+    this.#sendingBack = run;
+    this.#sendBackNote.value = "";
+    this.#sendBack.show(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
+  }
+
+  /** Send it back with your note, as the popover closed with Send back. */
+  #sentBack() {
+    const run = this.#sendingBack;
+    const note = this.#sendBackNote?.value.trim() ?? "";
+
+    this.#sendingBack = undefined;
+
+    if (run === undefined || this.#sendBack?.returnValue !== "revise") return;
+
+    registry.set(answerShepherdFix, { run, answer: "revise", note });
+  }
+
+  /** A held fix with what it did and its buttons, or what your answer is doing. */
+  #held(fix: Domain.ShepherdFix, pr: Domain.ShepherdPr | undefined) {
+    const choices = heldChoices(fix);
+
+    const answered = fix.answer === null ? null : answeredText[fix.answer](fix);
+
+    return html`<li>
+      <div class="line">
+        ${chip(
+          outcomeTone[fix.outcome ?? "ask"],
+          outcomeLabel[fix.outcome ?? "ask"],
+        )}
+        ${
+          pr === undefined
+            ? nothing
+            : html`<a href=${shepherdPrHref(pr.id)}
+                  >${pr.title ?? nameOf(pr)}</a
+                >
+                <span class="muted">${nameOf(pr)}</span>`
+        }
+      </div>
+      ${fix.row === null ? nothing : html`<p>Row: ${fix.row}</p>`}
+      ${fix.summary === null ? nothing : written(fix.summary)}
+      ${fix.evidence === null ? nothing : html`<p>Checked: ${fix.evidence}</p>`}
+      <p class="muted">
+        ${time(fix.at)} on
+        ${fix.worker}${
+          fix.commit === null || pr === undefined
+            ? nothing
+            : html`, held as <code>${fix.commit.slice(0, 7)}</code>`
+        },
+        <a href=${runHref(fix.run)}>its run</a>
+      </p>
+      ${
+        answered !== null
+          ? html`<p>${answered}</p>`
+          : html`<gw-row gap="s">
+              ${
+                choices.approve === null
+                  ? nothing
+                  : html`<gw-button
+                      size="small"
+                      variant="accent"
+                      icon=${phCheck}
+                      @click=${() =>
+                        registry.set(answerShepherdFix, {
+                          run: fix.run,
+                          answer: "approve",
+                        })}
+                      >${choices.approve}</gw-button
+                    >`
+              }
+              <gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                icon=${phArrowCounterClockwise}
+                @click=${(event: Event) => this.#askNote(event, fix.run)}
+                >${choices.revise}</gw-button
+              >
+              <gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                icon=${phX}
+                @click=${() =>
+                  registry.set(answerShepherdFix, {
+                    run: fix.run,
+                    answer: "drop",
+                  })}
+                >${choices.drop}</gw-button
+              >
+            </gw-row>`
+      }
+    </li>`;
+  }
+
+  /**
+   * Fixes held for your answer, someone else's pull requests waiting for a
+   * setting, and stopped ones.
+   */
+  #waiting(page: Domain.Shepherd) {
+    const { prs, held } = page;
+    const byId = new Map(prs.map((pr) => [pr.id, pr]));
     const waiting = prs.filter((pr) => pr.confirm || pr.state === "stopped");
 
-    if (waiting.length === 0) return nothing;
+    if (waiting.length + held.length === 0) return nothing;
 
     return html`<gw-section
       heading="Waiting on you"
-      count=${waiting.length}
+      count=${waiting.length + held.length}
       storage-key="upkeep.shepherd.section.waiting"
     >
       <ul class="waiting">
+        ${held.map((fix) => this.#held(fix, byId.get(fix.pr)))}
         ${waiting.map(
           (pr) =>
             html`<li>
@@ -522,26 +668,58 @@ export class UpkeepShepherd extends LitElement {
       const fixing = prs.filter((pr) => pr.state === "fixing").length;
 
       return html`<gw-stack gap="l">
-        <gw-page-header
-          heading="Shepherd"
-          description=${
+          <gw-page-header
+            heading="Shepherd"
+            description=${
+              prs.length === 0
+                ? "Looks after your pull requests once you push"
+                : `Looking after ${plural(prs.length, "pull request", "pull requests")}${fixing === 0 ? "" : `, fixing ${fixing} now`}`
+            }
+          ></gw-page-header>
+          ${this.#waiting(page)}
+          ${
             prs.length === 0
-              ? "Looks after your pull requests once you push"
-              : `Looking after ${plural(prs.length, "pull request", "pull requests")}${fixing === 0 ? "" : `, fixing ${fixing} now`}`
+              ? empty(
+                  phGitPullRequest,
+                  "Shepherd isn't looking after any pull requests. Hand it one with upkeep shepherd add.",
+                )
+              : this.#prs(prs)
           }
-        ></gw-page-header>
-        ${this.#waiting(prs)}
-        ${
-          prs.length === 0
-            ? empty(
-                phGitPullRequest,
-                "Shepherd isn't looking after any pull requests. Hand it one with upkeep shepherd add.",
-              )
-            : this.#prs(prs)
-        }
-        ${this.#others(prs)}
-        ${page.repos.length === 0 ? nothing : this.#repos(page.repos)}
-      </gw-stack>`;
+          ${this.#others(prs)}
+          ${page.repos.length === 0 ? nothing : this.#repos(page.repos)}
+        </gw-stack>
+        <gw-popover
+          heading="Send it back"
+          ${ref((element) => {
+            this.#sendBack = element instanceof GwPopover ? element : undefined;
+          })}
+          @close=${() => this.#sentBack()}
+        >
+          <gw-input
+            multiline
+            rows="4"
+            label="What the next fix should do differently"
+            ${ref((element) => {
+              this.#sendBackNote =
+                element instanceof GwInput ? element : undefined;
+            })}
+          ></gw-input>
+          <gw-button
+            slot="actions"
+            size="small"
+            appearance="plain"
+            variant="neutral"
+            value="cancel"
+            >Cancel</gw-button
+          >
+          <gw-button
+            slot="actions"
+            size="small"
+            value="revise"
+            icon=${phArrowCounterClockwise}
+            >Send back</gw-button
+          >
+        </gw-popover>`;
     });
   }
 }
@@ -666,6 +844,14 @@ export class UpkeepShepherdPr extends LitElement {
             : chip(
                 fix.state === "failed" ? "danger" : "neutral",
                 capitalise(fix.state),
+              )
+        }
+        ${
+          fix.settled === null
+            ? nothing
+            : chip(
+                fix.settled === "failed" ? "danger" : "neutral",
+                settledLabel[fix.settled],
               )
         }
         <span>${fix.summary ?? "No summary yet"}</span>

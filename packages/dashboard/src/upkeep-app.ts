@@ -180,15 +180,17 @@ export class UpkeepApp extends LitElement {
   }
 
   /**
-   * How many of Shepherd's pull requests wait on you, for the menu: someone
-   * else's waiting for a setting, and stopped ones.
+   * What of Shepherd's waits on you, for the menu: fixes held for your
+   * answer, someone else's pull requests waiting for a setting, and stopped
+   * ones.
    */
   #shepherdWaiting() {
     const result = this.#shepherd.value;
 
     return AsyncResult.isSuccess(result)
-      ? result.value.prs.filter((pr) => pr.confirm || pr.state === "stopped")
-          .length
+      ? result.value.held.filter((fix) => fix.answer === null).length +
+          result.value.prs.filter((pr) => pr.confirm || pr.state === "stopped")
+            .length
       : 0;
   }
 

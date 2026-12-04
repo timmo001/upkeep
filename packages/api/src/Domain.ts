@@ -969,6 +969,8 @@ export const ShepherdEventKind = Schema.Literals([
   "conflict",
   /** The pull request it's stacked on was pushed to, so it's brought up to date. */
   "base",
+  /** Your note on a held fix you sent back, for the next fix to act on. */
+  "feedback",
 ]);
 
 export type ShepherdEventKind = typeof ShepherdEventKind.Type;
@@ -1101,6 +1103,24 @@ export const ShepherdFixState = Schema.Literals(["running", "done", "failed"]);
 
 export type ShepherdFixState = typeof ShepherdFixState.Type;
 
+/**
+ * Your answer to a held fix: `approve` pushes it, `revise` sends it back to
+ * the next fix with your note, and `drop` lets it go.
+ */
+export const ShepherdDecision = Schema.Literals(["approve", "revise", "drop"]);
+
+export type ShepherdDecision = typeof ShepherdDecision.Type;
+
+/** What came of a held fix once its answer was acted on. */
+export const ShepherdSettled = Schema.Literals([
+  "pushed",
+  "revised",
+  "dropped",
+  "failed",
+]);
+
+export type ShepherdSettled = typeof ShepherdSettled.Type;
+
 /** One fix on a pull request: the run that made it, what it did and what came of it. */
 export const ShepherdFix = Schema.Struct({
   run: Schema.String,
@@ -1111,6 +1131,8 @@ export const ShepherdFix = Schema.Struct({
   row: Schema.NullOr(Schema.String),
   outcome: Schema.NullOr(ShepherdOutcome),
   summary: Schema.NullOr(Schema.String),
+  /** The commit it started from, so its own changes are `from..commit`. */
+  from: Schema.NullOr(Schema.String),
   /** Its last commit, pushed or held. */
   commit: Schema.NullOr(Schema.String),
   pushed: Schema.Boolean,
@@ -1118,6 +1140,14 @@ export const ShepherdFix = Schema.Struct({
   evidence: Schema.NullOr(Schema.String),
   at: Schema.Finite,
   endedAt: Schema.NullOr(Schema.Finite),
+  /** Its message in the Plannotator Inbox, as `<message id>` or, for a question, `<message id>/<key>`. */
+  reported: Schema.NullOr(Schema.String),
+  /** Your answer to it while it's held, from the Inbox or the dashboard. */
+  answer: Schema.NullOr(ShepherdDecision),
+  note: Schema.NullOr(Schema.String),
+  /** What came of your answer, and why when it failed. */
+  settled: Schema.NullOr(ShepherdSettled),
+  settledNote: Schema.NullOr(Schema.String),
 });
 
 export interface ShepherdFix extends Schema.Schema.Type<typeof ShepherdFix> {}
@@ -1149,6 +1179,8 @@ export const ShepherdPr = Schema.Struct({
   thread: Schema.NullOr(Schema.String),
   /** The machine it was pushed from. */
   machine: Schema.NullOr(Schema.String),
+  /** Shepherd's own Inbox thread for it, when it had no thread to report in. */
+  reportThread: Schema.NullOr(Schema.String),
   /** Its head commit when it was last read. */
   head: Schema.NullOr(Schema.String),
   /** The branch it merges into, when it was last read. */
@@ -1192,6 +1224,8 @@ export interface ShepherdRepo extends Schema.Schema.Type<typeof ShepherdRepo> {}
 export const Shepherd = Schema.Struct({
   prs: Schema.Array(ShepherdPr),
   repos: Schema.Array(ShepherdRepo),
+  /** Fixes held for your answer, oldest first. */
+  held: Schema.Array(ShepherdFix),
 });
 
 export interface Shepherd extends Schema.Schema.Type<typeof Shepherd> {}

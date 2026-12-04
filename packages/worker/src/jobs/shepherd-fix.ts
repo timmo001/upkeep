@@ -527,6 +527,12 @@ const promptFor = (input: {
         `- ${event.kind}${event.author === null ? "" : ` by ${event.author}`}: ${event.title}${event.url === null ? "" : ` (${event.url})`}`,
     ),
     "",
+    ...(input.events.some((event) => event.kind === "feedback")
+      ? [
+          "A feedback item is the person's note on your last fix, which was held for their approval and sent back. That fix is merged into this worktree, not pushed: change it as the note says, committing on top, and it's decided again with the rest.",
+          "",
+        ]
+      : []),
     ...(input.base === "conflict"
       ? [
           `It conflicts with \`${full.base}\`: merge \`origin/${full.base}\` into it with a merge commit, resolving the conflicts, never rebasing.`,
@@ -578,12 +584,84 @@ const promptFor = (input: {
 const lineOf = (said: string | null, name: string) =>
   new RegExp(`^${name}:\\s*(.+?)\\s*$`, "im").exec(said ?? "")?.[1] ?? null;
 
+/**
+ * The pull request's own worktree at its branch's tip, and where its branch
+ * is pushed: origin's, or a fork's at its own URL. A fork's branch isn't on
+ * origin, but its pull request's head is.
+ */
+export const prepare = Effect.fnUntraced(function* (
+  pr: Domain.ShepherdPr,
+  full: PullRequests.Full,
+) {
+  const trusted = yield* Worktrees.root;
+
+  const place = (yield* Worktrees.forAgent(
+    worktreeKind,
+    false,
+    worktreeId(pr),
+  )).place(pr.repo);
+
+  const directory = yield* Worktrees.checkout(
+    pr.repo,
+    full.branch,
+    place,
+    undefined,
+    full.fork
+      ? {
+          from: {
+            ref: `refs/pull/${full.number}/head`,
+            as: `pull/${full.number}`,
+          },
+        }
+      : {},
+  );
+
+  const options = { cwd: directory, trusted };
+
+  const target: Target = {
+    branch: full.branch,
+    remote:
+      full.fork && full.headRepo !== null
+        ? forkUrl(
+            (yield* git(["remote", "get-url", "origin"], options)).trim(),
+            pr.repo,
+            full.headRepo,
+          )
+        : "origin",
+  };
+
+  if (yield* usesMise(directory))
+    yield* run("mise", ["trust"], { cwd: directory, trusted: "" });
+
+  return { directory, options, target };
+});
+
+/**
+ * Merge a held commit onto the worktree's tip. One that's gone or no longer
+ * applies is undone, and says why.
+ */
+export const mergeHeld = Effect.fnUntraced(function* (
+  commit: string,
+  options: Options,
+) {
+  return yield* git(["merge", "--no-edit", commit], options).pipe(
+    Effect.as(Option.none<string>()),
+    Effect.catch((error) =>
+      git(["merge", "--abort"], options).pipe(
+        Effect.ignore,
+        Effect.as(
+          Option.some(error instanceof Error ? error.message : String(error)),
+        ),
+      ),
+    ),
+  );
+});
+
 /** Fix what came in on the claimed pull request. */
 const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   const settings = yield* Settings.load();
   const opencode = settings.heal?.opencode ?? "opencode2";
   const minutes = settings.heal?.sessionMinutes ?? 30;
-  const trusted = yield* Worktrees.root;
   const { pr, events } = claim;
   const number = pr.number ?? 0;
   const name = nameOf(pr);
@@ -623,45 +701,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       stop: blocked,
     } satisfies Api.ShepherdFixResult;
 
-  const place = (yield* Worktrees.forAgent(
-    worktreeKind,
-    false,
-    worktreeId(pr),
-  )).place(pr.repo);
-
-  // A fork's branch isn't on origin, but its pull request's head is
-  const directory = yield* Worktrees.checkout(
-    pr.repo,
-    full.branch,
-    place,
-    undefined,
-    full.fork
-      ? {
-          from: {
-            ref: `refs/pull/${full.number}/head`,
-            as: `pull/${full.number}`,
-          },
-        }
-      : {},
-  );
-
-  const options = { cwd: directory, trusted };
-
-  const target: Target = {
-    branch: full.branch,
-    remote:
-      full.fork && full.headRepo !== null
-        ? forkUrl(
-            (yield* git(["remote", "get-url", "origin"], options)).trim(),
-            pr.repo,
-            full.headRepo,
-          )
-        : "origin",
-  };
-
-  if (yield* usesMise(directory))
-    yield* run("mise", ["trust"], { cwd: directory, trusted: "" });
-
+  const { directory, options, target } = yield* prepare(pr, full);
   const start = yield* headOf(options);
   const done: Array<string> = [];
   let base: Base = "current";
@@ -733,10 +773,28 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       row,
       outcome: Rows.decide(pr.setting, row, { lines: 0, files: [] }).outcome,
       summary: `Code alone: ${done.join(", ") || "nothing to change"}`,
+      from: start,
       commit: synced ? afterCode : codeCommit,
       pushed: codeCommit !== null || synced,
       evidence: "No agent was needed",
     } satisfies Api.ShepherdFixResult;
+
+  // A held fix you sent back is what this fix starts from, unpushed, so it's
+  // decided again with what the agent changes
+  if (claim.carry !== null) {
+    const refused = yield* mergeHeld(claim.carry, options);
+
+    yield* Option.match(refused, {
+      onNone: () =>
+        RunLog.info(
+          `${name}: starting from the fix you sent back, ${claim.carry?.slice(0, 7) ?? ""}`,
+        ),
+      onSome: (why) =>
+        RunLog.warn(
+          `${name}: couldn't start from the fix you sent back, so the agent redoes it from your note: ${why}`,
+        ),
+    });
+  }
 
   // The rest goes to an agent, in a copy of the session it was pushed from
   const agent = settings.heal?.agents?.[0];
@@ -883,6 +941,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       ...(done.length > 0 ? [`Code alone: ${done.join(", ")}.`] : []),
       closing,
     ].join("\n\n"),
+    from: madeChanges ? afterCode : start,
     commit: madeChanges ? head : codeCommit,
     pushed: pushes || codeCommit !== null,
     evidence,

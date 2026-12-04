@@ -220,6 +220,16 @@ const fetch = (directory: string, ref: string, as: string) =>
     { cwd: directory, trusted: "" },
   );
 
+/**
+ * The repository's own checkout here, or its shared clone: where its
+ * worktrees' commits and refs all are, for reading them without a worktree.
+ */
+export const directoryOf = Effect.fnUntraced(function* (repo: string) {
+  const listed = yield* Names.listed;
+
+  return (yield* lockOf(repo).withPermit(baseOf(repo, listed))).directory;
+});
+
 /** Where a worktree goes: named `name`, in `within`, or else beside your own of the repository. */
 export interface Place {
   readonly name: string;

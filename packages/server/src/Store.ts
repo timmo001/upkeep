@@ -1266,6 +1266,8 @@ const migrationSteps = {
   "0059_shepherd_events": Shepherd.eventsMigration,
   // Shepherd's fixes, and what each needs of its pull request
   "0060_shepherd_fixes": Shepherd.fixesMigration,
+  // How Shepherd's fixes are reported in the Inbox, and your answers to held ones
+  "0061_shepherd_reports": Shepherd.reportsMigration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -7231,6 +7233,9 @@ export class Store extends Context.Service<
               shepherd.claim,
             ),
             finish: announce(shepherdTouched, shepherd.finish),
+            reported: announce(shepherdTouched, shepherd.reported),
+            answer: announce(shepherdTouched, shepherd.answer),
+            settle: announce(shepherdTouched, shepherd.settle),
           } satisfies Shepherd.ShepherdStore;
         }),
       ),

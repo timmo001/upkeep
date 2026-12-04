@@ -1162,6 +1162,28 @@ export const mergeShepherdPr = UpkeepApi.runtime.fn(
     ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
 );
 
+/**
+ * Answer a held fix: Approve has its worker push it, Send back gives the
+ * next fix your note, and Drop lets it go.
+ */
+export const answerShepherdFix = UpkeepApi.runtime.fn(
+  ({
+    run,
+    answer,
+    note,
+  }: {
+    readonly run: string;
+    readonly answer: Domain.ShepherdDecision;
+    readonly note?: string;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.shepherd.answer({
+        params: { run },
+        payload: note === undefined ? { answer } : { answer, note },
+      }),
+    ).pipe(asDefects, afterShepherd),
+);
+
 /** Stop fixing a pull request until it's resumed. */
 export const stopShepherdPr = UpkeepApi.runtime.fn((id: string) =>
   UpkeepApi.use((client) =>

@@ -343,6 +343,125 @@ test("one fix per pull request at a time, and what comes in meanwhile waits for 
     }),
   ));
 
+test("a held fix waits for one answer: sent back, the next fix starts from it with your note", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      const pr = yield* shepherd.add({
+        repo: "me/app",
+        number: 4,
+        branch: "b",
+      });
+
+      yield* shepherd.report([
+        { id: pr.id, state: "open", head: "x", events: [failed("lint")] },
+      ]);
+
+      const first = yield* fixRun;
+
+      yield* shepherd.claim(first, "station");
+      yield* shepherd.finish(first, {
+        ...nothing,
+        row: "Check fix that changes behaviour",
+        outcome: "ask",
+        from: "base1",
+        commit: "held1",
+      });
+
+      // Reported once, then held for your answer
+      const [toReport] = yield* shepherd.reports("station");
+
+      expect(toReport?.fix.from).toBe("base1");
+      expect(yield* shepherd.reports("desktop")).toHaveLength(0);
+
+      yield* shepherd.reported(first, "msg_a/q-1", "thr_shepherd");
+
+      expect((yield* shepherd.pr(pr.id)).reportThread).toBe("thr_shepherd");
+      expect((yield* shepherd.page()).held.map((fix) => fix.run)).toEqual([
+        first,
+      ]);
+
+      const sent = yield* shepherd.answer(first, {
+        answer: "revise",
+        note: "Keep the old name",
+      });
+
+      // The first answer stands
+      const again = yield* shepherd.answer(first, { answer: "approve" });
+
+      expect(sent.answer).toBe("revise");
+      expect(again.answer).toBe("revise");
+
+      const next = yield* shepherd.claim(yield* fixRun, "station");
+
+      expect(Option.map(next, (claim) => claim.carry)).toEqual(
+        Option.some("held1"),
+      );
+      expect(
+        Option.map(next, (claim) => claim.events.map((event) => event.title)),
+      ).toEqual(Option.some(["Keep the old name"]));
+
+      // Its worker says so in the Inbox, then it's settled
+      expect(
+        (yield* shepherd.reports("station")).map((r) => r.fix.run),
+      ).toEqual([first]);
+
+      yield* shepherd.settle(first, { settled: "revised" });
+
+      expect(yield* shepherd.reports("station")).toHaveLength(0);
+      expect((yield* shepherd.page()).held).toHaveLength(0);
+    }),
+  ));
+
+test("an approved held fix is settled as pushed, and nothing held can't be answered", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      const lower = yield* shepherd.add({
+        repo: "me/app",
+        number: 5,
+        branch: "lower",
+      });
+
+      const upper = yield* shepherd.add({
+        repo: "me/app",
+        number: 6,
+        branch: "upper",
+      });
+
+      yield* shepherd.report([
+        { id: lower.id, state: "open", head: "x", events: [failed("lint")] },
+        { id: upper.id, state: "open", head: "y", base: "lower", events: [] },
+      ]);
+
+      const fix = yield* fixRun;
+
+      yield* shepherd.claim(fix, "station");
+      yield* shepherd.finish(fix, {
+        ...nothing,
+        outcome: "ask",
+        commit: "held2",
+      });
+
+      yield* shepherd.answer(fix, { answer: "approve" });
+      yield* shepherd.settle(fix, { settled: "pushed", commit: "merged2" });
+
+      const [settled] = yield* shepherd.fixes(lower.id);
+
+      expect(settled?.pushed).toBe(true);
+      expect(settled?.commit).toBe("merged2");
+      expect((yield* shepherd.events(upper.id))[0]?.key).toBe("base:merged2");
+
+      const refused = yield* shepherd
+        .answer(fix, { answer: "drop" })
+        .pipe(Effect.flip);
+
+      expect(refused._tag).toBe("ShepherdFixNotFound");
+    }),
+  ));
+
 test("three failed fixes in a row stop the pull request, and a push brings those stacked on it up to date", () =>
   run(
     Effect.gen(function* () {
