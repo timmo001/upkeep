@@ -1234,6 +1234,25 @@ says what came of it in the same thread:
   so the fix is decided again with what the agent changes.
 - **Drop** lets it go, and the ref it was kept by goes too.
 
+### What Shepherd says on GitHub
+
+The agent ends with a line for each review, thread or comment it took up,
+and once the fix lands (pushed as Ship or Show, or once you approve it) the
+worker says it on GitHub:
+
+- A fix that does what was asked gets no reply, and its review thread is
+  resolved.
+- A short reply goes as you, only to turn something down, to explain a fix
+  that differs from what was suggested, or to answer a question.
+- Evidence, such as the tests it ran, goes as timmo001-bot with a one-line
+  footnote naming the run. Only the server holds the bot's token, and it
+  posts only about something the fix took up; without the token, evidence
+  isn't posted.
+
+A held fix that changed nothing, such as turning a comment down, says its
+replies once you choose Agree, change nothing. Sent back, what it took up
+comes back to the next fix with your note.
+
 ## Jobs
 
 | Job                 | Runs             | Does                                                                                                                                                                                                                                                                                                                                                                                                                                  |

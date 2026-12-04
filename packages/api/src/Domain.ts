@@ -1111,15 +1111,34 @@ export const ShepherdDecision = Schema.Literals(["approve", "revise", "drop"]);
 
 export type ShepherdDecision = typeof ShepherdDecision.Type;
 
-/** What came of a held fix once its answer was acted on. */
+/**
+ * What came of a held fix once its answer was acted on; `agreed` is one
+ * that changed nothing, such as turning a comment down, that you agreed with.
+ */
 export const ShepherdSettled = Schema.Literals([
   "pushed",
+  "agreed",
   "revised",
   "dropped",
   "failed",
 ]);
 
 export type ShepherdSettled = typeof ShepherdSettled.Type;
+
+/**
+ * What a fix says on GitHub about one thing that came in, once it lands:
+ * `resolve` its review thread, as the fix did what was asked, with no reply;
+ * `reply` briefly as you, to turn it down, explain a different fix or answer
+ * a question; or `evidence`, test results and the like, as the bot.
+ */
+export const ShepherdTalk = Schema.Struct({
+  /** The event it's about, by its ID. */
+  event: Schema.String,
+  action: Schema.Literals(["resolve", "reply", "evidence"]),
+  text: Schema.NullOr(Schema.String),
+});
+
+export interface ShepherdTalk extends Schema.Schema.Type<typeof ShepherdTalk> {}
 
 /** One fix on a pull request: the run that made it, what it did and what came of it. */
 export const ShepherdFix = Schema.Struct({
@@ -1148,6 +1167,9 @@ export const ShepherdFix = Schema.Struct({
   /** What came of your answer, and why when it failed. */
   settled: Schema.NullOr(ShepherdSettled),
   settledNote: Schema.NullOr(Schema.String),
+  /** What it says on GitHub once it lands, and whether that's been said. */
+  talk: Schema.Array(ShepherdTalk),
+  talked: Schema.Boolean,
 });
 
 export interface ShepherdFix extends Schema.Schema.Type<typeof ShepherdFix> {}

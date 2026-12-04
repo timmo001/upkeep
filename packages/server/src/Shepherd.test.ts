@@ -398,9 +398,13 @@ test("a held fix waits for one answer: sent back, the next fix starts from it wi
       expect(Option.map(next, (claim) => claim.carry)).toEqual(
         Option.some("held1"),
       );
+      // What the held fix took up comes back with your note
       expect(
-        Option.map(next, (claim) => claim.events.map((event) => event.title)),
-      ).toEqual(Option.some(["Keep the old name"]));
+        Option.map(next, (claim) => claim.events.map((event) => event.key)),
+      ).toEqual(Option.some(["lint", `feedback:${first}`]));
+      expect(Option.map(next, (claim) => claim.events.at(-1)?.title)).toEqual(
+        Option.some("Keep the old name"),
+      );
 
       // Its worker says so in the Inbox, then it's settled
       expect(

@@ -1,10 +1,17 @@
 /**
- * timmo001-bot, which posts the assist drafts you approve in the Inbox. Only
- * the server holds its token, in `$UPKEEP_BOT_TOKEN`, so a worker can ask it
- * to post a draft you approved but can't post anything else as the bot.
- * Without the token, approving a draft fails it with why.
+ * timmo001-bot, which posts the assist drafts you approve in the Inbox and
+ * the evidence behind Shepherd's fixes. Only the server holds its token, in
+ * `$UPKEEP_BOT_TOKEN`, so a worker can ask it to post a draft you approved,
+ * or a fix's evidence about something that fix took up, but nothing else.
+ * Without the token, approving a draft fails it with why, and evidence isn't
+ * posted.
  */
-import { Attachment, GitHub, layer as gitHub } from "@timmo001/effect-gh";
+import {
+  Attachment,
+  GitHub,
+  type GitHubError,
+  layer as gitHub,
+} from "@timmo001/effect-gh";
 import { Api, type Domain } from "@upkeep/api";
 import {
   Config,
@@ -16,6 +23,15 @@ import {
   Path,
   Schema,
 } from "effect";
+
+/** Where a Shepherd fix's evidence goes: a review thread, else its pull request. */
+export interface ShepherdTarget {
+  readonly repo: string;
+  readonly number: number;
+  /** The review thread's node ID, to reply in. */
+  readonly thread: string | null;
+  readonly run: string;
+}
 
 /** A picture or video a draft refers to as `media/<name>`, as base64. */
 export interface Media {
@@ -72,6 +88,14 @@ export class Bot extends Context.Service<
     readonly remove: (
       draft: Domain.AssistDraft,
     ) => Effect.Effect<void, Api.AssistPostError>;
+    /**
+     * Post a Shepherd fix's evidence, with a one-line footnote: in reply to
+     * a review thread, or on the pull request. Returns the comment's URL.
+     */
+    readonly shepherd: (
+      where: ShepherdTarget,
+      text: string,
+    ) => Effect.Effect<string, GitHubError>;
   }
 >()("@upkeep/server/Bot") {
   static readonly none = Layer.succeed(
@@ -88,6 +112,8 @@ export class Bot extends Context.Service<
           }),
         ),
       mayPostNow: () => Effect.succeed(false),
+      shepherd: () =>
+        Effect.die(new Error("the bot has no token, so nothing is posted")),
       remove: (draft) =>
         Effect.fail(
           new Api.AssistPostError({
@@ -321,5 +347,48 @@ const make = Effect.fnUntraced(function* (
         .pipe(Effect.catchTag("GitHubDecodeError", () => Effect.void));
     }).pipe(Effect.mapError(failed(draft)), Effect.withSpan("Bot.remove"));
 
-  return Bot.of({ enabled: true, changes, post, mayPostNow, remove });
+  const shepherd = (where: ShepherdTarget, text: string) =>
+    Effect.gen(function* () {
+      const body = `${text}\n\n${shepherdFootnote(where.run)}`;
+
+      if (where.thread !== null) {
+        const replied = yield* github.graphql(
+          "mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { url } } }",
+          { thread: where.thread, body },
+          ThreadReplied,
+        );
+
+        return replied.addPullRequestReviewThreadReply.comment.url;
+      }
+
+      const posted = yield* github.rest(
+        {
+          method: "POST",
+          endpoint: `repos/${where.repo}/issues/${where.number}/comments`,
+          body: { body },
+        },
+        Posted,
+      );
+
+      return posted.html_url;
+    }).pipe(Effect.withSpan("Bot.shepherd"));
+
+  return Bot.of({
+    enabled: true,
+    changes,
+    post,
+    mayPostNow,
+    remove,
+    shepherd,
+  });
 });
+
+const ThreadReplied = Schema.Struct({
+  addPullRequestReviewThreadReply: Schema.Struct({
+    comment: Schema.Struct({ url: Schema.String }),
+  }),
+});
+
+/** One line saying who posted Shepherd's evidence and from which run. */
+export const shepherdFootnote = (run: string) =>
+  `<sub>🤖 Shepherd, working for @timmo001 · Upkeep run \`${run}\`</sub>`;

@@ -70,6 +70,7 @@ import {
   ShepherdRepo,
   ShepherdSetting,
   ShepherdSettled,
+  ShepherdTalk,
   SkillChange,
   SkillChangeState,
   SkillsPage,
@@ -408,6 +409,9 @@ export const ShepherdFixResult = Schema.Struct({
   stop: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** The copy of the session it worked in, for the next fix to reuse. */
   fork: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** What it says on GitHub once it lands, and whether it already has. */
+  talk: Schema.optionalKey(Schema.Array(ShepherdTalk)),
+  talked: Schema.optionalKey(Schema.Boolean),
 }).check(
   Schema.makeFilter(({ pushed, commit }) =>
     pushed && commit === null ? "a pushed fix needs its commit" : undefined,
@@ -432,6 +436,8 @@ export interface ShepherdFixAnswer extends Schema.Schema.Type<
 export const ShepherdReport = Schema.Struct({
   fix: ShepherdFix,
   pr: ShepherdPr,
+  /** What came in that the fix took up, which its talk is about. */
+  events: Schema.Array(ShepherdEvent),
 });
 
 export interface ShepherdReport extends Schema.Schema.Type<
@@ -444,6 +450,8 @@ export const ShepherdSettle = Schema.Struct({
   /** The commit pushed, which may be a merge onto the branch's newer tip. */
   commit: Schema.optionalKey(Schema.NullOr(Schema.String)),
   note: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Whether what it says on GitHub has been said. */
+  talked: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface ShepherdSettle extends Schema.Schema.Type<
@@ -1906,6 +1914,21 @@ export class WorkGroup extends HttpApiGroup.make("work")
       params: { id: Schema.String },
       payload: ShepherdSettle,
       success: HttpApiSchema.NoContent,
+    }),
+    /**
+     * Post a fix's evidence, such as test results, as timmo001-bot: in reply
+     * to the review thread an event came from, else on its pull request. Only
+     * for an event the fix took up. Returns the comment's URL, or null when
+     * the server has no bot token.
+     */
+    HttpApiEndpoint.post("shepherdEvidence", "/shepherd/fixes/:id/evidence", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({
+        event: Schema.String,
+        text: Schema.String.check(Schema.isMinLength(1)),
+      }),
+      success: Schema.NullOr(Schema.String),
+      error: ShepherdFixNotFound,
     }),
   )
   .middleware(WorkerAuthorization)

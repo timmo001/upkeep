@@ -58,6 +58,7 @@ const counting = (
       mayPostNow: () => Effect.succeed(now),
       remove: (held: Domain.AssistDraft) =>
         Ref.update(removed, (all) => [...all, held.id]),
+      shepherd: () => Effect.succeed("https://github.com/me/app/pull/1"),
       post: (held: Domain.AssistDraft) =>
         fails
           ? Effect.fail(

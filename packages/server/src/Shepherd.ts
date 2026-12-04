@@ -138,6 +138,31 @@ export const reportsMigration = Effect.gen(function* () {
   yield* sql`ALTER TABLE shepherd_prs ADD COLUMN report_thread TEXT`;
 });
 
+/** What each fix says on GitHub once it lands, and whether it has. */
+export const talkMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`ALTER TABLE shepherd_fixes ADD COLUMN talk TEXT`;
+  yield* sql`
+    ALTER TABLE shepherd_fixes ADD COLUMN talked INTEGER NOT NULL DEFAULT 0
+  `;
+});
+
+const decodeTalk = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Array(Domain.ShepherdTalk)),
+);
+
+/** A fix's talk as it's kept, which is never in the way of reading the fix. */
+const talkOf = (kept: string | null): ReadonlyArray<Domain.ShepherdTalk> => {
+  if (kept === null) return [];
+
+  try {
+    return decodeTalk(kept);
+  } catch {
+    return [];
+  }
+};
+
 /** After this many fixes in a row fail, the pull request stops. */
 export const maxAttempts = 3;
 
@@ -239,6 +264,8 @@ const FixRow = Schema.Struct({
   note: Schema.NullOr(Schema.String),
   settled: Schema.NullOr(Domain.ShepherdSettled),
   settledNote: Schema.NullOr(Schema.String),
+  talk: Schema.NullOr(Schema.String),
+  talked: Schema.Int,
 });
 
 const decodeFixes = Schema.decodeUnknownEffect(Schema.Array(FixRow));
@@ -247,12 +274,16 @@ const toFix = ({
   fromSha,
   commitSha,
   pushed,
+  talk,
+  talked,
   ...row
 }: typeof FixRow.Type): Domain.ShepherdFix => ({
   ...row,
   from: fromSha,
   commit: commitSha,
   pushed: pushed !== 0,
+  talk: talkOf(talk),
+  talked: talked !== 0,
 });
 
 const decodeRepos = Schema.decodeUnknownEffect(
@@ -411,6 +442,21 @@ export interface ShepherdStore {
     run: string,
     how: Api.ShepherdSettle,
   ) => Effect.Effect<void, ShepherdError>;
+  /**
+   * The pull request and event a fix's evidence is about, only for an event
+   * that fix took up.
+   */
+  readonly evidenceFor: (
+    run: string,
+    event: string,
+  ) => Effect.Effect<
+    {
+      readonly repo: string;
+      readonly number: number;
+      readonly event: Domain.ShepherdEvent;
+    },
+    Api.ShepherdFixNotFound | ShepherdError
+  >;
 }
 
 export const make = Effect.gen(function* () {
@@ -949,12 +995,48 @@ export const make = Effect.gen(function* () {
       (yield* select(sql`1 = 1`)).map((row) => [row.id, toPr(row)]),
     );
 
-    return rows.flatMap((fix) => {
+    const reports: Array<Api.ShepherdReport> = [];
+
+    for (const fix of rows) {
       const pr = prs.get(fix.pr);
 
-      return pr === undefined ? [] : [{ fix, pr }];
-    });
+      if (pr === undefined) continue;
+
+      const events = (yield* sql`
+        SELECT * FROM shepherd_events WHERE run = ${fix.run} ORDER BY at, id
+      `.pipe(Effect.flatMap(decodeEvents))).map(toEvent);
+
+      reports.push({ fix, pr, events });
+    }
+
+    return reports;
   }, Effect.mapError(failed));
+
+  const evidenceFor = Effect.fn("Shepherd.evidenceFor")(
+    function* (run: string, event: string) {
+      const fix = yield* fixOf(run);
+
+      const [row] = yield* sql`
+        SELECT * FROM shepherd_events WHERE id = ${event} AND run = ${run}
+      `.pipe(Effect.flatMap(decodeEvents));
+
+      const [current] =
+        fix === undefined ? [] : yield* select(sql`id = ${fix.pr}`);
+
+      if (row === undefined || current === undefined || current.number === null)
+        return yield* new Api.ShepherdFixNotFound({ run });
+
+      return {
+        repo: current.repo,
+        number: current.number,
+        event: toEvent(row),
+      };
+    },
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(failed(cause)),
+      SchemaError: (cause) => Effect.fail(failed(cause)),
+    }),
+  );
 
   const reported = Effect.fn("Shepherd.reported")(
     function* (run: string, at: string, thread: string | null) {
@@ -983,10 +1065,13 @@ export const make = Effect.gen(function* () {
         SELECT * FROM shepherd_fixes WHERE run = ${run} AND ${heldFix}
       `.pipe(Effect.flatMap(decodeFixes));
 
-      // Approving needs something to push
+      // Approving needs something to push, or an Ask that changed nothing to
+      // agree with
       if (
         held === undefined ||
-        (given.answer === "approve" && held.commitSha === null)
+        (given.answer === "approve" &&
+          held.commitSha === null &&
+          held.outcome !== "ask")
       )
         return yield* new Api.ShepherdFixNotFound({ run });
 
@@ -1022,6 +1107,8 @@ export const make = Effect.gen(function* () {
           UPDATE shepherd_prs SET carry = ${held.commitSha}, updated_at = ${now}
           WHERE id = ${held.pr}
         `;
+        // What it took up isn't settled yet, so the next fix takes it again
+        yield* release(run);
       }
 
       const fix = yield* fixOf(run);
@@ -1078,6 +1165,7 @@ export const make = Effect.gen(function* () {
           settled: how.settled,
           settledNote: how.note ?? null,
           pushed: pushed ? 1 : 0,
+          talked: how.talked === true || fix.talked ? 1 : 0,
           commitSha: commit,
         })}
         WHERE run = ${run}
@@ -1204,6 +1292,11 @@ export const make = Effect.gen(function* () {
           outcome: result.outcome,
           summary: result.summary,
           fromSha: result.from ?? null,
+          talk:
+            result.talk === undefined || result.talk.length === 0
+              ? null
+              : JSON.stringify(result.talk),
+          talked: result.talked === true ? 1 : 0,
           commitSha: result.commit,
           pushed: result.pushed ? 1 : 0,
           evidence: result.evidence,
@@ -1278,5 +1371,6 @@ export const make = Effect.gen(function* () {
     reported,
     answer,
     settle,
+    evidenceFor,
   } satisfies ShepherdStore;
 });

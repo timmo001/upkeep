@@ -16,6 +16,7 @@ import { reason } from "./Failure";
 import { RunLog } from "./RunLog";
 import { mergeHeld, prepare, push, worktreeId } from "./jobs/shepherd-fix";
 import * as PullRequests from "./shepherd/PullRequests";
+import * as Talk from "./shepherd/Talk";
 import * as Worktrees from "./Worktrees";
 
 /** How much of a diff a message shows; past it, the whole one is attached. */
@@ -121,7 +122,7 @@ export const bodyOf = (report: Api.ShepherdReport, diff: Diff | null) => {
         fix.outcome === "follow-up"
           ? "Fix it here sends it back to the next fix to do in this pull request. Leave it changes nothing; opening an issue or a pull request for it is yours to do for now."
           : fix.commit === null
-            ? "Agree, change nothing leaves it as the agent says. Send back gives the next fix your note."
+            ? "Agree, change nothing posts the agent's replies on GitHub and changes nothing. Send back gives the next fix your note."
             : "Approve pushes it, merged onto anything pushed since. Send back gives the next fix your note, starting from this one. Drop lets it go.";
 
       return [
@@ -172,6 +173,7 @@ export const decisionOf = (
 
   switch (chosen) {
     case "Approve":
+    case "Agree, change nothing":
       return Option.some({ answer: "approve" });
     case "Send back":
       return Option.some({ answer: "revise", note });
@@ -182,7 +184,6 @@ export const decisionOf = (
       });
     case "Drop":
     case "Leave it":
-    case "Agree, change nothing":
       return Option.some({ answer: "drop" });
   }
 
@@ -200,6 +201,8 @@ export const settledText = (
   switch (settle.settled) {
     case "pushed":
       return `Pushed${settle.commit == null ? "" : ` ${commitLink(pr, settle.commit)}`} to ${prLink(pr)}.`;
+    case "agreed":
+      return `Agreed: nothing changed on ${prLink(pr)}, and its replies went up on GitHub.`;
     case "revised":
       return "Sent back: the next fix takes your note, starting from this one.";
     case "dropped":
@@ -417,13 +420,28 @@ const forget = (report: Api.ShepherdReport) =>
 
 /**
  * Approve: merge the held commit onto the branch's tip in the pull
- * request's worktree, and push it. Returns what came of it.
+ * request's worktree and push it, then say on GitHub what the fix says. One
+ * that changed nothing, such as turning a comment down, only says it.
+ * Returns what came of it.
  */
 const approve = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
-  const { fix, pr } = report;
+  const client = yield* Client;
+  const { fix, pr, events } = report;
 
-  if (fix.commit === null || pr.number === null)
-    return { settled: "failed", note: "there's nothing held to push" } as const;
+  const evidence: Talk.PostEvidence = (event, text) =>
+    client.work.shepherdEvidence({
+      params: { id: fix.run },
+      payload: { event, text },
+    });
+
+  if (pr.number === null)
+    return { settled: "failed", note: "it has no pull request" } as const;
+
+  if (fix.commit === null) {
+    yield* Talk.perform(pr, events, fix.talk, evidence);
+
+    return { settled: "agreed", talked: true } as const;
+  }
 
   const full = yield* PullRequests.read(pr.repo, pr.number);
 
@@ -446,7 +464,9 @@ const approve = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
 
   const head = (yield* run("git", ["rev-parse", "HEAD"], options)).trim();
 
-  return { settled: "pushed", commit: head } as const;
+  yield* Talk.perform(pr, events, fix.talk, evidence);
+
+  return { settled: "pushed", commit: head, talked: true } as const;
 });
 
 /** Act on your answer to a held fix, then say what came of it where it was asked. */
@@ -466,7 +486,7 @@ const act = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
         )
       : { settled: fix.answer === "revise" ? "revised" : "dropped" };
 
-  if (settle.settled === "pushed" || settle.settled === "dropped")
+  if (settle.settled !== "revised" && settle.settled !== "failed")
     yield* forget(report);
 
   yield* client.work.shepherdSettle({

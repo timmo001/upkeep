@@ -2081,6 +2081,42 @@ const WorkHandlers = HttpApiBuilder.group(
           Effect.orDie,
         );
       }),
+      shepherdEvidence: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        const about = yield* store.shepherd
+          .evidenceFor(params.id, payload.event)
+          .pipe(Effect.catchTag("ShepherdError", Effect.die));
+
+        if (!bot.enabled) {
+          yield* Effect.logWarning(
+            "Shepherd: no bot token, so a fix's evidence isn't posted",
+          ).pipe(Effect.annotateLogs({ worker: worker.name }));
+
+          return null;
+        }
+
+        // A review thread's key is thread:<thread id>:<comment id>
+        const [kind, thread] = about.event.key.split(":");
+
+        const url = yield* bot
+          .shepherd(
+            {
+              repo: about.repo,
+              number: about.number,
+              thread: kind === "thread" ? (thread ?? null) : null,
+              run: params.id,
+            },
+            payload.text,
+          )
+          .pipe(Effect.orDie);
+
+        yield* Effect.logInfo(
+          `Shepherd: posted evidence as the bot, ${url}`,
+        ).pipe(Effect.annotateLogs({ worker: worker.name, run: params.id }));
+
+        return url;
+      }),
       shepherdAnswer: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
 

@@ -129,6 +129,7 @@ const kindLabel: Record<Domain.ShepherdEventKind, string> = {
 
 const settledLabel: Record<Domain.ShepherdSettled, string> = {
   pushed: "Pushed once you approved",
+  agreed: "You agreed",
   revised: "Sent back",
   dropped: "Dropped",
   failed: "Couldn't push",
@@ -149,7 +150,7 @@ const heldChoices = (fix: Domain.ShepherdFix) =>
   fix.outcome === "follow-up"
     ? { approve: null, revise: "Fix it here", drop: "Leave it" }
     : fix.commit === null
-      ? { approve: null, revise: "Send back", drop: "Agree, change nothing" }
+      ? { approve: "Agree, change nothing", revise: "Send back", drop: null }
       : { approve: "Approve", revise: "Send back", drop: "Drop" };
 
 /** A pull request by `owner/name#number`, or its branch while it has none. */
@@ -436,18 +437,22 @@ export class UpkeepShepherd extends LitElement {
                 @click=${(event: Event) => this.#askNote(event, fix.run)}
                 >${choices.revise}</gw-button
               >
-              <gw-button
-                size="small"
-                appearance="plain"
-                variant="neutral"
-                icon=${phX}
-                @click=${() =>
-                  registry.set(answerShepherdFix, {
-                    run: fix.run,
-                    answer: "drop",
-                  })}
-                >${choices.drop}</gw-button
-              >
+              ${
+                choices.drop === null
+                  ? nothing
+                  : html`<gw-button
+                      size="small"
+                      appearance="plain"
+                      variant="neutral"
+                      icon=${phX}
+                      @click=${() =>
+                        registry.set(answerShepherdFix, {
+                          run: fix.run,
+                          answer: "drop",
+                        })}
+                      >${choices.drop}</gw-button
+                    >`
+              }
             </gw-row>`
       }
     </li>`;

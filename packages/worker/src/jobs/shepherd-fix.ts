@@ -25,6 +25,7 @@ import * as Settings from "../settings";
 import * as PullRequests from "../shepherd/PullRequests";
 import * as Rows from "../shepherd/Rows";
 import * as Suggest from "../shepherd/Suggest";
+import * as Talk from "../shepherd/Talk";
 import * as Worktrees from "../Worktrees";
 import { AgentFailed, createSession, lastWords } from "./agent";
 import { usesMise } from "./bump";
@@ -523,8 +524,8 @@ const promptFor = (input: {
     "What came in, for you to deal with:",
     "",
     ...input.events.map(
-      (event) =>
-        `- ${event.kind}${event.author === null ? "" : ` by ${event.author}`}: ${event.title}${event.url === null ? "" : ` (${event.url})`}`,
+      (event, index) =>
+        `${index + 1}. ${event.kind}${event.author === null ? "" : ` by ${event.author}`}: ${event.title}${event.url === null ? "" : ` (${event.url})`}`,
     ),
     "",
     ...(input.events.some((event) => event.kind === "feedback")
@@ -577,6 +578,8 @@ const promptFor = (input: {
     "Row: <the row the fix lands in, word for word from the table; for several fixes, the strictest>",
     "Evidence: <one line: what you checked, such as the tests you ran>",
     "Stop: <why> (only when Shepherd should stop on this pull request and ask the person, such as Copilot contradicting itself or a fix you've tried before failing again)",
+    "",
+    Talk.instructions,
   ].join("\n");
 };
 
@@ -927,6 +930,13 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   const failed = ran !== "done" && stop === null && !madeChanges;
 
+  // What it says on GitHub goes once the fix is up; a held one waits for you
+  const talk = Talk.parse(said, left);
+  const reporter = yield* Reporter;
+
+  if (pushes && talk.length > 0)
+    yield* Talk.perform(pr, left, talk, reporter.shepherdEvidence);
+
   const closing =
     said ??
     (ran === "timeout"
@@ -947,6 +957,8 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     evidence,
     stop,
     fork: session,
+    talk,
+    talked: pushes,
   } satisfies Api.ShepherdFixResult;
 });
 

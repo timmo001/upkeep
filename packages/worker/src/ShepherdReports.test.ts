@@ -59,7 +59,10 @@ const fix = (
     note: null,
     settled: null,
     settledNote: null,
+    talk: [],
+    talked: false,
   },
+  events: [],
 });
 
 test("a held fix asks the question that fits what it can do", () => {
@@ -114,6 +117,10 @@ test("only a plain Approve pushes; a note on its own sends the fix back", () => 
   );
   expect(decisionOf({ selected: ["Leave it"] })).toEqual(
     Option.some({ answer: "drop" }),
+  );
+  // Agreeing with a held fix that changed nothing posts its replies
+  expect(decisionOf({ selected: ["Agree, change nothing"] })).toEqual(
+    Option.some({ answer: "approve" }),
   );
   expect(decisionOf({ selected: [], other: "Do it differently" })).toEqual(
     Option.some({ answer: "revise", note: "Do it differently" }),

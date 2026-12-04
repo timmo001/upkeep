@@ -1268,6 +1268,8 @@ const migrationSteps = {
   "0060_shepherd_fixes": Shepherd.fixesMigration,
   // How Shepherd's fixes are reported in the Inbox, and your answers to held ones
   "0061_shepherd_reports": Shepherd.reportsMigration,
+  // What each Shepherd fix says on GitHub once it lands
+  "0062_shepherd_talk": Shepherd.talkMigration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
