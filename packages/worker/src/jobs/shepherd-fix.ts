@@ -81,11 +81,122 @@ export const push = Effect.fnUntraced(function* (
   );
 });
 
+/** Lockfiles a merge conflict in is settled by installing again, and with what. */
+const lockfiles: ReadonlyMap<string, string> = new Map([
+  ["bun.lock", "bun"],
+  ["pnpm-lock.yaml", "pnpm"],
+  ["yarn.lock", "yarn"],
+  ["package-lock.json", "npm"],
+]);
+
+/**
+ * Settle a merge whose only conflicts are in lockfiles: take the base's, then
+ * install again so each holds both sides' dependencies, and commit the merge.
+ * Returns whether it did.
+ */
+const settleLockfiles = Effect.fnUntraced(function* (options: Options) {
+  const path = yield* Path.Path;
+
+  const unmerged = (yield* git(
+    ["diff", "--name-only", "--diff-filter=U"],
+    options,
+  ))
+    .split("\n")
+    .flatMap((file) => (file.trim() === "" ? [] : [file.trim()]));
+
+  if (
+    unmerged.length === 0 ||
+    !unmerged.every((file) => lockfiles.has(path.basename(file)))
+  )
+    return false;
+
+  return yield* Effect.gen(function* () {
+    for (const file of unmerged) {
+      yield* git(["checkout", "--theirs", "--", file], options);
+      yield* run(lockfiles.get(path.basename(file)) ?? "npm", ["install"], {
+        cwd: path.join(options.cwd, path.dirname(file)),
+        trusted: options.trusted,
+      });
+      yield* git(["add", "--", file], options);
+    }
+
+    yield* git(["commit", "--quiet", "--no-edit"], options);
+
+    return true;
+  }).pipe(
+    Effect.catchCause((cause) =>
+      RunLog.warn(`Couldn't settle the lockfiles: ${pretty(cause)}`).pipe(
+        Effect.as(false),
+      ),
+    ),
+  );
+});
+
+/**
+ * Sync a stack onto its trunk with `gh stack sync`, which rebases and pushes
+ * it, or where that won't, `gh stack rebase` and a push. A rebase that stops
+ * on a conflict is left paused for the agent. Returns none when the stack
+ * can't be worked on here, such as a branch checked out elsewhere.
+ */
+const syncStack = Effect.fnUntraced(function* (
+  full: PullRequests.Full,
+  options: Options,
+) {
+  const cwd = { cwd: options.cwd };
+
+  const checkedOut = yield* Stack.checkout(full.number, cwd).pipe(
+    Effect.as(true),
+    Effect.catchCause((cause) =>
+      RunLog.warn(
+        `gh stack couldn't check out ${full.branch}'s stack, so it takes a merge commit: ${pretty(cause)}`,
+      ).pipe(Effect.as(false)),
+    ),
+  );
+
+  if (!checkedOut) return Option.none<"synced" | "rebase-conflict">();
+
+  const synced = yield* Stack.sync({}, cwd).pipe(
+    Effect.map((result) => result !== "diverged"),
+    Effect.orElseSucceed(() => false),
+  );
+
+  if (synced) return Option.some("synced" as const);
+
+  const rebased = yield* Stack.rebase({}, cwd).pipe(
+    Effect.as("done" as const),
+    Effect.catchTag("GhCommandError", (error) =>
+      Effect.succeed(
+        Stack.exitReason(error) === "conflict"
+          ? ("conflict" as const)
+          : ("failed" as const),
+      ),
+    ),
+    Effect.orElseSucceed(() => "failed" as const),
+  );
+
+  if (rebased === "done") {
+    yield* Stack.push({}, cwd);
+
+    return Option.some("synced" as const);
+  }
+
+  if (rebased === "conflict") return Option.some("rebase-conflict" as const);
+
+  yield* Stack.abortRebase(cwd).pipe(Effect.ignore);
+  yield* RunLog.warn(
+    `gh stack couldn't sync or rebase ${full.branch}, so it takes a merge commit`,
+  );
+
+  return Option.none<"synced" | "rebase-conflict">();
+});
+
 /**
  * Bring the branch up to date with its base, by code alone. A stack is
- * synced with `gh stack sync`, which rebases and pushes it; anything else,
- * or a stack that won't sync, takes a merge commit. A merge that conflicts is
- * undone and left for the agent.
+ * synced or rebased through gh stack, with a rebase that conflicts left
+ * paused for the agent. Anything else, or a stack gh stack can't work on,
+ * takes a merge commit: one whose only conflicts are in lockfiles is settled
+ * by installing again, and any other that conflicts is undone and left for
+ * the agent.
  */
 export const updateBase = Effect.fnUntraced(function* (
   full: PullRequests.Full,
@@ -95,21 +206,9 @@ export const updateBase = Effect.fnUntraced(function* (
     full.defaultBranch !== null && full.base !== full.defaultBranch;
 
   if (stacked) {
-    const synced = yield* Effect.gen(function* () {
-      yield* Stack.checkout(full.number, { cwd: options.cwd });
+    const synced = yield* syncStack(full, options);
 
-      return yield* Stack.sync({}, { cwd: options.cwd });
-    }).pipe(
-      Effect.map(Option.some),
-      Effect.catchCause((cause) =>
-        RunLog.warn(
-          `gh stack couldn't sync ${full.branch}, so it takes a merge commit: ${pretty(cause)}`,
-        ).pipe(Effect.as(Option.none())),
-      ),
-    );
-
-    if (Option.isSome(synced) && synced.value !== "diverged")
-      return "synced" as const;
+    if (Option.isSome(synced)) return synced.value;
   }
 
   yield* git(
@@ -131,6 +230,8 @@ export const updateBase = Effect.fnUntraced(function* (
   );
 
   if (merged) return "merged" as const;
+
+  if (yield* settleLockfiles(options)) return "lockfiles" as const;
 
   yield* git(["merge", "--abort"], options).pipe(Effect.ignore);
 
@@ -360,6 +461,19 @@ const writeUp = Effect.fnUntraced(function* (
   ].join("\n");
 });
 
+/**
+ * What's left of bringing the branch up to date for the agent: nothing, a
+ * merge that conflicted, or a stack rebase paused on a conflict.
+ */
+type Base = "current" | "conflict" | "rebase";
+
+/** The row a fix by code alone lands in. */
+const codeRow = "Base branch merge, lockfile";
+
+/** The row a merge whose lockfiles conflicted lands in. */
+const lockfileRow =
+  "Conflict only in lockfiles, generated files or untouched lines";
+
 /** What the agent is told: where it is, what came in, and the table. */
 const promptFor = (input: {
   readonly pr: Domain.ShepherdPr;
@@ -367,7 +481,7 @@ const promptFor = (input: {
   readonly events: ReadonlyArray<Domain.ShepherdEvent>;
   readonly directory: string;
   readonly from: "reused" | "copied" | "fresh";
-  readonly base: "conflict" | "current";
+  readonly base: Base;
   readonly writeUp: string | null;
   readonly notes: string;
   readonly minutes: number;
@@ -392,6 +506,12 @@ const promptFor = (input: {
     ...(input.base === "conflict"
       ? [
           `It conflicts with \`${full.base}\`: merge \`origin/${full.base}\` into it with a merge commit, resolving the conflicts, never rebasing.`,
+          "",
+        ]
+      : []),
+    ...(input.base === "rebase"
+      ? [
+          `It's stacked on \`${full.base}\`, and \`gh stack rebase\` stopped on conflicts in this worktree. Resolve them, \`git add\` the files and run \`gh stack rebase --continue\` until it finishes. Don't push: Upkeep does.`,
           "",
         ]
       : []),
@@ -473,8 +593,9 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   const start = yield* headOf(options);
   const done: Array<string> = [];
-  let base: "conflict" | "current" = "current";
+  let base: Base = "current";
   let synced = false;
+  let row = codeRow;
 
   // Code first: the base, then the formatter for a failed format check
   if (
@@ -486,9 +607,13 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     const updated = yield* updateBase(full, options);
 
     if (updated === "conflict") base = "conflict";
+    else if (updated === "rebase-conflict") base = "rebase";
     else if (updated === "synced") {
       synced = true;
       done.push(`synced the stack onto ${full.base}`);
+    } else if (updated === "lockfiles") {
+      row = lockfileRow;
+      done.push(`merged ${full.base} in, installing again for its lockfiles`);
     } else if ((yield* headOf(options)) !== start)
       done.push(`merged ${full.base} in`);
   }
@@ -534,8 +659,8 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   if (left.length === 0 && base === "current")
     return {
       ...nothing,
-      row: "Base branch merge, lockfile",
-      outcome: "ship",
+      row,
+      outcome: Rows.decide(pr.setting, row, { lines: 0, files: [] }).outcome,
       summary: `Code alone: ${done.join(", ") || "nothing to change"}`,
       commit: synced ? afterCode : codeCommit,
       pushed: codeCommit !== null || synced,
@@ -609,6 +734,31 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   const stop = lineOf(said, "Stop");
   const evidence = lineOf(said, "Evidence");
+
+  // A stack rebase the agent didn't finish is undone, and the fix failed
+  const rebasing =
+    base === "rebase" &&
+    (yield* git(
+      ["rev-parse", "--quiet", "--verify", "REBASE_HEAD"],
+      options,
+    ).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    ));
+
+  if (rebasing) {
+    yield* Stack.abortRebase({ cwd: directory }).pipe(Effect.ignore);
+    yield* RunLog.warn(`${name}: the agent left the stack's rebase unfinished`);
+
+    return {
+      ...nothing,
+      failed: stop === null,
+      summary: said ?? "The agent left the stack's rebase unfinished",
+      stop,
+      fork: session,
+    } satisfies Api.ShepherdFixResult;
+  }
+
   const head = yield* headOf(options);
   const madeChanges = head !== afterCode;
 
@@ -631,7 +781,9 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   const pushes =
     madeChanges && Domain.outcomeRank[decided.outcome] < Domain.outcomeRank.ask;
 
-  if (pushes) yield* push(full.branch, options);
+  // A rebased stack can only go up through gh stack, which pushes each branch
+  if (pushes && base === "rebase") yield* Stack.push({}, { cwd: directory });
+  else if (pushes) yield* push(full.branch, options);
   else if (madeChanges) {
     // Held for approval: kept by a ref, as the worktree is reset by the next fix
     yield* git(

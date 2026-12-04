@@ -1149,9 +1149,13 @@ stops and says so.
 Code does what needs no agent first, and pushes it at once:
 
 - A conflict with the base, the base moving under a stacked pull request, or
-  a branch GitHub says is behind brings it up to date: a stack with
-  `gh stack sync`, and anything else, or a stack that won't sync, with a merge
-  commit. Open pull requests are never rebased or force-pushed otherwise.
+  a branch GitHub says is behind brings it up to date. A stack syncs with
+  `gh stack sync`, falling back to `gh stack rebase`; a rebase that stops on
+  a conflict goes to the agent to finish, and is pushed through gh stack.
+  Anything else, or a stack gh stack can't work on here, takes a merge
+  commit. A merge whose only conflicts are in lockfiles (Bun, pnpm, Yarn or
+  npm) takes the base's and installs again. Open pull requests are never
+  rebased or force-pushed otherwise.
 - A failed format check runs the repository's formatter, a mise `format`
   task or a package `format` script.
 

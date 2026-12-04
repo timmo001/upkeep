@@ -120,6 +120,33 @@ test("a base that moved is merged in, and one that conflicts is undone for the a
     }),
   ));
 
+test("a merge that conflicts only in a lockfile is settled by installing again", () =>
+  runIt(
+    Effect.gen(function* () {
+      const { seed, work, path } = yield* setUp;
+      const options = { cwd: work, trusted: "" };
+      const manifest = '{ "name": "app", "private": true }\n';
+
+      yield* git(seed, "checkout", "--quiet", "main");
+      yield* write(path.join(seed, "package.json"), manifest);
+      yield* write(path.join(seed, "bun.lock"), "from main\n");
+      yield* git(seed, "add", "package.json", "bun.lock");
+      yield* git(seed, "commit", "--quiet", "-m", "Lockfile on main");
+      yield* git(seed, "push", "--quiet", "origin", "HEAD:main");
+
+      yield* write(path.join(work, "package.json"), manifest);
+      yield* write(path.join(work, "bun.lock"), "from fix\n");
+      yield* git(work, "add", "package.json", "bun.lock");
+      yield* git(work, "commit", "--quiet", "-m", "Lockfile on fix");
+
+      expect(yield* updateBase(full, options)).toBe("lockfiles");
+      expect((yield* git(work, "status", "--porcelain")).trim()).toBe("");
+      expect(
+        (yield* git(work, "log", "-1", "--format=%P")).trim().split(" "),
+      ).toHaveLength(2);
+    }),
+  ));
+
 test("a push after the branch moved on GitHub merges it in rather than forcing", () =>
   runIt(
     Effect.gen(function* () {
