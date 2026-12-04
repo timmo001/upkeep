@@ -3,10 +3,12 @@
  * Upkeep's status and the Attention page, and runs its `notify` command for
  * each item it hasn't seen, pointing at the item's dashboard page. Nothing is
  * said for green runs, and the first read after a start only records what's
- * there, so a restart doesn't repeat old notifications.
+ * there, so a restart doesn't repeat old notifications. Someone else's pull
+ * request joining Shepherd is a question instead, with a button for each
+ * setting and Remove, which stays until you answer it here or elsewhere.
  */
 import { Client, Domain } from "@upkeep/api";
-import { Config, Effect, Option, Ref } from "effect";
+import { Clock, Config, Effect, FiberMap, Option, Ref, Schema } from "effect";
 import { reason } from "./Failure";
 import { run } from "./jobs/bump";
 import * as Settings from "./settings";
@@ -85,9 +87,192 @@ export const fill = (
       .replaceAll("{url}", `${dashboard.replace(/\/+$/, "")}/${item.path}`),
   );
 
+/** A button on a question, as the ask command gets it. */
+export interface Action {
+  readonly key: string;
+  readonly label: string;
+}
+
+/** The buttons for someone else's pull request joining Shepherd. */
+export const shepherdActions: ReadonlyArray<Action> = [
+  { key: "hands-off", label: "Hands-off" },
+  { key: "light", label: "Light" },
+  { key: "standard", label: "Standard" },
+  { key: "strict", label: "Strict" },
+  { key: "remove", label: "Remove" },
+];
+
+const decodeAnswer = Schema.decodeUnknownOption(
+  Schema.Union([Domain.ShepherdSetting, Schema.Literal("remove")]),
+);
+
+/** Someone else's pull request, as its question says it. */
+export const shepherdQuestion = (pr: Domain.ShepherdPr) => {
+  const name =
+    pr.number === null ? `${pr.repo} ${pr.branch}` : `${pr.repo}#${pr.number}`;
+
+  return {
+    key: `shepherd:${pr.id}`,
+    title: `Shepherd: ${name}${pr.title === null ? "" : ` ${pr.title}`}`,
+    body: "Someone else's pull request you pushed to. Shepherd looks after it at Strict until you pick a setting, or remove it.",
+    path: "shepherd",
+  };
+};
+
+/**
+ * The ask command's arguments: `{title}`, `{body}` and `{url}` filled in,
+ * and an argument that's exactly `{actions}` replaced by `action` for each
+ * button.
+ */
+export const fillAsk = (
+  ask: {
+    readonly command: ReadonlyArray<string>;
+    readonly action: ReadonlyArray<string>;
+  },
+  question: {
+    readonly title: string;
+    readonly body: string;
+    readonly path: string;
+  },
+  actions: ReadonlyArray<Action>,
+  dashboard: string,
+) =>
+  ask.command.flatMap((arg) =>
+    arg === "{actions}"
+      ? actions.flatMap((action) =>
+          ask.action.map((part) =>
+            part
+              .replaceAll("{key}", action.key)
+              .replaceAll("{label}", action.label),
+          ),
+        )
+      : [
+          arg
+            .replaceAll("{title}", question.title)
+            .replaceAll("{body}", question.body)
+            .replaceAll(
+              "{url}",
+              `${dashboard.replace(/\/+$/, "")}/${question.path}`,
+            ),
+        ],
+  );
+
+/** How long a question closed without an answer waits before it's asked again. */
+const askAgainMs = 30 * 60_000;
+
 /** A check to repeat: read the status and tell you what's new since the last one. */
 export const make = Effect.gen(function* () {
   const client = yield* Client;
+
+  // Each question waits on its own until you answer it, beside the checks
+  const asking = yield* FiberMap.make<string>();
+  const asked = yield* Ref.make<ReadonlySet<string>>(new Set());
+  const closedAt = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+
+  /**
+   * Ask about someone else's pull request until you press a button, then
+   * send the answer. Closed without one, it's asked again later.
+   */
+  const askShepherd = (
+    ask: NonNullable<Settings.Notify["ask"]>,
+    pr: Domain.ShepherdPr,
+    dashboard: string,
+  ) =>
+    Effect.gen(function* () {
+      const question = shepherdQuestion(pr);
+
+      const [program = "", ...args] = fillAsk(
+        ask,
+        question,
+        shepherdActions,
+        dashboard,
+      );
+
+      const pressed = yield* run(program, args, {
+        cwd: process.cwd(),
+        trusted: "",
+      });
+
+      const answer = decodeAnswer(pressed.trim());
+
+      if (Option.isNone(answer)) {
+        const now = yield* Clock.currentTimeMillis;
+
+        return yield* Ref.update(closedAt, (before) =>
+          new Map(before).set(pr.id, now),
+        );
+      }
+
+      yield* client.work.shepherdAnswer({
+        params: { id: pr.id },
+        payload: { answer: answer.value },
+      });
+      yield* Effect.logInfo(
+        `Shepherd: you picked ${answer.value} for ${question.title}`,
+      );
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning(
+          `Couldn't ask you about ${pr.repo}: ${reason(cause)}`,
+        ).pipe(
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.flatMap((now) =>
+            Ref.update(closedAt, (before) => new Map(before).set(pr.id, now)),
+          ),
+        ),
+      ),
+    );
+
+  /**
+   * Someone else's pull requests waiting for a setting: each asked about with
+   * buttons when the settings have an ask command, else told once. One
+   * answered elsewhere stops being asked.
+   */
+  const shepherdNow = (notify: Settings.Notify, dashboard: string) =>
+    Effect.gen(function* () {
+      const waiting = (yield* client.work.shepherd()).prs.filter(
+        (pr) => pr.confirm,
+      );
+
+      const ids = new Set(waiting.map((pr) => pr.id));
+      const before = yield* Ref.get(asked);
+
+      for (const id of before)
+        if (!ids.has(id)) yield* FiberMap.remove(asking, id);
+
+      yield* Ref.set(asked, ids);
+
+      if (notify.ask === undefined) {
+        // Told once each, without the first-read quiet, since each needs you
+        return waiting
+          .filter((pr) => !before.has(pr.id))
+          .map((pr) => shepherdQuestion(pr));
+      }
+
+      const now = yield* Clock.currentTimeMillis;
+      const closed = yield* Ref.get(closedAt);
+
+      for (const pr of waiting) {
+        if (yield* FiberMap.has(asking, pr.id)) continue;
+
+        if (now - (closed.get(pr.id) ?? 0) < askAgainMs) continue;
+
+        yield* FiberMap.run(
+          asking,
+          pr.id,
+          askShepherd(notify.ask, pr, dashboard),
+          { onlyIfMissing: true },
+        );
+      }
+
+      return [];
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logDebug("Couldn't check Shepherd's pull requests", cause).pipe(
+          Effect.as([]),
+        ),
+      ),
+    );
 
   const statusSeen = yield* Ref.make<Option.Option<ReadonlySet<string>>>(
     Option.none(),
@@ -149,12 +334,17 @@ export const make = Effect.gen(function* () {
     if (settings.notify === undefined) return;
 
     const notify = settings.notify;
-    const told = [...(yield* fromStatusNow), ...(yield* fromAttentionNow)];
-
-    if (told.length === 0) return;
 
     const dashboard =
       notify.dashboard ?? (yield* Config.String("UPKEEP_SERVER"));
+
+    const told = [
+      ...(yield* fromStatusNow),
+      ...(yield* fromAttentionNow),
+      ...(yield* shepherdNow(notify, dashboard)),
+    ];
+
+    if (told.length === 0) return;
 
     for (const item of told) {
       const [program = "", ...args] = fill(notify.command, item, dashboard);

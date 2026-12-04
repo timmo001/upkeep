@@ -296,6 +296,24 @@ export type ReleaseRepo = typeof ReleaseRepo.Type;
 const Notify = Schema.Struct({
   command: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
   dashboard: Schema.optionalKey(Schema.String),
+  /**
+   * How to ask you something with buttons, such as which setting someone
+   * else's pull request gets in Shepherd. `command` runs once for each
+   * question and stays until you answer, with `{title}`, `{body}` and
+   * `{url}` replaced, and an argument that's exactly `{actions}` replaced by
+   * `action` once for each button, with `{key}` and `{label}` filled in. It
+   * prints the key of the button pressed, and nothing when the question was
+   * closed, which asks again in half an hour. For `notify-send`:
+   * `["notify-send", "--wait", "--urgency=critical", "{actions}", "{title}", "{body}"]`
+   * with `["--action={key}={label}"]`. Without it, `command` tells you once
+   * and the dashboard has the buttons.
+   */
+  ask: Schema.optionalKey(
+    Schema.Struct({
+      command: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+      action: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+    }),
+  ),
 });
 
 export type Notify = typeof Notify.Type;

@@ -1,7 +1,35 @@
 /** Which items are new to tell you about, and the command run for each. */
 import { expect, test } from "bun:test";
 import type { Domain } from "@upkeep/api";
-import { fill, fresh, fromAttention, fromStatus } from "./Notify";
+import {
+  fill,
+  fillAsk,
+  fresh,
+  fromAttention,
+  fromStatus,
+  shepherdActions,
+} from "./Notify";
+
+test("a question's {actions} becomes the action arguments for each button", () => {
+  expect(
+    fillAsk(
+      {
+        command: ["notify-send", "--wait", "{actions}", "{title}", "{body}"],
+        action: ["--action={key}={label}"],
+      },
+      { title: "Shepherd: a/b#1", body: "Pick one", path: "shepherd" },
+      shepherdActions.slice(-2),
+      "https://upkeep.example/",
+    ),
+  ).toEqual([
+    "notify-send",
+    "--wait",
+    "--action=strict=Strict",
+    "--action=remove=Remove",
+    "Shepherd: a/b#1",
+    "Pick one",
+  ]);
+});
 
 const parked = fromStatus({
   kind: "needs",
