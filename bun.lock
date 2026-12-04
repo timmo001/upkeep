@@ -193,7 +193,7 @@
         "@timmo001/effect-gh": "1.0.1",
         "@upkeep/api": "workspace:*",
         "effect": "4.2.0",
-        "jsonata": "2.3.0",
+        "jsonata": "2.3.1",
         "minimatch": "11.0.10",
         "semver": "7.8.6",
       },
@@ -1912,7 +1912,7 @@
 
     "json5": ["json5@2.2.3", "", { "bin": { "json5": "lib/cli.js" } }, "sha512-XmOWe7eyHYH14cLdVPoyg+GOH3rYX++KpzrylJwSW98t3Nk+U8XOl8FWKOgwtzdb8lXGf6zYwDUzeHMWfxasyg=="],
 
-    "jsonata": ["jsonata@2.3.0", "", {}, "sha512-M2oCpvM32+f70iXmunUmrkASEfSuLkcr/CIZ2VTUOw4+ONSD7Pm9ecw8rocRlX2f/ev/sGgPLjInCZFop7Lhng=="],
+    "jsonata": ["jsonata@2.3.1", "", {}, "sha512-ge3YNxpyy8fxBoRXTLWB1NQ5xyYOYXSLZY/j0ujoTFgUG0CmvClSgQN7umB2IKaDv6LCO6WW47/4ytxxTP0I/A=="],
 
     "jsonc-parser": ["jsonc-parser@3.3.1", "", {}, "sha512-HUgH65KyejrUFPvHFPbqOY0rsFip3Bo5wb4ngvdi1EpCYWUQDC5V+Y7mZws+DLkr4M//zQJoanu1SP+87Dv1oQ=="],
 
