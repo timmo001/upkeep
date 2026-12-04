@@ -787,8 +787,16 @@ export const make = Effect.gen(function* () {
 
         if (current.number === null && one.number !== undefined) joined += 1;
 
+        // Work outside working time waits, and watches again once it's back
+        const offHours = one.offHours === true ? 1 : 0;
+
         yield* sql`
           UPDATE shepherd_prs SET
+            state = CASE
+              WHEN ${offHours} = 1 AND state = 'watching' THEN 'off-hours'
+              WHEN ${offHours} = 0 AND state = 'off-hours' THEN 'watching'
+              ELSE state
+            END,
             head = coalesce(${one.head}, head),
             branch = coalesce(${one.branch ?? null}, branch),
             base = coalesce(${one.base ?? null}, base),

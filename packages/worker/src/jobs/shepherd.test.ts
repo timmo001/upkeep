@@ -1,7 +1,7 @@
 /** When the Shepherd pass marks a pull request's notifications read. */
 import type { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
-import { handled } from "./shepherd";
+import { handled, offHours } from "./shepherd";
 
 const pr = {
   id: "01PR",
@@ -35,6 +35,16 @@ const pr = {
 } satisfies Domain.ShepherdPr;
 
 const note = { at: 90, threads: ["1"] };
+
+test("only work repositories wait, and only when the check says it isn't work time", () => {
+  const work = ["github.com/home-assistant"];
+
+  expect(offHours("home-assistant/frontend", work, false)).toBe(true);
+  expect(offHours("home-assistant/frontend", work, true)).toBe(false);
+  // Without a work-time check, nothing waits
+  expect(offHours("home-assistant/frontend", work, null)).toBe(false);
+  expect(offHours("timmo001/upkeep", work, false)).toBe(false);
+});
 
 test("notifications are read once Shepherd read past them with nothing left to fix", () => {
   expect(handled(pr, note)).toBe(true);

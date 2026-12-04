@@ -93,6 +93,7 @@ const stateTone: Record<Domain.ShepherdState, Tone> = {
   pending: "neutral",
   watching: "success",
   fixing: "accent",
+  "off-hours": "neutral",
   stopped: "danger",
 };
 
@@ -100,6 +101,7 @@ const stateLabel: Record<Domain.ShepherdState, string> = {
   pending: "Waiting for its PR",
   watching: "Watching",
   fixing: "Fixing",
+  "off-hours": "Outside working hours",
   stopped: "Stopped",
 };
 

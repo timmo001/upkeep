@@ -6,12 +6,14 @@
  * or check state, a notification about it since the last read, an App event,
  * or never read yet. Notifications are read conditionally, so a quiet pass
  * costs none of the rate limit. What it finds goes to the server, which
- * keeps each event once and queues a fix for what's trusted. Notifications
+ * keeps each event once and queues a fix for what's trusted. A pull request
+ * in a work repository, outside working time, isn't read and waits as
+ * off-hours, so nothing is fixed until working time is back. Notifications
  * about a pull request Shepherd has handled are then marked read. It also
  * clears the worktrees of pull requests that are done, or idle for a week.
  */
 import { Api as GitHubApi, PullRequest } from "@timmo001/effect-gh";
-import type { Api, Domain } from "@upkeep/api";
+import { type Api, Domain } from "@upkeep/api";
 import { Clock, Effect, Option, Schema } from "effect";
 import { pretty } from "../Failure";
 import * as Kept from "../Kept";
@@ -20,6 +22,7 @@ import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import * as PullRequests from "../shepherd/PullRequests";
 import * as Worktrees from "../Worktrees";
+import { workTimeOf } from "./attention";
 import { worktreeId, worktreeKind } from "./shepherd-fix";
 
 const Thread = Schema.Struct({
@@ -80,6 +83,18 @@ const notified = Effect.fnUntraced(function* (kept: Kept.Kept) {
 
   return latest;
 });
+
+/**
+ * Whether a repository's pull requests wait for working time: it's one of
+ * your work sites, such as `github.com/home-assistant`, and the work-time
+ * check says it isn't work time. Without a check, they never wait.
+ */
+export const offHours = (
+  repo: string,
+  workSites: ReadonlyArray<string>,
+  workNow: boolean | null,
+) =>
+  workNow === false && Domain.onSite(`https://github.com/${repo}`, workSites);
 
 /**
  * Whether Shepherd has handled what a pull request's notifications are
@@ -277,11 +292,30 @@ export const shepherd = Effect.fnUntraced(function* () {
 
   const trust = yield* PullRequests.makeTrust(settings.shepherd?.trusted ?? []);
 
+  // The same work sites and work-time check the Attention page uses
+  const workNow = yield* workTimeOf(settings.attention);
+  const workSites = settings.attention?.work ?? [];
+
   const seen: Array<Api.ShepherdSeen> = [];
   let failed = 0;
+  let away = 0;
 
   for (const pr of prs) {
     const number = pr.number;
+
+    // Work waits for working time, unread, so nothing is fixed meanwhile
+    if (number !== null && offHours(pr.repo, workSites, workNow)) {
+      away += 1;
+      seen.push({
+        id: pr.id,
+        state: "open",
+        head: null,
+        offHours: true,
+        events: [],
+      });
+
+      continue;
+    }
 
     const one = yield* (
       number === null
@@ -333,6 +367,7 @@ export const shepherd = Effect.fnUntraced(function* () {
       ...(reported.joined > 0 ? [`${reported.joined} joined`] : []),
       ...(reported.ended > 0 ? [`${reported.ended} merged or closed`] : []),
       ...(read > 0 ? [`${read} notifications marked read`] : []),
+      ...(away > 0 ? [`${away} left until working time`] : []),
       ...(failed > 0 ? [`${failed} couldn't be read`] : []),
     ].join(", "),
   );

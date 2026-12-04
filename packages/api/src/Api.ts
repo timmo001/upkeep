@@ -351,6 +351,11 @@ export const ShepherdSeen = Schema.Struct({
   title: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Merged or closed ones are forgotten, with what's kept of them. */
   state: Schema.Literals(["waiting", "open", "merged", "closed"]),
+  /**
+   * It's work, and outside working time, so it wasn't read and nothing is
+   * fixed until working time comes back.
+   */
+  offHours: Schema.optionalKey(Schema.Boolean),
   head: Schema.NullOr(Schema.String),
   /** Its own branch, for one added by its number alone. */
   branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),

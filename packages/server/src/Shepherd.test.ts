@@ -418,6 +418,35 @@ test("a held fix waits for one answer: sent back, the next fix starts from it wi
     }),
   ));
 
+test("work outside working time waits unfixed, and watches again once it's back", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      const pr = yield* shepherd.add({ repo: "org/work", number: 8 });
+
+      yield* shepherd.report([
+        { id: pr.id, state: "open", head: "x", events: [failed("lint")] },
+      ]);
+      yield* shepherd.report([
+        { id: pr.id, state: "open", head: null, offHours: true, events: [] },
+      ]);
+
+      expect((yield* shepherd.pr(pr.id)).state).toBe("off-hours");
+      expect(yield* shepherd.needsFix()).toBe(false);
+      expect(
+        Option.isNone(yield* shepherd.claim(yield* fixRun, "station")),
+      ).toBe(true);
+
+      yield* shepherd.report([
+        { id: pr.id, state: "open", head: "x", events: [] },
+      ]);
+
+      expect((yield* shepherd.pr(pr.id)).state).toBe("watching");
+      expect(yield* shepherd.needsFix()).toBe(true);
+    }),
+  ));
+
 test("an approved held fix is settled as pushed, and nothing held can't be answered", () =>
   run(
     Effect.gen(function* () {

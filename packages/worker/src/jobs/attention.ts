@@ -528,7 +528,7 @@ const baseOverlap = Effect.fnUntraced(function* (
 });
 
 /** Whether it's work time, from the configured check, or null without one. */
-const workTimeOf = Effect.fnUntraced(function* (
+export const workTimeOf = Effect.fnUntraced(function* (
   settings: Settings.Attention | undefined,
 ) {
   const [program, ...args] = settings?.workTime?.command ?? [];

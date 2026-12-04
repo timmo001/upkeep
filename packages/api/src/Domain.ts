@@ -944,12 +944,15 @@ export type ShepherdSetting = typeof ShepherdSetting.Type;
 /**
  * Where a pull request Shepherd looks after is: `pending` while its branch
  * waits for a pull request to open, `watching` for what comes in, `fixing`
- * while a fix runs, and `stopped`, by you or after it gave up, until resumed.
+ * while a fix runs, `off-hours` while it's work outside working time, when
+ * it's neither read nor fixed, and `stopped`, by you or after it gave up,
+ * until resumed.
  */
 export const ShepherdState = Schema.Literals([
   "pending",
   "watching",
   "fixing",
+  "off-hours",
   "stopped",
 ]);
 
