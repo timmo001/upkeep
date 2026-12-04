@@ -115,10 +115,32 @@ notifications.
 {
   "notify": {
     "command": ["notify-send", "-a", "Upkeep", "{title}", "{url}"],
-    "dashboard": "http://homeassistant.local:7272"
+    "dashboard": "http://homeassistant.local:7272",
+    "ask": {
+      "command": [
+        "notify-send",
+        "-a",
+        "Upkeep",
+        "--wait",
+        "--urgency=critical",
+        "{actions}",
+        "{title}",
+        "{body}"
+      ],
+      "action": ["--action={key}={label}"]
+    }
   }
 }
 ```
+
+`ask` is how a question with buttons reaches you, such as which setting
+someone else's pull request gets in [Shepherd](#shepherd). Its `command` runs
+once for each question and waits until you answer, with `{title}`, `{body}`
+and `{url}` filled in, and an argument that's exactly `{actions}` replaced by
+`action` for each button, with `{key}` and `{label}`. It prints the key of the
+button pressed, as `notify-send --wait` does. Closed without an answer, the
+question comes back in half an hour, and one answered on another machine or
+the dashboard stops being asked. Without `ask`, `command` tells you once.
 
 ## Dashboard
 
@@ -1048,6 +1070,44 @@ upkeep notes add timmo001/kestrel "Its end-to-end tests need the mock camera ser
 upkeep notes edit <note> --text "..." --expires never
 upkeep notes delete <note>
 upkeep notes keep <note>
+```
+
+## Shepherd
+
+Shepherd looks after your pull requests once you push: CI, checks, reviews and
+conflicts, fixed in a worktree of its own from a copy of the session you
+pushed from. It never merges by itself. The design and what's built so far are
+tracked in [timmo001/upkeep#113](https://github.com/timmo001/upkeep/issues/113).
+
+A pull request joins with `upkeep shepherd add`, given its URL,
+`owner/name#123`, or `owner/name:branch` for a pushed branch with no pull
+request yet, which joins once one opens for it. `--session` and `--export`
+hand over the OpenCode session it was pushed from and its export, which the
+server keeps until the pull request is merged, closed or removed. Adding one
+again updates it, so every push sends the latest session. `--theirs` marks
+someone else's pull request you pushed to: it starts at Strict and asks you,
+through [`notify.ask`](#notifications), to pick a setting or remove it.
+
+Each repository has a setting, and each pull request takes its repository's
+unless you give it its own:
+
+| Setting   | How much it does without asking                       | Starts on                                               |
+| --------- | ----------------------------------------------------- | ------------------------------------------------------- |
+| Hands-off | Everything                                            | Only repositories you pick                              |
+| Light     | Shows the bigger fixes, asks only to turn people down | Your own: owned by your login, or tracked on the server |
+| Standard  | Asks about changes in behaviour                       | Home Assistant's                                        |
+| Strict    | Asks about anything past the routine                  | Everything else                                         |
+
+```bash
+upkeep shepherd list
+upkeep shepherd add https://github.com/owner/name/pull/123 --session <id> --export session.json
+upkeep shepherd add owner/name:my-branch
+upkeep shepherd level owner/name#123 standard
+upkeep shepherd level owner/name hands-off
+upkeep shepherd level owner/name#123 default
+upkeep shepherd stop owner/name#123 --reason "Waiting on a design call"
+upkeep shepherd resume owner/name#123
+upkeep shepherd remove owner/name#123
 ```
 
 ## Jobs
