@@ -1,0 +1,706 @@
+/**
+ * The Shepherd fix job: take the next pull request with trusted events
+ * waiting, one fix per pull request at a time, and fix what came in. It
+ * works in the pull request's own worktree, reused by each fix, on its
+ * branch's tip. Code does what needs no agent first: bringing the branch up
+ * to date with its base, by a merge commit or, for a stack, `gh stack sync`,
+ * and running the formatter for a failed format check. What's left goes to
+ * an agent working from a copy of the session the pull request was pushed
+ * from, reused by later fixes, or from a write-up of it without one. The
+ * agent commits and picks the fix's row; the rules can only make that row
+ * stricter, and its outcome under the pull request's setting decides
+ * whether the fix is pushed or held. Nothing is ever force-pushed.
+ */
+import { Api as GitHubApi } from "@timmo001/effect-gh";
+import { Stack } from "@timmo001/effect-gh/cli";
+import { type Api, Domain } from "@upkeep/api";
+import { Config, Effect, FileSystem, Option, Path, Schema } from "effect";
+import { run } from "../Command";
+import { pretty } from "../Failure";
+import * as Lane from "../Lane";
+import * as Notes from "../Notes";
+import { Reporter, summary } from "../Reporter";
+import * as RunLog from "../RunLog";
+import * as Settings from "../settings";
+import * as PullRequests from "../shepherd/PullRequests";
+import * as Rows from "../shepherd/Rows";
+import * as Worktrees from "../Worktrees";
+import { AgentFailed, createSession, lastWords } from "./agent";
+import { usesMise } from "./bump";
+import { containers } from "./fix";
+
+/** What the pull requests' worktrees are named for. */
+export const worktreeKind = "shepherd";
+
+/** A pull request's worktree ID: the same for each fix, so they reuse it. */
+export const worktreeId = (pr: { readonly id: string }) =>
+  pr.id.slice(-8).toLowerCase();
+
+type Options = { readonly cwd: string; readonly trusted: string };
+
+const git = (args: ReadonlyArray<string>, options: Options) =>
+  run("git", args, options);
+
+const headOf = (options: Options) =>
+  git(["rev-parse", "HEAD"], options).pipe(Effect.map((sha) => sha.trim()));
+
+const nameOf = (pr: Domain.ShepherdPr) => `${pr.repo}#${pr.number ?? "?"}`;
+
+/**
+ * Push the worktree's tip to the pull request's branch. When the branch moved
+ * on GitHub since, it's merged in and pushed again, never forced.
+ */
+export const push = Effect.fnUntraced(function* (
+  branch: string,
+  options: Options,
+) {
+  const attempt = git(
+    ["push", "--quiet", "origin", `HEAD:refs/heads/${branch}`],
+    options,
+  );
+
+  yield* attempt.pipe(
+    Effect.catch(() =>
+      Effect.gen(function* () {
+        yield* RunLog.info(
+          `${branch} moved on GitHub, so it's merged in first`,
+        );
+        yield* git(
+          [
+            "fetch",
+            "--quiet",
+            "origin",
+            `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+          ],
+          options,
+        );
+        yield* git(["merge", "--no-edit", `origin/${branch}`], options);
+        yield* attempt;
+      }),
+    ),
+  );
+});
+
+/**
+ * Bring the branch up to date with its base, by code alone. A stack is
+ * synced with `gh stack sync`, which rebases and pushes it; anything else,
+ * or a stack that won't sync, takes a merge commit. A merge that conflicts is
+ * undone and left for the agent.
+ */
+export const updateBase = Effect.fnUntraced(function* (
+  full: PullRequests.Full,
+  options: Options,
+) {
+  const stacked =
+    full.defaultBranch !== null && full.base !== full.defaultBranch;
+
+  if (stacked) {
+    const synced = yield* Effect.gen(function* () {
+      yield* Stack.checkout(full.number, { cwd: options.cwd });
+
+      return yield* Stack.sync({}, { cwd: options.cwd });
+    }).pipe(
+      Effect.map(Option.some),
+      Effect.catchCause((cause) =>
+        RunLog.warn(
+          `gh stack couldn't sync ${full.branch}, so it takes a merge commit: ${pretty(cause)}`,
+        ).pipe(Effect.as(Option.none())),
+      ),
+    );
+
+    if (Option.isSome(synced) && synced.value !== "diverged")
+      return "synced" as const;
+  }
+
+  yield* git(
+    [
+      "fetch",
+      "--quiet",
+      "origin",
+      `+refs/heads/${full.base}:refs/remotes/origin/${full.base}`,
+    ],
+    options,
+  );
+
+  const merged = yield* git(
+    ["merge", "--no-edit", `origin/${full.base}`],
+    options,
+  ).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+
+  if (merged) return "merged" as const;
+
+  yield* git(["merge", "--abort"], options).pipe(Effect.ignore);
+
+  return "conflict" as const;
+});
+
+/** The package manager a repository's lockfile says it uses. */
+const managerOf = Effect.fnUntraced(function* (directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const has = (file: string) => fs.exists(path.join(directory, file));
+
+  if ((yield* has("bun.lock")) || (yield* has("bun.lockb")))
+    return { manager: "bun", install: ["install", "--frozen-lockfile"] };
+
+  if (yield* has("pnpm-lock.yaml"))
+    return { manager: "pnpm", install: ["install", "--frozen-lockfile"] };
+
+  if (yield* has("yarn.lock"))
+    return { manager: "yarn", install: ["install", "--immutable"] };
+
+  return { manager: "npm", install: ["ci"] };
+});
+
+const PackageScripts = Schema.Struct({
+  scripts: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
+
+/**
+ * Run the repository's formatter, as a mise `format` task or a package
+ * script, installing what a package script needs first. Returns whether it
+ * changed anything, or none when there's no formatter to run.
+ */
+const format = Effect.fnUntraced(function* (options: Options) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const file = (name: string) => path.join(options.cwd, name);
+
+  const mise = yield* fs
+    .readFileString(file("mise.toml"))
+    .pipe(Effect.orElseSucceed(() => ""));
+
+  if (/^\[tasks\.format\]|^\s*\[tasks\."?format"?\]/m.test(mise))
+    yield* run("mise", ["run", "format"], options);
+  else {
+    const scripts = yield* fs.readFileString(file("package.json")).pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(Schema.fromJsonString(PackageScripts)),
+      ),
+      Effect.map(({ scripts }) => scripts ?? {}),
+      Effect.orElseSucceed((): Readonly<Record<string, string>> => ({})),
+    );
+
+    if (scripts["format"] === undefined) return Option.none<boolean>();
+
+    const { manager, install } = yield* managerOf(options.cwd);
+
+    yield* run(manager, install, options);
+    yield* run(manager, ["run", "format"], options);
+  }
+
+  const changed =
+    (yield* git(["status", "--porcelain"], options)).trim() !== "";
+
+  if (changed) {
+    yield* git(["add", "--all"], options);
+    yield* git(["commit", "--quiet", "-m", "Format"], options);
+  }
+
+  return Option.some(changed);
+});
+
+/** How big the commits since `from` are, leaving merges out. */
+export const sizeOf = Effect.fnUntraced(function* (
+  from: string,
+  options: Options,
+) {
+  const numstat = yield* git(
+    ["log", "--no-merges", "--numstat", "--format=", `${from}..HEAD`],
+    options,
+  );
+
+  let lines = 0;
+  const files = new Set<string>();
+
+  for (const row of numstat.split("\n")) {
+    const [added = "", removed = "", file = ""] = row.split("\t");
+
+    if (file === "") continue;
+
+    files.add(file);
+    lines += (Number(added) || 0) + (Number(removed) || 0);
+  }
+
+  return { lines, files: [...files] } satisfies Rows.Size;
+});
+
+const SessionInfo = Schema.Struct({
+  data: Schema.Struct({ id: Schema.String }),
+});
+
+const cacheRoot = Config.String("XDG_CACHE_HOME").pipe(
+  Config.orElse(() =>
+    Config.String("HOME").pipe(Config.map((home) => `${home}/.cache`)),
+  ),
+  Config.map((root) => `${root}/upkeep/shepherd`),
+);
+
+/**
+ * The session the agent works in, in the worktree: the copy an earlier fix
+ * made, or a new copy of the session the pull request was pushed from, from
+ * this machine or imported from the server's export, or else a new session
+ * with nothing in it. Never the session itself, which stays as it was.
+ */
+const sessionFor = Effect.fnUntraced(function* (
+  pr: Domain.ShepherdPr,
+  exported: Api.SessionExport | null,
+  opencode: string,
+  agent: Settings.Agent | undefined,
+  options: Options,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  const api = (args: ReadonlyArray<string>) =>
+    run(opencode, ["api", ...args], options);
+
+  const exists = (id: string) =>
+    api(["get", `/api/session/${id}`]).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+
+  const moveHere = (id: string) =>
+    api([
+      "post",
+      `/api/session/${id}/move`,
+      "--data",
+      JSON.stringify({ directory: options.cwd }),
+    ]).pipe(Effect.asVoid);
+
+  const fork = (id: string) =>
+    api(["post", `/api/session/${id}/fork`, "--data", "{}"]).pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(Schema.fromJsonString(SessionInfo)),
+      ),
+      Effect.map(({ data }) => data.id),
+    );
+
+  if (pr.fork !== null && (yield* exists(pr.fork))) {
+    yield* moveHere(pr.fork);
+
+    return { session: pr.fork, from: "reused" as const };
+  }
+
+  if (pr.session !== null) {
+    if (!(yield* exists(pr.session)) && exported !== null) {
+      const folder = yield* cacheRoot;
+      const file = path.join(folder, `${pr.session}.json`);
+
+      yield* fs.makeDirectory(folder, { recursive: true });
+      yield* fs.writeFileString(file, exported.export);
+      yield* RunLog.info(`Importing session ${pr.session} from the server`);
+      yield* run(
+        opencode,
+        ["session", "import", file, "--directory", options.cwd],
+        options,
+      ).pipe(Effect.ensuring(fs.remove(file).pipe(Effect.ignore)));
+    }
+
+    if (yield* exists(pr.session)) {
+      const copy = yield* fork(pr.session);
+
+      yield* moveHere(copy);
+
+      return { session: copy, from: "copied" as const };
+    }
+
+    yield* RunLog.warn(
+      `Session ${pr.session} isn't here and wasn't shared, so the agent starts from a write-up`,
+    );
+  }
+
+  if (agent === undefined)
+    return yield* new AgentFailed({
+      message:
+        "There's no agent for a fix without a session: add one to heal.agents in the worker's settings",
+    });
+
+  return {
+    session: yield* createSession(opencode, agent, options),
+    from: "fresh" as const,
+  };
+});
+
+const PullBody = Schema.Struct({ body: Schema.NullOr(Schema.String) });
+
+/** A pull request as an agent with no session to start from reads it. */
+const writeUp = Effect.fnUntraced(function* (
+  pr: Domain.ShepherdPr,
+  full: PullRequests.Full,
+  options: Options,
+) {
+  const { body } = yield* GitHubApi.json(
+    {
+      endpoint: `repos/${pr.repo}/pulls/${full.number}`,
+      method: "GET",
+    },
+    PullBody,
+  ).pipe(Effect.orElseSucceed(() => ({ body: null })));
+
+  const stat = yield* git(
+    ["diff", "--stat", `origin/${full.base}...HEAD`],
+    options,
+  ).pipe(Effect.orElseSucceed(() => "(the diff couldn't be read)"));
+
+  return [
+    "You have no session to start from: this is the pull request as it stands.",
+    "",
+    `Its description:`,
+    "",
+    (body ?? "").trim() || "(none)",
+    "",
+    `What it changes against ${full.base}:`,
+    "",
+    stat.trim(),
+  ].join("\n");
+});
+
+/** What the agent is told: where it is, what came in, and the table. */
+const promptFor = (input: {
+  readonly pr: Domain.ShepherdPr;
+  readonly full: PullRequests.Full;
+  readonly events: ReadonlyArray<Domain.ShepherdEvent>;
+  readonly directory: string;
+  readonly from: "reused" | "copied" | "fresh";
+  readonly base: "conflict" | "current";
+  readonly writeUp: string | null;
+  readonly notes: string;
+  readonly minutes: number;
+}) => {
+  const { pr, full } = input;
+
+  return [
+    `You're Shepherd, looking after ${pr.repo}#${full.number}, "${full.title}" (${full.url}), on its branch \`${full.branch}\` into \`${full.base}\`.`,
+    input.from === "fresh"
+      ? "This is a new session."
+      : `This session is a copy of ${pr.session ?? "the session it was pushed from"}, the session the pull request was pushed from${input.from === "reused" ? ", carried on from earlier fixes" : ""}. The person you worked with isn't here: Shepherd acts for them.`,
+    `You're working in ${input.directory}, a worktree Upkeep made at the tip of \`${full.branch}\`, detached. Upkeep makes and removes it: never create, switch or remove worktrees, and stay in this one.`,
+    "",
+    ...(input.writeUp === null ? [] : [input.writeUp, ""]),
+    "What came in, for you to deal with:",
+    "",
+    ...input.events.map(
+      (event) =>
+        `- ${event.kind}${event.author === null ? "" : ` by ${event.author}`}: ${event.title}${event.url === null ? "" : ` (${event.url})`}`,
+    ),
+    "",
+    ...(input.base === "conflict"
+      ? [
+          `It conflicts with \`${full.base}\`: merge \`origin/${full.base}\` into it with a merge commit, resolving the conflicts, never rebasing.`,
+          "",
+        ]
+      : []),
+    `The pull request's setting is ${pr.setting}. Each fix lands in a row of this table, and that row's outcome decides what happens to it: ship pushes it, show pushes it and marks it out for the person, ask holds it for their approval, and follow-up leaves it for an issue of its own.`,
+    "",
+    Rows.tableFor(pr.setting),
+    "",
+    "Picking the row: when in doubt, the stricter row wins. Sizes are measured against the merge base. Upkeep checks the size and the files you touched, and can only move the fix to a stricter row.",
+    "",
+    "How to work:",
+    "- Triage each item against the code before acting on it. Read every reply in a thread, not only the first comment.",
+    "- Commit each fix here with a plain message saying what it does. Never push: Upkeep pushes once it has checked the row.",
+    "- Run the repository's own checks for what you changed, as its AGENTS.md and docs say.",
+    "- Requests for tests follow the repository's own test policy.",
+    "- New Copilot findings each round are normal. When Copilot contradicts something it said before, change nothing and stop.",
+    "- A race claimed from reading the code alone is reproduced with realistic input before it's fixed; one the repository's own tests catch is fixed.",
+    "- To turn a comment down, change nothing for it and say why, with your evidence, in your summary. Upkeep replies later.",
+    "- Something that should be separate: change nothing for it, and recommend one of an issue on the person's own tracker, an issue on this repository, a stacked pull request, a follow-up pull request based on this branch, fixing it here, or nothing.",
+    "- Don't post on GitHub or in the Plannotator Inbox: Upkeep does both.",
+    containers,
+    input.notes,
+    "",
+    `You have ${input.minutes} minutes. End with a short summary of what you found and did for each item, for a person reading it cold, then these lines:`,
+    "",
+    "Row: <the row the fix lands in, word for word from the table; for several fixes, the strictest>",
+    "Evidence: <one line: what you checked, such as the tests you ran>",
+    "Stop: <why> (only when Shepherd should stop on this pull request and ask the person, such as Copilot contradicting itself or a fix you've tried before failing again)",
+  ].join("\n");
+};
+
+/** A line `Name: value` from what the agent said last. */
+const lineOf = (said: string | null, name: string) =>
+  new RegExp(`^${name}:\\s*(.+?)\\s*$`, "im").exec(said ?? "")?.[1] ?? null;
+
+/** Fix what came in on the claimed pull request. */
+const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
+  const settings = yield* Settings.load();
+  const opencode = settings.heal?.opencode ?? "opencode2";
+  const minutes = settings.heal?.sessionMinutes ?? 30;
+  const trusted = yield* Worktrees.root;
+  const { pr, events } = claim;
+  const number = pr.number ?? 0;
+  const name = nameOf(pr);
+  const full = yield* PullRequests.read(pr.repo, number);
+
+  const nothing = {
+    failed: false,
+    row: null,
+    outcome: null,
+    commit: null,
+    pushed: false,
+    evidence: null,
+  } as const;
+
+  if (full.state !== "OPEN")
+    return {
+      ...nothing,
+      summary: `${name} ${full.state === "MERGED" ? "merged" : "closed"} before the fix`,
+    } satisfies Api.ShepherdFixResult;
+
+  if (full.fork)
+    return {
+      ...nothing,
+      summary: `${name}'s branch is on a fork, which Shepherd can't push to yet`,
+      stop: "Its branch is on a fork, which Shepherd can't push to yet",
+    } satisfies Api.ShepherdFixResult;
+
+  const place = (yield* Worktrees.forAgent(
+    worktreeKind,
+    false,
+    worktreeId(pr),
+  )).place(pr.repo);
+
+  const directory = yield* Worktrees.checkout(pr.repo, full.branch, place);
+  const options = { cwd: directory, trusted };
+
+  if (yield* usesMise(directory))
+    yield* run("mise", ["trust"], { cwd: directory, trusted: "" });
+
+  const start = yield* headOf(options);
+  const done: Array<string> = [];
+  let base: "conflict" | "current" = "current";
+  let synced = false;
+
+  // Code first: the base, then the formatter for a failed format check
+  if (
+    events.some(
+      (event) => event.kind === "conflict" || event.kind === "base",
+    ) ||
+    full.mergeState === "BEHIND"
+  ) {
+    const updated = yield* updateBase(full, options);
+
+    if (updated === "conflict") base = "conflict";
+    else if (updated === "synced") {
+      synced = true;
+      done.push(`synced the stack onto ${full.base}`);
+    } else if ((yield* headOf(options)) !== start)
+      done.push(`merged ${full.base} in`);
+  }
+
+  const formatEvents = events.filter(
+    (event) => event.kind === "check" && /format|prettier/i.test(event.title),
+  );
+
+  if (formatEvents.length > 0) {
+    const formatted = yield* format(options).pipe(
+      Effect.catchCause((cause) =>
+        RunLog.warn(`Couldn't run the formatter: ${pretty(cause)}`).pipe(
+          Effect.as(Option.none<boolean>()),
+        ),
+      ),
+    );
+
+    if (Option.isSome(formatted) && formatted.value) done.push("formatted it");
+  }
+
+  const afterCode = yield* headOf(options);
+
+  // What code did lands first, whatever the agent makes of the rest
+  if (afterCode !== start && !synced) {
+    yield* push(full.branch, options);
+    yield* RunLog.info(`${name}: pushed what code fixed: ${done.join(", ")}`);
+  }
+
+  const settledByCode = new Set([
+    ...(base === "current" && done.length > 0
+      ? events
+          .filter((event) => event.kind === "conflict" || event.kind === "base")
+          .map((event) => event.id)
+      : []),
+    ...(done.includes("formatted it")
+      ? formatEvents.map((event) => event.id)
+      : []),
+  ]);
+
+  const left = events.filter((event) => !settledByCode.has(event.id));
+  const codeCommit = afterCode === start ? null : afterCode;
+
+  if (left.length === 0 && base === "current")
+    return {
+      ...nothing,
+      row: "Base branch merge, lockfile",
+      outcome: "ship",
+      summary: `Code alone: ${done.join(", ") || "nothing to change"}`,
+      commit: synced ? afterCode : codeCommit,
+      pushed: codeCommit !== null || synced,
+      evidence: "No agent was needed",
+    } satisfies Api.ShepherdFixResult;
+
+  // The rest goes to an agent, in a copy of the session it was pushed from
+  const agent = settings.heal?.agents?.[0];
+
+  const { session, from } = yield* sessionFor(
+    pr,
+    claim.session,
+    opencode,
+    agent,
+    options,
+  );
+
+  const which = {
+    fresh: "a new one",
+    reused: "the copy earlier fixes used",
+    copied: `a copy of ${pr.session ?? "its session"}`,
+  }[from];
+
+  yield* RunLog.info(
+    `${name}: the agent works in session ${session} (${which})`,
+  );
+
+  const prompt = promptFor({
+    pr,
+    full,
+    events: left,
+    directory,
+    from,
+    base,
+    writeUp: from === "fresh" ? yield* writeUp(pr, full, options) : null,
+    notes: yield* Notes.prompt([pr.repo]),
+    minutes,
+  });
+
+  // The agent runs on its own; the lane is free for the next fix meanwhile
+  yield* Lane.release;
+
+  const ran = yield* run(
+    opencode,
+    [
+      "run",
+      "--auto",
+      "--session",
+      session,
+      "--title",
+      `Shepherd ${name}`,
+      prompt,
+    ],
+    options,
+  ).pipe(
+    Effect.as("done" as const),
+    Effect.catch((error) =>
+      RunLog.warn(
+        `The agent stopped: ${error instanceof Error ? error.message : String(error)}`,
+      ).pipe(Effect.as("blocked" as const)),
+    ),
+    Effect.timeoutOption(`${minutes} minutes`),
+    Effect.map(Option.getOrElse(() => "timeout" as const)),
+  );
+
+  const said = yield* lastWords(opencode, session, options).pipe(
+    Effect.orElseSucceed(() => null),
+  );
+
+  yield* Notes.record(said, [pr.repo]);
+
+  const stop = lineOf(said, "Stop");
+  const evidence = lineOf(said, "Evidence");
+  const head = yield* headOf(options);
+  const madeChanges = head !== afterCode;
+
+  if ((yield* git(["status", "--porcelain"], options)).trim() !== "")
+    yield* RunLog.warn(
+      "The agent left changes it didn't commit, which aren't pushed",
+    );
+
+  const decided = Rows.decide(
+    pr.setting,
+    lineOf(said, "Row"),
+    madeChanges ? yield* sizeOf(afterCode, options) : { lines: 0, files: [] },
+  );
+
+  if (decided.raised)
+    yield* RunLog.info(
+      `${name}: the rules hold the fix to "${decided.row}", stricter than the agent's pick`,
+    );
+
+  const pushes =
+    madeChanges && Domain.outcomeRank[decided.outcome] < Domain.outcomeRank.ask;
+
+  if (pushes) yield* push(full.branch, options);
+  else if (madeChanges) {
+    // Held for approval: kept by a ref, as the worktree is reset by the next fix
+    yield* git(
+      ["update-ref", `refs/upkeep/shepherd/${worktreeId(pr)}/${head}`, head],
+      options,
+    );
+    yield* RunLog.info(
+      `${name}: holding ${head.slice(0, 7)}, as "${decided.row}" is ${decided.outcome} under ${pr.setting}`,
+    );
+  }
+
+  const failed = ran !== "done" && stop === null && !madeChanges;
+
+  const closing =
+    said ??
+    (ran === "timeout"
+      ? `The agent ran out of its ${minutes} minutes`
+      : "The agent stopped without a summary");
+
+  return {
+    failed,
+    row: decided.row,
+    outcome: decided.outcome,
+    summary: [
+      ...(done.length > 0 ? [`Code alone: ${done.join(", ")}.`] : []),
+      closing,
+    ].join("\n\n"),
+    commit: madeChanges ? head : codeCommit,
+    pushed: pushes || codeCommit !== null,
+    evidence,
+    stop,
+    fork: session,
+  } satisfies Api.ShepherdFixResult;
+});
+
+export const shepherdFix = Effect.fnUntraced(function* () {
+  const reporter = yield* Reporter;
+  const claim = yield* reporter.shepherdClaim();
+
+  if (claim === null)
+    return yield* summary("No pull request is waiting for a fix");
+
+  const name = nameOf(claim.pr);
+
+  yield* RunLog.info(
+    `${name}: ${claim.events.length} things to look at, at ${claim.pr.setting}`,
+  );
+
+  const result = yield* fix(claim).pipe(
+    Effect.catchCause((cause) =>
+      RunLog.warn(`${name}: the fix failed: ${pretty(cause)}`).pipe(
+        Effect.as({
+          failed: true,
+          row: null,
+          outcome: null,
+          summary: `The fix failed: ${pretty(cause)}`,
+          commit: null,
+          pushed: false,
+          evidence: null,
+        } satisfies Api.ShepherdFixResult),
+      ),
+    ),
+  );
+
+  yield* reporter.shepherdFinish(result);
+
+  yield* summary(
+    result.failed
+      ? `${name}: the fix failed, so what came in waits for the next one`
+      : `${name}: ${result.outcome ?? "nothing to do"}${result.row === null ? "" : `, as "${result.row}"`}${result.pushed ? ", pushed" : result.commit === null ? "" : ", held for your approval"}${result.stop === undefined || result.stop === null ? "" : `; stopped: ${result.stop}`}`,
+  );
+});

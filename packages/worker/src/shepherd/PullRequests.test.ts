@@ -53,8 +53,12 @@ const full: Full = {
   url: "https://github.com/a/b/pull/1",
   state: "OPEN",
   mergeable: "CONFLICTING",
+  mergeState: "DIRTY",
   head: "abc",
   branch: "fix-it",
+  base: "main",
+  defaultBranch: "main",
+  fork: false,
   checks: "FAILURE",
   checksRun: [
     { name: "Lint", state: "FAILURE", url: "lint", at: null },

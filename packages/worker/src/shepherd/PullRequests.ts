@@ -59,7 +59,7 @@ const Thread = Schema.Struct({
 export interface Thread extends Schema.Schema.Type<typeof Thread> {}
 
 const baseFields =
-  "number title url state merged mergeable headRefOid headRefName";
+  "number title url state merged mergeable mergeStateStatus headRefOid headRefName baseRefName isCrossRepository";
 
 const Light = {
   number: Schema.Int,
@@ -68,9 +68,14 @@ const Light = {
   state: Schema.Literals(["OPEN", "CLOSED", "MERGED"]),
   merged: Schema.Boolean,
   mergeable: Schema.String,
+  mergeStateStatus: Schema.String,
   headRefOid: Schema.String,
   headRefName: Schema.String,
+  baseRefName: Schema.String,
+  isCrossRepository: Schema.Boolean,
 };
+
+const DefaultBranch = Schema.NullOr(Schema.Struct({ name: Schema.String }));
 
 const LightCommit = Schema.Struct({
   commit: Schema.Struct({
@@ -81,6 +86,7 @@ const LightCommit = Schema.Struct({
 const LightData = Schema.Struct({
   repository: Schema.NullOr(
     Schema.Struct({
+      defaultBranchRef: DefaultBranch,
       pullRequest: Schema.NullOr(
         Schema.Struct({
           ...Light,
@@ -95,6 +101,7 @@ const FullData = Schema.Struct({
   viewer: Schema.Struct({ login: Schema.String }),
   repository: Schema.NullOr(
     Schema.Struct({
+      defaultBranchRef: DefaultBranch,
       pullRequest: Schema.NullOr(
         Schema.Struct({
           ...Light,
@@ -126,6 +133,7 @@ const FullData = Schema.Struct({
 const lightDocument = `
 query ($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
     pullRequest(number: $number) {
       ${baseFields}
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
@@ -138,6 +146,7 @@ const fullDocument = `
 query ($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
     pullRequest(number: $number) {
       ${baseFields}
       commits(last: 1) {
@@ -192,8 +201,16 @@ export interface Glance {
   readonly url: string;
   readonly state: "OPEN" | "CLOSED" | "MERGED";
   readonly mergeable: string;
+  /** Such as CLEAN, BEHIND, DIRTY or BLOCKED. */
+  readonly mergeState: string;
   readonly head: string;
   readonly branch: string;
+  /** The branch it merges into. */
+  readonly base: string;
+  /** The repository's default branch; a pull request into another is stacked. */
+  readonly defaultBranch: string | null;
+  /** Whether its branch is on a fork. */
+  readonly fork: boolean;
   /** The checks on its head, such as SUCCESS, PENDING or FAILURE; NONE without any. */
   readonly checks: string;
 }
@@ -247,8 +264,12 @@ export const glance = Effect.fnUntraced(function* (
     url: pull.url,
     state: pull.state,
     mergeable: pull.mergeable,
+    mergeState: pull.mergeStateStatus,
     head: pull.headRefOid,
     branch: pull.headRefName,
+    base: pull.baseRefName,
+    defaultBranch: data.repository?.defaultBranchRef?.name ?? null,
+    fork: pull.isCrossRepository,
     checks: pull.commits.nodes[0]?.commit.statusCheckRollup?.state ?? "NONE",
   } satisfies Glance;
 });
@@ -296,8 +317,12 @@ export const read = Effect.fnUntraced(function* (repo: string, number: number) {
     url: pull.url,
     state: pull.state,
     mergeable: pull.mergeable,
+    mergeState: pull.mergeStateStatus,
     head: pull.headRefOid,
     branch: pull.headRefName,
+    base: pull.baseRefName,
+    defaultBranch: data.repository?.defaultBranchRef?.name ?? null,
+    fork: pull.isCrossRepository,
     checks: rollup?.state ?? "NONE",
     checksRun: latestChecks(
       (rollup?.contexts.nodes ?? []).map((context): Check =>

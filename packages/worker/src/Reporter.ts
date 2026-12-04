@@ -205,6 +205,15 @@ export class Reporter extends Context.Service<
     readonly shepherdReport: (
       prs: ReadonlyArray<Api.ShepherdSeen>,
     ) => Effect.Effect<Api.ShepherdReported, unknown>;
+    /** Take the next Shepherd fix for this run, or null when nothing waits. */
+    readonly shepherdClaim: () => Effect.Effect<
+      Api.ShepherdClaim | null,
+      unknown
+    >;
+    /** End the Shepherd fix this run took. */
+    readonly shepherdFinish: (
+      result: Api.ShepherdFixResult,
+    ) => Effect.Effect<void, unknown>;
   }
 >()("@upkeep/worker/Reporter") {
   /**
@@ -365,6 +374,9 @@ export class Reporter extends Context.Service<
           shepherd: () => client.work.shepherd(),
           shepherdReport: (prs) =>
             client.work.shepherdReport({ payload: { prs } }),
+          shepherdClaim: () => client.work.shepherdClaim({ params }),
+          shepherdFinish: (result) =>
+            client.work.shepherdFinish({ params, payload: result }),
         });
       }),
     );
@@ -489,6 +501,10 @@ export class Reporter extends Context.Service<
             Effect.provide(RunLog.RunLog.console),
             Effect.as({ added: 0, joined: 0, ended: 0 }),
           ),
+        shepherdClaim: () =>
+          Effect.fail("A Shepherd fix only runs on a worker"),
+        shepherdFinish: () =>
+          Effect.fail("A Shepherd fix only runs on a worker"),
       }),
     );
 }

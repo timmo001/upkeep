@@ -6,7 +6,8 @@
  * or check state, a notification about it since the last read, an App event,
  * or never read yet. Notifications are read conditionally, so a quiet pass
  * costs none of the rate limit. What it finds goes to the server, which
- * keeps each event once.
+ * keeps each event once and queues a fix for what's trusted. It also clears
+ * the worktrees of pull requests that are done, or idle for a week.
  */
 import { PullRequest } from "@timmo001/effect-gh";
 import type { Api, Domain } from "@upkeep/api";
@@ -17,6 +18,8 @@ import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import * as PullRequests from "../shepherd/PullRequests";
+import * as Worktrees from "../Worktrees";
+import { worktreeId, worktreeKind } from "./shepherd-fix";
 
 const Thread = Schema.Struct({
   updated_at: Schema.String,
@@ -141,6 +144,7 @@ const look = Effect.fnUntraced(function* (
       state: "open",
       title: glance.title,
       head: glance.head,
+      base: glance.base,
       events: PullRequests.conflictOf(glance, now),
     });
 
@@ -163,10 +167,40 @@ const look = Effect.fnUntraced(function* (
     state: "open",
     title: full.title,
     head: full.head,
+    base: full.base,
     readMark: PullRequests.markOf(full),
     events,
   });
 });
+
+/** How long a pull request's worktree is kept with no fix using it. */
+const idleMillis = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Remove the worktrees of pull requests Shepherd no longer looks after, and
+ * of ones no fix has used for a week; the next fix makes it again. A held
+ * fix's commit is kept by a ref, so it isn't lost with its worktree.
+ */
+const tidy = Effect.fnUntraced(
+  function* (kept: ReadonlyArray<Domain.ShepherdPr>) {
+    const now = yield* Clock.currentTimeMillis;
+    const ids = new Set(kept.map(worktreeId));
+
+    for (const { directory, changed } of yield* Worktrees.agents(
+      worktreeKind,
+    )) {
+      const id = directory.split("-").at(-1) ?? "";
+
+      if (ids.has(id) && now - changed <= idleMillis) continue;
+
+      yield* RunLog.info(`Removing Shepherd's worktree ${directory}`);
+      yield* Worktrees.discard(directory);
+    }
+  },
+  Effect.catchCause((cause) =>
+    RunLog.warn(`Couldn't tidy Shepherd's worktrees: ${pretty(cause)}`),
+  ),
+);
 
 export const shepherd = Effect.fnUntraced(function* () {
   const reporter = yield* Reporter;
@@ -216,6 +250,14 @@ export const shepherd = Effect.fnUntraced(function* () {
   }
 
   const reported = yield* reporter.shepherdReport(seen);
+
+  const ended = new Set(
+    seen.flatMap((one) =>
+      one.state === "merged" || one.state === "closed" ? [one.id] : [],
+    ),
+  );
+
+  yield* tidy(prs.filter((pr) => !ended.has(pr.id)));
 
   yield* summary(
     [

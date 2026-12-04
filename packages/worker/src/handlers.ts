@@ -16,6 +16,7 @@ import { machine } from "./jobs/machine";
 import { notifications } from "./jobs/notifications";
 import { releases } from "./jobs/releases";
 import { shepherd } from "./jobs/shepherd";
+import { shepherdFix } from "./jobs/shepherd-fix";
 import { skillChange } from "./jobs/skill-changes";
 import { skillConsumers, skillUpdates } from "./jobs/skills";
 import { stalledUpdates } from "./jobs/stalled-updates";
@@ -50,6 +51,7 @@ export const handlers: Handlers = {
   "catch-up": () => catchUp(),
   "attention-context": () => attentionContext(),
   shepherd: () => shepherd(),
+  "shepherd-fix": () => shepherdFix(),
   command: (_release, command) => runCommand(command),
   dotfiles: () => machine("dotfiles"),
   skills: () => machine("skills"),
