@@ -395,6 +395,16 @@ export const Settings = Schema.Struct({
   attention: Schema.optionalKey(Attention),
   catchUp: Schema.optionalKey(CatchUp),
   notify: Schema.optionalKey(Notify),
+  /**
+   * Shepherd acts on what you, people with write access, Copilot and the
+   * bots in `trusted` (by login) say on its pull requests, and only shows
+   * what anyone else says.
+   */
+  shepherd: Schema.optionalKey(
+    Schema.Struct({
+      trusted: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+  ),
   quietHours: Schema.optionalKey(QuietHours),
   machine: Schema.optionalKey(Machine),
   jobs: Schema.optionalKey(SharedJobs),

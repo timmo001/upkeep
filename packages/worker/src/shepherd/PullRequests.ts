@@ -1,0 +1,552 @@
+/**
+ * Reading one of Shepherd's pull requests from GitHub, and what on it needs
+ * a look: failed checks on its head, reviews, unresolved threads someone
+ * else spoke last in, new comments and conflicts with its base. A light read
+ * says whether anything moved; a full read finds what. The pass and the CLI's
+ * `watch` and `reviews` share it.
+ */
+import { Api, GitHub, Graphql } from "@timmo001/effect-gh";
+import type { Api as UpkeepApi } from "@upkeep/api";
+import { Effect, Schema } from "effect";
+
+const Author = Schema.NullOr(Schema.Struct({ login: Schema.String }));
+
+const Comment = Schema.Struct({
+  id: Schema.String,
+  author: Author,
+  authorAssociation: Schema.String,
+  body: Schema.String,
+  createdAt: Schema.String,
+  url: Schema.String,
+});
+
+export interface Comment extends Schema.Schema.Type<typeof Comment> {}
+
+const Context = Schema.Struct({
+  __typename: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  status: Schema.optionalKey(Schema.String),
+  conclusion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  detailsUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  completedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  context: Schema.optionalKey(Schema.String),
+  state: Schema.optionalKey(Schema.String),
+  targetUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  createdAt: Schema.optionalKey(Schema.String),
+});
+
+const Review = Schema.Struct({
+  id: Schema.String,
+  author: Author,
+  authorAssociation: Schema.String,
+  state: Schema.String,
+  body: Schema.String,
+  submittedAt: Schema.NullOr(Schema.String),
+  url: Schema.String,
+});
+
+export interface Review extends Schema.Schema.Type<typeof Review> {}
+
+const Thread = Schema.Struct({
+  id: Schema.String,
+  isResolved: Schema.Boolean,
+  isOutdated: Schema.Boolean,
+  path: Schema.String,
+  line: Schema.NullOr(Schema.Int),
+  comments: Schema.Struct({ nodes: Schema.Array(Comment) }),
+});
+
+export interface Thread extends Schema.Schema.Type<typeof Thread> {}
+
+const baseFields =
+  "number title url state merged mergeable headRefOid headRefName";
+
+const Light = {
+  number: Schema.Int,
+  title: Schema.String,
+  url: Schema.String,
+  state: Schema.Literals(["OPEN", "CLOSED", "MERGED"]),
+  merged: Schema.Boolean,
+  mergeable: Schema.String,
+  headRefOid: Schema.String,
+  headRefName: Schema.String,
+};
+
+const LightCommit = Schema.Struct({
+  commit: Schema.Struct({
+    statusCheckRollup: Schema.NullOr(Schema.Struct({ state: Schema.String })),
+  }),
+});
+
+const LightData = Schema.Struct({
+  repository: Schema.NullOr(
+    Schema.Struct({
+      pullRequest: Schema.NullOr(
+        Schema.Struct({
+          ...Light,
+          commits: Schema.Struct({ nodes: Schema.Array(LightCommit) }),
+        }),
+      ),
+    }),
+  ),
+});
+
+const FullData = Schema.Struct({
+  viewer: Schema.Struct({ login: Schema.String }),
+  repository: Schema.NullOr(
+    Schema.Struct({
+      pullRequest: Schema.NullOr(
+        Schema.Struct({
+          ...Light,
+          commits: Schema.Struct({
+            nodes: Schema.Array(
+              Schema.Struct({
+                commit: Schema.Struct({
+                  statusCheckRollup: Schema.NullOr(
+                    Schema.Struct({
+                      state: Schema.String,
+                      contexts: Schema.Struct({
+                        nodes: Schema.Array(Context),
+                      }),
+                    }),
+                  ),
+                }),
+              }),
+            ),
+          }),
+          reviews: Schema.Struct({ nodes: Schema.Array(Review) }),
+          reviewThreads: Schema.Struct({ nodes: Schema.Array(Thread) }),
+          comments: Schema.Struct({ nodes: Schema.Array(Comment) }),
+        }),
+      ),
+    }),
+  ),
+});
+
+const lightDocument = `
+query ($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      ${baseFields}
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    }
+  }
+}
+`;
+
+const fullDocument = `
+query ($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      ${baseFields}
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              state
+              contexts(first: 100) {
+                nodes {
+                  __typename
+                  ... on CheckRun { name status conclusion detailsUrl completedAt }
+                  ... on StatusContext { context state targetUrl createdAt }
+                }
+              }
+            }
+          }
+        }
+      }
+      reviews(last: 50) {
+        nodes { id author { login } authorAssociation state body submittedAt url }
+      }
+      reviewThreads(first: 100) {
+        nodes {
+          id isResolved isOutdated path line
+          comments(first: 50) {
+            nodes { id author { login } authorAssociation body createdAt url }
+          }
+        }
+      }
+      comments(last: 50) {
+        nodes { id author { login } authorAssociation body createdAt url }
+      }
+    }
+  }
+}
+`;
+
+/** A pull request that wasn't there to read, such as one deleted or out of reach. */
+export class PullRequestMissing extends Schema.TaggedError<PullRequestMissing>()(
+  "PullRequestMissing",
+  { repo: Schema.String, number: Schema.Int },
+) {
+  override get message() {
+    return `${this.repo}#${this.number} couldn't be read`;
+  }
+}
+
+/** Where a pull request stands, from a light read. */
+export interface Glance {
+  readonly number: number;
+  readonly title: string;
+  readonly url: string;
+  readonly state: "OPEN" | "CLOSED" | "MERGED";
+  readonly mergeable: string;
+  readonly head: string;
+  readonly branch: string;
+  /** The checks on its head, such as SUCCESS, PENDING or FAILURE; NONE without any. */
+  readonly checks: string;
+}
+
+/** A check on the head commit, as a read finds it. */
+export interface Check {
+  readonly name: string;
+  /** SUCCESS, FAILURE, PENDING and the rest, from a check run's conclusion or a status's state. */
+  readonly state: string;
+  readonly url: string | null;
+  readonly at: string | null;
+}
+
+/** Everything a full read finds on a pull request. */
+export interface Full extends Glance {
+  readonly viewer: string;
+  readonly checksRun: ReadonlyArray<Check>;
+  readonly reviews: ReadonlyArray<Review>;
+  readonly threads: ReadonlyArray<Thread>;
+  readonly comments: ReadonlyArray<Comment>;
+}
+
+const variables = (repo: string, number: number) => {
+  const [owner = "", name = ""] = repo.split("/");
+
+  return { owner, name, number };
+};
+
+/** What a pass compares to tell whether anything moved since the last full read. */
+export const markOf = (glance: Glance) => `${glance.head}:${glance.checks}`;
+
+/** Where a pull request stands, in one small query. */
+export const glance = Effect.fnUntraced(function* (
+  repo: string,
+  number: number,
+) {
+  const data = yield* Graphql.query(
+    lightDocument,
+    variables(repo, number),
+    LightData,
+  );
+
+  const pull = data.repository?.pullRequest;
+
+  if (pull === null || pull === undefined)
+    return yield* new PullRequestMissing({ repo, number });
+
+  return {
+    number: pull.number,
+    title: pull.title,
+    url: pull.url,
+    state: pull.state,
+    mergeable: pull.mergeable,
+    head: pull.headRefOid,
+    branch: pull.headRefName,
+    checks: pull.commits.nodes[0]?.commit.statusCheckRollup?.state ?? "NONE",
+  } satisfies Glance;
+});
+
+/**
+ * Each check once, by name: a workflow run again on the same commit, or one
+ * a newer run superseded, leaves its old checks in the list, so the latest
+ * of each counts, and one still running beats any that finished.
+ */
+export const latestChecks = (checks: ReadonlyArray<Check>) => {
+  const latest = new Map<string, Check>();
+
+  const rank = (check: Check) =>
+    check.state === "PENDING" ? Infinity : Date.parse(check.at ?? "") || 0;
+
+  for (const check of checks) {
+    const kept = latest.get(check.name);
+
+    if (kept === undefined || rank(check) >= rank(kept))
+      latest.set(check.name, check);
+  }
+
+  return [...latest.values()];
+};
+
+/** Everything on a pull request: its checks, reviews, threads and comments. */
+export const read = Effect.fnUntraced(function* (repo: string, number: number) {
+  const data = yield* Graphql.query(
+    fullDocument,
+    variables(repo, number),
+    FullData,
+  );
+
+  const pull = data.repository?.pullRequest;
+
+  if (pull === null || pull === undefined)
+    return yield* new PullRequestMissing({ repo, number });
+
+  const rollup = pull.commits.nodes[0]?.commit.statusCheckRollup ?? null;
+
+  return {
+    viewer: data.viewer.login,
+    number: pull.number,
+    title: pull.title,
+    url: pull.url,
+    state: pull.state,
+    mergeable: pull.mergeable,
+    head: pull.headRefOid,
+    branch: pull.headRefName,
+    checks: rollup?.state ?? "NONE",
+    checksRun: latestChecks(
+      (rollup?.contexts.nodes ?? []).map((context): Check =>
+        context.__typename === "CheckRun"
+          ? {
+              name: context.name ?? "check",
+              state:
+                context.status === "COMPLETED"
+                  ? (context.conclusion ?? "NEUTRAL")
+                  : "PENDING",
+              url: context.detailsUrl ?? null,
+              at: context.completedAt ?? null,
+            }
+          : {
+              name: context.context ?? "status",
+              state: context.state ?? "PENDING",
+              url: context.targetUrl ?? null,
+              at: context.createdAt ?? null,
+            },
+      ),
+    ),
+    reviews: pull.reviews.nodes,
+    threads: pull.reviewThreads.nodes,
+    comments: pull.comments.nodes,
+  } satisfies Full;
+});
+
+/** A check's state that means it failed. */
+export const failedStates: ReadonlySet<string> = new Set([
+  "FAILURE",
+  "ERROR",
+  "TIMED_OUT",
+  "STARTUP_FAILURE",
+  "ACTION_REQUIRED",
+]);
+
+/** The logins Copilot reviews and comments as. */
+const copilot: ReadonlySet<string> = new Set([
+  "copilot",
+  "copilot-pull-request-reviewer",
+  "copilot-pull-request-reviewer[bot]",
+  "github-copilot[bot]",
+]);
+
+/**
+ * Who Shepherd acts for: you, people with write access to the repository,
+ * Copilot and the bots you added. Write access is asked of GitHub once per
+ * person and repository; when GitHub won't say, only the owner and the
+ * repository's collaborators count, since the stricter call wins.
+ */
+export const makeTrust = Effect.fnUntraced(function* (
+  bots: ReadonlyArray<string>,
+) {
+  const github = yield* GitHub;
+  const added = new Set(bots.map((login) => login.toLowerCase()));
+  const answers = new Map<string, boolean>();
+
+  const canWrite = Effect.fnUntraced(function* (
+    repo: string,
+    login: string,
+    association: string,
+  ) {
+    const key = `${repo.toLowerCase()} ${login.toLowerCase()}`;
+    const known = answers.get(key);
+
+    if (known !== undefined) return known;
+
+    const answer = yield* Api.json(
+      {
+        endpoint: `repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`,
+        method: "GET",
+      },
+      Schema.Struct({ permission: Schema.String }),
+    ).pipe(
+      Effect.map(({ permission }) =>
+        ["admin", "maintain", "write"].includes(permission),
+      ),
+      Effect.orElseSucceed(
+        () => association === "OWNER" || association === "COLLABORATOR",
+      ),
+      Effect.provideService(GitHub, github),
+    );
+
+    answers.set(key, answer);
+
+    return answer;
+  });
+
+  const trust: Trust = Effect.fnUntraced(function* (
+    repo: string,
+    viewer: string,
+    login: string | null,
+    association: string,
+  ) {
+    if (login === null) return false;
+
+    const lower = login.toLowerCase();
+
+    if (
+      lower === viewer.toLowerCase() ||
+      copilot.has(lower) ||
+      added.has(lower)
+    )
+      return true;
+
+    return yield* canWrite(repo, login, association);
+  });
+
+  return trust;
+});
+
+/** Whether someone counts on a repository, as {@link makeTrust} decides. */
+export type Trust = (
+  repo: string,
+  viewer: string,
+  login: string | null,
+  association: string,
+) => Effect.Effect<boolean>;
+
+/** A comment or body as one short line for an event's title. */
+const line = (text: string) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+
+  return flat.length > 140 ? `${flat.slice(0, 139)}…` : flat;
+};
+
+const timeOf = (at: string | null, fallback: number) => {
+  const parsed = at === null ? Number.NaN : Date.parse(at);
+
+  return Number.isNaN(parsed) ? fallback : parsed;
+};
+
+/** What a conflict with the base looks like as an event, from any read. */
+export const conflictOf = (
+  glance: Glance,
+  now: number,
+): ReadonlyArray<UpkeepApi.ShepherdEventInput> =>
+  glance.mergeable === "CONFLICTING"
+    ? [
+        {
+          key: `conflict:${glance.head}`,
+          kind: "conflict",
+          title: "Conflicts with its base branch",
+          url: glance.url,
+          author: null,
+          trusted: true,
+          at: now,
+        },
+      ]
+    : [];
+
+/**
+ * What on a full read needs a look: each failed check on the head, each
+ * review asking for changes or saying something, each unresolved thread
+ * someone else spoke last in, each comment since Shepherd took the pull
+ * request, and a conflict. Each has a key, so one seen before is skipped.
+ */
+export const eventsOf = Effect.fnUntraced(function* (
+  repo: string,
+  full: Full,
+  since: number,
+  trust: Trust,
+  now: number,
+) {
+  const trusted = (login: string | null, association: string) =>
+    trust(repo, full.viewer, login, association);
+
+  const checks = full.checksRun
+    .filter((check) => failedStates.has(check.state))
+    .map((check): UpkeepApi.ShepherdEventInput => ({
+      key: `check:${full.head}:${check.name}`,
+      kind: "check",
+      title: `${check.name} failed`,
+      url: check.url,
+      author: null,
+      trusted: true,
+      at: timeOf(check.at, now),
+    }));
+
+  const reviews = yield* Effect.forEach(
+    full.reviews.filter(
+      (review) =>
+        review.author?.login !== full.viewer &&
+        timeOf(review.submittedAt, 0) >= since &&
+        (review.state === "CHANGES_REQUESTED" ||
+          (review.state === "COMMENTED" && review.body.trim() !== "")),
+    ),
+    Effect.fnUntraced(function* (review) {
+      const author = review.author?.login ?? null;
+
+      return {
+        key: `review:${review.id}`,
+        kind: "review",
+        title: `${author ?? "Someone"} ${review.state === "CHANGES_REQUESTED" ? "asked for changes" : "reviewed"}: ${line(review.body) || "(no summary)"}`,
+        url: review.url,
+        author,
+        trusted: yield* trusted(author, review.authorAssociation),
+        at: timeOf(review.submittedAt, now),
+      } satisfies UpkeepApi.ShepherdEventInput;
+    }),
+  );
+
+  const threads = yield* Effect.forEach(
+    full.threads.flatMap((thread) => {
+      const last = thread.comments.nodes.at(-1);
+
+      return thread.isResolved ||
+        last === undefined ||
+        last.author?.login === full.viewer
+        ? []
+        : [{ thread, last }];
+    }),
+    Effect.fnUntraced(function* ({ thread, last }) {
+      const author = last.author?.login ?? null;
+
+      return {
+        key: `thread:${thread.id}:${last.id}`,
+        kind: "thread",
+        title: `${thread.path}${thread.line === null ? "" : `:${thread.line}`}: ${line(last.body)}`,
+        url: last.url,
+        author,
+        trusted: yield* trusted(author, last.authorAssociation),
+        at: timeOf(last.createdAt, now),
+      } satisfies UpkeepApi.ShepherdEventInput;
+    }),
+  );
+
+  const comments = yield* Effect.forEach(
+    full.comments.filter((comment) => timeOf(comment.createdAt, 0) >= since),
+    Effect.fnUntraced(function* (comment) {
+      const author = comment.author?.login ?? null;
+
+      return {
+        key: `comment:${comment.id}`,
+        kind: "comment",
+        title: `${author ?? "Someone"}: ${line(comment.body)}`,
+        url: comment.url,
+        author,
+        trusted: yield* trusted(author, comment.authorAssociation),
+        at: timeOf(comment.createdAt, now),
+      } satisfies UpkeepApi.ShepherdEventInput;
+    }),
+  );
+
+  return [
+    ...checks,
+    ...reviews,
+    ...threads,
+    ...comments,
+    ...conflictOf(full, now),
+  ];
+});

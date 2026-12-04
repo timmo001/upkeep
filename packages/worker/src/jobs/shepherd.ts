@@ -1,0 +1,229 @@
+/**
+ * The Shepherd job: every 5 minutes, and at once on an App event about one
+ * of its pull requests, read what happened on each. Branches waiting for a
+ * pull request look for theirs, merged and closed ones are let go, and each
+ * open one is glanced at, then read in full only when it moved: a new head
+ * or check state, a notification about it since the last read, an App event,
+ * or never read yet. Notifications are read conditionally, so a quiet pass
+ * costs none of the rate limit. What it finds goes to the server, which
+ * keeps each event once.
+ */
+import { PullRequest } from "@timmo001/effect-gh";
+import type { Api, Domain } from "@upkeep/api";
+import { Clock, Effect, Option, Schema } from "effect";
+import { pretty } from "../Failure";
+import * as Kept from "../Kept";
+import { Reporter, summary } from "../Reporter";
+import * as RunLog from "../RunLog";
+import * as Settings from "../settings";
+import * as PullRequests from "../shepherd/PullRequests";
+
+const Thread = Schema.Struct({
+  updated_at: Schema.String,
+  subject: Schema.Struct({
+    type: Schema.String,
+    url: Schema.NullOr(Schema.String),
+  }),
+  repository: Schema.Struct({ full_name: Schema.String }),
+});
+
+const decodeThreads = Schema.decodeUnknownEffect(Schema.Array(Thread));
+
+const keyOf = (repo: string, number: number) =>
+  `${repo.toLowerCase()}#${number}`;
+
+/** What a pass saw of one pull request, as the server takes it. */
+const seenAs = (seen: Api.ShepherdSeen) => seen;
+
+const nameOf = (pr: Domain.ShepherdPr) =>
+  pr.number === null ? `${pr.repo}:${pr.branch}` : `${pr.repo}#${pr.number}`;
+
+/**
+ * When each pull request was last notified about, by `owner/name#number`,
+ * from your unread notifications. Read conditionally and kept between runs,
+ * so an unchanged list costs nothing.
+ */
+const notified = Effect.fnUntraced(function* (kept: Kept.Kept) {
+  const { value } = yield* kept.get({
+    endpoint: "notifications",
+    query: { per_page: 50 },
+  });
+
+  const threads = yield* decodeThreads(value);
+  const latest = new Map<string, number>();
+
+  for (const thread of threads) {
+    const match = /\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(
+      thread.subject.url ?? "",
+    );
+
+    if (thread.subject.type !== "PullRequest" || match === null) continue;
+
+    const key = keyOf(match[1] ?? "", Number(match[2]));
+    const at = Date.parse(thread.updated_at);
+
+    latest.set(key, Math.max(latest.get(key) ?? 0, at));
+  }
+
+  return latest;
+});
+
+/** A branch waiting for its pull request: the open one from it, if there is one yet. */
+const waiting = Effect.fnUntraced(function* (pr: Domain.ShepherdPr) {
+  const [open] = yield* PullRequest.list({
+    repository: pr.repo,
+    head: pr.branch,
+    state: "open",
+    limit: 1,
+  });
+
+  if (open === undefined)
+    return seenAs({
+      id: pr.id,
+      state: "waiting",
+      head: null,
+      events: [],
+    });
+
+  yield* RunLog.info(`${nameOf(pr)} has pull request #${open.number} now`);
+
+  return seenAs({
+    id: pr.id,
+    number: open.number,
+    title: open.title,
+    state: "open",
+    head: open.headRefOid,
+    events: [],
+  });
+});
+
+/**
+ * One pull request: glanced at, and read in full when it moved. A merged or
+ * closed one is reported so the server lets it go.
+ */
+const look = Effect.fnUntraced(function* (
+  pr: Domain.ShepherdPr & { readonly number: number },
+  lastNotified: number | undefined,
+  trust: PullRequests.Trust,
+) {
+  const now = yield* Clock.currentTimeMillis;
+  const glance = yield* PullRequests.glance(pr.repo, pr.number);
+
+  if (glance.state !== "OPEN") {
+    yield* RunLog.info(
+      `${nameOf(pr)} ${glance.state === "MERGED" ? "merged" : "closed"}, so Shepherd lets it go`,
+    );
+
+    return seenAs({
+      id: pr.id,
+      state: glance.state === "MERGED" ? "merged" : "closed",
+      head: glance.head,
+      events: [],
+    });
+  }
+
+  const mark = PullRequests.markOf(glance);
+
+  const why = [
+    ...(pr.readAt === null ? ["never read"] : []),
+    ...(pr.stale ? ["an App event"] : []),
+    ...(pr.readMark !== null && pr.readMark !== mark
+      ? ["its head or checks moved"]
+      : []),
+    ...(lastNotified !== undefined && lastNotified > (pr.readAt ?? 0)
+      ? ["a notification"]
+      : []),
+  ];
+
+  if (why.length === 0)
+    return seenAs({
+      id: pr.id,
+      state: "open",
+      title: glance.title,
+      head: glance.head,
+      events: PullRequests.conflictOf(glance, now),
+    });
+
+  const full = yield* PullRequests.read(pr.repo, pr.number);
+
+  const events = yield* PullRequests.eventsOf(
+    pr.repo,
+    full,
+    pr.addedAt,
+    trust,
+    now,
+  );
+
+  yield* RunLog.info(
+    `${nameOf(pr)}: read in full for ${why.join(" and ")}, ${full.checks.toLowerCase()} checks, ${events.length} things to look at`,
+  );
+
+  return seenAs({
+    id: pr.id,
+    state: "open",
+    title: full.title,
+    head: full.head,
+    readMark: PullRequests.markOf(full),
+    events,
+  });
+});
+
+export const shepherd = Effect.fnUntraced(function* () {
+  const reporter = yield* Reporter;
+  const settings = yield* Settings.load();
+  const { prs } = yield* reporter.shepherd();
+
+  if (prs.length === 0)
+    return yield* summary("Shepherd isn't looking after any pull requests");
+
+  const kept = yield* Kept.make("shepherd");
+
+  const lastNotified = yield* notified(kept).pipe(
+    Effect.catchCause((cause) =>
+      RunLog.warn(`Couldn't read your notifications: ${pretty(cause)}`).pipe(
+        Effect.as(new Map<string, number>()),
+      ),
+    ),
+  );
+
+  const trust = yield* PullRequests.makeTrust(settings.shepherd?.trusted ?? []);
+
+  const seen: Array<Api.ShepherdSeen> = [];
+  let failed = 0;
+
+  for (const pr of prs) {
+    const number = pr.number;
+
+    const one = yield* (
+      number === null
+        ? waiting(pr)
+        : look(
+            { ...pr, number },
+            lastNotified.get(keyOf(pr.repo, number)),
+            trust,
+          )
+    ).pipe(
+      Effect.map(Option.some),
+      Effect.catchCause((cause) =>
+        RunLog.warn(`Couldn't read ${nameOf(pr)}: ${pretty(cause)}`).pipe(
+          Effect.as(Option.none<Api.ShepherdSeen>()),
+        ),
+      ),
+    );
+
+    if (Option.isSome(one)) seen.push(one.value);
+    else failed += 1;
+  }
+
+  const reported = yield* reporter.shepherdReport(seen);
+
+  yield* summary(
+    [
+      `Read ${seen.length} of Shepherd's ${prs.length} pull requests`,
+      `${reported.added} new things to look at`,
+      ...(reported.joined > 0 ? [`${reported.joined} joined`] : []),
+      ...(reported.ended > 0 ? [`${reported.ended} merged or closed`] : []),
+      ...(failed > 0 ? [`${failed} couldn't be read`] : []),
+    ].join(", "),
+  );
+}, Effect.scoped);

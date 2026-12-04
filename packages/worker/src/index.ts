@@ -24,4 +24,7 @@ export { selfUpdate } from "./jobs/machine";
 
 export * as Outages from "./Outages";
 
+/** Reading Shepherd's pull requests, for the CLI's watch and reviews. */
+export * as ShepherdPullRequests from "./shepherd/PullRequests";
+
 export * as Worker from "./Worker";

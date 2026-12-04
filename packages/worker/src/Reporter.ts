@@ -207,6 +207,12 @@ export class Reporter extends Context.Service<
       id: string,
       reason: string,
     ) => Effect.Effect<void, unknown>;
+    /** Shepherd's pull requests and the repositories' settings. */
+    readonly shepherd: () => Effect.Effect<Domain.Shepherd, unknown>;
+    /** Send what a Shepherd pass saw of its pull requests. */
+    readonly shepherdReport: (
+      prs: ReadonlyArray<Api.ShepherdSeen>,
+    ) => Effect.Effect<Api.ShepherdReported, unknown>;
   }
 >()("@upkeep/worker/Reporter") {
   /**
@@ -390,6 +396,9 @@ export class Reporter extends Context.Service<
             client.work
               .staleNote({ params: { ...params, note }, payload: { reason } })
               .pipe(Effect.asVoid),
+          shepherd: () => client.work.shepherd(),
+          shepherdReport: (prs) =>
+            client.work.shepherdReport({ payload: { prs } }),
         });
       }),
     );
@@ -510,6 +519,15 @@ export class Reporter extends Context.Service<
         staleNote: (id, reason) =>
           RunLog.info(`Would flag note ${id} as out of date: ${reason}`).pipe(
             Effect.provide(RunLog.RunLog.console),
+          ),
+        shepherd: () =>
+          Effect.fail("Shepherd's pull requests are on the server"),
+        shepherdReport: (prs) =>
+          RunLog.info(
+            `Would send what Shepherd saw of ${prs.length} pull requests`,
+          ).pipe(
+            Effect.provide(RunLog.RunLog.console),
+            Effect.as({ added: 0, joined: 0, ended: 0 }),
           ),
       }),
     );
