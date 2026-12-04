@@ -1226,7 +1226,9 @@ turn. `upkeep shepherd resume` starts it again.
 The worker that made a fix reports it in the Plannotator Inbox within a
 minute: in the thread the pull request was pushed from, or else in a
 "Shepherd: owner/name#123" thread it opens and keeps for that pull request.
-Plannotator's ship log can't be used, as only a Ship you start in the Inbox
+A linked machine's thread can be read but not written to, so when the fix ran
+on another machine than the push, the report goes in that machine's own
+"Shepherd" thread, saying why. Plannotator's ship log can't be used, as only a Ship you start in the Inbox
 has one, so each fix is a message:
 
 - **Ship** is one line, with its commit and the first line of what the agent

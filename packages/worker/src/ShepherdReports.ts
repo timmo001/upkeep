@@ -2,7 +2,8 @@
  * Reports Shepherd's fixes in the Plannotator Inbox and acts on your answers
  * to held ones. Once a minute the worker that made each fix posts it: in the
  * thread its pull request was pushed from, or else in a "Shepherd: <pull
- * request>" thread of its own. A Ship is a line, a Show a heading with what
+ * request>" thread of its own, as it is when that thread is on another
+ * machine, which can't be written to from here. A Ship is a line, a Show a heading with what
  * it checked and its diff, and an Ask or a follow-up the same with a
  * question. Your answer, from that question or the dashboard, is acted on
  * here, where the held commit is: Approve merges it onto the branch's tip and
@@ -327,24 +328,62 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   if (patch !== null && Option.isSome(shown))
     yield* fs.writeFileString(patch, shown.value);
 
-  const where = pr.thread ?? pr.reportThread;
+  const body = bodyOf(report, diff);
+  const attachments = patch === null ? {} : { attachments: [patch] };
 
-  const input: SendMessage = {
-    project_path: directory,
-    body: bodyOf(report, diff),
-    idempotency_key: `upkeep-shepherd-${fix.run}-report`,
-  };
+  const send = (input: SendMessage) =>
+    inbox("send_message", input, directory).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Sent)),
+    );
 
-  // In the thread it was pushed from, else Shepherd's own for it
-  if (where === null) {
-    input.thread = `Shepherd: ${nameOf(pr)}`;
-    input.subject = `Shepherd: ${nameOf(pr)}`;
-  } else input.reply_to = where;
+  // In the thread it was pushed from, else Shepherd's own for it. A linked
+  // machine's thread can be read from here but not written to, so one that
+  // lives on another machine falls through to a thread on this one.
+  const reply = Effect.fnUntraced(function* (where: string) {
+    return yield* send({
+      project_path: directory,
+      body,
+      idempotency_key: `upkeep-shepherd-${fix.run}-report`,
+      reply_to: where,
+      ...attachments,
+    }).pipe(
+      Effect.map(Option.some),
+      Effect.catch((error) =>
+        (error instanceof Error ? error.message : String(error)).includes(
+          "thread_on_other_machine",
+        )
+          ? Effect.succeed(Option.none<typeof Sent.Type>())
+          : Effect.fail(error),
+      ),
+    );
+  });
 
-  if (patch !== null) input.attachments = [patch];
+  const sendReport = Effect.gen(function* () {
+    for (const where of new Set([pr.thread, pr.reportThread]))
+      if (where !== null) {
+        const sent = yield* reply(where);
 
-  const sent = yield* inbox("send_message", input, directory).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Sent)),
+        if (Option.isSome(sent)) return { sent: sent.value, where };
+      }
+
+    const elsewhere =
+      pr.thread === null
+        ? ""
+        : "The thread this pull request was pushed from is on another machine, which Shepherd can't write to from here, so it reports here.\n\n";
+
+    const sent = yield* send({
+      project_path: directory,
+      body: `${elsewhere}${body}`,
+      idempotency_key: `upkeep-shepherd-${fix.run}-report-here`,
+      thread: `Shepherd: ${nameOf(pr)}`,
+      subject: `Shepherd: ${nameOf(pr)}`,
+      ...attachments,
+    });
+
+    return { sent, where: null };
+  });
+
+  const { sent, where } = yield* sendReport.pipe(
     Effect.ensuring(
       folder === null
         ? Effect.void
