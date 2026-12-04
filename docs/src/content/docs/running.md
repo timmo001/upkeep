@@ -203,6 +203,15 @@ Nothing there is marked read or sent as a notification. The `timeline` job
 fills it, and the `watch` job adds the commits it reads. It's
 `GET /api/timeline`, a page of groups at a time.
 
+**Shepherd** lists the pull requests [Shepherd](#shepherd) looks after, with
+each one's setting, state and the last thing it noticed, and each
+repository's setting, which you can change there. **Waiting on you** at the
+top holds someone else's pull requests waiting for a setting and stopped
+ones, and the menu counts them. Each pull request's page can change its
+setting, stop, resume or remove it, and has a timeline of what Shepherd
+noticed and each fix it made, with its outcome, row and what it checked.
+Comments from people Shepherd doesn't act on show there too, marked as such.
+
 **Releases** compares each repository with its last stable release, suggests
 the release its changes need, and hands it to an agent to publish. See
 [Releases](#releases).
@@ -1133,7 +1142,8 @@ check, 3 when `--stop-on review` or `--stop-on failure` stopped it early, and
 
 `upkeep shepherd events` shows what Shepherd noticed on one of its pull
 requests, newest first, with what it won't act on because it came from
-someone untrusted, and each fix it made.
+someone untrusted, and each fix it made. The dashboard's
+[Shepherd page](#dashboard) shows the same as each pull request's timeline.
 
 ```bash
 upkeep shepherd watch owner/name#123 --stop-on review

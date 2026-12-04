@@ -33,6 +33,8 @@ import {
   route,
   runsHref,
   serverVersion,
+  shepherdHref,
+  shepherdPage,
   skillsHref,
   skillsPage,
   toggleHomeAssistantSidebar,
@@ -52,6 +54,7 @@ import "./upkeep-repo.ts";
 import "./upkeep-repos.ts";
 import "./upkeep-run.ts";
 import "./upkeep-runs-page.ts";
+import "./upkeep-shepherd.ts";
 import "./upkeep-skills.ts";
 
 /** A count beside a menu link, in its own colour, and what it counts. */
@@ -137,6 +140,8 @@ export class UpkeepApp extends LitElement {
 
   readonly #releases = new AtomController(this, () => releasesPage);
 
+  readonly #shepherd = new AtomController(this, () => shepherdPage);
+
   readonly #desktopTheme = new AtomController(this, () => desktopTheme);
 
   // Keeps the server's changes coming for as long as the dashboard is open
@@ -170,6 +175,19 @@ export class UpkeepApp extends LitElement {
 
     return AsyncResult.isSuccess(result)
       ? result.value.changes.filter((change) => change.state === "waiting")
+          .length
+      : 0;
+  }
+
+  /**
+   * How many of Shepherd's pull requests wait on you, for the menu: someone
+   * else's waiting for a setting, and stopped ones.
+   */
+  #shepherdWaiting() {
+    const result = this.#shepherd.value;
+
+    return AsyncResult.isSuccess(result)
+      ? result.value.prs.filter((pr) => pr.confirm || pr.state === "stopped")
           .length
       : 0;
   }
@@ -228,6 +246,9 @@ export class UpkeepApp extends LitElement {
     const onReleases =
       Route.$is("Releases")(current) || Route.$is("Release")(current);
 
+    const onShepherd =
+      Route.$is("Shepherd")(current) || Route.$is("ShepherdPr")(current);
+
     const onJobs = Route.$is("Jobs")(current) || Route.$is("Job")(current);
     const onRuns = Route.$is("Runs")(current) || Route.$is("Run")(current);
 
@@ -266,6 +287,12 @@ export class UpkeepApp extends LitElement {
         ${this.#link(homeHref, "Catch up", onCatchUp)}
         ${this.#link(activityHref, "Activity", onActivity)}
         ${this.#link(attentionHref, "Attention", onAttention)}
+        ${this.#link(
+          shepherdHref,
+          "Shepherd",
+          onShepherd,
+          counted(this.#shepherdWaiting()),
+        )}
         ${this.#link(skillsHref, "Skills", onSkills, counted(this.#waiting()))}
         ${this.#link(releasesHref, "Releases", onReleases, this.#unreleased())}
         ${this.#link(reposHref, "Repositories", onRepos)}
@@ -342,6 +369,9 @@ export class UpkeepApp extends LitElement {
             Activity: () => html`<upkeep-activity></upkeep-activity>`,
             CatchUp: () => html`<upkeep-catch-up></upkeep-catch-up>`,
             Attention: () => html`<upkeep-attention></upkeep-attention>`,
+            Shepherd: () => html`<upkeep-shepherd></upkeep-shepherd>`,
+            ShepherdPr: ({ id }) =>
+              html`<upkeep-shepherd-pr .prId=${id}></upkeep-shepherd-pr>`,
             Skills: () => html`<upkeep-skills></upkeep-skills>`,
             Releases: () => html`<upkeep-releases></upkeep-releases>`,
             Release: ({ repo }) =>

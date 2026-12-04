@@ -2129,10 +2129,12 @@ export interface RunSchedules extends Schema.Schema.Type<typeof RunSchedules> {}
  * jobs, `log` a run's log, `inbox` the inbox and tracked repositories,
  * `workers` what the workers last said they're set up with, `theme` the
  * desktop's Omarchy theme, `releases` the Releases page, `timeline` the
- * Activity page, `schedules` the schedules on agents' sessions and
- * `catch-up` what the Catch up page keeps of its own.
+ * Activity page, `schedules` the schedules on agents' sessions,
+ * `catch-up` what the Catch up page keeps of its own and `shepherd` the pull
+ * requests Shepherd looks after.
  */
 export const Topic = Schema.Literals([
+  "shepherd",
   "runs",
   "log",
   "inbox",

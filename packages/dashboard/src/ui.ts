@@ -403,6 +403,7 @@ type ApiError =
   | Api.RunNotFound
   | Api.RunNotClaimed
   | Api.RunFinished
+  | Api.ShepherdPrNotFound
   | Cause.NoSuchElementError;
 
 /**

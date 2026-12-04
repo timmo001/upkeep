@@ -83,6 +83,8 @@ const timelineKey = ["timeline"];
 
 const schedulesKey = ["schedules"];
 
+const shepherdKey = ["shepherd"];
+
 /** Requests that couldn't be made or understood are defects, as in queries. */
 const asDefects = <A, E, R>(
   effect: Effect.Effect<
@@ -726,10 +728,13 @@ const touched = (change: Domain.StateChange) => {
       return timelineKey;
     case "schedules":
       return schedulesKey;
+    case "shepherd":
+      return shepherdKey;
   }
 };
 
 const everything = [
+  ...shepherdKey,
   ...runsKey,
   ...inboxKey,
   ...attentionKey,
@@ -1091,7 +1096,88 @@ export const releaseAgent = UpkeepApi.runtime.fn(
     ).pipe(asDefects, afterReleases),
 );
 
+/** Every pull request Shepherd looks after, and the repositories' settings. */
+export const shepherdPage = UpkeepApi.query("shepherd", "get", {
+  reactivityKeys: shepherdKey,
+});
+
+/** What Shepherd noticed on a pull request, newest first. */
+export const shepherdEvents = Atom.family((id: string) =>
+  UpkeepApi.query("shepherd", "events", {
+    params: { id },
+    reactivityKeys: shepherdKey,
+  }),
+);
+
+/** The fixes Shepherd made on a pull request, newest first. */
+export const shepherdFixes = Atom.family((id: string) =>
+  UpkeepApi.query("shepherd", "fixes", {
+    params: { id },
+    reactivityKeys: shepherdKey,
+  }),
+);
+
+const afterShepherd = Effect.ensuring(Reactivity.invalidate(shepherdKey));
+
+/**
+ * Give a pull request its own setting, or null for its repository's. Either
+ * answers someone else's pull request waiting for one.
+ */
+export const levelShepherdPr = UpkeepApi.runtime.fn(
+  ({
+    id,
+    setting,
+  }: {
+    readonly id: string;
+    readonly setting: Domain.ShepherdSetting | null;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.shepherd.level({ params: { id }, payload: { setting } }),
+    ).pipe(asDefects, afterShepherd),
+);
+
+/** Stop fixing a pull request until it's resumed. */
+export const stopShepherdPr = UpkeepApi.runtime.fn((id: string) =>
+  UpkeepApi.use((client) =>
+    client.shepherd.stop({
+      params: { id },
+      payload: { reason: "Stopped from the dashboard" },
+    }),
+  ).pipe(asDefects, afterShepherd),
+);
+
+export const resumeShepherdPr = UpkeepApi.runtime.fn((id: string) =>
+  UpkeepApi.use((client) => client.shepherd.resume({ params: { id } })).pipe(
+    asDefects,
+    afterShepherd,
+  ),
+);
+
+/** Stop looking after a pull request, deleting what's kept of it. */
+export const removeShepherdPr = UpkeepApi.runtime.fn((id: string) =>
+  UpkeepApi.use((client) => client.shepherd.remove({ params: { id } })).pipe(
+    asDefects,
+    afterShepherd,
+  ),
+);
+
+/** Set a repository's setting, or null for the one it starts on. */
+export const setShepherdRepo = UpkeepApi.runtime.fn(
+  ({
+    repo,
+    setting,
+  }: {
+    readonly repo: string;
+    readonly setting: Domain.ShepherdSetting | null;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.shepherd.repo({ params: repoParams(repo), payload: { setting } }),
+    ).pipe(asDefects, afterShepherd),
+);
+
 export type Route = Data.TaggedEnum<{
+  Shepherd: {};
+  ShepherdPr: { readonly id: string };
   Activity: {};
   CatchUp: {};
   Attention: {};
@@ -1135,6 +1221,10 @@ const releasePattern = new URLPattern({
 
 const jobPattern = new URLPattern({ pathname: "/jobs/:id" });
 
+const shepherdPattern = new URLPattern({ pathname: "/shepherd{/}?" });
+
+const shepherdPrPattern = new URLPattern({ pathname: "/shepherd/:id" });
+
 const runPattern = new URLPattern({ pathname: "/runs/:id" });
 
 const parseRoute = (): Route => {
@@ -1157,6 +1247,14 @@ const parseRoute = (): Route => {
   if (skillsPattern.test({ pathname: path })) return Route.Skills();
 
   if (releasesPattern.test({ pathname: path })) return Route.Releases();
+
+  if (shepherdPattern.test({ pathname: path })) return Route.Shepherd();
+
+  const shepherdPr = shepherdPrPattern.exec({ pathname: path })?.pathname
+    .groups["id"];
+
+  if (shepherdPr !== undefined)
+    return Route.ShepherdPr({ id: decodeURIComponent(shepherdPr) });
 
   const release = releasePattern.exec({ pathname: path })?.pathname.groups;
 
@@ -1301,6 +1399,12 @@ export const activityHref = "activity";
 export const skillsHref = "skills";
 
 export const releasesHref = "releases";
+
+export const shepherdHref = "shepherd";
+
+/** One of Shepherd's pull requests, by its ID. */
+export const shepherdPrHref = (id: string) =>
+  `shepherd/${encodeURIComponent(id)}`;
 
 /** A repository's release comparison, by `owner/name`. */
 export const releaseHref = (repo: string) =>

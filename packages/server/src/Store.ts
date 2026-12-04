@@ -7202,7 +7202,38 @@ export class Store extends Context.Service<
       tokens,
       removeToken,
       copyTo,
-      shepherd: yield* Shepherd.make,
+      shepherd: yield* Shepherd.make.pipe(
+        Effect.map((shepherd) => {
+          const shepherdTouched = touches("shepherd");
+
+          return {
+            ...shepherd,
+            add: announce(shepherdTouched, shepherd.add),
+            remove: announce(shepherdTouched, shepherd.remove),
+            level: announce(shepherdTouched, shepherd.level),
+            stop: announce(shepherdTouched, shepherd.stop),
+            resume: announce(shepherdTouched, shepherd.resume),
+            setRepo: announce(shepherdTouched, shepherd.setRepo),
+            report: announce(shepherdTouched, shepherd.report),
+            onEvent: announce(
+              ({ result }) =>
+                result.stale + result.joined + result.ended > 0
+                  ? [{ topic: "shepherd" }]
+                  : [],
+              shepherd.onEvent,
+            ),
+            claim: announce(
+              touchesIf(
+                (taken: Option.Option<Api.ShepherdClaim>) =>
+                  Option.isSome(taken),
+                "shepherd",
+              ),
+              shepherd.claim,
+            ),
+            finish: announce(shepherdTouched, shepherd.finish),
+          } satisfies Shepherd.ShepherdStore;
+        }),
+      ),
       changes: Stream.fromPubSub(changes),
       subscribe: PubSub.subscribe(changes),
     });
