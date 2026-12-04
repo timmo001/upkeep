@@ -3645,7 +3645,10 @@ export class Store extends Context.Service<
           healing !== null &&
           healing.decision !== "park"
         ) {
-          const job = jobName(healing.job);
+          const job =
+            healing.target.kind === "upkeep"
+              ? jobName(healing.job)
+              : `${jobName(healing.job)} on ${Domain.targetName(healing.target)}`;
 
           yield* needs({
             key: `needs:heal:${healing.job}:${healing.decision ?? "ask"}`,
@@ -3668,7 +3671,7 @@ export class Store extends Context.Service<
         ) {
           yield* needs({
             key: runNeedsKey(id),
-            title: `${jobName(current.job)} needs you`,
+            title: `${jobName(current.job)}${current.repo == null ? "" : ` on ${current.repo}`} needs you`,
             detail: update.summary ?? current.summary,
             job: current.job,
             run: id,
