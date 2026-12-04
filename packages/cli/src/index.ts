@@ -1950,6 +1950,44 @@ const pullOf = Effect.fnUntraced(function* (
   return { repo: pr.repo, number: pr.number };
 });
 
+const shepherdEvents = Command.make(
+  "events",
+  { pr: shepherdTarget, json, server },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+      const pr = yield* shepherdPr(input.pr);
+
+      const [events, fixes] = yield* Effect.all([
+        client.shepherd.events({ params: { id: pr.id } }),
+        client.shepherd.fixes({ params: { id: pr.id } }),
+      ]);
+
+      if (input.json)
+        return yield* Console.log(JSON.stringify({ events, fixes }, null, 2));
+
+      yield* Console.log(Shepherd.line(pr));
+
+      if (events.length === 0) yield* Console.log("\nNothing noticed yet.");
+
+      for (const event of events)
+        yield* Console.log(
+          `\n${new Date(event.at).toISOString()}  ${event.kind}  ${event.trusted ? (event.run === null ? "waiting for a fix" : `taken by ${event.run}`) : "not acted on: untrusted"}\n  ${event.title}${event.url === null ? "" : `\n  ${event.url}`}`,
+        );
+
+      for (const fix of fixes)
+        yield* Console.log(
+          `\nFix ${fix.run} on ${fix.worker}: ${fix.state}${fix.outcome === null ? "" : `, ${fix.outcome}`}${fix.row === null ? "" : ` as "${fix.row}"`}${fix.commit === null ? "" : `, ${fix.pushed ? "pushed" : "held"} ${fix.commit.slice(0, 7)}`}`,
+        );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Show what Shepherd noticed on a pull request, newest first, with what it won't act on because it came from someone untrusted, and its fixes",
+  ),
+);
+
 const shepherdReviews = Command.make(
   "reviews",
   { pr: shepherdTarget, json, server: Flag.optional(server) },
@@ -2018,6 +2056,7 @@ const shepherd = Command.make("shepherd").pipe(
     shepherdLevel,
     shepherdStop,
     shepherdResume,
+    shepherdEvents,
     shepherdWatch,
     shepherdReviews,
   ]),

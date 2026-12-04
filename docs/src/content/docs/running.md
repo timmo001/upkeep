@@ -1131,9 +1131,14 @@ pull request, not only Shepherd's, and replace `dot pr watch` and
 check, 3 when `--stop-on review` or `--stop-on failure` stopped it early, and
 124 when it ran out of time.
 
+`upkeep shepherd events` shows what Shepherd noticed on one of its pull
+requests, newest first, with what it won't act on because it came from
+someone untrusted, and each fix it made.
+
 ```bash
 upkeep shepherd watch owner/name#123 --stop-on review
 upkeep shepherd reviews https://github.com/owner/name/pull/123 --json
+upkeep shepherd events owner/name#123
 ```
 
 ### How Shepherd fixes
