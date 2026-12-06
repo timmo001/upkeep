@@ -188,9 +188,8 @@ What needs you isn't on a page: each item gets a thread in the Plannotator
 Inbox (see [Needs you threads](#needs-you-threads)), and `upkeep status` and
 the bar count them.
 
-**Attention** is what needs you on GitHub, by section, with what changed
-since you last looked on any device, and a Work, Personal or All filter. See
-[Attention](#attention).
+**Attention** is what needs you on GitHub, by section, with a Work, Personal
+or All filter. See [Attention](#attention).
 
 **Activity** is what happened on GitHub over the last 90 days: commits,
 pushes, pull requests, issues, reviews, comments and releases. It takes
@@ -1794,9 +1793,8 @@ the top, or **Parked** to fold it away. Its menu adds an outside wait, such as
 a release next month, or renames it.
 
 Each run sends the full set, and the server only logs what moved since the
-last one, which **Since you last looked** shows. What closed or no longer
-involves you is kept apart, folded away under **Gone** as a history of the
-last week. Opening the page, or its
+last one. What closed or no longer involves you is folded away under **Gone**
+as a history of the last week. Opening the page, or its
 Refresh button, queues a run when the last one is more than 5 minutes old;
 until then, the button is disabled and says how long is left. Notifications and base branches
 are read conditionally, so a quiet run costs little.

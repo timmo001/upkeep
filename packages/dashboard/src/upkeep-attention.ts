@@ -1,7 +1,6 @@
 /**
  * `upkeep-attention`: what needs you on GitHub, in place of a daily brief.
- * What moved since you last looked comes first, then pull requests and issues
- * by section: what needs you, what's blocked, what's going stale and what
+ * Pull requests and issues by section: what needs you, what's blocked, what's going stale and what
  * waits on others, with the rest folded away under Watching. Groups of work,
  * from GitHub's links or made by hand, show as folding panels: pinned under Today,
  * in the section of their most urgent item, or folded away when parked, with
@@ -35,8 +34,6 @@ import {
   phBell,
   phBookBookmark,
   phBriefcase,
-  phCaretDown,
-  phCaretUp,
   phChatCircle,
   phCheck,
   phCheckCircle,
@@ -126,9 +123,6 @@ const groupKey = (id: string) => `upkeep.attention.group.${id}`;
 
 /** Where a folded section's panel keeps whether it's open. */
 const sectionKey = (id: string) => `upkeep.attention.section.${id}`;
-
-/** Where Since you last looked keeps whether its full list shows. */
-const sinceKey = "upkeep.attention.since";
 
 const decodeCollapsed = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(Schema.String)),
@@ -396,9 +390,6 @@ const statusTones: Record<Domain.StatusLabel, string> = {
   future: "neutral",
 };
 
-/** How many links to what moved the Since you last looked line shows. */
-const maxSummaryLinks = 5;
-
 /** What an agent starts on: an item, by its URL, or a group. */
 type About = { readonly url: string } | { readonly group: string };
 
@@ -449,50 +440,14 @@ export class UpkeepAttention extends LitElement {
         color: var(--gw-color-text-secondary);
       }
 
-      .items li.moved > .icon {
-        color: var(--gw-color-accent);
-      }
-
       .title {
         font-weight: var(--gw-font-weight-strong);
-      }
-
-      .since {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--gw-space-1) var(--gw-space-3);
-        align-items: center;
-        min-width: 0;
-      }
-
-      .since > * {
-        flex: none;
-      }
-
-      /* The links take what room is left, cut off at the end, or a line of
-         their own on a narrow screen rather than widening the page */
-      .since > .since-links {
-        position: relative;
-        flex: 1 1 0;
-        min-width: 10rem;
-        overflow: hidden;
-        font-size: var(--gw-font-size-s);
-        text-overflow: ellipsis;
-        white-space: nowrap;
       }
 
       /* The unreleased changes' row links cover their rows, which only a
          positioned row holds */
       .unreleased::part(row) {
         position: relative;
-      }
-
-      .since-links > a + a {
-        margin-inline-start: var(--gw-space-3);
-      }
-
-      .since + gw-table {
-        margin-top: var(--gw-space-2);
       }
 
       gw-table {
@@ -628,9 +583,6 @@ export class UpkeepAttention extends LitElement {
 
   /** Whether the prompt open now saves with nothing typed. */
   #optional = false;
-
-  /** Whether Since you last looked shows its full list, kept in this browser. */
-  #sinceOpen = getStorage().get(sinceKey) === true;
 
   /** Workers that can open an agent, and the one used last here. */
   readonly #agents = new AtomController(this, () => agents, always);
@@ -995,7 +947,7 @@ export class UpkeepAttention extends LitElement {
    * A group as a panel that folds like the sections around it: its items,
    * what it waits on, and its controls beside the heading.
    */
-  #block(block: Block, since: number | null) {
+  #block(block: Block) {
     const { group } = block;
 
     const focus =
@@ -1006,7 +958,7 @@ export class UpkeepAttention extends LitElement {
       description=${`${group.source === "github" ? "Linked on GitHub" : "Grouped by you"}, ${plural(block.items.length, "item")}`}
       open
       storage-key=${groupKey(group.id)}
-      .draw=${drawn(() => this.#blockBody(block, since))}
+      .draw=${drawn(() => this.#blockBody(block))}
     >
       <span slot="actions">${this.#startMenu({ group: group.id })}</span>
       <gw-menu-button
@@ -1089,7 +1041,7 @@ export class UpkeepAttention extends LitElement {
   }
 
   /** What a group shows open: follow-up, comments, waits and items. */
-  #blockBody(block: Block, since: number | null) {
+  #blockBody(block: Block) {
     const { group } = block;
 
     return html`<gw-stack gap="s">
@@ -1129,7 +1081,7 @@ export class UpkeepAttention extends LitElement {
             </ul>`
       }
       <ul class="items">
-        ${block.items.map((item) => this.#item(item, since))}
+        ${block.items.map((item) => this.#item(item))}
       </ul>
     </gw-stack>`;
   }
@@ -1309,10 +1261,8 @@ export class UpkeepAttention extends LitElement {
     ];
   }
 
-  #item(item: Domain.AttentionItem, since: number | null) {
-    const moved = since !== null && item.changedAt > since;
-
-    return html`<li class=${moved ? "moved" : ""}>
+  #item(item: Domain.AttentionItem) {
+    return html`<li>
       ${icon(kindIcons[item.kind])}
       <div class="body">
         <span class="title">${externalLink(item.url, item.title)}</span>
@@ -1326,7 +1276,6 @@ export class UpkeepAttention extends LitElement {
               : html`<span>by ${item.author}</span>`
           }
           <span>active ${time(item.activityAt)}</span>
-          ${moved ? html`<gw-chip size="xs" tone="accent">Moved</gw-chip>` : nothing}
           ${this.#signals(item)}
         </div>
         ${this.#context(item)} ${this.#startStatus({ url: item.url })}
@@ -1546,62 +1495,6 @@ export class UpkeepAttention extends LitElement {
         </gw-section>`;
   }
 
-  #changes(page: Domain.Attention, scope: Scope) {
-    const work = new Map(page.items.map((item) => [item.url, item.work]));
-
-    // What went is kept apart, under Gone
-    const changes = page.changes.filter((change) => {
-      const isWork = work.get(change.url);
-
-      return !change.gone && (isWork === undefined || inScope(isWork, scope));
-    });
-
-    const open = this.#sinceOpen && changes.length > 0;
-    const more = changes.length - maxSummaryLinks;
-
-    // One line of links to what moved, with the full list folded away
-    return html`<gw-card>
-      <div class="since">
-        <span class="title">Since you last looked</span>
-        <span class="meta"
-          >${
-            changes.length === 0
-              ? "Nothing moved"
-              : plural(changes.length, "change")
-          }${
-            page.since === null
-              ? nothing
-              : html`, since ${new Date(page.since).toLocaleString()}`
-          }</span
-        >
-        <span class="since-links">
-          ${changes
-            .slice(0, maxSummaryLinks)
-            .map((change) => externalLink(change.url, change.title))}
-        </span>
-        ${more > 0 ? html`<span class="meta">+${more}</span>` : nothing}
-        ${
-          changes.length === 0
-            ? nothing
-            : html`<gw-button
-                size="xs"
-                appearance="plain"
-                variant="neutral"
-                icon=${open ? phCaretUp : phCaretDown}
-                aria-expanded=${open ? "true" : "false"}
-                @click=${() => {
-                  this.#sinceOpen = !this.#sinceOpen;
-                  getStorage().set(sinceKey, this.#sinceOpen);
-                  this.requestUpdate();
-                }}
-                >${open ? "Hide" : "Details"}</gw-button
-              >`
-        }
-      </div>
-      ${open ? changeTable(changes, "What moved") : nothing}
-    </gw-card>`;
-  }
-
   #render(page: Domain.Attention) {
     const scope =
       this.#scope ??
@@ -1729,7 +1622,6 @@ export class UpkeepAttention extends LitElement {
                 "The first collection is queued. Items show here once a worker sends them.",
               )
             : html`
-                ${this.#changes(page, scope)}
                 ${
                   pinned.length === 0
                     ? nothing
@@ -1740,7 +1632,7 @@ export class UpkeepAttention extends LitElement {
                       >
                         <gw-stack gap="s">
                           <p class="description">Groups you set to today</p>
-                          ${pinned.map((block) => this.#block(block, page.since))}
+                          ${pinned.map((block) => this.#block(block))}
                         </gw-stack>
                       </gw-section>`
                 }
@@ -1754,15 +1646,13 @@ export class UpkeepAttention extends LitElement {
                   >
                     <gw-stack gap="s">
                       <p class="description">${section.description}</p>
-                      ${placed(section.id).map((block) =>
-                        this.#block(block, page.since),
-                      )}
+                      ${placed(section.id).map((block) => this.#block(block))}
                       ${
                         items.length === 0
                           ? nothing
                           : html`<gw-card
                               ><ul class="items">
-                                ${items.map((item) => this.#item(item, page.since))}
+                                ${items.map((item) => this.#item(item))}
                               </ul></gw-card
                             >`
                       }
@@ -1780,15 +1670,13 @@ export class UpkeepAttention extends LitElement {
                   >
                     <gw-stack gap="s">
                       <p class="description">${section.description}</p>
-                      ${placed(section.id).map((block) =>
-                        this.#block(block, page.since),
-                      )}
+                      ${placed(section.id).map((block) => this.#block(block))}
                       ${
                         items.length === 0
                           ? nothing
                           : html`<gw-card
                               ><ul class="items">
-                                ${items.map((item) => this.#item(item, page.since))}
+                                ${items.map((item) => this.#item(item))}
                               </ul></gw-card
                             >`
                       }
@@ -1806,7 +1694,7 @@ export class UpkeepAttention extends LitElement {
                       >
                         <gw-stack gap="s">
                           <p class="description">Groups put away for now</p>
-                          ${parked.map((block) => this.#block(block, page.since))}
+                          ${parked.map((block) => this.#block(block))}
                         </gw-stack>
                       </gw-section>`
                 }
@@ -1825,7 +1713,7 @@ export class UpkeepAttention extends LitElement {
                           </p>
                           <gw-card
                             ><ul class="items">
-                              ${hidden.map((item) => this.#item(item, page.since))}
+                              ${hidden.map((item) => this.#item(item))}
                             </ul></gw-card
                           >
                         </gw-stack>

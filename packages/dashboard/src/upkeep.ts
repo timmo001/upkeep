@@ -296,8 +296,8 @@ export const startCatchUpAgent = UpkeepApi.runtime.fn(
 );
 
 /**
- * Opening the Attention page: note the visit, so Since you last looked
- * starts at the one before, then queue a collection when the last is old.
+ * Opening the Attention page: note the visit, so releases seen since the one
+ * before show as new, then queue a collection when the last is old.
  */
 export const openAttention = UpkeepApi.runtime.fn(() =>
   UpkeepApi.use((client) =>
