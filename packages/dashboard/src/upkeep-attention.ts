@@ -427,6 +427,39 @@ const order =
     return b.activityAt - a.activityAt;
   };
 
+/** Something to narrow the page by, and how many items in scope have it. */
+interface Counted {
+  readonly key: string;
+  readonly name: string;
+  readonly count: number;
+}
+
+/** What the items have, counted, most first, then by name. */
+const countedBy = (
+  items: ReadonlyArray<Domain.AttentionItem>,
+  keys: (
+    item: Domain.AttentionItem,
+  ) => ReadonlyArray<{ readonly key: string; readonly name: string }>,
+): Array<Counted> => {
+  const counts = new Map<string, Counted>();
+
+  for (const item of items) {
+    for (const { key, name } of new Map(
+      keys(item).map((each) => [each.key, each]),
+    ).values()) {
+      counts.set(key, {
+        key,
+        name,
+        count: (counts.get(key)?.count ?? 0) + 1,
+      });
+    }
+  }
+
+  return [...counts.values()].toSorted(
+    (a, b) => b.count - a.count || a.name.localeCompare(b.name),
+  );
+};
+
 /** GitHub's grey for a label it has no colour for. */
 const plainLabel = "ededed";
 
@@ -579,6 +612,17 @@ export class UpkeepAttention extends LitElement {
         color: light-dark(#9a6700, #d29922);
       }
 
+      .filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-1);
+        align-items: center;
+      }
+
+      .filters .count {
+        opacity: 0.7;
+      }
+
       .tags {
         display: flex;
         flex-wrap: wrap;
@@ -718,6 +762,12 @@ export class UpkeepAttention extends LitElement {
 
   /** The scope picked, or none to follow work time. */
   #scope: Scope | undefined;
+
+  /** The area the page is narrowed to, by its ID, or every area. */
+  #area: string | null = null;
+
+  /** The label the page is narrowed to, in lower case, or any label. */
+  #label: string | null = null;
 
   /** Every group, for each item's Group menu. */
   #groups: ReadonlyArray<Domain.AttentionGroup> = [];
@@ -1547,11 +1597,12 @@ export class UpkeepAttention extends LitElement {
         >
         <div class="meta">${this.#meta(item)}</div>
         ${
-          item.labels.length === 0 &&
-          item.signals.length === 0 &&
-          group === undefined
+          item.kind === "notification"
             ? nothing
             : html`<div class="tags">
+                <gw-chip size="xs" tone="neutral" title="Area"
+                  >${item.area.name}</gw-chip
+                >
                 ${this.#labels(item)}
                 ${
                   group === undefined
@@ -1792,13 +1843,107 @@ export class UpkeepAttention extends LitElement {
         </gw-section>`;
   }
 
+  /**
+   * The row that narrows the page: a button for each area with something in
+   * scope, most first, and a menu of the labels the items carry. Pressing
+   * the area that's on, or All areas, shows every area again.
+   */
+  #filters(
+    areas: ReadonlyArray<Counted>,
+    area: string | null,
+    labels: ReadonlyArray<Counted>,
+    label: string | null,
+  ) {
+    const pick = (next: string | null) => {
+      this.#area = next;
+      this.requestUpdate();
+    };
+
+    return html`<div class="filters" role="group" aria-label="Narrow by">
+      <gw-button
+        size="xs"
+        appearance=${area === null ? "filled" : "outlined"}
+        variant=${area === null ? "accent" : "neutral"}
+        aria-pressed=${area === null ? "true" : "false"}
+        @click=${() => pick(null)}
+        >All areas</gw-button
+      >
+      ${areas.map(
+        (each) =>
+          html`<gw-button
+            size="xs"
+            appearance=${each.key === area ? "filled" : "outlined"}
+            variant=${each.key === area ? "accent" : "neutral"}
+            aria-pressed=${each.key === area ? "true" : "false"}
+            @click=${() => pick(each.key === area ? null : each.key)}
+            >${each.name} <span class="count">${each.count}</span></gw-button
+          >`,
+      )}
+      ${
+        labels.length === 0
+          ? nothing
+          : html`<gw-menu-button
+              size="xs"
+              appearance=${label === null ? "outlined" : "filled"}
+              variant=${label === null ? "neutral" : "accent"}
+              heading="Label"
+              label=${
+                label === null
+                  ? "Label"
+                  : `Label: ${labels.find((each) => each.key === label)?.name ?? label}`
+              }
+              .items=${[
+                { value: "", label: "Any label", checked: label === null },
+                ...labels.map((each) => ({
+                  value: each.key,
+                  label: each.name,
+                  description: plural(each.count, "item"),
+                  checked: each.key === label,
+                })),
+              ]}
+              @select=${(event: Event) => {
+                const value = chosen(event);
+
+                this.#label = value === "" ? null : value;
+                this.requestUpdate();
+              }}
+            ></gw-menu-button>`
+      }
+    </div>`;
+  }
+
   #render(page: Domain.Attention) {
     const scope =
       this.#scope ??
       (page.workTime === null ? "all" : page.workTime ? "work" : "personal");
 
     const visible = page.items.filter((item) => !item.hidden);
-    const inView = visible.filter((item) => inScope(item, scope));
+    const inScopeNow = visible.filter((item) => inScope(item, scope));
+
+    // The areas and labels to narrow by, from what's in scope, most first
+    const areas = countedBy(inScopeNow, (item) => [
+      { key: item.area.id, name: item.area.name },
+    ]);
+
+    const labels = countedBy(inScopeNow, (item) =>
+      item.labels.map((label) => ({ key: label.toLowerCase(), name: label })),
+    );
+
+    // A narrowing whose area or label went falls away by itself
+    const area = areas.some((each) => each.key === this.#area)
+      ? this.#area
+      : null;
+
+    const label = labels.some((each) => each.key === this.#label)
+      ? this.#label
+      : null;
+
+    const inView = inScopeNow.filter(
+      (item) =>
+        (area === null || item.area.id === area) &&
+        (label === null ||
+          item.labels.some((each) => each.toLowerCase() === label)),
+    );
 
     // Crossover under Work is folded away on its own, out of its section
     const shown = inView.filter((item) => !aside(item, scope));
@@ -1927,6 +2072,7 @@ export class UpkeepAttention extends LitElement {
                 "The first collection is queued. Items show here once a worker sends them.",
               )
             : html`
+                ${this.#filters(areas, area, labels, label)}
                 ${
                   pinned.length === 0
                     ? nothing

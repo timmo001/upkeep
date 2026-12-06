@@ -376,6 +376,7 @@ test("what others in a stack wait on comes first, then the priority repositories
       changedAt,
       hidden: false,
       note: null,
+      area: { id: `repo:${repo}`, name: repo },
     }) satisfies Domain.AttentionItem;
 
   const input: CatchUpInput = {

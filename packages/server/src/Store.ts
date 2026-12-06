@@ -4868,6 +4868,21 @@ export class Store extends Context.Service<
         SELECT * FROM attention_items ORDER BY changed_at DESC
       `.pipe(Effect.flatMap(decodeAttention));
 
+      // Catch up's areas, so each item is tagged and narrowed by the same
+      const [rulesRow] = yield* decodeRules(
+        yield* sql`SELECT rules FROM catch_up_rules WHERE id = 1`,
+      );
+
+      const areas = CatchUp.areasOf(
+        rulesRow?.rules ?? null,
+        (yield* sql<{ repo: string }>`SELECT repo FROM repos`).map(
+          (row) => row.repo,
+        ),
+        yield* sql<{ repo: string; consumer: string }>`
+          SELECT repo, consumer FROM repo_consumers
+        `,
+      );
+
       const notes = new Map(
         (yield* sql`SELECT * FROM attention_notes`.pipe(
           Effect.flatMap(decodeAttentionNotes),
@@ -4911,6 +4926,7 @@ export class Store extends Context.Service<
           changedAt,
           hidden,
           note,
+          area: Attention.areaOf(found, areas),
         };
       });
 

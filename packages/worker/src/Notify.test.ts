@@ -96,6 +96,7 @@ const item = (
   changedAt: 1,
   hidden: false,
   note: null,
+  area: { id: "repo:octo/app", name: "app" },
   ...fields,
 });
 

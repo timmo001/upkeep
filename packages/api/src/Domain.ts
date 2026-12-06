@@ -2531,6 +2531,15 @@ export const AttentionItem = Schema.Struct({
   hidden: Schema.Boolean,
   /** The context agent's note, or null before its first. */
   note: Schema.NullOr(AttentionNote),
+  /**
+   * The Catch up area it falls in, as the page tags and narrows by it, or
+   * its repository's own when none takes it. Missing from older servers.
+   */
+  area: Schema.Struct({ id: Schema.String, name: Schema.String }).pipe(
+    Schema.withDecodingDefaultKey(
+      Effect.succeed({ id: "other", name: "Other" }),
+    ),
+  ),
 });
 
 export interface AttentionItem extends Schema.Schema.Type<

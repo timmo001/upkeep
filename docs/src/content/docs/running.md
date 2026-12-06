@@ -1799,6 +1799,14 @@ Blocked, On Hold and Future last. Each item shows its
 status and type labels, and the latest release of each repository with
 something on the page is folded away under **Latest releases**.
 
+Each row reads like GitHub's own lists: its state icon in GitHub's colours,
+the title, who opened it and when, its review and checks, its labels in their
+GitHub colours, and its comment count. Each item also carries its Catch up
+area: the first of the `catchUp.areas` it falls in, by repository and label
+(an area with only labels takes an item with one of them anywhere), or else
+its repository's own. A row of areas over the sections narrows the page to
+one, and the **Label** menu to the items carrying a label.
+
 Items that belong to one piece of work form a group. The job reads how they
 tie together on GitHub (stacked pull requests, the issues a pull request
 closes, parents, sub-issues and blockers) and the server forms a group from

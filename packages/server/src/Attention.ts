@@ -95,6 +95,38 @@ export const sectionOf = (
   return quiet && item.noted !== true ? "stale" : "waiting";
 };
 
+/**
+ * The Catch up area an item falls in, the settings' areas first. An area
+ * with repositories takes an item in one of them, narrowed by its labels when
+ * it has any; one with only labels, such as an area across a whole
+ * organisation, takes an item carrying one. An item none takes falls in its
+ * repository's own area, named after it.
+ */
+export const areaOf = (
+  item: Pick<Domain.AttentionFound, "repo" | "labels">,
+  areas: ReadonlyArray<Domain.CatchUpArea>,
+): { readonly id: string; readonly name: string } => {
+  const repo = item.repo.toLowerCase();
+  const labels = new Set(item.labels.map((label) => label.toLowerCase()));
+
+  const area = areas.find((each) => {
+    const labelled = each.labels.some((label) =>
+      labels.has(label.toLowerCase()),
+    );
+
+    if (each.repos.length === 0) return labelled;
+
+    return (
+      each.repos.some((name) => name.toLowerCase() === repo) &&
+      (each.labels.length === 0 || labelled)
+    );
+  });
+
+  return area === undefined
+    ? { id: `repo:${repo}`, name: item.repo.split("/").at(-1) ?? item.repo }
+    : { id: area.id, name: area.name };
+};
+
 /** A piece of work GitHub's links make of some items, and what to call it. */
 export interface Work {
   readonly urls: ReadonlyArray<string>;
