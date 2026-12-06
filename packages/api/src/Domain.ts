@@ -2460,6 +2460,14 @@ export const AttentionFound = Schema.Struct({
   priority: Schema.NullOr(Schema.Int).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
+  /**
+   * Its repository's name as the worker's `names` list gives it, such as
+   * `Frontend`, which its agent's workspace takes too; null when the list
+   * doesn't name it.
+   */
+  workspace: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
   /** What GitHub's lists show of it; null for a notification. */
   github: Schema.NullOr(AttentionGitHub).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),

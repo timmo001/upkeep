@@ -594,7 +594,9 @@ lists. Give the command's full path when the worker runs as a service. A
 name set by hand always stays; clear it and the worker's name shows again.
 An agent the worker opens for a repository, from the Attention, Releases or
 Skills page, gets the same name, and one from the Attention or Releases page
-starts in the object's `path` when it has one.
+starts in the object's `path` when it has one. The `attention` job sends each
+item with its repository's name from the list too, tracked or not, which the
+Attention page's rows show it by.
 
 ## Runs
 
@@ -1808,26 +1810,34 @@ Blocked, On Hold and Future last. Each item shows its
 status and type labels, and the latest release of each repository with
 something on the page is folded away under **Latest releases**.
 
-Each row reads like GitHub's own lists: its state icon in GitHub's colours,
-the title, who opened it and when, its review and checks, its labels in their
-GitHub colours, and its comment count. Each item also carries its Catch up
-area: the first of the `catchUp.areas` it falls in, by repository and label
-(an area with only labels takes an item with one of them anywhere), or else
-its repository's own. The **Area** and **Label** pickers over the sections,
-each searchable, narrow the page to one area or to the items carrying a
-label.
+Each row reads like GitHub's own lists, compacted to two lines and the
+agent's note:
 
-Items that belong to one piece of work form a group. The job reads how they
-tie together on GitHub (stacked pull requests, the issues a pull request
-closes, parents, sub-issues and blockers) and the server forms a group from
-each set. You can also move an item into a group of your own from its Group
-menu, which GitHub's links then leave alone. A group doesn't move its items:
-each stays in its own section, in that section's order, with the group's name
-on it, so a group's quiet items never sit among the urgent ones. The groups
-themselves are folded away under **Groups**, where each one's menu adds an
-outside wait, such as a release next month, or renames it. Set a group's
-focus to **Today** to pin its items at the top, or **Parked** to fold them
-away.
+- **The first line:** its state icon in GitHub's colours, the title, and a
+  row of tags: Upkeep's signals, then its labels in their GitHub colours. The
+  first three show, then `+N`, whose tooltip names the rest and which shows
+  them all on the row when pressed. Its checks and comment count sit at the
+  end.
+- **The second line:** its number, its repository by name, who opened it and
+  when, and a review that's approved or asks for changes. The name is the one
+  the worker's [`names`](#names) list gives the repository, as an agent's
+  workspace takes, or the name it's tracked by, or its own name tidied, such
+  as Core. The full `owner/name` is in its tooltip, and a tracked one links
+  to its page.
+- **The note:** the context agent's note (below) on one line, all of it in
+  its tooltip.
+- **Actions:** they show when you hover over a row, or move into it with the
+  keyboard: **Start agent**, and a menu with Mark read, Hide, Start agent and
+  Tell the agent, each saying what it does. A screen without hover shows only
+  the menu.
+
+Each item also carries its Catch up area: the first of the `catchUp.areas` it
+falls in, by repository and label (an area with only labels takes an item
+with one of them anywhere), or else its repository's own. A row shows it
+only when it's more than the repository's name again, such as Marketplace on
+a Frontend pull request. The **Area** and **Label** pickers over the
+sections, each searchable, narrow the page to one area or to the items
+carrying a label.
 
 Each run sends the full set, and the server only logs what moved since the
 last one. What closed or no longer involves you is folded away under **Gone**
@@ -1837,15 +1847,13 @@ until then, the button is disabled and says how long is left. Notifications and 
 are read conditionally, so a quiet run costs little.
 
 The `attention-context` job runs an agent over the page every three hours,
-and only on what changed since its last look: items in the urgent sections,
-or in a group pinned for Today, whose note is missing or older than their last
-change. It reads each item's description and latest comments and writes a
-one-line note on where it stands. A note with a recheck date, such as a wait
-for next month's release, keeps the item out of Going stale until then, or
-until the item changes. When an item in a group closes, it writes a follow-up
-on the group, such as an issue to close now. It may suggest a group for an
-item, which you accept or dismiss. Each item's and group's **Comment** tells
-the agent something, which queues a run; its answer shows under your comment,
+and only on what changed since its last look: items in the urgent sections
+whose note is missing or older than their last change. It reads each item's
+description and latest comments and writes a one-line note on where it
+stands. A note with a recheck date, such as a wait for next month's release,
+keeps the item out of Going stale until then, or until the item changes. An
+item's **Tell the agent** tells the agent something, which queues a run; its
+answer shows under your comment,
 and a standing instruction becomes one of the **Agent rules**, which every
 run follows. The rules are [notes](#notes) for the attention agent, so you
 add, edit or delete them there too.
@@ -1860,19 +1868,18 @@ you. A write-up that says a maintainer's call comes first moves the pull
 request to Needs a decision. A new commit asks for a fresh one; comments
 don't.
 
-**Start agent** on an item or a group opens an agent on it, with an optional
-prompt, in a repository you pick: the ones its items are on are suggested
-first, Upkeep is always there to move or sort issues from, and every other
+**Start agent** on an item opens an agent on it, with an optional prompt, in
+a repository you pick: its own is suggested first, Upkeep is always there to
+move or sort issues from, and every other
 tracked repository follows. It starts on the worker used last in that
 browser, with the others that can offered in the menu. The worker writes a
 brief of where it stands: its signals and description, unresolved review
 threads with their file and line, failing checks with the end of their logs,
-the issues it closes, the rest of its group, the context agent's notes,
-outside waits and your comments. It then runs its `attention.launch` command
-in the repository's checkout, which opens the agent with the brief. Until it
-has, the item shows how it's going: waiting for the worker, starting, then
-started or why it couldn't, with a link to the run. Each group card also
-folds down to its heading, remembered in that browser.
+the issues it closes, the context agent's notes and your comments. It then
+runs its `attention.launch` command in the repository's checkout, which opens
+the agent with the brief. Until it has, the item shows how it's going:
+waiting for the worker, starting, then started or why it couldn't, with a
+link to the run.
 
 The `attention` section of the worker's config file sets the rest. `searches`
 are extra GitHub searches, with `{since}` replaced by the date `staleDays`

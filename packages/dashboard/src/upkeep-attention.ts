@@ -2,13 +2,11 @@
  * `upkeep-attention`: what needs you on GitHub, in place of a daily brief.
  * Pull requests and issues by section, each in its own section's order:
  * what needs you, the review queue, what's blocked, what's going stale and
- * what waits on others, with the rest folded away under Watching. Groups of
- * work, from GitHub's links or made by hand, don't move their items: each
- * item names its group, and the groups' panels, with what each waits on
- * outside GitHub, fold away under Groups. A group pinned for Today shows its
- * items at the top instead, and a parked one folds them away. A filter splits
- * work from personal, defaulting by whether it's work time. Opening the page
- * notes the visit and queues a collection when the last one is old.
+ * what waits on others, with the rest folded away under Watching. Each row
+ * is compact: the title and a row of tags, a line of where and who, and the
+ * agent's note, with its actions showing on hover. A filter splits work from
+ * personal, defaulting by whether it's work time. Opening the page notes the
+ * visit and queues a collection when the last one is old.
  */
 import { Domain } from "@upkeep/api";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
@@ -19,12 +17,10 @@ import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
-import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import type {
   TableColumn,
   TableRow,
 } from "@timmo001/groundwork-ui/gw-table.ts";
-import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
 import { ref } from "lit/directives/ref.js";
@@ -32,7 +28,6 @@ import { always, AtomController, registry } from "./AtomController.ts";
 import { plural } from "./entries.ts";
 import { firstMachine, hereOf, machinesFor, pickMachine } from "./machines.ts";
 import {
-  phArchive,
   phArrowClockwise,
   phArrowsLeftRight,
   phBookBookmark,
@@ -40,26 +35,18 @@ import {
   phChatCircle,
   phCheck,
   phCheckCircle,
-  phClock,
   phDotsThreeVertical,
   phEnvelopeOpen,
   phEye,
   phEyeSlash,
-  phFolder,
-  phFolderMinus,
-  phFolderPlus,
-  phPencilSimple,
-  phPushPin,
   phRobot,
+  phRocketLaunch,
   phSquaresFour,
-  phTrash,
   phUser,
   phWarningCircle,
-  phX,
 } from "./icons.ts";
 import {
   chosen,
-  drawn,
   empty,
   externalLink,
   icon,
@@ -83,33 +70,26 @@ import {
 } from "./octicons.ts";
 import { type CellContent, type CellSize, cell } from "./upkeep-cell.ts";
 import {
-  addWait,
   agents,
   attention,
   commentAttention,
-  createGroup,
-  deleteGroup,
   here,
   hideAttention,
   jobs,
-  linkAttention,
   markNotificationRead,
   openAttention,
   releaseHref,
   releasesHref,
   releasesPage,
-  removeWait,
   repos,
   runHref,
   runs,
   startAgent,
-  updateGroup,
 } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
-import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/gw-section.ts";
@@ -128,36 +108,8 @@ const scopes: ReadonlyArray<{
   { value: "all", label: "All", icon: phSquaresFour },
 ];
 
-/** Where groups were kept folded before each panel kept its own state. */
-const collapsedKey = "upkeep.attention.collapsed";
-
-/** Where a group's panel keeps whether it's open. */
-const groupKey = (id: string) => `upkeep.attention.group.${id}`;
-
 /** Where a folded section's panel keeps whether it's open. */
 const sectionKey = (id: string) => `upkeep.attention.section.${id}`;
-
-const decodeCollapsed = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Array(Schema.String)),
-);
-
-/** Moves the groups folded under the old shared key to their own keys, once. */
-const migrateCollapsed = () => {
-  const old = localStorage.getItem(collapsedKey);
-
-  if (old === null) return;
-
-  const store = getStorage();
-
-  for (const id of Option.getOrElse(
-    decodeCollapsed(old),
-    (): ReadonlyArray<string> => [],
-  )) {
-    store.set(groupKey(id), false);
-  }
-
-  localStorage.removeItem(collapsedKey);
-};
 
 const isScope = (value: string): value is Scope =>
   scopes.some((scope) => scope.value === value);
@@ -248,47 +200,19 @@ const tones: Record<Domain.SignalKind, string> = {
   reviewable: "accent",
 };
 
-const focuses: ReadonlyArray<{
-  readonly value: Domain.AttentionFocus;
-  readonly label: string;
-  readonly description: string;
-  readonly icon: string;
-}> = [
-  {
-    value: "today",
-    label: "Today",
-    description: "Pinned at the top",
-    icon: phPushPin,
-  },
-  {
-    value: "watching",
-    label: "Watching",
-    description: "In the section of its most urgent item",
-    icon: phEye,
-  },
-  {
-    value: "parked",
-    label: "Parked",
-    description: "Folded away at the end",
-    icon: phArchive,
-  },
-];
+/** How many of a row's tags show before the rest fold under `+N`. */
+const shownTags = 3;
 
-const isFocus = (value: string): value is Domain.AttentionFocus =>
-  focuses.some((focus) => focus.value === value);
-
-/** Sections from most to least urgent, which a group takes the first of. */
-const urgency: ReadonlyArray<Domain.AttentionSection> = [
-  "needs-you",
-  "approve",
-  "decide",
-  "review",
-  "blocked",
-  "stale",
-  "waiting",
-  "backlog",
-  "watching",
-];
+/**
+ * A repository's last part as a name, for one your list doesn't name, such
+ * as `Core` for `home-assistant/core`.
+ */
+const tidyName = (repo: string) =>
+  (repo.split("/").at(-1) ?? repo)
+    .split(/[-_]/)
+    .filter((word) => word !== "")
+    .map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`)
+    .join(" ");
 
 /** A table column's cell, drawn from the row's own record by its ID. */
 const drawFrom =
@@ -360,13 +284,6 @@ const changeTable = (
     }))}
   ></gw-table>`;
 };
-
-/** A group with the items it shows now, and the section it sits in. */
-interface Block {
-  readonly group: Domain.AttentionGroup;
-  readonly items: ReadonlyArray<Domain.AttentionItem>;
-  readonly section: Domain.AttentionSection;
-}
 
 /** Where an item's status label puts it: most pressing first, none mid-way. */
 const statusRank = (item: Domain.AttentionItem) => {
@@ -488,12 +405,6 @@ const checksIcons = {
   pending: octDotFill,
 } as const;
 
-/** What an agent starts on: an item, by its URL, or a group. */
-type About = { readonly url: string } | { readonly group: string };
-
-const key = (about: About) =>
-  "url" in about ? `url:${about.url}` : `group:${about.group}`;
-
 /**
  * Upkeep's own repository, always offered as a place to start an agent, so
  * it can move or sort issues with Upkeep's tools at hand.
@@ -522,14 +433,130 @@ export class UpkeepAttention extends LitElement {
         list-style: none;
       }
 
-      /* Rows read like GitHub's pull request and issue lists: its state
-         icon, the title, a line of who and when, then the labels, with the
-         comment count at the end */
+      /* Rows read like GitHub's pull request and issue lists, compacted:
+         the state icon, the title and its tags with checks and comments at
+         the end, a line of where and who with the actions at the end, then
+         the agent's note */
       .items li {
         display: grid;
-        grid-template-columns: auto 1fr auto;
-        gap: var(--gw-space-1) var(--gw-space-2);
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-areas:
+          "state head stats"
+          "state meta actions"
+          "state extra extra";
+        gap: 2px var(--gw-space-2);
+        align-items: center;
         padding: var(--gw-space-2) 0;
+      }
+
+      .items li > .state {
+        grid-area: state;
+        align-self: start;
+      }
+
+      .head {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-1) var(--gw-space-2);
+        align-items: center;
+        grid-area: head;
+        min-width: 0;
+      }
+
+      .stats {
+        display: inline-flex;
+        gap: var(--gw-space-2);
+        align-items: center;
+        grid-area: stats;
+        justify-self: end;
+        font-size: var(--gw-font-size-s);
+      }
+
+      .items li > .meta {
+        grid-area: meta;
+        min-width: 0;
+      }
+
+      .items li > .actions {
+        display: flex;
+        flex-wrap: nowrap;
+        gap: var(--gw-space-1);
+        align-items: center;
+        grid-area: actions;
+        justify-self: end;
+      }
+
+      .extra {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        grid-area: extra;
+        min-width: 0;
+      }
+
+      .extra:empty {
+        display: none;
+      }
+
+      /* Actions wait for a hover, or for keyboard focus inside the row, so
+         a list of rows stays quiet; a screen without hover always shows the
+         one button that holds them */
+      @media (hover: hover) {
+        .items li > .actions {
+          opacity: 0;
+          transition: opacity 120ms ease-out;
+        }
+
+        .items li:hover > .actions,
+        .items li:focus-within > .actions {
+          opacity: 1;
+        }
+      }
+
+      /* Without hover the Start agent picker opens from the row's menu, so
+         it stays out of sight but in place */
+      @media (hover: none) {
+        .start {
+          position: absolute;
+          width: 1px;
+          height: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+        }
+      }
+
+      /* The agent's note on one line, all of it in its tooltip */
+      .note {
+        display: flex;
+        gap: var(--gw-space-1);
+        align-items: center;
+        margin: 0;
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-s);
+      }
+
+      .note-text {
+        overflow: hidden;
+        min-width: 0;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .more-tags {
+        padding: 0 7px;
+        border: 1px solid var(--gw-color-border);
+        border-radius: 2em;
+        background: none;
+        color: var(--gw-color-text-secondary);
+        font: inherit;
+        font-size: 12px;
+        line-height: 18px;
+        cursor: pointer;
+      }
+
+      .more-tags:hover,
+      .more-tags:focus-visible {
+        color: var(--gw-color-text-strong);
       }
 
       .items li + li {
@@ -645,10 +672,7 @@ export class UpkeepAttention extends LitElement {
         display: inline-flex;
         gap: var(--gw-space-1);
         align-items: center;
-        align-self: start;
-        margin-top: 0.2em;
         color: var(--gw-color-text-secondary);
-        font-size: var(--gw-font-size-s);
       }
 
       /* The unreleased changes' row links cover their rows, which only a
@@ -659,13 +683,6 @@ export class UpkeepAttention extends LitElement {
 
       gw-table {
         --gw-table-max-height: 24rem;
-      }
-
-      .body {
-        display: flex;
-        flex-direction: column;
-        gap: var(--gw-space-1);
-        min-width: 0;
       }
 
       .meta {
@@ -679,16 +696,6 @@ export class UpkeepAttention extends LitElement {
         margin: 0;
         color: var(--gw-color-text-secondary);
         font-size: var(--gw-font-size-s);
-      }
-
-      .gone {
-        text-decoration: line-through;
-      }
-
-      .actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--gw-space-1);
       }
 
       .context {
@@ -727,14 +734,6 @@ export class UpkeepAttention extends LitElement {
         color: var(--gw-color-text-secondary);
       }
 
-      .waits li {
-        display: flex;
-        gap: var(--gw-space-2);
-        align-items: center;
-        color: var(--gw-color-text-secondary);
-        font-size: var(--gw-font-size-s);
-      }
-
       /* The scope and Collect controls drop below the title when they don't
          fit beside it, rather than squeezing it */
       gw-page-header {
@@ -758,8 +757,8 @@ export class UpkeepAttention extends LitElement {
   /** The label the page is narrowed to, in lower case, or any label. */
   #label: string | null = null;
 
-  /** Every group, for each item's Group menu. */
-  #groups: ReadonlyArray<Domain.AttentionGroup> = [];
+  /** The rows whose tags are all showing, opened with their `+N`, by URL. */
+  readonly #expanded = new Set<string>();
 
   /** Your latest comments, shown on what each is about. */
   #comments: ReadonlyArray<Domain.AttentionComment> = [];
@@ -845,8 +844,8 @@ export class UpkeepAttention extends LitElement {
     { readonly before: string | null; readonly at: number }
   >();
 
-  /** The agent starts on an item or a group, newest first. */
-  #startsOn(about: About) {
+  /** The agent starts on an item, newest first. */
+  #startsOn(url: string) {
     const result = this.#commands.value;
 
     if (!AsyncResult.isSuccess(result)) return [];
@@ -854,40 +853,47 @@ export class UpkeepAttention extends LitElement {
     return result.value.filter((each) => {
       const command = each.command;
 
-      if (command?.kind !== "start-agent") return false;
-
-      return "url" in about
-        ? command.url === about.url && command.group === null
-        : command.group === about.group;
+      return command?.kind === "start-agent" && command.url === url;
     });
   }
 
+  /** The tracked repositories, or none before they've loaded. */
+  #tracked() {
+    return AsyncResult.isSuccess(this.#repos.value)
+      ? this.#repos.value.value
+      : [];
+  }
+
   /**
-   * Where an agent can start, for an item or a group: the repositories it's
-   * on first, as suggested, then Upkeep, to move or sort issues from, then
-   * every other tracked repository.
+   * What a row calls its repository: your list's name for it, the name or
+   * title it's tracked by, or its own name tidied.
    */
-  #places(about: About) {
+  #workspaceOf(item: Domain.AttentionItem) {
+    const tracked = this.#tracked().find(
+      (each) => each.repo.toLowerCase() === item.repo.toLowerCase(),
+    );
+
+    return (
+      item.workspace ?? tracked?.name ?? tracked?.title ?? tidyName(item.repo)
+    );
+  }
+
+  /**
+   * Where an agent can start on an item: its repository first, as
+   * suggested, then Upkeep, to move or sort issues from, then every other
+   * tracked repository.
+   */
+  #places(url: string) {
     const page = this.#attention.value;
     const items = AsyncResult.isSuccess(page) ? page.value.items : [];
 
-    const urls =
-      "url" in about
-        ? [about.url]
-        : (this.#groups
-            .find((group) => group.id === about.group)
-            ?.items.flatMap((link) => (link.suggested ? [] : [link.url])) ??
-          []);
-
     const suggested = [
       ...new Set(
-        items.flatMap((item) => (urls.includes(item.url) ? [item.repo] : [])),
+        items.flatMap((item) => (item.url === url ? [item.repo] : [])),
       ),
     ];
 
-    const tracked = AsyncResult.isSuccess(this.#repos.value)
-      ? this.#repos.value.value
-      : [];
+    const tracked = this.#tracked();
 
     const nameOf = (repo: string) => {
       const found = tracked.find(
@@ -928,29 +934,39 @@ export class UpkeepAttention extends LitElement {
   }
 
   /**
-   * Start an agent on an item or a group: a menu of where to start it, the
-   * item's own repository suggested first, then a prompt for what to ask it,
-   * which can be left empty for a look at where it stands. It starts on the
-   * worker used last here, with the others offered under the places.
+   * The workers that can open an agent, and the one an agent starts on: one
+   * switched to on this visit, then this machine, then the rest.
    */
-  #startMenu(about: About) {
+  #launchers() {
     const result = this.#agents.value;
 
     const workers = AsyncResult.isSuccess(result)
       ? machinesFor(result.value, "launch")
       : [];
 
-    // One switched to on this visit wins, then this machine and the rest
     const worker =
       workers.find((each) => each === this.#worker) ??
       firstMachine(workers, hereOf(this.#here.value));
 
+    return { workers, worker };
+  }
+
+  /**
+   * Start an agent on an item: a searchable picker of where to start it,
+   * the item's own repository suggested first, then a prompt for what to ask
+   * it, which can be left empty for a look at where it stands. It starts on
+   * the worker used last here, with the others offered under the places.
+   * The row's menu opens it too, which is how a phone reaches it.
+   */
+  #startPicker(url: string) {
+    const { workers, worker } = this.#launchers();
+
     if (worker === undefined) return nothing;
 
-    const [latest] = this.#startsOn(about);
+    const [latest] = this.#startsOn(url);
 
     const busy =
-      this.#starting.has(key(about)) ||
+      this.#starting.has(url) ||
       latest?.state === "queued" ||
       latest?.state === "running";
 
@@ -961,14 +977,14 @@ export class UpkeepAttention extends LitElement {
         "What to ask it, or leave empty for where it stands",
         "",
         (text) => {
-          this.#starting.set(key(about), {
+          this.#starting.set(url, {
             before: latest?.id ?? null,
             at: Date.now(),
           });
           registry.set(startAgent, {
             worker,
-            url: "url" in about ? about.url : null,
-            group: "group" in about ? about.group : null,
+            url,
+            group: null,
             repo,
             prompt: text === "" ? null : text,
           });
@@ -978,14 +994,14 @@ export class UpkeepAttention extends LitElement {
       this.#optional = true;
     };
 
-    const places = this.#places(about);
+    const places = this.#places(url);
 
-    // A searchable picker of where to start, as the repositories run long;
-    // it acts on a pick, so it goes back to empty after each
+    // It acts on a pick, so it goes back to empty after each
     return html`<gw-select
-      class="action-picker"
+      class="action-picker start"
       size="small"
       label=${workers.length > 1 ? `Start agent on ${worker}` : "Start agent"}
+      title=${`Open a coding agent on ${worker} with where this stands, in the repository you pick`}
       inline-label
       placeholder="in…"
       search="always"
@@ -1029,13 +1045,13 @@ export class UpkeepAttention extends LitElement {
   }
 
   /**
-   * How the latest agent start on an item or a group is going: on its way
-   * to a worker, waiting for one, starting, started or failed, with its run.
-   * A finished one shows for a few minutes.
+   * How the latest agent start on an item is going: on its way to a worker,
+   * waiting for one, starting, started or failed, with its run. A finished
+   * one shows for a few minutes.
    */
-  #startStatus(about: About) {
-    const [latest] = this.#startsOn(about);
-    const pending = this.#starting.get(key(about));
+  #startStatus(url: string) {
+    const [latest] = this.#startsOn(url);
+    const pending = this.#starting.get(url);
 
     // The server has answered once a newer run than the one before shows; a
     // request that never got there stops waiting after a while
@@ -1044,10 +1060,10 @@ export class UpkeepAttention extends LitElement {
       ((latest !== undefined && latest.id !== pending.before) ||
         Date.now() - pending.at > pendingFor)
     ) {
-      this.#starting.delete(key(about));
+      this.#starting.delete(url);
     }
 
-    if (this.#starting.has(key(about))) {
+    if (this.#starting.has(url)) {
       return html`<p class="context">
         <gw-spinner size="small" label="Starting"></gw-spinner>
         <span>Asking for an agent…</span>
@@ -1128,222 +1144,8 @@ export class UpkeepAttention extends LitElement {
     </gw-popover>`;
   }
 
-  /** An item's Group menu: move it into a group, a new one, or out. */
-  #groupMenu(item: Domain.AttentionItem) {
-    const current = this.#groups.find((group) =>
-      group.items.some((link) => link.url === item.url && !link.suggested),
-    );
-
-    const byYou = current?.items.some(
-      (link) => link.url === item.url && link.source !== "github",
-    );
-
-    // A searchable picker of the groups, as they run long; it shows the one
-    // the item is in, and goes back to it once a pick is acted on
-    return html`<gw-select
-      class="action-picker"
-      size="small"
-      label="Group"
-      inline-label
-      placeholder="None"
-      search="always"
-      search-label="Search groups"
-      .value=${current?.id ?? ""}
-      .options=${[
-        ...this.#groups
-          .toSorted((a, b) => a.name.localeCompare(b.name))
-          .map((group) => ({
-            value: group.id,
-            label: group.name,
-            icon: phFolder,
-            group: "Groups",
-          })),
-        {
-          value: "new",
-          label: "New group",
-          icon: phFolderPlus,
-          group: "Change",
-        },
-        ...(byYou === true
-          ? [
-              {
-                value: "none",
-                label: "Out of this group",
-                icon: phFolderMinus,
-                group: "Change",
-              },
-            ]
-          : []),
-      ]}
-      @change=${(event: Event) => {
-        const select =
-          event.currentTarget instanceof GwSelect
-            ? event.currentTarget
-            : undefined;
-
-        const value = select?.value ?? "";
-
-        if (select !== undefined) select.value = current?.id ?? "";
-
-        if (value === "new") {
-          this.#ask(event, "New group", "Name", item.title, (name) =>
-            registry.set(createGroup, { name, items: [item.url] }),
-          );
-        } else if (value === "none") {
-          registry.set(linkAttention, { url: item.url, group: null });
-        } else if (value !== "" && value !== current?.id) {
-          registry.set(linkAttention, { url: item.url, group: value });
-        }
-      }}
-    ></gw-select>`;
-  }
-
-  /**
-   * A group as a panel that folds like the sections around it: its items,
-   * what it waits on, and its controls beside the heading.
-   */
-  #block(block: Block) {
-    const { group } = block;
-
-    const focus =
-      focuses.find((each) => each.value === group.focus) ?? focuses[1];
-
-    return html`<gw-expansion
-      heading=${group.name}
-      description=${`${group.source === "github" ? "Linked on GitHub" : "Grouped by you"}, ${plural(block.items.length, "item")}`}
-      open
-      storage-key=${groupKey(group.id)}
-      .draw=${drawn(() => this.#blockBody(block))}
-    >
-      <span slot="actions">${this.#startMenu({ group: group.id })}</span>
-      <gw-menu-button
-        slot="actions"
-        size="small"
-        appearance="plain"
-        heading="Focus"
-        icon=${focus?.icon ?? phEye}
-        label=${focus?.label ?? ""}
-        .items=${focuses.map((each) => ({
-          value: each.value,
-          label: each.label,
-          description: each.description,
-          icon: each.icon,
-          checked: each.value === group.focus,
-        }))}
-        @select=${(event: Event) => {
-          const value = chosen(event);
-
-          if (isFocus(value)) {
-            registry.set(updateGroup, { id: group.id, focus: value });
-          }
-        }}
-      ></gw-menu-button>
-      <gw-menu-button
-        slot="actions"
-        size="small"
-        appearance="plain"
-        labels="hide"
-        icon=${phDotsThreeVertical}
-        label="More"
-        .items=${[
-          {
-            value: "wait",
-            label: "Add an outside wait",
-            icon: phClock,
-          },
-          {
-            value: "comment",
-            label: "Tell the agent",
-            icon: phChatCircle,
-          },
-          { value: "rename", label: "Rename", icon: phPencilSimple },
-          ...(group.source === "github"
-            ? []
-            : [
-                {
-                  value: "remove",
-                  label: "Remove group",
-                  icon: phTrash,
-                },
-              ]),
-        ]}
-        @select=${(event: Event) => {
-          const value = chosen(event);
-
-          if (value === "wait") {
-            this.#ask(event, "Waiting on", "What, and when", "", (text) =>
-              registry.set(addWait, { group: group.id, text }),
-            );
-          } else if (value === "comment") {
-            this.#ask(
-              event,
-              "Tell the agent",
-              "Such as: close the tracking issue once these land",
-              "",
-              (text) =>
-                registry.set(commentAttention, { group: group.id, text }),
-            );
-          } else if (value === "rename") {
-            this.#ask(event, "Rename group", "Name", group.name, (name) =>
-              registry.set(updateGroup, { id: group.id, name }),
-            );
-          } else if (value === "remove") {
-            registry.set(deleteGroup, group.id);
-          }
-        }}
-      ></gw-menu-button>
-    </gw-expansion>`;
-  }
-
-  /** What a group shows open: follow-up, comments, waits and items. */
-  #blockBody(block: Block) {
-    const { group } = block;
-
-    return html`<gw-stack gap="s">
-      ${this.#startStatus({ group: group.id })}
-      ${
-        group.followUp === null
-          ? nothing
-          : html`<p class="context">
-              ${icon(phRobot)}
-              <span>${group.followUp.text}</span>
-            </p>`
-      }
-      ${this.#commentLines((comment) => comment.group === group.id)}
-      ${
-        group.waits.length === 0
-          ? nothing
-          : html`<ul class="waits">
-              ${group.waits.map(
-                (wait) =>
-                  html`<li>
-                    ${icon(phClock)}
-                    <span
-                      >Waiting on
-                      ${wait.url === null ? wait.text : externalLink(wait.url, wait.text)}</span
-                    >
-                    <gw-button
-                      size="small"
-                      appearance="plain"
-                      variant="neutral"
-                      labels="hide"
-                      icon=${phX}
-                      label="Remove"
-                      @click=${() => registry.set(removeWait, wait.id)}
-                    ></gw-button>
-                  </li>`,
-              )}
-            </ul>`
-      }
-      <ul class="items">
-        ${block.items.map((item) => this.#item(item, true))}
-      </ul>
-    </gw-stack>`;
-  }
-
   override connectedCallback() {
     super.connectedCallback();
-    migrateCollapsed();
     registry.set(openAttention, undefined);
   }
 
@@ -1378,36 +1180,34 @@ export class UpkeepAttention extends LitElement {
   }
 
   /**
-   * What the context agent says about an item: its note, a group it suggests,
-   * and your comments with what it did about them.
+   * What the context agent says about an item, on one line clipped to the
+   * row with all of it on hover, the review write-up's longer read folded
+   * under it, then your comments with what it did about them.
    */
   #context(item: Domain.AttentionItem) {
     const { note } = item;
 
-    const suggested = this.#groups.find((group) =>
-      group.items.some((link) => link.url === item.url && link.suggested),
-    );
+    const recheck =
+      note?.recheckAt === null || note?.recheckAt === undefined
+        ? ""
+        : ` Recheck ${new Date(note.recheckAt).toLocaleDateString()}.`;
+
+    const old =
+      note === null || note.fingerprint === item.fingerprint
+        ? ""
+        : " (before its last change)";
 
     return html`
       ${
         note === null
           ? nothing
-          : html`<p class="context">
+          : html`<p class="note" title=${`${note.text}${recheck}${old}`}>
               ${icon(phRobot)}
-              <span
+              <span class="note-text"
                 >${note.text}${
-                  note.recheckAt === null
+                  recheck === "" && old === ""
                     ? nothing
-                    : html` <span class="pending"
-                        >Recheck
-                        ${new Date(note.recheckAt).toLocaleDateString()}</span
-                      >`
-                }${
-                  note.fingerprint === item.fingerprint
-                    ? nothing
-                    : html` <span class="pending"
-                        >(before its last change)</span
-                      >`
+                    : html`<span class="pending">${recheck}${old}</span>`
                 }</span
               >
             </p>`
@@ -1416,59 +1216,101 @@ export class UpkeepAttention extends LitElement {
         note?.detail === null || note?.detail === undefined
           ? nothing
           : html`<details class="detail">
-              <summary>More</summary>
+              <summary>Agent's read</summary>
               ${written(note.detail)}
             </details>`
-      }
-      ${
-        suggested === undefined
-          ? nothing
-          : html`<p class="context">
-              ${icon(phFolder)}
-              <span>The agent suggests ${suggested.name}</span>
-              <gw-button
-                size="small"
-                appearance="plain"
-                icon=${phCheck}
-                @click=${() =>
-                  registry.set(linkAttention, {
-                    url: item.url,
-                    group: suggested.id,
-                  })}
-                >Accept</gw-button
-              >
-              <gw-button
-                size="small"
-                appearance="plain"
-                variant="neutral"
-                icon=${phX}
-                @click=${() =>
-                  registry.set(linkAttention, { url: item.url, group: null })}
-                >Dismiss</gw-button
-              >
-            </p>`
       }
       ${this.#commentLines((comment) => comment.url === item.url)}
     `;
   }
 
-  /** A button asking for a comment for the agent, about an item or a group. */
-  #commentButton(about: About) {
-    return html`<gw-button
+  /**
+   * The row's actions behind one button, each saying what it does, so a
+   * phone shows that too: Mark read, Hide, Start agent and Tell the agent.
+   */
+  #menu(item: Domain.AttentionItem) {
+    const unread = item.notification?.unread === true;
+    const canStart = this.#launchers().worker !== undefined;
+
+    return html`<gw-menu-button
       size="small"
       appearance="plain"
-      variant="neutral"
-      icon=${phChatCircle}
-      @click=${(event: Event) =>
-        this.#ask(
-          event,
-          "Tell the agent",
-          "Such as: waiting on the December release",
-          "",
-          (text) => registry.set(commentAttention, { ...about, text }),
-        )}
-      >Comment</gw-button
-    >`;
+      labels="hide"
+      icon=${phDotsThreeVertical}
+      label="More actions"
+      title="Mark read, hide, start an agent or tell the agent"
+      .items=${[
+        ...(unread
+          ? [
+              {
+                value: "read",
+                label: "Mark read",
+                description:
+                  "Clear its GitHub notification; it stays on this page",
+                icon: phEnvelopeOpen,
+              },
+            ]
+          : []),
+        item.hidden
+          ? {
+              value: "hide",
+              label: "Show",
+              description: "Put it back in its section",
+              icon: phEye,
+            }
+          : {
+              value: "hide",
+              label: "Hide",
+              description: "Hide it until anything about it changes",
+              icon: phEyeSlash,
+            },
+        ...(canStart
+          ? [
+              {
+                value: "agent",
+                label: "Start agent",
+                description:
+                  "Open a coding agent with where it stands, in a repository you pick",
+                icon: phRocketLaunch,
+              },
+            ]
+          : []),
+        {
+          value: "comment",
+          label: "Tell the agent",
+          description:
+            "Give the context agent a note on it, such as what it waits on",
+          icon: phChatCircle,
+        },
+      ]}
+      @select=${(event: Event) => {
+        const value = chosen(event);
+
+        if (value === "read" && item.notification !== null) {
+          registry.set(markNotificationRead, item.notification.id);
+        } else if (value === "hide") {
+          registry.set(hideAttention, { url: item.url, hidden: !item.hidden });
+        } else if (value === "agent") {
+          // The row's own picker, which a phone keeps out of sight
+          const picker =
+            event.currentTarget instanceof Element
+              ? event.currentTarget
+                  .closest("li")
+                  ?.querySelector("gw-select.start")
+              : null;
+
+          if (picker instanceof GwSelect) picker.show();
+        } else if (value === "comment") {
+          this.#ask(
+            event,
+            "Tell the agent",
+            "Such as: waiting on the December release",
+            "",
+            (text) => registry.set(commentAttention, { url: item.url, text }),
+          );
+        }
+      }}
+    ></gw-menu-button>`;
   }
 
   /** Standing instructions the agent follows, yours or from your comments. */
@@ -1493,84 +1335,152 @@ export class UpkeepAttention extends LitElement {
     </gw-section>`;
   }
 
-  /** Its labels as GitHub draws them, in their own colours. */
-  #labels(item: Domain.AttentionItem) {
-    return item.labels.map(
-      (label) =>
-        html`<span
+  /**
+   * Upkeep's read of it, then its labels as GitHub draws them, on one row:
+   * the first few, then `+N` with the rest in its tooltip, which opens them
+   * all on the row when pressed, as a phone can't hover.
+   */
+  #tags(item: Domain.AttentionItem) {
+    const tags = [
+      ...item.signals.map((signal) => {
+        const name = `${Domain.signalLabel(signal.kind)}${
+          signal.detail === null ? "" : ` (${signal.detail})`
+        }`;
+
+        return {
+          name,
+          drawn: html`<gw-chip size="small" tone=${tones[signal.kind]}
+            >${name}</gw-chip
+          >`,
+        };
+      }),
+      ...item.labels.map((label) => ({
+        name: label,
+        drawn: html`<span
           class="label"
           style=${labelStyle(item.github?.labelColors[label] ?? plainLabel)}
           >${label}</span
         >`,
-    );
-  }
+      })),
+    ];
 
-  /** What Upkeep makes of it, beside GitHub's own labels. */
-  #signals(item: Domain.AttentionItem) {
-    return item.signals.map(
-      (signal) =>
-        html`<gw-chip size="xs" tone=${tones[signal.kind]}
-          >${Domain.signalLabel(signal.kind)}${
-            signal.detail === null ? nothing : html` (${signal.detail})`
-          }</gw-chip
-        >`,
-    );
+    if (tags.length === 0) return nothing;
+
+    const open = this.#expanded.has(item.url);
+    const rest = tags.slice(shownTags);
+
+    return html`<span class="tags">
+      ${(open ? tags : tags.slice(0, shownTags)).map((tag) => tag.drawn)}
+      ${
+        rest.length === 0
+          ? nothing
+          : html`<button
+              class="more-tags"
+              type="button"
+              title=${open ? "Show fewer" : rest.map((tag) => tag.name).join(", ")}
+              aria-expanded=${open ? "true" : "false"}
+              @click=${() => {
+                if (open) this.#expanded.delete(item.url);
+                else this.#expanded.add(item.url);
+
+                this.requestUpdate();
+              }}
+            >
+              ${open ? "Fewer" : `+${rest.length}`}
+            </button>`
+      }
+    </span>`;
   }
 
   /**
-   * The line under the title, as GitHub's lists write it: where it is, who
-   * opened it and when, when it was updated, and for a pull request its
-   * review and checks.
+   * The line under the title: its number, its repository by name, linking
+   * to the repository's page when tracked, its area when that says more,
+   * who opened it and when, and a review that's decided.
    */
   #meta(item: Domain.AttentionItem) {
     const { github } = item;
-
-    const where = html`${repoLink(item.repo, trackedOf(this.#repos.value))}${
-      item.number === null ? "" : `#${item.number}`
-    }`;
-
-    if (github === null) {
-      return html`<span>${where}</span><span>·</span
-        ><span>active ${time(item.activityAt)}</span>`;
-    }
+    const workspace = this.#workspaceOf(item);
 
     const review =
-      github.review === null ? undefined : reviewWords.get(github.review);
+      github?.review === "APPROVED" || github?.review === "CHANGES_REQUESTED"
+        ? reviewWords.get(github.review)
+        : undefined;
 
     const parts = [
-      html`${where}`,
-      item.author === null
-        ? html`opened ${time(github.createdAt)}`
-        : html`${
-            github.avatar === null
-              ? nothing
-              : html`<img
-                  class="avatar"
-                  src=${github.avatar}
-                  alt=""
-                  width="16"
-                  height="16"
-                  loading="lazy"
-                />`
-          }
-          ${item.author} opened ${time(github.createdAt)}`,
-      html`Updated ${time(item.updatedAt)}`,
-      ...(review === undefined ? [] : [html`${review}`]),
-      ...(github.checks === null || github.checks.total === 0
+      ...(item.number === null ? [] : [html`#${item.number}`]),
+      html`<span class="workspace" title=${item.repo}
+        >${repoLink(item.repo, trackedOf(this.#repos.value), workspace)}</span
+      >`,
+      // An area that's only its repository's own name again says nothing
+      ...(item.kind === "notification" ||
+      item.area.id === "other" ||
+      item.area.name.toLowerCase() === workspace.toLowerCase()
         ? []
         : [
-            html`<span class="checks ${checksTone(github.checks.state)}"
-              >${octicon(checksIcons[checksTone(github.checks.state)])}
-              ${github.checks.passed}/${github.checks.total}</span
+            html`<gw-chip size="small" tone="neutral" title="Area"
+              >${item.area.name}</gw-chip
             >`,
           ]),
+      this.#who(item),
+      ...(review === undefined ? [] : [html`${review}`]),
     ];
 
     return parts.flatMap((part, index) =>
       index === 0
         ? [html`<span>${part}</span>`]
-        : [html`<span>·</span>`, html`<span>${part}</span>`],
+        : [html`<span aria-hidden="true">·</span>`, html`<span>${part}</span>`],
     );
+  }
+
+  /** Who opened it and when, or for a notification when it was last active. */
+  #who(item: Domain.AttentionItem) {
+    const { github } = item;
+
+    if (github === null) return html`active ${time(item.activityAt)}`;
+
+    if (item.author === null) return html`opened ${time(github.createdAt)}`;
+
+    return html`${
+      github.avatar === null
+        ? nothing
+        : html`<img
+            class="avatar"
+            src=${github.avatar}
+            alt=""
+            width="16"
+            height="16"
+            loading="lazy"
+          />`
+    }
+    ${item.author} opened ${time(github.createdAt)}`;
+  }
+
+  /** Its checks and comment count, at the end of the title's line. */
+  #stats(item: Domain.AttentionItem) {
+    const checks = item.github?.checks ?? null;
+    const comments = item.github?.comments ?? 0;
+
+    return html`<span class="stats">
+      ${
+        checks === null || checks.total === 0
+          ? nothing
+          : html`<span
+              class="checks ${checksTone(checks.state)}"
+              title=${`${checks.passed} of ${checks.total} checks passed`}
+              >${octicon(checksIcons[checksTone(checks.state)])}
+              ${checks.passed}/${checks.total}</span
+            >`
+      }
+      ${
+        comments === 0
+          ? nothing
+          : html`<span
+              class="comments"
+              title=${`${comments} comment${comments === 1 ? "" : "s"}`}
+              >${octicon(octComment)} ${comments}</span
+            >`
+      }
+    </span>`;
   }
 
   /** The state icon GitHub shows for it, in GitHub's colour. */
@@ -1597,21 +1507,14 @@ export class UpkeepAttention extends LitElement {
   }
 
   /**
-   * An item as a row. Outside its group's own panel it names the group, so
-   * the link between them shows wherever the item sits.
+   * An item as a compact row: the title and its tags, with checks and
+   * comments at the end; the line of where and who, with the actions at the
+   * end on hover; then the agent's note, your comments and an agent start.
    */
-  #item(item: Domain.AttentionItem, inGroup = false) {
-    const group = inGroup
-      ? undefined
-      : this.#groups.find((each) =>
-          each.items.some((link) => link.url === item.url && !link.suggested),
-        );
-
-    const comments = item.github?.comments ?? 0;
-
+  #item(item: Domain.AttentionItem) {
     return html`<li>
       ${this.#state(item)}
-      <div class="body">
+      <div class="head">
         <a
           class="row-title"
           href=${item.url}
@@ -1619,71 +1522,16 @@ export class UpkeepAttention extends LitElement {
           rel="noopener noreferrer"
           >${item.title}</a
         >
-        <div class="meta">${this.#meta(item)}</div>
-        ${
-          item.kind === "notification"
-            ? nothing
-            : html`<div class="tags">
-                <gw-chip size="xs" tone="neutral" title="Area"
-                  >${item.area.name}</gw-chip
-                >
-                ${this.#labels(item)}
-                ${
-                  group === undefined
-                    ? nothing
-                    : html`<gw-chip
-                        size="xs"
-                        tone="neutral"
-                        title="In this group"
-                        >${icon(phFolder)} ${group.name}</gw-chip
-                      >`
-                }
-                ${this.#signals(item)}
-              </div>`
-        }
-        ${this.#context(item)} ${this.#startStatus({ url: item.url })}
-        <div class="actions">
-          ${
-            item.notification?.unread === true
-              ? html`<gw-button
-                  size="small"
-                  appearance="plain"
-                  variant="neutral"
-                  icon=${phEnvelopeOpen}
-                  @click=${() => {
-                    if (item.notification !== null) {
-                      registry.set(markNotificationRead, item.notification.id);
-                    }
-                  }}
-                  >Mark read</gw-button
-                >`
-              : nothing
-          }
-          <gw-button
-            size="small"
-            appearance="plain"
-            variant="neutral"
-            icon=${item.hidden ? phEye : phEyeSlash}
-            @click=${() =>
-              registry.set(hideAttention, {
-                url: item.url,
-                hidden: !item.hidden,
-              })}
-            >${item.hidden ? "Show" : "Hide"}</gw-button
-          >
-          ${this.#groupMenu(item)} ${this.#commentButton({ url: item.url })}
-          ${this.#startMenu({ url: item.url })}
-        </div>
+        ${this.#tags(item)}
       </div>
-      ${
-        comments === 0
-          ? html`<span></span>`
-          : html`<span
-              class="comments"
-              title=${`${comments} comment${comments === 1 ? "" : "s"}`}
-              >${octicon(octComment)} ${comments}</span
-            >`
-      }
+      ${this.#stats(item)}
+      <div class="meta">${this.#meta(item)}</div>
+      <div class="actions">
+        ${this.#startPicker(item.url)} ${this.#menu(item)}
+      </div>
+      <div class="extra">
+        ${this.#context(item)} ${this.#startStatus(item.url)}
+      </div>
     </li>`;
   }
 
@@ -1971,51 +1819,10 @@ export class UpkeepAttention extends LitElement {
       .filter((item) => item.hidden && inScope(item, scope))
       .toSorted((a, b) => b.activityAt - a.activityAt);
 
-    this.#groups = page.groups;
     this.#comments = page.comments;
 
-    const groupOf = new Map(
-      page.groups.flatMap((group) =>
-        group.items.flatMap((link) =>
-          link.suggested ? [] : [[link.url, group.id] as const],
-        ),
-      ),
-    );
-
-    const rank = (section: Domain.AttentionSection) => urgency.indexOf(section);
-
-    // Each group with what it shows now; one with nothing in scope stays out,
-    // unless it's new and empty, waiting for its first item
-    const blocks = page.groups.flatMap((group): Array<Block> => {
-      const items = shown
-        .filter((item) => groupOf.get(item.url) === group.id)
-        .toSorted(
-          (a, b) =>
-            rank(a.section) - rank(b.section) || b.activityAt - a.activityAt,
-        );
-
-      if (items.length === 0 && group.items.length > 0) return [];
-
-      return [{ group, items, section: items[0]?.section ?? "waiting" }];
-    });
-
-    const pinned = blocks.filter((block) => block.group.focus === "today");
-    const parked = blocks.filter((block) => block.group.focus === "parked");
-    const watched = blocks.filter((block) => block.group.focus === "watching");
-
-    // Today pins a group's items above the sections and Parked folds them
-    // away; every other item sits in its own section, in that section's
-    // order, so a group can't pull its quiet items in after its urgent one
-    const held = new Set(
-      [...pinned, ...parked].flatMap((block) =>
-        block.items.map((item) => item.url),
-      ),
-    );
-
     const of = (section: Domain.AttentionSection) =>
-      shown
-        .filter((item) => item.section === section && !held.has(item.url))
-        .toSorted(order(section));
+      shown.filter((item) => item.section === section).toSorted(order(section));
 
     const count = (section: Domain.AttentionSection) => of(section).length;
 
@@ -2088,20 +1895,6 @@ export class UpkeepAttention extends LitElement {
               )
             : html`
                 ${this.#filters(areas, area, labels, label)}
-                ${
-                  pinned.length === 0
-                    ? nothing
-                    : html`<gw-section
-                        heading="Today"
-                        count=${pinned.length}
-                        storage-key=${sectionKey("today")}
-                      >
-                        <gw-stack gap="s">
-                          <p class="description">Groups you set to today</p>
-                          ${pinned.map((block) => this.#block(block))}
-                        </gw-stack>
-                      </gw-section>`
-                }
                 ${sections.map((section) => {
                   const items = of(section.id);
 
@@ -2147,39 +1940,6 @@ export class UpkeepAttention extends LitElement {
                     </gw-stack>
                   </gw-section>`;
                 })}
-                ${
-                  watched.length === 0
-                    ? nothing
-                    : html`<gw-section
-                        heading="Groups"
-                        count=${watched.length}
-                        collapsed
-                        storage-key=${sectionKey("groups")}
-                      >
-                        <gw-stack gap="s">
-                          <p class="description">
-                            Linked work, for its waits, follow-ups, comments and
-                            focus. Each item also sits in its own section
-                          </p>
-                          ${watched.map((block) => this.#block(block))}
-                        </gw-stack>
-                      </gw-section>`
-                }
-                ${
-                  parked.length === 0
-                    ? nothing
-                    : html`<gw-section
-                        heading="Parked"
-                        count=${parked.length}
-                        collapsed
-                        storage-key=${sectionKey("parked")}
-                      >
-                        <gw-stack gap="s">
-                          <p class="description">Groups put away for now</p>
-                          ${parked.map((block) => this.#block(block))}
-                        </gw-stack>
-                      </gw-section>`
-                }
                 ${
                   crossover.length === 0
                     ? nothing

@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { Clock, Effect, Schema } from "effect";
 import { reason } from "../Failure";
 import * as Kept from "../Kept";
+import * as Names from "../Names";
 import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
@@ -439,7 +440,10 @@ export const githubOf = (node: Pull | Issue): Domain.AttentionGitHub => {
 
 /** What's known of an item before its notification and base are read. */
 interface Read {
-  readonly item: Omit<Domain.AttentionFound, "work" | "fingerprint">;
+  readonly item: Omit<
+    Domain.AttentionFound,
+    "work" | "fingerprint" | "workspace"
+  >;
   /** For your own open pull request: what to compare its base with. */
   readonly base: {
     readonly head: string;
@@ -1302,6 +1306,15 @@ export const attention = Effect.fnUntraced(function* () {
     matches(item, settings?.crossover?.sites) ||
     item.labels.some((label) => owned.has(label.toLowerCase()));
 
+  // Each repository by your list's name for it, as its agent's workspace is
+  const names = new Map(
+    (yield* Names.listed).flatMap((entry) =>
+      entry.github == null || entry.name.trim() === ""
+        ? []
+        : [[entry.github.toLowerCase(), entry.name.trim()] as const],
+    ),
+  );
+
   const items = [...found.values()].flatMap(
     ({ item }): Array<Domain.AttentionFound> =>
       matches(item, settings?.exclude)
@@ -1309,6 +1322,7 @@ export const attention = Effect.fnUntraced(function* () {
         : [
             {
               ...item,
+              workspace: names.get(item.repo.toLowerCase()) ?? null,
               crossover: crossover(item),
               work: !crossover(item) && matches(item, settings?.work),
               // Everything that decides its section, so a move is kept

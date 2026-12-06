@@ -1299,6 +1299,12 @@ const migrationSteps = {
 
     yield* sql`ALTER TABLE attention_items ADD COLUMN github TEXT`;
   }),
+  // An attention item's repository by the worker's name for it
+  "0067_attention_workspace": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE attention_items ADD COLUMN workspace TEXT`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -4769,6 +4775,13 @@ export class Store extends Context.Service<
             ) {
               yield* sql`
                 UPDATE attention_items SET github = ${github}
+                WHERE url = ${item.url}
+              `;
+            }
+
+            if (before.found.workspace !== item.workspace) {
+              yield* sql`
+                UPDATE attention_items SET workspace = ${item.workspace}
                 WHERE url = ${item.url}
               `;
             }
