@@ -182,11 +182,20 @@ The server serves the dashboard at its root, such as
 `http://127.0.0.1:7272/`. It asks for an admin token the first time and keeps
 it in the browser.
 
-It opens on **Catch up**, at its root and at `/catch-up`: what changed in your
-repositories since you last caught up, written up. See [Catch up](#catch-up).
-What needs you isn't on a page: each item gets a thread in the Plannotator
-Inbox (see [Needs you threads](#needs-you-threads)), and `upkeep status` and
-the bar count them.
+It opens on **Home**, at its root and at `/catch-up`. Its header says
+Upkeep's one status, as `upkeep status` and the bar do, and how many workers
+are live. Under it a tile for each of the other pages says what's waiting
+there, with the same counts as the nav's badges, and links to it: Attention,
+Shepherd, Skills, Releases, Activity, Repositories, Runs and Jobs. Under the
+tiles sits **Catch up**: what changed in your repositories since you last
+caught up, written up. See [Catch up](#catch-up). What needs you also gets a
+thread in the Plannotator Inbox (see [Needs you threads](#needs-you-threads)).
+
+The nav's badges count what waits on each page: Attention's items that need
+you and its review queue, Shepherd's and Skills' waits, the releases due by
+how big, Runs' failures waiting on you and Jobs' parked jobs. Repositories
+isn't in the nav: its Home tile opens the list, and a tracked repository's
+name on the other pages links to its own page.
 
 **Attention** is what needs you on GitHub, by section, with a Work, Personal
 or All filter. See [Attention](#attention).
@@ -1923,7 +1932,8 @@ checkout an agent from the Attention page would start in:
 
 ### Catch up
 
-The Catch up page, at `/catch-up`, shows what changed in your repositories
+Catch up, on the Home page under its tiles (and at `/catch-up`, which opens
+Home), shows what changed in your repositories
 since you last caught up, leaving out what you did yourself. Others reacting
 to your work, such as a review on your pull request, still shows. It's laid
 out like a report, in the order to read it:

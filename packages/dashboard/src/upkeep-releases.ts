@@ -43,6 +43,7 @@ import {
   releaseAgent,
   releaseHref,
   releasesHref,
+  repoHref,
   releasesPage,
   reviewRelease,
   runJob,
@@ -629,6 +630,11 @@ export class UpkeepReleases extends LitElement {
             >`
       }
       <dl>
+        ${fact(
+          "Repository",
+          // Only tracked repositories are compared, so each has a page
+          html`<a href=${repoHref(entry.repo)}>${entry.repo}</a>`,
+        )}
         ${fact(
           "Last release",
           snapshot?.releaseTag == null

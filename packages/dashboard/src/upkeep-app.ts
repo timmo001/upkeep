@@ -17,18 +17,28 @@ import logo from "../favicon.svg";
 import { AtomController, registry } from "./AtomController.ts";
 import { phSidebar, phSignOut } from "./icons.ts";
 import { bindTheme, offerDesktopTheme } from "./theme.ts";
-import { impactTone, shared } from "./ui.ts";
+import {
+  attentionCounts,
+  type Badge,
+  failuresWaiting,
+  jobsHeld,
+  releasesDue,
+  shepherdWaiting,
+  skillsWaiting,
+} from "./summary.ts";
+import { shared } from "./ui.ts";
 import {
   activityHref,
+  attention,
   attentionHref,
   desktopTheme,
   homeAssistantKiosk,
   homeHref,
+  jobs,
   jobsHref,
   live,
   releasesHref,
   releasesPage,
-  reposHref,
   Route,
   route,
   runsHref,
@@ -37,6 +47,7 @@ import {
   shepherdPage,
   skillsHref,
   skillsPage,
+  status,
   toggleHomeAssistantSidebar,
   token,
 } from "./upkeep.ts";
@@ -45,7 +56,7 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-activity.ts";
 import "./upkeep-attention.ts";
-import "./upkeep-catch-up.ts";
+import "./upkeep-home.ts";
 import "./upkeep-job.ts";
 import "./upkeep-overview.ts";
 import "./upkeep-pwa.ts";
@@ -57,16 +68,9 @@ import "./upkeep-runs-page.ts";
 import "./upkeep-shepherd.ts";
 import "./upkeep-skills.ts";
 
-/** A count beside a menu link, in its own colour, and what it counts. */
-interface Badge {
-  readonly count: number;
-  readonly tone: string;
-  readonly label: string;
-}
-
 /** One plain count, for a link with nothing to tell apart. */
-const counted = (count: number): ReadonlyArray<Badge> => [
-  { count, tone: "accent", label: "" },
+const counted = (count: number, label: string): ReadonlyArray<Badge> => [
+  { count, tone: "accent", label },
 ];
 
 /** The width in pixels below which the nav moves into the app bar's menu. */
@@ -142,6 +146,12 @@ export class UpkeepApp extends LitElement {
 
   readonly #shepherd = new AtomController(this, () => shepherdPage);
 
+  readonly #attention = new AtomController(this, () => attention);
+
+  readonly #status = new AtomController(this, () => status);
+
+  readonly #jobs = new AtomController(this, () => jobs);
+
   readonly #desktopTheme = new AtomController(this, () => desktopTheme);
 
   // Keeps the server's changes coming for as long as the dashboard is open
@@ -169,48 +179,56 @@ export class UpkeepApp extends LitElement {
     if (AsyncResult.isSuccess(result)) offerDesktopTheme(result.value.theme);
   }
 
-  /** How many held skill changes wait for approval, for the menu. */
-  #waiting() {
-    const result = this.#skills.value;
-
-    return AsyncResult.isSuccess(result)
-      ? result.value.changes.filter((change) => change.state === "waiting")
-          .length
-      : 0;
-  }
-
   /**
-   * What of Shepherd's waits on you, for the menu: fixes held for your
-   * answer, someone else's pull requests waiting for a setting, and stopped
-   * ones.
+   * Each link's counts, from `summary.ts`, as the Home page's tiles show
+   * them. A page that hasn't loaded counts nothing yet.
    */
-  #shepherdWaiting() {
-    const result = this.#shepherd.value;
+  #badges() {
+    const of = <A, B>(
+      result: AsyncResult.AsyncResult<A, unknown>,
+      read: (value: A) => B,
+      none: B,
+    ) => (AsyncResult.isSuccess(result) ? read(result.value) : none);
 
-    return AsyncResult.isSuccess(result)
-      ? result.value.held.filter((fix) => fix.answer === null).length +
-          result.value.prs.filter((pr) => pr.confirm || pr.state === "stopped")
-            .length
-      : 0;
-  }
+    const attention = of(this.#attention.value, attentionCounts, undefined);
 
-  /**
-   * How many repositories have changes worth a release, by the release they
-   * suggest, biggest first, for the menu.
-   */
-  #unreleased(): ReadonlyArray<Badge> {
-    const result = this.#releases.value;
-
-    if (!AsyncResult.isSuccess(result)) return [];
-
-    const due = result.value.repos.filter((entry) => entry.needsRelease);
-
-    return (["major", "minor", "patch"] as const).map((impact) => ({
-      count: due.filter((entry) => entry.snapshot?.suggestion === impact)
-        .length,
-      tone: impactTone[impact],
-      label: impact,
-    }));
+    return {
+      attention: [
+        {
+          count: attention?.needsYou ?? 0,
+          tone: "danger",
+          label: "need you",
+        },
+        {
+          count:
+            (attention?.approve ?? 0) +
+            (attention?.decide ?? 0) +
+            (attention?.review ?? 0),
+          tone: "accent",
+          label: "in the review queue",
+        },
+      ],
+      shepherd: counted(
+        of(this.#shepherd.value, shepherdWaiting, 0),
+        "waiting on you",
+      ),
+      skills: counted(of(this.#skills.value, skillsWaiting, 0), "waiting"),
+      releases: of(this.#releases.value, releasesDue, []),
+      runs: [
+        {
+          count: of(this.#status.value, failuresWaiting, 0),
+          tone: "danger",
+          label: "failures waiting on you",
+        },
+      ],
+      jobs: [
+        {
+          count: of(this.#jobs.value, (jobs) => jobsHeld(jobs).parked, 0),
+          tone: "warning",
+          label: "parked",
+        },
+      ],
+    };
   }
 
   #link(
@@ -240,9 +258,9 @@ export class UpkeepApp extends LitElement {
   override render() {
     const current = this.#route.value;
     const onActivity = Route.$is("Activity")(current);
-    const onRepos = Route.$is("Repos")(current) || Route.$is("Repo")(current);
+    const badges = this.#badges();
     const onAttention = Route.$is("Attention")(current);
-    const onCatchUp = Route.$is("CatchUp")(current);
+    const onHome = Route.$is("Home")(current);
     const onSkills = Route.$is("Skills")(current);
 
     const onReleases =
@@ -286,20 +304,14 @@ export class UpkeepApp extends LitElement {
               : nothing
           }</a
         >
-        ${this.#link(homeHref, "Catch up", onCatchUp)}
+        ${this.#link(homeHref, "Home", onHome)}
         ${this.#link(activityHref, "Activity", onActivity)}
-        ${this.#link(attentionHref, "Attention", onAttention)}
-        ${this.#link(
-          shepherdHref,
-          "Shepherd",
-          onShepherd,
-          counted(this.#shepherdWaiting()),
-        )}
-        ${this.#link(skillsHref, "Skills", onSkills, counted(this.#waiting()))}
-        ${this.#link(releasesHref, "Releases", onReleases, this.#unreleased())}
-        ${this.#link(reposHref, "Repositories", onRepos)}
-        ${this.#link(runsHref, "Runs", onRuns)}
-        ${this.#link(jobsHref, "Jobs", onJobs)}
+        ${this.#link(attentionHref, "Attention", onAttention, badges.attention)}
+        ${this.#link(shepherdHref, "Shepherd", onShepherd, badges.shepherd)}
+        ${this.#link(skillsHref, "Skills", onSkills, badges.skills)}
+        ${this.#link(releasesHref, "Releases", onReleases, badges.releases)}
+        ${this.#link(runsHref, "Runs", onRuns, badges.runs)}
+        ${this.#link(jobsHref, "Jobs", onJobs, badges.jobs)}
         ${
           kiosk && narrow
             ? html`<gw-button
@@ -369,7 +381,7 @@ export class UpkeepApp extends LitElement {
         <gw-page size="wide">
           ${Route.$match(current, {
             Activity: () => html`<upkeep-activity></upkeep-activity>`,
-            CatchUp: () => html`<upkeep-catch-up></upkeep-catch-up>`,
+            Home: () => html`<upkeep-home></upkeep-home>`,
             Attention: () => html`<upkeep-attention></upkeep-attention>`,
             Shepherd: () => html`<upkeep-shepherd></upkeep-shepherd>`,
             ShepherdPr: ({ id }) =>

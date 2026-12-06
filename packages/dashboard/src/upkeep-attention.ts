@@ -66,7 +66,9 @@ import {
   icon,
   shared,
   octicon,
+  repoLink,
   time,
+  trackedOf,
   view,
   written,
 } from "./ui.ts";
@@ -115,8 +117,7 @@ import "@timmo001/groundwork-ui/define/gw-section.ts";
 import "@timmo001/groundwork-ui/define/gw-table.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-notes.ts";
-
-type Scope = "work" | "personal" | "all";
+import { aside, defaultScope, inScope, type Scope } from "./summary.ts";
 
 const scopes: ReadonlyArray<{
   readonly value: Scope;
@@ -367,21 +368,6 @@ interface Block {
   readonly items: ReadonlyArray<Domain.AttentionItem>;
   readonly section: Domain.AttentionSection;
 }
-
-/**
- * Whether an item shows in a scope. Crossover, personal work that touches
- * work, is personal, and shows under Work too, folded away.
- */
-const inScope = (
-  item: { readonly work: boolean; readonly crossover: boolean },
-  scope: Scope,
-) =>
-  scope === "all" ||
-  (scope === "work" ? item.work || item.crossover : !item.work);
-
-/** Whether an item is crossover folded away under Work, not in its section. */
-const aside = (item: Domain.AttentionItem, scope: Scope) =>
-  scope === "work" && item.crossover && !item.work;
 
 /** Where an item's status label puts it: most pressing first, none mid-way. */
 const statusRank = (item: Domain.AttentionItem) => {
@@ -1501,7 +1487,10 @@ export class UpkeepAttention extends LitElement {
    */
   #meta(item: Domain.AttentionItem) {
     const { github } = item;
-    const where = `${item.repo}${item.number === null ? "" : `#${item.number}`}`;
+
+    const where = html`${repoLink(item.repo, trackedOf(this.#repos.value))}${
+      item.number === null ? "" : `#${item.number}`
+    }`;
 
     if (github === null) {
       return html`<span>${where}</span><span>·</span
@@ -1700,7 +1689,10 @@ export class UpkeepAttention extends LitElement {
         id: "repo",
         header: "Repository",
         wide: true,
-        cell: draw((release) => release.repo, "fill"),
+        cell: draw(
+          (release) => repoLink(release.repo, trackedOf(this.#repos.value)),
+          "fill",
+        ),
       },
       {
         id: "tag",
@@ -1901,9 +1893,7 @@ export class UpkeepAttention extends LitElement {
   }
 
   #render(page: Domain.Attention) {
-    const scope =
-      this.#scope ??
-      (page.workTime === null ? "all" : page.workTime ? "work" : "personal");
+    const scope = this.#scope ?? defaultScope(page);
 
     const visible = page.items.filter((item) => !item.hidden);
     const inScopeNow = visible.filter((item) => inScope(item, scope));

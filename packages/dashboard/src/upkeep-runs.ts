@@ -54,10 +54,12 @@ import {
   externalLink,
   fillWindow,
   jobName,
+  repoLink,
   shared,
   stateBadge,
   stateLabel,
   time,
+  trackedOf,
   view,
 } from "./ui.ts";
 import { type CellContent, type CellSize, cell } from "./upkeep-cell.ts";
@@ -67,6 +69,7 @@ import {
   jobs,
   olderRuns,
   olderRunsKey,
+  repos,
   runHref,
   runs,
   runsOn,
@@ -338,15 +341,16 @@ const workerFor = (run: Domain.Run) =>
   run.command !== null && "worker" in run.command ? run.command.worker : null;
 
 /**
- * The release a run is for, or the one repository it was narrowed to, marked
- * when it's one of a batch, which its job's page shows the progress of.
+ * The release a run is for, or the one repository it was narrowed to, which
+ * links to its page when it's tracked, marked when it's one of a batch,
+ * which its job's page shows the progress of.
  */
-const release = (run: Domain.Run) =>
+const release = (run: Domain.Run, tracked: ReadonlySet<string>) =>
   run.release !== null
     ? externalLink(run.release.url, `${run.release.repo}@${run.release.tag}`)
     : run.repo == null
       ? ""
-      : html`${externalLink(`https://github.com/${run.repo}`, run.repo)}
+      : html`${repoLink(run.repo, tracked)}
         ${
           run.batch == null
             ? null
@@ -465,6 +469,8 @@ export class UpkeepRuns extends LitElement {
   );
 
   readonly #jobs = new AtomController(this, () => jobs, always);
+
+  readonly #repos = new AtomController(this, () => repos, always);
 
   readonly #workers = new AtomController(this, () => agents, always);
 
@@ -1048,7 +1054,7 @@ export class UpkeepRuns extends LitElement {
       {
         id: "release",
         header: "For",
-        cell: draw((run) => release(run), "fit"),
+        cell: draw((run) => release(run, trackedOf(this.#repos.value)), "fit"),
       },
       {
         id: "worker",

@@ -27,10 +27,12 @@ import {
   externalLink,
   formatTime,
   jobName,
+  repoLink,
   sessionCommand,
   shared,
   stateBadge,
   time,
+  trackedOf,
   view,
   written,
 } from "./ui.ts";
@@ -44,6 +46,7 @@ import {
   here,
   jobHref,
   jobs,
+  repos,
   retryRun,
   run,
   runHref,
@@ -74,8 +77,14 @@ const drawLine = (line: Domain.LogLine, target: HTMLElement) => {
   );
 };
 
-/** The commits a run pushed, newest first, as a table. */
-const changeTable = (changes: ReadonlyArray<Domain.Change>) => {
+/**
+ * The commits a run pushed, newest first, as a table, each repository linking
+ * to its page when it's tracked.
+ */
+const changeTable = (
+  changes: ReadonlyArray<Domain.Change>,
+  tracked: ReadonlySet<string>,
+) => {
   const byId = new Map(changes.map((change) => [change.url, change]));
 
   const draw =
@@ -91,7 +100,12 @@ const changeTable = (changes: ReadonlyArray<Domain.Change>) => {
       id: "repo",
       header: "Repository",
       cell: draw(
-        (change) => change.repo.split("/").at(-1) ?? change.repo,
+        (change) =>
+          repoLink(
+            change.repo,
+            tracked,
+            change.repo.split("/").at(-1) ?? change.repo,
+          ),
         "fit",
       ),
     },
@@ -340,6 +354,8 @@ export class UpkeepRun extends LitElement {
 
   readonly #agents = new AtomController(this, () => agents, always);
 
+  readonly #repos = new AtomController(this, () => repos, always);
+
   readonly #here = new AtomController(this, () => here);
 
   /** What each of the run's actions is doing, said under them. */
@@ -579,7 +595,7 @@ export class UpkeepRun extends LitElement {
                 count=${current.changes.length}
                 storage-key="upkeep.run.section.commits"
               >
-                ${changeTable(current.changes)}
+                ${changeTable(current.changes, trackedOf(this.#repos.value))}
               </gw-section>`
         }
         ${

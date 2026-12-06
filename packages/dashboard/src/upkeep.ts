@@ -117,6 +117,14 @@ export const here = UpkeepApi.query("jobs", "here", {
   reactivityKeys: workersKey,
 });
 
+/**
+ * Upkeep's one status, as the CLI, the bar and the OpenCode footer show it:
+ * how it is, what needs you, the parked jobs and the live workers.
+ */
+export const status = UpkeepApi.query("status", "get", {
+  reactivityKeys: [...runsKey, ...skillsKey, ...releasesKey, ...workersKey],
+});
+
 /** The server's version, shown in the header. */
 export const serverVersion = UpkeepApi.query("system", "version", {});
 
@@ -1265,7 +1273,7 @@ export type Route = Data.TaggedEnum<{
   Shepherd: {};
   ShepherdPr: { readonly id: string };
   Activity: {};
-  CatchUp: {};
+  Home: {};
   Attention: {};
   Skills: {};
   Releases: {};
@@ -1326,7 +1334,8 @@ const parseRoute = (): Route => {
 
   if (attentionPattern.test({ pathname: path })) return Route.Attention();
 
-  if (catchUpPattern.test({ pathname: path })) return Route.CatchUp();
+  // Catch up lives on Home now; its old path still lands there
+  if (catchUpPattern.test({ pathname: path })) return Route.Home();
 
   if (activityPattern.test({ pathname: path })) return Route.Activity();
 
@@ -1364,9 +1373,8 @@ const parseRoute = (): Route => {
 
   const id = runPattern.exec({ pathname: path })?.pathname.groups["id"];
 
-  // Catch up is home, at the root and at its own path
   return id === undefined
-    ? Route.CatchUp()
+    ? Route.Home()
     : Route.Run({ id: decodeURIComponent(id) });
 };
 
@@ -1477,8 +1485,6 @@ export const runsHref = "runs";
 export const reposHref = "repos";
 
 export const attentionHref = "attention";
-
-export const catchUpHref = "catch-up";
 
 export const activityHref = "activity";
 

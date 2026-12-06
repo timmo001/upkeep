@@ -33,7 +33,7 @@ import {
   phWarningCircle,
   phXCircle,
 } from "./icons.ts";
-import { token } from "./upkeep.ts";
+import { repoHref, token } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-badge.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -257,6 +257,32 @@ export const icon = (path: string) =>
   html`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
     ${svg`<path d=${path}></path>`}
   </svg>`;
+
+/** The tracked repositories, in lower case, from the `repos` atom's result. */
+export const trackedOf = (
+  result: AsyncResult.AsyncResult<
+    ReadonlyArray<{ readonly repo: string }>,
+    unknown
+  >,
+): ReadonlySet<string> =>
+  new Set(
+    AsyncResult.isSuccess(result)
+      ? result.value.map((each) => each.repo.toLowerCase())
+      : [],
+  );
+
+/**
+ * A repository's name, linking to its own page when Upkeep tracks it; one it
+ * doesn't track has no page, so it stays plain.
+ */
+export const repoLink = (
+  repo: string,
+  tracked: ReadonlySet<string>,
+  label = repo,
+) =>
+  tracked.has(repo.toLowerCase())
+    ? html`<a href=${repoHref(repo)}>${label}</a>`
+    : html`${label}`;
 
 /** One of GitHub's Octicons, from `octicons.ts`, on its own 16 pixel grid. */
 export const octicon = (paths: ReadonlyArray<string>) =>

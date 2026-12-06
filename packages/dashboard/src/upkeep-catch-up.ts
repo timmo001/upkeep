@@ -1,6 +1,7 @@
 /**
- * `upkeep-catch-up`: the Catch up page, what changed since you last caught
- * up that you didn't do, laid out like a `dot report`. The newest write-up
+ * `upkeep-catch-up`: Catch up, the part of the Home page under its tiles
+ * (`embedded`), what changed since you last caught up that you didn't do,
+ * laid out like a `dot report`. The newest write-up
  * sits at the top with the one before folded under it, then Needs doing now,
  * then each area, the current context's first, then Everything else and
  * Dependencies, folded. Caught up marks work, personal or both as of when
@@ -127,6 +128,18 @@ const states: Record<
 const sectionKey = (id: string) => `upkeep.catch-up.section.${id}`;
 
 export class UpkeepCatchUp extends LitElement {
+  static override properties = {
+    embedded: { type: Boolean },
+  };
+
+  /** Shown as a part of the Home page, its header a level below Home's. */
+  declare embedded: boolean;
+
+  constructor() {
+    super();
+    this.embedded = false;
+  }
+
   static override styles = [
     shared,
     css`
@@ -256,6 +269,7 @@ export class UpkeepCatchUp extends LitElement {
 
     return html`<gw-page-header
       heading="Catch up"
+      level=${this.embedded ? "2" : nothing}
       description=${this.#description(page)}
     >
       <gw-segmented

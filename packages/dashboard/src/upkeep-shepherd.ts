@@ -36,8 +36,10 @@ import {
   chosen,
   empty,
   externalLink,
+  repoLink,
   shared,
   time,
+  trackedOf,
   view,
   written,
 } from "./ui.ts";
@@ -51,6 +53,7 @@ import {
   setShepherdHours,
   setShepherdRepoHours,
   removeShepherdPr,
+  repos,
   resumeShepherdPr,
   runHref,
   setShepherdRepo,
@@ -310,6 +313,9 @@ export class UpkeepShepherd extends LitElement {
   static override styles = [shared, styles];
 
   readonly #page = new AtomController(this, () => shepherdPage);
+
+  /** The tracked repositories, so a repository's name links to its page. */
+  readonly #tracked = new AtomController(this, () => repos);
 
   /** Your open pull requests, as the Attention job last found them. */
   readonly #attention = new AtomController(this, () => attention);
@@ -683,7 +689,9 @@ export class UpkeepShepherd extends LitElement {
               ${repos.map(
                 (repo) =>
                   html`<tr>
-                    <td>${repo.repo}</td>
+                    <td>
+                      ${repoLink(repo.repo, trackedOf(this.#tracked.value))}
+                    </td>
                     <td>
                       ${settingLabel[repo.setting]}
                       <span class="muted"
