@@ -51,7 +51,6 @@ import {
   phPencilSimple,
   phPushPin,
   phRobot,
-  phRocketLaunch,
   phSquaresFour,
   phTrash,
   phUser,
@@ -600,6 +599,12 @@ export class UpkeepAttention extends LitElement {
         color: light-dark(#9a6700, #d29922);
       }
 
+      /* A picker that acts on a pick sits in a row of buttons, so it takes
+         only the room its label and value need */
+      .action-picker {
+        width: auto;
+      }
+
       .filters {
         display: flex;
         flex-wrap: wrap;
@@ -975,23 +980,38 @@ export class UpkeepAttention extends LitElement {
 
     const places = this.#places(about);
 
-    return html`<gw-menu-button
+    // A searchable picker of where to start, as the repositories run long;
+    // it acts on a pick, so it goes back to empty after each
+    return html`<gw-select
+      class="action-picker"
       size="small"
-      appearance="plain"
-      icon=${phRocketLaunch}
-      label="Start agent"
-      heading=${workers.length > 1 ? `Start in, on ${worker}` : "Start in"}
-      ?loading=${busy}
-      .items=${places}
-      .actions=${workers
-        .filter((each) => each !== worker)
-        .map((each) => ({
-          value: `worker:${each}`,
-          label: `Use ${each} instead`,
-          icon: phArrowsLeftRight,
-        }))}
-      @select=${(event: Event) => {
-        const value = chosen(event);
+      label=${workers.length > 1 ? `Start agent on ${worker}` : "Start agent"}
+      inline-label
+      placeholder="in…"
+      search="always"
+      search-label="Search repositories"
+      ?disabled=${busy}
+      .value=${""}
+      .options=${[
+        ...places,
+        ...workers
+          .filter((each) => each !== worker)
+          .map((each) => ({
+            value: `worker:${each}`,
+            label: `Use ${each} instead`,
+            icon: phArrowsLeftRight,
+            group: "Worker",
+          })),
+      ]}
+      @change=${(event: Event) => {
+        const select =
+          event.currentTarget instanceof GwSelect
+            ? event.currentTarget
+            : undefined;
+
+        const value = select?.value ?? "";
+
+        if (select !== undefined) select.value = "";
 
         if (value.startsWith("worker:")) {
           this.#worker = value.slice("worker:".length);
@@ -1005,7 +1025,7 @@ export class UpkeepAttention extends LitElement {
 
         if (place !== undefined) start(event, place.value, place.label);
       }}
-    ></gw-menu-button>`;
+    ></gw-select>`;
   }
 
   /**
@@ -1118,35 +1138,52 @@ export class UpkeepAttention extends LitElement {
       (link) => link.url === item.url && link.source !== "github",
     );
 
-    return html`<gw-menu-button
+    // A searchable picker of the groups, as they run long; it shows the one
+    // the item is in, and goes back to it once a pick is acted on
+    return html`<gw-select
+      class="action-picker"
       size="small"
-      appearance="plain"
-      icon=${phFolder}
       label="Group"
-      heading=${current === undefined ? "Group" : `In ${current.name}`}
-      empty="No groups yet"
-      .items=${this.#groups
-        .toSorted((a, b) => a.name.localeCompare(b.name))
-        .map((group) => ({
-          value: group.id,
-          label: group.name,
-          icon: phFolder,
-          checked: group.id === current?.id,
-        }))}
-      .actions=${[
-        { value: "new", label: "New group", icon: phFolderPlus },
+      inline-label
+      placeholder="None"
+      search="always"
+      search-label="Search groups"
+      .value=${current?.id ?? ""}
+      .options=${[
+        ...this.#groups
+          .toSorted((a, b) => a.name.localeCompare(b.name))
+          .map((group) => ({
+            value: group.id,
+            label: group.name,
+            icon: phFolder,
+            group: "Groups",
+          })),
+        {
+          value: "new",
+          label: "New group",
+          icon: phFolderPlus,
+          group: "Change",
+        },
         ...(byYou === true
           ? [
               {
                 value: "none",
                 label: "Out of this group",
                 icon: phFolderMinus,
+                group: "Change",
               },
             ]
           : []),
       ]}
-      @select=${(event: Event) => {
-        const value = chosen(event);
+      @change=${(event: Event) => {
+        const select =
+          event.currentTarget instanceof GwSelect
+            ? event.currentTarget
+            : undefined;
+
+        const value = select?.value ?? "";
+
+        if (select !== undefined) select.value = current?.id ?? "";
 
         if (value === "new") {
           this.#ask(event, "New group", "Name", item.title, (name) =>
@@ -1158,7 +1195,7 @@ export class UpkeepAttention extends LitElement {
           registry.set(linkAttention, { url: item.url, group: value });
         }
       }}
-    ></gw-menu-button>`;
+    ></gw-select>`;
   }
 
   /**
