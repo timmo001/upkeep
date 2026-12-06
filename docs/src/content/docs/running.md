@@ -1804,8 +1804,9 @@ the title, who opened it and when, its review and checks, its labels in their
 GitHub colours, and its comment count. Each item also carries its Catch up
 area: the first of the `catchUp.areas` it falls in, by repository and label
 (an area with only labels takes an item with one of them anywhere), or else
-its repository's own. A row of areas over the sections narrows the page to
-one, and the **Label** menu to the items carrying a label.
+its repository's own. The **Area** and **Label** pickers over the sections,
+each searchable, narrow the page to one area or to the items carrying a
+label.
 
 Items that belong to one piece of work form a group. The job reads how they
 tie together on GitHub (stacked pull requests, the issues a pull request

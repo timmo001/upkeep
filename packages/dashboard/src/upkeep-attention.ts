@@ -16,6 +16,8 @@ import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import "@timmo001/groundwork-ui/define/gw-select.ts";
+import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { getStorage } from "@timmo001/groundwork-ui/storage.ts";
 import type {
@@ -615,12 +617,8 @@ export class UpkeepAttention extends LitElement {
       .filters {
         display: flex;
         flex-wrap: wrap;
-        gap: var(--gw-space-1);
+        gap: var(--gw-space-2);
         align-items: center;
-      }
-
-      .filters .count {
-        opacity: 0.7;
       }
 
       .tags {
@@ -992,7 +990,7 @@ export class UpkeepAttention extends LitElement {
     const places = this.#places(about);
 
     return html`<gw-menu-button
-      size="xs"
+      size="small"
       appearance="plain"
       icon=${phRocketLaunch}
       label="Start agent"
@@ -1135,7 +1133,7 @@ export class UpkeepAttention extends LitElement {
     );
 
     return html`<gw-menu-button
-      size="xs"
+      size="small"
       appearance="plain"
       icon=${phFolder}
       label="Group"
@@ -1197,7 +1195,7 @@ export class UpkeepAttention extends LitElement {
       <span slot="actions">${this.#startMenu({ group: group.id })}</span>
       <gw-menu-button
         slot="actions"
-        size="xs"
+        size="small"
         appearance="plain"
         heading="Focus"
         icon=${focus?.icon ?? phEye}
@@ -1219,7 +1217,7 @@ export class UpkeepAttention extends LitElement {
       ></gw-menu-button>
       <gw-menu-button
         slot="actions"
-        size="xs"
+        size="small"
         appearance="plain"
         labels="hide"
         icon=${phDotsThreeVertical}
@@ -1302,7 +1300,7 @@ export class UpkeepAttention extends LitElement {
                       ${wait.url === null ? wait.text : externalLink(wait.url, wait.text)}</span
                     >
                     <gw-button
-                      size="xs"
+                      size="small"
                       appearance="plain"
                       variant="neutral"
                       labels="hide"
@@ -1406,7 +1404,7 @@ export class UpkeepAttention extends LitElement {
               ${icon(phFolder)}
               <span>The agent suggests ${suggested.name}</span>
               <gw-button
-                size="xs"
+                size="small"
                 appearance="plain"
                 icon=${phCheck}
                 @click=${() =>
@@ -1417,7 +1415,7 @@ export class UpkeepAttention extends LitElement {
                 >Accept</gw-button
               >
               <gw-button
-                size="xs"
+                size="small"
                 appearance="plain"
                 variant="neutral"
                 icon=${phX}
@@ -1434,7 +1432,7 @@ export class UpkeepAttention extends LitElement {
   /** A button asking for a comment for the agent, about an item or a group. */
   #commentButton(about: About) {
     return html`<gw-button
-      size="xs"
+      size="small"
       appearance="plain"
       variant="neutral"
       icon=${phChatCircle}
@@ -1622,7 +1620,7 @@ export class UpkeepAttention extends LitElement {
           ${
             item.notification?.unread === true
               ? html`<gw-button
-                  size="xs"
+                  size="small"
                   appearance="plain"
                   variant="neutral"
                   icon=${phEnvelopeOpen}
@@ -1636,7 +1634,7 @@ export class UpkeepAttention extends LitElement {
               : nothing
           }
           <gw-button
-            size="xs"
+            size="small"
             appearance="plain"
             variant="neutral"
             icon=${item.hidden ? phEye : phEyeSlash}
@@ -1844,70 +1842,60 @@ export class UpkeepAttention extends LitElement {
   }
 
   /**
-   * The row that narrows the page: a button for each area with something in
-   * scope, most first, and a menu of the labels the items carry. Pressing
-   * the area that's on, or All areas, shows every area again.
+   * One searchable picker that narrows the page: what's picked, or "any",
+   * from each choice in scope with how many items have it, most first.
    */
+  #picker(
+    heading: string,
+    any: string,
+    choices: ReadonlyArray<Counted>,
+    picked: string | null,
+    pick: (next: string | null) => void,
+  ) {
+    return html`<gw-select
+      size="small"
+      label=${heading}
+      inline-label
+      search="always"
+      search-label=${`Search ${heading.toLowerCase()}s`}
+      .value=${picked ?? ""}
+      .options=${[
+        { value: "", label: any },
+        ...choices.map((each) => ({
+          value: each.key,
+          label: each.name,
+          description: plural(each.count, "item"),
+        })),
+      ]}
+      @change=${(event: Event) => {
+        const value =
+          event.currentTarget instanceof GwSelect
+            ? event.currentTarget.value
+            : "";
+
+        pick(value === "" ? null : value);
+        this.requestUpdate();
+      }}
+    ></gw-select>`;
+  }
+
+  /** The row that narrows the page: an area picker and a label picker. */
   #filters(
     areas: ReadonlyArray<Counted>,
     area: string | null,
     labels: ReadonlyArray<Counted>,
     label: string | null,
   ) {
-    const pick = (next: string | null) => {
-      this.#area = next;
-      this.requestUpdate();
-    };
-
     return html`<div class="filters" role="group" aria-label="Narrow by">
-      <gw-button
-        size="xs"
-        appearance=${area === null ? "filled" : "outlined"}
-        variant=${area === null ? "accent" : "neutral"}
-        aria-pressed=${area === null ? "true" : "false"}
-        @click=${() => pick(null)}
-        >All areas</gw-button
-      >
-      ${areas.map(
-        (each) =>
-          html`<gw-button
-            size="xs"
-            appearance=${each.key === area ? "filled" : "outlined"}
-            variant=${each.key === area ? "accent" : "neutral"}
-            aria-pressed=${each.key === area ? "true" : "false"}
-            @click=${() => pick(each.key === area ? null : each.key)}
-            >${each.name} <span class="count">${each.count}</span></gw-button
-          >`,
-      )}
+      ${this.#picker("Area", "All areas", areas, area, (next) => {
+        this.#area = next;
+      })}
       ${
         labels.length === 0
           ? nothing
-          : html`<gw-menu-button
-              size="xs"
-              appearance=${label === null ? "outlined" : "filled"}
-              variant=${label === null ? "neutral" : "accent"}
-              heading="Label"
-              label=${
-                label === null
-                  ? "Label"
-                  : `Label: ${labels.find((each) => each.key === label)?.name ?? label}`
-              }
-              .items=${[
-                { value: "", label: "Any label", checked: label === null },
-                ...labels.map((each) => ({
-                  value: each.key,
-                  label: each.name,
-                  description: plural(each.count, "item"),
-                  checked: each.key === label,
-                })),
-              ]}
-              @select=${(event: Event) => {
-                const value = chosen(event);
-
-                this.#label = value === "" ? null : value;
-                this.requestUpdate();
-              }}
-            ></gw-menu-button>`
+          : this.#picker("Label", "Any label", labels, label, (next) => {
+              this.#label = next;
+            })
       }
     </div>`;
   }
