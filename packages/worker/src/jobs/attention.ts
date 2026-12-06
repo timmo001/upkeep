@@ -23,6 +23,13 @@ const day = 86_400_000;
 /** How many results each search reads at most. */
 const maxPerSearch = 300;
 
+/**
+ * How many results one page of a search reads. Each pull request carries
+ * Copilot's overview and its threads, and GitHub gives up on 50 of a busy
+ * repository's at once with a 502.
+ */
+const pageSize = 25;
+
 /** How many of your pull requests have their base branch checked each run. */
 const maxBaseChecks = 30;
 
@@ -179,7 +186,7 @@ const common = `
 
 const document = `
   query ($q: String!, $after: String) {
-    search(query: $q, type: ISSUE, first: 50, after: $after) {
+    search(query: $q, type: ISSUE, first: ${pageSize}, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
         __typename
