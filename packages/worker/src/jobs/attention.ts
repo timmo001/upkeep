@@ -61,6 +61,33 @@ const Common = {
   ),
 };
 
+/** Who a pull request's review is asked of now: people, or teams by `org/slug`. */
+const ReviewRequests = Schema.Struct({
+  totalCount: Schema.Int,
+  nodes: Schema.Array(
+    Schema.NullOr(
+      Schema.Struct({
+        requestedReviewer: Schema.NullOr(
+          Schema.Struct({
+            login: Schema.optionalKey(Schema.String),
+            combinedSlug: Schema.optionalKey(Schema.String),
+          }),
+        ),
+      }),
+    ),
+  ),
+});
+
+const reviewRequestFields = `
+  totalCount
+  nodes {
+    requestedReviewer {
+      ... on User { login }
+      ... on Team { combinedSlug }
+    }
+  }
+`;
+
 const Pull = Schema.Struct({
   __typename: Schema.Literal("PullRequest"),
   ...Common,
@@ -85,17 +112,7 @@ const Pull = Schema.Struct({
       ),
     ),
   }),
-  reviewRequests: Schema.Struct({
-    nodes: Schema.Array(
-      Schema.NullOr(
-        Schema.Struct({
-          requestedReviewer: Schema.NullOr(
-            Schema.Struct({ login: Schema.optionalKey(Schema.String) }),
-          ),
-        }),
-      ),
-    ),
-  }),
+  reviewRequests: ReviewRequests,
   reviewThreads: Schema.Struct({
     nodes: Schema.Array(
       Schema.NullOr(
@@ -159,9 +176,7 @@ const document = `
           commits(last: 1) {
             nodes { commit { committedDate statusCheckRollup { state } } }
           }
-          reviewRequests(first: 20) {
-            nodes { requestedReviewer { ... on User { login } } }
-          }
+          reviewRequests(first: 20) { ${reviewRequestFields} }
           reviewThreads(first: 50) {
             nodes {
               isResolved
@@ -239,6 +254,39 @@ const time = (value: string | null | undefined) => Date.parse(value ?? "") || 0;
 const same = (a: string | undefined, b: string) =>
   a !== undefined && a.toLowerCase() === b.toLowerCase();
 
+/**
+ * More reviewers asked at once than this is a request to every code owner,
+ * such as a pull request opened against the wrong branch, not one to you.
+ */
+const massRequest = 10;
+
+/**
+ * Whether a pull request's review is asked of you now: `you` when it is,
+ * `mass` when it's one of more than `massRequest` asked at once, or null.
+ * `searched` is a search's word that it's asked of you or a team of yours,
+ * for when the teams you're in couldn't be read.
+ */
+export const requestFor = (
+  requests: typeof ReviewRequests.Type,
+  login: string,
+  teams: ReadonlySet<string>,
+  searched = false,
+): "you" | "mass" | null => {
+  const asked =
+    searched ||
+    requests.nodes.some(
+      (request) =>
+        same(request?.requestedReviewer?.login, login) ||
+        teams.has(
+          request?.requestedReviewer?.combinedSlug?.toLowerCase() ?? "",
+        ),
+    );
+
+  if (!asked) return null;
+
+  return requests.totalCount > massRequest ? "mass" : "you";
+};
+
 /** What's known of an item before its notification and base are read. */
 interface Read {
   readonly item: Omit<Domain.AttentionFound, "work" | "fingerprint">;
@@ -252,12 +300,14 @@ interface Read {
 /**
  * A pull request or issue's signals and who acted last, from the person
  * Upkeep works for's point of view. Most signals only come up on their own
- * items; a review request comes up on anyone's.
+ * items; a review request comes up on anyone's, unless it's withdrawn or one
+ * of a mass request. `teams` are yours, by `org/slug` in lower case.
  */
 export const read = (
   node: Pull | Issue,
   you: string,
   reviewRequested: boolean,
+  teams: ReadonlySet<string>,
 ): Read => {
   const yours = same(node.author?.login, you);
   const signals: Array<Domain.Signal> = [];
@@ -311,13 +361,14 @@ export const read = (
   let base: Read["base"] = null;
 
   if (node.__typename === "PullRequest") {
-    const requested =
-      reviewRequested ||
-      node.reviewRequests.nodes.some((request) =>
-        same(request?.requestedReviewer?.login, you),
-      );
+    const requested = requestFor(
+      node.reviewRequests,
+      you,
+      teams,
+      reviewRequested,
+    );
 
-    if (requested && !yours) signal("review-requested");
+    if (requested === "you" && !yours) signal("review-requested");
 
     if (node.isDraft) signal("draft");
 
@@ -474,16 +525,133 @@ export const pageOf = (thread: Thread) => {
   return `https://github.com/notifications?query=repo%3A${thread.repository.full_name}#${thread.id}`;
 };
 
-/** Signals a notification's reason gives. */
-const notificationSignals = (thread: Thread): Array<Domain.Signal> => [
+/**
+ * Signals a notification's reason gives. A review request counts only while
+ * it's still asked of you and not one of a mass request, when `request` says
+ * so; undefined when that couldn't be read, which keeps it.
+ */
+const notificationSignals = (
+  thread: Thread,
+  request: ReturnType<typeof requestFor> | undefined,
+): Array<Domain.Signal> => [
   ...(thread.unread ? [{ kind: "unread" as const, detail: null }] : []),
   ...(thread.reason === "mention" || thread.reason === "team_mention"
     ? [{ kind: "mentioned" as const, detail: null }]
     : []),
-  ...(thread.reason === "review_requested"
+  ...(thread.reason === "review_requested" &&
+  (request === undefined || request === "you")
     ? [{ kind: "review-requested" as const, detail: null }]
     : []),
 ];
+
+const Teams = Schema.Struct({
+  viewer: Schema.Struct({
+    organizations: Schema.Struct({
+      nodes: Schema.Array(
+        Schema.NullOr(
+          Schema.Struct({
+            teams: Schema.Struct({
+              nodes: Schema.Array(
+                Schema.NullOr(Schema.Struct({ combinedSlug: Schema.String })),
+              ),
+            }),
+          }),
+        ),
+      ),
+    }),
+  }),
+});
+
+/** The teams you're in, by `org/slug` in lower case. */
+const teamsOf = Effect.fnUntraced(function* (login: string) {
+  const { viewer } = yield* Graphql.query(
+    `query ($login: String!) {
+      viewer {
+        organizations(first: 50) {
+          nodes { teams(first: 100, userLogins: [$login]) { nodes { combinedSlug } } }
+        }
+      }
+    }`,
+    { login },
+    Teams,
+  );
+
+  return new Set(
+    viewer.organizations.nodes.flatMap((org) =>
+      (org?.teams.nodes ?? []).flatMap((team) =>
+        team === null ? [] : [team.combinedSlug.toLowerCase()],
+      ),
+    ),
+  );
+});
+
+/** A pull request's page, as its repository and number. */
+const pullOf = (url: string) => {
+  const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)$/.exec(
+    url,
+  );
+
+  return match?.[1] === undefined ||
+    match[2] === undefined ||
+    match[3] === undefined
+    ? null
+    : { owner: match[1], name: match[2], number: Number(match[3]) };
+};
+
+/** How many pull requests one query reads the review requests of. */
+const requestsPerQuery = 25;
+
+const PullRequests = Schema.Record(
+  Schema.String,
+  Schema.NullOr(
+    Schema.Struct({
+      pullRequest: Schema.NullOr(
+        Schema.Struct({ reviewRequests: ReviewRequests }),
+      ),
+    }),
+  ),
+);
+
+/**
+ * Who each pull request's review is asked of now, by page, read in batches
+ * of aliased queries, for review request notifications no search found.
+ */
+const reviewRequestsOf = Effect.fnUntraced(function* (
+  urls: ReadonlyArray<string>,
+) {
+  const pulls = urls.flatMap((url) => {
+    const pull = pullOf(url);
+
+    return pull === null ? [] : [{ url, ...pull }];
+  });
+
+  const found = new Map<string, typeof ReviewRequests.Type>();
+
+  for (let start = 0; start < pulls.length; start += requestsPerQuery) {
+    const batch = pulls.slice(start, start + requestsPerQuery);
+
+    const fields = batch.map(
+      (pull, index) =>
+        `p${index}: repository(owner: ${JSON.stringify(pull.owner)}, name: ${JSON.stringify(pull.name)}) {
+          pullRequest(number: ${pull.number}) { reviewRequests(first: 20) { ${reviewRequestFields} } }
+        }`,
+    );
+
+    const result = yield* Graphql.query(
+      `query { ${fields.join("\n")} }`,
+      {},
+      PullRequests,
+    );
+
+    batch.forEach((pull, index) => {
+      const requests = result[`p${index}`]?.pullRequest?.reviewRequests;
+
+      if (requests !== undefined) found.set(pull.url, requests);
+    });
+  }
+
+  return found;
+});
 
 const Compare = Schema.Struct({
   ahead_by: Schema.Int,
@@ -580,6 +748,16 @@ export const attention = Effect.fnUntraced(function* () {
   const { login } = yield* Api.json({ endpoint: "user", method: "GET" }, User);
   const repos = yield* reporter.repos();
 
+  // A review asked of a team of yours is asked of you; without them, only
+  // what's asked of you by name, or a search's word, counts
+  const teams = yield* teamsOf(login).pipe(
+    Effect.catchCause((cause) =>
+      RunLog.warn(`Couldn't read your teams: ${reason(cause)}`).pipe(
+        Effect.as(new Set<string>()),
+      ),
+    ),
+  );
+
   const since = new Date(now - staleDays * day).toISOString().slice(0, 10);
 
   const searches = [
@@ -642,7 +820,7 @@ export const attention = Effect.fnUntraced(function* () {
         (earlier?.item.signals.some((s) => s.kind === "review-requested") ??
           false);
 
-      found.set(node.url, read(node, login, reviews));
+      found.set(node.url, read(node, login, reviews, teams));
       nodesRead.set(node.url, node);
     }
   }
@@ -711,6 +889,24 @@ export const attention = Effect.fnUntraced(function* () {
       ),
     );
 
+  // A review request's notification stays after the request is withdrawn,
+  // so for pull requests no search found, who's asked now is read afresh
+  const requests = yield* reviewRequestsOf(
+    threads.flatMap((thread) => {
+      const url = pageOf(thread);
+
+      return thread.reason === "review_requested" && !found.has(url)
+        ? [url]
+        : [];
+    }),
+  ).pipe(
+    Effect.catchCause((cause) =>
+      RunLog.warn(`Couldn't read who's asked to review: ${reason(cause)}`).pipe(
+        Effect.as(new Map<string, typeof ReviewRequests.Type>()),
+      ),
+    ),
+  );
+
   for (const thread of threads) {
     const url = pageOf(thread);
 
@@ -723,7 +919,13 @@ export const attention = Effect.fnUntraced(function* () {
       updatedAt: time(thread.updated_at),
     };
 
-    const extra = notificationSignals(thread);
+    const asked = requests.get(url);
+
+    const extra = notificationSignals(
+      thread,
+      asked === undefined ? undefined : requestFor(asked, login, teams),
+    );
+
     const earlier = found.get(url);
 
     if (earlier !== undefined) {
@@ -736,7 +938,15 @@ export const attention = Effect.fnUntraced(function* () {
           notification,
           signals: [
             ...earlier.item.signals,
-            ...extra.filter((s) => !kinds.has(s.kind)),
+            // A pull request's own read already says whether its review is
+            // asked of you now, which the notification can't
+            ...extra.filter(
+              (s) =>
+                !kinds.has(s.kind) &&
+                !(
+                  s.kind === "review-requested" && earlier.item.kind === "pull"
+                ),
+            ),
           ],
         },
       });

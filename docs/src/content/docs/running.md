@@ -1765,7 +1765,10 @@ server, which sorts each item into a section by its signals, with no model:
 - **Needs you:** a review requested, changes requested, unresolved threads,
   a mention, or a reply from someone else in the last `staleDays`. Your own
   pull request is here too once it's approved, or ready to merge: its checks
-  pass with no conflicts, and no review is asked of anyone else.
+  pass with no conflicts, and no review is asked of anyone else. A review
+  request counts only while it's still asked of you or a team of yours, and
+  not when it's one of more than 10 asked at once, such as every code owner
+  on a pull request opened against the wrong branch.
 - **Blocked:** your own, with failing checks, conflicts, or an Upkeep finding
   for its repository. A base branch that moved under its files shows as a
   signal, but doesn't block on its own.
