@@ -1,9 +1,9 @@
 /**
- * Start an agent from the Attention page: gather where an item, or a group's
- * items, stand (signals, description, unresolved threads with their file and
- * line, failing checks with their log tails, linked issues, the rest of the
- * group, the context agent's notes, outside waits and your comments) into a
- * brief, then run the worker's `attention.launch` command in the checkout of
+ * Start an agent from the Attention page: gather where an item stands
+ * (signals, description, unresolved threads with their file and line,
+ * failing checks with their log tails, linked issues, the context agent's
+ * note and your comments) into a brief, then run the worker's
+ * `attention.launch` command in the checkout of
  * the repository picked, the item's by default, which opens the agent with
  * it. The agent is yours to steer; Upkeep only starts it.
  */
@@ -333,73 +333,29 @@ const describe = Effect.fnUntraced(function* (
   ].join("\n");
 });
 
-/** The brief: what to look at, then each item's part, then the group's. */
+/** The brief: what to look at, then where the item stands. */
 const briefOf = Effect.fnUntraced(function* (
   page: Domain.Attention,
-  items: ReadonlyArray<Domain.AttentionItem>,
-  group: Domain.AttentionGroup | undefined,
+  item: Domain.AttentionItem,
   prompt: string | null,
   repo: string,
 ) {
-  const titles = new Map(page.items.map((item) => [item.url, item]));
-
   // Started somewhere else, such as Upkeep to move issues, it works on the
-  // items through gh rather than in their checkout
-  const elsewhere = items.every(
-    (item) => item.repo.toLowerCase() !== repo.toLowerCase(),
-  );
-
-  const parts = yield* Effect.forEach(items, (item) => describe(item, page), {
-    concurrency: 3,
-  });
-
-  const rest =
-    group?.items.flatMap((link) =>
-      items.some((item) => item.url === link.url) ? [] : [link.url],
-    ) ?? [];
+  // item through gh rather than in its checkout
+  const elsewhere = item.repo.toLowerCase() !== repo.toLowerCase();
 
   return [
-    `# ${group === undefined ? (items[0]?.title ?? "Attention") : group.name}`,
+    `# ${item.title}`,
     "",
     prompt ??
       "Look at where this stands and what it needs from me next, then tell me what you'd do before changing anything.",
     "",
     elsewhere
-      ? `This brief comes from Upkeep's Attention page. You're started in ${repo}, not the repository of what it's about, so work on those through \`gh\` with \`--repo\` rather than checking them out here, unless I ask.`
+      ? `This brief comes from Upkeep's Attention page. You're started in ${repo}, not the repository of what it's about, so work on it through \`gh\` with \`--repo\` rather than checking it out here, unless I ask.`
       : "This brief comes from Upkeep's Attention page. For a pull request, check out its branch with `gh pr checkout` first.",
     "",
-    ...(group === undefined
-      ? []
-      : [
-          `It's the group ${group.name} (focus ${group.focus}).`,
-          ...(group.followUp === null
-            ? []
-            : [`Follow-up: ${group.followUp.text}`]),
-          ...group.waits.map(
-            (wait) =>
-              `Waits on: ${wait.text}${wait.url === null ? "" : ` (${wait.url})`}`,
-          ),
-          ...page.comments.flatMap((comment) =>
-            comment.group === group.id
-              ? [`You told the context agent: ${comment.text}`]
-              : [],
-          ),
-          ...(rest.length === 0
-            ? []
-            : [
-                "",
-                "The rest of the group:",
-                ...rest.map((url) => {
-                  const other = titles.get(url);
-
-                  return other === undefined
-                    ? `- ${url} (no longer open)`
-                    : `- ${url} [${other.section}] ${other.title}`;
-                }),
-              ]),
-          "",
-        ]),
-    ...parts.flatMap((part) => [part, ""]),
+    yield* describe(item, page),
+    "",
   ].join("\n");
 });
 
@@ -464,40 +420,28 @@ export const launch = Effect.fnUntraced(function* (
   const reporter = yield* Reporter;
   const page = yield* reporter.attentionPage();
 
-  const group =
-    command.group === null
-      ? undefined
-      : page.groups.find((each) => each.id === command.group);
+  const item = page.items.find((each) => each.url === command.url);
 
-  const urls =
-    command.url === null
-      ? (group?.items.flatMap((link) => (link.suggested ? [] : [link.url])) ??
-        [])
-      : [command.url];
-
-  const items = page.items.filter((item) => urls.includes(item.url));
-  const [first] = items;
-
-  if (first === undefined)
+  if (item === undefined)
     return yield* new LaunchFailed({
       message: "Nothing to start an agent on: it's no longer on the page",
     });
 
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const repo = command.repo ?? first.repo;
-  const title = group?.name ?? first.title;
+  const repo = command.repo ?? item.repo;
+  const title = item.title;
   const listed = yield* Names.find(repo);
 
   yield* RunLog.info(
-    `Gathering where ${items.length === 1 ? "the item stands" : `${items.length} items stand`}, and finding ${repo}'s checkout`,
+    `Gathering where the item stands, and finding ${repo}'s checkout`,
   );
 
   // Reading GitHub for the brief and finding or cloning the checkout don't
   // depend on each other, so they go together
   const [brief, directory] = yield* Effect.all(
     [
-      briefOf(page, items, group, command.prompt, repo),
+      briefOf(page, item, command.prompt, repo),
       directoryFor(repo, setup.directory, listed),
     ],
     { concurrency: 2 },

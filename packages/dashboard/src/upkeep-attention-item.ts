@@ -1293,7 +1293,6 @@ export class UpkeepAttentionItem extends LitElement {
             registry.set(startAgent, {
               worker,
               url: item.url,
-              group: null,
               repo: place.value,
               prompt: text === "" ? null : text,
             });

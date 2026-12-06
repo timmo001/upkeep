@@ -2677,30 +2677,10 @@ const AttentionHandlers = HttpApiBuilder.group(
       }),
       hide: ({ payload }) =>
         store.hideAttention(payload.url, payload.hidden).pipe(Effect.orDie),
-      createGroup: ({ payload }) =>
-        store.createGroup(payload).pipe(Effect.orDie),
-      updateGroup: ({ params, payload }) =>
-        store
-          .updateGroup(params.id, payload)
-          .pipe(Effect.catchTag("StoreError", Effect.die)),
-      deleteGroup: ({ params }) =>
-        store
-          .deleteGroup(params.id)
-          .pipe(Effect.catchTag("StoreError", Effect.die)),
-      link: ({ payload }) =>
-        store
-          .linkAttention(payload.url, payload.group)
-          .pipe(Effect.catchTag("StoreError", Effect.die)),
-      addWait: ({ params, payload }) =>
-        store
-          .addWait(params.id, payload)
-          .pipe(Effect.catchTag("StoreError", Effect.die)),
-      removeWait: ({ params }) =>
-        store.removeWait(params.id).pipe(Effect.orDie),
       comment: Effect.fn(function* ({ payload }) {
         const comment = yield* store
           .commentAttention(payload)
-          .pipe(Effect.catchTag("StoreError", Effect.die));
+          .pipe(Effect.orDie);
 
         // The agent reads it on its next run, so start one unless it's queued
         const job = Catalogue.attentionContext.id;

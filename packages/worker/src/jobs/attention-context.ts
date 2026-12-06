@@ -286,7 +286,7 @@ export interface Asked {
  */
 export const askedOf = (page: Domain.Attention): Asked => {
   const comments = page.comments.filter((comment) => comment.doneAt === null);
-  const commented = new Set(comments.flatMap((comment) => comment.url ?? []));
+  const commented = new Set(comments.map((comment) => comment.url));
 
   const rank = (item: Domain.AttentionItem) => urgent.indexOf(item.section);
 
@@ -340,12 +340,12 @@ const promptFor = (
       .filter((line) => line !== "")
       .join("\n");
 
-  // Comments on an item no longer on the page, or on a group from before
-  // groups went, still need an answer, or they'd be asked about on every run
+  // Comments on an item no longer on the page still need an answer, or
+  // they'd be asked about on every run
   const shownItems = new Set(asked.items.map((item) => item.url));
 
   const others = asked.comments.filter(
-    (comment) => comment.url === null || !shownItems.has(comment.url),
+    (comment) => !shownItems.has(comment.url),
   );
 
   return [
@@ -372,7 +372,7 @@ const promptFor = (
           "Comments about items no longer on the page:",
           ...others.map(
             (comment) =>
-              `- Comment ${comment.id} on ${comment.url ?? "a removed group"}: ${comment.text}`,
+              `- Comment ${comment.id} on ${comment.url}: ${comment.text}`,
           ),
         ]),
   ].join("\n");
@@ -380,8 +380,7 @@ const promptFor = (
 
 /**
  * The answers worth sending: notes only on items asked about, and answers
- * only to comments waiting. Groups are no longer asked about, so there are
- * no follow-ups or links.
+ * only to comments waiting.
  */
 export const contextOf = (
   asked: Asked,
@@ -406,7 +405,6 @@ export const contextOf = (
             },
           ];
     }),
-    followUps: [],
     comments: (answer.comments ?? []).flatMap((comment) =>
       comments.has(comment.id)
         ? [
@@ -418,7 +416,6 @@ export const contextOf = (
           ]
         : [],
     ),
-    links: [],
   };
 };
 

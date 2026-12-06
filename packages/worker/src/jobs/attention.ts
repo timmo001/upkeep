@@ -651,10 +651,10 @@ const urls = (linked: typeof Urls.Type | undefined) =>
   (linked?.nodes ?? []).flatMap((node) => (node === null ? [] : [node.url]));
 
 /**
- * How the pull requests and issues found tie together, for the page's groups:
- * a pull request and the issues it closes, an issue and its parent,
- * sub-issues and blockers, and a stack, where one pull request's base is
- * another's branch in the same repository.
+ * How the pull requests and issues found tie together: a pull request and
+ * the issues it closes, an issue and its parent, sub-issues and blockers, and
+ * a stack, where one pull request's base is another's branch in the same
+ * repository. The server keeps which pull requests are in a stack.
  */
 export const relationsOf = (
   nodes: ReadonlyArray<Pull | Issue>,

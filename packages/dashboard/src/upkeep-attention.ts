@@ -828,7 +828,6 @@ export class UpkeepAttention extends LitElement {
           registry.set(startAgent, {
             worker,
             url,
-            group: null,
             repo,
             prompt: text === "" ? null : text,
           });

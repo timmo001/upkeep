@@ -98,6 +98,7 @@ const item = (
   hidden: false,
   note: null,
   area: { id: "repo:octo/app", name: "app" },
+  stack: false,
   ...fields,
 });
 
@@ -106,7 +107,6 @@ const page = (
   workTime: boolean | null,
 ): Domain.Attention => ({
   items,
-  groups: [],
   comments: [],
   rules: [],
   changes: [],

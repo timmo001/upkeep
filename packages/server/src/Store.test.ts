@@ -230,71 +230,13 @@ test("a hidden item stays hidden until it changes, and marking read settles its 
     }),
   ));
 
-test("an item sits in one group, and removing a group takes what's on it", () =>
-  run(
-    Effect.gen(function* () {
-      const store = yield* Store;
-
-      const first = yield* store.createGroup({
-        name: "Roadmap item",
-        items: [found(1).url, found(2).url],
-      });
-
-      const second = yield* store.createGroup({
-        name: "Docs",
-        focus: "today",
-        notes: "Before the release",
-      });
-
-      yield* store.linkAttention(found(2).url, second.id);
-      yield* store.updateGroup(second.id, { notes: null });
-      yield* store.addWait(second.id, { text: "Frontend demo release" });
-      yield* store.commentAttention({ group: second.id, text: "Not stale" });
-      yield* store.commentAttention({ url: found(1).url, text: "Mine" });
-
-      const page = yield* store.attention();
-
-      expect(
-        page.groups.map((group) => [
-          group.name,
-          group.focus,
-          group.notes,
-          group.items.map((item) => item.url),
-          group.waits.length,
-        ]),
-      ).toEqual([
-        ["Roadmap item", "watching", null, [found(1).url], 0],
-        ["Docs", "today", null, [found(2).url], 1],
-      ]);
-
-      yield* store.deleteGroup(second.id);
-
-      const after = yield* store.attention();
-
-      expect(after.groups.map((group) => group.id)).toEqual([first.id]);
-      expect(after.comments.map((comment) => comment.text)).toEqual(["Mine"]);
-
-      expect(
-        yield* store.linkAttention(found(2).url, second.id).pipe(
-          Effect.flip,
-          Effect.map((error) => error._tag),
-        ),
-      ).toBe("GroupNotFound");
-    }),
-  ));
-
-test("the context agent's notes, answers and links land, and a gone item keeps its group", () =>
+test("the context agent's notes and answers land, and an answer becomes a rule", () =>
   run(
     Effect.gen(function* () {
       const store = yield* Store;
 
       // Quiet since the epoch, so going stale until a note says otherwise
       yield* store.recordAttention(snapshot([found(1), found(2), found(3)]));
-
-      const group = yield* store.createGroup({
-        name: "Rollout",
-        items: [found(3).url],
-      });
 
       const comment = yield* store.commentAttention({
         url: found(1).url,
@@ -310,18 +252,14 @@ test("the context agent's notes, answers and links land, and a gone item keeps i
             fingerprint: found(1).fingerprint,
           },
         ],
-        followUps: [{ group: "gone", text: "Skipped" }],
         comments: [
           {
             id: comment.id,
             outcome: "Kept as a rule",
             rule: "Skip subscribed threads",
           },
-        ],
-        links: [
-          { url: found(2).url, group: group.id, suggested: true },
-          // Already in the group, so the suggestion leaves it be
-          { url: found(3).url, group: "gone", suggested: true },
+          // Gone since, so skipped
+          { id: "gone", outcome: "Skipped", rule: "Never kept" },
         ],
       });
 
@@ -339,19 +277,6 @@ test("the context agent's notes, answers and links land, and a gone item keeps i
       expect(page.rules.map((rule) => rule.text)).toEqual([
         "Skip subscribed threads",
       ]);
-      expect(page.groups.find((each) => each.id === group.id)?.items).toEqual([
-        { url: found(3).url, source: "you", suggested: false },
-        { url: found(2).url, source: "agent", suggested: true },
-      ]);
-
-      // Item 3 goes, and its change says which group it left
-      yield* store.recordAttention(snapshot([found(1), found(2)]));
-
-      const after = yield* store.attention();
-
-      expect(
-        after.changes.find((change) => change.url === found(3).url)?.group,
-      ).toBe(group.id);
     }),
   ));
 
@@ -412,67 +337,39 @@ test("notes keep who wrote them, expire for agents and clear a stale flag on edi
     }),
   ));
 
-test("GitHub's links form groups that keep what you set as they change", () =>
+test("GitHub's links mark pull requests in a stack, not ones sharing an issue", () =>
   run(
     Effect.gen(function* () {
       const store = yield* Store;
-      const parent = "https://github.com/timmo001/a/issues/99";
+      const issue = "https://github.com/timmo001/a/issues/99";
 
       const withRelations = (
-        items: ReadonlyArray<Domain.AttentionFound>,
         relations: ReadonlyArray<Domain.AttentionRelation>,
-      ) => ({ ...snapshot(items), relations });
+      ) => ({ ...snapshot([found(1), found(2), found(3)]), relations });
 
-      // Two pull requests closing the same issue, which isn't an item itself
-      yield* store.recordAttention(
-        withRelations(
-          [found(1), found(2), found(3)],
-          [
-            { from: found(1).url, to: parent },
-            { from: found(2).url, to: parent },
-          ],
-        ),
+      const stacked = Effect.map(store.attention(), (page) =>
+        page.items.flatMap((item) => (item.stack ? [item.number] : [])),
       );
 
-      const [formed] = (yield* store.attention()).groups;
-
-      expect(formed?.items.map((item) => item.url)).toEqual([
-        found(1).url,
-        found(2).url,
-      ]);
-      expect(formed?.source).toBe("github");
-
-      yield* store.updateGroup(formed?.id ?? "", { focus: "today" });
-
-      // A third joins, and one you move by hand stays where you put it
-      const mine = yield* store.createGroup({
-        name: "Mine",
-        items: [found(2).url],
-      });
-
+      // Two pull requests closing the same issue, and one on another's branch
       yield* store.recordAttention(
-        withRelations(
-          [found(1), found(2), found(3)],
-          [
-            { from: found(1).url, to: parent },
-            { from: found(2).url, to: parent },
-            { from: found(3).url, to: found(1).url },
-          ],
-        ),
-      );
-
-      const groups = (yield* store.attention()).groups;
-
-      expect(
-        groups.map((group) => [
-          group.id,
-          group.focus,
-          group.items.map((item) => item.url),
+        withRelations([
+          { from: found(1).url, to: issue },
+          { from: found(2).url, to: issue },
+          { from: found(3).url, to: found(1).url },
         ]),
-      ).toEqual([
-        [formed?.id ?? "", "today", [found(1).url, found(3).url]],
-        [mine.id, "watching", [found(2).url]],
+      );
+
+      expect((yield* stacked).toSorted((a, b) => (a ?? 0) - (b ?? 0))).toEqual([
+        1, 3,
       ]);
+
+      // Once the stack's gone, so is the mark
+      yield* store.recordAttention(
+        withRelations([{ from: found(1).url, to: issue }]),
+      );
+
+      expect(yield* stacked).toEqual([]);
     }),
   ));
 
@@ -896,7 +793,6 @@ test("a command for one worker waits for that one", () =>
           kind: "start-agent",
           worker: "desktop",
           url: "https://github.com/owner/repo/pull/1",
-          group: null,
           prompt: null,
         },
       });
@@ -1921,7 +1817,6 @@ test("a skill change settles on a later review of its skills, and a command is n
           kind: "start-agent",
           worker: "desktop",
           url: "https://github.com/owner/repo/pull/1",
-          group: null,
           prompt: null,
         },
       });

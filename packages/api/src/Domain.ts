@@ -1649,15 +1649,14 @@ export const Command = Schema.Union([
     method: Schema.Literals(["squash", "merge", "rebase"]),
   }),
   /**
-   * Open an agent on an Attention item, or a group's items, on the worker
-   * named, with a brief of where it stands and your prompt. `repo` is the
-   * repository it starts in; without it, the first item's.
+   * Open an agent on an Attention item, on the worker named, with a brief
+   * of where it stands and your prompt. `repo` is the repository it starts
+   * in; without it, the item's.
    */
   Schema.Struct({
     kind: Schema.Literal("start-agent"),
     worker: Schema.String,
-    url: Schema.NullOr(Schema.String),
-    group: Schema.NullOr(Schema.String),
+    url: Schema.String,
     repo: Schema.optionalKey(RepoName),
     prompt: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4000))),
   }),
@@ -2603,6 +2602,14 @@ export const AttentionItem = Schema.Struct({
       Effect.succeed({ id: "other", name: "Other" }),
     ),
   ),
+  /**
+   * For a pull request: it's in a stack with another found here, one's base
+   * being the other's branch, so what it waits on comes first in Catch up.
+   * Missing from older servers.
+   */
+  stack: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(false)),
+  ),
 });
 
 export interface AttentionItem extends Schema.Schema.Type<
@@ -2619,8 +2626,6 @@ export const AttentionChange = Schema.Struct({
   what: Schema.Array(Schema.String),
   /** It's closed or merged, or no longer involves you. */
   gone: Schema.Boolean,
-  /** The group it was in when it went, for the agent's follow-up. */
-  group: Schema.NullOr(Schema.String),
 });
 
 export interface AttentionChange extends Schema.Schema.Type<
@@ -2641,74 +2646,11 @@ export interface AttentionRelation extends Schema.Schema.Type<
   typeof AttentionRelation
 > {}
 
-/** How much a group of work is wanted now: pinned, kept an eye on, or put away. */
-export const AttentionFocus = Schema.Literals(["today", "watching", "parked"]);
-
-export type AttentionFocus = typeof AttentionFocus.Type;
-
-/** Who put something on the page: GitHub's own links, you, or the agent. */
-export const AttentionSource = Schema.Literals(["github", "you", "agent"]);
-
-export type AttentionSource = typeof AttentionSource.Type;
-
-/** An item put in a group. */
-export const AttentionLink = Schema.Struct({
-  /** The item's page on GitHub, kept even while the item is gone. */
-  url: Schema.String,
-  source: AttentionSource,
-  /** The agent proposed it, and it's not accepted yet. */
-  suggested: Schema.Boolean,
-});
-
-export interface AttentionLink extends Schema.Schema.Type<
-  typeof AttentionLink
-> {}
-
-/** Something outside GitHub a group waits on, such as a release next month. */
-export const AttentionWait = Schema.Struct({
-  id: Schema.String,
-  text: Schema.String,
-  url: Schema.NullOr(Schema.String),
-  /** When to look at it again. */
-  recheckAt: Schema.NullOr(Schema.Finite),
-  source: AttentionSource,
-  createdAt: Schema.Finite,
-});
-
-export interface AttentionWait extends Schema.Schema.Type<
-  typeof AttentionWait
-> {}
-
-/** One piece of work: items across repositories, and what it waits on. */
-export const AttentionGroup = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  focus: AttentionFocus,
-  notes: Schema.NullOr(Schema.String),
-  source: AttentionSource,
-  createdAt: Schema.Finite,
-  items: Schema.Array(AttentionLink),
-  waits: Schema.Array(AttentionWait),
-  /**
-   * The context agent's follow-up after one of its items went: what that
-   * means for the rest, such as an issue to close or an item now unblocked.
-   */
-  followUp: Schema.NullOr(
-    Schema.Struct({ text: Schema.String, at: Schema.Finite }),
-  ),
-});
-
-export interface AttentionGroup extends Schema.Schema.Type<
-  typeof AttentionGroup
-> {}
-
-/** Something you told the agent about an item or a group, and what it did. */
+/** Something you told the agent about an item, and what it did. */
 export const AttentionComment = Schema.Struct({
   id: Schema.String,
-  /** The item it's about, or null for a group. */
-  url: Schema.NullOr(Schema.String),
-  /** The group it's about, or null for an item. */
-  group: Schema.NullOr(Schema.String),
+  /** The item it's about. */
+  url: Schema.String,
   text: Schema.String,
   createdAt: Schema.Finite,
   /** What the agent did about it, once it has. */
@@ -2798,7 +2740,6 @@ export const noteScopePath = (scope: string) =>
 /** The Attention page: every item, and what changed since you last looked. */
 export const Attention = Schema.Struct({
   items: Schema.Array(AttentionItem),
-  groups: Schema.Array(AttentionGroup),
   comments: Schema.Array(AttentionComment),
   rules: Schema.Array(AttentionRule),
   /** What moved since you last looked, and what went over the last week. */

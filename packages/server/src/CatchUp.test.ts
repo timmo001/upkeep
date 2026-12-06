@@ -205,7 +205,6 @@ test("what Upkeep pushed alone makes no area, and folds into Everything else", (
     ],
     attention: {
       items: [],
-      groups: [],
       comments: [],
       rules: [],
       changes: [],
@@ -269,7 +268,6 @@ test("a run that failed for several repositories is one item, naming its release
     changes: [],
     attention: {
       items: [],
-      groups: [],
       comments: [],
       rules: [],
       changes: [],
@@ -350,7 +348,7 @@ test("dependency updates go to Dependencies, whoever made them", () => {
 });
 
 test("what others in a stack wait on comes first, then the priority repositories", () => {
-  const item = (url: string, repo: string, changedAt: number) =>
+  const item = (url: string, repo: string, changedAt: number, stack = false) =>
     ({
       url,
       kind: "pull",
@@ -378,6 +376,7 @@ test("what others in a stack wait on comes first, then the priority repositories
       hidden: false,
       note: null,
       area: { id: `repo:${repo}`, name: repo },
+      stack,
     }) satisfies Domain.AttentionItem;
 
   const input: CatchUpInput = {
@@ -401,33 +400,9 @@ test("what others in a stack wait on comes first, then the priority repositories
       items: [
         item("https://github.com/org/other/pull/1", "org/other", 4000),
         item("https://github.com/org/core/pull/2", "org/core", 3000),
-        item("https://github.com/org/other/pull/3", "org/other", 2000),
-        item("https://github.com/org/other/pull/4", "org/other", 1000),
+        item("https://github.com/org/other/pull/3", "org/other", 2000, true),
+        item("https://github.com/org/other/pull/4", "org/other", 1000, true),
         item("https://github.com/org/other/pull/5", "org/other", 50),
-      ],
-      groups: [
-        {
-          id: "g",
-          name: "Stack",
-          focus: "watching",
-          notes: null,
-          source: "github",
-          createdAt: 0,
-          items: [
-            {
-              url: "https://github.com/org/other/pull/3",
-              source: "github",
-              suggested: false,
-            },
-            {
-              url: "https://github.com/org/other/pull/4",
-              source: "github",
-              suggested: false,
-            },
-          ],
-          waits: [],
-          followUp: null,
-        },
       ],
       comments: [],
       rules: [],

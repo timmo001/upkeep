@@ -2030,8 +2030,9 @@ out like a report, in the order to read it:
   your pull request. A failed run is one item however many repositories it
   failed for, naming the release it was for, with its error's first line; the
   write-up and its agent get the error's telling lines too. A pull request
-  others in a stack wait on comes first, then those in `priorityRepos`, then
-  the newest.
+  in a stack comes first, one whose base is another found pull request's
+  branch or the other way round, then those in `priorityRepos`, then the
+  newest.
 - **Each area,** those of what you're working on now first, as the attention
   job's `workTime` check says, then the rest. Each item is a card with its
   state, who did what and when.

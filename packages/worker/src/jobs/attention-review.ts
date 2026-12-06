@@ -385,12 +385,7 @@ export const attentionReview = Effect.fnUntraced(function* () {
 
   const notes = notesOf(reads, answer.value);
 
-  yield* reporter.attentionContext({
-    notes,
-    followUps: [],
-    comments: [],
-    links: [],
-  });
+  yield* reporter.attentionContext({ notes, comments: [] });
 
   const decisions = notes.filter((note) => note.decision === true).length;
 

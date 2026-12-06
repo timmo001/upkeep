@@ -447,7 +447,7 @@ export class Reporter extends Context.Service<
           Effect.fail("The context agent reads the page on a worker"),
         attentionContext: (context) =>
           RunLog.info(
-            `Would send ${context.notes.length} notes, ${context.followUps.length} follow-ups and ${context.comments.length} answers`,
+            `Would send ${context.notes.length} notes and ${context.comments.length} answers`,
           ).pipe(Effect.provide(RunLog.RunLog.console)),
         attentionDetail: (detail) =>
           RunLog.info(

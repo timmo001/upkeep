@@ -356,24 +356,7 @@ const reviewed: ReadonlySet<Domain.SignalKind> = new Set([
 export const needsNow = (input: CatchUpInput): Array<Domain.CatchUpNow> => {
   const from = Math.min(input.from.work, input.from.personal);
   const priority = new Set((input.rules?.priorityRepos ?? []).map(lower));
-  const { items, groups } = input.attention;
-
-  const pulls = new Set(
-    items.filter((item) => item.kind === "pull").map((item) => item.url),
-  );
-
-  // A pull request is in a stack when GitHub's links put it with another
-  const stacked = new Set(
-    groups
-      .filter((group) => group.source === "github")
-      .flatMap((group) => {
-        const inGroup = group.items
-          .map((link) => link.url)
-          .filter((url) => pulls.has(url));
-
-        return inGroup.length > 1 ? inGroup : [];
-      }),
-  );
+  const { items } = input.attention;
 
   // One run once, however many repositories it failed for
   const failures = input.failed.flatMap((run): Array<Domain.CatchUpNow> => {
@@ -451,7 +434,7 @@ export const needsNow = (input: CatchUpInput): Array<Domain.CatchUpNow> => {
             : "approved",
         excerpt: null,
         run: null,
-        stack: stacked.has(item.url),
+        stack: item.stack,
         priority: priority.has(lower(item.repo)),
       },
     ];

@@ -24,12 +24,8 @@ import {
   AttentionComment,
   AttentionDetail,
   AttentionDetailState,
-  AttentionFocus,
   AttentionFound,
-  // The HTTP group below already takes the name
-  AttentionGroup as AttentionGroupSchema,
   AttentionRelation,
-  AttentionWait,
   CatchUp,
   CatchUpPlacement,
   CatchUpRules,
@@ -148,7 +144,7 @@ export class RepoNotScopable extends Schema.TaggedError<RepoNotScopable>()(
  * the server refuses older workers before handing them a run rather than
  * leaving it stranded until the lost-run sweep.
  */
-export const protocol = 8;
+export const protocol = 9;
 
 /** A worker claimed work with an older protocol than the server's. */
 export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
@@ -168,16 +164,6 @@ export class RunNotFound extends Schema.TaggedError<RunNotFound>()(
 ) {
   override get message() {
     return `There's no run ${this.id}`;
-  }
-}
-
-export class GroupNotFound extends Schema.TaggedError<GroupNotFound>()(
-  "GroupNotFound",
-  { id: Schema.String },
-  { httpApiStatus: 404 },
-) {
-  override get message() {
-    return `There's no attention group ${this.id}`;
   }
 }
 
@@ -865,8 +851,8 @@ export const AttentionSnapshot = Schema.Struct({
     Schema.check(Schema.isMaxLength(maxAttention)),
   ),
   /**
-   * How the items tie together on GitHub, which the server forms groups
-   * from. A worker without it leaves GitHub's groups as they were.
+   * How the items tie together on GitHub, which the server finds stacks of
+   * pull requests in. A worker without it leaves them as they were.
    */
   relations: Schema.optionalKey(
     Schema.Array(AttentionRelation).pipe(
@@ -887,9 +873,8 @@ export interface AttentionSnapshot extends Schema.Schema.Type<
 export const maxContext = 200;
 
 /**
- * What the context agent made of the items and groups it was given: a note
- * on each item, a follow-up on each group one of its items left, what it did
- * about each of your comments, and the links it made or suggests.
+ * What the context agent made of the items it was given: a note on each,
+ * and what it did about each of your comments.
  */
 export const AttentionContext = Schema.Struct({
   notes: Schema.Array(
@@ -906,26 +891,12 @@ export const AttentionContext = Schema.Struct({
       head: Schema.optionalKey(Schema.NullOr(Schema.String)),
     }),
   ).pipe(Schema.check(Schema.isMaxLength(maxContext))),
-  followUps: Schema.Array(
-    Schema.Struct({ group: Schema.String, text: Schema.String }),
-  ).pipe(Schema.check(Schema.isMaxLength(maxContext))),
   comments: Schema.Array(
     Schema.Struct({
       id: Schema.String,
       outcome: Schema.String,
       /** A standing instruction it found in the comment, kept as a rule. */
       rule: Schema.NullOr(Schema.String),
-    }),
-  ).pipe(Schema.check(Schema.isMaxLength(maxContext))),
-  /**
-   * Items to move into a group, or out of any with null. A suggestion only
-   * lands on an item that isn't in a group yet, and waits to be accepted.
-   */
-  links: Schema.Array(
-    Schema.Struct({
-      url: Schema.String,
-      group: Schema.NullOr(Schema.String),
-      suggested: Schema.Boolean,
     }),
   ).pipe(Schema.check(Schema.isMaxLength(maxContext))),
 });
@@ -1264,75 +1235,10 @@ export class AttentionGroup extends HttpApiGroup.make("attention")
       payload: Schema.Struct({ url: Schema.String, hidden: Schema.Boolean }),
       success: HttpApiSchema.NoContent,
     }),
-    /**
-     * Start a group of work, by hand, with the items given moved into it.
-     * Focus defaults to watching.
-     */
-    HttpApiEndpoint.post("createGroup", "/groups", {
-      payload: Schema.Struct({
-        name: Schema.String,
-        focus: Schema.optionalKey(AttentionFocus),
-        notes: Schema.optionalKey(Schema.NullOr(Schema.String)),
-        items: Schema.optionalKey(Schema.Array(Schema.String)),
-      }),
-      success: AttentionGroupSchema,
-    }),
-    /** Rename a group, or change its focus or notes. */
-    HttpApiEndpoint.patch("updateGroup", "/groups/:id", {
-      params: { id: Schema.String },
-      payload: Schema.Struct({
-        name: Schema.optionalKey(Schema.String),
-        focus: Schema.optionalKey(AttentionFocus),
-        notes: Schema.optionalKey(Schema.NullOr(Schema.String)),
-      }),
-      success: HttpApiSchema.NoContent,
-      error: GroupNotFound,
-    }),
-    /**
-     * Remove a group, with its waits and comments. Its items go back to
-     * their sections.
-     */
-    HttpApiEndpoint.delete("deleteGroup", "/groups/:id", {
-      params: { id: Schema.String },
-      success: HttpApiSchema.NoContent,
-      error: GroupNotFound,
-    }),
-    /**
-     * Move an item into a group, by hand, or out of any with null. This also
-     * accepts the agent's suggestion for that group.
-     */
-    HttpApiEndpoint.put("link", "/links", {
-      payload: Schema.Struct({
-        url: Schema.String,
-        group: Schema.NullOr(Schema.String),
-      }),
-      success: HttpApiSchema.NoContent,
-      error: GroupNotFound,
-    }),
-    /** Note something outside GitHub a group waits on. */
-    HttpApiEndpoint.post("addWait", "/groups/:id/waits", {
-      params: { id: Schema.String },
-      payload: Schema.Struct({
-        text: Schema.String,
-        url: Schema.optionalKey(Schema.NullOr(Schema.String)),
-        recheckAt: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
-      }),
-      success: AttentionWait,
-      error: GroupNotFound,
-    }),
-    /** Drop an outside wait, such as once it's happened. */
-    HttpApiEndpoint.delete("removeWait", "/waits/:id", {
-      params: { id: Schema.String },
-      success: HttpApiSchema.NoContent,
-    }),
-    /** Tell the agent something about an item or a group, for its next run. */
+    /** Tell the agent something about an item, for its next run. */
     HttpApiEndpoint.post("comment", "/comments", {
-      payload: Schema.Union([
-        Schema.Struct({ url: Schema.String, text: Schema.String }),
-        Schema.Struct({ group: Schema.String, text: Schema.String }),
-      ]),
+      payload: Schema.Struct({ url: Schema.String, text: Schema.String }),
       success: AttentionComment,
-      error: GroupNotFound,
     }),
   )
   .middleware(AdminAuthorization)
