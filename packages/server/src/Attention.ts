@@ -38,7 +38,8 @@ const blocking: ReadonlySet<Domain.SignalKind> = new Set([
  * ready to merge, which takes an approval or nobody else asked to review, and
  * your right to merge it, needs you to merge it rather than waiting. Someone
  * else's that you can merge is in the review queue when it's clear to review:
- * ready to approve, or needing your review.
+ * ready to approve, needing a decision when its write-up says so, or needing
+ * your review.
  */
 export const sectionOf = (
   item: Pick<
@@ -47,6 +48,8 @@ export const sectionOf = (
   > & {
     /** The context agent's note says it's waiting on something for now. */
     readonly noted?: boolean;
+    /** Its review write-up says a maintainer's call comes before a review. */
+    readonly decided?: boolean;
   },
   now: number,
   staleDays: number,
@@ -70,7 +73,8 @@ export const sectionOf = (
   if (!item.yours) {
     if (kinds.has("approvable")) return "approve";
 
-    if (kinds.has("reviewable")) return "review";
+    if (kinds.has("reviewable"))
+      return item.decided === true ? "decide" : "review";
 
     return "watching";
   }

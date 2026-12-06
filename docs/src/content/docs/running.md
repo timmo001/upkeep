@@ -1329,6 +1329,7 @@ comments from people it doesn't act on, which its Shepherd page still shows.
 | `shepherd-fix`      | On request       | Fixes what came in on one of Shepherd's pull requests, in its own worktree from a copy of the session it was pushed from, pushing what its setting lets it. See [How Shepherd fixes](#how-shepherd-fixes).                                                                                                                                                                                                                            |
 | `shepherd`          | Every 5 minutes  | Reads what happened on the pull requests Shepherd looks after, from your notifications and the App's events: failed checks, reviews, comments and conflicts, and which merged, closed or opened. See [Shepherd](#shepherd).                                                                                                                                                                                                           |
 | `attention-context` | Every 3 hours    | Asks an agent for a note on each Attention item that changed, a follow-up on groups whose items went, and what to do about your comments. A comment also queues it. See [Attention](#attention).                                                                                                                                                                                                                                      |
+| `attention-review`  | Hourly           | Asks an agent for a write-up of each pull request in the review queue with a new commit, up to 8 a run, highest priority first, and whether a maintainer's call comes first. See [Attention](#attention).                                                                                                                                                                                                                             |
 | `command`           | On request       | Does one thing the dashboard asks, such as mark a notification read. A failed command shows on its run and is never healed.                                                                                                                                                                                                                                                                                                           |
 | `dotfiles`          | Hourly           | Pulls the dotfiles on every worker, rebuilds `dot` and stows them. See [Machines](#machines).                                                                                                                                                                                                                                                                                                                                         |
 | `skills`            | Hourly           | Moves every worker's shared skills to the latest main and relinks them, reloading agents when they changed. See [Machines](#machines).                                                                                                                                                                                                                                                                                                |
@@ -1775,7 +1776,10 @@ server, which sorts each item into a section by its signals, with no model:
   and either approved, or Copilot's review of its latest commit says
   Approval recommended with no open issues while its author is a maintainer
   or it closes an issue. Bots' pull requests are left to their automation.
-- **Needs your review:** the rest of those that are clear to review. Both
+- **Needs a decision:** one clear to review whose write-up (below) says a
+  maintainer's call comes before the code is worth reviewing, such as a new
+  feature with no agreed spec.
+- **Needs your review:** the rest of those that are clear to review. These
   sections put items with the first of `priorityLabels` first, and Ready to
   approve puts approvals ahead of Copilot's recommendations.
 - **Blocked:** your own, with failing checks, conflicts, or an Upkeep finding
@@ -1824,6 +1828,16 @@ the agent something, which queues a run; its answer shows under your comment,
 and a standing instruction becomes one of the **Agent rules**, which every
 run follows. The rules are [notes](#notes) for the attention agent, so you
 add, edit or delete them there too.
+
+The `attention-review` job writes up the review queue each hour: up to 8
+pull requests with no write-up of their latest commit, highest priority
+first. It reads each one's description, changed files, the issues it closes
+and Copilot's overview, then writes a sentence or two on what you'd be signing
+off, with a **More** read underneath: what the change does, what its
+description leaves out, what its size and tests suggest, and the question for
+you. A write-up that says a maintainer's call comes first moves the pull
+request to Needs a decision. A new commit asks for a fresh one; comments
+don't.
 
 **Start agent** on an item or a group opens an agent on it, with an optional
 prompt, in a repository you pick: the ones its items are on are suggested

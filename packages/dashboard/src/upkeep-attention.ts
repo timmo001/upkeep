@@ -66,6 +66,7 @@ import {
   shared,
   time,
   view,
+  written,
 } from "./ui.ts";
 import { type CellContent, type CellSize, cell } from "./upkeep-cell.ts";
 import {
@@ -168,6 +169,12 @@ const sections: ReadonlyArray<{
       "Others' pull requests you can merge, approved or recommended by Copilot from a maintainer or for agreed work, with checks passing and nothing open",
   },
   {
+    id: "decide",
+    heading: "Needs a decision",
+    description:
+      "Others' pull requests clear to review whose write-up says a maintainer's call comes first, such as a new feature with no agreed spec",
+  },
+  {
     id: "review",
     heading: "Needs your review",
     description:
@@ -268,6 +275,7 @@ const isFocus = (value: string): value is Domain.AttentionFocus =>
 const urgency: ReadonlyArray<Domain.AttentionSection> = [
   "needs-you",
   "approve",
+  "decide",
   "review",
   "blocked",
   "stale",
@@ -388,7 +396,7 @@ const order =
   (a: Domain.AttentionItem, b: Domain.AttentionItem) => {
     if (section === "stale") return a.activityAt - b.activityAt;
 
-    if (section === "approve" || section === "review") {
+    if (section === "approve" || section === "decide" || section === "review") {
       return (
         priorityRank(a) - priorityRank(b) ||
         approvedRank(a) - approvedRank(b) ||
@@ -536,6 +544,16 @@ export class UpkeepAttention extends LitElement {
       }
 
       .context > .icon {
+        color: var(--gw-color-text-secondary);
+      }
+
+      /* A review write-up's longer read, folded under its note */
+      .detail {
+        font-size: var(--gw-font-size-s);
+      }
+
+      .detail > summary {
+        cursor: pointer;
         color: var(--gw-color-text-secondary);
       }
 
@@ -1193,6 +1211,14 @@ export class UpkeepAttention extends LitElement {
                 }</span
               >
             </p>`
+      }
+      ${
+        note?.detail === null || note?.detail === undefined
+          ? nothing
+          : html`<details class="detail">
+              <summary>More</summary>
+              ${written(note.detail)}
+            </details>`
       }
       ${
         suggested === undefined

@@ -2376,6 +2376,11 @@ export const AttentionSection = Schema.Literals([
   "needs-you",
   /** Someone else's pull request that only needs your approval. */
   "approve",
+  /**
+   * Someone else's pull request clear to review that its write-up says needs
+   * a maintainer's call first.
+   */
+  "decide",
   /** Someone else's pull request that's clear for you to review. */
   "review",
   "blocked",
@@ -2460,6 +2465,24 @@ export const AttentionNote = Schema.Struct({
   /** The item's fingerprint when it was written, so a change shows it's old. */
   fingerprint: Schema.String,
   at: Schema.Finite,
+  /**
+   * A review write-up's longer read, as markdown: what the pull request
+   * does, what its description leaves out, and the question for you.
+   */
+  detail: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+  /**
+   * Whether a review write-up found a maintainer's call is needed before the
+   * code is worth reviewing, such as a new feature with no agreed spec.
+   */
+  decision: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(false)),
+  ),
+  /** The head commit a review write-up read, so a new commit asks again. */
+  head: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
 });
 
 export interface AttentionNote extends Schema.Schema.Type<

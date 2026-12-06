@@ -260,6 +260,17 @@ export const attentionContext: Job = {
   tracked: false,
 };
 
+export const attentionReview: Job = {
+  id: "attention-review",
+  name: "Attention review",
+  description:
+    "Ask an agent for a write-up of each pull request in the review queue that has a new commit: what you'd be signing off, what its description leaves out, and whether a maintainer's call comes first",
+  schedule: "30 * * * *",
+  onRelease: false,
+  lane: "quick",
+  tracked: false,
+};
+
 export const shepherd: Job = {
   id: "shepherd",
   name: "Shepherd",
@@ -484,6 +495,7 @@ export const jobs: ReadonlyArray<Job> = [
   assist,
   catchUp,
   attentionContext,
+  attentionReview,
   shepherd,
   shepherdFix,
   command,

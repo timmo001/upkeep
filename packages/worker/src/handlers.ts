@@ -2,6 +2,7 @@
 import { attention } from "./jobs/attention";
 import { assist } from "./jobs/assist";
 import { attentionContext } from "./jobs/attention-context";
+import { attentionReview } from "./jobs/attention-review";
 import { bump } from "./jobs/bump";
 import { catchUp } from "./jobs/catch-up";
 import { change } from "./jobs/change";
@@ -50,6 +51,7 @@ export const handlers: Handlers = {
   assist: (_release, command) => assist(command),
   "catch-up": () => catchUp(),
   "attention-context": () => attentionContext(),
+  "attention-review": () => attentionReview(),
   shepherd: () => shepherd(),
   "shepherd-fix": () => shepherdFix(),
   command: (_release, command) => runCommand(command),

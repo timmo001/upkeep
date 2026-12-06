@@ -896,6 +896,12 @@ export const AttentionContext = Schema.Struct({
       text: Schema.String,
       recheckAt: Schema.NullOr(Schema.Finite),
       fingerprint: Schema.String,
+      /** A review write-up's longer read, as markdown. */
+      detail: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      /** Whether a review write-up says a maintainer's call comes first. */
+      decision: Schema.optionalKey(Schema.Boolean),
+      /** The head commit a review write-up read. */
+      head: Schema.optionalKey(Schema.NullOr(Schema.String)),
     }),
   ).pipe(Schema.check(Schema.isMaxLength(maxContext))),
   followUps: Schema.Array(

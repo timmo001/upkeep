@@ -1282,6 +1282,17 @@ const migrationSteps = {
       ALTER TABLE attention_items ADD COLUMN crossover INTEGER NOT NULL DEFAULT 0
     `;
   }),
+  // A review write-up's longer read, whether it needs a decision first, and
+  // the head commit it read
+  "0065_attention_review": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE attention_notes ADD COLUMN detail TEXT`;
+    yield* sql`
+      ALTER TABLE attention_notes ADD COLUMN decision INTEGER NOT NULL DEFAULT 0
+    `;
+    yield* sql`ALTER TABLE attention_notes ADD COLUMN head TEXT`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1917,7 +1928,11 @@ const decodeAttentionChanges = Schema.decodeUnknownEffect(
 
 const decodeAttentionNotes = Schema.decodeUnknownEffect(
   Schema.Array(
-    Schema.Struct({ ...Domain.AttentionNote.fields, url: Schema.String }),
+    Schema.Struct({
+      ...Domain.AttentionNote.fields,
+      url: Schema.String,
+      decision: Schema.Number,
+    }),
   ),
 );
 
@@ -4833,7 +4848,10 @@ export class Store extends Context.Service<
       const notes = new Map(
         (yield* sql`SELECT * FROM attention_notes`.pipe(
           Effect.flatMap(decodeAttentionNotes),
-        )).map(({ url, ...note }) => [url, note]),
+        )).map(({ url, decision, ...note }): [string, Domain.AttentionNote] => [
+          url,
+          { ...note, decision: decision !== 0 },
+        ]),
       );
 
       const items = rows.map((row): Domain.AttentionItem => {
@@ -4854,11 +4872,15 @@ export class Store extends Context.Service<
           note.recheckAt !== null &&
           note.recheckAt > now;
 
+        // A review write-up that says a decision comes first moves it from
+        // Needs your review to Needs a decision until a newer one says not
+        const decided = note?.decision === true;
+
         return {
           ...found,
           signals,
           section: Attention.sectionOf(
-            { ...found, signals, noted },
+            { ...found, signals, noted, decided },
             now,
             staleDays,
           ),
@@ -5356,6 +5378,9 @@ export class Store extends Context.Service<
               recheckAt: note.recheckAt,
               fingerprint: note.fingerprint,
               at: now,
+              detail: note.detail ?? null,
+              decision: note.decision === true ? 1 : 0,
+              head: note.head ?? null,
             })}
           `;
         }
