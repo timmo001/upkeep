@@ -1,10 +1,12 @@
 /**
  * `upkeep-attention`: what needs you on GitHub, in place of a daily brief.
- * Pull requests and issues by section: what needs you, what's blocked, what's going stale and what
- * waits on others, with the rest folded away under Watching. Groups of work,
- * from GitHub's links or made by hand, show as folding panels: pinned under Today,
- * in the section of their most urgent item, or folded away when parked, with
- * what each waits on outside GitHub. A filter splits
+ * Pull requests and issues by section, each in its own section's order:
+ * what needs you, the review queue, what's blocked, what's going stale and
+ * what waits on others, with the rest folded away under Watching. Groups of
+ * work, from GitHub's links or made by hand, don't move their items: each
+ * item names its group, and the groups' panels, with what each waits on
+ * outside GitHub, fold away under Groups. A group pinned for Today shows its
+ * items at the top instead, and a parked one folds them away. A filter splits
  * work from personal, defaulting by whether it's work time. Opening the page
  * notes the visit and queues a collection when the last one is old.
  */
@@ -1148,7 +1150,7 @@ export class UpkeepAttention extends LitElement {
             </ul>`
       }
       <ul class="items">
-        ${block.items.map((item) => this.#item(item))}
+        ${block.items.map((item) => this.#item(item, true))}
       </ul>
     </gw-stack>`;
   }
@@ -1336,7 +1338,17 @@ export class UpkeepAttention extends LitElement {
     ];
   }
 
-  #item(item: Domain.AttentionItem) {
+  /**
+   * An item as a row. Outside its group's own panel it names the group, so
+   * the link between them shows wherever the item sits.
+   */
+  #item(item: Domain.AttentionItem, inGroup = false) {
+    const group = inGroup
+      ? undefined
+      : this.#groups.find((each) =>
+          each.items.some((link) => link.url === item.url && !link.suggested),
+        );
+
     return html`<li>
       ${icon(kindIcons[item.kind])}
       <div class="body">
@@ -1351,6 +1363,13 @@ export class UpkeepAttention extends LitElement {
               : html`<span>by ${item.author}</span>`
           }
           <span>active ${time(item.activityAt)}</span>
+          ${
+            group === undefined
+              ? nothing
+              : html`<gw-chip size="xs" tone="neutral" title="In this group"
+                  >${icon(phFolder)} ${group.name}</gw-chip
+                >`
+          }
           ${this.#signals(item)}
         </div>
         ${this.#context(item)} ${this.#startStatus({ url: item.url })}
@@ -1617,23 +1636,25 @@ export class UpkeepAttention extends LitElement {
       return [{ group, items, section: items[0]?.section ?? "waiting" }];
     });
 
-    const placed = (section: Domain.AttentionSection) =>
-      blocks.filter(
-        (block) =>
-          block.group.focus === "watching" && block.section === section,
-      );
-
     const pinned = blocks.filter((block) => block.group.focus === "today");
     const parked = blocks.filter((block) => block.group.focus === "parked");
+    const watched = blocks.filter((block) => block.group.focus === "watching");
+
+    // Today pins a group's items above the sections and Parked folds them
+    // away; every other item sits in its own section, in that section's
+    // order, so a group can't pull its quiet items in after its urgent one
+    const held = new Set(
+      [...pinned, ...parked].flatMap((block) =>
+        block.items.map((item) => item.url),
+      ),
+    );
 
     const of = (section: Domain.AttentionSection) =>
       shown
-        .filter((item) => item.section === section && !groupOf.has(item.url))
+        .filter((item) => item.section === section && !held.has(item.url))
         .toSorted(order(section));
 
-    const count = (section: Domain.AttentionSection) =>
-      of(section).length +
-      placed(section).reduce((total, block) => total + block.items.length, 0);
+    const count = (section: Domain.AttentionSection) => of(section).length;
 
     const needs = shown.filter((item) => item.section === "needs-you").length;
     const collecting = this.#collecting();
@@ -1727,7 +1748,6 @@ export class UpkeepAttention extends LitElement {
                   >
                     <gw-stack gap="s">
                       <p class="description">${section.description}</p>
-                      ${placed(section.id).map((block) => this.#block(block))}
                       ${
                         items.length === 0
                           ? nothing
@@ -1751,7 +1771,6 @@ export class UpkeepAttention extends LitElement {
                   >
                     <gw-stack gap="s">
                       <p class="description">${section.description}</p>
-                      ${placed(section.id).map((block) => this.#block(block))}
                       ${
                         items.length === 0
                           ? nothing
@@ -1764,6 +1783,24 @@ export class UpkeepAttention extends LitElement {
                     </gw-stack>
                   </gw-section>`;
                 })}
+                ${
+                  watched.length === 0
+                    ? nothing
+                    : html`<gw-section
+                        heading="Groups"
+                        count=${watched.length}
+                        collapsed
+                        storage-key=${sectionKey("groups")}
+                      >
+                        <gw-stack gap="s">
+                          <p class="description">
+                            Linked work, for its waits, follow-ups, comments and
+                            focus. Each item also sits in its own section
+                          </p>
+                          ${watched.map((block) => this.#block(block))}
+                        </gw-stack>
+                      </gw-section>`
+                }
                 ${
                   parked.length === 0
                     ? nothing

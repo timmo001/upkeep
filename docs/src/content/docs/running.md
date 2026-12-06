@@ -1799,14 +1799,17 @@ Blocked, On Hold and Future last. Each item shows its
 status and type labels, and the latest release of each repository with
 something on the page is folded away under **Latest releases**.
 
-Items that belong to one piece of work show together as a group. The job
-reads how they tie together on GitHub (stacked pull requests, the issues a
-pull request closes, parents, sub-issues and blockers) and the server forms a
-group from each set. You can also move an item into a group of your own from
-its Group menu, which GitHub's links then leave alone. A group sits in the
-section of its most urgent item, or set its focus to **Today** to pin it at
-the top, or **Parked** to fold it away. Its menu adds an outside wait, such as
-a release next month, or renames it.
+Items that belong to one piece of work form a group. The job reads how they
+tie together on GitHub (stacked pull requests, the issues a pull request
+closes, parents, sub-issues and blockers) and the server forms a group from
+each set. You can also move an item into a group of your own from its Group
+menu, which GitHub's links then leave alone. A group doesn't move its items:
+each stays in its own section, in that section's order, with the group's name
+on it, so a group's quiet items never sit among the urgent ones. The groups
+themselves are folded away under **Groups**, where each one's menu adds an
+outside wait, such as a release next month, or renames it. Set a group's
+focus to **Today** to pin its items at the top, or **Parked** to fold them
+away.
 
 Each run sends the full set, and the server only logs what moved since the
 last one. What closed or no longer involves you is folded away under **Gone**
