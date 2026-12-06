@@ -1817,11 +1817,12 @@ agent's note:
   to two lines, with its checks, comment count and actions at the end.
 - **The second line:** its number, its repository by name, who opened it and
   when, a review that's approved or asks for changes, then its tags: Upkeep's
-  signals, then its labels in their GitHub colours. The tags go on a line of
-  their own when there's too little room beside the rest, and never wrap
-  within it: as many whole tags show as fit, then `+N` for the rest.
-  Hovering them, or pressing `+N` on a phone, opens a panel with every one.
-  The name is the one
+  signals, then its labels, all the same pills in GitHub's colours. The tags
+  go on a line of their own when there's too little room beside the rest,
+  and never wrap within it: as many whole tags show as fit, then `+N` for the
+  rest. The pointer entering them opens the line in place, growing it to
+  every tag, wrapped, and leaving closes it again; on a phone, pressing `+N`
+  opens it and a press anywhere else closes it. The name is the one
   the worker's [`names`](#names) list gives the repository, as an agent's
   workspace takes, or the name it's tracked by, or its own name tidied, such
   as Core. The full `owner/name` is in its tooltip, and a tracked one links

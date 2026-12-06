@@ -19,7 +19,7 @@ import {
   plainLabel,
   reviewWords,
   sectionHeading,
-  tones,
+  signalColor,
   workspaceName,
 } from "./attention-shared.ts";
 import { plural } from "./entries.ts";
@@ -531,10 +531,12 @@ export class UpkeepAttentionItem extends LitElement {
           : html`<div class="tags">
               ${item.signals.map(
                 (signal) =>
-                  html`<gw-chip size="small" tone=${tones[signal.kind]}
+                  html`<span
+                    class="label"
+                    style=${labelStyle(signalColor(signal.kind))}
                     >${Domain.signalLabel(signal.kind)}${
                       signal.detail === null ? "" : ` (${signal.detail})`
-                    }</gw-chip
+                    }</span
                   >`,
               )}
               ${item.labels.map(

@@ -105,7 +105,7 @@ import {
   plainLabel,
   reviewWords,
   sections,
-  tones,
+  signalColor,
   workspaceName,
 } from "./attention-shared.ts";
 
@@ -319,16 +319,16 @@ export class UpkeepAttention extends LitElement {
       }
 
       .tag-row {
-        position: relative;
         display: flex;
         flex: 1 1 14rem;
         gap: var(--gw-space-1);
-        align-items: center;
+        align-items: flex-start;
         min-width: min(14rem, 100%);
       }
 
       /* One row of whole tags: those that don't fit wrap onto a second row
-         that's cut off, and +N counts them, so no tag shows cut in half */
+         that's cut off, and +N counts them, so no tag shows cut in half.
+         Opened, the row grows to every tag, wrapped, and shrinks back */
       .tags {
         display: flex;
         flex: 0 1 auto;
@@ -336,8 +336,24 @@ export class UpkeepAttention extends LitElement {
         gap: 1rem var(--gw-space-1);
         align-items: center;
         overflow: hidden;
-        height: 1.75rem;
+        /* One pill: 18px of text and its border */
+        height: 20px;
         min-width: 0;
+        interpolate-size: allow-keywords;
+        transition:
+          height 180ms ease-out,
+          row-gap 180ms ease-out;
+      }
+
+      .tag-row.expanded > .tags {
+        row-gap: var(--gw-space-1);
+        height: auto;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .tags {
+          transition: none;
+        }
       }
 
       .tags > * {
@@ -349,32 +365,9 @@ export class UpkeepAttention extends LitElement {
         flex: none;
       }
 
-      /* Every tag, over the rows below, on hover or once +N is pressed */
-      .tag-panel {
-        position: absolute;
-        z-index: 2;
-        top: calc(100% + 4px);
-        left: 0;
-        display: none;
-        flex-wrap: wrap;
-        gap: var(--gw-space-1);
-        width: max-content;
-        max-width: min(28rem, 80vw);
-        padding: var(--gw-space-2);
-        border: 1px solid var(--gw-color-border);
-        border-radius: var(--gw-radius-panel);
-        background: var(--gw-color-surface-overlay);
-        box-shadow: var(--gw-shadow-l);
-      }
-
-      .tag-row.open > .tag-panel {
-        display: flex;
-      }
-
-      @media (hover: hover) {
-        .tag-row.overflowing:hover > .tag-panel {
-          display: flex;
-        }
+      /* Every tag shows once opened, so +N steps aside, keeping its room */
+      .tag-row.expanded > .more-tags {
+        visibility: hidden;
       }
 
       /* On the title's line, after the checks and comments, so a phone,
@@ -661,9 +654,6 @@ export class UpkeepAttention extends LitElement {
 
   /** The label the page is narrowed to, in lower case, or any label. */
   #label: string | null = null;
-
-  /** The rows whose tags are all showing, opened with their `+N`, by URL. */
-  readonly #expanded = new Set<string>();
 
   /** Your latest comments, shown on what each is about. */
   #comments: ReadonlyArray<Domain.AttentionComment> = [];
@@ -1049,15 +1039,46 @@ export class UpkeepAttention extends LitElement {
   /** Counts each row's tags again when the page changes width. */
   readonly #resized = new ResizeObserver(() => this.#countTags());
 
+  /** A press anywhere but an open row of tags closes it. */
+  readonly #pressedAway = (event: PointerEvent) => {
+    const path = event.composedPath();
+
+    for (const row of this.#tagRows) {
+      if (row.classList.contains("expanded") && !path.includes(row)) {
+        this.#close(row);
+      }
+    }
+  };
+
   override connectedCallback() {
     super.connectedCallback();
     registry.set(openAttention, undefined);
     this.#resized.observe(this);
+    document.addEventListener("pointerdown", this.#pressedAway);
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.#resized.disconnect();
+    document.removeEventListener("pointerdown", this.#pressedAway);
+  }
+
+  /** Grow a row of tags to every one of them, when some are out of sight. */
+  #open(row: EventTarget | null) {
+    if (!(row instanceof Element) || !row.classList.contains("overflowing")) {
+      return;
+    }
+
+    row.classList.add("expanded");
+    row.querySelector(".more-tags")?.setAttribute("aria-expanded", "true");
+  }
+
+  /** Shrink a row of tags back to the one line. */
+  #close(row: EventTarget | null) {
+    if (!(row instanceof Element)) return;
+
+    row.classList.remove("expanded");
+    row.querySelector(".more-tags")?.setAttribute("aria-expanded", "false");
   }
 
   override updated() {
@@ -1085,13 +1106,14 @@ export class UpkeepAttention extends LitElement {
         continue;
       }
 
-      // A tag that starts below the row that shows wrapped out of sight;
-      // tags of different heights sit a little apart in the same row
-      const bottom = tags.getBoundingClientRect().bottom;
+      // A tag that starts a line below the first wrapped out of sight, open
+      // or not; tags of different heights sit a few pixels apart in a line
+      const tops = [...tags.children].map(
+        (child) => child.getBoundingClientRect().top,
+      );
 
-      const hidden = [...tags.children].filter(
-        (child) => child.getBoundingClientRect().top >= bottom - 1,
-      ).length;
+      const first = Math.min(...tops);
+      const hidden = tops.filter((top) => top - first > 12).length;
 
       more.hidden = hidden === 0;
       more.textContent = `+${hidden}`;
@@ -1308,8 +1330,11 @@ export class UpkeepAttention extends LitElement {
 
         return {
           name,
-          drawn: html`<gw-chip size="small" tone=${tones[signal.kind]}
-            >${name}</gw-chip
+          // A pill like the labels beside it, the same size
+          drawn: html`<span
+            class="label"
+            style=${labelStyle(signalColor(signal.kind))}
+            >${name}</span
           >`,
         };
       }),
@@ -1325,14 +1350,32 @@ export class UpkeepAttention extends LitElement {
 
     if (tags.length === 0) return nothing;
 
-    const open = this.#expanded.has(item.url);
-
-    // Every tag goes in the row; #countTags shows +N once some don't fit
+    // Every tag goes in the row; #countTags shows +N once some don't fit.
+    // The pointer entering opens it and leaving closes it; a tap on +N does
+    // on a touch screen, where a tap anywhere else closes it again
     return html`<span
-      class="tag-row ${open ? "open" : ""}"
+      class="tag-row"
       ${ref((element) => {
         if (element !== undefined) this.#tagRows.add(element);
       })}
+      @pointerenter=${(event: PointerEvent) => {
+        if (event.pointerType === "mouse") this.#open(event.currentTarget);
+      }}
+      @pointerleave=${(event: PointerEvent) => {
+        if (event.pointerType === "mouse") this.#close(event.currentTarget);
+      }}
+      @focusin=${(event: FocusEvent) => this.#open(event.currentTarget)}
+      @focusout=${(event: FocusEvent) => {
+        const row = event.currentTarget;
+
+        if (
+          !(row instanceof Element) ||
+          !(event.relatedTarget instanceof Node) ||
+          !row.contains(event.relatedTarget)
+        ) {
+          this.#close(row);
+        }
+      }}
     >
       <span class="tags">${tags.map((tag) => tag.drawn)}</span>
       <button
@@ -1340,17 +1383,17 @@ export class UpkeepAttention extends LitElement {
         type="button"
         hidden
         title=${`Every tag: ${tags.map((tag) => tag.name).join(", ")}`}
-        aria-expanded=${open ? "true" : "false"}
-        @click=${() => {
-          if (open) this.#expanded.delete(item.url);
-          else this.#expanded.add(item.url);
+        aria-expanded="false"
+        @click=${(event: Event) => {
+          const row =
+            event.currentTarget instanceof Element
+              ? event.currentTarget.closest(".tag-row")
+              : null;
 
-          this.requestUpdate();
+          if (row?.classList.contains("expanded")) this.#close(row);
+          else this.#open(row);
         }}
       ></button>
-      <span class="tag-panel" role="list" aria-label="Tags"
-        >${tags.map((tag) => html`<span role="listitem">${tag.drawn}</span>`)}</span
-      >
     </span>`;
   }
 

@@ -171,6 +171,23 @@ export const tones: Record<Domain.SignalKind, string> = {
   reviewable: "accent",
 };
 
+/**
+ * A tone as a GitHub label colour, so Upkeep's signals draw as the same
+ * pills as GitHub's labels beside them, the same size, in GitHub's colours.
+ */
+const toneColors = new Map([
+  ["accent", "0969da"],
+  ["info", "8250df"],
+  ["success", "1a7f37"],
+  ["warning", "bf8700"],
+  ["danger", "cf222e"],
+  ["neutral", "6e7781"],
+]);
+
+/** A signal's colour as a label, by its tone. */
+export const signalColor = (kind: Domain.SignalKind) =>
+  toneColors.get(tones[kind]) ?? "6e7781";
+
 /** GitHub's grey for a label it has no colour for. */
 export const plainLabel = "ededed";
 
