@@ -102,6 +102,19 @@ const Attention = Schema.Struct({
   /** Sites to leave out, in the same form. */
   exclude: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
+   * Personal work that touches work, shown under Personal and folded away
+   * under Work: `sites` in the same form as `work`, and `codeowners`,
+   * repositories such as `home-assistant/core` whose CODEOWNERS file names
+   * you, whose `integration: <name>` labels then count across their
+   * organisation, and whose open items are searched for.
+   */
+  crossover: Schema.optionalKey(
+    Schema.Struct({
+      sites: Schema.optionalKey(Schema.Array(Schema.String)),
+      codeowners: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+  ),
+  /**
    * Labels whose pull requests and issues are left out, such as `wontfix`,
    * matched without regard to case.
    */

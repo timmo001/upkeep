@@ -1,6 +1,13 @@
 /** How the attention job reads GitHub's signals from what it finds. */
 import { expect, test } from "bun:test";
-import { type Pull, priorityOf, read, requestFor } from "./attention";
+import {
+  labelSearches,
+  ownedIn,
+  type Pull,
+  priorityOf,
+  read,
+  requestFor,
+} from "./attention";
 
 const asked = (
   ...reviewers: ReadonlyArray<{ login?: string; combinedSlug?: string }>
@@ -195,6 +202,37 @@ test("pending checks, no right to merge, a draft or a bot keep it out of the que
   ]) {
     expect(queue(node)).toEqual([]);
   }
+});
+
+test("CODEOWNERS gives the integrations you own, not ones you're only beside", () => {
+  const codeowners = [
+    "# Integrations",
+    "/homeassistant/components/lyric/ @Timmo001",
+    "/tests/components/lyric/ @timmo001",
+    "/homeassistant/components/system_bridge/ @someone @timmo001",
+    "/homeassistant/components/hue/ @balloob @timmo0011",
+    "# /homeassistant/components/old/ @timmo001",
+  ].join("\n");
+
+  expect(ownedIn(codeowners, "timmo001")).toEqual([
+    "integration: lyric",
+    "integration: system_bridge",
+  ]);
+});
+
+test("label searches match any of their labels and stay short", () => {
+  const labels = Array.from(
+    { length: 12 },
+    (_, index) => `integration: component_${index}`,
+  );
+
+  const searches = labelSearches(labels, "org:some-org is:open");
+
+  expect(searches.length).toBeGreaterThan(1);
+  expect(searches.every((search) => search.length <= 250)).toBe(true);
+  expect(searches[0]).toStartWith(
+    'org:some-org is:open label:"integration: component_0","integration: component_1"',
+  );
 });
 
 test("priority is the place of the first priority label an item carries", () => {

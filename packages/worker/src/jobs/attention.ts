@@ -843,6 +843,87 @@ export const repoSearches = (repos: ReadonlyArray<string>, prefix: string) => {
   return searches;
 };
 
+/** Labels as one search's `label:` qualifier, any of which matches, in searches short enough for GitHub. */
+export const labelSearches = (
+  labels: ReadonlyArray<string>,
+  prefix: string,
+) => {
+  const searches: Array<string> = [];
+  let current: Array<string> = [];
+
+  const search = (names: ReadonlyArray<string>) =>
+    `${prefix} label:${names.map((name) => JSON.stringify(name)).join(",")}`;
+
+  for (const label of labels) {
+    if (current.length > 0 && search([...current, label]).length > 250) {
+      searches.push(search(current));
+      current = [];
+    }
+
+    current.push(label);
+  }
+
+  if (current.length > 0) searches.push(search(current));
+
+  return searches;
+};
+
+const Contents = Schema.Struct({ content: Schema.String });
+
+/**
+ * The `integration: <name>` labels of the components a CODEOWNERS file
+ * names you on, such as `homeassistant/components/lyric/ @you`.
+ */
+export const ownedIn = (codeowners: string, login: string) => {
+  const owner = `@${login.toLowerCase()}`;
+
+  return [
+    ...new Set(
+      codeowners.split("\n").flatMap((line) => {
+        const [path, ...owners] = line.trim().split(/\s+/);
+        const name = /(?:^|\/)components\/([^/]+)\/?$/.exec(path ?? "")?.[1];
+
+        return name !== undefined &&
+          !line.trim().startsWith("#") &&
+          owners.some((each) => each.toLowerCase() === owner)
+          ? [`integration: ${name.toLowerCase()}`]
+          : [];
+      }),
+    ),
+  ];
+};
+
+/** The labels of the integrations each repository's CODEOWNERS names you on. */
+const ownedIntegrations = Effect.fnUntraced(function* (
+  kept: Kept.Kept,
+  repos: ReadonlyArray<string>,
+  login: string,
+) {
+  const labels = new Set<string>();
+
+  for (const repo of repos) {
+    const file = yield* kept
+      .get({ endpoint: `repos/${repo}/contents/CODEOWNERS` })
+      .pipe(
+        Effect.flatMap(({ value }) =>
+          Schema.decodeUnknownEffect(Contents)(value),
+        ),
+        Effect.map(({ content }) =>
+          Buffer.from(content, "base64").toString("utf8"),
+        ),
+        Effect.catchCause((cause) =>
+          RunLog.warn(
+            `Couldn't read ${repo}'s CODEOWNERS: ${reason(cause)}`,
+          ).pipe(Effect.as("")),
+        ),
+      );
+
+    for (const label of ownedIn(file, login)) labels.add(label);
+  }
+
+  return labels;
+});
+
 const User = Schema.Struct({ login: Schema.String });
 
 export const attention = Effect.fnUntraced(function* () {
@@ -868,6 +949,17 @@ export const attention = Effect.fnUntraced(function* () {
 
   const priorityLabels = settings?.priorityLabels ?? [];
 
+  // The integrations you maintain in a work project count as crossover
+  // wherever their label is, and their open items are followed
+  const codeowners = settings?.crossover?.codeowners ?? [];
+  const owned = yield* ownedIntegrations(kept, codeowners, login);
+
+  const ownedSearches = [
+    ...new Set(codeowners.map((repo) => repo.split("/")[0] ?? repo)),
+  ].flatMap((org) =>
+    labelSearches([...owned], `org:${org} is:open archived:false`),
+  );
+
   // Review searches go last, so whatever another search found stays as it is
   const searches = [
     { q: "is:open involves:@me archived:false", reviews: false },
@@ -880,6 +972,7 @@ export const attention = Effect.fnUntraced(function* () {
       q: q.replaceAll("{since}", since),
       reviews: false,
     })),
+    ...ownedSearches.map((q) => ({ q, reviews: false })),
   ].map((search) => ({ ...search, reviewOnly: false }));
 
   searches.push(
@@ -1116,6 +1209,12 @@ export const attention = Effect.fnUntraced(function* () {
     Domain.onSite(item.url, sites ?? []) ||
     Domain.onSite(`https://github.com/${item.repo}`, sites ?? []);
 
+  // Personal work that touches work, by its site or an integration you
+  // maintain, is personal first, even on a work site
+  const crossover = (item: Read["item"]) =>
+    matches(item, settings?.crossover?.sites) ||
+    item.labels.some((label) => owned.has(label.toLowerCase()));
+
   const items = [...found.values()].flatMap(
     ({ item }): Array<Domain.AttentionFound> =>
       matches(item, settings?.exclude)
@@ -1123,7 +1222,8 @@ export const attention = Effect.fnUntraced(function* () {
         : [
             {
               ...item,
-              work: matches(item, settings?.work),
+              crossover: crossover(item),
+              work: !crossover(item) && matches(item, settings?.work),
               // Everything that decides its section, so a move is kept
               fingerprint: JSON.stringify([
                 item.updatedAt,

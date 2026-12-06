@@ -362,8 +362,20 @@ interface Block {
   readonly section: Domain.AttentionSection;
 }
 
-const inScope = (work: boolean, scope: Scope) =>
-  scope === "all" || (scope === "work") === work;
+/**
+ * Whether an item shows in a scope. Crossover, personal work that touches
+ * work, is personal, and shows under Work too, folded away.
+ */
+const inScope = (
+  item: { readonly work: boolean; readonly crossover: boolean },
+  scope: Scope,
+) =>
+  scope === "all" ||
+  (scope === "work" ? item.work || item.crossover : !item.work);
+
+/** Whether an item is crossover folded away under Work, not in its section. */
+const aside = (item: Domain.AttentionItem, scope: Scope) =>
+  scope === "work" && item.crossover && !item.work;
 
 /** Where an item's status label puts it: most pressing first, none mid-way. */
 const statusRank = (item: Domain.AttentionItem) => {
@@ -1564,10 +1576,17 @@ export class UpkeepAttention extends LitElement {
       (page.workTime === null ? "all" : page.workTime ? "work" : "personal");
 
     const visible = page.items.filter((item) => !item.hidden);
-    const shown = visible.filter((item) => inScope(item.work, scope));
+    const inView = visible.filter((item) => inScope(item, scope));
+
+    // Crossover under Work is folded away on its own, out of its section
+    const shown = inView.filter((item) => !aside(item, scope));
+
+    const crossover = inView
+      .filter((item) => aside(item, scope))
+      .toSorted((a, b) => b.activityAt - a.activityAt);
 
     const hidden = page.items
-      .filter((item) => item.hidden && inScope(item.work, scope))
+      .filter((item) => item.hidden && inScope(item, scope))
       .toSorted((a, b) => b.activityAt - a.activityAt);
 
     this.#groups = page.groups;
@@ -1644,8 +1663,7 @@ export class UpkeepAttention extends LitElement {
               value: option.value,
               icon: option.icon,
               label: `${option.label} ${
-                visible.filter((item) => inScope(item.work, option.value))
-                  .length
+                visible.filter((item) => inScope(item, option.value)).length
               }`,
             }))}
             @change=${(event: Event) => {
@@ -1758,6 +1776,29 @@ export class UpkeepAttention extends LitElement {
                         <gw-stack gap="s">
                           <p class="description">Groups put away for now</p>
                           ${parked.map((block) => this.#block(block))}
+                        </gw-stack>
+                      </gw-section>`
+                }
+                ${
+                  crossover.length === 0
+                    ? nothing
+                    : html`<gw-section
+                        heading="Crossover"
+                        count=${crossover.length}
+                        collapsed
+                        storage-key=${sectionKey("crossover")}
+                      >
+                        <gw-stack gap="s">
+                          <p class="description">
+                            Personal work that touches work, such as
+                            integrations you maintain, shown in full under
+                            Personal
+                          </p>
+                          <gw-card
+                            ><ul class="items">
+                              ${crossover.map((item) => this.#item(item))}
+                            </ul></gw-card
+                          >
                         </gw-stack>
                       </gw-section>`
                 }

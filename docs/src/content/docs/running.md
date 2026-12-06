@@ -1858,7 +1858,12 @@ are extra GitHub searches, with `{since}` replaced by the date `staleDays`
 ago. `reviewSearches` work the same way, but a pull request they find joins
 only when it's ready to approve or needs your review, so a busy repository's
 other pull requests stay out. `priorityLabels` put the review queue's items
-with the first of them they carry first. Items on a `work` site count as work, `exclude` sites are left out, and
+with the first of them they carry first. `crossover` is personal work that
+touches work: items on its `sites`, or carrying the `integration: <name>`
+label of a component a `codeowners` repository's CODEOWNERS names you on,
+are personal even on a work site. They show as usual under Personal, and
+folded away under **Crossover** under Work. Open items with those labels are
+searched for across the repository's organisation. Items on a `work` site count as work, `exclude` sites are left out, and
 so are items carrying one of `ignoreLabels`. `workTime.command` prints
 `{ "work": true }` during work time, so the page opens on Work or Personal to
 match, or All without it. `agent` is the OpenCode model the context job runs
@@ -1883,6 +1888,10 @@ checkout an agent from the Attention page would start in:
     "searches": ["org:some-org is:pr is:open updated:>={since}"],
     "reviewSearches": ["repo:some-org/app is:pr is:open draft:false"],
     "priorityLabels": ["Frontend", "Design"],
+    "crossover": {
+      "sites": ["github.com/owner/library"],
+      "codeowners": ["some-org/app"]
+    },
     "work": ["github.com/some-org", "*.example.com"],
     "exclude": ["github.com/owner/name"],
     "ignoreLabels": ["wontfix"],
