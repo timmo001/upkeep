@@ -39,6 +39,7 @@ import {
   phEnvelopeOpen,
   phEye,
   phEyeSlash,
+  phGithubLogo,
   phRobot,
   phRocketLaunch,
   phSquaresFour,
@@ -434,63 +435,120 @@ export class UpkeepAttention extends LitElement {
       }
 
       /* Rows read like GitHub's pull request and issue lists, compacted:
-         the state icon, the title and its tags with checks and comments at
-         the end, a line of where and who with the actions at the end, then
-         the agent's note */
+         the state icon beside the title, up to two lines, with checks and
+         comments at the end; one line that never wraps, of where and who,
+         the tags and the actions; then the agent's note */
       .items li {
         display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto;
-        grid-template-areas:
-          "state head stats"
-          "state meta actions"
-          "state extra extra";
+        grid-template-columns: auto minmax(0, 1fr);
         gap: 2px var(--gw-space-2);
-        align-items: center;
         padding: var(--gw-space-2) 0;
       }
 
       .items li > .state {
-        grid-area: state;
+        grid-row: 1 / span 3;
         align-self: start;
       }
 
-      .head {
+      .line {
         display: flex;
-        flex-wrap: wrap;
-        gap: var(--gw-space-1) var(--gw-space-2);
+        gap: var(--gw-space-2);
         align-items: center;
-        grid-area: head;
         min-width: 0;
+      }
+
+      .line > .row-title {
+        display: -webkit-box;
+        flex: 1 1 auto;
+        overflow: hidden;
+        min-width: 0;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
       }
 
       .stats {
         display: inline-flex;
+        flex: none;
         gap: var(--gw-space-2);
         align-items: center;
-        grid-area: stats;
-        justify-self: end;
+        margin-left: auto;
         font-size: var(--gw-font-size-s);
       }
 
-      .items li > .meta {
-        grid-area: meta;
+      /* Where and who keep their room; the tags take what's left, clipped,
+         and the actions sit at the end */
+      .second > .meta {
+        flex: 0 1 auto;
+        flex-wrap: nowrap;
+        overflow: hidden;
+        min-width: 0;
+        white-space: nowrap;
+      }
+
+      .tag-row {
+        position: relative;
+        display: flex;
+        flex: 1 1 0;
+        gap: var(--gw-space-1);
+        align-items: center;
         min-width: 0;
       }
 
-      .items li > .actions {
+      .tags {
         display: flex;
+        flex: 0 1 auto;
         flex-wrap: nowrap;
         gap: var(--gw-space-1);
+        overflow: hidden;
+        min-width: 0;
+      }
+
+      .more-tags {
+        flex: none;
+      }
+
+      /* Every tag, over the rows below, on hover or once +N is pressed */
+      .tag-panel {
+        position: absolute;
+        z-index: 2;
+        top: calc(100% + 4px);
+        left: 0;
+        display: none;
+        flex-wrap: wrap;
+        gap: var(--gw-space-1);
+        width: max-content;
+        max-width: min(28rem, 80vw);
+        padding: var(--gw-space-2);
+        border: 1px solid var(--gw-color-border);
+        border-radius: var(--gw-radius-panel);
+        background: var(--gw-color-surface-overlay);
+        box-shadow: var(--gw-shadow-l);
+      }
+
+      .tag-row.open > .tag-panel {
+        display: flex;
+      }
+
+      @media (hover: hover) {
+        .tag-row:hover > .tag-panel {
+          display: flex;
+        }
+      }
+
+      .second > .actions {
+        position: relative;
+        display: flex;
+        flex: none;
+        gap: var(--gw-space-1);
         align-items: center;
-        grid-area: actions;
-        justify-self: end;
+        margin-left: auto;
       }
 
       .extra {
         display: flex;
         flex-direction: column;
         gap: 2px;
-        grid-area: extra;
+        grid-column: 2;
         min-width: 0;
       }
 
@@ -499,30 +557,28 @@ export class UpkeepAttention extends LitElement {
       }
 
       /* Actions wait for a hover, or for keyboard focus inside the row, so
-         a list of rows stays quiet; a screen without hover always shows the
-         one button that holds them */
+         a list of rows stays quiet; a screen without hover always shows
+         them, as two small buttons */
       @media (hover: hover) {
-        .items li > .actions {
+        .second > .actions {
           opacity: 0;
           transition: opacity 120ms ease-out;
         }
 
-        .items li:hover > .actions,
-        .items li:focus-within > .actions {
+        .items li:hover .second > .actions,
+        .items li:focus-within .second > .actions {
           opacity: 1;
         }
       }
 
-      /* Without hover the Start agent picker opens from the row's menu, so
-         it stays out of sight but in place */
-      @media (hover: none) {
-        .start {
-          position: absolute;
-          width: 1px;
-          height: 1px;
-          overflow: hidden;
-          clip-path: inset(50%);
-        }
+      /* The Start agent picker opens from the row's menu, so it stays out of
+         sight; its list opens in the top layer, which the clip doesn't hide */
+      .start {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
       }
 
       /* The agent's note on one line, all of it in its tooltip */
@@ -1336,9 +1392,10 @@ export class UpkeepAttention extends LitElement {
   }
 
   /**
-   * Upkeep's read of it, then its labels as GitHub draws them, on one row:
-   * the first few, then `+N` with the rest in its tooltip, which opens them
-   * all on the row when pressed, as a phone can't hover.
+   * Upkeep's read of it, then its labels as GitHub draws them, on one row
+   * that never wraps: the first few, clipped to the room there is, then
+   * `+N`. Hovering the row of tags, or pressing `+N`, as a phone can't
+   * hover, opens a panel over the rows below with every one of them.
    */
   #tags(item: Domain.AttentionItem) {
     const tags = [
@@ -1369,15 +1426,17 @@ export class UpkeepAttention extends LitElement {
     const open = this.#expanded.has(item.url);
     const rest = tags.slice(shownTags);
 
-    return html`<span class="tags">
-      ${(open ? tags : tags.slice(0, shownTags)).map((tag) => tag.drawn)}
+    return html`<span class="tag-row ${open ? "open" : ""}">
+      <span class="tags"
+        >${tags.slice(0, shownTags).map((tag) => tag.drawn)}</span
+      >
       ${
         rest.length === 0
           ? nothing
           : html`<button
               class="more-tags"
               type="button"
-              title=${open ? "Show fewer" : rest.map((tag) => tag.name).join(", ")}
+              title=${rest.map((tag) => tag.name).join(", ")}
               aria-expanded=${open ? "true" : "false"}
               @click=${() => {
                 if (open) this.#expanded.delete(item.url);
@@ -1386,9 +1445,12 @@ export class UpkeepAttention extends LitElement {
                 this.requestUpdate();
               }}
             >
-              ${open ? "Fewer" : `+${rest.length}`}
+              +${rest.length}
             </button>`
       }
+      <span class="tag-panel" role="list" aria-label="Tags"
+        >${tags.map((tag) => html`<span role="listitem">${tag.drawn}</span>`)}</span
+      >
     </span>`;
   }
 
@@ -1507,27 +1569,42 @@ export class UpkeepAttention extends LitElement {
   }
 
   /**
-   * An item as a compact row: the title and its tags, with checks and
-   * comments at the end; the line of where and who, with the actions at the
-   * end on hover; then the agent's note, your comments and an agent start.
+   * An item as a compact row: the title, up to two lines, with checks and
+   * comments at the end; then one line that never wraps, of where and who,
+   * its tags and, on hover, its actions; then the agent's note, your
+   * comments and an agent start.
    */
   #item(item: Domain.AttentionItem) {
     return html`<li>
       ${this.#state(item)}
-      <div class="head">
+      <div class="line">
         <a
           class="row-title"
           href=${item.url}
+          title=${item.title}
           target="_blank"
           rel="noopener noreferrer"
           >${item.title}</a
         >
-        ${this.#tags(item)}
+        ${this.#stats(item)}
       </div>
-      ${this.#stats(item)}
-      <div class="meta">${this.#meta(item)}</div>
-      <div class="actions">
-        ${this.#startPicker(item.url)} ${this.#menu(item)}
+      <div class="line second">
+        <div class="meta">${this.#meta(item)}</div>
+        ${this.#tags(item)}
+        <div class="actions">
+          <gw-button
+            size="small"
+            appearance="plain"
+            variant="neutral"
+            labels="hide"
+            icon=${phGithubLogo}
+            title="Open it on GitHub, in a new tab"
+            ><a href=${item.url} target="_blank" rel="noopener noreferrer"
+              >GitHub</a
+            ></gw-button
+          >
+          ${this.#menu(item)} ${this.#startPicker(item.url)}
+        </div>
       </div>
       <div class="extra">
         ${this.#context(item)} ${this.#startStatus(item.url)}

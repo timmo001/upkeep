@@ -1813,23 +1813,24 @@ something on the page is folded away under **Latest releases**.
 Each row reads like GitHub's own lists, compacted to two lines and the
 agent's note:
 
-- **The first line:** its state icon in GitHub's colours, the title, and a
-  row of tags: Upkeep's signals, then its labels in their GitHub colours. The
-  first three show, then `+N`, whose tooltip names the rest and which shows
-  them all on the row when pressed. Its checks and comment count sit at the
-  end.
-- **The second line:** its number, its repository by name, who opened it and
-  when, and a review that's approved or asks for changes. The name is the one
+- **The first line:** its state icon in GitHub's colours and the title, up
+  to two lines, with its checks and comment count at the end.
+- **The second line,** which never wraps: its number, its repository by
+  name, who opened it and when, a review that's approved or asks for changes,
+  then its tags: Upkeep's signals, then its labels in their GitHub colours.
+  The first three show, clipped to the room left, then `+N`. Hovering the
+  tags, or pressing `+N` on a phone, opens a panel with every one. The name
+  is the one
   the worker's [`names`](#names) list gives the repository, as an agent's
   workspace takes, or the name it's tracked by, or its own name tidied, such
   as Core. The full `owner/name` is in its tooltip, and a tracked one links
   to its page.
 - **The note:** the context agent's note (below) on one line, all of it in
   its tooltip.
-- **Actions:** they show when you hover over a row, or move into it with the
-  keyboard: **Start agent**, and a menu with Mark read, Hide, Start agent and
-  Tell the agent, each saying what it does. A screen without hover shows only
-  the menu.
+- **Actions:** at the end of the second line, showing when you hover over a
+  row or move into it with the keyboard: Open on GitHub, and a menu with Mark
+  read, Hide, Start agent and Tell the agent, each saying what it does. A
+  screen without hover always shows them.
 
 Each item also carries its Catch up area: the first of the `catchUp.areas` it
 falls in, by repository and label (an area with only labels takes an item
