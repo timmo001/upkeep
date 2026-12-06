@@ -2884,6 +2884,25 @@ export const AttentionDetail = Schema.Struct({
   ),
   /** The unified diff, for a pull request under `detailDiffLines`. */
   diff: Schema.NullOr(Schema.String),
+  /**
+   * sem-jiff's semantic diff of each changed file it reads, for the page's
+   * default view: both whole texts, the patch its operations sit on, the
+   * operations and folds as Pierre draws them, and how many operations to
+   * read and how many to skim. Files it doesn't read keep the plain diff.
+   */
+  semantic: Schema.Array(
+    Schema.Struct({
+      path: Schema.String,
+      oldPath: Schema.String,
+      oldText: Schema.String,
+      newText: Schema.String,
+      patch: Schema.String,
+      operations: Schema.Array(Schema.Unknown),
+      folds: Schema.Array(Schema.Unknown),
+      read: Schema.Int,
+      skim: Schema.Int,
+    }),
+  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   /** The issues a pull request closes. */
   closes: Schema.Array(
     Schema.Struct({

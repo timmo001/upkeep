@@ -15,6 +15,8 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
+import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
@@ -113,6 +115,26 @@ interface Said extends Domain.AttentionDetailComment {
 /** Text from GitHub, drawn as GitHub draws it, HTML and all. */
 const fromGitHub = (text: string) =>
   html`<upkeep-markdown .content=${text}></upkeep-markdown>`;
+
+/** Where this browser keeps which way diffs draw. */
+const diffViewKey = "upkeep.attention.diff-view";
+
+/** The ways a diff draws, the semantic one first, as the default. */
+const diffViews = [
+  {
+    value: "semantic",
+    label: "Semantic",
+    description:
+      "What sem-jiff makes of it: moved, renamed and reformatted code labelled and folded, so the real edits stand out",
+  },
+  {
+    value: "plain",
+    label: "Plain",
+    description: "GitHub's line diff, every added and removed line",
+  },
+] as const;
+
+type DiffView = (typeof diffViews)[number]["value"];
 
 /** How long Approve waits for an Undo before it's sent. */
 const undoFor = 5000;
@@ -219,10 +241,21 @@ export class UpkeepAttentionItem extends LitElement {
         font-weight: 400;
       }
 
+      /* The header breathes: room between its lines, the actions set a
+         little apart, and a rule under it all before what was written */
+      .header {
+        padding-bottom: var(--gw-space-4);
+        border-bottom: 1px solid var(--gw-color-border-quiet);
+      }
+
+      .header > .actions {
+        padding-top: var(--gw-space-2);
+      }
+
       .meta {
         display: flex;
         flex-wrap: wrap;
-        gap: var(--gw-space-1) var(--gw-space-2);
+        gap: var(--gw-space-2) var(--gw-space-3);
         align-items: center;
         color: var(--gw-color-text-secondary);
         font-size: var(--gw-font-size-s);
@@ -238,7 +271,7 @@ export class UpkeepAttentionItem extends LitElement {
       .tags {
         display: flex;
         flex-wrap: wrap;
-        gap: var(--gw-space-1);
+        gap: var(--gw-space-2);
       }
 
       .label {
@@ -290,6 +323,13 @@ export class UpkeepAttentionItem extends LitElement {
 
       .action-picker {
         width: auto;
+      }
+
+      .view-switch {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
       }
 
       /* How the latest action is going */
@@ -593,7 +633,7 @@ export class UpkeepAttentionItem extends LitElement {
             ${plural(detail.changedFiles ?? 0, "file")}</span
           >`;
 
-    return html`<gw-stack gap="s">
+    return html`<gw-stack gap="m" class="header">
       <h1 class="title">
         ${octicon(item.kind === "issue" ? octIssueOpened : octPullRequest)}
         <span
@@ -692,9 +732,13 @@ export class UpkeepAttentionItem extends LitElement {
     const pull = item.kind === "pull";
     const approving = this.#approving?.url === item.url;
 
+    // GitHub doesn't let you review your own pull request, so only someone
+    // else's offers Approve and Request changes
+    const reviewable = pull && !item.yours;
+
     return html`<div class="actions">
       ${
-        pull
+        reviewable
           ? html`<gw-button
                 size="small"
                 variant="success"
@@ -725,28 +769,32 @@ export class UpkeepAttentionItem extends LitElement {
                       }),
                   )}
                 >Request changes</gw-button
-              >
-              <gw-menu-button
-                size="small"
-                appearance="outlined"
-                icon=${phGitMerge}
-                label="Merge"
-                heading="Merge, as you"
-                title="Merge it as you, now when it's ready, or once it is with auto-merge"
-                .items=${mergeMethods.map((method) => ({
-                  value: method.value,
-                  label: method.label,
-                  description: method.description,
-                }))}
-                @select=${(event: Event) => {
-                  const method = mergeMethods.find(
-                    (each) => each.value === chosen(event),
-                  );
+              >`
+          : nothing
+      }
+      ${
+        pull
+          ? html`<gw-menu-button
+              size="small"
+              appearance="outlined"
+              icon=${phGitMerge}
+              label="Merge"
+              heading="Merge, as you"
+              title="Merge it as you, now when it's ready, or once it is with auto-merge"
+              .items=${mergeMethods.map((method) => ({
+                value: method.value,
+                label: method.label,
+                description: method.description,
+              }))}
+              @select=${(event: Event) => {
+                const method = mergeMethods.find(
+                  (each) => each.value === chosen(event),
+                );
 
-                  if (method !== undefined)
-                    this.#confirmMerge(event, item, method);
-                }}
-              ></gw-menu-button>`
+                if (method !== undefined)
+                  this.#confirmMerge(event, item, method);
+              }}
+            ></gw-menu-button>`
           : nothing
       }
       <gw-button
@@ -1371,6 +1419,51 @@ export class UpkeepAttentionItem extends LitElement {
     </gw-section>`;
   }
 
+  /** Which way the diff draws, as last picked in this browser. */
+  #view: DiffView =
+    localStorage.getItem(diffViewKey) === "plain" ? "plain" : "semantic";
+
+  /**
+   * Semantic or plain: what sem-jiff makes of the change, the default, or
+   * GitHub's line diff. Said plainly when sem-jiff read none of the files.
+   */
+  #viewSwitch(detail: Domain.AttentionDetail) {
+    return html`<div class="view-switch">
+      <gw-segmented
+        size="small"
+        label="Diff"
+        value=${this.#view}
+        .options=${diffViews.map((view) => ({
+          value: view.value,
+          label: view.label,
+          description: view.description,
+        }))}
+        @change=${(event: Event) => {
+          const value =
+            event.currentTarget instanceof GwSegmented
+              ? event.currentTarget.value
+              : "";
+
+          const view = diffViews.find((each) => each.value === value);
+
+          if (view === undefined) return;
+
+          this.#view = view.value;
+          localStorage.setItem(diffViewKey, view.value);
+          this.requestUpdate();
+        }}
+      ></gw-segmented>
+      ${
+        detail.semantic.length === 0
+          ? html`<span class="description"
+              >sem-jiff reads none of these files, so both show the line
+              diff</span
+            >`
+          : nothing
+      }
+    </div>`;
+  }
+
   /** The files it changes, then the diff when it's small enough to show. */
   #files(item: Domain.AttentionItem, detail: Domain.AttentionDetail) {
     if (detail.files.length === 0) return nothing;
@@ -1402,7 +1495,12 @@ export class UpkeepAttentionItem extends LitElement {
                       </li>`,
                   )}
                 </ul>`
-            : html`<upkeep-diff .patch=${detail.diff}></upkeep-diff>`
+            : html`${this.#viewSwitch(detail)}
+                <upkeep-diff
+                  .patch=${detail.diff}
+                  .semantic=${detail.semantic}
+                  view=${this.#view}
+                ></upkeep-diff>`
         }
       </gw-stack>
     </gw-section>`;

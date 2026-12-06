@@ -1,10 +1,15 @@
 /**
  * `upkeep-diff`: a pull request's unified diff, file by file, drawn by
- * `@pierre/diffs`, the library Plannotator's diff viewer is built on. Each
- * file folds, a small one starting open, and is only drawn once it's opened,
- * so a page pays for the highlighter only when there's a diff to read. The
- * library loads on first use.
+ * `@pierre/diffs`, the library Plannotator's diff viewer is built on, in
+ * Plannotator's build that draws semantic diffs. By default a file sem-jiff
+ * read is drawn semantically, with moved, renamed and reformatted code
+ * labelled and folded and a header saying what's to read and what's to skim;
+ * the plain view is GitHub's line diff. Each file folds, a small one starting
+ * open, and is only drawn once it's opened, so a page pays for the
+ * highlighter only when there's a diff to read. The library loads on first
+ * use.
  */
+import type { Domain } from "@upkeep/api";
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { shared } from "./ui.ts";
 
@@ -57,6 +62,8 @@ const partsOf = (patch: string): ReadonlyArray<Part> =>
 export class UpkeepDiff extends LitElement {
   static override properties = {
     patch: { attribute: false },
+    semantic: { attribute: false },
+    view: {},
     opened: { state: true },
   };
 
@@ -104,11 +111,27 @@ export class UpkeepDiff extends LitElement {
       .code {
         border-top: 1px solid var(--gw-color-border);
       }
+
+      .semantic {
+        flex: none;
+        color: var(--gw-color-text-secondary);
+        font-family: var(--gw-font-sans, inherit);
+      }
     `,
   ];
 
   /** The unified diff, as GitHub gives it. */
   declare patch: string;
+
+  /** sem-jiff's semantic diff of each file it reads, by path. */
+  declare semantic: ReadonlyArray<Domain.AttentionDetail["semantic"][number]>;
+
+  /**
+   * Which view draws a file sem-jiff read: `semantic`, with what moved,
+   * was renamed or reformatted labelled and folded, or `plain`, GitHub's
+   * line diff. A file it didn't read is plain either way.
+   */
+  declare view: "semantic" | "plain";
 
   /** The files opened so far, by name, which stay drawn once they are. */
   declare opened: ReadonlySet<string>;
@@ -116,6 +139,8 @@ export class UpkeepDiff extends LitElement {
   constructor() {
     super();
     this.patch = "";
+    this.semantic = [];
+    this.view = "semantic";
     this.opened = new Set();
   }
 
@@ -132,6 +157,16 @@ export class UpkeepDiff extends LitElement {
         this.#parts.flatMap((part) => (part.open ? [part.name] : [])),
       );
     }
+
+    // Each open file is drawn again the other way
+    if (changed.has("view") || changed.has("semantic")) this.#clear();
+  }
+
+  /** A file's semantic diff, when sem-jiff read it and the view wants it. */
+  #semanticOf(part: Part) {
+    return this.view === "semantic"
+      ? this.semantic.find((each) => each.path === part.name)
+      : undefined;
   }
 
   override updated() {
@@ -157,13 +192,37 @@ export class UpkeepDiff extends LitElement {
     this.#drawn.clear();
   }
 
-  /** Draw one file's diff into its fold, loading the library the first time. */
+  /**
+   * Draw one file's diff into its fold, loading the library the first time:
+   * the semantic diff over both whole texts when there is one, as Plannotator
+   * draws it, else GitHub's line diff.
+   */
   async #draw(part: Part, target: HTMLElement) {
     // Taken at once, so a second update doesn't draw it twice
     this.#drawn.set(part.name, { cleanUp: () => {} });
+    target.replaceChildren();
 
-    const { FileDiff, parsePatchFiles } = await import("@pierre/diffs");
-    const [file] = parsePatchFiles(part.patch).flatMap((each) => each.files);
+    const { FileDiff, parsePatchFiles, processFile } =
+      await import("@pierre/diffs");
+
+    const semantic = this.#semanticOf(part);
+
+    const drawnSemantically =
+      semantic === undefined
+        ? undefined
+        : processFile(semantic.patch, {
+            oldFile: { name: semantic.oldPath, contents: semantic.oldText },
+            newFile: { name: semantic.path, contents: semantic.newText },
+          });
+
+    // The engine's patch must fit the texts; when it doesn't, the plain diff
+    const file =
+      drawnSemantically !== undefined && !drawnSemantically.isPartial
+        ? Object.assign(drawnSemantically, {
+            semanticOperations: semantic?.operations,
+            semanticFolds: semantic?.folds,
+          })
+        : parsePatchFiles(part.patch).flatMap((each) => each.files)[0];
 
     if (file === undefined) return;
 
@@ -175,6 +234,24 @@ export class UpkeepDiff extends LitElement {
 
     diff.render({ fileDiff: file, containerWrapper: target });
     this.#drawn.set(part.name, { cleanUp: () => diff.cleanUp() });
+  }
+
+  /**
+   * What sem-jiff found in a file, as its header says it: how many changes
+   * to read, which alter what the code does, and how many to skim, which
+   * keep its meaning, such as a move or a rename.
+   */
+  #summary(part: Part) {
+    const semantic = this.#semanticOf(part);
+
+    if (semantic === undefined) return nothing;
+
+    return html`<span
+      class="semantic"
+      title="What sem-jiff found: changes to read alter what the code does; changes to skim keep its meaning, such as a move, a rename or a reformat"
+      >${semantic.read} to
+      read${semantic.skim === 0 ? "" : `, ${semantic.skim} to skim`}</span
+    >`;
   }
 
   override render() {
@@ -196,6 +273,7 @@ export class UpkeepDiff extends LitElement {
         >
           <summary>
             <span class="name" title=${part.name}>${part.name}</span>
+            ${this.#summary(part)}
             <span class="added">+${part.additions}</span>
             <span class="removed">−${part.deletions}</span>
           </summary>

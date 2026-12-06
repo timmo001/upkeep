@@ -6,12 +6,13 @@
  * `attention-detail` command, and sends it to the server, which keeps it
  * until the item changes.
  */
-import { Graphql, PullRequest } from "@timmo001/effect-gh";
+import { Api, Graphql, PullRequest } from "@timmo001/effect-gh";
 import { Domain } from "@upkeep/api";
-import { Clock, Effect, Schema } from "effect";
+import { Clock, Effect, Option, Schema } from "effect";
 import { reason } from "../Failure";
 import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
+import * as SemanticDiff from "../SemanticDiff";
 import { logTail } from "./launch";
 
 /** How many failed runs have their log read. */
@@ -62,6 +63,8 @@ const Read = Schema.Struct({
       additions: Schema.optionalKey(Schema.Int),
       deletions: Schema.optionalKey(Schema.Int),
       changedFiles: Schema.optionalKey(Schema.Int),
+      baseRefOid: Schema.optionalKey(Schema.String),
+      headRefOid: Schema.optionalKey(Schema.String),
       comments: Schema.optionalKey(Nodes(Comment)),
       reviewRequests: Schema.optionalKey(
         Nodes(
@@ -147,6 +150,7 @@ query ($url: URI!) {
     }
     ... on PullRequest {
       body headRefName baseRefName mergeable additions deletions changedFiles
+      baseRefOid headRefOid
       comments(last: 50) { nodes { ${author} body createdAt } }
       reviewRequests(first: 20) {
         nodes { requestedReviewer { ... on User { login } ... on Team { combinedSlug } } }
@@ -206,6 +210,100 @@ const stateOf = (check: typeof Check.Type) => {
 
   return "pending" as const;
 };
+
+/** The most files one read gives a semantic diff. */
+const maxSemanticFiles = 40;
+
+/** A file's two sides in a unified diff, and whether it was added or deleted. */
+const changedFilesOf = (patch: string) =>
+  patch.split(/^(?=diff --git )/m).flatMap((part) => {
+    const header = /^diff --git a\/(.+?) b\/(.+)$/m.exec(part);
+
+    if (header?.[1] === undefined || header[2] === undefined) return [];
+
+    return [
+      {
+        oldPath: /^rename from (.+)$/m.exec(part)?.[1] ?? header[1],
+        path: /^rename to (.+)$/m.exec(part)?.[1] ?? header[2],
+        // Only a file on both sides has something to compare
+        bothSides:
+          !/^new file mode/m.test(part) && !/^deleted file mode/m.test(part),
+      },
+    ];
+  });
+
+const Compare = Schema.Struct({
+  merge_base_commit: Schema.Struct({ sha: Schema.String }),
+});
+
+/** A file's text at a commit, or undefined when it can't be read. */
+const textAt = (repo: string, path: string, ref: string) =>
+  Api.text({
+    endpoint: `repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}`,
+    method: "GET",
+    query: { ref },
+    headers: { accept: "application/vnd.github.raw" },
+  }).pipe(Effect.orElseSucceed(() => undefined));
+
+/**
+ * sem-jiff's semantic diff of each changed file it reads, against the commit
+ * the pull request's diff is taken from: where its branch left the base.
+ * None when the commits can't be read; a file that fails is left out.
+ */
+const semanticFiles = Effect.fnUntraced(function* (
+  repo: string,
+  patch: string,
+  base: string | undefined,
+  head: string | undefined,
+) {
+  if (base === undefined || head === undefined) return [];
+
+  const files = changedFilesOf(patch)
+    .filter((file) => file.bothSides && SemanticDiff.reads(file.path))
+    .slice(0, maxSemanticFiles);
+
+  if (files.length === 0) return [];
+
+  const compare = yield* Api.json(
+    { endpoint: `repos/${repo}/compare/${base}...${head}`, method: "GET" },
+    Compare,
+  ).pipe(Effect.option);
+
+  if (Option.isNone(compare)) return [];
+
+  const from = compare.value.merge_base_commit.sha;
+
+  const read = yield* Effect.forEach(
+    files,
+    Effect.fnUntraced(function* (file) {
+      const oldText = yield* textAt(repo, file.oldPath, from);
+      const newText = yield* textAt(repo, file.path, head);
+
+      if (oldText === undefined || newText === undefined) return [];
+
+      const semantic = yield* SemanticDiff.semanticOf(
+        file.path,
+        oldText,
+        newText,
+      );
+
+      return semantic === undefined
+        ? []
+        : [
+            {
+              ...semantic,
+              path: file.path,
+              oldPath: file.oldPath,
+              oldText,
+              newText,
+            },
+          ];
+    }),
+    { concurrency: 4 },
+  );
+
+  return read.flat();
+});
 
 /** A comment as the page shows it, without hidden markup. */
 const commentOf = (comment: typeof Comment.Type) => ({
@@ -285,6 +383,16 @@ export const attentionDetail = Effect.fnUntraced(function* (
         )
       : null;
 
+  const semantic =
+    diff === null
+      ? []
+      : yield* semanticFiles(
+          repo,
+          diff,
+          resource.baseRefOid,
+          resource.headRefOid,
+        );
+
   const detail: Domain.AttentionDetail = {
     url: command.url,
     fingerprint: command.fingerprint,
@@ -347,6 +455,7 @@ export const attentionDetail = Effect.fnUntraced(function* (
       file === null ? [] : [file],
     ),
     diff,
+    semantic,
     closes: (resource.closingIssuesReferences?.nodes ?? []).flatMap((issue) =>
       issue === null ? [] : [issue],
     ),
@@ -354,6 +463,8 @@ export const attentionDetail = Effect.fnUntraced(function* (
 
   yield* reporter.attentionDetail(detail);
   yield* summary(
-    `Read ${command.url}${diff === null ? "" : ", with its diff"} for its page`,
+    `Read ${command.url}${diff === null ? "" : ", with its diff"}${
+      semantic.length === 0 ? "" : ` and ${semantic.length} semantic`
+    } for its page`,
   );
 });

@@ -1853,8 +1853,9 @@ without going to GitHub:
   order, or `k` and `j`. Then the title, the repository by name, who opened
   it, its branches, its size, its review and checks, and every tag.
 - **Actions,** each saying what it does, done as you by a worker on its own
-  GitHub login: for a pull request, **Approve** (with 5 seconds to undo),
-  **Request changes**, which asks what to change, and **Merge**, as a squash,
+  GitHub login: for someone else's pull request, **Approve** (with 5 seconds
+  to undo) and **Request changes**, which asks what to change, as GitHub
+  doesn't let you review your own; for any pull request, **Merge**, as a squash,
   merge commit or rebase, confirmed first, merging now when it's ready or
   turning on auto-merge when it isn't. Then **Comment**, **Start agent**,
   **Tell the agent**, Open on GitHub, Mark read and Hide. On a narrow screen
@@ -1873,13 +1874,27 @@ without going to GitHub:
   handlers are stripped.
 - **The diff:** for a pull request of up to 400 changed lines, file by file,
   drawn by `@pierre/diffs`, the library Plannotator's diff viewer is built
-  on. A file over 150 lines, or a lock file, starts folded, and each is only
-  drawn once it's opened. Past 400 lines, each file links to its diff on
-  GitHub.
+  on, in Plannotator's build that draws semantic diffs. Two views, picked
+  above the files and remembered in that browser:
+  - **Semantic,** the default: what
+    [sem-jiff](https://github.com/plannotator/sem-jiff) makes of each file it
+    reads (TypeScript, JavaScript, Python, Go, Rust, Java, C#, PHP, Ruby,
+    Kotlin and Swift), as Plannotator's Sem view shows it. Code that moved,
+    was renamed, reordered, reformatted, extracted or inlined is labelled and
+    folded, so the real edits stand out, and each file's header says how
+    many changes to read and how many to skim.
+  - **Plain:** GitHub's line diff.
+
+  A file sem-jiff doesn't read is plain in both. A file over 150 lines, or a
+  lock file, starts folded, and each is only drawn once it's opened. Past
+  400 lines, each file links to its diff on GitHub.
 
 A worker reads all this as an `attention-detail` command when the page
 opens, as you on the worker's own login, and the server keeps it until the
-item changes. Opening it again before then shows it at once; after a change,
+item changes. For the semantic view it also reads both versions of each
+changed file sem-jiff reads, from where the branch left its base and from
+its head, and runs sem-jiff on them; its grammars are built into the
+worker. Opening it again before then shows it at once; after a change,
 the page shows what it had, marked as refreshing, until the new read lands.
 
 Each run sends the full set, and the server only logs what moved since the
