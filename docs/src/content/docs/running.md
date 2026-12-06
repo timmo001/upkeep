@@ -1339,7 +1339,7 @@ comments from people it doesn't act on, which its Shepherd page still shows.
 | `catch-up`          | Weekdays 08:00   | Sorts what changed since you last caught up into areas, checking items against an area's paths or topic, and has an agent write up each section, for the Catch up page. Refresh runs it too. See [Catch up](#catch-up).                                                                                                                                                                                                               |
 | `shepherd-fix`      | On request       | Fixes what came in on one of Shepherd's pull requests, in its own worktree from a copy of the session it was pushed from, pushing what its setting lets it. See [How Shepherd fixes](#how-shepherd-fixes).                                                                                                                                                                                                                            |
 | `shepherd`          | Every 5 minutes  | Reads what happened on the pull requests Shepherd looks after, from your notifications and the App's events: failed checks, reviews, comments and conflicts, and which merged, closed or opened. See [Shepherd](#shepherd).                                                                                                                                                                                                           |
-| `attention-context` | Every 3 hours    | Asks an agent for a note on each Attention item that changed, a follow-up on groups whose items went, and what to do about your comments. A comment also queues it. See [Attention](#attention).                                                                                                                                                                                                                                      |
+| `attention-context` | Every 3 hours    | Asks an agent for a short note on each Attention item that changed, naming what it waits on, and what to do about your comments. A comment also queues it. See [Attention](#attention).                                                                                                                                                                                                                                               |
 | `attention-review`  | Hourly           | Asks an agent for a write-up of each pull request in the review queue with a new commit, up to 8 a run, highest priority first, and whether a maintainer's call comes first. See [Attention](#attention).                                                                                                                                                                                                                             |
 | `command`           | On request       | Does one thing the dashboard asks, such as mark a notification read. A failed command shows on its run and is never healed.                                                                                                                                                                                                                                                                                                           |
 | `dotfiles`          | Hourly           | Pulls the dotfiles on every worker, rebuilds `dot` and stows them. See [Machines](#machines).                                                                                                                                                                                                                                                                                                                                         |
@@ -1849,8 +1849,12 @@ are read conditionally, so a quiet run costs little.
 The `attention-context` job runs an agent over the page every three hours,
 and only on what changed since its last look: items in the urgent sections
 whose note is missing or older than their last change. It reads each item's
-description and latest comments and writes a one-line note on where it
-stands. A note with a recheck date, such as a wait for next month's release,
+description and latest comments, with their dates, and for a pull request
+who a review is asked of, the reviews given and when, the failing checks and
+the last push. Then it writes a note of at most 12 words naming what the item
+waits on: the person, the check or the date, such as "bramkragten asked for
+changes on 1 Dec; nothing pushed since". Lines that say nothing the section
+doesn't, such as "Awaiting review", are ruled out. A note with a recheck date, such as a wait for next month's release,
 keeps the item out of Going stale until then, or until the item changes. An
 item's **Tell the agent** tells the agent something, which queues a run; its
 answer shows under your comment,
@@ -1861,10 +1865,10 @@ add, edit or delete them there too.
 The `attention-review` job writes up the review queue each hour: up to 8
 pull requests with no write-up of their latest commit, highest priority
 first. It reads each one's description, changed files, the issues it closes
-and Copilot's overview, then writes a sentence or two on what you'd be signing
-off, with a **More** read underneath: what the change does, what its
-description leaves out, what its size and tests suggest, and the question for
-you. A write-up that says a maintainer's call comes first moves the pull
+and Copilot's overview, then writes one sentence on what you'd be signing
+off, naming what it changes, with an **Agent's read** underneath: the
+question for you first when there is one, then what the change does, what its
+description leaves out, and what its size and tests suggest. A write-up that says a maintainer's call comes first moves the pull
 request to Needs a decision. A new commit asks for a fresh one; comments
 don't.
 

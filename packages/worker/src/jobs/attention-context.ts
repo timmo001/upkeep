@@ -1,9 +1,9 @@
 /**
  * The attention context job: ask an agent once about each Attention item that
- * changed since its last note, and each group one of its items left, rather
- * than on every collection. It reads each item's thread, then asks for a
- * one-line note with an optional recheck date, a follow-up on each group,
- * what to do about your comments, and links between items and groups, and
+ * changed since its last note, rather than on every collection. It reads each
+ * item's thread, with who a review waits on, the reviews given, the failing
+ * checks and the last push, then asks for a short note naming what it waits
+ * on, with an optional recheck date, and what to do about your comments, and
  * sends the answers to the server. It runs on the attention agent, or the
  * first of the heal agents.
  */
@@ -20,9 +20,6 @@ import { run } from "./bump";
 
 /** The most items one run asks about, most urgent first. */
 const maxItems = 20;
-
-/** The most groups one run writes a follow-up for. */
-const maxFollowUps = 5;
 
 /** How much of a description or comment the agent reads. */
 const maxText = 1200;
@@ -49,17 +46,65 @@ class NoAnswer extends Schema.TaggedError<NoAnswer>()("NoAnswer", {
   }
 }
 
+const Login = Schema.NullOr(Schema.Struct({ login: Schema.String }));
+
 const Comment = Schema.Struct({
-  author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  author: Login,
   body: Schema.String,
+  createdAt: Schema.String,
 });
+
+const Nodes = <S extends Schema.Top>(node: S) =>
+  Schema.Struct({ nodes: Schema.Array(Schema.NullOr(node)) });
 
 const Thread = Schema.Struct({
   resource: Schema.NullOr(
     Schema.Struct({
       body: Schema.optionalKey(Schema.String),
-      comments: Schema.optionalKey(
-        Schema.Struct({ nodes: Schema.Array(Schema.NullOr(Comment)) }),
+      comments: Schema.optionalKey(Nodes(Comment)),
+      reviewRequests: Schema.optionalKey(
+        Nodes(
+          Schema.Struct({
+            requestedReviewer: Schema.NullOr(
+              Schema.Struct({
+                login: Schema.optionalKey(Schema.String),
+                combinedSlug: Schema.optionalKey(Schema.String),
+              }),
+            ),
+          }),
+        ),
+      ),
+      latestReviews: Schema.optionalKey(
+        Nodes(
+          Schema.Struct({
+            author: Login,
+            state: Schema.String,
+            submittedAt: Schema.NullOr(Schema.String),
+          }),
+        ),
+      ),
+      commits: Schema.optionalKey(
+        Nodes(
+          Schema.Struct({
+            commit: Schema.Struct({
+              committedDate: Schema.String,
+              statusCheckRollup: Schema.NullOr(
+                Schema.Struct({
+                  contexts: Nodes(
+                    Schema.Struct({
+                      name: Schema.optionalKey(Schema.String),
+                      conclusion: Schema.optionalKey(
+                        Schema.NullOr(Schema.String),
+                      ),
+                      context: Schema.optionalKey(Schema.String),
+                      state: Schema.optionalKey(Schema.String),
+                    }),
+                  ),
+                }),
+              ),
+            }),
+          }),
+        ),
       ),
     }),
   ),
@@ -68,20 +113,109 @@ const Thread = Schema.Struct({
 const threadDocument = `
 query ($url: URI!) {
   resource(url: $url) {
-    ... on Issue { body comments(last: 5) { nodes { author { login } body } } }
-    ... on PullRequest { body comments(last: 5) { nodes { author { login } body } } }
+    ... on Issue { body comments(last: 5) { nodes { author { login } body createdAt } } }
+    ... on PullRequest {
+      body
+      comments(last: 5) { nodes { author { login } body createdAt } }
+      reviewRequests(first: 10) {
+        nodes { requestedReviewer { ... on User { login } ... on Team { combinedSlug } } }
+      }
+      latestReviews(first: 10) { nodes { author { login } state submittedAt } }
+      commits(last: 1) {
+        nodes {
+          commit {
+            committedDate
+            statusCheckRollup {
+              contexts(first: 50) {
+                nodes {
+                  ... on CheckRun { name conclusion }
+                  ... on StatusContext { context state }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }
 `;
 
+/** How a check that failed ends, as a check run or a commit status. */
+const failed = new Set([
+  "FAILURE",
+  "TIMED_OUT",
+  "ACTION_REQUIRED",
+  "STARTUP_FAILURE",
+  "ERROR",
+]);
+
+/** A review's state as the note would say it. */
+const reviewWords = new Map([
+  ["APPROVED", "approved"],
+  ["CHANGES_REQUESTED", "asked for changes"],
+  ["COMMENTED", "commented"],
+]);
+
 const clip = (text: string) =>
   text.length > maxText ? `${text.slice(0, maxText)}…` : text;
 
-/** An item's description and its last few comments, or nothing on failure. */
+/** A GitHub timestamp's day, or nothing when it's missing. */
+const dayOf = (at: string | null) => (at === null ? "" : at.slice(0, 10));
+
+/**
+ * What a note can name about an item: who a review is asked of, the reviews
+ * given and when, the failing checks, the last push, its description and its
+ * last few comments with their dates. Nothing on failure.
+ */
 const threadOf = (url: string) =>
   Graphql.query(threadDocument, { url }, Thread).pipe(
-    Effect.map(({ resource }) =>
-      [
+    Effect.map(({ resource }) => {
+      const asked = (resource?.reviewRequests?.nodes ?? []).flatMap((node) => {
+        const reviewer = node?.requestedReviewer;
+
+        return reviewer?.login ?? reviewer?.combinedSlug ?? [];
+      });
+
+      // Copilot's review is a bot's overview, not someone the item waits on
+      const reviews = (resource?.latestReviews?.nodes ?? []).flatMap(
+        (review) => {
+          const words =
+            review === null ? undefined : reviewWords.get(review.state);
+
+          return review === null ||
+            words === undefined ||
+            (review.author?.login ?? "").startsWith("copilot")
+            ? []
+            : [
+                `${review.author?.login ?? "someone"} ${words} on ${dayOf(review.submittedAt)}`,
+              ];
+        },
+      );
+
+      const [head] = resource?.commits?.nodes ?? [];
+
+      const failing = (
+        head?.commit.statusCheckRollup?.contexts.nodes ?? []
+      ).flatMap((check) => {
+        const end = check?.conclusion ?? check?.state;
+
+        return end !== undefined && end !== null && failed.has(end)
+          ? (check?.name ?? check?.context ?? [])
+          : [];
+      });
+
+      return [
+        ...(asked.length === 0
+          ? []
+          : [`  Review asked of: ${asked.join(", ")}`]),
+        ...(reviews.length === 0 ? [] : [`  Reviews: ${reviews.join("; ")}`]),
+        ...(failing.length === 0
+          ? []
+          : [`  Failing checks: ${[...new Set(failing)].join(", ")}`]),
+        ...(head === undefined || head === null
+          ? []
+          : [`  Last push: ${dayOf(head.commit.committedDate)}`]),
         ...(resource?.body === undefined || resource.body.trim() === ""
           ? []
           : [`  Description: ${clip(resource.body.trim())}`]),
@@ -89,11 +223,11 @@ const threadOf = (url: string) =>
           comment === null
             ? []
             : [
-                `  Comment by ${comment.author?.login ?? "someone"}: ${clip(comment.body.trim())}`,
+                `  Comment by ${comment.author?.login ?? "someone"} on ${dayOf(comment.createdAt)}: ${clip(comment.body.trim())}`,
               ],
         ),
-      ].join("\n"),
-    ),
+      ].join("\n");
+    }),
     Effect.catchCause((cause) =>
       RunLog.warn(`Couldn't read ${url}: ${reason(cause)}`).pipe(Effect.as("")),
     ),
@@ -110,24 +244,12 @@ const Answer = Schema.Struct({
       }),
     ),
   ),
-  followUps: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ group: Schema.String, text: Schema.String })),
-  ),
   comments: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
         id: Schema.String,
         outcome: Schema.String,
         rule: Schema.optionalKey(Schema.NullOr(Schema.String)),
-      }),
-    ),
-  ),
-  links: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        url: Schema.String,
-        group: Schema.NullOr(Schema.String),
-        suggested: Schema.optionalKey(Schema.Boolean),
       }),
     ),
   ),
@@ -145,44 +267,37 @@ const answerOf = (output: string) => {
   return decodeAnswer(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
 };
 
+/**
+ * When the prompt last changed what a note should say. A note from before
+ * it is written again, once, as if its item had changed.
+ */
+const promptSince = Date.parse("2026-12-06T19:00:00Z");
+
 /** What one run asks about. */
 export interface Asked {
   readonly items: ReadonlyArray<Domain.AttentionItem>;
-  readonly followUps: ReadonlyArray<{
-    readonly group: Domain.AttentionGroup;
-    readonly gone: ReadonlyArray<Domain.AttentionChange>;
-  }>;
   readonly comments: ReadonlyArray<Domain.AttentionComment>;
 }
 
 /**
- * What's worth asking about: items in the urgent sections, or in a group
- * pinned for today, whose note is missing or older than their last change,
- * up to `maxItems`, plus anything you commented on; and groups one of whose
- * items went since their last follow-up.
+ * What's worth asking about: items in the urgent sections whose note is
+ * missing, older than their last change or from an older prompt, up to
+ * `maxItems`, plus anything you commented on.
  */
 export const askedOf = (page: Domain.Attention): Asked => {
   const comments = page.comments.filter((comment) => comment.doneAt === null);
   const commented = new Set(comments.flatMap((comment) => comment.url ?? []));
 
-  const today = new Set(
-    page.groups.flatMap((group) =>
-      group.focus === "today" ? group.items.map((link) => link.url) : [],
-    ),
-  );
-
-  const rank = (item: Domain.AttentionItem) => {
-    const index = urgent.indexOf(item.section);
-
-    return index === -1 ? urgent.length : index;
-  };
+  const rank = (item: Domain.AttentionItem) => urgent.indexOf(item.section);
 
   const stale = page.items
     .filter(
       (item) =>
         !item.hidden &&
-        (urgent.includes(item.section) || today.has(item.url)) &&
-        (item.note === null || item.note.fingerprint !== item.fingerprint),
+        urgent.includes(item.section) &&
+        (item.note === null ||
+          item.note.fingerprint !== item.fingerprint ||
+          item.note.at < promptSince),
     )
     .toSorted((a, b) => rank(a) - rank(b) || b.activityAt - a.activityAt)
     .slice(0, maxItems);
@@ -196,20 +311,7 @@ export const askedOf = (page: Domain.Attention): Asked => {
     ),
   ];
 
-  const followUps = page.groups
-    .flatMap((group) => {
-      const gone = page.changes.filter(
-        (change) =>
-          change.gone &&
-          change.group === group.id &&
-          change.at > (group.followUp?.at ?? 0),
-      );
-
-      return gone.length === 0 ? [] : [{ group, gone }];
-    })
-    .slice(0, maxFollowUps);
-
-  return { items, followUps, comments };
+  return { items, comments };
 };
 
 const day = (millis: number) => new Date(millis).toISOString().slice(0, 10);
@@ -221,21 +323,10 @@ const promptFor = (
   threads: ReadonlyMap<string, string>,
   now: number,
 ) => {
-  const groupOf = new Map(
-    page.groups.flatMap((group) =>
-      group.items.map((link) => [link.url, group] as const),
-    ),
-  );
-
-  const titles = new Map(page.items.map((item) => [item.url, item.title]));
-
   const describeItem = (item: Domain.AttentionItem) =>
     [
       `- ${item.url} [${item.section}${item.yours ? ", yours" : ""}] ${item.title}`,
-      `  Signals: ${item.signals.map((signal) => signal.kind).join(", ") || "none"}; labels: ${item.labels.join(", ") || "none"}; last activity ${day(item.activityAt)}`,
-      ...(groupOf.has(item.url)
-        ? [`  In group ${groupOf.get(item.url)?.id}`]
-        : []),
+      `  Author: ${item.author ?? "unknown"}; signals: ${item.signals.map((signal) => signal.kind).join(", ") || "none"}; labels: ${item.labels.join(", ") || "none"}; last activity ${day(item.activityAt)}`,
       ...(item.note === null
         ? []
         : [`  Your last note (${day(item.note.at)}): ${item.note.text}`]),
@@ -249,38 +340,24 @@ const promptFor = (
       .filter((line) => line !== "")
       .join("\n");
 
-  const describeGroup = (group: Domain.AttentionGroup) =>
-    [
-      `- ${group.id} "${group.name}" (${group.focus}), with ${group.items
-        .map((link) => titles.get(link.url) ?? link.url)
-        .join("; ")}`,
-      ...group.waits.map((wait) => `  Waits on: ${wait.text}`),
-      ...asked.comments.flatMap((comment) =>
-        comment.group === group.id
-          ? [`  Comment ${comment.id} from the developer: ${comment.text}`]
-          : [],
-      ),
-    ].join("\n");
-
-  // Comments on an item no longer on the page, or a group since removed,
-  // still need an answer, or they'd be asked about on every run
+  // Comments on an item no longer on the page, or on a group from before
+  // groups went, still need an answer, or they'd be asked about on every run
   const shownItems = new Set(asked.items.map((item) => item.url));
-  const groupIds = new Set(page.groups.map((group) => group.id));
 
-  const others = asked.comments.filter((comment) =>
-    comment.url === null
-      ? comment.group === null || !groupIds.has(comment.group)
-      : !shownItems.has(comment.url),
+  const others = asked.comments.filter(
+    (comment) => comment.url === null || !shownItems.has(comment.url),
   );
 
   return [
     "You keep a developer's Attention page in Upkeep: their GitHub pull requests and issues, sorted by what needs them. Read what's below and reply with one JSON object only, no other text, in this shape:",
-    '{"notes": [{"url": "...", "text": "...", "recheck": "YYYY-MM-DD" or null}], "followUps": [{"group": "...", "text": "..."}], "comments": [{"id": "...", "outcome": "...", "rule": null or "..."}], "links": [{"url": "...", "group": "..." or null, "suggested": true}]}',
+    '{"notes": [{"url": "...", "text": "...", "recheck": "YYYY-MM-DD" or null}], "comments": [{"id": "...", "outcome": "...", "rule": null or "..."}]}',
     "",
-    `- notes: one per item below, a single plain sentence on where it stands and what it waits on, such as "Waiting on the December release". Give a recheck date only when it waits on something with a date; until then it stays out of Going stale. Today is ${day(now)}.`,
-    "- followUps: one per group under Gone from groups, saying what that means for the rest: an issue to update or close, an item now unblocked, or nothing to do.",
-    "- comments: one per developer comment, saying in a sentence what this reply does about it, and nothing it doesn't do. When a comment is a standing instruction rather than about one item, also give it as a short rule, and act on it in this reply too, such as taking out a suggestion it rules out with group null.",
-    '- links: an item that plainly belongs to one of the groups and isn\'t in one, as a suggestion. When a comment asks to move an item, give it with "suggested": false, or group null to take it out.',
+    "- notes: one per item below, at most 12 words, on what it waits on and who or what that is: name the person, the check or the date from the facts below. When nothing waits on anyone else, say what the next step is and whose it is.",
+    '  Good: "bramkragten asked for changes on 1 Dec; nothing pushed since", "`lint` fails on the last push", "Your reply to piitaya\'s question from 3 Dec", "Waiting on the December release".',
+    '  Bad: "Awaiting review", "This PR needs attention", "Changes have been requested", "The author is working on it". These say nothing the section doesn\'t.',
+    "  Don't repeat the title, the section or the labels, and don't say what the row already shows: that checks pass or how many comments there are.",
+    `  Give a recheck date only when it waits on something with a date; until then it stays out of Going stale. Today is ${day(now)}.`,
+    "- comments: one per developer comment, saying in a sentence what this reply does about it, and nothing it doesn't do. When a comment is a standing instruction rather than about one item, also give it as a short rule, and act on it in this reply too.",
     "Write plain UK English, no em dashes, and don't invent anything that isn't below.",
     ...(page.rules.length === 0
       ? []
@@ -288,45 +365,30 @@ const promptFor = (
     "",
     "Items:",
     ...asked.items.map(describeItem),
-    "",
-    "Groups:",
-    ...page.groups.slice(0, 60).map(describeGroup),
     ...(others.length === 0
       ? []
       : [
           "",
-          "Comments about items or groups no longer on the page:",
+          "Comments about items no longer on the page:",
           ...others.map(
             (comment) =>
               `- Comment ${comment.id} on ${comment.url ?? "a removed group"}: ${comment.text}`,
-          ),
-        ]),
-    ...(asked.followUps.length === 0
-      ? []
-      : [
-          "",
-          "Gone from groups:",
-          ...asked.followUps.map(
-            ({ group, gone }) =>
-              `- ${group.id}: ${gone.map((change) => `${change.title} (${change.url})`).join("; ")}`,
           ),
         ]),
   ].join("\n");
 };
 
 /**
- * The answers worth sending: notes only on items asked about, follow-ups and
- * links only to groups that exist, answers only to comments waiting.
+ * The answers worth sending: notes only on items asked about, and answers
+ * only to comments waiting. Groups are no longer asked about, so there are
+ * no follow-ups or links.
  */
 export const contextOf = (
-  page: Domain.Attention,
   asked: Asked,
   answer: typeof Answer.Type,
 ): Api.AttentionContext => {
   const items = new Map(asked.items.map((item) => [item.url, item]));
-  const groups = new Set(page.groups.map((group) => group.id));
   const comments = new Set(asked.comments.map((comment) => comment.id));
-  const known = new Set(page.items.map((item) => item.url));
 
   return {
     notes: (answer.notes ?? []).flatMap((note) => {
@@ -344,9 +406,7 @@ export const contextOf = (
             },
           ];
     }),
-    followUps: (answer.followUps ?? []).filter(
-      (followUp) => groups.has(followUp.group) && followUp.text.trim() !== "",
-    ),
+    followUps: [],
     comments: (answer.comments ?? []).flatMap((comment) =>
       comments.has(comment.id)
         ? [
@@ -358,17 +418,7 @@ export const contextOf = (
           ]
         : [],
     ),
-    links: (answer.links ?? []).flatMap((link) =>
-      known.has(link.url) && (link.group === null || groups.has(link.group))
-        ? [
-            {
-              url: link.url,
-              group: link.group,
-              suggested: link.suggested ?? true,
-            },
-          ]
-        : [],
-    ),
+    links: [],
   };
 };
 
@@ -382,11 +432,7 @@ export const attentionContext = Effect.fnUntraced(function* () {
   const page = yield* reporter.attentionPage();
   const asked = askedOf(page);
 
-  if (
-    asked.items.length === 0 &&
-    asked.followUps.length === 0 &&
-    asked.comments.length === 0
-  ) {
+  if (asked.items.length === 0 && asked.comments.length === 0) {
     return yield* summary("Nothing new to read");
   }
 
@@ -407,7 +453,7 @@ export const attentionContext = Effect.fnUntraced(function* () {
       : `${agent.model}#${agent.variant}`;
 
   yield* RunLog.info(
-    `Asking ${model} about ${asked.items.length} items, ${asked.followUps.length} groups and ${asked.comments.length} comments`,
+    `Asking ${model} about ${asked.items.length} items and ${asked.comments.length} comments`,
   );
 
   const output = yield* run(
@@ -427,11 +473,11 @@ export const attentionContext = Effect.fnUntraced(function* () {
 
   if (Option.isNone(answer)) return yield* new NoAnswer({ reply: output });
 
-  const context = contextOf(page, asked, answer.value);
+  const context = contextOf(asked, answer.value);
 
   yield* reporter.attentionContext(context);
 
   yield* summary(
-    `${context.notes.length} notes, ${context.followUps.length} follow-ups, ${context.comments.length} comments answered, ${context.links.length} links`,
+    `${context.notes.length} notes, ${context.comments.length} comments answered`,
   );
 });

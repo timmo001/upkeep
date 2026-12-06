@@ -249,8 +249,15 @@ const answerOf = (output: string) => {
 };
 
 /**
+ * When the prompt last changed what a write-up should say. One from before
+ * it is written again, once, as if a new commit had come.
+ */
+const promptSince = Date.parse("2026-12-06T19:00:00Z");
+
+/**
  * The pull requests worth a write-up: in the review queue, not hidden, and
- * with no write-up yet or one of an older commit, highest priority first.
+ * with no write-up yet, one of an older commit or one from an older prompt,
+ * highest priority first.
  */
 export const pickedOf = (
   page: Domain.Attention,
@@ -263,7 +270,8 @@ export const pickedOf = (
         !item.hidden &&
         queued.has(item.section) &&
         heads.has(item.url) &&
-        item.note?.head !== heads.get(item.url),
+        (item.note?.head !== heads.get(item.url) ||
+          (item.note?.at ?? 0) < promptSince),
     )
     .toSorted(
       (a, b) =>
@@ -279,8 +287,9 @@ const promptFor = (page: Domain.Attention, reads: ReadonlyArray<Read>) =>
     "You help a maintainer get through a review queue of other people's pull requests. Each one below already passes its checks and has no open review threads. Read each and reply with one JSON object only, no other text, in this shape:",
     '{"reviews": [{"url": "...", "text": "...", "detail": "...", "decision": false}]}',
     "",
-    "- text: one or two short plain sentences on what the maintainer would be signing off. The description has the detail, so don't repeat it.",
-    "- detail: markdown for the maintainer to expand: what the change does, anything its description leaves out or gets wrong against the files, what the size, files touched and tests (added or not) suggest, and the question for the maintainer if there is one. Keep it to a short list.",
+    "- text: one sentence of at most 20 words on what the maintainer would be signing off, naming the thing it changes, such as the card, the setting or the integration. Don't open with \"This PR\" and don't repeat the title.",
+    '  Good: "Adds a colour picker to the tile card\'s icon settings, with no change to existing cards". Bad: "This PR makes some improvements to the frontend".',
+    "- detail: markdown for the maintainer to expand, as a short list that leads with the question for the maintainer when there is one, then: what the change does, anything its description leaves out or gets wrong against the files, and what the size, files touched and tests (added or not) suggest. Name files and behaviours rather than saying the change is good or looks fine.",
     "- decision: true only when a maintainer's call is needed before the code is worth reviewing, such as a new feature or behaviour with no agreed issue or spec, a design or user experience change, a new dependency, or a change of direction. A bug fix, a fix to agreed work, or a small polish is false.",
     "Write plain UK English, no em dashes, and don't invent anything that isn't below.",
     ...(page.rules.length === 0
