@@ -510,6 +510,13 @@ export const AgentSetup = Schema.Struct({
     Schema.withDecodingDefaultKey(Effect.succeed(false)),
   ),
   /**
+   * Whether it can open a pull request's review in Plannotator for you, with
+   * `attention.review` in its settings. Older workers don't say.
+   */
+  review: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(false)),
+  ),
+  /**
    * Which catch-up runs it takes: the scheduled one `first`, the scheduled
    * one once the first has had 15 minutes as the `fallback`, or only those
    * asked of it (`manual`). Null without a model to write one up; older
@@ -1613,6 +1620,15 @@ export const Command = Schema.Union([
     url: Schema.String,
     event: Schema.Literals(["approve", "request-changes", "comment"]),
     body: Schema.NullOr(Schema.String.check(Schema.isMaxLength(65_000))),
+  }),
+  /**
+   * Open a pull request's review in Plannotator, on the worker named,
+   * through its `attention.review` command.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("plannotator-review"),
+    worker: Schema.String,
+    url: Schema.String,
   }),
   /** Comment on a pull request or issue from its Attention page, as you. */
   Schema.Struct({

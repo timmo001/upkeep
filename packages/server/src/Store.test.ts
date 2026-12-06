@@ -952,6 +952,7 @@ test("the scheduled catch-up waits for its first worker, and anyone takes one as
         agents: [],
         launch: false,
         resume: false,
+        review: false,
         catchUp,
       });
 

@@ -167,6 +167,19 @@ const Attention = Schema.Struct({
       command: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
     }),
   ),
+  /**
+   * How this worker opens a pull request's review in Plannotator for you,
+   * from its Attention page, which it offers only with this set. `command`
+   * runs in your home directory with `{url}` (the pull request's page),
+   * `{repo}` (`owner/name`), `{number}` and `{name}` (the name `names` gives
+   * the repository, or its own) replaced, such as opening
+   * `plannotator review {url}` in a terminal pane. It's left running.
+   */
+  review: Schema.optionalKey(
+    Schema.Struct({
+      command: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+    }),
+  ),
 });
 
 export type Attention = typeof Attention.Type;
@@ -737,6 +750,7 @@ export const agentSetup = (settings: Settings): Domain.AgentSetup => ({
   })),
   launch: settings.attention?.launch !== undefined,
   resume: settings.attention?.resume !== undefined,
+  review: settings.attention?.review !== undefined,
   catchUp:
     catchUpAgent(settings) === undefined
       ? null

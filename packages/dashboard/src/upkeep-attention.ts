@@ -39,6 +39,7 @@ import {
   phEye,
   phEyeSlash,
   phGithubLogo,
+  phPlay,
   phRobot,
   phRocketLaunch,
   phSquaresFour,
@@ -1524,6 +1525,29 @@ export class UpkeepAttention extends LitElement {
     </li>`;
   }
 
+  /**
+   * Go through, at the end of a section's heading: its first item's own
+   * page, where Next and acting on an item carry on down the section.
+   */
+  #goThrough(items: ReadonlyArray<Domain.AttentionItem>) {
+    const href = items
+      .values()
+      .map((item) => attentionItemHref(item.url))
+      .find((each) => each !== undefined);
+
+    return href === undefined
+      ? nothing
+      : html`<gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          icon=${phPlay}
+          title="Open the first item here on its own page; Next, or acting on it, carries on down the section"
+          ><a href=${href}>Go through</a></gw-button
+        >`;
+  }
+
   /** The latest release of each repository with something in scope. */
   #releases(
     page: Domain.Attention,
@@ -1892,6 +1916,7 @@ export class UpkeepAttention extends LitElement {
                     count=${count(section.id)}
                     storage-key=${sectionKey(section.id)}
                   >
+                    ${this.#goThrough(items)}
                     <gw-stack gap="s">
                       <p class="description">${section.description}</p>
                       ${
@@ -1915,6 +1940,7 @@ export class UpkeepAttention extends LitElement {
                     collapsed
                     storage-key=${sectionKey(section.id)}
                   >
+                    ${this.#goThrough(items)}
                     <gw-stack gap="s">
                       <p class="description">${section.description}</p>
                       ${

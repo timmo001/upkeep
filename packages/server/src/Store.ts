@@ -1318,6 +1318,14 @@ const migrationSteps = {
       )
     `;
   }),
+  // Whether a worker can open a pull request's review in Plannotator
+  "0069_worker_review": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      ALTER TABLE worker_agents ADD COLUMN review INTEGER NOT NULL DEFAULT 0
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1764,6 +1772,7 @@ const decodeAgents = Schema.decodeUnknownEffect(
       agents: Schema.fromJsonString(Schema.Array(Domain.Agent)),
       launch: Schema.Number,
       resume: Schema.Number,
+      review: Schema.Number,
       machine: Schema.NullOr(Schema.fromJsonString(Domain.WorkerMachine)),
     }),
   ),
@@ -4068,6 +4077,7 @@ export class Store extends Context.Service<
             agents: JSON.stringify(setup.agents),
             launch: setup.launch ? 1 : 0,
             resume: setup.resume ? 1 : 0,
+            review: setup.review ? 1 : 0,
             catchUp: setup.catchUp,
             machine: stored,
             at: yield* Clock.currentTimeMillis,
@@ -4075,6 +4085,7 @@ export class Store extends Context.Service<
           ON CONFLICT (worker) DO UPDATE
           SET decisions = excluded.decisions, agents = excluded.agents,
             launch = excluded.launch, resume = excluded.resume,
+            review = excluded.review,
             catch_up = excluded.catch_up, machine = excluded.machine,
             at = excluded.at
         `;
@@ -4115,16 +4126,24 @@ export class Store extends Context.Service<
 
     const agents = Effect.fn("Store.agents")(function* () {
       return yield* sql`
-        SELECT worker, decisions, agents, launch, resume, catch_up, machine, at
+        SELECT worker, decisions, agents, launch, resume, review, catch_up,
+          machine, at
         FROM worker_agents ORDER BY worker
       `.pipe(
         Effect.flatMap(decodeAgents),
         Effect.map((rows) =>
           rows.map(
-            ({ launch, resume, machine, ...row }): Domain.WorkerAgents => ({
+            ({
+              launch,
+              resume,
+              review,
+              machine,
+              ...row
+            }): Domain.WorkerAgents => ({
               ...row,
               launch: launch !== 0,
               resume: resume !== 0,
+              review: review !== 0,
               ...(machine !== null && { machine }),
             }),
           ),

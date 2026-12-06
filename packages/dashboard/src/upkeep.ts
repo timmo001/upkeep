@@ -366,6 +366,16 @@ export const actOnItem = UpkeepApi.runtime.fn(
     ),
 );
 
+/** Open a pull request's review in Plannotator, on the worker given. */
+export const plannotatorReview = UpkeepApi.runtime.fn(
+  (payload: { readonly worker: string; readonly url: string }) =>
+    UpkeepApi.use((client) =>
+      client.attention.command({
+        payload: { kind: "plannotator-review", ...payload },
+      }),
+    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
+);
+
 /**
  * Open an agent on an item or a group, on the worker given, in the
  * repository given.

@@ -28,16 +28,17 @@ interface Worker {
   readonly worker: string;
   readonly launch?: boolean;
   readonly resume?: boolean;
+  readonly review?: boolean;
   readonly at: number;
 }
 
 /**
- * The workers up now that can `launch` an agent or `resume` a session, by
- * name.
+ * The workers up now that can `launch` an agent, `resume` a session or open
+ * a `review` in Plannotator, by name.
  */
 export const machinesFor = (
   workers: ReadonlyArray<Worker>,
-  can: "launch" | "resume",
+  can: "launch" | "resume" | "review",
   now = Date.now(),
 ) =>
   workers

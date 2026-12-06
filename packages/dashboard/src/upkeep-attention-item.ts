@@ -38,6 +38,7 @@ import { firstMachine, hereOf, machinesFor, pickMachine } from "./machines.ts";
 import {
   phArrowLeft,
   phArrowRight,
+  phArrowSquareOut,
   phArrowsLeftRight,
   phChatCircle,
   phCheck,
@@ -75,6 +76,7 @@ import {
   here,
   hideAttention,
   markNotificationRead,
+  plannotatorReview,
   repos,
   runHref,
   runs,
@@ -167,6 +169,7 @@ const actionKinds: ReadonlySet<string> = new Set([
   "comment",
   "merge",
   "start-agent",
+  "plannotator-review",
 ]);
 
 /** The keys that move between items, and the link each follows. */
@@ -340,6 +343,12 @@ export class UpkeepAttentionItem extends LitElement {
         align-items: center;
         margin: 0;
         font-size: var(--gw-font-size-s);
+      }
+
+      /* The words wrap beside the icon, rather than dropping below it */
+      .status > span {
+        flex: 1 1 12rem;
+        min-width: 0;
       }
 
       .status.done > .icon {
@@ -562,6 +571,9 @@ export class UpkeepAttentionItem extends LitElement {
     const previous = at > 0 ? list[at - 1] : undefined;
     const next = at >= 0 ? list[at + 1] : undefined;
 
+    // Read ahead, so moving on shows the next one at once
+    this.#nextUrl = next?.url;
+
     const step = (
       to: Domain.AttentionItem | undefined,
       label: string,
@@ -585,10 +597,23 @@ export class UpkeepAttentionItem extends LitElement {
             appearance="outlined"
             variant="neutral"
             icon=${path}
-            title=${`${label}: ${to?.title ?? ""} (${key})`}
-            ><a class=${kind} href=${href}>${label}</a></gw-button
+            title=${`${label}: ${to?.title ?? ""} (${key})${kind === "next" && this.#readAhead() ? ", read ahead" : ""}`}
+            ><a
+              class=${kind}
+              href=${href}
+              ${ref((element) => {
+                if (kind === "next") {
+                  this.#nextLink =
+                    element instanceof HTMLAnchorElement ? element : undefined;
+                }
+              })}
+              >${label}</a
+            ></gw-button
           >`;
     };
+
+    // No next item, no link to move on with
+    if (next === undefined) this.#nextLink = undefined;
 
     return html`<div class="back">
       <a href=${attentionHref}
@@ -719,7 +744,7 @@ export class UpkeepAttentionItem extends LitElement {
               )}
             </div>`
       }
-      ${this.#actions(item)} ${this.#status(item)}
+      ${this.#actions(item)} ${this.#status(item)} ${this.#lastLine(item)}
     </gw-stack>`;
   }
 
@@ -889,17 +914,121 @@ export class UpkeepAttentionItem extends LitElement {
             },
           ]
         : []),
+      ...this.#plannotatorAction(item),
       {
         value: "hide",
         label: item.hidden ? "Show" : "Hide",
         description: item.hidden
           ? "Put it back in its section"
-          : "Hide it until anything about it changes",
+          : "Hide it until anything about it changes, and move on to the next",
         icon: item.hidden ? phEye : phEyeSlash,
-        run: () =>
-          registry.set(hideAttention, { url: item.url, hidden: !item.hidden }),
+        run: () => {
+          if (!item.hidden) this.#remember(item, "Hid");
+
+          registry.set(hideAttention, { url: item.url, hidden: !item.hidden });
+
+          if (!item.hidden) this.#moveOn();
+        },
       },
     ];
+  }
+
+  /**
+   * Review in Plannotator, for a pull request, when a worker can open one:
+   * its `attention.review` command, such as Plannotator's review in a
+   * terminal pane, on the machine the dashboard is open on when it can.
+   */
+  #plannotatorAction(item: Domain.AttentionItem) {
+    if (item.kind !== "pull") return [];
+
+    const result = this.#agents.value;
+
+    const workers = AsyncResult.isSuccess(result)
+      ? machinesFor(result.value, "review")
+      : [];
+
+    const worker = firstMachine(workers, hereOf(this.#here.value));
+
+    if (worker === undefined) return [];
+
+    return [
+      {
+        value: "plannotator",
+        label: "Review in Plannotator",
+        description: `Open its review in Plannotator on ${worker}, to annotate the diff there`,
+        icon: phArrowSquareOut,
+        run: () => {
+          this.#asked.add(item.url);
+          registry.set(plannotatorReview, { worker, url: item.url });
+          this.requestUpdate();
+        },
+      },
+    ];
+  }
+
+  /** The next item in the section, read ahead while this one is open. */
+  #nextUrl: string | undefined;
+
+  readonly #prefetch = new AtomController(this, () =>
+    attentionDetail(this.#nextUrl ?? this.url),
+  );
+
+  /** Whether the next item's page has been read already, to show at once. */
+  #readAhead() {
+    const result = this.#prefetch.value;
+
+    return AsyncResult.isSuccess(result) && result.value.detail !== null;
+  }
+
+  /** The link to the next item in the section, when there is one. */
+  #nextLink: HTMLAnchorElement | undefined;
+
+  /** Go on to the next item in the section, when there is one. */
+  #moveOn() {
+    this.#nextLink?.click();
+  }
+
+  /**
+   * The item last acted on here and what was done, which stays in view on
+   * the next item, with how it's going.
+   */
+  #last:
+    | { readonly url: string; readonly title: string; readonly did: string }
+    | undefined;
+
+  #remember(item: Domain.AttentionItem, did: string) {
+    this.#last = { url: item.url, title: item.title, did };
+  }
+
+  /**
+   * On the item moved on to, what was just done on the last one: how an
+   * approval or merge is going, or a hidden one with Show to bring it back.
+   */
+  #lastLine(item: Domain.AttentionItem) {
+    const last = this.#last;
+
+    if (last === undefined || last.url === item.url) return nothing;
+
+    if (last.did !== "Hid") {
+      return this.#status(last, `${last.did} “${last.title}”`);
+    }
+
+    return html`<p class="status">
+      <span><strong>Hid “${last.title}”</strong> until it changes.</span>
+      <gw-button
+        size="small"
+        appearance="plain"
+        variant="neutral"
+        icon=${phEye}
+        title="Put it back in its section"
+        @click=${() => {
+          registry.set(hideAttention, { url: last.url, hidden: false });
+          this.#last = undefined;
+          this.requestUpdate();
+        }}
+        >Show</gw-button
+      >
+    </p>`;
   }
 
   /** An approval waiting out its Undo, with what sends it. */
@@ -911,12 +1040,16 @@ export class UpkeepAttentionItem extends LitElement {
   #approve(item: Domain.AttentionItem) {
     const timer = setTimeout(() => {
       this.#approving = undefined;
+      this.#remember(item, "Approved");
       this.#act({
         kind: "review",
         url: item.url,
         event: "approve",
         body: null,
       });
+
+      // On through the section, as approving is the review queue's last step
+      if (this.url === item.url) this.#moveOn();
     }, undoFor);
 
     this.#approving = { url: item.url, timer };
@@ -1013,11 +1146,13 @@ export class UpkeepAttentionItem extends LitElement {
     const merging = this.#merging;
 
     if (this.#confirm?.returnValue === "merge" && merging !== undefined) {
+      this.#remember(merging.item, "Merged");
       this.#act({
         kind: "merge",
         url: merging.item.url,
         method: merging.method.value,
       });
+      this.#moveOn();
     }
 
     this.#merging = undefined;
@@ -1176,7 +1311,11 @@ export class UpkeepAttentionItem extends LitElement {
    * approval waiting out its Undo, then queued, running, done or failed,
    * with its run.
    */
-  #status(item: Domain.AttentionItem) {
+  #status(item: { readonly url: string }, about?: string) {
+    // On the next item, what was done on the last one leads its line
+    const lead =
+      about === undefined ? nothing : html`<strong>${about}:</strong> `;
+
     if (this.#approving?.url === item.url) {
       return html`<p class="status">
         <span>Approving in ${undoFor / 1000} seconds.</span>
@@ -1208,7 +1347,7 @@ export class UpkeepAttentionItem extends LitElement {
       return this.#asked.has(item.url)
         ? html`<p class="status">
             <gw-spinner size="small" label="Sending"></gw-spinner>
-            <span>Sending it to a worker…</span>
+            <span>${lead}Sending it to a worker…</span>
           </p>`
         : nothing;
     }
@@ -1219,7 +1358,7 @@ export class UpkeepAttentionItem extends LitElement {
       return html`<p class="status">
         <gw-spinner size="small" label="Working"></gw-spinner>
         <span
-          >${latest.state === "queued" ? "Waiting for a worker" : `${latest.worker ?? "A worker"} is on it`}.
+          >${lead}${latest.state === "queued" ? "Waiting for a worker" : `${latest.worker ?? "A worker"} is on it`}.
           ${link}</span
         >
       </p>`;
@@ -1237,11 +1376,11 @@ export class UpkeepAttentionItem extends LitElement {
     return latest.state === "succeeded"
       ? html`<p class="status done">
           ${icon(phCheckCircle)}
-          <span>${latest.summary ?? "Done"}. ${link}</span>
+          <span>${lead}${latest.summary ?? "Done"}. ${link}</span>
         </p>`
       : html`<p class="status failed">
           ${icon(phWarningCircle)}
-          <span>Couldn't: ${latest.error ?? latest.state}. ${link}</span>
+          <span>${lead}Couldn't: ${latest.error ?? latest.state}. ${link}</span>
         </p>`;
   }
 

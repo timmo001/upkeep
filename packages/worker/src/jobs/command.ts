@@ -17,7 +17,14 @@ import * as Schedules from "../Schedules";
 import * as PullRequests from "../shepherd/PullRequests";
 import { skipped } from "../Worker";
 import { attentionDetail } from "./attention-detail";
-import { askInbox, catchUpAgent, launch, releaseAgent, resume } from "./launch";
+import {
+  askInbox,
+  catchUpAgent,
+  launch,
+  plannotatorReview,
+  releaseAgent,
+  resume,
+} from "./launch";
 
 export const command = Effect.fnUntraced(function* (
   command: Domain.Command | null,
@@ -44,6 +51,9 @@ export const command = Effect.fnUntraced(function* (
 
     case "review":
       return yield* review(command);
+
+    case "plannotator-review":
+      return yield* plannotatorReview(command);
 
     case "comment":
       return yield* comment(command);

@@ -7,6 +7,7 @@
  * the repository picked, the item's by default, which opens the agent with
  * it. The agent is yours to steer; Upkeep only starts it.
  */
+import { homedir } from "node:os";
 import { Graphql, Workflow } from "@timmo001/effect-gh";
 import { Repository } from "@timmo001/effect-gh/cli";
 import { Api, Domain } from "@upkeep/api";
@@ -523,6 +524,44 @@ export const launch = Effect.fnUntraced(function* (
   );
   yield* run(program, args, { cwd: directory, trusted: "" });
   yield* summary(`Started an agent on ${title} in ${repo}`);
+});
+
+/**
+ * Open a pull request's review in Plannotator, through the worker's
+ * `attention.review` command, run from your home directory.
+ */
+export const plannotatorReview = Effect.fnUntraced(function* (
+  command: Extract<Domain.Command, { readonly kind: "plannotator-review" }>,
+) {
+  const setup = (yield* Settings.load()).attention?.review;
+
+  if (setup === undefined)
+    return yield* new LaunchFailed({
+      message: "This worker has no attention.review in its settings",
+    });
+
+  const [, repo, number] =
+    /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/.exec(command.url) ??
+    [];
+
+  if (repo === undefined || number === undefined)
+    return yield* new LaunchFailed({
+      message: `${command.url} isn't a GitHub pull request`,
+    });
+
+  const listed = yield* Names.find(repo);
+
+  const fill = (arg: string) =>
+    arg
+      .replaceAll("{url}", command.url)
+      .replaceAll("{repo}", repo)
+      .replaceAll("{number}", number)
+      .replaceAll("{name}", Names.nameOf(repo, listed));
+
+  const [program = "", ...args] = setup.command.map(fill);
+
+  yield* run(program, args, { cwd: homedir(), trusted: "" });
+  yield* summary(`Opened ${repo}#${number}'s review in Plannotator`);
 });
 
 /**

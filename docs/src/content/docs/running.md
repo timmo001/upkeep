@@ -1858,9 +1858,15 @@ without going to GitHub:
   doesn't let you review your own; for any pull request, **Merge**, as a squash,
   merge commit or rebase, confirmed first, merging now when it's ready or
   turning on auto-merge when it isn't. Then **Comment**, **Start agent**,
-  **Tell the agent**, Open on GitHub, Mark read and Hide. On a narrow screen
-  the last four fold into a More menu. How the latest one is going shows
-  under them, with its run.
+  **Tell the agent**, Open on GitHub, Mark read, **Review in Plannotator**
+  for a pull request when a worker has `attention.review` (see below), and
+  Hide. On a narrow screen everything after Start agent folds into a More
+  menu. How the latest one is going shows under them, with its run.
+- **Going through a section:** **Go through** on a section's heading opens
+  its first item. Approving, merging or hiding an item moves on to the next
+  one in the section, with what you just did and how it's going still
+  showing there (a hidden one with **Show** to bring it back). The next item
+  is read ahead while you're on this one, so it shows at once.
 - **Upkeep's read:** the context agent's note and the review write-up's
   longer read.
 - **The rest:** its description, the issues it closes, its checks (each
@@ -1970,7 +1976,10 @@ change: `command` runs in the directory the agent worked in, with
 repository, or its own) and
 `{title}` filled in. A heal session another worker shared is imported first,
 into the same directory when it's on this worker too, or else into the
-checkout an agent from the Attention page would start in:
+checkout an agent from the Attention page would start in. `review` lets the
+worker open a pull request's review in Plannotator from its Attention page:
+`command` runs in your home directory with `{url}` (the pull request's
+page), `{repo}`, `{number}` and `{name}` filled in, and is left running:
 
 ```json
 {
@@ -1994,6 +2003,9 @@ checkout an agent from the Attention page would start in:
     },
     "resume": {
       "command": ["open-pane", "{directory}", "opencode2 --session {session}"]
+    },
+    "review": {
+      "command": ["open-pane", "~", "plannotator review {url}"]
     }
   }
 }

@@ -51,6 +51,7 @@ test("the status counts what needs you, and says when no worker is live", () =>
         agents: [],
         launch: false,
         resume: false,
+        review: false,
         catchUp: null,
       });
 
@@ -77,6 +78,7 @@ const setup: Domain.AgentSetup = {
   agents: [],
   launch: false,
   resume: false,
+  review: false,
   catchUp: null,
 };
 
