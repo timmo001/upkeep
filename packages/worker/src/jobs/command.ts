@@ -1,7 +1,7 @@
 /**
  * The command job: do one thing the server asked for on demand, such as mark
  * a GitHub notification read from the Attention page, read an item's page
- * for it, start an agent on
+ * for it, review, comment on or merge an item as you, start an agent on
  * an item there, on a Catch up section or to prepare a release, open an
  * agent's session, have a
  * session ask you in the Plannotator Inbox, change the schedules on an
@@ -10,7 +10,7 @@
  */
 import { Api, PullRequest } from "@timmo001/effect-gh";
 import type { Domain } from "@upkeep/api";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Schedules from "../Schedules";
@@ -42,6 +42,15 @@ export const command = Effect.fnUntraced(function* (
     case "attention-detail":
       return yield* attentionDetail(command);
 
+    case "review":
+      return yield* review(command);
+
+    case "comment":
+      return yield* comment(command);
+
+    case "merge":
+      return yield* merge(command);
+
     case "start-agent":
       return yield* launch(command);
 
@@ -72,14 +81,16 @@ export const command = Effect.fnUntraced(function* (
 const mergeableNow = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
 
 /**
- * Squash-merge a pull request when it's ready, else turn on auto-merge so it
- * merges once its checks and reviews allow.
+ * Merge a pull request the way given when it's ready, else turn on
+ * auto-merge so it merges once its checks and reviews allow.
  */
-const shepherdMerge = Effect.fnUntraced(function* (
-  command: Extract<Domain.Command, { readonly kind: "shepherd-merge" }>,
+const mergePull = Effect.fnUntraced(function* (
+  repo: string,
+  number: number,
+  method: "squash" | "merge" | "rebase",
 ) {
-  const name = `${command.repo}#${command.number}`;
-  const glance = yield* PullRequests.glance(command.repo, command.number);
+  const name = `${repo}#${number}`;
+  const glance = yield* PullRequests.glance(repo, number);
 
   if (glance.state !== "OPEN") {
     yield* summary(`${name} is already ${glance.state.toLowerCase()}`);
@@ -92,10 +103,76 @@ const shepherdMerge = Effect.fnUntraced(function* (
   yield* RunLog.info(
     `${name} is ${glance.mergeState.toLowerCase()}, so it's ${now ? "merged now" : "set to merge once it's ready"}`,
   );
-  yield* PullRequest.merge(command.number, {
-    repository: command.repo,
-    method: "squash",
-    auto: !now,
-  });
+  yield* PullRequest.merge(number, { repository: repo, method, auto: !now });
   yield* summary(now ? `Merged ${name}` : `Turned on auto-merge for ${name}`);
+});
+
+/** Squash-merge one of Shepherd's pull requests, now or once it's ready. */
+const shepherdMerge = (
+  command: Extract<Domain.Command, { readonly kind: "shepherd-merge" }>,
+) => mergePull(command.repo, command.number, "squash");
+
+class NotAnItem extends Schema.TaggedError<NotAnItem>()("NotAnItem", {
+  url: Schema.String,
+}) {
+  override get message() {
+    return `${this.url} isn't a GitHub pull request or issue`;
+  }
+}
+
+/** A pull request's or issue's repository and number, from its page. */
+const itemOf = (url: string) => {
+  const [, repo, number] =
+    /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)$/.exec(
+      url,
+    ) ?? [];
+
+  return repo === undefined || number === undefined
+    ? Effect.fail(new NotAnItem({ url }))
+    : Effect.succeed({ repo, number: Number(number) });
+};
+
+/** How a review reads in a run's summary. */
+const reviewed = {
+  approve: "Approved",
+  "request-changes": "Asked for changes on",
+  comment: "Reviewed",
+} as const;
+
+/** Review a pull request as you, from its Attention page. */
+const review = Effect.fnUntraced(function* (
+  command: Extract<Domain.Command, { readonly kind: "review" }>,
+) {
+  const { repo, number } = yield* itemOf(command.url);
+
+  yield* PullRequest.review(
+    number,
+    command.body === null
+      ? { repository: repo, event: command.event }
+      : { repository: repo, event: command.event, body: command.body },
+  );
+  yield* summary(`${reviewed[command.event]} ${repo}#${number}`);
+});
+
+/** Comment on a pull request or issue as you, from its Attention page. */
+const comment = Effect.fnUntraced(function* (
+  command: Extract<Domain.Command, { readonly kind: "comment" }>,
+) {
+  const { repo, number } = yield* itemOf(command.url);
+
+  yield* Api.empty({
+    endpoint: `repos/${repo}/issues/${number}/comments`,
+    method: "POST",
+    body: { body: command.body },
+  });
+  yield* summary(`Commented on ${repo}#${number}`);
+});
+
+/** Merge a pull request as you, from its Attention page. */
+const merge = Effect.fnUntraced(function* (
+  command: Extract<Domain.Command, { readonly kind: "merge" }>,
+) {
+  const { repo, number } = yield* itemOf(command.url);
+
+  return yield* mergePull(repo, number, command.method);
 });

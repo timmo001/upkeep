@@ -1605,6 +1605,34 @@ export const Command = Schema.Union([
     fingerprint: Schema.String,
   }),
   /**
+   * Review a pull request from its Attention page, as you: approve it, ask
+   * for changes, which needs a body, or leave a review comment.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("review"),
+    url: Schema.String,
+    event: Schema.Literals(["approve", "request-changes", "comment"]),
+    body: Schema.NullOr(Schema.String.check(Schema.isMaxLength(65_000))),
+  }),
+  /** Comment on a pull request or issue from its Attention page, as you. */
+  Schema.Struct({
+    kind: Schema.Literal("comment"),
+    url: Schema.String,
+    body: Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(65_000),
+    ),
+  }),
+  /**
+   * Merge a pull request from its Attention page, as you, the way given:
+   * now when it's ready, or by turning on auto-merge when it isn't yet.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("merge"),
+    url: Schema.String,
+    method: Schema.Literals(["squash", "merge", "rebase"]),
+  }),
+  /**
    * Open an agent on an Attention item, or a group's items, on the worker
    * named, with a brief of where it stands and your prompt. `repo` is the
    * repository it starts in; without it, the first item's.

@@ -8,7 +8,7 @@
     "./bundle": "./bundle.ts"
   },
   "scripts": {
-    "build": "rm -rf ${DASHBOARD_OUT:-dist} && bun build index.html --outdir ${DASHBOARD_OUT:-dist} --production --splitting --define \"process.env.UPKEEP_BUILD_VERSION='${UPKEEP_BUILD_VERSION:-dev}'\" && bun scripts/inline-boot.ts && bun scripts/pwa.ts",
+    "build": "rm -rf ${DASHBOARD_OUT:-dist} && bun build index.html --outdir ${DASHBOARD_OUT:-dist} --production --splitting --external elkjs --external 'elkjs/*' --define \"process.env.UPKEEP_BUILD_VERSION='${UPKEEP_BUILD_VERSION:-dev}'\" && bun scripts/inline-boot.ts && bun scripts/pwa.ts",
     "icons": "bun scripts/icons.ts",
     "test": "bun test --pass-with-no-tests",
     "lint": "oxlint .",
@@ -26,7 +26,12 @@
     "@upkeep/api": "workspace:*",
     "cronstrue": "3.64.0",
     "effect": "4.2.0",
-    "lit": "3.3.3"
+    "lit": "3.3.3",
+    "marked": "18.4.0",
+    "marked-footnote": "1.4.0",
+    "marked-gfm-heading-id": "4.1.4",
+    "mermaid": "12.4.1",
+    "xss": "1.0.17"
   },
   "devDependencies": {
     "@effect/tsgo": "0.76.0",

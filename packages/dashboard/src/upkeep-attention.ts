@@ -30,7 +30,6 @@ import { firstMachine, hereOf, machinesFor, pickMachine } from "./machines.ts";
 import {
   phArrowClockwise,
   phArrowsLeftRight,
-  phBookBookmark,
   phBriefcase,
   phChatCircle,
   phCheck,
@@ -102,6 +101,7 @@ import {
   folded,
   labelStyle,
   order,
+  placesFor,
   plainLabel,
   reviewWords,
   sections,
@@ -231,12 +231,6 @@ const countedBy = (
     (a, b) => b.count - a.count || a.name.localeCompare(b.name),
   );
 };
-
-/**
- * Upkeep's own repository, always offered as a place to start an agent, so
- * it can move or sort issues with Upkeep's tools at hand.
- */
-const upkeepRepo = "timmo001/upkeep";
 
 /** How long a finished agent start shows on its item. */
 const startShownFor = 10 * 60_000;
@@ -774,52 +768,12 @@ export class UpkeepAttention extends LitElement {
    */
   #places(url: string) {
     const page = this.#attention.value;
-    const items = AsyncResult.isSuccess(page) ? page.value.items : [];
 
-    const suggested = [
-      ...new Set(
-        items.flatMap((item) => (item.url === url ? [item.repo] : [])),
-      ),
-    ];
+    const item = AsyncResult.isSuccess(page)
+      ? page.value.items.find((each) => each.url === url)
+      : undefined;
 
-    const tracked = this.#tracked();
-
-    const nameOf = (repo: string) => {
-      const found = tracked.find(
-        (each) => each.repo.toLowerCase() === repo.toLowerCase(),
-      );
-
-      return found?.name ?? found?.title ?? repo;
-    };
-
-    const taken = new Set(suggested.map((repo) => repo.toLowerCase()));
-
-    const upkeep = taken.has(upkeepRepo.toLowerCase()) ? [] : [upkeepRepo];
-
-    const others = tracked
-      .map((each) => each.repo)
-      .filter(
-        (repo) =>
-          !taken.has(repo.toLowerCase()) &&
-          repo.toLowerCase() !== upkeepRepo.toLowerCase(),
-      )
-      .toSorted((a, b) => nameOf(a).localeCompare(nameOf(b)));
-
-    const place = (repo: string, group: string, description?: string) => ({
-      value: repo,
-      label: nameOf(repo),
-      description: description ?? (nameOf(repo) === repo ? undefined : repo),
-      icon: phBookBookmark,
-      group,
-    });
-
-    return [
-      ...suggested.map((repo) => place(repo, "Suggested")),
-      ...upkeep.map((repo) =>
-        place(repo, "Upkeep", "Move or sort the issues from here"),
-      ),
-      ...others.map((repo) => place(repo, "Tracked repositories")),
-    ];
+    return placesFor(item?.repo, this.#tracked());
   }
 
   /**

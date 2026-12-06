@@ -1851,14 +1851,26 @@ without going to GitHub:
 - **At the top:** the way back to its section, which item of how many it is
   there, and **Previous** and **Next** through the section in the page's
   order, or `k` and `j`. Then the title, the repository by name, who opened
-  it, its branches, its size, its review and checks, every tag, and Open on
-  GitHub, Mark read and Hide.
+  it, its branches, its size, its review and checks, and every tag.
+- **Actions,** each saying what it does, done as you by a worker on its own
+  GitHub login: for a pull request, **Approve** (with 5 seconds to undo),
+  **Request changes**, which asks what to change, and **Merge**, as a squash,
+  merge commit or rebase, confirmed first, merging now when it's ready or
+  turning on auto-merge when it isn't. Then **Comment**, **Start agent**,
+  **Tell the agent**, Open on GitHub, Mark read and Hide. On a narrow screen
+  the last four fold into a More menu. How the latest one is going shows
+  under them, with its run.
 - **Upkeep's read:** the context agent's note and the review write-up's
   longer read.
 - **The rest:** its description, the issues it closes, its checks (each
   failed one with the end of its run's log), the review threads still open
   with the code they're on, the conversation with each reviewer's latest
-  review (a bot's report folded), and the files it changes.
+  review (a bot's report folded), and the files it changes. What people
+  wrote is drawn as GitHub draws it, as the Home Assistant frontend does:
+  GitHub-flavoured Markdown with footnotes, heading links, task lists,
+  tables, alerts such as `> [!NOTE]`, Mermaid diagrams, and the safe HTML
+  GitHub allows, such as images, `<details>` and `align`. Scripts and event
+  handlers are stripped.
 - **The diff:** for a pull request of up to 400 changed lines, file by file,
   drawn by `@pierre/diffs`, the library Plannotator's diff viewer is built
   on. A file over 150 lines, or a lock file, starts folded, and each is only

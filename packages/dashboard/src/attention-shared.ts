@@ -5,6 +5,7 @@
  * and checks.
  */
 import { Domain } from "@upkeep/api";
+import { phBookBookmark } from "./icons.ts";
 import { octCheck, octDotFill, octX } from "./octicons.ts";
 
 /** The sections in the order they show, each with what it means. */
@@ -99,6 +100,59 @@ export const workspaceName = (
   );
 
   return item.workspace ?? found?.name ?? found?.title ?? tidyName(item.repo);
+};
+
+/**
+ * Upkeep's own repository, always offered as a place to start an agent, so
+ * it can move or sort issues with Upkeep's tools at hand.
+ */
+const upkeepRepo = "timmo001/upkeep";
+
+/**
+ * Where an agent can start on an item, as a picker's options: its own
+ * repository first, as suggested, then Upkeep, to move or sort issues from,
+ * then every other tracked repository, by name.
+ */
+export const placesFor = (
+  repo: string | undefined,
+  tracked: ReadonlyArray<Domain.TrackedRepo>,
+) => {
+  const suggested = repo === undefined ? [] : [repo];
+
+  const nameOf = (name: string) => {
+    const found = tracked.find(
+      (each) => each.repo.toLowerCase() === name.toLowerCase(),
+    );
+
+    return found?.name ?? found?.title ?? name;
+  };
+
+  const taken = new Set(suggested.map((name) => name.toLowerCase()));
+  const upkeep = taken.has(upkeepRepo) ? [] : [upkeepRepo];
+
+  const others = tracked
+    .flatMap(({ repo: name }) =>
+      taken.has(name.toLowerCase()) || name.toLowerCase() === upkeepRepo
+        ? []
+        : [name],
+    )
+    .toSorted((a, b) => nameOf(a).localeCompare(nameOf(b)));
+
+  const place = (name: string, group: string, description?: string) => ({
+    value: name,
+    label: nameOf(name),
+    description: description ?? (nameOf(name) === name ? undefined : name),
+    icon: phBookBookmark,
+    group,
+  });
+
+  return [
+    ...suggested.map((name) => place(name, "Suggested")),
+    ...upkeep.map((name) =>
+      place(name, "Upkeep", "Move or sort the issues from here"),
+    ),
+    ...others.map((name) => place(name, "Tracked repositories")),
+  ];
 };
 
 /** A section's heading, as the page names it. */

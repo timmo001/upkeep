@@ -8,14 +8,23 @@
  * detail when the page opens and whenever the item has changed since.
  */
 import { Domain } from "@upkeep/api";
+import "@timmo001/groundwork-ui/define/gw-input.ts";
+import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
+import "@timmo001/groundwork-ui/define/gw-popover.ts";
+import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
+import "@timmo001/groundwork-ui/define/gw-select.ts";
+import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
+import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
+import { ref } from "lit/directives/ref.js";
 import { always, AtomController, registry } from "./AtomController.ts";
 import {
   checksIcons,
   checksTone,
   labelStyle,
   order,
+  placesFor,
   plainLabel,
   reviewWords,
   sectionHeading,
@@ -23,26 +32,51 @@ import {
   workspaceName,
 } from "./attention-shared.ts";
 import { plural } from "./entries.ts";
+import { firstMachine, hereOf, machinesFor, pickMachine } from "./machines.ts";
 import {
   phArrowLeft,
   phArrowRight,
+  phArrowsLeftRight,
+  phChatCircle,
+  phCheck,
+  phCheckCircle,
+  phDotsThreeVertical,
   phEnvelopeOpen,
   phEye,
   phEyeSlash,
+  phGitMerge,
   phGithubLogo,
+  phNotePencil,
   phRobot,
+  phWarningCircle,
+  phX,
 } from "./icons.ts";
 import { octComment, octIssueOpened, octPullRequest } from "./octicons.ts";
 import { defaultScope, inScope } from "./summary.ts";
-import { externalLink, icon, octicon, shared, time, written } from "./ui.ts";
 import {
+  chosen,
+  externalLink,
+  icon,
+  octicon,
+  shared,
+  time,
+  written,
+} from "./ui.ts";
+import {
+  actOnItem,
+  agents,
   attention,
   attentionDetail,
   attentionHref,
   attentionItemHref,
+  commentAttention,
+  here,
   hideAttention,
   markNotificationRead,
   repos,
+  runHref,
+  runs,
+  startAgent,
 } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-card.ts";
@@ -53,6 +87,7 @@ import "@timmo001/groundwork-ui/define/gw-section.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-diff.ts";
+import "./upkeep-markdown.ts";
 
 /** A check's state in GitHub's colours, as the page's list shows it. */
 const checkTones = {
@@ -75,20 +110,42 @@ interface Said extends Domain.AttentionDetailComment {
   readonly review?: string;
 }
 
-/**
- * Markdown as GitHub writes it, with its `<img>` tags, which descriptions
- * use for screenshots, as Markdown images the page draws.
- */
-const githubMarkdown = (text: string) =>
-  text.replaceAll(/<img\b[^>]*>/gi, (tag) => {
-    const src = /\bsrc="([^"]+)"/i.exec(tag)?.[1];
-    const alt = /\balt="([^"]*)"/i.exec(tag)?.[1] ?? "";
+/** Text from GitHub, drawn as GitHub draws it, HTML and all. */
+const fromGitHub = (text: string) =>
+  html`<upkeep-markdown .content=${text}></upkeep-markdown>`;
 
-    return src === undefined ? tag : `![${alt}](${src})`;
-  });
+/** How long Approve waits for an Undo before it's sent. */
+const undoFor = 5000;
 
-/** Text from GitHub, read as Markdown. */
-const fromGitHub = (text: string) => written(githubMarkdown(text));
+/** The ways to merge, as the Merge menu offers them, squash first. */
+const mergeMethods = [
+  {
+    value: "squash",
+    label: "Squash and merge",
+    description:
+      "Its commits become one on the base branch, now if it's ready, or once it is",
+  },
+  {
+    value: "merge",
+    label: "Merge commit",
+    description:
+      "Its commits join the base branch with a merge commit, now if it's ready, or once it is",
+  },
+  {
+    value: "rebase",
+    label: "Rebase and merge",
+    description:
+      "Its commits are replayed onto the base branch, now if it's ready, or once it is",
+  },
+] as const;
+
+/** The commands the page's actions send, whose latest shows under them. */
+const actionKinds: ReadonlySet<string> = new Set([
+  "review",
+  "comment",
+  "merge",
+  "start-agent",
+]);
 
 /** The keys that move between items, and the link each follows. */
 const steps = new Map([
@@ -210,6 +267,47 @@ export class UpkeepAttentionItem extends LitElement {
         display: flex;
         flex-wrap: wrap;
         gap: var(--gw-space-2);
+        align-items: center;
+        justify-content: flex-start;
+        container-type: inline-size;
+        width: 100%;
+      }
+
+      /* Wide, every action shows; narrow, the secondary ones fold into More */
+      .actions > .more {
+        display: none;
+      }
+
+      @container (width < 40rem) {
+        .actions > .secondary {
+          display: none;
+        }
+
+        .actions > .more {
+          display: inline-flex;
+        }
+      }
+
+      .action-picker {
+        width: auto;
+      }
+
+      /* How the latest action is going */
+      .status {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
+        margin: 0;
+        font-size: var(--gw-font-size-s);
+      }
+
+      .status.done > .icon {
+        color: light-dark(#1a7f37, #3fb950);
+      }
+
+      .status.failed > .icon {
+        color: light-dark(#d1242f, #f85149);
       }
 
       .read {
@@ -346,6 +444,36 @@ export class UpkeepAttentionItem extends LitElement {
   );
 
   readonly #repos = new AtomController(this, () => repos);
+
+  /** Workers that can open an agent, and the one used last here. */
+  readonly #agents = new AtomController(this, () => agents, always);
+
+  readonly #here = new AtomController(this, () => here);
+
+  /**
+   * The latest command runs, for how an action is going, polled while one
+   * asked from here is on its way.
+   */
+  readonly #commands = new AtomController(
+    this,
+    () => runs("command"),
+    (result) =>
+      this.#asked.size > 0 &&
+      (!AsyncResult.isSuccess(result) ||
+        result.value.some(
+          (run) =>
+            run.command !== null &&
+            actionKinds.has(run.command.kind) &&
+            (run.state === "queued" || run.state === "running"),
+        ) ||
+        !result.value.some(
+          (run) =>
+            run.command !== null &&
+            "url" in run.command &&
+            run.command.url !== null &&
+            this.#asked.has(run.command.url),
+        )),
+  );
 
   readonly #keys = (event: KeyboardEvent) => {
     if (event.metaKey || event.ctrlKey || event.altKey || typing(event)) return;
@@ -551,55 +679,522 @@ export class UpkeepAttentionItem extends LitElement {
               )}
             </div>`
       }
-      ${this.#actions(item)}
+      ${this.#actions(item)} ${this.#status(item)}
     </gw-stack>`;
   }
 
-  /** What can be done from here, each saying what it does. */
+  /**
+   * What can be done from here, each saying what it does: for a pull
+   * request, Approve, Request changes and Merge, as you; then Comment, Start
+   * agent, Tell the agent, Mark read, Hide and Open on GitHub.
+   */
   #actions(item: Domain.AttentionItem) {
+    const pull = item.kind === "pull";
+    const approving = this.#approving?.url === item.url;
+
     return html`<div class="actions">
-      <gw-button
-        size="small"
-        appearance="outlined"
-        variant="neutral"
-        icon=${phGithubLogo}
-        title="Open it on GitHub, in a new tab"
-        ><a href=${item.url} target="_blank" rel="noopener noreferrer"
-          >Open on GitHub</a
-        ></gw-button
-      >
       ${
-        item.notification?.unread === true
+        pull
           ? html`<gw-button
-              size="small"
-              appearance="outlined"
-              variant="neutral"
-              icon=${phEnvelopeOpen}
-              title="Clear its GitHub notification; it stays on the Attention page"
-              @click=${() => {
-                if (item.notification !== null) {
-                  registry.set(markNotificationRead, item.notification.id);
-                }
-              }}
-              >Mark read</gw-button
-            >`
+                size="small"
+                variant="success"
+                icon=${phCheck}
+                ?disabled=${approving}
+                title="Approve it as you, on GitHub. You get 5 seconds to undo"
+                @click=${() => this.#approve(item)}
+                >Approve</gw-button
+              >
+              <gw-button
+                size="small"
+                appearance="outlined"
+                variant="warning"
+                icon=${phNotePencil}
+                title="Ask for changes as you, on GitHub, saying what to change"
+                @click=${(event: Event) =>
+                  this.#ask(
+                    event,
+                    "Request changes",
+                    "What to change",
+                    false,
+                    (body) =>
+                      this.#act({
+                        kind: "review",
+                        url: item.url,
+                        event: "request-changes",
+                        body,
+                      }),
+                  )}
+                >Request changes</gw-button
+              >
+              <gw-menu-button
+                size="small"
+                appearance="outlined"
+                icon=${phGitMerge}
+                label="Merge"
+                heading="Merge, as you"
+                title="Merge it as you, now when it's ready, or once it is with auto-merge"
+                .items=${mergeMethods.map((method) => ({
+                  value: method.value,
+                  label: method.label,
+                  description: method.description,
+                }))}
+                @select=${(event: Event) => {
+                  const method = mergeMethods.find(
+                    (each) => each.value === chosen(event),
+                  );
+
+                  if (method !== undefined)
+                    this.#confirmMerge(event, item, method);
+                }}
+              ></gw-menu-button>`
           : nothing
       }
       <gw-button
         size="small"
         appearance="outlined"
         variant="neutral"
-        icon=${item.hidden ? phEye : phEyeSlash}
-        title=${
-          item.hidden
-            ? "Put it back in its section"
-            : "Hide it until anything about it changes"
-        }
-        @click=${() =>
-          registry.set(hideAttention, { url: item.url, hidden: !item.hidden })}
-        >${item.hidden ? "Show" : "Hide"}</gw-button
+        icon=${phChatCircle}
+        title="Comment on it as you, on GitHub"
+        @click=${(event: Event) =>
+          this.#ask(event, "Comment", "Your comment", false, (body) =>
+            this.#act({ kind: "comment", url: item.url, body }),
+          )}
+        >Comment</gw-button
       >
+      ${this.#startPicker(item)}
+      ${this.#secondary(item).map(
+        (action) =>
+          html`<gw-button
+            class="secondary"
+            size="small"
+            appearance="outlined"
+            variant="neutral"
+            icon=${action.icon}
+            title=${action.description}
+            @click=${(event: Event) => action.run(event)}
+            >${action.label}</gw-button
+          >`,
+      )}
+      <gw-menu-button
+        class="more"
+        size="small"
+        appearance="outlined"
+        labels="hide"
+        icon=${phDotsThreeVertical}
+        label="More actions"
+        title="Tell the agent, open on GitHub, mark read or hide"
+        .items=${this.#secondary(item).map((action) => ({
+          value: action.value,
+          label: action.label,
+          description: action.description,
+          icon: action.icon,
+        }))}
+        @select=${(event: Event) =>
+          this.#secondary(item)
+            .find((action) => action.value === chosen(event))
+            ?.run(event)}
+      ></gw-menu-button>
     </div>`;
+  }
+
+  /**
+   * The actions a narrow page folds into its More menu: Tell the agent, Open
+   * on GitHub, Mark read when there's a notification, and Hide or Show.
+   */
+  #secondary(item: Domain.AttentionItem) {
+    return [
+      {
+        value: "tell",
+        label: "Tell the agent",
+        description:
+          "Give the context agent a note on it, such as what it waits on",
+        icon: phRobot,
+        run: (event: Event) =>
+          this.#ask(
+            event,
+            "Tell the agent",
+            "Such as: waiting on the December release",
+            false,
+            (text) => registry.set(commentAttention, { url: item.url, text }),
+          ),
+      },
+      {
+        value: "github",
+        label: "Open on GitHub",
+        description: "Open it on GitHub, in a new tab",
+        icon: phGithubLogo,
+        run: () => window.open(item.url, "_blank", "noopener,noreferrer"),
+      },
+      ...(item.notification?.unread === true
+        ? [
+            {
+              value: "read",
+              label: "Mark read",
+              description:
+                "Clear its GitHub notification; it stays on the Attention page",
+              icon: phEnvelopeOpen,
+              run: () => {
+                if (item.notification !== null) {
+                  registry.set(markNotificationRead, item.notification.id);
+                }
+              },
+            },
+          ]
+        : []),
+      {
+        value: "hide",
+        label: item.hidden ? "Show" : "Hide",
+        description: item.hidden
+          ? "Put it back in its section"
+          : "Hide it until anything about it changes",
+        icon: item.hidden ? phEye : phEyeSlash,
+        run: () =>
+          registry.set(hideAttention, { url: item.url, hidden: !item.hidden }),
+      },
+    ];
+  }
+
+  /** An approval waiting out its Undo, with what sends it. */
+  #approving:
+    | { readonly url: string; readonly timer: ReturnType<typeof setTimeout> }
+    | undefined;
+
+  /** Approve after a few seconds, which Undo calls off. */
+  #approve(item: Domain.AttentionItem) {
+    const timer = setTimeout(() => {
+      this.#approving = undefined;
+      this.#act({
+        kind: "review",
+        url: item.url,
+        event: "approve",
+        body: null,
+      });
+    }, undoFor);
+
+    this.#approving = { url: item.url, timer };
+    this.requestUpdate();
+  }
+
+  #undoApprove() {
+    if (this.#approving !== undefined) clearTimeout(this.#approving.timer);
+
+    this.#approving = undefined;
+    this.requestUpdate();
+  }
+
+  /** Send one of the page's actions to a worker, to do as you. */
+  #act(
+    payload: Extract<
+      Domain.Command,
+      { readonly kind: "review" | "comment" | "merge" }
+    >,
+  ) {
+    this.#asked.add(payload.url);
+    registry.set(actOnItem, payload);
+    this.requestUpdate();
+  }
+
+  #prompt: GwPopover | undefined;
+
+  #promptInput: GwInput | undefined;
+
+  #onSave: ((text: string) => void) | undefined;
+
+  /** Whether the prompt open now saves with nothing typed. */
+  #optional = false;
+
+  /** Ask for some text beside the control pressed, such as a comment. */
+  #ask(
+    event: Event,
+    heading: string,
+    label: string,
+    optional: boolean,
+    save: (text: string) => void,
+  ) {
+    if (this.#prompt === undefined || this.#promptInput === undefined) return;
+
+    this.#prompt.heading = heading;
+    this.#promptInput.label = label;
+    this.#promptInput.value = "";
+    this.#onSave = save;
+    this.#optional = optional;
+    this.#prompt.show(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
+  }
+
+  #answered() {
+    const text = this.#promptInput?.value.trim() ?? "";
+
+    if (
+      this.#prompt?.returnValue === "save" &&
+      (text !== "" || this.#optional)
+    ) {
+      this.#onSave?.(text);
+    }
+
+    this.#onSave = undefined;
+  }
+
+  #confirm: GwPopover | undefined;
+
+  /** What the merge confirmation merges, once confirmed. */
+  #merging:
+    | {
+        readonly item: Domain.AttentionItem;
+        readonly method: (typeof mergeMethods)[number];
+      }
+    | undefined;
+
+  #confirmMerge(
+    event: Event,
+    item: Domain.AttentionItem,
+    method: (typeof mergeMethods)[number],
+  ) {
+    if (this.#confirm === undefined) return;
+
+    this.#merging = { item, method };
+    this.#confirm.heading = `${method.label} #${item.number ?? ""}?`;
+    this.requestUpdate();
+    this.#confirm.show(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
+  }
+
+  #confirmed() {
+    const merging = this.#merging;
+
+    if (this.#confirm?.returnValue === "merge" && merging !== undefined) {
+      this.#act({
+        kind: "merge",
+        url: merging.item.url,
+        method: merging.method.value,
+      });
+    }
+
+    this.#merging = undefined;
+  }
+
+  /** The popovers the actions share: one for text, one to confirm a merge. */
+  #popovers() {
+    return html`<gw-popover
+        ${ref((element) => {
+          this.#prompt = element instanceof GwPopover ? element : undefined;
+        })}
+        @close=${() => this.#answered()}
+      >
+        <gw-input
+          multiline
+          rows="4"
+          ${ref((element) => {
+            this.#promptInput =
+              element instanceof GwInput ? element : undefined;
+          })}
+        ></gw-input>
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          value="cancel"
+          >Cancel</gw-button
+        >
+        <gw-button slot="actions" size="small" value="save" icon=${phCheck}
+          >Send</gw-button
+        >
+      </gw-popover>
+      <gw-popover
+        confirm
+        ${ref((element) => {
+          this.#confirm = element instanceof GwPopover ? element : undefined;
+        })}
+        @close=${() => this.#confirmed()}
+      >
+        <p>${this.#merging?.method.description ?? ""}</p>
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          value="cancel"
+          >Cancel</gw-button
+        >
+        <gw-button
+          slot="actions"
+          size="small"
+          variant="success"
+          value="merge"
+          icon=${phGitMerge}
+          >Merge</gw-button
+        >
+      </gw-popover>`;
+  }
+
+  /** The machine switched to on this visit, over the one offered first. */
+  #worker: string | undefined;
+
+  /**
+   * Start an agent on the item: a searchable picker of where, its own
+   * repository first, then what to ask it, which can be left empty for a
+   * look at where it stands.
+   */
+  #startPicker(item: Domain.AttentionItem) {
+    const result = this.#agents.value;
+
+    const workers = AsyncResult.isSuccess(result)
+      ? machinesFor(result.value, "launch")
+      : [];
+
+    const worker =
+      workers.find((each) => each === this.#worker) ??
+      firstMachine(workers, hereOf(this.#here.value));
+
+    if (worker === undefined) return nothing;
+
+    const tracked = AsyncResult.isSuccess(this.#repos.value)
+      ? this.#repos.value.value
+      : [];
+
+    const places = placesFor(item.repo, tracked);
+
+    return html`<gw-select
+      class="action-picker"
+      size="small"
+      label=${workers.length > 1 ? `Start agent on ${worker}` : "Start agent"}
+      title=${`Open a coding agent on ${worker} with where this stands, in the repository you pick`}
+      inline-label
+      placeholder="in…"
+      search="always"
+      search-label="Search repositories"
+      .value=${""}
+      .options=${[
+        ...places,
+        ...workers
+          .filter((each) => each !== worker)
+          .map((each) => ({
+            value: `worker:${each}`,
+            label: `Use ${each} instead`,
+            icon: phArrowsLeftRight,
+            group: "Worker",
+          })),
+      ]}
+      @change=${(event: Event) => {
+        const select =
+          event.currentTarget instanceof GwSelect
+            ? event.currentTarget
+            : undefined;
+
+        const value = select?.value ?? "";
+
+        if (select !== undefined) select.value = "";
+
+        if (value.startsWith("worker:")) {
+          this.#worker = value.slice("worker:".length);
+          pickMachine(this.#worker);
+          this.requestUpdate();
+
+          return;
+        }
+
+        const place = places.find((each) => each.value === value);
+
+        if (place === undefined) return;
+
+        this.#ask(
+          event,
+          `Start an agent in ${place.label}`,
+          "What to ask it, or leave empty for where it stands",
+          true,
+          (text) => {
+            this.#asked.add(item.url);
+            registry.set(startAgent, {
+              worker,
+              url: item.url,
+              group: null,
+              repo: place.value,
+              prompt: text === "" ? null : text,
+            });
+          },
+        );
+      }}
+    ></gw-select>`;
+  }
+
+  /** Items acted on from here this visit, whose latest action shows. */
+  readonly #asked = new Set<string>();
+
+  /**
+   * How the latest thing asked of a worker on this item is going: an
+   * approval waiting out its Undo, then queued, running, done or failed,
+   * with its run.
+   */
+  #status(item: Domain.AttentionItem) {
+    if (this.#approving?.url === item.url) {
+      return html`<p class="status">
+        <span>Approving in ${undoFor / 1000} seconds.</span>
+        <gw-button
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          icon=${phX}
+          title="Don't approve it"
+          @click=${() => this.#undoApprove()}
+          >Undo</gw-button
+        >
+      </p>`;
+    }
+
+    const result = this.#commands.value;
+
+    const latest = AsyncResult.isSuccess(result)
+      ? result.value.find(
+          (run) =>
+            run.command !== null &&
+            actionKinds.has(run.command.kind) &&
+            "url" in run.command &&
+            run.command.url === item.url,
+        )
+      : undefined;
+
+    if (latest === undefined) {
+      return this.#asked.has(item.url)
+        ? html`<p class="status">
+            <gw-spinner size="small" label="Sending"></gw-spinner>
+            <span>Sending it to a worker…</span>
+          </p>`
+        : nothing;
+    }
+
+    const link = html`<a href=${runHref(latest.id)}>Run</a>`;
+
+    if (latest.state === "queued" || latest.state === "running") {
+      return html`<p class="status">
+        <gw-spinner size="small" label="Working"></gw-spinner>
+        <span
+          >${latest.state === "queued" ? "Waiting for a worker" : `${latest.worker ?? "A worker"} is on it`}.
+          ${link}</span
+        >
+      </p>`;
+    }
+
+    // Older than this visit's actions, or long finished, it's not news
+    if (
+      !this.#asked.has(item.url) ||
+      latest.finishedAt === null ||
+      Date.now() - latest.finishedAt > 10 * 60_000
+    ) {
+      return nothing;
+    }
+
+    return latest.state === "succeeded"
+      ? html`<p class="status done">
+          ${icon(phCheckCircle)}
+          <span>${latest.summary ?? "Done"}. ${link}</span>
+        </p>`
+      : html`<p class="status failed">
+          ${icon(phWarningCircle)}
+          <span>Couldn't: ${latest.error ?? latest.state}. ${link}</span>
+        </p>`;
   }
 
   /** The context agent's note and the review write-up's longer read. */
@@ -863,18 +1458,19 @@ export class UpkeepAttentionItem extends LitElement {
     const detail = state?.detail ?? null;
 
     return html`<gw-stack gap="l">
-      ${this.#back(page, item)}
-      ${this.#header(item, detail, state?.refreshing ?? true)}
-      ${this.#read(item)} ${this.#body(item, detail)}
-      ${
-        (item.github?.comments ?? 0) > 0 && detail === null
-          ? html`<p class="description">
-              ${octicon(octComment)}
-              ${plural(item.github?.comments ?? 0, "comment")}
-            </p>`
-          : nothing
-      }
-    </gw-stack>`;
+        ${this.#back(page, item)}
+        ${this.#header(item, detail, state?.refreshing ?? true)}
+        ${this.#read(item)} ${this.#body(item, detail)}
+        ${
+          (item.github?.comments ?? 0) > 0 && detail === null
+            ? html`<p class="description">
+                ${octicon(octComment)}
+                ${plural(item.github?.comments ?? 0, "comment")}
+              </p>`
+            : nothing
+        }
+      </gw-stack>
+      ${this.#popovers()}`;
   }
 
   override render() {

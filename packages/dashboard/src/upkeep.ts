@@ -350,6 +350,23 @@ export const markNotificationRead = UpkeepApi.runtime.fn((thread: string) =>
 );
 
 /**
+ * Review, comment on or merge an Attention item as you, through a worker.
+ * The same command still waiting is the one returned.
+ */
+export const actOnItem = UpkeepApi.runtime.fn(
+  (
+    payload: Extract<
+      Domain.Command,
+      { readonly kind: "review" | "comment" | "merge" }
+    >,
+  ) =>
+    UpkeepApi.use((client) => client.attention.command({ payload })).pipe(
+      asDefects,
+      Effect.ensuring(Reactivity.invalidate(runsKey)),
+    ),
+);
+
+/**
  * Open an agent on an item or a group, on the worker given, in the
  * repository given.
  */
