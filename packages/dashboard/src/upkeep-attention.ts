@@ -61,18 +61,16 @@ import {
 } from "./ui.ts";
 import {
   octBell,
-  octCheck,
   octComment,
-  octDotFill,
   octIssueOpened,
   octPullRequest,
   octPullRequestDraft,
-  octX,
 } from "./octicons.ts";
 import { type CellContent, type CellSize, cell } from "./upkeep-cell.ts";
 import {
   agents,
   attention,
+  attentionItemHref,
   commentAttention,
   here,
   hideAttention,
@@ -98,6 +96,18 @@ import "@timmo001/groundwork-ui/define/gw-table.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-notes.ts";
 import { aside, defaultScope, inScope, type Scope } from "./summary.ts";
+import {
+  checksIcons,
+  checksTone,
+  folded,
+  labelStyle,
+  order,
+  plainLabel,
+  reviewWords,
+  sections,
+  tones,
+  workspaceName,
+} from "./attention-shared.ts";
 
 const scopes: ReadonlyArray<{
   readonly value: Scope;
@@ -115,105 +125,8 @@ const sectionKey = (id: string) => `upkeep.attention.section.${id}`;
 const isScope = (value: string): value is Scope =>
   scopes.some((scope) => scope.value === value);
 
-/** The sections in the order they show, each with what it means. */
-const sections: ReadonlyArray<{
-  readonly id: Exclude<Domain.AttentionSection, "backlog" | "watching">;
-  readonly heading: string;
-  readonly description: string;
-}> = [
-  {
-    id: "needs-you",
-    heading: "Needs you",
-    description:
-      "Reviews asked of you, changes requested, replies, mentions, and yours ready to merge",
-  },
-  {
-    id: "approve",
-    heading: "Ready to approve",
-    description:
-      "Others' pull requests you can merge, approved or recommended by Copilot from a maintainer or for agreed work, with checks passing and nothing open",
-  },
-  {
-    id: "decide",
-    heading: "Needs a decision",
-    description:
-      "Others' pull requests clear to review whose write-up says a maintainer's call comes first, such as a new feature with no agreed spec",
-  },
-  {
-    id: "review",
-    heading: "Needs your review",
-    description:
-      "Others' pull requests you can merge that are clear to review: checks passing, no conflicts and no open threads",
-  },
-  {
-    id: "blocked",
-    heading: "Blocked",
-    description:
-      "Your pull requests with failing checks, conflicts, or an Upkeep run waiting",
-  },
-  {
-    id: "stale",
-    heading: "Going stale",
-    description:
-      "Yours, where others took part, with no activity from anyone lately",
-  },
-  {
-    id: "waiting",
-    heading: "Waiting on others",
-    description: "Yours, where others took part and the next move is theirs",
-  },
-];
-
-/** The sections folded away, with what each means. */
-const folded: ReadonlyArray<{
-  readonly id: Extract<Domain.AttentionSection, "backlog" | "watching">;
-  readonly heading: string;
-  readonly description: string;
-}> = [
-  {
-    id: "backlog",
-    heading: "Your backlog",
-    description: "Your drafts, and your issues nobody else has taken part in",
-  },
-  {
-    id: "watching",
-    heading: "Watching",
-    description:
-      "Open on tracked repositories or involving you, with nothing asked of you",
-  },
-];
-
-const tones: Record<Domain.SignalKind, string> = {
-  "review-requested": "accent",
-  "changes-requested": "warning",
-  unresolved: "warning",
-  "new-comment": "accent",
-  mentioned: "accent",
-  "failing-checks": "danger",
-  conflicts: "danger",
-  "base-moved": "warning",
-  upkeep: "warning",
-  approved: "success",
-  ready: "success",
-  draft: "neutral",
-  unread: "info",
-  approvable: "success",
-  reviewable: "accent",
-};
-
-/** How many of a row's tags show before the rest fold under `+N`. */
-const shownTags = 3;
-
-/**
- * A repository's last part as a name, for one your list doesn't name, such
- * as `Core` for `home-assistant/core`.
- */
-const tidyName = (repo: string) =>
-  (repo.split("/").at(-1) ?? repo)
-    .split(/[-_]/)
-    .filter((word) => word !== "")
-    .map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`)
-    .join(" ");
+/** A name without case, spaces or punctuation, for telling two apart. */
+const bare = (name: string) => name.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
 
 /** A table column's cell, drawn from the row's own record by its ID. */
 const drawFrom =
@@ -286,52 +199,6 @@ const changeTable = (
   ></gw-table>`;
 };
 
-/** Where an item's status label puts it: most pressing first, none mid-way. */
-const statusRank = (item: Domain.AttentionItem) => {
-  const status = Domain.statusOf(item.labels);
-
-  return status === null
-    ? Domain.statusLabels.indexOf("blocked") - 0.5
-    : Domain.statusLabels.indexOf(status);
-};
-
-/** Where an item comes by its priority label, those without one last. */
-const priorityRank = (item: Domain.AttentionItem) =>
-  item.priority ?? Number.MAX_SAFE_INTEGER;
-
-/** A maintainer's approval ahead of Copilot's recommendation alone. */
-const approvedRank = (item: Domain.AttentionItem) =>
-  item.signals.some(
-    (signal) => signal.kind === "approvable" && signal.detail === "approved",
-  )
-    ? 0
-    : 1;
-
-/**
- * Most recent first, except stale items, which show the longest quiet first,
- * the backlog, which goes by status label first, and the review queue, which
- * goes by priority label, then approvals ahead of Copilot's recommendations.
- */
-const order =
-  (section: Domain.AttentionSection) =>
-  (a: Domain.AttentionItem, b: Domain.AttentionItem) => {
-    if (section === "stale") return a.activityAt - b.activityAt;
-
-    if (section === "approve" || section === "decide" || section === "review") {
-      return (
-        priorityRank(a) - priorityRank(b) ||
-        approvedRank(a) - approvedRank(b) ||
-        b.activityAt - a.activityAt
-      );
-    }
-
-    if (section === "backlog") {
-      return statusRank(a) - statusRank(b) || b.activityAt - a.activityAt;
-    }
-
-    return b.activityAt - a.activityAt;
-  };
-
 /** Something to narrow the page by, and how many items in scope have it. */
 interface Counted {
   readonly key: string;
@@ -364,47 +231,6 @@ const countedBy = (
     (a, b) => b.count - a.count || a.name.localeCompare(b.name),
   );
 };
-
-/** GitHub's grey for a label it has no colour for. */
-const plainLabel = "ededed";
-
-/**
- * A label's colours as GitHub draws them: its own colour as the fill on a
- * light theme, with dark or white text to read on it, and a tint with a
- * lighter text on a dark one.
- */
-const labelStyle = (color: string) => {
-  const hex = /^[0-9a-f]{6}$/i.test(color) ? color : plainLabel;
-
-  const [r = 0, g = 0, b = 0] = [0, 2, 4].map((at) =>
-    Number.parseInt(hex.slice(at, at + 2), 16),
-  );
-
-  const light = (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.6;
-
-  return `--label: #${hex}; --label-ink: ${light ? "#1f2328" : "#ffffff"}`;
-};
-
-/** GitHub's word for a pull request's review decision. */
-const reviewWords = new Map([
-  ["APPROVED", "Approved"],
-  ["CHANGES_REQUESTED", "Changes requested"],
-  ["REVIEW_REQUIRED", "Review required"],
-]);
-
-/** Whether a pull request's checks passed, failed or are still going. */
-const checksTone = (state: string) => {
-  if (state === "SUCCESS") return "pass";
-
-  return state === "FAILURE" || state === "ERROR" ? "fail" : "pending";
-};
-
-/** The icon beside a pull request's checks, by how they went. */
-const checksIcons = {
-  pass: octCheck,
-  fail: octX,
-  pending: octDotFill,
-} as const;
 
 /**
  * Upkeep's own repository, always offered as a place to start an agent, so
@@ -475,12 +301,19 @@ export class UpkeepAttention extends LitElement {
         font-size: var(--gw-font-size-s);
       }
 
-      /* Where and who keep their room; the tags take what's left, clipped,
-         and the actions sit at the end */
+      /* Where and who keep their room; the tags take what's left on the same
+         line, or a line of their own when too little is, never wrapping
+         within it; the actions sit at the end */
+      .second {
+        flex-wrap: wrap;
+        row-gap: 2px;
+      }
+
       .second > .meta {
         flex: 0 1 auto;
         flex-wrap: nowrap;
         overflow: hidden;
+        max-width: 100%;
         min-width: 0;
         white-space: nowrap;
       }
@@ -488,19 +321,28 @@ export class UpkeepAttention extends LitElement {
       .tag-row {
         position: relative;
         display: flex;
-        flex: 1 1 0;
+        flex: 1 1 14rem;
         gap: var(--gw-space-1);
         align-items: center;
-        min-width: 0;
+        min-width: min(14rem, 100%);
       }
 
+      /* One row of whole tags: those that don't fit wrap onto a second row
+         that's cut off, and +N counts them, so no tag shows cut in half */
       .tags {
         display: flex;
         flex: 0 1 auto;
-        flex-wrap: nowrap;
-        gap: var(--gw-space-1);
+        flex-wrap: wrap;
+        gap: 1rem var(--gw-space-1);
+        align-items: center;
         overflow: hidden;
+        height: 1.75rem;
         min-width: 0;
+      }
+
+      .tags > * {
+        flex: none;
+        white-space: nowrap;
       }
 
       .more-tags {
@@ -530,18 +372,32 @@ export class UpkeepAttention extends LitElement {
       }
 
       @media (hover: hover) {
-        .tag-row:hover > .tag-panel {
+        .tag-row.overflowing:hover > .tag-panel {
           display: flex;
         }
       }
 
-      .second > .actions {
+      /* On the title's line, after the checks and comments, so a phone,
+         which always shows them, doesn't give them a line of their own */
+      .line > .actions {
         position: relative;
         display: flex;
         flex: none;
-        gap: var(--gw-space-1);
+        gap: 0;
         align-items: center;
-        margin-left: auto;
+      }
+
+      /* A narrow list, such as on a phone, gives the title the room: the
+         checks show as their icon, and GitHub is in the row's menu */
+      .items {
+        container-type: inline-size;
+      }
+
+      @container (width < 32rem) {
+        .actions > .github,
+        .checks > .count {
+          display: none;
+        }
       }
 
       .extra {
@@ -560,13 +416,13 @@ export class UpkeepAttention extends LitElement {
          a list of rows stays quiet; a screen without hover always shows
          them, as two small buttons */
       @media (hover: hover) {
-        .second > .actions {
+        .line > .actions {
           opacity: 0;
           transition: opacity 120ms ease-out;
         }
 
-        .items li:hover .second > .actions,
-        .items li:focus-within .second > .actions {
+        .items li:hover .line > .actions,
+        .items li:focus-within .line > .actions {
           opacity: 1;
         }
       }
@@ -692,13 +548,6 @@ export class UpkeepAttention extends LitElement {
         display: flex;
         flex-wrap: wrap;
         gap: var(--gw-space-2);
-        align-items: center;
-      }
-
-      .tags {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--gw-space-1);
         align-items: center;
       }
 
@@ -925,13 +774,7 @@ export class UpkeepAttention extends LitElement {
    * title it's tracked by, or its own name tidied.
    */
   #workspaceOf(item: Domain.AttentionItem) {
-    const tracked = this.#tracked().find(
-      (each) => each.repo.toLowerCase() === item.repo.toLowerCase(),
-    );
-
-    return (
-      item.workspace ?? tracked?.name ?? tracked?.title ?? tidyName(item.repo)
-    );
+    return workspaceName(item, this.#tracked());
   }
 
   /**
@@ -1200,9 +1043,60 @@ export class UpkeepAttention extends LitElement {
     </gw-popover>`;
   }
 
+  /** Each row's line of tags, as drawn, for counting what doesn't fit. */
+  readonly #tagRows = new Set<Element>();
+
+  /** Counts each row's tags again when the page changes width. */
+  readonly #resized = new ResizeObserver(() => this.#countTags());
+
   override connectedCallback() {
     super.connectedCallback();
     registry.set(openAttention, undefined);
+    this.#resized.observe(this);
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.#resized.disconnect();
+  }
+
+  override updated() {
+    // After the chips have drawn their own width
+    requestAnimationFrame(() => this.#countTags());
+  }
+
+  /**
+   * Each row's +N: how many of its tags wrapped past the one row that
+   * shows, hidden when they all fit.
+   */
+  #countTags() {
+    for (const row of this.#tagRows) {
+      // A row the page has since dropped
+      if (!row.isConnected) {
+        this.#tagRows.delete(row);
+
+        continue;
+      }
+
+      const tags = row.querySelector(".tags");
+      const more = row.querySelector(".more-tags");
+
+      if (!(tags instanceof HTMLElement) || !(more instanceof HTMLElement)) {
+        continue;
+      }
+
+      // A tag that starts below the row that shows wrapped out of sight;
+      // tags of different heights sit a little apart in the same row
+      const bottom = tags.getBoundingClientRect().bottom;
+
+      const hidden = [...tags.children].filter(
+        (child) => child.getBoundingClientRect().top >= bottom - 1,
+      ).length;
+
+      more.hidden = hidden === 0;
+      more.textContent = `+${hidden}`;
+      row.classList.toggle("overflowing", hidden > 0);
+    }
   }
 
   /** Whether the attention job is queued or running now. */
@@ -1296,6 +1190,12 @@ export class UpkeepAttention extends LitElement {
       label="More actions"
       title="Mark read, hide, start an agent or tell the agent"
       .items=${[
+        {
+          value: "github",
+          label: "Open on GitHub",
+          description: "Open it on GitHub, in a new tab",
+          icon: phGithubLogo,
+        },
         ...(unread
           ? [
               {
@@ -1342,7 +1242,9 @@ export class UpkeepAttention extends LitElement {
       @select=${(event: Event) => {
         const value = chosen(event);
 
-        if (value === "read" && item.notification !== null) {
+        if (value === "github") {
+          window.open(item.url, "_blank", "noopener,noreferrer");
+        } else if (value === "read" && item.notification !== null) {
           registry.set(markNotificationRead, item.notification.id);
         } else if (value === "hide") {
           registry.set(hideAttention, { url: item.url, hidden: !item.hidden });
@@ -1424,30 +1326,28 @@ export class UpkeepAttention extends LitElement {
     if (tags.length === 0) return nothing;
 
     const open = this.#expanded.has(item.url);
-    const rest = tags.slice(shownTags);
 
-    return html`<span class="tag-row ${open ? "open" : ""}">
-      <span class="tags"
-        >${tags.slice(0, shownTags).map((tag) => tag.drawn)}</span
-      >
-      ${
-        rest.length === 0
-          ? nothing
-          : html`<button
-              class="more-tags"
-              type="button"
-              title=${rest.map((tag) => tag.name).join(", ")}
-              aria-expanded=${open ? "true" : "false"}
-              @click=${() => {
-                if (open) this.#expanded.delete(item.url);
-                else this.#expanded.add(item.url);
+    // Every tag goes in the row; #countTags shows +N once some don't fit
+    return html`<span
+      class="tag-row ${open ? "open" : ""}"
+      ${ref((element) => {
+        if (element !== undefined) this.#tagRows.add(element);
+      })}
+    >
+      <span class="tags">${tags.map((tag) => tag.drawn)}</span>
+      <button
+        class="more-tags"
+        type="button"
+        hidden
+        title=${`Every tag: ${tags.map((tag) => tag.name).join(", ")}`}
+        aria-expanded=${open ? "true" : "false"}
+        @click=${() => {
+          if (open) this.#expanded.delete(item.url);
+          else this.#expanded.add(item.url);
 
-                this.requestUpdate();
-              }}
-            >
-              +${rest.length}
-            </button>`
-      }
+          this.requestUpdate();
+        }}
+      ></button>
       <span class="tag-panel" role="list" aria-label="Tags"
         >${tags.map((tag) => html`<span role="listitem">${tag.drawn}</span>`)}</span
       >
@@ -1473,10 +1373,13 @@ export class UpkeepAttention extends LitElement {
       html`<span class="workspace" title=${item.repo}
         >${repoLink(item.repo, trackedOf(this.#repos.value), workspace)}</span
       >`,
-      // An area that's only its repository's own name again says nothing
+      // An area that's only its repository's name again says nothing, how
+      // ever it's written, such as app-voice-support for App Voice Support
       ...(item.kind === "notification" ||
       item.area.id === "other" ||
-      item.area.name.toLowerCase() === workspace.toLowerCase()
+      [workspace, item.repo.split("/").at(-1) ?? ""].some(
+        (name) => bare(name) === bare(item.area.name),
+      )
         ? []
         : [
             html`<gw-chip size="small" tone="neutral" title="Area"
@@ -1529,8 +1432,10 @@ export class UpkeepAttention extends LitElement {
           : html`<span
               class="checks ${checksTone(checks.state)}"
               title=${`${checks.passed} of ${checks.total} checks passed`}
-              >${octicon(checksIcons[checksTone(checks.state)])}
-              ${checks.passed}/${checks.total}</span
+              >${octicon(checksIcons[checksTone(checks.state)])}<span
+                class="count"
+                >${checks.passed}/${checks.total}</span
+              ></span
             >`
       }
       ${
@@ -1575,24 +1480,30 @@ export class UpkeepAttention extends LitElement {
    * comments and an agent start.
    */
   #item(item: Domain.AttentionItem) {
+    // A pull request or issue opens its own page; anything else, GitHub
+    const page = attentionItemHref(item.url);
+
     return html`<li>
       ${this.#state(item)}
       <div class="line">
-        <a
-          class="row-title"
-          href=${item.url}
-          title=${item.title}
-          target="_blank"
-          rel="noopener noreferrer"
-          >${item.title}</a
-        >
+        ${
+          page === undefined
+            ? html`<a
+                class="row-title"
+                href=${item.url}
+                title=${item.title}
+                target="_blank"
+                rel="noopener noreferrer"
+                >${item.title}</a
+              >`
+            : html`<a class="row-title" href=${page} title=${item.title}
+                >${item.title}</a
+              >`
+        }
         ${this.#stats(item)}
-      </div>
-      <div class="line second">
-        <div class="meta">${this.#meta(item)}</div>
-        ${this.#tags(item)}
         <div class="actions">
           <gw-button
+            class="github"
             size="small"
             appearance="plain"
             variant="neutral"
@@ -1605,6 +1516,10 @@ export class UpkeepAttention extends LitElement {
           >
           ${this.#menu(item)} ${this.#startPicker(item.url)}
         </div>
+      </div>
+      <div class="line second">
+        <div class="meta">${this.#meta(item)}</div>
+        ${this.#tags(item)}
       </div>
       <div class="extra">
         ${this.#context(item)} ${this.#startStatus(item.url)}

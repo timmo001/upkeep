@@ -56,6 +56,7 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-activity.ts";
 import "./upkeep-attention.ts";
+import "./upkeep-attention-item.ts";
 import "./upkeep-home.ts";
 import "./upkeep-job.ts";
 import "./upkeep-overview.ts";
@@ -259,7 +260,10 @@ export class UpkeepApp extends LitElement {
     const current = this.#route.value;
     const onActivity = Route.$is("Activity")(current);
     const badges = this.#badges();
-    const onAttention = Route.$is("Attention")(current);
+
+    const onAttention =
+      Route.$is("Attention")(current) || Route.$is("AttentionItem")(current);
+
     const onHome = Route.$is("Home")(current);
     const onSkills = Route.$is("Skills")(current);
 
@@ -383,6 +387,8 @@ export class UpkeepApp extends LitElement {
             Activity: () => html`<upkeep-activity></upkeep-activity>`,
             Home: () => html`<upkeep-home></upkeep-home>`,
             Attention: () => html`<upkeep-attention></upkeep-attention>`,
+            AttentionItem: ({ url }) =>
+              html`<upkeep-attention-item .url=${url}></upkeep-attention-item>`,
             Shepherd: () => html`<upkeep-shepherd></upkeep-shepherd>`,
             ShepherdPr: ({ id }) =>
               html`<upkeep-shepherd-pr .prId=${id}></upkeep-shepherd-pr>`,

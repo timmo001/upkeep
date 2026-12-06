@@ -22,6 +22,8 @@ import {
   AssistUrl,
   Attention,
   AttentionComment,
+  AttentionDetail,
+  AttentionDetailState,
   AttentionFocus,
   AttentionFound,
   // The HTTP group below already takes the name
@@ -1245,6 +1247,16 @@ export class AttentionGroup extends HttpApiGroup.make("attention")
       success: Run,
     }),
     /**
+     * An item's page: the detail last read, and whether a newer one is on
+     * its way. With none, or one from before the item's last change, a
+     * worker is asked to read it again; the same ask still waiting is reused.
+     * An item that's gone has no detail.
+     */
+    HttpApiEndpoint.get("detail", "/detail", {
+      query: { url: Schema.String },
+      success: AttentionDetailState,
+    }),
+    /**
      * Hide an item until anything about it changes, or show it again. An
      * item that's gone is left alone.
      */
@@ -1643,6 +1655,11 @@ export class WorkGroup extends HttpApiGroup.make("work")
     /** What the context agent made of the items and groups it was given. */
     HttpApiEndpoint.post("attentionContext", "/attention/context", {
       payload: AttentionContext,
+      success: HttpApiSchema.NoContent,
+    }),
+    /** An item's page as a worker read it, replacing the one kept. */
+    HttpApiEndpoint.post("attentionDetail", "/attention/detail", {
+      payload: AttentionDetail,
       success: HttpApiSchema.NoContent,
     }),
     /**

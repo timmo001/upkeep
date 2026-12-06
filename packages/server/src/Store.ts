@@ -1305,6 +1305,19 @@ const migrationSteps = {
 
     yield* sql`ALTER TABLE attention_items ADD COLUMN workspace TEXT`;
   }),
+  // Each Attention item's page as a worker last read it, as JSON
+  "0068_attention_details": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE attention_details (
+        url TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        detail TEXT NOT NULL
+      )
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -2482,6 +2495,21 @@ export class Store extends Context.Service<
      * the last starts a new visit, which shows what moved since that one.
      */
     looked(): Effect.Effect<void, StoreError>;
+    /**
+     * An item's page as last read, and the item's fingerprint now; both
+     * null once the item's gone.
+     */
+    attentionDetail(url: string): Effect.Effect<
+      {
+        readonly fingerprint: string | null;
+        readonly detail: Domain.AttentionDetail | null;
+      },
+      StoreError
+    >;
+    /** Keep an item's page as a worker read it, over the one before. */
+    putAttentionDetail(
+      detail: Domain.AttentionDetail,
+    ): Effect.Effect<void, StoreError>;
     /** Hide an attention item until anything about it changes, or show it. */
     hideAttention(
       url: string,
@@ -4828,6 +4856,7 @@ export class Store extends Context.Service<
             `;
 
             yield* sql`DELETE FROM attention_items WHERE url = ${found.url}`;
+            yield* sql`DELETE FROM attention_details WHERE url = ${found.url}`;
             yield* logChange(
               found,
               ["Closed, or no longer involves you"],
@@ -5051,6 +5080,45 @@ export class Store extends Context.Service<
             : workTime === "true",
         staleDays,
       } satisfies Domain.Attention;
+    }, Effect.mapError(storeError));
+
+    const decodeDetail = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(Domain.AttentionDetail),
+    );
+
+    /**
+     * An item's page as last read, and the item's fingerprint now, so a page
+     * from before its last change is read again; both null once it's gone.
+     */
+    const attentionDetail = Effect.fn("Store.attentionDetail")(function* (
+      url: string,
+    ) {
+      const [item] = yield* sql<{ fingerprint: string }>`
+        SELECT fingerprint FROM attention_items WHERE url = ${url}
+      `;
+
+      const [row] = yield* sql<{ detail: string }>`
+        SELECT detail FROM attention_details WHERE url = ${url}
+      `;
+
+      return {
+        fingerprint: item?.fingerprint ?? null,
+        detail: row === undefined ? null : yield* decodeDetail(row.detail),
+      };
+    }, Effect.mapError(storeError));
+
+    /** Keep an item's page as a worker read it, over the one before. */
+    const putAttentionDetail = Effect.fn("Store.putAttentionDetail")(function* (
+      detail: Domain.AttentionDetail,
+    ) {
+      yield* sql`
+          INSERT OR REPLACE INTO attention_details ${sql.insert({
+            url: detail.url,
+            fingerprint: detail.fingerprint,
+            at: detail.at,
+            detail: JSON.stringify(detail),
+          })}
+        `;
     }, Effect.mapError(storeError));
 
     const looked = Effect.fn("Store.looked")(
@@ -7190,6 +7258,11 @@ export class Store extends Context.Service<
       theme,
       recordAttention: announce(touches("attention"), recordAttention),
       attention,
+      attentionDetail,
+      putAttentionDetail: announce(
+        touches("attention-detail"),
+        putAttentionDetail,
+      ),
       looked: announce(touches("attention"), looked),
       hideAttention: announce(touches("attention"), hideAttention),
       markAttentionRead: announce(touches("attention"), markAttentionRead),

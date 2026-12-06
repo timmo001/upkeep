@@ -4,6 +4,11 @@
  * bundled to `sw.js` with the page's hashed files to keep for offline starts,
  * and the manifest link and theme colours in the page's `<head>`, beside an
  * Apple touch icon. Runs after the page is built.
+ *
+ * The build is split, so the diff viewer's highlighter, with a chunk per
+ * language and theme, only loads when a diff shows. Only what the page loads
+ * up front is kept for offline starts: the files the page names and what
+ * they import, not the chunks loaded on demand.
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -12,14 +17,47 @@ import config from "../pwa.config.ts";
 
 const root = resolve(import.meta.dir, "..");
 const outDir = resolve(process.env.DASHBOARD_OUT ?? "dist");
+const page = join(outDir, "index.html");
+
+/** The built files the page names, and those their scripts import, by name. */
+const upFront = async () => {
+  const html = await readFile(page, "utf8");
+
+  const named = [
+    ...html.matchAll(/(?:src|href)="\.?\/?([^"/]+\.(?:js|css))"/g),
+  ].flatMap((match) => match[1] ?? []);
+
+  const found = new Set<string>();
+  const queue = [...named];
+
+  while (queue.length > 0) {
+    const name = queue.pop() ?? "";
+
+    if (found.has(name)) continue;
+
+    found.add(name);
+
+    if (!name.endsWith(".js")) continue;
+
+    // Static imports only; an `import(...)` chunk loads on demand
+    const script = await readFile(join(outDir, name), "utf8");
+
+    for (const match of script.matchAll(
+      /(?:^|[;}\s])(?:import|export)\s*(?:[^"'()]*?\sfrom\s*)?["']\.\/([^"']+\.js)["']/g,
+    )) {
+      if (match[1] !== undefined) queue.push(match[1]);
+    }
+  }
+
+  return [...found].toSorted();
+};
 
 await buildPwa(config, {
   outDir,
   worker: join(root, "src/sw.ts"),
   logo: join(root, "favicon.svg"),
+  shell: await upFront(),
 });
-
-const page = join(outDir, "index.html");
 
 await writeFile(
   page,

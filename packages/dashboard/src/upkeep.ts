@@ -69,6 +69,8 @@ const inboxKey = ["inbox"];
 
 const attentionKey = ["attention"];
 
+const attentionDetailKey = ["attention-detail"];
+
 const catchUpKey = ["catch-up"];
 
 const skillsKey = ["skills"];
@@ -249,6 +251,18 @@ export const renameRepo = UpkeepApi.runtime.fn(
 export const attention = UpkeepApi.query("attention", "get", {
   reactivityKeys: [...attentionKey, ...runsKey],
 });
+
+/**
+ * An Attention item's page, by its URL: the detail last read, which a worker
+ * reads again when it's from before the item's last change. A worker's read
+ * landing, or the item changing, fetches it again.
+ */
+export const attentionDetail = Atom.family((url: string) =>
+  UpkeepApi.query("attention", "detail", {
+    query: { url },
+    reactivityKeys: [...attentionDetailKey, ...attentionKey],
+  }),
+);
 
 /**
  * The Catch up page from `from` (milliseconds, as a string), or from each
@@ -722,6 +736,8 @@ const touched = (change: Domain.StateChange) => {
       return inboxKey;
     case "attention":
       return attentionKey;
+    case "attention-detail":
+      return attentionDetailKey;
     case "catch-up":
       return catchUpKey;
     case "skills":
@@ -746,6 +762,7 @@ const everything = [
   ...runsKey,
   ...inboxKey,
   ...attentionKey,
+  ...attentionDetailKey,
   ...catchUpKey,
   ...skillsKey,
   ...workersKey,
@@ -1275,6 +1292,7 @@ export type Route = Data.TaggedEnum<{
   Activity: {};
   Home: {};
   Attention: {};
+  AttentionItem: { readonly url: string };
   Skills: {};
   Releases: {};
   Release: { readonly repo: string };
@@ -1298,6 +1316,11 @@ const runsPattern = new URLPattern({ pathname: "/runs{/}?" });
 const reposPattern = new URLPattern({ pathname: "/repos{/}?" });
 
 const attentionPattern = new URLPattern({ pathname: "/attention{/}?" });
+
+/** An item's page, by its path on GitHub. */
+const attentionItemPattern = new URLPattern({
+  pathname: "/attention/:owner/:name/:kind(pull|issues)/:number(\\d+)",
+});
 
 const catchUpPattern = new URLPattern({ pathname: "/catch-up{/}?" });
 
@@ -1333,6 +1356,19 @@ const parseRoute = (): Route => {
   if (reposPattern.test({ pathname: path })) return Route.Repos();
 
   if (attentionPattern.test({ pathname: path })) return Route.Attention();
+
+  const item = attentionItemPattern.exec({ pathname: path })?.pathname.groups;
+
+  if (
+    item?.["owner"] !== undefined &&
+    item["name"] !== undefined &&
+    item["kind"] !== undefined &&
+    item["number"] !== undefined
+  ) {
+    return Route.AttentionItem({
+      url: `https://github.com/${decodeURIComponent(item["owner"])}/${decodeURIComponent(item["name"])}/${item["kind"]}/${item["number"]}`,
+    });
+  }
 
   // Catch up lives on Home now; its old path still lands there
   if (catchUpPattern.test({ pathname: path })) return Route.Home();
@@ -1485,6 +1521,19 @@ export const runsHref = "runs";
 export const reposHref = "repos";
 
 export const attentionHref = "attention";
+
+/**
+ * An Attention item's own page, by its GitHub URL, or undefined for one that
+ * isn't a pull request or issue, such as a notification on a discussion.
+ */
+export const attentionItemHref = (url: string) => {
+  const path =
+    /^https:\/\/github\.com\/([^/]+\/[^/]+\/(?:pull|issues)\/\d+)$/.exec(
+      url,
+    )?.[1];
+
+  return path === undefined ? undefined : `attention/${path}`;
+};
 
 export const activityHref = "activity";
 

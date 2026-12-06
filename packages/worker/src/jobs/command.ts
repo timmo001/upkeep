@@ -1,6 +1,7 @@
 /**
  * The command job: do one thing the server asked for on demand, such as mark
- * a GitHub notification read from the Attention page, start an agent on
+ * a GitHub notification read from the Attention page, read an item's page
+ * for it, start an agent on
  * an item there, on a Catch up section or to prepare a release, open an
  * agent's session, have a
  * session ask you in the Plannotator Inbox, change the schedules on an
@@ -15,6 +16,7 @@ import * as RunLog from "../RunLog";
 import * as Schedules from "../Schedules";
 import * as PullRequests from "../shepherd/PullRequests";
 import { skipped } from "../Worker";
+import { attentionDetail } from "./attention-detail";
 import { askInbox, catchUpAgent, launch, releaseAgent, resume } from "./launch";
 
 export const command = Effect.fnUntraced(function* (
@@ -36,6 +38,9 @@ export const command = Effect.fnUntraced(function* (
 
       return;
     }
+
+    case "attention-detail":
+      return yield* attentionDetail(command);
 
     case "start-agent":
       return yield* launch(command);

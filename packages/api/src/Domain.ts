@@ -1596,6 +1596,15 @@ export const Command = Schema.Union([
     thread: Schema.String.check(Schema.isPattern(/^\d+$/)),
   }),
   /**
+   * Read everything an Attention item's page shows, as of the fingerprint
+   * given, on any worker, and send it back for the page.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("attention-detail"),
+    url: Schema.String,
+    fingerprint: Schema.String,
+  }),
+  /**
    * Open an agent on an Attention item, or a group's items, on the worker
    * named, with a brief of where it stands and your prompt. `repo` is the
    * repository it starts in; without it, the first item's.
@@ -2214,8 +2223,9 @@ export interface RunSchedules extends Schema.Schema.Type<typeof RunSchedules> {}
  * `workers` what the workers last said they're set up with, `theme` the
  * desktop's Omarchy theme, `releases` the Releases page, `timeline` the
  * Activity page, `schedules` the schedules on agents' sessions,
- * `catch-up` what the Catch up page keeps of its own and `shepherd` the pull
- * requests Shepherd looks after.
+ * `catch-up` what the Catch up page keeps of its own, `shepherd` the pull
+ * requests Shepherd looks after and `attention-detail` an Attention item's
+ * page.
  */
 export const Topic = Schema.Literals([
   "shepherd",
@@ -2223,6 +2233,7 @@ export const Topic = Schema.Literals([
   "log",
   "inbox",
   "attention",
+  "attention-detail",
   "catch-up",
   "skills",
   "workers",
@@ -2768,6 +2779,109 @@ export const Attention = Schema.Struct({
 });
 
 export interface Attention extends Schema.Schema.Type<typeof Attention> {}
+
+/** Most changed lines a pull request can have for its page to show the diff. */
+export const detailDiffLines = 400;
+
+/** A comment on an item's page: who, their avatar, when, and what, as markdown. */
+export const AttentionDetailComment = Schema.Struct({
+  author: Schema.NullOr(Schema.String),
+  avatar: Schema.NullOr(Schema.String),
+  /** Written by a bot, such as a CI report, which the page folds away. */
+  bot: Schema.Boolean,
+  body: Schema.String,
+  at: Schema.Finite,
+});
+
+export interface AttentionDetailComment extends Schema.Schema.Type<
+  typeof AttentionDetailComment
+> {}
+
+/**
+ * Everything an Attention item's page shows, as a worker read it from
+ * GitHub for one fingerprint of the item: its description, conversation,
+ * open review threads, checks, files and, for a small pull request, its diff.
+ */
+export const AttentionDetail = Schema.Struct({
+  url: Schema.String,
+  /** The item's fingerprint when it was read, so a change reads it again. */
+  fingerprint: Schema.String,
+  at: Schema.Finite,
+  body: Schema.String,
+  /** For a pull request: its branch and the one it merges into. */
+  head: Schema.NullOr(Schema.String),
+  base: Schema.NullOr(Schema.String),
+  /** GitHub's `MERGEABLE`, `CONFLICTING` or `UNKNOWN`, for a pull request. */
+  mergeable: Schema.NullOr(Schema.String),
+  additions: Schema.NullOr(Schema.Int),
+  deletions: Schema.NullOr(Schema.Int),
+  changedFiles: Schema.NullOr(Schema.Int),
+  /** Who a review is asked of, people and teams. */
+  reviewers: Schema.Array(Schema.String),
+  /** Each reviewer's latest review, with what they said. */
+  reviews: Schema.Array(
+    Schema.Struct({
+      ...AttentionDetailComment.fields,
+      /** `APPROVED`, `CHANGES_REQUESTED`, `COMMENTED` or `DISMISSED`. */
+      state: Schema.String,
+    }),
+  ),
+  comments: Schema.Array(AttentionDetailComment),
+  /** The review threads still open, with the code they're on. */
+  threads: Schema.Array(
+    Schema.Struct({
+      path: Schema.String,
+      line: Schema.NullOr(Schema.Int),
+      outdated: Schema.Boolean,
+      /** The lines of the diff the thread sits on, as GitHub gives them. */
+      hunk: Schema.NullOr(Schema.String),
+      comments: Schema.Array(AttentionDetailComment),
+    }),
+  ),
+  /** The head commit's checks, with the end of each failed run's log. */
+  checks: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      state: Schema.Literals(["passed", "failed", "pending", "skipped"]),
+      url: Schema.NullOr(Schema.String),
+      log: Schema.NullOr(Schema.String),
+    }),
+  ),
+  files: Schema.Array(
+    Schema.Struct({
+      path: Schema.String,
+      additions: Schema.Int,
+      deletions: Schema.Int,
+    }),
+  ),
+  /** The unified diff, for a pull request under `detailDiffLines`. */
+  diff: Schema.NullOr(Schema.String),
+  /** The issues a pull request closes. */
+  closes: Schema.Array(
+    Schema.Struct({
+      url: Schema.String,
+      title: Schema.String,
+      state: Schema.String,
+    }),
+  ),
+});
+
+export interface AttentionDetail extends Schema.Schema.Type<
+  typeof AttentionDetail
+> {}
+
+/**
+ * An item's page as the dashboard reads it: the last detail read, which can
+ * be from before the item's last change, and whether a newer one is coming.
+ */
+export const AttentionDetailState = Schema.Struct({
+  detail: Schema.NullOr(AttentionDetail),
+  refreshing: Schema.Boolean,
+});
+
+export interface AttentionDetailState extends Schema.Schema.Type<
+  typeof AttentionDetailState
+> {}
 
 /**
  * Whether a URL is on one of these sites: `host/path` matches that path and

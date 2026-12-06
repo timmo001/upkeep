@@ -106,6 +106,10 @@ export class Reporter extends Context.Service<
     readonly attentionContext: (
       context: Api.AttentionContext,
     ) => Effect.Effect<void, unknown>;
+    /** Send an Attention item's page, as read for the dashboard. */
+    readonly attentionDetail: (
+      detail: Domain.AttentionDetail,
+    ) => Effect.Effect<void, unknown>;
     /** Send the catch-up job's rules, which the server sorts items by. */
     readonly catchUpRules: (
       rules: Domain.CatchUpRules,
@@ -324,6 +328,8 @@ export class Reporter extends Context.Service<
           attentionPage: () => client.work.attentionPage(),
           attentionContext: (context) =>
             client.work.attentionContext({ payload: context }),
+          attentionDetail: (detail) =>
+            client.work.attentionDetail({ payload: detail }),
           catchUpRules: (rules) => client.work.catchUpRules({ payload: rules }),
           catchUpPlacements: Effect.fnUntraced(function* (placements) {
             for (const batch of Arr.chunksOf(placements, Api.maxPlacements)) {
@@ -442,6 +448,10 @@ export class Reporter extends Context.Service<
         attentionContext: (context) =>
           RunLog.info(
             `Would send ${context.notes.length} notes, ${context.followUps.length} follow-ups and ${context.comments.length} answers`,
+          ).pipe(Effect.provide(RunLog.RunLog.console)),
+        attentionDetail: (detail) =>
+          RunLog.info(
+            `Would send ${detail.url}'s page, with ${detail.files.length} files`,
           ).pipe(Effect.provide(RunLog.RunLog.console)),
         catchUpRules: (rules) =>
           RunLog.info(

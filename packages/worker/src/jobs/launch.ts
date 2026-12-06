@@ -180,8 +180,11 @@ const failing = new Set([
   "ERROR",
 ]);
 
-/** The end of a failed workflow run's failed steps, or null when unreadable. */
-const logTail = (repo: string, id: number) =>
+/**
+ * The end of a failed workflow run's failed steps, or null when unreadable.
+ * An item's page shows it under a failed check too.
+ */
+export const logTail = (repo: string, id: number) =>
   Workflow.logs({ repo, runId: id, failedOnly: true }).pipe(
     // Each line is job, step and text, tab-separated; the text is enough
     Effect.map((log) =>

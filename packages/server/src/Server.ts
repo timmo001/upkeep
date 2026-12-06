@@ -1874,6 +1874,8 @@ const WorkHandlers = HttpApiBuilder.group(
       attentionPage: () => store.attention().pipe(Effect.orDie),
       attentionContext: ({ payload }) =>
         store.recordContext(payload).pipe(Effect.orDie),
+      attentionDetail: ({ payload }) =>
+        store.putAttentionDetail(payload).pipe(Effect.orDie),
       catchUpRules: ({ payload }) =>
         store.recordCatchUpRules(payload).pipe(Effect.orDie),
       catchUpPlacements: ({ payload }) =>
@@ -2631,6 +2633,48 @@ const AttentionHandlers = HttpApiBuilder.group(
                   ),
                   Effect.orDie,
                 ),
+      detail: Effect.fn(function* ({ query }) {
+        const { fingerprint, detail } = yield* store
+          .attentionDetail(query.url)
+          .pipe(Effect.orDie);
+
+        if (fingerprint === null) return { detail: null, refreshing: false };
+
+        if (detail?.fingerprint === fingerprint) {
+          return { detail, refreshing: false };
+        }
+
+        // None yet, or from before its last change: a worker reads it again,
+        // unless one is already; a waiting ask is reused when queued
+        const recent = yield* store
+          .runs({ job: Catalogue.command.id, limit: 50 })
+          .pipe(Effect.orDie);
+
+        const reading = recent.some(
+          (run) =>
+            run.state === "running" &&
+            run.command?.kind === "attention-detail" &&
+            run.command.url === query.url &&
+            run.command.fingerprint === fingerprint,
+        );
+
+        if (!reading) {
+          yield* store
+            .queueRun({
+              job: Catalogue.command.id,
+              trigger: "manual",
+              release: null,
+              command: {
+                kind: "attention-detail",
+                url: query.url,
+                fingerprint,
+              },
+            })
+            .pipe(Effect.orDie);
+        }
+
+        return { detail, refreshing: true };
+      }),
       hide: ({ payload }) =>
         store.hideAttention(payload.url, payload.hidden).pipe(Effect.orDie),
       createGroup: ({ payload }) =>
