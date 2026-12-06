@@ -360,6 +360,8 @@ test("what others in a stack wait on comes first, then the priority repositories
       author: "peer",
       yours: false,
       work: true,
+      crossover: false,
+      priority: null,
       youActedLast: false,
       involved: true,
       activityAt: changedAt,

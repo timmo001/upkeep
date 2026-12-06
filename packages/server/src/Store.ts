@@ -1272,6 +1272,16 @@ const migrationSteps = {
   "0062_shepherd_talk": Shepherd.talkMigration,
   // Working hours per pull request and repository, and pausing all of Shepherd
   "0063_shepherd_controls": Shepherd.controlsMigration,
+  // Where an attention item comes in the review queue by its labels, and
+  // whether it's personal work that touches work
+  "0064_attention_priority": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE attention_items ADD COLUMN priority INTEGER`;
+    yield* sql`
+      ALTER TABLE attention_items ADD COLUMN crossover INTEGER NOT NULL DEFAULT 0
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1877,6 +1887,8 @@ const AttentionRow = Schema.Struct({
   ...Domain.AttentionFound.fields,
   yours: Schema.Number,
   work: Schema.Number,
+  crossover: Schema.Number,
+  priority: Schema.NullOr(Schema.Int),
   youActedLast: Schema.Number,
   involved: Schema.Number,
   signals: Schema.fromJsonString(Schema.Array(Domain.Signal)),
@@ -1998,6 +2010,7 @@ const attentionCommentLimit = 500;
 const toFound = ({
   yours,
   work,
+  crossover,
   youActedLast,
   involved,
   firstSeen,
@@ -2009,6 +2022,7 @@ const toFound = ({
     ...row,
     yours: yours !== 0,
     work: work !== 0,
+    crossover: crossover !== 0,
     youActedLast: youActedLast !== 0,
     involved: involved !== 0,
   } satisfies Domain.AttentionFound,
@@ -4708,7 +4722,9 @@ export class Store extends Context.Service<
           if (
             before !== undefined &&
             before.found.fingerprint === item.fingerprint &&
-            before.found.work === item.work
+            before.found.work === item.work &&
+            before.found.crossover === item.crossover &&
+            before.found.priority === item.priority
           ) {
             // Labels kept before workers sent them fill in quietly
             const labels = JSON.stringify(item.labels);
@@ -4730,6 +4746,7 @@ export class Store extends Context.Service<
               ...item,
               yours: item.yours ? 1 : 0,
               work: item.work ? 1 : 0,
+              crossover: item.crossover ? 1 : 0,
               youActedLast: item.youActedLast ? 1 : 0,
               involved: item.involved ? 1 : 0,
               signals: JSON.stringify(item.signals),

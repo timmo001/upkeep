@@ -94,7 +94,20 @@ const Pull = Schema.Struct({
   isDraft: Schema.Boolean,
   mergeable: Schema.String,
   reviewDecision: Schema.NullOr(Schema.String),
+  /** The author's standing on the repository, such as `MEMBER` or `NONE`. */
+  authorAssociation: Schema.String,
   headRefOid: Schema.String,
+  /** Copilot's latest review: its overview, and the commit it reviewed. */
+  copilotReview: Schema.Struct({
+    nodes: Schema.Array(
+      Schema.NullOr(
+        Schema.Struct({
+          body: Schema.String,
+          commit: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
+        }),
+      ),
+    ),
+  }),
   baseRefName: Schema.String,
   headRefName: Schema.optionalKey(Schema.String),
   closingIssuesReferences: Schema.optionalKey(Urls),
@@ -118,6 +131,7 @@ const Pull = Schema.Struct({
       Schema.NullOr(
         Schema.Struct({
           isResolved: Schema.Boolean,
+          isOutdated: Schema.Boolean,
           comments: Schema.Struct({
             nodes: Schema.Array(
               Schema.NullOr(Schema.Struct({ author: Author })),
@@ -171,7 +185,11 @@ const document = `
         __typename
         ... on PullRequest {
           ${common}
-          isDraft mergeable reviewDecision headRefOid baseRefName headRefName
+          isDraft mergeable reviewDecision authorAssociation
+          headRefOid baseRefName headRefName
+          copilotReview: reviews(author: "copilot-pull-request-reviewer[bot]", last: 1) {
+            nodes { body commit { oid } }
+          }
           closingIssuesReferences(first: 10) { nodes { url } }
           commits(last: 1) {
             nodes { commit { committedDate statusCheckRollup { state } } }
@@ -179,7 +197,7 @@ const document = `
           reviewRequests(first: 20) { ${reviewRequestFields} }
           reviewThreads(first: 50) {
             nodes {
-              isResolved
+              isResolved isOutdated
               comments(last: 1) { nodes { author { __typename login } } }
             }
           }
@@ -287,6 +305,53 @@ export const requestFor = (
   return requests.totalCount > massRequest ? "mass" : "you";
 };
 
+/**
+ * Whether Copilot's latest review recommends approving the pull request as
+ * it is now: on its current head commit, with no open issues. Copilot
+ * reviews once unless it's set to review every push, so a verdict on an
+ * older commit doesn't count. Its overview is text, opening with a marker
+ * and a heading such as `### 🟢 Approval recommended`.
+ */
+export const copilotApproves = (
+  node: Pick<Pull, "copilotReview" | "headRefOid">,
+) => {
+  const review = node.copilotReview.nodes.at(-1);
+
+  if (
+    review === null ||
+    review === undefined ||
+    review.commit?.oid !== node.headRefOid ||
+    !review.body.includes("<!-- ccr-overview-v2 -->")
+  )
+    return false;
+
+  const verdict = /^###\s+\S+\s+(.+?)\s*$/m.exec(review.body)?.[1];
+  const issues = /\b(No|\d+) open issues?\b/.exec(review.body)?.[1];
+
+  return (
+    verdict === "Approval recommended" &&
+    (issues === undefined || issues === "No")
+  );
+};
+
+/** Authors who can merge their own work, or were trusted with the repository. */
+const maintainers = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
+/**
+ * Where an item comes in the review queue: the place in `priorityLabels` of
+ * the first it carries, or null with none, matched without regard to case.
+ */
+export const priorityOf = (
+  labels: ReadonlyArray<string>,
+  priorityLabels: ReadonlyArray<string>,
+) => {
+  const index = priorityLabels.findIndex((wanted) =>
+    labels.some((label) => same(label, wanted)),
+  );
+
+  return index === -1 ? null : index;
+};
+
 /** What's known of an item before its notification and base are read. */
 interface Read {
   readonly item: Omit<Domain.AttentionFound, "work" | "fingerprint">;
@@ -301,16 +366,23 @@ interface Read {
  * A pull request or issue's signals and who acted last, from the person
  * Upkeep works for's point of view. Most signals only come up on their own
  * items; a review request comes up on anyone's, unless it's withdrawn or one
- * of a mass request. `teams` are yours, by `org/slug` in lower case.
+ * of a mass request. `teams` are yours, by `org/slug` in lower case. Someone
+ * else's pull request you can merge joins the review queue once it's clear to
+ * review, ordered by `priorityLabels`.
  */
 export const read = (
   node: Pull | Issue,
   you: string,
   reviewRequested: boolean,
   teams: ReadonlySet<string>,
+  priorityLabels: ReadonlyArray<string> = [],
 ): Read => {
   const yours = same(node.author?.login, you);
   const signals: Array<Domain.Signal> = [];
+
+  const labels = (node.labels?.nodes ?? []).flatMap((label) =>
+    label === null ? [] : [label.name],
+  );
 
   const signal = (kind: Domain.SignalKind, detail: string | null = null) =>
     signals.push({ kind, detail });
@@ -372,6 +444,46 @@ export const read = (
 
     if (node.isDraft) signal("draft");
 
+    const checks = lastCommit?.statusCheckRollup?.state;
+
+    const canMerge = ["ADMIN", "MAINTAIN", "WRITE"].includes(
+      node.repository.viewerPermission ?? "",
+    );
+
+    // Someone else's that you can merge, with nothing in the way of a
+    // review: checks passed, no conflicts, no changes asked for, and no
+    // thread still open on the code as it is now. A bot's, such as a
+    // dependency update, is left to its own automation
+    if (!yours && !isBot(node.author) && !node.isDraft && canMerge) {
+      const openThreads = node.reviewThreads.nodes.some(
+        (thread) => thread !== null && !thread.isResolved && !thread.isOutdated,
+      );
+
+      const clear =
+        checks === "SUCCESS" &&
+        node.mergeable !== "CONFLICTING" &&
+        node.reviewDecision !== "CHANGES_REQUESTED" &&
+        !openThreads;
+
+      const maintainer = maintainers.has(node.authorAssociation);
+
+      // Closing an issue means the work was asked for
+      const agreed = (node.closingIssuesReferences?.nodes ?? []).some(
+        (issue) => issue !== null,
+      );
+
+      if (clear && node.reviewDecision === "APPROVED") {
+        signal("approvable", "approved");
+      } else if (clear && copilotApproves(node) && (maintainer || agreed)) {
+        signal(
+          "approvable",
+          maintainer ? "Copilot, maintainer" : "Copilot, agreed work",
+        );
+      } else if (clear) {
+        signal("reviewable", maintainer ? "maintainer" : null);
+      }
+    }
+
     if (yours) {
       if (node.reviewDecision === "CHANGES_REQUESTED")
         signal("changes-requested");
@@ -391,8 +503,6 @@ export const read = (
 
       if (unresolved > 0) signal("unresolved", String(unresolved));
 
-      const checks = lastCommit?.statusCheckRollup?.state;
-
       if (checks === "FAILURE" || checks === "ERROR") signal("failing-checks");
 
       if (node.mergeable === "CONFLICTING") signal("conflicts");
@@ -404,10 +514,6 @@ export const read = (
       // leaves it waiting on a maintainer instead.
       const reviewWaiting = node.reviewRequests.nodes.some(
         (request) => request !== null,
-      );
-
-      const canMerge = ["ADMIN", "MAINTAIN", "WRITE"].includes(
-        node.repository.viewerPermission ?? "",
       );
 
       if (
@@ -442,10 +548,10 @@ export const read = (
       activityAt,
       updatedAt: time(node.updatedAt),
       signals,
-      labels: (node.labels?.nodes ?? []).flatMap((label) =>
-        label === null ? [] : [label.name],
-      ),
+      labels,
       notification: null,
+      crossover: false,
+      priority: priorityOf(labels, priorityLabels),
     },
     base,
   };
@@ -760,6 +866,9 @@ export const attention = Effect.fnUntraced(function* () {
 
   const since = new Date(now - staleDays * day).toISOString().slice(0, 10);
 
+  const priorityLabels = settings?.priorityLabels ?? [];
+
+  // Review searches go last, so whatever another search found stays as it is
   const searches = [
     { q: "is:open involves:@me archived:false", reviews: false },
     { q: "is:open is:pr review-requested:@me archived:false", reviews: true },
@@ -771,7 +880,15 @@ export const attention = Effect.fnUntraced(function* () {
       q: q.replaceAll("{since}", since),
       reviews: false,
     })),
-  ];
+  ].map((search) => ({ ...search, reviewOnly: false }));
+
+  searches.push(
+    ...(settings?.reviewSearches ?? []).map((q) => ({
+      q: q.replaceAll("{since}", since),
+      reviews: false,
+      reviewOnly: true,
+    })),
+  );
 
   let complete = true;
   const found = new Map<string, Read>();
@@ -820,7 +937,20 @@ export const attention = Effect.fnUntraced(function* () {
         (earlier?.item.signals.some((s) => s.kind === "review-requested") ??
           false);
 
-      found.set(node.url, read(node, login, reviews, teams));
+      const entry = read(node, login, reviews, teams, priorityLabels);
+
+      // A review search only brings in what's in the review queue, so a busy
+      // repository's other pull requests don't fill Watching
+      if (
+        search.reviewOnly &&
+        earlier === undefined &&
+        !entry.item.signals.some(
+          (s) => s.kind === "approvable" || s.kind === "reviewable",
+        )
+      )
+        continue;
+
+      found.set(node.url, entry);
       nodesRead.set(node.url, node);
     }
   }
@@ -970,6 +1100,8 @@ export const attention = Effect.fnUntraced(function* () {
         signals: extra,
         labels: [],
         notification,
+        crossover: false,
+        priority: null,
       },
       base: null,
     });

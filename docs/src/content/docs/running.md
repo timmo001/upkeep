@@ -1769,6 +1769,15 @@ server, which sorts each item into a section by its signals, with no model:
   request counts only while it's still asked of you or a team of yours, and
   not when it's one of more than 10 asked at once, such as every code owner
   on a pull request opened against the wrong branch.
+- **Ready to approve:** someone else's pull request you can merge that only
+  needs your approval. It's clear to review (its checks pass, with no
+  conflicts, no changes asked for and no thread open on the current code)
+  and either approved, or Copilot's review of its latest commit says
+  Approval recommended with no open issues while its author is a maintainer
+  or it closes an issue. Bots' pull requests are left to their automation.
+- **Needs your review:** the rest of those that are clear to review. Both
+  sections put items with the first of `priorityLabels` first, and Ready to
+  approve puts approvals ahead of Copilot's recommendations.
 - **Blocked:** your own, with failing checks, conflicts, or an Upkeep finding
   for its repository. A base branch that moved under its files shows as a
   signal, but doesn't block on its own.
@@ -1832,7 +1841,10 @@ folds down to its heading, remembered in that browser.
 
 The `attention` section of the worker's config file sets the rest. `searches`
 are extra GitHub searches, with `{since}` replaced by the date `staleDays`
-ago. Items on a `work` site count as work, `exclude` sites are left out, and
+ago. `reviewSearches` work the same way, but a pull request they find joins
+only when it's ready to approve or needs your review, so a busy repository's
+other pull requests stay out. `priorityLabels` put the review queue's items
+with the first of them they carry first. Items on a `work` site count as work, `exclude` sites are left out, and
 so are items carrying one of `ignoreLabels`. `workTime.command` prints
 `{ "work": true }` during work time, so the page opens on Work or Personal to
 match, or All without it. `agent` is the OpenCode model the context job runs
@@ -1855,6 +1867,8 @@ checkout an agent from the Attention page would start in:
 {
   "attention": {
     "searches": ["org:some-org is:pr is:open updated:>={since}"],
+    "reviewSearches": ["repo:some-org/app is:pr is:open draft:false"],
+    "priorityLabels": ["Frontend", "Design"],
     "work": ["github.com/some-org", "*.example.com"],
     "exclude": ["github.com/owner/name"],
     "ignoreLabels": ["wontfix"],

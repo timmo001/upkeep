@@ -84,6 +84,17 @@ const Attention = Schema.Struct({
    */
   searches: Schema.optionalKey(Schema.Array(Schema.String)),
   /**
+   * GitHub searches whose pull requests join only when they're in the review
+   * queue, ready to approve or needing your review, such as every open one
+   * on a busy repository. `{since}` works as in `searches`.
+   */
+  reviewSearches: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * Labels whose items come first in the review queue, most important
+   * first, matched without regard to case.
+   */
+  priorityLabels: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
    * Sites whose items are work rather than personal, such as
    * `github.com/some-org` or `*.example.com`.
    */

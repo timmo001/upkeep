@@ -1,6 +1,6 @@
 /** How the attention job reads GitHub's signals from what it finds. */
 import { expect, test } from "bun:test";
-import { requestFor } from "./attention";
+import { type Pull, priorityOf, read, requestFor } from "./attention";
 
 const asked = (
   ...reviewers: ReadonlyArray<{ login?: string; combinedSlug?: string }>
@@ -45,4 +45,161 @@ test("a review asked of a team of yours is yours", () => {
 test("a search's word counts without your teams, unless it's a mass request", () => {
   expect(requestFor(asked(...others(3)), "you", noTeams, true)).toBe("you");
   expect(requestFor(asked(...others(30)), "you", noTeams, true)).toBe("mass");
+});
+
+const head = "20ed7f935f336abfa5b493201c7a60f4fe50d6dd";
+
+// Copilot's overviews as it writes them, cut down
+const approveNoIssues = `<!-- ccr-overview-v2 -->
+
+### 🟢 Approval recommended
+
+The image collection management changes have no active review issues.
+
+**No open issues** 🎉
+
+<sub>Review effort: Balanced</sub>`;
+
+const approveOneIssue = `<!-- ccr-overview-v2 -->
+
+### 🟢 Approval recommended
+
+No active review issues are reported for the change.
+
+<details open>
+<summary><strong>1 open issue</strong></summary>
+
+- [Exclude empty histories from area calculation](https://github.com/o/r/pull/1#discussion_r1)
+</details>`;
+
+const closerLook = `<!-- ccr-overview-v2 -->
+
+### 🔵 Needs a closer look
+
+**No open issues** 🎉`;
+
+const pull = (fields: Partial<Pull> = {}): Pull => ({
+  __typename: "PullRequest",
+  url: "https://github.com/octo/app/pull/7",
+  number: 7,
+  title: "Add a thing",
+  createdAt: "2026-12-01T00:00:00Z",
+  updatedAt: "2026-12-02T00:00:00Z",
+  author: { __typename: "User", login: "someone" },
+  repository: { nameWithOwner: "octo/app", viewerPermission: "WRITE" },
+  comments: { nodes: [] },
+  participants: { nodes: [] },
+  labels: { nodes: [{ name: "Dashboards" }] },
+  isDraft: false,
+  mergeable: "MERGEABLE",
+  reviewDecision: "REVIEW_REQUIRED",
+  authorAssociation: "MEMBER",
+  headRefOid: head,
+  copilotReview: { nodes: [{ body: approveNoIssues, commit: { oid: head } }] },
+  baseRefName: "dev",
+  closingIssuesReferences: { nodes: [] },
+  commits: {
+    nodes: [
+      {
+        commit: {
+          committedDate: "2026-12-02T00:00:00Z",
+          statusCheckRollup: { state: "SUCCESS" },
+        },
+      },
+    ],
+  },
+  reviewRequests: { totalCount: 0, nodes: [] },
+  reviewThreads: { nodes: [] },
+  latestReviews: { nodes: [] },
+  ...fields,
+});
+
+const queue = (node: Pull) =>
+  read(node, "you", false, noTeams).item.signals.filter(
+    (signal) => signal.kind === "approvable" || signal.kind === "reviewable",
+  );
+
+test("Copilot's approval with no open issues on a maintainer's latest commit is ready to approve", () => {
+  expect(queue(pull())).toEqual([
+    { kind: "approvable", detail: "Copilot, maintainer" },
+  ]);
+});
+
+test("Copilot's approval counts for agreed work from a contributor, but not without it", () => {
+  const contributor = pull({ authorAssociation: "CONTRIBUTOR" });
+
+  expect(queue(contributor)).toEqual([{ kind: "reviewable", detail: null }]);
+  expect(
+    queue({
+      ...contributor,
+      closingIssuesReferences: {
+        nodes: [{ url: "https://github.com/octo/app/issues/1" }],
+      },
+    }),
+  ).toEqual([{ kind: "approvable", detail: "Copilot, agreed work" }]);
+});
+
+test("Copilot's approval with an open issue, on an older commit, or a closer look isn't enough", () => {
+  for (const copilotReview of [
+    { nodes: [{ body: approveOneIssue, commit: { oid: head } }] },
+    { nodes: [{ body: approveNoIssues, commit: { oid: "older" } }] },
+    { nodes: [{ body: closerLook, commit: { oid: head } }] },
+    { nodes: [] },
+  ]) {
+    expect(queue(pull({ copilotReview }))).toEqual([
+      { kind: "reviewable", detail: "maintainer" },
+    ]);
+  }
+});
+
+test("a maintainer's approval is ready to approve whatever Copilot said", () => {
+  expect(
+    queue(pull({ reviewDecision: "APPROVED", copilotReview: { nodes: [] } })),
+  ).toEqual([{ kind: "approvable", detail: "approved" }]);
+});
+
+test("an open thread keeps it out of the queue, an outdated one doesn't", () => {
+  const thread = (isOutdated: boolean) => ({
+    nodes: [
+      {
+        isResolved: false,
+        isOutdated,
+        comments: { nodes: [{ author: null }] },
+      },
+    ],
+  });
+
+  expect(queue(pull({ reviewThreads: thread(true) }))).toHaveLength(1);
+  expect(queue(pull({ reviewThreads: thread(false) }))).toEqual([]);
+});
+
+test("pending checks, no right to merge, a draft or a bot keep it out of the queue", () => {
+  const pending = {
+    nodes: [
+      {
+        commit: {
+          committedDate: "2026-12-02T00:00:00Z",
+          statusCheckRollup: { state: "PENDING" },
+        },
+      },
+    ],
+  };
+
+  for (const node of [
+    pull({ commits: pending }),
+    pull({
+      repository: { nameWithOwner: "octo/app", viewerPermission: "READ" },
+    }),
+    pull({ isDraft: true }),
+    pull({ author: { __typename: "Bot", login: "renovate" } }),
+  ]) {
+    expect(queue(node)).toEqual([]);
+  }
+});
+
+test("priority is the place of the first priority label an item carries", () => {
+  const labels = ["Marketplace", "AI", "Agents", "Dashboards"];
+
+  expect(priorityOf(["dashboards", "ai"], labels)).toBe(1);
+  expect(priorityOf(["Bug"], labels)).toBeNull();
 });

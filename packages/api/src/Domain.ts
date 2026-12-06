@@ -2303,6 +2303,17 @@ export const SignalKind = Schema.Literals([
   "draft",
   /** Its notification is unread. */
   "unread",
+  /**
+   * Someone else's pull request you can merge that only needs your approval:
+   * clear to review, and approved, or recommended by Copilot on its latest
+   * commit when its author is a maintainer or it closes an issue.
+   */
+  "approvable",
+  /**
+   * Someone else's pull request you can merge that's clear to review: its
+   * checks pass, with no conflicts, no changes asked for and no open threads.
+   */
+  "reviewable",
 ]);
 
 export type SignalKind = typeof SignalKind.Type;
@@ -2323,6 +2334,8 @@ export const signalLabel = (kind: SignalKind) =>
     ready: "ready to merge",
     draft: "draft",
     unread: "unread",
+    approvable: "ready to approve",
+    reviewable: "needs review",
   })[kind];
 
 export const Signal = Schema.Struct({
@@ -2361,6 +2374,10 @@ export const statusOf = (labels: ReadonlyArray<string>) =>
 /** Where an item sits on the Attention page, from its signals and age. */
 export const AttentionSection = Schema.Literals([
   "needs-you",
+  /** Someone else's pull request that only needs your approval. */
+  "approve",
+  /** Someone else's pull request that's clear for you to review. */
+  "review",
   "blocked",
   "stale",
   "waiting",
@@ -2397,6 +2414,20 @@ export const AttentionFound = Schema.Struct({
   yours: Schema.Boolean,
   /** Work rather than personal, from the worker's site patterns. */
   work: Schema.Boolean,
+  /**
+   * Personal work that touches work, such as an integration you maintain in
+   * a work project: shown under Personal, and folded away under Work.
+   */
+  crossover: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(false)),
+  ),
+  /**
+   * Where it comes in the review queue: the place in the worker's priority
+   * labels of the first it carries, or null with none.
+   */
+  priority: Schema.NullOr(Schema.Int).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
   /** The person Upkeep works for acted on it last. */
   youActedLast: Schema.Boolean,
   /** Someone other than its author, and not a bot, has taken part. */

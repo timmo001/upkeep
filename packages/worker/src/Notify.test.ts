@@ -80,6 +80,8 @@ const item = (
   author: "someone",
   yours: false,
   work: false,
+  crossover: false,
+  priority: null,
   youActedLast: false,
   involved: true,
   activityAt: 1,

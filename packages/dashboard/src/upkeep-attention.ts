@@ -162,6 +162,18 @@ const sections: ReadonlyArray<{
       "Reviews asked of you, changes requested, replies, mentions, and yours ready to merge",
   },
   {
+    id: "approve",
+    heading: "Ready to approve",
+    description:
+      "Others' pull requests you can merge, approved or recommended by Copilot from a maintainer or for agreed work, with checks passing and nothing open",
+  },
+  {
+    id: "review",
+    heading: "Needs your review",
+    description:
+      "Others' pull requests you can merge that are clear to review: checks passing, no conflicts and no open threads",
+  },
+  {
     id: "blocked",
     heading: "Blocked",
     description:
@@ -213,6 +225,8 @@ const tones: Record<Domain.SignalKind, string> = {
   ready: "success",
   draft: "neutral",
   unread: "info",
+  approvable: "success",
+  reviewable: "accent",
 };
 
 const kindIcons: Record<Domain.AttentionKind, string> = {
@@ -253,6 +267,8 @@ const isFocus = (value: string): value is Domain.AttentionFocus =>
 /** Sections from most to least urgent, which a group takes the first of. */
 const urgency: ReadonlyArray<Domain.AttentionSection> = [
   "needs-you",
+  "approve",
+  "review",
   "blocked",
   "stale",
   "waiting",
@@ -350,14 +366,35 @@ const statusRank = (item: Domain.AttentionItem) => {
     : Domain.statusLabels.indexOf(status);
 };
 
+/** Where an item comes by its priority label, those without one last. */
+const priorityRank = (item: Domain.AttentionItem) =>
+  item.priority ?? Number.MAX_SAFE_INTEGER;
+
+/** A maintainer's approval ahead of Copilot's recommendation alone. */
+const approvedRank = (item: Domain.AttentionItem) =>
+  item.signals.some(
+    (signal) => signal.kind === "approvable" && signal.detail === "approved",
+  )
+    ? 0
+    : 1;
+
 /**
  * Most recent first, except stale items, which show the longest quiet first,
- * and the backlog, which goes by status label first.
+ * the backlog, which goes by status label first, and the review queue, which
+ * goes by priority label, then approvals ahead of Copilot's recommendations.
  */
 const order =
   (section: Domain.AttentionSection) =>
   (a: Domain.AttentionItem, b: Domain.AttentionItem) => {
     if (section === "stale") return a.activityAt - b.activityAt;
+
+    if (section === "approve" || section === "review") {
+      return (
+        priorityRank(a) - priorityRank(b) ||
+        approvedRank(a) - approvedRank(b) ||
+        b.activityAt - a.activityAt
+      );
+    }
 
     if (section === "backlog") {
       return statusRank(a) - statusRank(b) || b.activityAt - a.activityAt;

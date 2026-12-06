@@ -36,7 +36,9 @@ const blocking: ReadonlySet<Domain.SignalKind> = new Set([
  * Future is. The Blocked label means waiting on something else, so unlike
  * failing checks it has nothing for you to fix. Your own pull request that's
  * ready to merge, which takes an approval or nobody else asked to review, and
- * your right to merge it, needs you to merge it rather than waiting.
+ * your right to merge it, needs you to merge it rather than waiting. Someone
+ * else's that you can merge is in the review queue when it's clear to review:
+ * ready to approve, or needing your review.
  */
 export const sectionOf = (
   item: Pick<
@@ -65,7 +67,13 @@ export const sectionOf = (
   if (item.yours && [...kinds].some((kind) => blocking.has(kind)))
     return "blocked";
 
-  if (!item.yours) return "watching";
+  if (!item.yours) {
+    if (kinds.has("approvable")) return "approve";
+
+    if (kinds.has("reviewable")) return "review";
+
+    return "watching";
+  }
 
   if (
     status === "blocked" ||

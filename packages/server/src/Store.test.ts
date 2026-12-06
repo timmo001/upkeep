@@ -48,6 +48,8 @@ const found = (
   author: "timmo001",
   yours: true,
   work: false,
+  crossover: false,
+  priority: null,
   youActedLast: true,
   // An issue nobody else joined, so only its labels keep it out of the backlog
   involved: issue === undefined,
