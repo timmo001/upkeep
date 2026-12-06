@@ -3269,11 +3269,15 @@ const dashboard = (options: { readonly ingress: boolean }) =>
       return Effect.succeed(acceptsGzip(request) ? file.gzipped : file.plain);
     }
 
-    if (
-      path === "api" ||
-      path.startsWith("api/") ||
-      (path.includes(".") && path !== "index.html")
-    ) {
+    // A missing file is a 404, but only where files are: at the top, where
+    // the build puts its scripts and styles, and under icons/. A page's path
+    // can have a dot in it, such as a repository named like a domain
+    const looksLikeFile =
+      path.includes(".") &&
+      path !== "index.html" &&
+      (!path.includes("/") || path.startsWith("icons/"));
+
+    if (path === "api" || path.startsWith("api/") || looksLikeFile) {
       return Effect.succeed(notFound);
     }
 
