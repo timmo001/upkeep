@@ -258,6 +258,12 @@ export const icon = (path: string) =>
     ${svg`<path d=${path}></path>`}
   </svg>`;
 
+/** One of GitHub's Octicons, from `octicons.ts`, on its own 16 pixel grid. */
+export const octicon = (paths: ReadonlyArray<string>) =>
+  html`<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+    ${paths.map((path) => svg`<path d=${path}></path>`)}
+  </svg>`;
+
 /**
  * A link that leaves the dashboard: it opens in a new tab, with an icon
  * saying so.

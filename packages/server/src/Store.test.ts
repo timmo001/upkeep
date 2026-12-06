@@ -50,6 +50,7 @@ const found = (
   work: false,
   crossover: false,
   priority: null,
+  github: null,
   youActedLast: true,
   // An issue nobody else joined, so only its labels keep it out of the backlog
   involved: issue === undefined,

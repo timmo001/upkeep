@@ -33,7 +33,6 @@ import {
   phArchive,
   phArrowClockwise,
   phArrowsLeftRight,
-  phBell,
   phBookBookmark,
   phBriefcase,
   phChatCircle,
@@ -47,10 +46,8 @@ import {
   phFolder,
   phFolderMinus,
   phFolderPlus,
-  phGitPullRequest,
   phPencilSimple,
   phPushPin,
-  phRecord,
   phRobot,
   phRocketLaunch,
   phSquaresFour,
@@ -66,10 +63,21 @@ import {
   externalLink,
   icon,
   shared,
+  octicon,
   time,
   view,
   written,
 } from "./ui.ts";
+import {
+  octBell,
+  octCheck,
+  octComment,
+  octDotFill,
+  octIssueOpened,
+  octPullRequest,
+  octPullRequestDraft,
+  octX,
+} from "./octicons.ts";
 import { type CellContent, type CellSize, cell } from "./upkeep-cell.ts";
 import {
   addWait,
@@ -236,12 +244,6 @@ const tones: Record<Domain.SignalKind, string> = {
   unread: "info",
   approvable: "success",
   reviewable: "accent",
-};
-
-const kindIcons: Record<Domain.AttentionKind, string> = {
-  pull: phGitPullRequest,
-  issue: phRecord,
-  notification: phBell,
 };
 
 const focuses: ReadonlyArray<{
@@ -425,29 +427,46 @@ const order =
     return b.activityAt - a.activityAt;
   };
 
-/** The shared type labels worth a chip, as they match without case. */
-const typeLabels: ReadonlySet<string> = new Set([
-  "bug",
-  "bug fix",
-  "feature",
-  "enhancement",
-  "refactor",
-  "performance",
-  "breaking change",
-  "security",
+/** GitHub's grey for a label it has no colour for. */
+const plainLabel = "ededed";
+
+/**
+ * A label's colours as GitHub draws them: its own colour as the fill on a
+ * light theme, with dark or white text to read on it, and a tint with a
+ * lighter text on a dark one.
+ */
+const labelStyle = (color: string) => {
+  const hex = /^[0-9a-f]{6}$/i.test(color) ? color : plainLabel;
+
+  const [r = 0, g = 0, b = 0] = [0, 2, 4].map((at) =>
+    Number.parseInt(hex.slice(at, at + 2), 16),
+  );
+
+  const light = (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.6;
+
+  return `--label: #${hex}; --label-ink: ${light ? "#1f2328" : "#ffffff"}`;
+};
+
+/** GitHub's word for a pull request's review decision. */
+const reviewWords = new Map([
+  ["APPROVED", "Approved"],
+  ["CHANGES_REQUESTED", "Changes requested"],
+  ["REVIEW_REQUIRED", "Review required"],
 ]);
 
-/** How each status label's chip reads at a glance. */
-const statusTones: Record<Domain.StatusLabel, string> = {
-  "needs decision": "accent",
-  blocked: "danger",
-  "in progress": "warning",
-  ready: "success",
-  planned: "neutral",
-  "needs research": "neutral",
-  "on hold": "neutral",
-  future: "neutral",
+/** Whether a pull request's checks passed, failed or are still going. */
+const checksTone = (state: string) => {
+  if (state === "SUCCESS") return "pass";
+
+  return state === "FAILURE" || state === "ERROR" ? "fail" : "pending";
 };
+
+/** The icon beside a pull request's checks, by how they went. */
+const checksIcons = {
+  pass: octCheck,
+  fail: octX,
+  pending: octDotFill,
+} as const;
 
 /** What an agent starts on: an item, by its URL, or a group. */
 type About = { readonly url: string } | { readonly group: string };
@@ -483,24 +502,120 @@ export class UpkeepAttention extends LitElement {
         list-style: none;
       }
 
+      /* Rows read like GitHub's pull request and issue lists: its state
+         icon, the title, a line of who and when, then the labels, with the
+         comment count at the end */
       .items li {
         display: grid;
-        grid-template-columns: auto 1fr;
-        gap: var(--gw-space-1) var(--gw-space-3);
-        padding: var(--gw-space-3) 0;
+        grid-template-columns: auto 1fr auto;
+        gap: var(--gw-space-1) var(--gw-space-2);
+        padding: var(--gw-space-2) 0;
       }
 
       .items li + li {
-        border-top: 1px dashed var(--gw-color-border-quiet);
+        border-top: 1px solid var(--gw-color-border-quiet);
       }
 
-      .items li > .icon {
+      .state {
+        display: inline-flex;
         margin-top: 0.2em;
+      }
+
+      .state .icon,
+      .comments .icon,
+      .checks .icon {
+        width: 16px;
+        height: 16px;
+      }
+
+      /* GitHub's own colours, as its light and dark themes draw them */
+      .state.open {
+        color: light-dark(#1a7f37, #3fb950);
+      }
+
+      .state.draft {
+        color: light-dark(#59636e, #9198a1);
+      }
+
+      .state.notification {
         color: var(--gw-color-text-secondary);
       }
 
-      .title {
-        font-weight: var(--gw-font-weight-strong);
+      .row-title {
+        color: var(--gw-color-text-strong);
+        font-weight: 600;
+        text-decoration: none;
+        overflow-wrap: anywhere;
+      }
+
+      .row-title:hover,
+      .row-title:focus-visible {
+        color: light-dark(#0969da, #4493f8);
+        text-decoration: underline;
+      }
+
+      .meta .avatar {
+        width: 16px;
+        height: 16px;
+        border-radius: 50%;
+        vertical-align: text-bottom;
+      }
+
+      .checks {
+        display: inline-flex;
+        gap: 2px;
+        align-items: center;
+      }
+
+      .checks.pass {
+        color: light-dark(#1a7f37, #3fb950);
+      }
+
+      .checks.fail {
+        color: light-dark(#d1242f, #f85149);
+      }
+
+      .checks.pending {
+        color: light-dark(#9a6700, #d29922);
+      }
+
+      .tags {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-1);
+        align-items: center;
+      }
+
+      .label {
+        padding: 0 7px;
+        border: 1px solid
+          light-dark(
+            transparent,
+            color-mix(in srgb, var(--label) 30%, transparent)
+          );
+        border-radius: 2em;
+        background: light-dark(
+          var(--label),
+          color-mix(in srgb, var(--label) 18%, transparent)
+        );
+        color: light-dark(
+          var(--label-ink),
+          color-mix(in oklab, var(--label) 70%, white)
+        );
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 18px;
+        white-space: nowrap;
+      }
+
+      .comments {
+        display: inline-flex;
+        gap: var(--gw-space-1);
+        align-items: center;
+        align-self: start;
+        margin-top: 0.2em;
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-s);
       }
 
       /* The unreleased changes' row links cover their rows, which only a
@@ -523,7 +638,7 @@ export class UpkeepAttention extends LitElement {
       .meta {
         display: flex;
         flex-wrap: wrap;
-        gap: var(--gw-space-2);
+        gap: var(--gw-space-1);
         align-items: center;
       }
 
@@ -1307,35 +1422,104 @@ export class UpkeepAttention extends LitElement {
     </gw-section>`;
   }
 
-  /** Its status and type labels, then what GitHub says about it. */
+  /** Its labels as GitHub draws them, in their own colours. */
+  #labels(item: Domain.AttentionItem) {
+    return item.labels.map(
+      (label) =>
+        html`<span
+          class="label"
+          style=${labelStyle(item.github?.labelColors[label] ?? plainLabel)}
+          >${label}</span
+        >`,
+    );
+  }
+
+  /** What Upkeep makes of it, beside GitHub's own labels. */
   #signals(item: Domain.AttentionItem) {
-    const status = Domain.statusOf(item.labels);
+    return item.signals.map(
+      (signal) =>
+        html`<gw-chip size="xs" tone=${tones[signal.kind]}
+          >${Domain.signalLabel(signal.kind)}${
+            signal.detail === null ? nothing : html` (${signal.detail})`
+          }</gw-chip
+        >`,
+    );
+  }
 
-    const labels = item.labels.filter((label) => {
-      const name = label.toLowerCase();
+  /**
+   * The line under the title, as GitHub's lists write it: where it is, who
+   * opened it and when, when it was updated, and for a pull request its
+   * review and checks.
+   */
+  #meta(item: Domain.AttentionItem) {
+    const { github } = item;
+    const where = `${item.repo}${item.number === null ? "" : `#${item.number}`}`;
 
-      return name === status || typeLabels.has(name);
-    });
+    if (github === null) {
+      return html`<span>${where}</span><span>·</span
+        ><span>active ${time(item.activityAt)}</span>`;
+    }
 
-    return [
-      ...labels.map((label) => {
-        const name = label.toLowerCase();
+    const review =
+      github.review === null ? undefined : reviewWords.get(github.review);
 
-        return html`<gw-chip
-          size="xs"
-          tone=${name === status && status !== null ? statusTones[status] : "neutral"}
-          >${label}</gw-chip
-        >`;
-      }),
-      ...item.signals.map(
-        (signal) =>
-          html`<gw-chip size="xs" tone=${tones[signal.kind]}
-            >${Domain.signalLabel(signal.kind)}${
-              signal.detail === null ? nothing : html` (${signal.detail})`
-            }</gw-chip
-          >`,
-      ),
+    const parts = [
+      html`${where}`,
+      item.author === null
+        ? html`opened ${time(github.createdAt)}`
+        : html`${
+            github.avatar === null
+              ? nothing
+              : html`<img
+                  class="avatar"
+                  src=${github.avatar}
+                  alt=""
+                  width="16"
+                  height="16"
+                  loading="lazy"
+                />`
+          }
+          ${item.author} opened ${time(github.createdAt)}`,
+      html`Updated ${time(item.updatedAt)}`,
+      ...(review === undefined ? [] : [html`${review}`]),
+      ...(github.checks === null || github.checks.total === 0
+        ? []
+        : [
+            html`<span class="checks ${checksTone(github.checks.state)}"
+              >${octicon(checksIcons[checksTone(github.checks.state)])}
+              ${github.checks.passed}/${github.checks.total}</span
+            >`,
+          ]),
     ];
+
+    return parts.flatMap((part, index) =>
+      index === 0
+        ? [html`<span>${part}</span>`]
+        : [html`<span>·</span>`, html`<span>${part}</span>`],
+    );
+  }
+
+  /** The state icon GitHub shows for it, in GitHub's colour. */
+  #state(item: Domain.AttentionItem) {
+    if (item.kind === "notification") {
+      return html`<span class="state notification">${octicon(octBell)}</span>`;
+    }
+
+    if (item.kind === "issue") {
+      return html`<span class="state open" title="Open issue"
+        >${octicon(octIssueOpened)}</span
+      >`;
+    }
+
+    const draft = item.signals.some((signal) => signal.kind === "draft");
+
+    return draft
+      ? html`<span class="state draft" title="Draft pull request"
+          >${octicon(octPullRequestDraft)}</span
+        >`
+      : html`<span class="state open" title="Open pull request"
+          >${octicon(octPullRequest)}</span
+        >`;
   }
 
   /**
@@ -1349,29 +1533,39 @@ export class UpkeepAttention extends LitElement {
           each.items.some((link) => link.url === item.url && !link.suggested),
         );
 
+    const comments = item.github?.comments ?? 0;
+
     return html`<li>
-      ${icon(kindIcons[item.kind])}
+      ${this.#state(item)}
       <div class="body">
-        <span class="title">${externalLink(item.url, item.title)}</span>
-        <div class="meta">
-          <span
-            >${item.repo}${item.number === null ? "" : `#${item.number}`}</span
-          >
-          ${
-            item.yours || item.author === null
-              ? nothing
-              : html`<span>by ${item.author}</span>`
-          }
-          <span>active ${time(item.activityAt)}</span>
-          ${
-            group === undefined
-              ? nothing
-              : html`<gw-chip size="xs" tone="neutral" title="In this group"
-                  >${icon(phFolder)} ${group.name}</gw-chip
-                >`
-          }
-          ${this.#signals(item)}
-        </div>
+        <a
+          class="row-title"
+          href=${item.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          >${item.title}</a
+        >
+        <div class="meta">${this.#meta(item)}</div>
+        ${
+          item.labels.length === 0 &&
+          item.signals.length === 0 &&
+          group === undefined
+            ? nothing
+            : html`<div class="tags">
+                ${this.#labels(item)}
+                ${
+                  group === undefined
+                    ? nothing
+                    : html`<gw-chip
+                        size="xs"
+                        tone="neutral"
+                        title="In this group"
+                        >${icon(phFolder)} ${group.name}</gw-chip
+                      >`
+                }
+                ${this.#signals(item)}
+              </div>`
+        }
         ${this.#context(item)} ${this.#startStatus({ url: item.url })}
         <div class="actions">
           ${
@@ -1406,6 +1600,15 @@ export class UpkeepAttention extends LitElement {
           ${this.#startMenu({ url: item.url })}
         </div>
       </div>
+      ${
+        comments === 0
+          ? html`<span></span>`
+          : html`<span
+              class="comments"
+              title=${`${comments} comment${comments === 1 ? "" : "s"}`}
+              >${octicon(octComment)} ${comments}</span
+            >`
+      }
     </li>`;
   }
 

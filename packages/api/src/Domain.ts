@@ -2406,6 +2406,33 @@ export interface AttentionNotification extends Schema.Schema.Type<
   typeof AttentionNotification
 > {}
 
+/**
+ * What GitHub's own lists show of a pull request or issue, for a row that
+ * reads like them: when it opened, its author's avatar, its comments, its
+ * labels' colours, and for a pull request its review and checks.
+ */
+export const AttentionGitHub = Schema.Struct({
+  createdAt: Schema.Finite,
+  avatar: Schema.NullOr(Schema.String),
+  comments: Schema.Int,
+  /** Each label's colour as GitHub keeps it, six hex digits, by name. */
+  labelColors: Schema.Record(Schema.String, Schema.String),
+  /** GitHub's review decision, such as `APPROVED` or `REVIEW_REQUIRED`. */
+  review: Schema.NullOr(Schema.String),
+  /** The head commit's checks: those that passed, of how many, and overall. */
+  checks: Schema.NullOr(
+    Schema.Struct({
+      state: Schema.String,
+      passed: Schema.Int,
+      total: Schema.Int,
+    }),
+  ),
+});
+
+export interface AttentionGitHub extends Schema.Schema.Type<
+  typeof AttentionGitHub
+> {}
+
 /** One pull request, issue or notification, as a worker found it. */
 export const AttentionFound = Schema.Struct({
   /** Its page on GitHub, which it's known by. */
@@ -2431,6 +2458,10 @@ export const AttentionFound = Schema.Struct({
    * labels of the first it carries, or null with none.
    */
   priority: Schema.NullOr(Schema.Int).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+  /** What GitHub's lists show of it; null for a notification. */
+  github: Schema.NullOr(AttentionGitHub).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
   /** The person Upkeep works for acted on it last. */

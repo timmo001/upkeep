@@ -34,7 +34,11 @@ const pageSize = 25;
 const maxBaseChecks = 30;
 
 const Author = Schema.NullOr(
-  Schema.Struct({ __typename: Schema.String, login: Schema.String }),
+  Schema.Struct({
+    __typename: Schema.String,
+    login: Schema.String,
+    avatarUrl: Schema.optionalKey(Schema.String),
+  }),
 );
 
 const Event = Schema.Struct({ author: Author, createdAt: Schema.String });
@@ -55,18 +59,31 @@ const Common = {
     nameWithOwner: Schema.String,
     viewerPermission: Schema.NullOr(Schema.String),
   }),
-  comments: Schema.Struct({ nodes: Schema.Array(Schema.NullOr(Event)) }),
+  comments: Schema.Struct({
+    totalCount: Schema.optionalKey(Schema.Int),
+    nodes: Schema.Array(Schema.NullOr(Event)),
+  }),
   participants: Schema.Struct({
     nodes: Schema.Array(Schema.NullOr(Schema.Struct({ login: Schema.String }))),
   }),
   labels: Schema.NullOr(
     Schema.Struct({
       nodes: Schema.Array(
-        Schema.NullOr(Schema.Struct({ name: Schema.String })),
+        Schema.NullOr(
+          Schema.Struct({
+            name: Schema.String,
+            color: Schema.optionalKey(Schema.String),
+          }),
+        ),
       ),
     }),
   ),
 };
+
+/** How many of the head commit's checks ended in each state. */
+const Counts = Schema.Array(
+  Schema.Struct({ state: Schema.String, count: Schema.Int }),
+);
 
 /** Who a pull request's review is asked of now: people, or teams by `org/slug`. */
 const ReviewRequests = Schema.Struct({
@@ -125,7 +142,16 @@ const Pull = Schema.Struct({
           commit: Schema.Struct({
             committedDate: Schema.String,
             statusCheckRollup: Schema.NullOr(
-              Schema.Struct({ state: Schema.String }),
+              Schema.Struct({
+                state: Schema.String,
+                contexts: Schema.optionalKey(
+                  Schema.Struct({
+                    totalCount: Schema.Int,
+                    checkRunCountsByState: Schema.NullOr(Counts),
+                    statusContextCountsByState: Schema.NullOr(Counts),
+                  }),
+                ),
+              }),
             ),
           }),
         }),
@@ -177,11 +203,11 @@ export type Issue = typeof Issue.Type;
 
 const common = `
   url number title createdAt updatedAt
-  author { __typename login }
+  author { __typename login avatarUrl(size: 40) }
   repository { nameWithOwner viewerPermission }
-  comments(last: 1) { nodes { author { __typename login } createdAt } }
+  comments(last: 1) { totalCount nodes { author { __typename login } createdAt } }
   participants(first: 10) { nodes { login } }
-  labels(first: 20) { nodes { name } }
+  labels(first: 20) { nodes { name color } }
 `;
 
 const document = `
@@ -199,7 +225,19 @@ const document = `
           }
           closingIssuesReferences(first: 10) { nodes { url } }
           commits(last: 1) {
-            nodes { commit { committedDate statusCheckRollup { state } } }
+            nodes {
+              commit {
+                committedDate
+                statusCheckRollup {
+                  state
+                  contexts(first: 0) {
+                    totalCount
+                    checkRunCountsByState { state count }
+                    statusContextCountsByState { state count }
+                  }
+                }
+              }
+            }
           }
           reviewRequests(first: 20) { ${reviewRequestFields} }
           reviewThreads(first: 50) {
@@ -357,6 +395,46 @@ export const priorityOf = (
   );
 
   return index === -1 ? null : index;
+};
+
+/** Check runs and statuses that count as passed, as GitHub tallies them. */
+const passed = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+
+const passedOf = (counts: typeof Counts.Type | null | undefined) =>
+  (counts ?? [])
+    .filter((each) => passed.has(each.state))
+    .reduce((total, each) => total + each.count, 0);
+
+/** What GitHub's own lists show of a pull request or issue. */
+export const githubOf = (node: Pull | Issue): Domain.AttentionGitHub => {
+  const rollup =
+    node.__typename === "PullRequest"
+      ? (node.commits.nodes.at(-1)?.commit.statusCheckRollup ?? null)
+      : null;
+
+  const contexts = rollup?.contexts;
+
+  return {
+    createdAt: time(node.createdAt),
+    avatar: node.author?.avatarUrl ?? null,
+    comments: node.comments.totalCount ?? 0,
+    labelColors: Object.fromEntries(
+      (node.labels?.nodes ?? []).flatMap((label) =>
+        label?.color === undefined ? [] : [[label.name, label.color]],
+      ),
+    ),
+    review: node.__typename === "PullRequest" ? node.reviewDecision : null,
+    checks:
+      rollup === null || contexts === undefined
+        ? null
+        : {
+            state: rollup.state,
+            passed:
+              passedOf(contexts.checkRunCountsByState) +
+              passedOf(contexts.statusContextCountsByState),
+            total: contexts.totalCount,
+          },
+  };
 };
 
 /** What's known of an item before its notification and base are read. */
@@ -559,6 +637,7 @@ export const read = (
       notification: null,
       crossover: false,
       priority: priorityOf(labels, priorityLabels),
+      github: githubOf(node),
     },
     base,
   };
@@ -1202,6 +1281,7 @@ export const attention = Effect.fnUntraced(function* () {
         notification,
         crossover: false,
         priority: null,
+        github: null,
       },
       base: null,
     });

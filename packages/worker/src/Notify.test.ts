@@ -82,6 +82,7 @@ const item = (
   work: false,
   crossover: false,
   priority: null,
+  github: null,
   youActedLast: false,
   involved: true,
   activityAt: 1,

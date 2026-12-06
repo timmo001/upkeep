@@ -1293,6 +1293,12 @@ const migrationSteps = {
     `;
     yield* sql`ALTER TABLE attention_notes ADD COLUMN head TEXT`;
   }),
+  // What GitHub's lists show of an attention item, as JSON
+  "0066_attention_github": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE attention_items ADD COLUMN github TEXT`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1907,6 +1913,7 @@ const AttentionRow = Schema.Struct({
   notification: Schema.NullOr(
     Schema.fromJsonString(Domain.AttentionNotification),
   ),
+  github: Schema.NullOr(Schema.fromJsonString(Domain.AttentionGitHub)),
   firstSeen: Schema.Finite,
   changedAt: Schema.Finite,
   hidden: Schema.NullOr(Schema.String),
@@ -4741,12 +4748,27 @@ export class Store extends Context.Service<
             before.found.crossover === item.crossover &&
             before.found.priority === item.priority
           ) {
-            // Labels kept before workers sent them fill in quietly
+            // Labels kept before workers sent them fill in quietly, as do
+            // GitHub's details, such as a check finishing, which move nothing
             const labels = JSON.stringify(item.labels);
 
             if (JSON.stringify(before.found.labels) !== labels) {
               yield* sql`
                 UPDATE attention_items SET labels = ${labels}
+                WHERE url = ${item.url}
+              `;
+            }
+
+            const github =
+              item.github === null ? null : JSON.stringify(item.github);
+
+            if (
+              (before.found.github === null
+                ? null
+                : JSON.stringify(before.found.github)) !== github
+            ) {
+              yield* sql`
+                UPDATE attention_items SET github = ${github}
                 WHERE url = ${item.url}
               `;
             }
@@ -4770,6 +4792,7 @@ export class Store extends Context.Service<
                 item.notification === null
                   ? null
                   : JSON.stringify(item.notification),
+              github: item.github === null ? null : JSON.stringify(item.github),
               firstSeen: before?.firstSeen ?? now,
               changedAt: now,
             })}

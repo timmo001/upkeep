@@ -362,6 +362,7 @@ test("what others in a stack wait on comes first, then the priority repositories
       work: true,
       crossover: false,
       priority: null,
+      github: null,
       youActedLast: false,
       involved: true,
       activityAt: changedAt,
