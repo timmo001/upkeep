@@ -765,7 +765,7 @@ export class UpkeepAttentionItem extends LitElement {
             </div>`
       }
       ${this.#actions(item, detail)} ${this.#status(item)}
-      ${this.#lastLine(item)}
+      ${this.#doneLines(item)}
     </gw-stack>`;
   }
 
@@ -777,7 +777,7 @@ export class UpkeepAttentionItem extends LitElement {
    */
   #actions(item: Domain.AttentionItem, detail: Domain.AttentionDetail | null) {
     const pull = item.kind === "pull";
-    const approving = this.#approving?.url === item.url;
+    const approving = this.#approving.has(item.url);
 
     // Only the ways its repository allows, squash first as the default; a
     // page read before they were known offers them all
@@ -829,13 +829,15 @@ export class UpkeepAttentionItem extends LitElement {
                     "Request changes",
                     "What to change",
                     false,
-                    (body) =>
+                    (body) => {
+                      this.#remember(item, "Asked for changes on");
                       this.#act({
                         kind: "review",
                         url: item.url,
                         event: "request-changes",
                         body,
-                      }),
+                      });
+                    },
                   )}
                 >Request changes</gw-button
               >`
@@ -887,9 +889,10 @@ export class UpkeepAttentionItem extends LitElement {
         icon=${phChatCircle}
         title="Comment on it as you, on GitHub"
         @click=${(event: Event) =>
-          this.#ask(event, "Comment", "Your comment", false, (body) =>
-            this.#act({ kind: "comment", url: item.url, body }),
-          )}
+          this.#ask(event, "Comment", "Your comment", false, (body) => {
+            this.#remember(item, "Commented on");
+            this.#act({ kind: "comment", url: item.url, body });
+          })}
         >Comment</gw-button
       >
       ${this.#startPicker(item)}
@@ -1037,60 +1040,72 @@ export class UpkeepAttentionItem extends LitElement {
   }
 
   /**
-   * The item last acted on here and what was done, which stays in view on
-   * the next item, with how it's going.
+   * Each item acted on here this visit and what was last done to it, newest
+   * first, so actions stack up as you go through a section, each showing on
+   * the other items with how it's going.
    */
-  #last:
-    | { readonly url: string; readonly title: string; readonly did: string }
-    | undefined;
+  #done: ReadonlyArray<{
+    readonly url: string;
+    readonly title: string;
+    readonly did: string;
+  }> = [];
 
   #remember(item: Domain.AttentionItem, did: string) {
-    this.#last = { url: item.url, title: item.title, did };
+    this.#done = [
+      { url: item.url, title: item.title, did },
+      ...this.#done.filter((each) => each.url !== item.url),
+    ];
+  }
+
+  #forget(url: string) {
+    this.#done = this.#done.filter((each) => each.url !== url);
   }
 
   /**
-   * On the item moved on to, what was just done on the last one: how an
-   * approval or merge is going, or a hidden one with Show to bring it back.
+   * On every other item, what was done on the ones before it this visit:
+   * how each approval or merge is going, or a hidden one with Show to bring
+   * it back.
    */
-  #lastLine(item: Domain.AttentionItem) {
-    const last = this.#last;
-
-    if (last === undefined || last.url === item.url) return nothing;
-
-    if (last.did !== "Hid") {
-      return this.#status(last, `${last.did} “${last.title}”`);
-    }
-
-    return html`<p class="status">
-      <span><strong>Hid “${last.title}”</strong> until it changes.</span>
-      <gw-button
-        size="small"
-        appearance="plain"
-        variant="neutral"
-        icon=${phEye}
-        title="Put it back in its section"
-        @click=${() => {
-          registry.set(hideAttention, { url: last.url, hidden: false });
-          this.#last = undefined;
-          this.requestUpdate();
-        }}
-        >Show</gw-button
-      >
-    </p>`;
+  #doneLines(item: Domain.AttentionItem) {
+    return this.#done
+      .filter((each) => each.url !== item.url)
+      .map((each) =>
+        each.did === "Hid"
+          ? html`<p class="status">
+              <span
+                ><strong>Hid “${each.title}”</strong> until it changes.</span
+              >
+              <gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                icon=${phEye}
+                title="Put it back in its section"
+                @click=${() => {
+                  registry.set(hideAttention, { url: each.url, hidden: false });
+                  this.#forget(each.url);
+                  this.requestUpdate();
+                }}
+                >Show</gw-button
+              >
+            </p>`
+          : this.#status(each, `${each.did} “${each.title}”`),
+      );
   }
 
-  /** An approval waiting out its Undo, with what sends it. */
-  #approving:
-    | {
-        readonly url: string;
-        readonly merging: boolean;
-        readonly timer: ReturnType<typeof setTimeout>;
-      }
-    | undefined;
+  /** Approvals waiting out their Undo, by item, with what sends each. */
+  readonly #approving = new Map<
+    string,
+    {
+      readonly merging: boolean;
+      readonly timer: ReturnType<typeof setTimeout>;
+    }
+  >();
 
   /**
    * Approve after a few seconds, which Undo calls off, with what it says,
-   * and merge it the way given if GitHub lets it then.
+   * and merge it the way given if GitHub lets it then. Each item waits on
+   * its own, so you can go on to the next meanwhile.
    */
   #approve(
     item: Domain.AttentionItem,
@@ -1098,11 +1113,7 @@ export class UpkeepAttentionItem extends LitElement {
     method: (typeof mergeMethods)[number] | undefined,
   ) {
     const timer = setTimeout(() => {
-      this.#approving = undefined;
-      this.#remember(
-        item,
-        method === undefined ? "Approved" : "Approved and merging",
-      );
+      this.#approving.delete(item.url);
       this.#act({
         kind: "review",
         url: item.url,
@@ -1112,7 +1123,11 @@ export class UpkeepAttentionItem extends LitElement {
       });
     }, undoFor);
 
-    this.#approving = { url: item.url, merging: method !== undefined, timer };
+    this.#approving.set(item.url, { merging: method !== undefined, timer });
+    this.#remember(
+      item,
+      method === undefined ? "Approved" : "Approved and merging",
+    );
     this.requestUpdate();
   }
 
@@ -1180,10 +1195,13 @@ export class UpkeepAttentionItem extends LitElement {
     this.#approval = undefined;
   }
 
-  #undoApprove() {
-    if (this.#approving !== undefined) clearTimeout(this.#approving.timer);
+  #undoApprove(url: string) {
+    const waiting = this.#approving.get(url);
 
-    this.#approving = undefined;
+    if (waiting !== undefined) clearTimeout(waiting.timer);
+
+    this.#approving.delete(url);
+    this.#forget(url);
     this.requestUpdate();
   }
 
@@ -1494,7 +1512,7 @@ export class UpkeepAttentionItem extends LitElement {
     ></gw-select>`;
   }
 
-  /** Items acted on from here this visit, whose latest action shows. */
+  /** Items acted on from here this visit, whose latest actions show. */
   readonly #asked = new Set<string>();
 
   /**
@@ -1503,14 +1521,16 @@ export class UpkeepAttentionItem extends LitElement {
    * with its run.
    */
   #status(item: { readonly url: string }, about?: string) {
-    // On the next item, what was done on the last one leads its line
+    // On another item, what was done on this one leads its line
     const lead =
       about === undefined ? nothing : html`<strong>${about}:</strong> `;
 
-    if (this.#approving?.url === item.url) {
+    const waiting = this.#approving.get(item.url);
+
+    if (waiting !== undefined) {
       return html`<p class="status">
         <span
-          >${this.#approving.merging ? "Approving and merging" : "Approving"} in
+          >${lead}${waiting.merging ? "Approving and merging" : "Approving"} in
           ${undoFor / 1000} seconds.</span
         >
         <gw-button
@@ -1519,7 +1539,7 @@ export class UpkeepAttentionItem extends LitElement {
           variant="neutral"
           icon=${phX}
           title="Don't approve it"
-          @click=${() => this.#undoApprove()}
+          @click=${() => this.#undoApprove(item.url)}
           >Undo</gw-button
         >
       </p>`;

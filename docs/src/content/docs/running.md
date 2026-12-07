@@ -1873,9 +1873,11 @@ without going to GitHub:
   menu. How the latest one is going shows under them, with its run.
 - **Going through a section:** **Go through** on a section's heading opens
   its first item. Acting on an item never moves on by itself: **Next** does,
-  with what you just did and how it's going still showing there (a hidden
-  one with **Show** to bring it back). The next item is read ahead while
-  you're on this one, so it shows at once.
+  and actions stack as you go. Each keeps running, an approval waits out its
+  Undo on its own, and every item shows what you did on the others this
+  visit with how each is going (a hidden one with **Show** to bring it back,
+  an approval still waiting with **Undo**). The next item is read ahead
+  while you're on this one, so it shows at once.
 - **Upkeep's read:** the context agent's note and the review write-up's
   longer read.
 - **The rest:** its description, the issues it closes, its checks (each
