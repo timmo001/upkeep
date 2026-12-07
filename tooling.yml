@@ -4,7 +4,7 @@
 # up with beyond releases, for the sources job.
 tools:
   - repo: backnotprop/plannotator
-    reviewed: v0.29.22
+    reviewed: v0.29.23
     review: >-
       The worker resumes heal sessions you answer in the Plannotator Inbox
       (packages/worker/src/InboxReplies.ts), reading each session's threads
