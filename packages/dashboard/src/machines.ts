@@ -6,8 +6,9 @@
  * beside it, so the usual case is one press.
  */
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
+import { Domain } from "@upkeep/api";
 import { AsyncResult } from "effect/reactivity";
-import { html } from "lit";
+import { html, nothing } from "lit";
 import { phCaretDown } from "./icons.ts";
 import { chosen } from "./ui.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -29,8 +30,34 @@ interface Worker {
   readonly launch?: boolean;
   readonly resume?: boolean;
   readonly review?: boolean;
+  /** Where its Plannotator Inbox is published, if it is. */
+  readonly inbox?: string | null;
   readonly at: number;
 }
+
+/**
+ * A link that opens an Inbox thread, in the published Inbox of the worker
+ * that keeps it, or nothing when that Inbox isn't published or the thread
+ * isn't known.
+ */
+export const inboxLink = (
+  workers: ReadonlyArray<Worker>,
+  worker: string | null,
+  thread: string | null,
+  label = "Inbox thread",
+) => {
+  const inbox = workers.find((each) => each.worker === worker)?.inbox ?? null;
+
+  return inbox === null || thread === null
+    ? nothing
+    : html`<a
+        href=${Domain.inboxThreadUrl(inbox, thread)}
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Opens it in the Plannotator Inbox on ${worker ?? ""}"
+        >${label}</a
+      >`;
+};
 
 /**
  * The workers up now that can `launch` an agent, `resume` a session or open

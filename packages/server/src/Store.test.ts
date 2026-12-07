@@ -850,6 +850,7 @@ test("the scheduled catch-up waits for its first worker, and anyone takes one as
         resume: false,
         review: false,
         catchUp,
+        inbox: null,
       });
 
       yield* store.setAgents("desktop", setup("first"));

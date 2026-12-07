@@ -16,6 +16,7 @@ import { always, AtomController } from "./AtomController.ts";
 import {
   phArrowCounterClockwise,
   phArrowLeft,
+  phChatCircle,
   phCheck,
   phProhibit,
 } from "./icons.ts";
@@ -52,6 +53,7 @@ import {
   runHref,
   runLog,
   runs,
+  status,
 } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -358,6 +360,9 @@ export class UpkeepRun extends LitElement {
 
   readonly #here = new AtomController(this, () => here);
 
+  /** Upkeep's status, for the Inbox thread kept for a run that needs you. */
+  readonly #status = new AtomController(this, () => status);
+
   /** What each of the run's actions is doing, said under them. */
   readonly #tracker = new ActionTracker(this);
 
@@ -469,17 +474,38 @@ export class UpkeepRun extends LitElement {
             key,
           });
 
-    if (run.length === 0 && session === null) return null;
+    // The Inbox thread an agent keeps with you about it, while it needs you
+    const thread = AsyncResult.isSuccess(this.#status.value)
+      ? this.#status.value.value.needs.find(
+          (need) => need.path === `runs/${encodeURIComponent(current.id)}`,
+        )?.inbox
+      : undefined;
+
+    const inbox =
+      thread === undefined
+        ? null
+        : html`<gw-button
+            size="small"
+            appearance="outlined"
+            variant="neutral"
+            icon=${phChatCircle}
+            href=${thread}
+            target="_blank"
+            title="Opens the thread an agent keeps with you about it, in the Plannotator Inbox"
+            >Inbox thread</gw-button
+          >`;
+
+    if (run.length === 0 && session === null && inbox === null) return null;
 
     return html`<div class="run-actions">
       <gw-row gap="s">
         ${run}
         ${
-          run.length > 0 && session !== null
+          run.length > 0 && (session !== null || inbox !== null)
             ? html`<gw-divider orientation="vertical"></gw-divider>`
             : null
         }
-        ${session}
+        ${session} ${inbox}
       </gw-row>
       ${this.#tracker.status(key)}
     </div>`;

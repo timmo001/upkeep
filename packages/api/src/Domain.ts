@@ -525,9 +525,21 @@ export const AgentSetup = Schema.Struct({
   catchUp: Schema.NullOr(CatchUpRole).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
+  /**
+   * Where its Plannotator Inbox is published on the tailnet, such as
+   * `https://host.tailnet.ts.net:38079/`, for links to the threads it keeps.
+   * Null when it isn't; older workers don't say.
+   */
+  inbox: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
 });
 
 export interface AgentSetup extends Schema.Schema.Type<typeof AgentSetup> {}
+
+/** A thread in an Inbox published at `inbox`, as a link that opens it there. */
+export const inboxThreadUrl = (inbox: string, thread: string) =>
+  `${inbox.replace(/\/?$/, "/")}#thread=${encodeURIComponent(thread)}`;
 
 /**
  * The `dot up` stages a worker runs, any it runs on a cron of its own,
@@ -2013,6 +2025,12 @@ export const Entry = Schema.Struct({
   ask: Schema.NullOr(Schema.String).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
+  /** For something that needs a person: the Inbox thread kept for it, and the worker that keeps it. */
+  inbox: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({ thread: Schema.String, worker: Schema.String }),
+    ),
+  ),
   /** Only routine changes, or moved there, so it's folded away. */
   routine: Schema.Boolean,
   /** Who decided `routine`. */
@@ -2136,6 +2154,8 @@ export const NeedsYou = Schema.Struct({
    * `jobs/<id>`, `skills`, `releases/<owner>/<name>`, or empty for the inbox.
    */
   path: Schema.String,
+  /** A link to its Plannotator Inbox thread, when it has one and its worker's Inbox is published. */
+  inbox: Schema.optionalKey(Schema.String),
   at: Schema.Finite,
 });
 

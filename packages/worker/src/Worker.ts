@@ -41,6 +41,7 @@ import * as ShepherdReports from "./ShepherdReports";
 import { logResolved, which } from "./Environment";
 import { pretty, reason } from "./Failure";
 import * as GitHubApp from "./GitHubApp";
+import * as InboxAddress from "./InboxAddress";
 import * as InboxReplies from "./InboxReplies";
 import * as NeedsThreads from "./NeedsThreads";
 import * as Lane from "./Lane";
@@ -707,6 +708,10 @@ export const work = Effect.fn("Worker.work")(function* (
   // its settings. Settings that can't be read leave the last ones shown. A
   // service's PATH can leave out the OpenCode command its heals need, which
   // would fail every decision and agent, so the status says when it's missing.
+  // Where its Inbox is published, read now and then, as it can move when the
+  // Inbox restarts
+  const inbox = yield* Effect.cachedWithTTL(InboxAddress.read, "10 minutes");
+
   const agents = Settings.load().pipe(
     Effect.tap((settings) => {
       const command = Settings.openCodeCommand(settings);
@@ -715,7 +720,13 @@ export const work = Effect.fn("Worker.work")(function* (
         missing: command === null || which(command) !== null ? [] : [command],
       });
     }),
-    Effect.map((settings) => ({ agents: Settings.agentSetup(settings) })),
+    Effect.flatMap((settings) =>
+      inbox.pipe(
+        Effect.map((address) => ({
+          agents: Settings.agentSetup(settings, address),
+        })),
+      ),
+    ),
     Effect.catchCause((cause) =>
       Effect.logDebug("Couldn't read the agents to report", cause).pipe(
         Effect.as({}),

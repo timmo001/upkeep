@@ -1259,7 +1259,12 @@ has one, so each fix is a message:
 
 Each names the model and variant its agent ran on, as
 `provider/model#variant`, read from the session after the fix, since a copy
-of your session keeps whatever model it had. The Shepherd page shows it too.
+of your session keeps whatever model it had. The Shepherd page shows it too,
+with links to the Inbox threads: the one the pull request was pushed from,
+Shepherd's own, and each fix's. A link shows when the worker that keeps the
+thread has its Inbox published on the tailnet, which each worker reads from
+`plannotator inbox status` and tells the server. A run that needs you links
+its Needs you thread the same way, and `upkeep status` carries the link.
 
 You can answer in the Inbox or on the dashboard's Shepherd page, and the first
 answer stands. The worker that holds the fix acts on it within a minute and
@@ -1787,7 +1792,8 @@ The `attention` job reads what involves you on GitHub and sends it all to the
 server, which sorts each item into a section by its signals, with no model:
 
 - **Needs you:** a review requested, changes requested, unresolved threads,
-  a mention, or a reply from someone else in the last `staleDays`. Your own
+  a mention of you (not of a team you're in, which pings everyone in it), or
+  a reply from someone else in the last `staleDays`. Your own
   pull request is here too once it's approved, or ready to merge: its checks
   pass with no conflicts, and no review is asked of anyone else. A review
   request counts only while it's still asked of you or a team of yours, and
@@ -1796,15 +1802,16 @@ server, which sorts each item into a section by its signals, with no model:
 - **Ready to approve:** someone else's pull request you can merge that only
   needs your approval. It's clear to review (its checks pass, with no
   conflicts, no changes asked for and no thread open on the current code)
-  and either approved, or Copilot's review of its latest commit says
-  Approval recommended with no open issues while its author is a maintainer
-  or it closes an issue. Bots' pull requests are left to their automation.
+  and Copilot's review of its latest commit says Approval recommended with
+  no open issues while its author is a maintainer or it closes an issue.
+  Bots' pull requests are left to their automation. One already approved,
+  by anyone, waits only on a merge, so it's in none of these sections, nor
+  is one you approved at its latest commit until a new commit comes.
 - **Needs a decision:** one clear to review whose write-up (below) says a
   maintainer's call comes before the code is worth reviewing, such as a new
   feature with no agreed spec.
 - **Needs your review:** the rest of those that are clear to review. These
-  sections put items with the first of `priorityLabels` first, and Ready to
-  approve puts approvals ahead of Copilot's recommendations.
+  sections put items with the first of `priorityLabels` first.
 - **Blocked:** your own, with failing checks, conflicts, or an Upkeep finding
   for its repository. A base branch that moved under its files shows as a
   signal, but doesn't block on its own.
@@ -1871,8 +1878,11 @@ without going to GitHub:
   with templates (plain, thanks to the author, and what you tested), starting
   plain for a maintainer's pull request and with thanks for anyone else's,
   and give you 5 seconds to undo. Approve and merge merges only if GitHub
-  lets it right after the approval; otherwise it stays approved, and it
-  never turns on auto-merge. For any pull request, **Squash and merge**,
+  lets it right after the approval, with any pull requests stacked below it,
+  through GitHub's asynchronous merge (into the merge queue where the branch
+  has one); otherwise it stays approved, with why on its run, and it never
+  turns on auto-merge. It and the merge buttons are disabled while GitHub
+  can't merge it at all, as with conflicts or a draft. For any pull request, **Squash and merge**,
   confirmed first, merging now when it's ready or turning on auto-merge when
   it isn't, with the other ways beside it when the repository allows them.
   Only the ways the repository allows show, squash first. Once an approval,

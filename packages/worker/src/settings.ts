@@ -737,8 +737,15 @@ export const agentModel = (agent: Agent): Domain.AgentModel => ({
   variant: agent.variant ?? null,
 });
 
-/** The agents in these settings, as the worker tells the server. */
-export const agentSetup = (settings: Settings): Domain.AgentSetup => ({
+/**
+ * The agents in these settings, as the worker tells the server, with where
+ * its Inbox is published.
+ */
+export const agentSetup = (
+  settings: Settings,
+  inbox: string | null,
+): Domain.AgentSetup => ({
+  inbox,
   decisions:
     settings.heal?.decisions === undefined
       ? null

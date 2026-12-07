@@ -1355,6 +1355,12 @@ const migrationSteps = {
   }),
   // The model and variant each Shepherd fix's agent ran on
   "0072_shepherd_fix_agent": Shepherd.agentMigration,
+  // Where each worker's Plannotator Inbox is published, for links to threads
+  "0073_worker_inbox": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE worker_agents ADD COLUMN inbox TEXT`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1936,6 +1942,13 @@ const EntryRow = Schema.Struct({
   you: Schema.Number,
   items: Schema.optionalKey(Schema.Unknown),
   session: Schema.NullOr(Schema.fromJsonString(Domain.EntrySession)),
+  inbox: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.fromJsonString(
+        Schema.Struct({ thread: Schema.String, worker: Schema.String }),
+      ),
+    ),
+  ),
 });
 
 const decodeEntries = Schema.decodeUnknownEffect(Schema.Array(EntryRow));
@@ -4030,6 +4043,7 @@ export class Store extends Context.Service<
             resume: setup.resume ? 1 : 0,
             review: setup.review ? 1 : 0,
             catchUp: setup.catchUp,
+            inbox: setup.inbox,
             machine: stored,
             at: yield* Clock.currentTimeMillis,
           })}
@@ -4037,8 +4051,8 @@ export class Store extends Context.Service<
           SET decisions = excluded.decisions, agents = excluded.agents,
             launch = excluded.launch, resume = excluded.resume,
             review = excluded.review,
-            catch_up = excluded.catch_up, machine = excluded.machine,
-            at = excluded.at
+            catch_up = excluded.catch_up, inbox = excluded.inbox,
+            machine = excluded.machine, at = excluded.at
         `;
 
         if (machine === undefined || before?.machine === stored) return 0;
@@ -4078,7 +4092,7 @@ export class Store extends Context.Service<
     const agents = Effect.fn("Store.agents")(function* () {
       return yield* sql`
         SELECT worker, decisions, agents, launch, resume, review, catch_up,
-          machine, at
+          inbox, machine, at
         FROM worker_agents ORDER BY worker
       `.pipe(
         Effect.flatMap(decodeAgents),
@@ -5804,7 +5818,13 @@ export class Store extends Context.Service<
             )
           END) AS session,
           CASE WHEN entries.session IS NULL THEN asker.id END AS ask,
-          (SELECT runs.job FROM runs WHERE runs.id = entries.run) AS run_job
+          (SELECT runs.job FROM runs WHERE runs.id = entries.run) AS run_job,
+          CASE WHEN entries.inbox_thread IS NOT NULL
+            AND entries.inbox_worker IS NOT NULL THEN
+            json_object(
+              'thread', entries.inbox_thread, 'worker', entries.inbox_worker
+            )
+          END AS inbox
         FROM entries
         LEFT JOIN runs AS asker ON asker.id = entries.run
           AND entries.kind = 'needs' AND asker.attention = 1

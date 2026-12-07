@@ -43,8 +43,10 @@ import {
   view,
   written,
 } from "./ui.ts";
+import { inboxLink } from "./machines.ts";
 import {
   addShepherdPr,
+  agents,
   answerShepherdFix,
   attention,
   levelShepherdPr,
@@ -309,10 +311,29 @@ const styles = css`
   }
 `;
 
+/** The workers as the agents query has them, or none while it loads. */
+const workersOf = (
+  result: AsyncResult.AsyncResult<ReadonlyArray<Domain.WorkerAgents>, unknown>,
+) => (AsyncResult.isSuccess(result) ? result.value : []);
+
+/**
+ * The Inbox thread a fix was reported in: the one its pull request was
+ * pushed from when that's on the fix's worker, else Shepherd's own.
+ */
+const reportedIn = (pr: Domain.ShepherdPr, fix: Domain.ShepherdFix) =>
+  fix.reported === null
+    ? null
+    : pr.thread !== null && pr.machine === fix.worker
+      ? pr.thread
+      : pr.reportThread;
+
 export class UpkeepShepherd extends LitElement {
   static override styles = [shared, styles];
 
   readonly #page = new AtomController(this, () => shepherdPage);
+
+  /** The workers, for where each keeps its Inbox threads. */
+  readonly #agents = new AtomController(this, () => agents);
 
   /** The tracked repositories, so a repository's name links to its page. */
   readonly #tracked = new AtomController(this, () => repos);
@@ -457,7 +478,12 @@ export class UpkeepShepherd extends LitElement {
             ? nothing
             : html`, held as <code>${fix.commit.slice(0, 7)}</code>`
         },
-        <a href=${runHref(fix.run)}>its run</a>
+        <a href=${runHref(fix.run)}>its run</a>${
+          pr === undefined
+            ? nothing
+            : html`,
+              ${inboxLink(workersOf(this.#agents.value), fix.worker, reportedIn(pr, fix), "its Inbox thread")}`
+        }
       </p>
       ${
         answered !== null
@@ -843,6 +869,9 @@ export class UpkeepShepherdPr extends LitElement {
 
   readonly #fixes = new AtomController(this, () => shepherdFixes(this.prId));
 
+  /** The workers, for where each keeps its Inbox threads. */
+  readonly #agents = new AtomController(this, () => agents);
+
   /** What Merge asked a worker for, under the buttons. */
   readonly #tracker = new ActionTracker(this);
 
@@ -955,7 +984,8 @@ export class UpkeepShepherdPr extends LitElement {
       <p class="muted">
         ${time(fix.at)} on
         ${fix.worker}${fix.commit === null ? nothing : html`, ${commit}`},
-        <a href=${runHref(fix.run)}>its run</a>
+        <a href=${runHref(fix.run)}>its run</a>,
+        ${inboxLink(workersOf(this.#agents.value), fix.worker, reportedIn(pr, fix), "its Inbox thread")}
       </p>
     </li>`;
   }
@@ -1005,6 +1035,30 @@ export class UpkeepShepherdPr extends LitElement {
     );
   }
 
+  /**
+   * Its Inbox threads, linked where their worker's Inbox is published: the
+   * one it was pushed from, and Shepherd's own when it reports there.
+   */
+  #threads(pr: Domain.ShepherdPr) {
+    const workers = workersOf(this.#agents.value);
+    const pushed = inboxLink(workers, pr.machine, pr.thread, "Pushed from");
+
+    // Shepherd's own thread is kept by the worker that made the fix
+    const own = inboxLink(
+      workers,
+      pr.forkWorker ?? pr.machine,
+      pr.reportThread,
+      "Shepherd's reports",
+    );
+
+    return pushed === nothing && own === nothing
+      ? nothing
+      : fact(
+          "Inbox",
+          html`${pushed}${pushed !== nothing && own !== nothing ? ", " : nothing}${own}`,
+        );
+  }
+
   #detail(pr: Domain.ShepherdPr) {
     return html`<dl>
         ${fact("On GitHub", externalLink(githubUrl(pr), nameOf(pr)))}
@@ -1036,6 +1090,7 @@ export class UpkeepShepherdPr extends LitElement {
                 >${pr.exported ? nothing : html` <span class="muted">(no export kept)</span>`}`,
         )}
         ${pr.fork === null ? nothing : fact("Fixes work in", html`<code>${pr.fork}</code> on ${pr.forkWorker ?? "a worker"}`)}
+        ${this.#threads(pr)}
         ${fact("Read", pr.readAt === null ? "not yet" : time(pr.readAt))}
         ${pr.attempts === 0 ? nothing : fact("Failed fixes in a row", String(pr.attempts))}
       </dl>
