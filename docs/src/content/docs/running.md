@@ -394,30 +394,41 @@ On Arch, the `upkeep-git` package builds the binary from main and installs a
 jobs use, such as `mise` and `opencode2`, then run
 `systemctl --user enable --now upkeep-worker.service`.
 
-Elsewhere, install the binary from a release with mise:
+Elsewhere, take the server's own binary, so the worker follows main as the
+server does. With `UPKEEP_SERVER` and `UPKEEP_WORKER_TOKEN` set, download it
+once from the server, which hands it to a worker on the same system and
+architecture:
 
 ```sh
-mise use -g github:timmo001/upkeep
+curl -fsSL -H "Authorization: Bearer $UPKEEP_WORKER_TOKEN" \
+  "$UPKEEP_SERVER/api/work/binary?platform=linux&arch=x64" \
+  -o ~/.local/bin/upkeep
+chmod +x ~/.local/bin/upkeep
 ```
 
-Each release carries `upkeep-linux-x64` and `upkeep-linux-arm64`, with their
-checksums in `SHA256SUMS`, built at the server's version, so a worker on the
-latest release speaks the server's protocol. Run `upkeep worker` from a
-service of your own, modelled on the packaged
+From then on `upkeep self-update` replaces it with the server's binary
+whenever the server's version differs: it downloads beside itself, checks the
+new one runs, then moves it over itself. Run `upkeep worker` from a service of
+your own, modelled on the packaged
 [`upkeep-worker.service`](https://github.com/timmo001/upkeep/blob/main/.scripts/linux/upkeep-worker.service)
-with mise's path in place of `/usr/bin/upkeep`, so it restarts when the worker
-exits with 75 after an update. Set `machine.selfUpdate` to
-`["mise", "upgrade", "github:timmo001/upkeep"]` so it updates itself (see
+with `~/.local/bin/upkeep` in place of `/usr/bin/upkeep`, so it restarts when
+the worker exits with 75 after an update. Set `machine.selfUpdate` to
+`["/home/you/.local/bin/upkeep", "self-update"]` so it updates itself (see
 [Machines](#machines)).
 
-Workers follow main and the server ships through releases, so a worker can be
-older than the server. Each claim carries the worker's protocol, and the server
-gives a worker older than itself no runs at all rather than one it can't read:
-the worker logs that it's older than the server and needs `upkeep-git`
-updated, and picks up work again once it is. A worker on a machine with
-`dot up first-party` set up, or `machine.selfUpdate`, updates itself (see
-[Machines](#machines)); update
-the others before a release that raises the protocol.
+Releases still carry `upkeep-linux-x64` and `upkeep-linux-arm64`, with their
+checksums in `SHA256SUMS`, for a machine that can't reach the server's
+binary, such as one on another architecture. Installed with
+`mise use -g github:timmo001/upkeep`, such a worker only updates when there's
+a release, so it's refused as older than the server whenever main raises the
+protocol until the next one.
+
+The server follows main, so a worker can be older than it. Each claim carries
+the worker's protocol, and the server gives a worker older than itself no runs
+at all rather than one it can't read: the worker logs that it's older than the
+server and needs updating, and picks up work again once it is. A worker on a
+machine with `dot up first-party` set up, or `machine.selfUpdate`, updates
+itself (see [Machines](#machines)).
 
 A worker keeps its status in `$XDG_STATE_HOME/upkeep/worker-status.json`, or
 `$UPKEEP_WORKER_STATUS`: a `health`, a one-line `summary`, whether it's `busy`
@@ -1497,7 +1508,7 @@ runs another command in its place, for a worker installed some other way:
 ```json
 {
   "machine": {
-    "selfUpdate": ["mise", "upgrade", "github:timmo001/upkeep"]
+    "selfUpdate": ["/home/you/.local/bin/upkeep", "self-update"]
   }
 }
 ```

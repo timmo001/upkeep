@@ -164,6 +164,22 @@ export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
   }
 }
 
+/**
+ * The server can't hand a worker its own binary: it runs from source, or on
+ * another system or architecture than the worker asked for.
+ */
+export class BinaryUnavailable extends Schema.TaggedError<BinaryUnavailable>()(
+  "BinaryUnavailable",
+  { message: Schema.String },
+  { httpApiStatus: 404 },
+) {}
+
+/** The server's own binary, with the version it is. */
+const binaryStream = HttpApiSchema.WithHeaders(
+  HttpApiSchema.StreamUint8Array({ contentType: "application/octet-stream" }),
+  { "x-upkeep-version": Schema.String },
+);
+
 export class RunNotFound extends Schema.TaggedError<RunNotFound>()(
   "RunNotFound",
   { id: Schema.String },
@@ -1387,6 +1403,19 @@ export class WorkGroup extends HttpApiGroup.make("work")
       }),
       success: Schema.Struct({ run: Schema.NullOr(Run) }),
       error: WorkerOutdated,
+    }),
+    /**
+     * The binary the server runs, for a worker installed without a package,
+     * such as on a machine that isn't Arch, to update itself to the server's
+     * version: `upkeep self-update`. Open to a worker the server refuses as
+     * older than itself, which is when it's needed. `platform` and `arch` are
+     * the worker's, as Node names them; one that isn't the server's gets
+     * `BinaryUnavailable`.
+     */
+    HttpApiEndpoint.get("binary", "/binary", {
+      query: { platform: Schema.String, arch: Schema.String },
+      success: binaryStream,
+      error: BinaryUnavailable,
     }),
     /** Upkeep's one status, for a worker to tell you when something new needs you. */
     HttpApiEndpoint.get("status", "/status", { success: Status }),

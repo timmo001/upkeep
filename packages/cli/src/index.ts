@@ -29,6 +29,7 @@ import {
 } from "effect";
 import { Argument, CliError, Command, Flag } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { call, manifest } from "./agent";
 import { adminClient, workerClient } from "./clients";
 import { Jobs } from "./jobs/Jobs";
@@ -301,6 +302,82 @@ const worker = Command.make("worker", { server }, (input) =>
 ).pipe(
   Command.withDescription(
     "Take and run jobs from the server with the token in $UPKEEP_WORKER_TOKEN",
+  ),
+);
+
+export class SelfUpdateError extends Schema.TaggedError<SelfUpdateError>()(
+  "SelfUpdateError",
+  { message: Schema.String },
+) {}
+
+/**
+ * Update this binary to the one the server runs, for a worker installed
+ * without a package, such as on a machine that isn't Arch, so it follows the
+ * server's main build rather than releases. It's downloaded beside itself,
+ * checked to run, then moved over itself, so a failed download leaves the
+ * one in place. A worker's `machine.selfUpdate` runs it when the server
+ * refuses the worker as older than itself.
+ */
+const updateSelf = Effect.fn("updateSelf")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const own = process.execPath;
+
+  if (version === "dev")
+    return yield* new SelfUpdateError({
+      message: "This upkeep runs from source, so there's no binary to replace",
+    });
+
+  if (own.startsWith("/usr/"))
+    return yield* new SelfUpdateError({
+      message: `${own} came from a package, so update it through the package, such as upkeep-git`,
+    });
+
+  const response = yield* (yield* Client).work.binary({
+    query: { platform: process.platform, arch: process.arch },
+  });
+
+  const theirs = response.headers["x-upkeep-version"];
+
+  if (theirs === version)
+    return yield* Console.log(`Already the server's version, ${version}`);
+
+  const staged = `${own}.new`;
+
+  yield* response.body.pipe(Stream.run(fs.sink(staged)));
+  yield* fs.chmod(staged, 0o755);
+
+  // One that doesn't run, such as a download cut short, never replaces
+  // the one that does
+  const code = yield* Effect.scoped(
+    spawner
+      .spawn(
+        ChildProcess.make(staged, ["--version"], {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        }),
+      )
+      .pipe(Effect.flatMap((handle) => handle.exitCode)),
+  );
+
+  if (Number(code) !== 0) {
+    yield* fs.remove(staged);
+
+    return yield* new SelfUpdateError({
+      message: `The server's binary didn't run here (exit ${code}), so ${own} is left as it was`,
+    });
+  }
+
+  yield* fs.rename(staged, own);
+  yield* Console.log(`Updated ${own} from ${version} to ${theirs}`);
+});
+
+const selfUpdateCommand = Command.make("self-update", { server }, (input) =>
+  updateSelf().pipe(Effect.provide(workerClient(input.server))),
+).pipe(
+  Command.withDescription(
+    "Replace this upkeep with the binary the server runs, for a worker installed without a package, with the token in $UPKEEP_WORKER_TOKEN",
   ),
 );
 
@@ -2295,6 +2372,7 @@ const upkeep = Command.make("upkeep").pipe(
     open,
     serve,
     worker,
+    selfUpdateCommand,
     github,
     admins,
     workers,

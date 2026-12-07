@@ -21,6 +21,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  FileSystem,
   Layer,
   Option,
   PubSub,
@@ -1543,6 +1544,44 @@ const StatusHandlers = HttpApiBuilder.group(
   }),
 );
 
+/**
+ * The binary this server runs, for a worker on the same system and
+ * architecture to update itself to the server's version. A server run from
+ * source has none to hand out.
+ */
+const ownBinary = Effect.fn("ownBinary")(function* (
+  platform: string,
+  arch: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+
+  if (version === "dev")
+    return yield* new Api.BinaryUnavailable({
+      message: "The server runs from source, so it has no binary to hand out",
+    });
+
+  if (platform !== process.platform || arch !== process.arch)
+    return yield* new Api.BinaryUnavailable({
+      message: `The server's binary is for ${process.platform} ${process.arch}, not ${platform} ${arch}`,
+    });
+
+  return HttpApiSchema.withHeaders({
+    // Headers are already sent by the time anything fails, so a failure
+    // ends the download early, which the worker's check of it catches
+    body: fs.stream(process.execPath).pipe(
+      Stream.mapError(
+        (error) => new Api.BinaryUnavailable({ message: error.message }),
+      ),
+      Stream.tapError((error) =>
+        Effect.logWarning(
+          `A worker's download of the binary stopped: ${error.message}`,
+        ),
+      ),
+    ),
+    headers: { "x-upkeep-version": version },
+  });
+});
+
 const WorkHandlers = HttpApiBuilder.group(
   Api.Api,
   "work",
@@ -1551,8 +1590,22 @@ const WorkHandlers = HttpApiBuilder.group(
     const triage = yield* Triage;
     const app = yield* GitHubApp;
     const bot = yield* Bot;
+    const fs = yield* FileSystem.FileSystem;
 
     return handlers.handleAll({
+      binary: Effect.fn(function* ({ query }) {
+        const worker = yield* Api.CurrentWorker;
+
+        const binary = yield* ownBinary(query.platform, query.arch).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+        );
+
+        yield* Effect.logInfo(
+          `Handed ${worker.name} the server's binary, ${version}`,
+        );
+
+        return binary;
+      }),
       claim: Effect.fn(function* ({ payload }) {
         const worker = yield* Api.CurrentWorker;
         const speaks = payload.protocol ?? 0;
