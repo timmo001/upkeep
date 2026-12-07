@@ -49,6 +49,8 @@ import {
   openSkillChange,
   requestSkillChange,
   reviseSkillChange,
+  Route,
+  route,
   skillsPage,
 } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -148,10 +150,28 @@ export class UpkeepSkills extends LitElement {
 
   readonly #here = new AtomController(this, () => here);
 
+  // Redraws on each visit, so a skill picked in the quick search fills the search
+  readonly #route = new AtomController(this, () => route);
+
   /** What each held change's actions are doing, under its buttons. */
   readonly #tracker = new ActionTracker(this);
 
   #search = "";
+
+  /** The `?q=` last put in the search, so typing isn't undone on a redraw. */
+  #linked: string | null = null;
+
+  override willUpdate() {
+    if (!Route.$is("Skills")(this.#route.value)) return;
+
+    const query = new URL(location.href).searchParams.get("q");
+
+    if (query !== this.#linked) {
+      this.#linked = query;
+
+      if (query !== null) this.#search = query;
+    }
+  }
 
   #prompt: GwPopover | undefined;
 

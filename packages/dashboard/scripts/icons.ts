@@ -50,6 +50,7 @@ const names = [
   "minus-circle",
   "note-pencil",
   "package",
+  "palette",
   "paper-plane-right",
   "pause",
   "pencil-simple",

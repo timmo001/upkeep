@@ -46,6 +46,15 @@ export const offerDesktopTheme = (theme: Domain.OmarchyTheme | null) => {
   void page.setOmarchyTheme(theme);
 };
 
+/** The themes on offer by id and name, the desktop's last, for the quick search. */
+export const themeList = () => {
+  const { omarchy } = page.state();
+
+  return [...themes, ...(omarchy === null ? [] : [omarchy])].map(
+    ({ id, name }) => ({ id, label: name }),
+  );
+};
+
 /** Keep a theme picker in step with the page's theme and mode, both ways. */
 export const bindTheme = (picker: GwThemePicker) => {
   const render = () => {
