@@ -1094,12 +1094,30 @@ type Answer =
     }
   | { readonly kind: "failed"; readonly label: string; readonly why: string };
 
-const lastLine = (output: string) =>
-  output
-    .trim()
-    .split("\n")
+/**
+ * Why `upkeep open` failed, from its output: the error it logged, without the
+ * stack, or else its last line.
+ */
+const failureIn = (output: string) => {
+  const lines = output.split("\n");
+  const start = lines.findLastIndex((line) => / ERROR \(#\d+\): /.test(line));
+
+  if (start === -1)
+    return (
+      lines.map((line) => line.trim()).findLast((line) => line !== "") ?? ""
+    );
+
+  const end = lines.findIndex(
+    (line, index) => index > start && line.trimStart().startsWith("at "),
+  );
+
+  return lines
+    .slice(start, end === -1 ? undefined : end)
     .map((line) => line.trim())
-    .findLast((line) => line !== "") ?? "";
+    .filter((line) => line !== "")
+    .join(": ")
+    .replace(/^.* ERROR \(#\d+\): (\w+: )?/, "");
+};
 
 /**
  * Open a session this machine doesn't have on the one that does: every
@@ -1164,7 +1182,7 @@ const openElsewhere = Effect.fnUntraced(function* (
       return { kind: "unreachable" as const, label };
 
     return error.output.includes(found)
-      ? { kind: "failed" as const, label, why: lastLine(error.output) }
+      ? { kind: "failed" as const, label, why: failureIn(error.output) }
       : { kind: "missing" as const, label };
   });
 
