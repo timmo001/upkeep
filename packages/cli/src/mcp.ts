@@ -372,8 +372,11 @@ const WikiEntries = Tool.make("wiki_entries", {
 
 const WikiSearch = Tool.make("wiki_search", {
   description:
-    "Search the wiki of what's been learned from outside sources (specs, design systems, tools' docs) and the decisions on them, by words: the pages matching every word, best first, with the words around each match. Read one in full with wiki_page. Search here before researching an outside source yourself.",
-  parameters: Schema.Struct({ query: Schema.String }),
+    "Search the wiki of what's been learned from outside sources (specs, design systems, tools' docs) and the decisions on them: by words, the pages matching every word, or with `meaning`, the pages closest to what the query means, through QMD, for a question in plain words. Best first, with the words around each match. Read one in full with wiki_page. Search here before researching an outside source yourself.",
+  parameters: Schema.Struct({
+    query: Schema.String,
+    meaning: Schema.optionalKey(Schema.Boolean),
+  }),
   success: Schema.Struct({ pages: Schema.Array(Domain.WikiHit) }),
   failure: UpkeepError,
   failureMode: "return",
@@ -797,11 +800,19 @@ export const toolsLayer = Tools.toLayer(
             );
           }),
         ),
-      wiki_search: (input: { readonly query: string }) =>
+      wiki_search: (input: {
+        readonly query: string;
+        readonly meaning?: boolean;
+      }) =>
         onServer(
           Client.use((client) =>
             client.wiki
-              .search({ query: { q: input.query } })
+              .search({
+                query: {
+                  q: input.query,
+                  ...(input.meaning === true && { meaning: "true" as const }),
+                },
+              })
               .pipe(Effect.map((pages) => ({ pages }))),
           ),
         ),

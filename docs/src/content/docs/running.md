@@ -2565,10 +2565,28 @@ the wiki's folder and sends them to the server, which keeps them with an
 SQLite full-text index, so edits made in Obsidian are searchable within half
 an hour. The dashboard's Wiki page searches and shows them, and agents use
 `wiki_search`, which finds the pages matching every word, each word as a
-prefix, and `wiki_page`, which reads one in full. For search by meaning
-rather than words, run [QMD](https://github.com/tobi/qmd) over a checkout of
-the wiki, as the [`wiki` skill](https://github.com/timmo001/skills/tree/main/wiki)
-describes.
+prefix, and `wiki_page`, which reads one in full.
+
+Search by meaning, for a question in plain words, goes through
+[QMD](https://github.com/tobi/qmd): keyword and vector search over the wiki,
+re-ranked by a local model. Run QMD's HTTP server beside Upkeep's, on
+localhost only, since it has no auth of its own, over a collection of the
+wiki's folder, and point the server at it:
+
+```bash
+qmd collection add ~/notes/wiki --name wiki --mask "**/*.md"
+qmd mcp --http --host 127.0.0.1 --port 8181
+```
+
+```dotenv
+UPKEEP_QMD_URL=http://127.0.0.1:8181
+UPKEEP_QMD_COLLECTION=wiki
+```
+
+The server passes `wiki_search` with `meaning` and the Wiki page's By meaning
+switch through to it, behind its own auth. Keep the collection current with
+`qmd update` and `qmd embed` on a timer. Without `UPKEEP_QMD_URL`, a search by
+meaning answers that it's unavailable.
 
 ### Releases
 

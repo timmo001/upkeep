@@ -518,6 +518,13 @@ export interface WikiEntryInput extends Schema.Schema.Type<
   typeof WikiEntryInput
 > {}
 
+/** Search by meaning was asked for, and the server has no QMD to ask, or it failed. */
+export class MeaningUnavailable extends Schema.TaggedError<MeaningUnavailable>()(
+  "MeaningUnavailable",
+  { message: Schema.String },
+  { httpApiStatus: 503 },
+) {}
+
 /** A proposal as a source review sends it. */
 export const ProposalInput = Schema.Struct({
   title: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
@@ -2400,11 +2407,16 @@ export class WikiGroup extends HttpApiGroup.make("wiki")
     }),
     /**
      * The pages matching every word of `q`, best first, each with the words
-     * around its match.
+     * around its match. With `meaning`, the pages closest to what `q` means,
+     * through QMD, when the server has it.
      */
     HttpApiEndpoint.get("search", "/search", {
-      query: { q: Schema.String },
+      query: {
+        q: Schema.String,
+        meaning: Schema.optional(Schema.Literals(["true", "false"])),
+      },
       success: Schema.Array(WikiHit),
+      error: MeaningUnavailable,
     }),
   )
   .middleware(AdminAuthorization)

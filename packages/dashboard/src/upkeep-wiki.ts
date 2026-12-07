@@ -5,6 +5,7 @@
  * a commit, or failed and why. The pages live in the notes vault.
  */
 import type { Domain } from "@upkeep/api";
+import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { css, html, LitElement, nothing } from "lit";
 import { always, AtomController } from "./AtomController.ts";
@@ -12,6 +13,7 @@ import { jobHref, runHref } from "./hrefs.ts";
 import { phBooks, phMagnifyingGlass } from "./icons.ts";
 import { empty, externalLink, shared, time, view, written } from "./ui.ts";
 import { wikiEntries, wikiPages, wikiSearch } from "./upkeep.ts";
+import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
@@ -40,7 +42,11 @@ const order = (page: Domain.WikiPage) =>
   page.path.startsWith("sources/") ? 0 : page.path.startsWith("repos/") ? 1 : 2;
 
 export class UpkeepWiki extends LitElement {
-  static override properties = { _query: { state: true } };
+  static override properties = {
+    _query: { state: true },
+    _meaning: { state: true },
+    _asked: { state: true },
+  };
 
   static override styles = [
     shared,
@@ -65,17 +71,32 @@ export class UpkeepWiki extends LitElement {
 
   declare _query: string;
 
+  /** Whether the search is by meaning, through QMD, rather than by words. */
+  declare _meaning: boolean;
+
+  /** The search by meaning last asked with Enter, as each takes a while. */
+  declare _asked: string;
+
   readonly #entries = new AtomController(this, () => wikiEntries, always);
 
   readonly #pages = new AtomController(this, () => wikiPages, always);
 
   readonly #hits = new AtomController(this, () =>
-    wikiSearch(this._query.trim()),
+    wikiSearch(
+      this._meaning ? `meaning:${this._asked.trim()}` : this._query.trim(),
+    ),
   );
 
   constructor() {
     super();
     this._query = "";
+    this._meaning = false;
+    this._asked = "";
+  }
+
+  /** What's being searched for, as the results show it, or empty for none. */
+  get #searched() {
+    return (this._meaning ? this._asked : this._query).trim();
   }
 
   #page(page: Domain.WikiPage, open = false) {
@@ -96,7 +117,10 @@ export class UpkeepWiki extends LitElement {
   }
 
   #pagesSection(pages: ReadonlyArray<Domain.WikiPage>) {
-    const query = this._query.trim();
+    const query = this.#searched;
+
+    if (this._meaning && query === "" && this._query.trim() !== "")
+      return html`<p class="meta">Press Enter to search by meaning.</p>`;
 
     if (query !== "")
       return view(this.#hits.value, (hits) => {
@@ -185,7 +209,21 @@ export class UpkeepWiki extends LitElement {
           if (event.currentTarget instanceof GwInput)
             this._query = event.currentTarget.value;
         }}
+        @keydown=${(event: KeyboardEvent) => {
+          if (event.key === "Enter") this._asked = this._query;
+        }}
       ></gw-input>
+      <gw-switch
+        label="By meaning"
+        hint="Search what a question means, through QMD, rather than its words; press Enter to search"
+        ?checked=${this._meaning}
+        @change=${(event: Event) => {
+          this._meaning =
+            event.currentTarget instanceof GwCheckbox &&
+            event.currentTarget.checked;
+          this._asked = this._meaning ? this._query : "";
+        }}
+      ></gw-switch>
       ${view(this.#pages.value, (pages) => this.#pagesSection(pages))}
       ${view(
         this.#entries.value,

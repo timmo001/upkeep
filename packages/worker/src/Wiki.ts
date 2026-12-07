@@ -25,7 +25,7 @@ export const fenced = (said: string | null, name: string) =>
  */
 export const prompt = (pages: ReadonlyArray<string> = []) =>
   [
-    'Upkeep\'s wiki keeps what\'s been learned from outside sources, such as specs, design systems and the docs of tools and libraries, and the decisions made on them. Before researching an outside source yourself, look there: Upkeep\'s `wiki_search` operation finds pages by words and `wiki_page` reads one by its path, through the `upkeep` Code Mode namespace, or `upkeep agent call wiki_search` with `{"query": "..."}` on stdin.',
+    'Upkeep\'s wiki keeps what\'s been learned from outside sources, such as specs, design systems and the docs of tools and libraries, and the decisions made on them. Before researching an outside source yourself, look there: Upkeep\'s `wiki_search` operation finds pages by words, or with `"meaning": true` by what a plain question means, and `wiki_page` reads one by its path, through the `upkeep` Code Mode namespace, or `upkeep agent call wiki_search` with `{"query": "..."}` on stdin.',
     ...(pages.length === 0
       ? []
       : [

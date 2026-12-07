@@ -1013,10 +1013,15 @@ export const wikiPages = UpkeepApi.query("wiki", "pages", {
   reactivityKeys: runsKey,
 });
 
-/** The wiki's pages matching a search. */
-export const wikiSearch = Atom.family((q: string) =>
+/**
+ * The wiki's pages matching a search: by words, or by meaning through QMD
+ * when the key starts with `meaning:`.
+ */
+export const wikiSearch = Atom.family((key: string) =>
   UpkeepApi.query("wiki", "search", {
-    query: { q },
+    query: key.startsWith("meaning:")
+      ? { q: key.slice("meaning:".length), meaning: "true" }
+      : { q: key },
     reactivityKeys: runsKey,
   }),
 );

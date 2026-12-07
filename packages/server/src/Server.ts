@@ -47,6 +47,7 @@ import { Restart } from "./Restart";
 import * as RunStates from "./RunStates";
 import { Store, type NewRun } from "./Store";
 import { Tokens } from "./Tokens";
+import { Qmd } from "./Qmd";
 import { Triage } from "./Triage";
 import { version } from "./Version";
 
@@ -3357,11 +3358,30 @@ const WikiHandlers = HttpApiBuilder.group(
   "wiki",
   Effect.fn(function* (handlers) {
     const store = yield* Store;
+    const qmd = yield* Qmd;
 
     return handlers.handleAll({
       entries: () => store.wikiEntries().pipe(Effect.orDie),
       pages: () => store.wikiPages().pipe(Effect.orDie),
-      search: ({ query }) => store.searchWiki(query.q).pipe(Effect.orDie),
+      search: Effect.fn(function* ({ query }) {
+        if (query.meaning !== "true")
+          return yield* store.searchWiki(query.q).pipe(Effect.orDie);
+
+        const hits = yield* qmd.search(query.q);
+
+        // The kind is the index's, as QMD only knows the files
+        const kinds = new Map(
+          (yield* store.wikiPages().pipe(Effect.orDie)).map((page) => [
+            page.path,
+            page.kind,
+          ]),
+        );
+
+        return hits.map((hit): Domain.WikiHit => ({
+          ...hit,
+          kind: kinds.get(hit.path) ?? null,
+        }));
+      }),
       add: Effect.fn(function* ({ payload }) {
         const entry = yield* store.addWikiEntry(payload);
 
@@ -4200,6 +4220,7 @@ export const layer = (options: ServeOptions) =>
     Layer.provide([
       Tokens.layer,
       Triage.layer,
+      Qmd.layer,
       Events.layer,
       GitHubApp.layer,
       Bot.layer,
