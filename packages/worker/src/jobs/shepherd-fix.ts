@@ -19,6 +19,7 @@ import { run } from "../Command";
 import { pretty } from "../Failure";
 import * as Lane from "../Lane";
 import * as Notes from "../Notes";
+import * as Wiki from "../Wiki";
 import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
@@ -854,7 +855,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     base,
     writeUp: from === "fresh" ? yield* writeUp(pr, full, options) : null,
     suggested: yield* Suggest.suggest(left, settings.heal?.decisions, opencode),
-    notes: yield* Notes.prompt([pr.repo]),
+    notes: `${yield* Notes.prompt([pr.repo])}\n\n${Wiki.prompt([`repos/${pr.repo}`])}`,
     steward: yield* stewardOf(directory),
     minutes,
   });
@@ -893,6 +894,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   const model = yield* sessionModel(opencode, session, options);
 
   yield* Notes.record(said, [pr.repo]);
+  yield* Wiki.record(said);
 
   const stop = lineOf(said, "Stop");
   const evidence = lineOf(said, "Evidence");

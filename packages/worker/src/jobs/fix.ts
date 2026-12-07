@@ -16,6 +16,7 @@ import { reason } from "../Failure";
 import * as CiTimings from "../CiTimings";
 import * as Lane from "../Lane";
 import * as Notes from "../Notes";
+import * as Wiki from "../Wiki";
 import * as Regression from "../Regression";
 import { Reporter } from "../Reporter";
 import * as RunLog from "../RunLog";
@@ -336,7 +337,7 @@ export const across = Effect.fnUntraced(function* (
             checkouts,
             minutes,
             yield* CiTimings.advice(checkouts.map(({ repo }) => repo)),
-            yield* Notes.prompt(scopes),
+            `${yield* Notes.prompt(scopes)}\n\n${Wiki.prompt(scopes.filter((scope) => scope.includes("/")).map((repo) => `repos/${repo}`))}`,
           ),
           options,
         ),
@@ -375,6 +376,7 @@ export const across = Effect.fnUntraced(function* (
     );
 
     yield* Notes.record(said, scopes);
+    yield* Wiki.record(said);
 
     const verdict =
       /Outcome:\s*(fixed|done|nothing to fix|nothing to do|needs you)\s*$/i

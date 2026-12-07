@@ -25,11 +25,11 @@ export const fenced = (said: string | null, name: string) =>
  */
 export const prompt = (pages: ReadonlyArray<string> = []) =>
   [
-    "The wiki in the notes vault's `wiki/` folder keeps what's been learned from outside sources, such as specs, design systems and the docs of tools and libraries, and the decisions made on them. Read its `index.md`, then the pages that touch this work, before researching an outside source yourself.",
+    'Upkeep\'s wiki keeps what\'s been learned from outside sources, such as specs, design systems and the docs of tools and libraries, and the decisions made on them. Before researching an outside source yourself, look there: Upkeep\'s `wiki_search` operation finds pages by words and `wiki_page` reads one by its path, through the `upkeep` Code Mode namespace, or `upkeep agent call wiki_search` with `{"query": "..."}` on stdin.',
     ...(pages.length === 0
       ? []
       : [
-          `Start with ${pages.map((page) => `\`wiki/${page}.md\``).join(", ")}, where they exist.`,
+          `Start with ${pages.map((page) => `\`${page}\``).join(", ")}, where they exist.`,
         ]),
     'When you learn something lasting about an outside source that the next agent would otherwise research again, or a decision is made on one, send it for the wiki: end your summary with a fenced block tagged `wiki` holding a JSON array of entries, each `{ "about": <the source\'s name>, "text": <one finding in plain words>, "links": [<where you learned it>], "repos": [<owner/name it touches>] }`. Don\'t edit the wiki yourself. Leave out what its pages already say and anything only about this run. Never send how agents should work: that belongs in skills and AGENTS.md.',
   ].join("\n\n");

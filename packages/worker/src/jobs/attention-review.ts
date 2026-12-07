@@ -292,6 +292,7 @@ const promptFor = (page: Domain.Attention, reads: ReadonlyArray<Read>) =>
     "- detail: markdown for the maintainer to expand, as a short list that leads with the question for the maintainer when there is one, then: what the change does, anything its description leaves out or gets wrong against the files, and what the size, files touched and tests (added or not) suggest. Name files and behaviours rather than saying the change is good or looks fine.",
     "- decision: true only when a maintainer's call is needed before the code is worth reviewing, such as a new feature or behaviour with no agreed issue or spec, a design or user experience change, a new dependency, or a change of direction. A bug fix, a fix to agreed work, or a small polish is false.",
     "Write plain UK English, no em dashes, and don't invent anything that isn't below.",
+    'Where a pull request follows an outside source, such as a spec, a design system or a tool\'s docs, Upkeep\'s wiki may say what\'s known or was decided about it: its `wiki_search` operation finds pages by words, through the `upkeep` Code Mode namespace or `upkeep agent call wiki_search` with `{"query": "..."}` on stdin. Use it to check a claim, not to write about it.',
     ...(page.rules.length === 0
       ? []
       : ["", "Standing rules:", ...page.rules.map((rule) => `- ${rule.text}`)]),

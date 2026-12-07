@@ -13,6 +13,7 @@ import * as Names from "../Names";
 import { attention, pushed, Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
+import * as Wiki from "../Wiki";
 import { skipped } from "../Worker";
 import * as Worktrees from "../Worktrees";
 import { AgentFailed, createSession, lastWords } from "./agent";
@@ -131,6 +132,7 @@ const rules = [
   "Work only in this checkout. Run `mise run validate`, or `mise run check` where there's no validate task, until it passes, then commit everything as one commit with a short subject in the repository's style, such as `Update skill: <name>`.",
   "Don't push and don't open a pull request: the commit is held for approval. When nothing needs changing, commit nothing.",
   inbox,
+  Wiki.prompt(),
   "End with a short summary of what you changed and why, for someone reading it cold.",
 ];
 
@@ -264,6 +266,8 @@ const settle = Effect.fnUntraced(function* (
   const said = yield* lastWords(setup.opencode, session, prepared.options).pipe(
     Effect.orElseSucceed(() => null),
   );
+
+  yield* Wiki.record(said);
 
   if (result === null) {
     yield* reporter.putSkillChange(id, {
