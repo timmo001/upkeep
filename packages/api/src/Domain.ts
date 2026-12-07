@@ -1784,6 +1784,7 @@ export type ScheduleWhen = typeof ScheduleWhen.Type;
  * `open-session` opens an agent's OpenCode session on the worker named, and
  * `ask-inbox` has that session ask you in the Plannotator Inbox there,
  * `release-agent` opens an agent to prepare a release on the worker named,
+ * `change-agent` opens one there to make a change across repositories,
  * the `schedule-*` commands change the schedules on an agent's session, and
  * `shepherd-merge` merges one of Shepherd's pull requests.
  * The `skill-*` commands run as the `skill-change` job instead, `change` as
@@ -1951,6 +1952,20 @@ export const Command = Schema.Union([
    */
   Schema.Struct({
     kind: Schema.Literal("change"),
+    repos: Schema.Array(RepoName).check(Schema.isMinLength(1)),
+    prompt: Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(4000),
+    ),
+  }),
+  /**
+   * Open an agent on the worker named, through its `attention.launch`, to
+   * make the change asked for across the repositories given, steered by you:
+   * it starts in the first one's checkout, briefed with where the others are.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("change-agent"),
+    worker: Schema.String,
     repos: Schema.Array(RepoName).check(Schema.isMinLength(1)),
     prompt: Schema.String.check(
       Schema.isMinLength(1),

@@ -817,6 +817,112 @@ export const catchUpAgent = Effect.fnUntraced(function* (
   yield* summary(`Started an agent on ${title} in ${repo}`);
 });
 
+/** A change's title: its prompt's first line, cut short when it's long. */
+const changeTitle = (prompt: string) => {
+  const [first = ""] = prompt.trim().split("\n");
+
+  return first.length > 60 ? `${first.slice(0, 60).trimEnd()}…` : first;
+};
+
+/**
+ * The brief for a change you steer: what you asked for, then, across several
+ * repositories, where each is checked out.
+ */
+export const changeBrief = (
+  prompt: string,
+  checkouts: ReadonlyArray<{
+    readonly repo: string;
+    readonly directory: string;
+  }>,
+) =>
+  [
+    `# ${changeTitle(prompt)}`,
+    "",
+    prompt.trim(),
+    "",
+    ...(checkouts.length > 1
+      ? [
+          "This brief comes from a change asked for on Upkeep's dashboard. Make it in each of these repositories, checked out here:",
+          "",
+          ...checkouts.map(
+            (checkout) => `- ${checkout.repo} in ${checkout.directory}`,
+          ),
+          "",
+          "Make the change once and carry it to each, adapting it where they differ. Run each repository's own checks in its own checkout, and commit and push each as its own instructions say, asking me where they don't.",
+        ]
+      : [
+          "This brief comes from a change asked for on Upkeep's dashboard. Run the repository's own checks, and commit and push as its instructions say, asking me where they don't.",
+        ]),
+    "",
+  ].join("\n");
+
+/**
+ * The change-agent command: open an agent to make a change across the
+ * repositories given, in the first one's checkout on this machine, briefed
+ * with where the others are checked out here. The agent is yours to steer.
+ */
+export const changeAgent = Effect.fnUntraced(function* (
+  command: Extract<Domain.Command, { readonly kind: "change-agent" }>,
+) {
+  const settings = yield* Settings.load();
+  const setup = settings.attention?.launch;
+
+  if (setup === undefined)
+    return yield* new LaunchFailed({
+      message: "This worker has no attention.launch in its settings",
+    });
+
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  yield* RunLog.info(`Finding the checkouts of ${command.repos.join(", ")}`);
+
+  // Each checkout is found or cloned on its own, so they go together
+  const checkouts = yield* Effect.forEach(
+    command.repos,
+    Effect.fnUntraced(function* (repo) {
+      const listed = yield* Names.find(repo);
+
+      return {
+        repo,
+        listed,
+        directory: yield* directoryFor(repo, setup.directory, listed),
+      };
+    }),
+    { concurrency: 4 },
+  );
+
+  const [first] = checkouts;
+
+  if (first === undefined)
+    return yield* new LaunchFailed({ message: "No repository to change" });
+
+  const title = changeTitle(command.prompt);
+  const briefs = `${yield* cacheRoot}/briefs`;
+  const file = path.join(briefs, `${Date.now()}.md`);
+
+  yield* fs.makeDirectory(briefs, { recursive: true });
+  yield* fs.writeFileString(file, changeBrief(command.prompt, checkouts));
+
+  const fill = (arg: string) =>
+    arg
+      .replaceAll("{brief}", file)
+      .replaceAll("{directory}", first.directory)
+      .replaceAll("{repo}", first.repo)
+      .replaceAll("{name}", Names.nameOf(first.repo, first.listed))
+      .replaceAll("{title}", title);
+
+  const [program = "", ...args] = setup.command.map(fill);
+
+  yield* RunLog.info(
+    `Wrote the brief to ${file}, starting the agent in ${first.directory}`,
+  );
+  yield* run(program, args, { cwd: first.directory, trusted: "" });
+  yield* summary(
+    `Started an agent on the change in ${command.repos.join(", ")}`,
+  );
+});
+
 const KnownSession = Schema.Struct({
   data: Schema.Struct({
     title: Schema.optional(Schema.String),

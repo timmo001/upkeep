@@ -216,6 +216,16 @@ export const askedOf = (command: Domain.Command): Asked =>
         ],
         written: wrote("Prompt", each.prompt),
       }),
+      "change-agent": (each): Asked => ({
+        inputs: [
+          repos(
+            each.repos.length === 1 ? "Repository" : "Repositories",
+            each.repos,
+          ),
+          worker(each.worker),
+        ],
+        written: wrote("Prompt", each.prompt),
+      }),
       assist: (each): Asked => ({
         inputs: [
           link("Item", each.url),

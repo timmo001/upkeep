@@ -2,7 +2,8 @@
  * The command job: do one thing the server asked for on demand, such as mark
  * a GitHub notification read from the Attention page, read an item's page
  * for it, review, comment on or merge an item as you, start an agent on
- * an item there, on a Catch up section or to prepare a release, open an
+ * an item there, on a Catch up section, to prepare a release or to make a
+ * change across repositories, open an
  * agent's session, have a
  * session ask you in the Plannotator Inbox, change the schedules on an
  * agent's session, or merge one of Shepherd's pull requests. Each run carries its
@@ -21,6 +22,7 @@ import { attentionDetail } from "./attention-detail";
 import {
   askInbox,
   catchUpAgent,
+  changeAgent,
   launch,
   plannotatorReview,
   releaseAgent,
@@ -76,6 +78,9 @@ export const command = Effect.fnUntraced(function* (
 
     case "catch-up-agent":
       return yield* catchUpAgent(command);
+
+    case "change-agent":
+      return yield* changeAgent(command);
 
     case "schedule-pause":
     case "schedule-resume":
