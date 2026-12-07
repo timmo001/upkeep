@@ -175,7 +175,7 @@
         "@effect/platform-bun": "4.2.1",
         "@effect/sql-sqlite-bun": "4.2.1",
         "@timmo001/effect-gh": "1.0.1",
-        "@timmo001/effect-triage": "0.27.0",
+        "@timmo001/effect-triage": "0.28.0",
         "@timmo001/groundwork-pwa": "0.56.0",
         "@upkeep/api": "workspace:*",
         "@upkeep/dashboard": "workspace:*",
@@ -1115,7 +1115,7 @@
 
     "@timmo001/effect-gh": ["@timmo001/effect-gh@1.0.1", "", { "dependencies": { "graphql": "17.1.0" }, "peerDependencies": { "effect": "^4.1.0" } }, "sha512-JiiywTQLVlaPR27nUgHJBLoEOnnwrIHcNe9mSM+KLAXEpw6keFb/zjJAdkD/f4kBdMPB/Uz0D6KbATjRdnyYEA=="],
 
-    "@timmo001/effect-triage": ["@timmo001/effect-triage@0.27.0", "", { "peerDependencies": { "effect": "^4.1.2" } }, "sha512-WnpiBoioAzMaT81WHkHUSOg2HPX02ri9FxYv3JaYIlrYVO+pHtxExwjLyq69zzrykfLO6VTKuPOVt9T+M6ShuQ=="],
+    "@timmo001/effect-triage": ["@timmo001/effect-triage@0.28.0", "", { "peerDependencies": { "effect": "^4.1.2" } }, "sha512-X+mx/IZ3rm05cPGp+k6NJ3Ntj7ZdJwzyAr9wApYTGi0t/NGW1L+ice2/yHjEXOYfr0XrCR5+fTBaDPHgENQ2Lw=="],
 
     "@timmo001/groundwork-pwa": ["@timmo001/groundwork-pwa@0.56.0", "", { "dependencies": { "@timmo001/groundwork-tokens": "0.56.0", "effect": "4.2.0", "sharp": "0.35.6" }, "peerDependencies": { "vite": "^8.0.0" }, "optionalPeers": ["vite"] }, "sha512-gagAD9GE2SmPscRqpFbSz8dbK1LHGo4wiqExJdET3OMdyrJ//GTIF2+vSHKcGXfsn7iEncMAJjoFxCg+d1IVqQ=="],
 
