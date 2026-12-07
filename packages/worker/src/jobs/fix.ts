@@ -50,11 +50,19 @@ export const threadName =
   "Give a new thread a name and subject, the same words for both, that start with `Upkeep: ` and say in a few words what's wrong and where: the repository, machine or job, and what happened, such as `Upkeep: system-bridge CI red on main` or `Upkeep: dot up dotfiles failing on the laptop`. Never a bare `needs you` or `needs attention`, which says nothing in a list of threads.";
 
 /**
+ * The rule for work found beside the task, such as a fix that belongs in
+ * another repository: offer it as a change job rather than make it unasked
+ * or only mention it. Your answer resumes the session, which queues it.
+ */
+export const changeOffer =
+  "When you find work beyond what you were asked for that an Upkeep change job suits, such as a fix that belongs in another repository, don't make it and don't only mention it: ask in the Inbox whether to start a change job for it, naming the repositories and the prompt you'd give it. Your session is resumed with their answer. When they say yes, queue it with `upkeep change <owner/repo>... --prompt \"...\"` and say in the thread which run it started.";
+
+/**
  * The rule for the Plannotator Inbox: only what needs the person goes there.
  * What an agent did is its summary, on the run's page, so a run that needs
  * nothing leaves no thread behind.
  */
-export const inbox = `Write in the Plannotator Inbox only when something needs the person: a question only they can answer, or something only they can do. Then reply in a thread you already have for this work, or open one whose first message says why it's there, what happened, where it stands and what they can do. ${threadName} Never post a status update, report or summary of what you did there when nothing waits on them, whatever other instructions say: that goes in your closing summary, which the run's page shows.`;
+export const inbox = `Write in the Plannotator Inbox only when something needs the person: a question only they can answer, or something only they can do. Then reply in a thread you already have for this work, or open one whose first message says why it's there, what happened, where it stands and what they can do. ${threadName} Never post a status update, report or summary of what you did there when nothing waits on them, whatever other instructions say: that goes in your closing summary, which the run's page shows. ${changeOffer}`;
 
 /** A repository the agent works in, and where it's checked out. */
 export interface Checkout {

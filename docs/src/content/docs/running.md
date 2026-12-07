@@ -939,7 +939,18 @@ one for hard work, headless over them all with your prompt, with
 repository's checks and pushes each to its default branch on its own, never
 opening a pull request. What it said last is the run's summary, with
 its session to open with `upkeep open`. One that stopped, ran out of time or
-asked for you is marked as needing you. A failed change is never healed.
+asked for you is marked as needing you, and your answer in the Inbox resumes
+it. A failed change is never healed.
+
+Any worker with `change` in its jobs takes the oldest waiting change once its
+agent lane is free, as heals are taken, so several can wait at once. Only a
+request with the same repositories, in the same order, and the same prompt as
+one still waiting joins it rather than queueing another.
+
+Every agent Upkeep starts is told to offer a change job, in the Inbox, for
+work it finds beyond what it was asked for, such as a fix that belongs in
+another repository, and to queue it once you say yes. The `upkeep` skill tells
+agents on your own machines the same.
 
 The same change can be asked for through the API, as the `change` command:
 `POST /api/attention/commands` with `{ "kind": "change", "repos": [...],
