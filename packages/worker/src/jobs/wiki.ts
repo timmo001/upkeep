@@ -2,7 +2,8 @@
  * The wiki job: the wiki's one writer. It takes the entries agents and you
  * sent, has an agent fold them into the wiki's pages in a checkout of its
  * private repository, following the format the wiki's README sets, then runs
- * that repository's checks, commits and pushes. The pattern is Karpathy's
+ * that repository's checks, commits only the wiki's folder and pushes. The
+ * pattern is Karpathy's
  * LLM Wiki: https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f
  */
 import type { Domain } from "@upkeep/api";
@@ -69,29 +70,29 @@ const prompt = (folder: string, entries: ReadonlyArray<Domain.WikiEntry>) =>
   ].join("\n");
 
 /**
- * Commit whatever the agent changed since `base` as one commit, squashing any
- * it made itself. Null when it changed nothing.
+ * Commit what the agent changed in the wiki's folder since `base` as one
+ * commit, leaving out anything else, such as a lock file the checks' tools
+ * rewrote. Null when it changed nothing there.
  */
-const commitAll = Effect.fnUntraced(function* (
+const commitWiki = Effect.fnUntraced(function* (
   base: string,
+  folder: string,
   subject: string,
   options: Options,
 ) {
-  yield* run("git", ["add", "--all"], options);
+  // An agent that committed despite being asked not to still lands as one,
+  // its changes kept in the working tree
+  yield* run("git", ["reset", "--quiet", "--mixed", base], options);
+  yield* run("git", ["add", "--all", "--", folder], options);
 
-  if ((yield* run("git", ["status", "--porcelain"], options)).trim() !== "")
-    yield* run(
-      "git",
-      ["commit", "--quiet", "--no-verify", "-m", subject],
-      options,
-    );
+  const staged = yield* run(
+    "git",
+    ["diff", "--cached", "--name-only"],
+    options,
+  );
 
-  const head = (yield* run("git", ["rev-parse", "HEAD"], options)).trim();
+  if (staged.trim() === "") return null;
 
-  if (head === base) return null;
-
-  // An agent that committed despite being asked not to still lands as one
-  yield* run("git", ["reset", "--quiet", "--soft", base], options);
   yield* run(
     "git",
     ["commit", "--quiet", "--no-verify", "-m", subject],
@@ -198,7 +199,13 @@ export const wiki = Effect.fnUntraced(function* () {
     yield* run("mise", ["run", "check"], prepared.options);
 
     const subject = `wiki: file ${titled(entries)}`;
-    const commit = yield* commitAll(prepared.base, subject, prepared.options);
+
+    const commit = yield* commitWiki(
+      prepared.base,
+      folder,
+      subject,
+      prepared.options,
+    );
 
     if (commit !== null) {
       yield* push(settings.repo, prepared.branch, prepared.options);
