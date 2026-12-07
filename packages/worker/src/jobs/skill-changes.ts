@@ -6,34 +6,25 @@
  * that ran the agent is down. Its session and worktree are only for resuming
  * it there, and go once the change has landed or been dropped.
  */
-import { Api } from "@timmo001/effect-gh";
 import type { Api as UpkeepApi, Domain } from "@upkeep/api";
-import {
-  Config,
-  Effect,
-  Exit,
-  FileSystem,
-  Option,
-  Path,
-  Schedule,
-  Schema,
-  Semaphore,
-} from "effect";
+import { Config, Effect, Exit, FileSystem, Path } from "effect";
 import { reason as why } from "../Failure";
-import * as Lane from "../Lane";
 import * as Names from "../Names";
 import { attention, pushed, Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import { skipped } from "../Worker";
 import * as Worktrees from "../Worktrees";
-import { AgentFailed, createSession, lastWords, signed } from "./agent";
+import { AgentFailed, createSession, lastWords } from "./agent";
 import { miseTasks, run, usesMise } from "./bump";
 import { inbox } from "./fix";
-
-const RepositoryInfo = Schema.Struct({ default_branch: Schema.String });
-
-type Options = { readonly cwd: string; readonly trusted: string };
+import {
+  defaultBranch,
+  type Options,
+  prepare as prepareWorktree,
+  push,
+  work,
+} from "./worktree-agent";
 
 type Start = Extract<Domain.Command, { readonly kind: "skill-start" }>;
 
@@ -75,12 +66,6 @@ const patchFile = <A, E, R>(
       Effect.ensuring(fs.remove(file).pipe(Effect.ignore)),
     );
   });
-
-/** The repository's default branch. */
-const defaultBranch = (repo: string) =>
-  Api.json({ endpoint: `repos/${repo}`, method: "GET" }, RepositoryInfo).pipe(
-    Effect.map(({ default_branch }) => default_branch),
-  );
 
 /** `git` lines a patch changes, leaving out its file headers. */
 const changedLines = (patch: string) => {
@@ -173,75 +158,8 @@ const agentSettings = Effect.gen(function* () {
  * A clean worktree of the default branch for the change, ready for an agent:
  * the change's own, reset to the tip when it's already there.
  */
-const prepare = Effect.fnUntraced(function* (repo: string, id: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const trusted = yield* Worktrees.root;
-  const branch = yield* defaultBranch(repo);
-  const own = yield* Worktrees.forAgent("skill", false, id.slice(0, 8));
-
-  const directory = yield* Worktrees.checkout(repo, branch, own.place(repo));
-
-  const options = { cwd: directory, trusted };
-
-  // As in a heal, the agent's shell runs in OpenCode's service, which would
-  // ask before trusting a new checkout's mise config
-  if (yield* usesMise(directory))
-    yield* run("mise", ["trust"], { cwd: directory, trusted: "" });
-
-  if (yield* fs.exists(path.join(directory, "bun.lock")))
-    yield* run(
-      "mise",
-      ["exec", "--", "bun", "install", "--frozen-lockfile"],
-      options,
-    );
-
-  const base = (yield* run("git", ["rev-parse", "HEAD"], options)).trim();
-
-  return { directory, branch, base, options };
-});
-
-/** Run the agent in its session, for at most its minutes. */
-const work = Effect.fnUntraced(function* (
-  opencode: string,
-  session: string,
-  title: string,
-  text: string,
-  minutes: number,
-  options: Options,
-) {
-  // The lane is free for the next run once the agent is going
-  yield* Lane.release;
-
-  const outcome = yield* run(
-    opencode,
-    [
-      "run",
-      "--auto",
-      "--session",
-      session,
-      "--title",
-      title,
-      yield* signed(opencode, session, text, options),
-    ],
-    options,
-  ).pipe(
-    Effect.as(undefined),
-    Effect.catch((error) =>
-      Effect.succeed(
-        `The agent stopped: ${error instanceof Error ? error.message : String(error)}`,
-      ),
-    ),
-    Effect.timeoutOption(`${minutes} minutes`),
-    Effect.map(
-      Option.getOrElse(() => `The agent ran out of its ${minutes} minutes`),
-    ),
-  );
-
-  if (outcome !== undefined) yield* RunLog.warn(outcome);
-
-  return outcome ?? null;
-});
+const prepare = (repo: string, id: string) =>
+  prepareWorktree(repo, "skill", id);
 
 /**
  * What the agent committed since `base`, as one commit: anything it left
@@ -290,57 +208,6 @@ const collect = Effect.fnUntraced(function* (
   );
 
   return { patch, subject };
-});
-
-// One push at a time to a repository from this worker. Skill changes run side
-// by side and often finish together, and a push's pre-push hook can run the
-// repository's whole validation after git has read the branch, so another
-// push landing meanwhile rejects it however often it's retried
-const pushLocks = new Map<string, Semaphore.Semaphore>();
-
-const pushLockOf = (repo: string) => {
-  const key = repo.toLowerCase();
-  const found = pushLocks.get(key);
-
-  if (found !== undefined) return found;
-
-  const lock = Semaphore.makeUnsafe(1);
-  pushLocks.set(key, lock);
-
-  return lock;
-};
-
-/**
- * Push the checkout's HEAD, rebasing onto the branch when it moved. Pushes
- * from this worker take turns, and one from another worker can still move
- * the branch between the rebase and the push; that's tried a few more times.
- */
-const push = Effect.fnUntraced(function* (
-  repo: string,
-  branch: string,
-  options: Options,
-) {
-  const attempt = run(
-    "git",
-    ["push", "--quiet", "origin", `HEAD:${branch}`],
-    options,
-  );
-
-  yield* attempt.pipe(
-    Effect.catch(() =>
-      run(
-        "git",
-        ["pull", "--rebase", "--quiet", "origin", branch],
-        options,
-      ).pipe(
-        Effect.andThen(attempt),
-        Effect.retry({ schedule: Schedule.exponential("2 seconds"), times: 4 }),
-      ),
-    ),
-    Semaphore.withPermits(pushLockOf(repo), 1),
-  );
-
-  return (yield* run("git", ["rev-parse", "HEAD"], options)).trim();
 });
 
 /** The repository's validation: its `validate` task, or else `check`. */
