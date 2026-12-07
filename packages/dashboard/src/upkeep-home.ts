@@ -2,7 +2,9 @@
  * `upkeep-home`: the Home page, where the dashboard opens. Its header says
  * Upkeep's one status, as the bar and `upkeep status` do; under it a tile for
  * each of the other pages says what's waiting there and links to it, with
- * the same counts as the nav's badges; and Catch up follows as a part of it.
+ * the same counts as the nav's badges, including the proposals waiting for an
+ * answer, the sources changed since their last review and the wiki entries
+ * still to file; and Catch up follows as a part of it.
  */
 import type { Domain } from "@upkeep/api";
 import { AsyncResult } from "effect/reactivity";
@@ -10,10 +12,13 @@ import { css, html, LitElement, nothing } from "lit";
 import { always, AtomController } from "./AtomController.ts";
 import { plural } from "./entries.ts";
 import {
+  phBinoculars,
+  phBooks,
   phCheckCircle,
   phClockCounterClockwise,
   phFolder,
   phGitPullRequest,
+  phLightbulb,
   phPlay,
   phPuzzlePiece,
   phSquaresFour,
@@ -36,6 +41,8 @@ import {
   attentionHref,
   jobs,
   jobsHref,
+  proposalsHref,
+  proposalsPage,
   releasesHref,
   releasesPage,
   repos,
@@ -46,9 +53,14 @@ import {
   shepherdPage,
   skillsHref,
   skillsPage,
+  sourcesHref,
+  sourcesPage,
   status,
   timeline,
   timelineFilterKey,
+  wikiEntries,
+  wikiHref,
+  wikiPages,
 } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -100,6 +112,14 @@ export class UpkeepHome extends LitElement {
   readonly #shepherd = new AtomController(this, () => shepherdPage, always);
 
   readonly #skills = new AtomController(this, () => skillsPage, always);
+
+  readonly #proposals = new AtomController(this, () => proposalsPage, always);
+
+  readonly #sources = new AtomController(this, () => sourcesPage, always);
+
+  readonly #wikiPages = new AtomController(this, () => wikiPages, always);
+
+  readonly #wikiEntries = new AtomController(this, () => wikiEntries, always);
 
   readonly #releases = new AtomController(this, () => releasesPage, always);
 
@@ -193,6 +213,89 @@ export class UpkeepHome extends LitElement {
               : `${plural(waiting, "change")} waiting for approval`;
           }),
         chips: () => [],
+      },
+      {
+        heading: "Proposals",
+        href: proposalsHref,
+        icon: phLightbulb,
+        result: this.#proposals.value,
+        line: () =>
+          read(this.#proposals.value, (proposals) => {
+            const waiting = proposals.filter(
+              (proposal) => proposal.state === "waiting",
+            ).length;
+
+            return waiting === 0
+              ? "Nothing waiting for your answer"
+              : `${plural(waiting, "proposal")} waiting for your answer`;
+          }),
+        chips: () =>
+          reads(this.#proposals.value, (proposals) => [
+            {
+              count: proposals.filter(
+                (proposal) =>
+                  proposal.state === "building" ||
+                  proposal.state === "applying",
+              ).length,
+              tone: "accent",
+              label: "being built",
+            },
+            {
+              count: proposals.filter((proposal) => proposal.state === "later")
+                .length,
+              tone: "neutral",
+              label: "put off",
+            },
+          ]),
+      },
+      {
+        heading: "Sources",
+        href: sourcesHref,
+        icon: phBinoculars,
+        result: this.#sources.value,
+        line: () =>
+          read(this.#sources.value, (sources) => {
+            const followed = new Set(sources.map((source) => source.source));
+            const by = new Set(sources.map((source) => source.repo));
+
+            return `${plural(followed.size, "source")} followed by ${plural(by.size, "repository", "repositories")}`;
+          }),
+        chips: () =>
+          reads(this.#sources.value, (sources) => [
+            {
+              count: sources.filter((source) => source.pending).length,
+              tone: "accent",
+              label: "changed, to review",
+            },
+            {
+              count: sources.filter((source) => source.error !== null).length,
+              tone: "danger",
+              label: "couldn't be read",
+            },
+          ]),
+      },
+      {
+        heading: "Wiki",
+        href: wikiHref,
+        icon: phBooks,
+        result: this.#wikiPages.value,
+        line: () =>
+          read(this.#wikiPages.value, (pages) => plural(pages.length, "page")),
+        chips: () =>
+          reads(this.#wikiEntries.value, (entries) => [
+            {
+              count: entries.filter(
+                (entry) => entry.state === "queued" || entry.state === "filing",
+              ).length,
+              tone: "accent",
+              label: "to file",
+            },
+            {
+              count: entries.filter((entry) => entry.state === "failed").length,
+              tone: "danger",
+              label: "failed to file",
+            },
+          ]),
       },
       {
         heading: "Releases",
