@@ -80,7 +80,9 @@ test("notifications are cleared once Shepherd read past them with nothing left t
 test("a workflow run's notification belongs to the pull request from its branch", () => {
   const thread = (type: string, title: string, url: string | null = null) => ({
     id: "1",
+    unread: true,
     updated_at: "2026-12-07T09:00:00Z",
+    last_read_at: null,
     subject: { title, type, url },
     repository: { full_name: "Me/App" },
   });

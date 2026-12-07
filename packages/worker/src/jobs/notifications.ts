@@ -247,6 +247,9 @@ const review = Effect.fnUntraced(function* (
     return left;
   }
 
+  // Read first, so its last read moves past it and a later run, which sees
+  // done threads too, leaves it until something new comes
+  yield* Api.empty({ endpoint, method: "PATCH" });
   yield* Api.empty({ endpoint, method: "DELETE" });
   yield* RunLog.info(`${label(thread)}: dismissed, as ${why}`);
 
@@ -280,7 +283,7 @@ export const mergedMessage = (merged: ReadonlyArray<Merged>) =>
  * pushed from. What can't be sent is only logged.
  */
 const tell = Effect.fnUntraced(
-  function* (merged: ReadonlyArray<Merged>, run: string | null) {
+  function* (merged: ReadonlyArray<Merged>) {
     if (merged.length === 0) return;
 
     const reporter = yield* Reporter;
@@ -311,7 +314,11 @@ const tell = Effect.fnUntraced(
       thread: InboxTell.mergedThread,
       subject: InboxTell.mergedThread,
       body: mergedMessage(rest),
-      idempotency_key: `upkeep-merged-${run ?? rest.map(({ pr }) => pr.html_url).join(",")}`,
+      // The same pull requests told again post nothing new
+      idempotency_key: `upkeep-merged-${rest
+        .map(({ pr }) => pr.html_url)
+        .toSorted()
+        .join(",")}`,
     });
     yield* RunLog.info(
       `Told you in the Inbox that ${rest.length} pull request${rest.length === 1 ? "" : "s"} merged, and archived it`,
@@ -335,6 +342,20 @@ class NotificationsUnchecked extends Schema.TaggedError<NotificationsUnchecked>(
 const readWindow = 2 * 24 * 60 * 60 * 1000;
 
 /**
+ * Whether a thread is unread, or something came on it since it was last
+ * read. GitHub lists threads marked done among the read ones, so this is
+ * what tells one dealt with from one that moved since.
+ */
+export const movedSinceRead = (thread: {
+  readonly unread: boolean;
+  readonly updated_at: string;
+  readonly last_read_at: string | null;
+}) =>
+  thread.unread ||
+  thread.last_read_at === null ||
+  Date.parse(thread.updated_at) > Date.parse(thread.last_read_at);
+
+/**
  * Review every pull request notification still in your inbox: unread ones,
  * and read ones that moved in the last two days, for a merge since. One that
  * can't be checked is logged and the rest carry on; the run fails at the
@@ -342,7 +363,6 @@ const readWindow = 2 * 24 * 60 * 60 * 1000;
  */
 export const notifications = Effect.fnUntraced(function* () {
   const tracked = yield* trackedFor(Catalogue.notifications.id);
-  const reporter = yield* Reporter;
   const now = yield* Clock.currentTimeMillis;
 
   const read = (query: Readonly<Record<string, string | number | boolean>>) =>
@@ -362,11 +382,15 @@ export const notifications = Effect.fnUntraced(function* () {
     since: new Date(now - readWindow).toISOString(),
   });
 
+  // GitHub lists done threads among the read ones, so a read one counts only
+  // when something came since it was last read, such as its merge
   const threads = [
     ...new Map(
       [...unread, ...recent].map((thread) => [thread.id, thread]),
     ).values(),
-  ].filter((thread) => thread.subject.type === "PullRequest");
+  ].filter(
+    (thread) => thread.subject.type === "PullRequest" && movedSinceRead(thread),
+  );
 
   let dismissed = 0;
   let unchecked = 0;
@@ -391,7 +415,7 @@ export const notifications = Effect.fnUntraced(function* () {
     if (result.merged !== null) merged.push(result.merged);
   }
 
-  yield* tell(merged, reporter.runId);
+  yield* tell(merged);
 
   yield* summary(
     `Dismissed ${dismissed} of ${threads.length} pull request notifications${merged.length > 0 ? `, ${merged.length} merged told in the Inbox` : ""}${unchecked > 0 ? `, ${unchecked} couldn't be checked` : ""}`,

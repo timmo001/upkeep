@@ -25,11 +25,14 @@ import * as PullRequests from "../shepherd/PullRequests";
 import * as Worktrees from "../Worktrees";
 import { workTimeOf } from "./attention";
 import { failureOf } from "./ci";
+import { movedSinceRead } from "./notifications";
 import { worktreeId, worktreeKind } from "./shepherd-fix";
 
 const Thread = Schema.Struct({
   id: Schema.String,
+  unread: Schema.Boolean,
   updated_at: Schema.String,
+  last_read_at: Schema.NullOr(Schema.String),
   subject: Schema.Struct({
     title: Schema.String,
     type: Schema.String,
@@ -93,9 +96,10 @@ export interface Notified {
 }
 
 /**
- * Each pull request's notifications still in your inbox, read or not, by
- * `owner/name#number`, so ones already read are cleared too. Read
- * conditionally and kept between runs, so an unchanged list costs nothing.
+ * Each pull request's notifications by `owner/name#number`: unread ones, and
+ * read ones something came on since, as GitHub lists those marked done among
+ * the read. Read conditionally and kept between runs, so an unchanged list
+ * costs nothing.
  */
 const notified = Effect.fnUntraced(function* (
   kept: Kept.Kept,
@@ -110,7 +114,7 @@ const notified = Effect.fnUntraced(function* (
   const latest = new Map<string, Notified>();
 
   for (const thread of threads) {
-    const key = pullOf(thread, prs);
+    const key = movedSinceRead(thread) ? pullOf(thread, prs) : undefined;
 
     if (key === undefined) continue;
 
@@ -181,11 +185,14 @@ const markHandled = Effect.fnUntraced(function* (
 
     if (note === undefined || !handled(pr, note)) continue;
 
-    for (const thread of note.threads)
-      yield* GitHubApi.empty({
-        endpoint: `notifications/threads/${thread}`,
-        method: "DELETE",
-      });
+    // Read, then done: read moves its last read past it, so the next pass,
+    // which sees done threads too, leaves it until something new comes
+    for (const thread of note.threads) {
+      const endpoint = `notifications/threads/${thread}`;
+
+      yield* GitHubApi.empty({ endpoint, method: "PATCH" });
+      yield* GitHubApi.empty({ endpoint, method: "DELETE" });
+    }
 
     marked += note.threads.length;
     yield* RunLog.info(
