@@ -31,13 +31,17 @@ sources:
     look:
       - Changes to the pattern the wiki job follows (ingest, query and lint,
         index.md and log.md, the schema file) that its prompt or the wiki's
-        format should take up
+        format should take up, especially the lint pass (contradictions, stale
+        claims, orphans, missing pages), which the wiki job doesn't run
       - New tools or tips for keeping an LLM-written wiki current
   - name: QMD
     links:
       - https://github.com/tobi/qmd
     look:
       - Search, MCP or HTTP API features the wiki's search could use, such as
-        metadata filters or contexts
+        metadata filters (`qmd.metadata` frontmatter, `filter` on `/query`)
+        or contexts
       - Changes to how collections are indexed or served that would affect
-        running it over the wiki
+        running it over the wiki, such as the `update` hook and `qmd trust`
+        gate, `ignore` patterns, the HTTP server's Origin and Host checks, or
+        model, memory and Node requirements
