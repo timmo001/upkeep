@@ -11,7 +11,9 @@
  * for it and runs again, and no lane but the machine lane takes new work
  * while the REST API is down. Asked to drain, such as after an upgrade, it
  * finishes the runs it has and stops, rather than cutting them off, unless
- * they take longer than the drain's limit.
+ * they take longer than the drain's limit. It drains at most once in its
+ * first 15 minutes up, so upgrades close together restart it once, and its
+ * quick and checks lanes keep going while a longer run holds the drain.
  */
 import type { GitHub } from "@timmo001/effect-gh";
 import type { Gh } from "@timmo001/effect-gh/cli";
@@ -123,6 +125,13 @@ export interface WorkOptions {
    */
   readonly drain?: Effect.Effect<void>;
   /**
+   * How long the worker has to have been up before a drain asked for starts,
+   * 15 minutes by default. One asked for sooner waits until then, so a run of
+   * upgrades, such as several pushes in a row, restarts it once rather than
+   * stopping its work for each.
+   */
+  readonly drainAfter?: Duration.Input;
+  /**
    * How long a drain waits for the runs in hand, 2 hours by default, so a
    * run that never ends doesn't hold up every other job. What's still going
    * then is interrupted, and the server puts it back at the front of the
@@ -223,6 +232,12 @@ const limitWaits = 2;
 /** What's left of `interval` after `elapsed` milliseconds, or none. */
 const remaining = (interval: Duration.Input, elapsed: number) =>
   Duration.millis(Math.max(Duration.toMillis(interval) - elapsed, 0));
+
+/**
+ * The lanes whose runs take seconds, which keep taking runs while a drain
+ * waits on a longer one in another lane.
+ */
+const shortLanes: ReadonlySet<Domain.Lane> = new Set(["quick", "checks"]);
 
 /** What the worker hears from its runs about GitHub outages. */
 interface Outage {
@@ -485,8 +500,35 @@ export const work = Effect.fn("Worker.work")(function* (
   const draining = yield* Deferred.make<void>();
   const beside = yield* FiberSet.make<void, never>();
 
+  // The runs in hand outside the short lanes, which are what keep a draining
+  // worker up. While one goes on, the short lanes have no reason to stop.
+  const holding = yield* Ref.make(0);
+  const upSince = yield* Clock.currentTimeMillis;
+
+  const drainAfter = Duration.fromInputUnsafe(
+    options.drainAfter ?? "15 minutes",
+  );
+
+  // An upgrade soon after the last one waits until the worker has been up a
+  // while, so pushes in a row don't stop its work over and over. Each drain
+  // holds every lane but the short ones until its longest run ends.
+  const settle = Effect.gen(function* () {
+    const wait = remaining(
+      drainAfter,
+      (yield* Clock.currentTimeMillis) - upSince,
+    );
+
+    if (Duration.toMillis(wait) === 0) return;
+
+    yield* Effect.logInfo(
+      `Asked to drain, but this worker started less than ${Duration.format(drainAfter)} ago, so it drains in ${Duration.format(wait)}`,
+    );
+    yield* Effect.sleep(wait);
+  });
+
   if (options.drain !== undefined)
     yield* options.drain.pipe(
+      Effect.andThen(settle),
       Effect.andThen(
         Effect.logInfo(
           "Asked to drain: finishing the runs in hand, then stopping",
@@ -620,7 +662,6 @@ export const work = Effect.fn("Worker.work")(function* (
   // it's been up a window, so an update that brings nothing newer, as before
   // the release is out, can't have it restart over and over.
   const caughtUpAt = yield* Ref.make<number | null>(null);
-  const upSince = yield* Clock.currentTimeMillis;
 
   const catchUp = Effect.gen(function* () {
     if (options.onOutdated === undefined) return;
@@ -760,6 +801,7 @@ export const work = Effect.fn("Worker.work")(function* (
     const wait = command ? commandPollInterval : pollInterval;
     // Runs that hand their work to an agent free these lanes once it's going
     const frees = command || name === "agent";
+    const short = shortLanes.has(name);
 
     const next = Effect.gen(function* () {
       // `dot up` only needs git, so the machine lane doesn't wait on GitHub
@@ -795,7 +837,7 @@ export const work = Effect.fn("Worker.work")(function* (
               Effect.andThen(command ? Effect.void : attention),
             ),
           onSome: (claimed) => {
-            const running = status.started(claimed.job).pipe(
+            const counted = status.started(claimed.job).pipe(
               Effect.andThen(
                 execute(
                   Option.getOrElse(
@@ -812,6 +854,16 @@ export const work = Effect.fn("Worker.work")(function* (
               ),
               Effect.flatMap((failed) => status.finished(claimed.job, failed)),
             );
+
+            // Counted until it ends, even beside its lane, as that's what a
+            // drain waits for
+            const running = short
+              ? counted
+              : Effect.acquireUseRelease(
+                  Ref.update(holding, (count) => count + 1),
+                  () => counted,
+                  () => Ref.update(holding, (count) => count - 1),
+                );
 
             if (!frees) return running;
 
@@ -851,8 +903,18 @@ export const work = Effect.fn("Worker.work")(function* (
       ),
     );
 
+    // Draining, a lane stops after the run it has, but a short lane keeps
+    // taking runs while a longer one keeps the worker up anyway, so a bump
+    // or an agent doesn't hold up shepherd, CI and notifications as well.
+    // Once the last longer run ends, it stops after the one it has.
+    const goesOn = Effect.gen(function* () {
+      if (!(yield* Deferred.isDone(draining))) return true;
+
+      return short && (yield* Ref.get(holding)) > 0;
+    });
+
     return Effect.gen(function* () {
-      while (!(yield* Deferred.isDone(draining))) yield* next;
+      while (yield* goesOn) yield* next;
     });
   };
 

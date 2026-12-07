@@ -1463,7 +1463,11 @@ user may start without a password. Each package's own install script restarts
 its user service, except `upkeep-git`'s: it sends the worker a SIGHUP, and the
 worker drains. It takes no new runs, finishes the ones it has, this one among
 them, and exits with 75, which `upkeep-worker.service` restarts on the new
-binary. A drain waits 2 hours at most, so a run that
+binary. A worker up less than 15 minutes waits until then to start draining,
+so several upgrades in a row restart it once. While a run in another lane
+holds the drain, such as a bump or an agent, the quick and checks lanes keep
+taking runs, as theirs take seconds; they stop once that run ends. A drain
+waits 2 hours at most, so a run that
 never ends doesn't hold up every other job: what's still going then is
 interrupted, and the server puts it back at the front of the queue. A run interrupted a second
 time fails. `systemctl --user reload upkeep-worker` drains it the same way, so
