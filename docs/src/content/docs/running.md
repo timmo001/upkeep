@@ -1308,8 +1308,9 @@ upkeep shepherd answer <run> send-back --note "Keep the old name"
 
 Each pass then marks read your notifications about a pull request Shepherd
 has handled: one it read since they came, with nothing trusted waiting for a
-fix and none under way. That includes ones about your own replies, and
-comments from people it doesn't act on, which its Shepherd page still shows.
+fix and none under way. That includes ones about your own replies, comments
+from people it doesn't act on, which its Shepherd page still shows, and the
+"workflow run failed" ones for its branch.
 
 ## Jobs
 
@@ -2152,7 +2153,10 @@ The job runs as the [GitHub App](/events#jobs-as-the-app), apart from your
 notifications.
 
 Once a workflow's latest run passes again, the job dismisses the unread
-"workflow run failed" notifications for it on the default branch.
+"workflow run failed" notifications for it on the default branch, including
+ones that failed at startup or on a later attempt. Those on a repository's
+other branches, such as a pull request's, go once the workflow passes there
+again or the branch is deleted.
 
 ### Drift
 

@@ -83,5 +83,24 @@ test("a failure notification names its workflow and branch", () => {
     workflow: "Build",
     branch: "main",
   });
+  expect(
+    failureOf(
+      "Labeler workflow run failed at startup for skeleton-cards branch",
+    ),
+  ).toEqual({ workflow: "Labeler", branch: "skeleton-cards" });
+  expect(
+    failureOf(
+      "Build and package application workflow run, Attempt #3 failed for dev branch",
+    ),
+  ).toEqual({ workflow: "Build and package application", branch: "dev" });
   expect(failureOf("Fix the build")).toBeUndefined();
+});
+
+test("a pull request branch's runs count, a default branch's don't", () => {
+  const runs = [run("Build", "success", { event: "pull_request" })];
+
+  expect(latest(runs, active).passing.size).toBe(0);
+  expect([...latest(runs, active, { pullRequests: true }).passing]).toEqual([
+    "Build",
+  ]);
 });

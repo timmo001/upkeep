@@ -3,7 +3,9 @@
  * repository's default branch. Where one failed, the repository's checks are
  * run in a clean worktree, and both the failed run's log and the local result
  * are logged, so its heal can tell a real failure from one only CI sees. Once
- * a workflow passes again, its unread failure notifications are dismissed.
+ * a workflow passes again, its unread failure notifications are dismissed,
+ * and so are those on other branches once it passes there or the branch is
+ * gone.
  * The run fails at the end, naming the repositories still red. One whose CI
  * couldn't be read, even after retries, is named but not counted red, as is
  * one whose failed runs all ran out of GitHub's rate limit: those are run
@@ -13,7 +15,7 @@
  * conditionally, so unchanged ones cost no rate limit. It runs as the GitHub
  * App, apart from your notifications, which only your login can read.
  */
-import { Api, Workflow } from "@timmo001/effect-gh";
+import { Api, GitHubHttpError, Workflow } from "@timmo001/effect-gh";
 import { Catalogue } from "@upkeep/api";
 import { Effect, Option, Schedule, Schema } from "effect";
 import * as CiTimings from "../CiTimings";
@@ -54,11 +56,13 @@ const passed = new Set(["success", "skipped", "neutral"]);
  * How the branch stands: the latest run of each workflow that's still
  * active, so one since removed or turned off doesn't count. A workflow whose
  * newest run is still going is pending: the finished run before it is about
- * the previous commit, so it says nothing about the branch now.
+ * the previous commit, so it says nothing about the branch now. Pull request
+ * runs count only for a branch a pull request is from.
  */
 export const latest = (
   runs: ReadonlyArray<Workflow.Run>,
   active: ReadonlySet<string>,
+  { pullRequests = false }: { readonly pullRequests?: boolean } = {},
 ) => {
   const seen = new Set<string>();
   const failed: Array<Workflow.Run> = [];
@@ -72,7 +76,7 @@ export const latest = (
     const workflow = item.workflowName ?? item.name;
 
     if (
-      item.event.startsWith("pull_request") ||
+      (!pullRequests && item.event.startsWith("pull_request")) ||
       item.event === "dynamic" ||
       item.conclusion === "cancelled" ||
       !active.has(workflow) ||
@@ -90,11 +94,15 @@ export const latest = (
   return { failed, passing, pending };
 };
 
-/** The workflow and branch a CI failure notification is about. */
+/**
+ * The workflow and branch a CI failure notification is about, including one
+ * that failed at startup or on a later attempt.
+ */
 export const failureOf = (title: string) => {
-  const match = /^(.+) workflow run (?:failed|cancelled) for (.+) branch$/.exec(
-    title,
-  );
+  const match =
+    /^(.+) workflow run(?:, Attempt #\d+)? (?:failed|cancelled)(?: at startup)? for (.+) branch$/.exec(
+      title,
+    );
 
   return match === null
     ? undefined
@@ -242,17 +250,85 @@ const readBranch = Effect.fnUntraced(function* (repo: string, kept: Kept.Kept) {
 
   yield* CiTimings.record(repo, runs.workflow_runs);
 
+  const active = new Set(
+    workflows
+      .filter((workflow) => workflow.state === "active")
+      .map((workflow) => workflow.name),
+  );
+
   return {
     branch,
-    ...latest(
-      runs.workflow_runs.map(CiTimings.toRun),
-      new Set(
-        workflows
-          .filter((workflow) => workflow.state === "active")
-          .map((workflow) => workflow.name),
-      ),
-    ),
+    active,
+    ...latest(runs.workflow_runs.map(CiTimings.toRun), active),
   };
+});
+
+const missing = (cause: unknown) =>
+  cause instanceof GitHubHttpError && cause.status === 404;
+
+/**
+ * Dismiss a repository's unread failure notifications on its other branches,
+ * such as a pull request's, once the workflow passes there again or the
+ * branch is gone. Only branches with such a notification are read.
+ */
+const dismissOthers = Effect.fnUntraced(function* (
+  repo: string,
+  defaultBranch: string,
+  active: ReadonlySet<string>,
+  threads: ReadonlyArray<Thread>,
+) {
+  const failures = threads.flatMap((thread) => {
+    const failure = failureOf(thread.subject.title);
+
+    return thread.repository.full_name.toLowerCase() !== repo.toLowerCase() ||
+      failure === undefined ||
+      failure.branch === defaultBranch
+      ? []
+      : [{ thread, ...failure }];
+  });
+
+  for (const branch of new Set(failures.map((failure) => failure.branch))) {
+    const gone = yield* Api.empty({
+      endpoint: `repos/${repo}/branches/${encodeURIComponent(branch)}`,
+      method: "GET",
+    }).pipe(
+      Effect.as(false),
+      Effect.catchIf(missing, () => Effect.succeed(true)),
+    );
+
+    const runs = gone
+      ? []
+      : (yield* Api.json(
+          {
+            endpoint: `repos/${repo}/actions/runs`,
+            method: "GET",
+            query: { branch, per_page: 50 },
+          },
+          CiTimings.ApiRuns,
+        )).workflow_runs;
+
+    const { passing } = latest(runs.map(CiTimings.toRun), active, {
+      pullRequests: true,
+    });
+
+    for (const failure of failures) {
+      if (
+        failure.branch !== branch ||
+        (!gone && !passing.has(failure.workflow))
+      )
+        continue;
+
+      yield* GitHubApp.withMachineLogin(
+        Api.empty({
+          endpoint: `notifications/threads/${failure.thread.id}`,
+          method: "DELETE",
+        }),
+      );
+      yield* RunLog.info(
+        `${repo}: dismissed "${failure.thread.subject.title}", ${gone ? "its branch is gone" : "it passes again"}`,
+      );
+    }
+  }
 });
 
 /**
@@ -342,7 +418,7 @@ const ciRepository = Effect.fnUntraced(function* (
 
   if (read.state === undefined) return "green" as const;
 
-  const { branch, failed, passing, pending } = read.state;
+  const { branch, active, failed, passing, pending } = read.state;
 
   if (pending.size > 0)
     yield* RunLog.info(
@@ -350,6 +426,16 @@ const ciRepository = Effect.fnUntraced(function* (
     );
 
   yield* dismiss(repo, branch, passing, context.threads);
+
+  // Other branches' failures say nothing about the default branch, so a read
+  // that fails is only logged
+  yield* dismissOthers(repo, branch, active, context.threads).pipe(
+    Effect.catchCause((cause) =>
+      RunLog.warn(
+        `${repo}: couldn't check its other branches' failure notifications: ${pretty(cause)}`,
+      ),
+    ),
+  );
 
   if (failed.length === 0) return "green" as const;
 

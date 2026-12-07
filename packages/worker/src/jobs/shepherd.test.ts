@@ -1,7 +1,7 @@
 /** When the Shepherd pass marks a pull request's notifications read. */
 import type { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
-import { handled, hoursOf, offHours } from "./shepherd";
+import { handled, hoursOf, offHours, pullOf } from "./shepherd";
 
 const pr = {
   id: "01PR",
@@ -74,4 +74,40 @@ test("notifications are read once Shepherd read past them with nothing left to f
   // A notification newer than its last read, or one never read in full
   expect(handled(pr, { ...note, at: 150 })).toBe(false);
   expect(handled({ ...pr, readAt: null }, note)).toBe(false);
+});
+
+test("a workflow run's notification belongs to the pull request from its branch", () => {
+  const thread = (type: string, title: string, url: string | null = null) => ({
+    id: "1",
+    updated_at: "2026-12-07T09:00:00Z",
+    subject: { title, type, url },
+    repository: { full_name: "Me/App" },
+  });
+
+  expect(
+    pullOf(thread("CheckSuite", "CI workflow run failed for tidy branch"), [
+      pr,
+    ]),
+  ).toBe("me/app#7");
+  expect(
+    pullOf(
+      thread(
+        "PullRequest",
+        "Tidy",
+        "https://api.github.com/repos/me/app/pulls/7",
+      ),
+      [],
+    ),
+  ).toBe("me/app#7");
+  // Another branch, or one still waiting for its pull request
+  expect(
+    pullOf(thread("CheckSuite", "CI workflow run failed for main branch"), [
+      pr,
+    ]),
+  ).toBeUndefined();
+  expect(
+    pullOf(thread("CheckSuite", "CI workflow run failed for tidy branch"), [
+      { ...pr, number: null },
+    ]),
+  ).toBeUndefined();
 });

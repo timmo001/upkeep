@@ -9,8 +9,9 @@
  * keeps each event once and queues a fix for what's trusted. A pull request
  * in a work repository, outside working time, isn't read and waits as
  * off-hours, so nothing is fixed until working time is back. Notifications
- * about a pull request Shepherd has handled are then marked read. It also
- * clears the worktrees of pull requests that are done, or idle for a week.
+ * about a pull request Shepherd has handled, its workflow runs' too, are
+ * then marked read. It also clears the worktrees of pull requests that are
+ * done, or idle for a week.
  */
 import { Api as GitHubApi, PullRequest } from "@timmo001/effect-gh";
 import { type Api, Domain } from "@upkeep/api";
@@ -23,22 +24,61 @@ import * as Settings from "../settings";
 import * as PullRequests from "../shepherd/PullRequests";
 import * as Worktrees from "../Worktrees";
 import { workTimeOf } from "./attention";
+import { failureOf } from "./ci";
 import { worktreeId, worktreeKind } from "./shepherd-fix";
 
 const Thread = Schema.Struct({
   id: Schema.String,
   updated_at: Schema.String,
   subject: Schema.Struct({
+    title: Schema.String,
     type: Schema.String,
     url: Schema.NullOr(Schema.String),
   }),
   repository: Schema.Struct({ full_name: Schema.String }),
 });
 
+type Thread = typeof Thread.Type;
+
 const decodeThreads = Schema.decodeUnknownEffect(Schema.Array(Thread));
 
 const keyOf = (repo: string, number: number) =>
   `${repo.toLowerCase()}#${number}`;
+
+const branchKeyOf = (repo: string, branch: string) =>
+  `${repo.toLowerCase()}:${branch}`;
+
+/**
+ * The `owner/name#number` key of the pull request a notification is about.
+ * A workflow run's notification names only its branch, so it's the pull
+ * request's Shepherd looks after from that branch, if any.
+ */
+export const pullOf = (
+  thread: Thread,
+  prs: ReadonlyArray<Domain.ShepherdPr>,
+) => {
+  if (thread.subject.type === "CheckSuite") {
+    const failure = failureOf(thread.subject.title);
+
+    if (failure === undefined) return undefined;
+
+    const key = branchKeyOf(thread.repository.full_name, failure.branch);
+
+    for (const pr of prs)
+      if (pr.number !== null && branchKeyOf(pr.repo, pr.branch) === key)
+        return keyOf(pr.repo, pr.number);
+
+    return undefined;
+  }
+
+  const match = /\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(
+    thread.subject.url ?? "",
+  );
+
+  return thread.subject.type !== "PullRequest" || match === null
+    ? undefined
+    : keyOf(match[1] ?? "", Number(match[2]));
+};
 
 /** What a pass saw of one pull request, as the server takes it. */
 const seenAs = (seen: Api.ShepherdSeen) => seen;
@@ -56,7 +96,10 @@ export interface Notified {
  * Each pull request's unread notifications, by `owner/name#number`. Read
  * conditionally and kept between runs, so an unchanged list costs nothing.
  */
-const notified = Effect.fnUntraced(function* (kept: Kept.Kept) {
+const notified = Effect.fnUntraced(function* (
+  kept: Kept.Kept,
+  prs: ReadonlyArray<Domain.ShepherdPr>,
+) {
   const { value } = yield* kept.get({
     endpoint: "notifications",
     query: { per_page: 50 },
@@ -66,13 +109,10 @@ const notified = Effect.fnUntraced(function* (kept: Kept.Kept) {
   const latest = new Map<string, Notified>();
 
   for (const thread of threads) {
-    const match = /\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(
-      thread.subject.url ?? "",
-    );
+    const key = pullOf(thread, prs);
 
-    if (thread.subject.type !== "PullRequest" || match === null) continue;
+    if (key === undefined) continue;
 
-    const key = keyOf(match[1] ?? "", Number(match[2]));
     const before = latest.get(key);
 
     latest.set(key, {
@@ -297,7 +337,7 @@ export const shepherd = Effect.fnUntraced(function* () {
 
   const kept = yield* Kept.make("shepherd");
 
-  const lastNotified = yield* notified(kept).pipe(
+  const lastNotified = yield* notified(kept, prs).pipe(
     Effect.catchCause((cause) =>
       RunLog.warn(`Couldn't read your notifications: ${pretty(cause)}`).pipe(
         Effect.as(new Map<string, Notified>()),
