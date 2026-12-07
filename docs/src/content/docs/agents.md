@@ -16,32 +16,32 @@ Upkeep gives agents the same operations people get, from one list, following Gro
 access, in the shape `dot agent tools --json` prints. `upkeep agent call <tool>`
 runs one with its input as JSON on stdin and prints its result as JSON.
 
-| Operation      | Access | Does                                                    |
-| -------------- | ------ | ------------------------------------------------------- |
-| `status`       | Read   | Says what needs you, the parked jobs and live workers   |
-| `jobs`         | Read   | Lists the jobs Upkeep runs                              |
-| `runs`         | Read   | Lists runs on the server, newest first                  |
-| `log`          | Read   | Prints a run's log                                      |
-| `run`          | Write  | Queues a run, reusing one of the same job still waiting |
-| `cancel`       | Write  | Drops a queued run, or stops a running one              |
-| `retry`        | Write  | Runs a finished run again, a heal as the same heal      |
-| `dismiss`      | Write  | Clears what a run left for a person                     |
-| `unpark`       | Write  | Lets a parked job be queued again                       |
-| `pause`        | Write  | Turns a job off until it's resumed                      |
-| `resume`       | Write  | Turns a paused job back on                              |
-| `schedules`    | Read   | Lists the schedules on a run's agent session            |
-| `schedule`     | Write  | Pauses, resumes or deletes one of those schedules       |
-| `schedule_add` | Write  | Schedules a prompt in a run's agent session             |
-| `notes`        | Read   | Lists the notes agents read, and any flagged stale      |
-| `note_add`     | Write  | Keeps a note for a repository, Upkeep or attention      |
-| `note_edit`    | Write  | Changes a note's text or expiry                         |
-| `note_delete`  | Ask    | Deletes a note                                          |
-| `note_stale`   | Write  | Flags a note as out of date, asking you about it        |
-| `note_keep`    | Write  | Keeps a flagged note, clearing the flag                 |
-| `wiki_add`     | Write  | Sends what you learned from a source for the wiki       |
-| `wiki_entries` | Read   | Lists the entries sent for the wiki and how each went   |
-| `proposals`    | Read   | Lists what source reviews proposed, and your answers    |
-| `proposal_answer` | Ask | Answers a proposal as you said: approve, revise, drop or later |
+| Operation         | Access | Does                                                    |
+| ----------------- | ------ | ------------------------------------------------------- |
+| `status`          | Read   | Says what needs you, the parked jobs and live workers   |
+| `jobs`            | Read   | Lists the jobs Upkeep runs                              |
+| `runs`            | Read   | Lists runs on the server, newest first                  |
+| `log`             | Read   | Prints a run's log                                      |
+| `run`             | Write  | Queues a run, reusing one of the same job still waiting |
+| `cancel`          | Write  | Drops a queued run, or stops a running one              |
+| `retry`           | Write  | Runs a finished run again, a heal as the same heal      |
+| `dismiss`         | Write  | Clears what a run left for a person                     |
+| `unpark`          | Write  | Lets a parked job be queued again                       |
+| `pause`           | Write  | Turns a job off until it's resumed                      |
+| `resume`          | Write  | Turns a paused job back on                              |
+| `schedules`       | Read   | Lists the schedules on a run's agent session            |
+| `schedule`        | Write  | Pauses, resumes or deletes one of those schedules       |
+| `schedule_add`    | Write  | Schedules a prompt in a run's agent session             |
+| `notes`           | Read   | Lists the notes agents read, and any flagged stale      |
+| `note_add`        | Write  | Keeps a note for a repository, Upkeep or attention      |
+| `note_edit`       | Write  | Changes a note's text or expiry                         |
+| `note_delete`     | Ask    | Deletes a note                                          |
+| `note_stale`      | Write  | Flags a note as out of date, asking you about it        |
+| `note_keep`       | Write  | Keeps a flagged note, clearing the flag                 |
+| `wiki_add`        | Write  | Sends what you learned from a source for the wiki       |
+| `wiki_entries`    | Read   | Lists the entries sent for the wiki and how each went   |
+| `proposals`       | Read   | Lists what source reviews proposed, and your answers    |
+| `proposal_answer` | Ask    | Answers a proposal as you said                          |
 
 `status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule`, `note`, `wiki` and `proposal` operations talk to the server in `UPKEEP_SERVER` as the admin in
 `UPKEEP_ADMIN_TOKEN`, from the environment or `~/.config/upkeep/admin.env`.
