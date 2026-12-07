@@ -11,7 +11,10 @@
   --gw-font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, monospace;
 }
 
+/* The scrollbar's room is kept while a page is still short, so it doesn't
+   shift sideways when its tables load and make it scroll */
 :root {
+  scrollbar-gutter: stable;
   font-family: var(--gw-font-sans);
   font-size: var(--gw-font-size-m);
   color: var(--gw-color-text-primary);
