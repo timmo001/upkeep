@@ -1,17 +1,20 @@
 /**
- * The notifications job: dismiss unread GitHub notifications for dependency
+ * The notifications job: dismiss GitHub notifications for dependency
  * updates that have merged, since GitHub can't switch them off, in the
- * repositories tracked for it, and anywhere those that only tell of bots and
- * you since you last read them, such as Copilot reviewing your pull request
- * after every push. Each run logs what it dismissed and what it couldn't
- * check, and anything else is left unread for a person.
+ * repositories tracked for it; anywhere, those of pull requests that merged,
+ * telling you in the Plannotator Inbox which; and those that only tell of
+ * bots and you since you last read them, such as Copilot reviewing your pull
+ * request after every push. Each run logs what it dismissed and what it
+ * couldn't check, and anything else is left for a person.
  */
 import { Api, Graphql } from "@timmo001/effect-gh";
 import { Catalogue } from "@upkeep/api";
-import { Effect, Schema } from "effect";
+import { Clock, Effect, Schema } from "effect";
 import { pretty } from "../Failure";
-import { summary, trackedFor } from "../Reporter";
+import * as InboxTell from "../InboxTell";
+import { Reporter, summary, trackedFor } from "../Reporter";
 import * as RunLog from "../RunLog";
+import * as Settings from "../settings";
 
 const Thread = Schema.Struct({
   id: Schema.String,
@@ -30,11 +33,25 @@ const Thread = Schema.Struct({
 type Thread = typeof Thread.Type;
 
 const PullRequest = Schema.Struct({
+  number: Schema.Int,
+  title: Schema.String,
+  html_url: Schema.String,
   merged: Schema.Boolean,
   draft: Schema.Boolean,
-  user: Schema.Struct({ login: Schema.String }),
+  user: Schema.Struct({
+    login: Schema.String,
+    type: Schema.optionalKey(Schema.String),
+  }),
   head: Schema.Struct({ ref: Schema.String }),
 });
+
+type PullRequest = typeof PullRequest.Type;
+
+/** A pull request you follow that merged, for the Inbox message saying so. */
+interface Merged {
+  readonly repo: string;
+  readonly pr: PullRequest;
+}
 
 const bots = new Set(["renovate[bot]", "dependabot[bot]", "renovate"]);
 
@@ -180,11 +197,19 @@ const botsOnly = Effect.fnUntraced(function* (thread: Thread, url: string) {
   return onlyBotsOrYou(items, viewer.login);
 });
 
+/** Whether a pull request was opened by a bot, such as a dependency update. */
+const byBot = (pr: PullRequest) =>
+  pr.user.type === "Bot" ||
+  bots.has(pr.user.login.toLowerCase()) ||
+  /\[bot\]$/i.test(pr.user.login);
+
 /**
- * Dismiss one thread when its pull request is a merged dependency update, or
- * when only bots and you have been on it since you last read it. The thread
- * is read again just before, and left when it has changed since, so a new
- * comment is never dismissed with it.
+ * Dismiss one thread when its pull request merged, unless it mentions you, in
+ * case that's a question; when it's a merged dependency update; or, while
+ * it's unread, when only bots and you have been on it since you last read
+ * it. The thread is read again just before, and left when it has changed
+ * since, so a new comment is never dismissed with it. Returns what came of
+ * it, and a merged one to tell you of.
  */
 const review = Effect.fnUntraced(function* (
   thread: Thread,
@@ -192,9 +217,10 @@ const review = Effect.fnUntraced(function* (
 ) {
   const url = thread.subject.url ?? "";
   const prefix = "https://api.github.com/";
+  const left = { outcome: "left" as const, merged: null };
 
   if (!url.startsWith(`${prefix}repos/${thread.repository.full_name}/pulls/`))
-    return "left" as const;
+    return left;
 
   const pr = yield* Api.json(
     { endpoint: url.slice(prefix.length), method: "GET" },
@@ -204,26 +230,97 @@ const review = Effect.fnUntraced(function* (
   const why =
     dependencies && settled(pr)
       ? "a merged dependency update"
-      : (yield* botsOnly(thread, url))
-        ? "only bots and you since you last read it"
-        : null;
+      : pr.merged && thread.reason !== "mention"
+        ? "it merged"
+        : thread.unread && (yield* botsOnly(thread, url))
+          ? "only bots and you since you last read it"
+          : null;
 
-  if (why === null) return "left" as const;
+  if (why === null) return left;
 
   const endpoint = `notifications/threads/${thread.id}`;
   const current = yield* Api.json({ endpoint, method: "GET" }, Thread);
 
-  if (!current.unread || current.updated_at !== thread.updated_at) {
+  if (current.updated_at !== thread.updated_at) {
     yield* RunLog.info(`${label(thread)}: changed since, so left`);
 
-    return "left" as const;
+    return left;
   }
 
   yield* Api.empty({ endpoint, method: "DELETE" });
   yield* RunLog.info(`${label(thread)}: dismissed, as ${why}`);
 
-  return "dismissed" as const;
+  return {
+    outcome: "dismissed" as const,
+    // A bot's, such as a dependency update, merges too often to tell of
+    merged:
+      pr.merged && !byBot(pr)
+        ? ({ repo: thread.repository.full_name, pr } satisfies Merged)
+        : null,
+  };
 });
+
+/** The Inbox message telling you which pull requests you follow merged. */
+export const mergedMessage = (merged: ReadonlyArray<Merged>) =>
+  [
+    merged.length === 1
+      ? "A pull request you follow merged, so its notification is cleared:"
+      : `${merged.length} pull requests you follow merged, so their notifications are cleared:`,
+    "",
+    ...merged.map(
+      ({ repo, pr }) =>
+        `- [${repo}#${pr.number}](${pr.html_url}) ${pr.title}, by @${pr.user.login}`,
+    ),
+  ].join("\n");
+
+/**
+ * Tell you in the Plannotator Inbox which pull requests you follow merged,
+ * in one thread kept for it, then archive it, as nothing waits on you.
+ * Shepherd's own are left to Shepherd, which tells each in the thread it was
+ * pushed from. What can't be sent is only logged.
+ */
+const tell = Effect.fnUntraced(
+  function* (merged: ReadonlyArray<Merged>, run: string | null) {
+    if (merged.length === 0) return;
+
+    const reporter = yield* Reporter;
+    const project = InboxTell.projectOf(yield* Settings.load());
+
+    const shepherd = new Set(
+      [
+        ...(yield* reporter.shepherd().pipe(
+          Effect.map(({ prs }) => prs),
+          Effect.orElseSucceed(() => []),
+        )),
+        ...(yield* reporter
+          .shepherdEnded()
+          .pipe(Effect.orElseSucceed(() => []))),
+      ].flatMap((pr) =>
+        pr.number === null ? [] : [`${pr.repo.toLowerCase()}#${pr.number}`],
+      ),
+    );
+
+    const rest = merged.filter(
+      ({ repo, pr }) => !shepherd.has(`${repo.toLowerCase()}#${pr.number}`),
+    );
+
+    if (rest.length === 0) return;
+
+    yield* InboxTell.sendAndArchive({
+      project_path: project,
+      thread: InboxTell.mergedThread,
+      subject: InboxTell.mergedThread,
+      body: mergedMessage(rest),
+      idempotency_key: `upkeep-merged-${run ?? rest.map(({ pr }) => pr.html_url).join(",")}`,
+    });
+    yield* RunLog.info(
+      `Told you in the Inbox that ${rest.length} pull request${rest.length === 1 ? "" : "s"} merged, and archived it`,
+    );
+  },
+  Effect.catchCause((cause) =>
+    RunLog.warn(`Couldn't tell you in the Inbox what merged: ${pretty(cause)}`),
+  ),
+);
 
 class NotificationsUnchecked extends Schema.TaggedError<NotificationsUnchecked>()(
   "NotificationsUnchecked",
@@ -234,46 +331,70 @@ class NotificationsUnchecked extends Schema.TaggedError<NotificationsUnchecked>(
   }
 }
 
+/** How far back read notifications are looked at, for a merge since. */
+const readWindow = 2 * 24 * 60 * 60 * 1000;
+
 /**
- * Review every unread pull request notification: dependency updates in the
- * repositories tracked for it, and bots' activity anywhere. One that can't
- * be checked is logged and the rest carry on; the run fails at the end,
- * counting them.
+ * Review every pull request notification still in your inbox: unread ones,
+ * and read ones that moved in the last two days, for a merge since. One that
+ * can't be checked is logged and the rest carry on; the run fails at the
+ * end, counting them. What merged is told in the Inbox.
  */
 export const notifications = Effect.fnUntraced(function* () {
   const tracked = yield* trackedFor(Catalogue.notifications.id);
+  const reporter = yield* Reporter;
+  const now = yield* Clock.currentTimeMillis;
 
-  const pages = yield* Api.pages(
-    { endpoint: "notifications", method: "GET", query: { per_page: 100 } },
-    Schema.Array(Thread),
-  );
+  const read = (query: Readonly<Record<string, string | number | boolean>>) =>
+    Api.pages(
+      {
+        endpoint: "notifications",
+        method: "GET",
+        query: { per_page: 100, ...query },
+      },
+      Schema.Array(Thread),
+    ).pipe(Effect.map((pages) => pages.flat()));
 
-  const threads = pages
-    .flat()
-    .filter((thread) => thread.unread && thread.subject.type === "PullRequest");
+  const unread = yield* read({});
+
+  const recent = yield* read({
+    all: true,
+    since: new Date(now - readWindow).toISOString(),
+  });
+
+  const threads = [
+    ...new Map(
+      [...unread, ...recent].map((thread) => [thread.id, thread]),
+    ).values(),
+  ].filter((thread) => thread.subject.type === "PullRequest");
 
   let dismissed = 0;
   let unchecked = 0;
+  const merged: Array<Merged> = [];
 
   for (const thread of threads) {
-    const outcome = yield* review(
+    const result = yield* review(
       thread,
       tracked(thread.repository.full_name),
     ).pipe(
       Effect.catchCause((cause) =>
         RunLog.warn(`${label(thread)}: couldn't check: ${pretty(cause)}`).pipe(
-          Effect.as("unchecked" as const),
+          Effect.as({ outcome: "unchecked" as const, merged: null }),
         ),
       ),
     );
 
-    if (outcome === "dismissed") dismissed += 1;
+    if (result.outcome === "dismissed") dismissed += 1;
 
-    if (outcome === "unchecked") unchecked += 1;
+    if (result.outcome === "unchecked") unchecked += 1;
+
+    if (result.merged !== null) merged.push(result.merged);
   }
 
+  yield* tell(merged, reporter.runId);
+
   yield* summary(
-    `Dismissed ${dismissed} of ${threads.length} unread pull request notifications${unchecked > 0 ? `, ${unchecked} couldn't be checked` : ""}`,
+    `Dismissed ${dismissed} of ${threads.length} pull request notifications${merged.length > 0 ? `, ${merged.length} merged told in the Inbox` : ""}${unchecked > 0 ? `, ${unchecked} couldn't be checked` : ""}`,
   );
 
   if (unchecked > 0)

@@ -64,7 +64,7 @@ export const notifications: Job = {
   id: "notifications",
   name: "Notifications",
   description:
-    "Dismiss the GitHub notifications of dependency updates that have merged, and of pull requests only bots, such as Copilot, have been on since you read them",
+    "Dismiss the GitHub notifications of pull requests that merged, telling you in the Inbox, and of those only bots, such as Copilot, have been on since you read them",
   schedule: "*/15 * * * *",
   onRelease: false,
   lane: "quick",
