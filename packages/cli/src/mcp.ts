@@ -365,7 +365,6 @@ const WikiAdd = Tool.make("wiki_add", {
 const WikiEntries = Tool.make("wiki_entries", {
   description:
     "The latest entries sent for the wiki, newest first: `queued` until a wiki run takes it, `filing`, then `filed` with the commit it landed in (null when the wiki already said it), or `failed` with why in `note`.",
-  parameters: Schema.Struct({}),
   success: Schema.Struct({ entries: Schema.Array(Domain.WikiEntry) }),
   failure: UpkeepError,
   failureMode: "return",
