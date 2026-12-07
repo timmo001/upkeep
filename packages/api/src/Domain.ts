@@ -2468,6 +2468,8 @@ export const AttentionSection = Schema.Literals([
   /** Your drafts, and your issues nobody else has taken part in. */
   "backlog",
   "watching",
+  /** Pull requests Shepherd looks after, which bring what needs you to the Inbox. */
+  "shepherd",
 ]);
 
 export type AttentionSection = typeof AttentionSection.Type;
@@ -2635,6 +2637,12 @@ export const AttentionItem = Schema.Struct({
   stack: Schema.Boolean.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(false)),
   ),
+  /**
+   * The ID of the pull request as Shepherd looks after it, unless it's
+   * stopped, for a link to its Shepherd page. Missing when Shepherd isn't on
+   * it, and from older servers.
+   */
+  shepherd: Schema.optionalKey(Schema.String),
 });
 
 export interface AttentionItem extends Schema.Schema.Type<

@@ -83,6 +83,7 @@ import {
   repos,
   runHref,
   runs,
+  shepherdPrHref,
   startAgent,
 } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -1385,6 +1386,15 @@ export class UpkeepAttention extends LitElement {
           ]),
       this.#who(item),
       ...(review === undefined ? [] : [html`${review}`]),
+      ...(item.shepherd === undefined
+        ? []
+        : [
+            html`<a
+              href=${shepherdPrHref(item.shepherd)}
+              title="Shepherd looks after it: what it's fixing, and what it holds for you"
+              >On Shepherd</a
+            >`,
+          ]),
     ];
 
     return parts.flatMap((part, index) =>

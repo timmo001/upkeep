@@ -81,6 +81,7 @@ import {
   repos,
   runHref,
   runs,
+  shepherdPrHref,
   startAgent,
 } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -727,6 +728,17 @@ export class UpkeepAttentionItem extends LitElement {
             : html`<span class=${checksTone(checks.state)}
                 >${octicon(checksIcons[checksTone(checks.state)])}
                 ${checks.passed}/${checks.total} checks</span
+              >`
+        }
+        ${
+          item.shepherd === undefined
+            ? nothing
+            : html`<span
+                ><a
+                  href=${shepherdPrHref(item.shepherd)}
+                  title="Shepherd looks after it: what it's fixing, and what it holds for you"
+                  >On Shepherd</a
+                ></span
               >`
         }
         ${

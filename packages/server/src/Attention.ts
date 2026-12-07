@@ -50,10 +50,15 @@ export const sectionOf = (
     readonly noted?: boolean;
     /** Its review write-up says a maintainer's call comes before a review. */
     readonly decided?: boolean;
+    /** Shepherd looks after it, and brings what needs you to the Inbox. */
+    readonly shepherd?: boolean;
   },
   now: number,
   staleDays: number,
 ): Domain.AttentionSection => {
+  // What comes in on it is Shepherd's to fix or ask you about
+  if (item.shepherd === true) return "shepherd";
+
   const quiet = now - item.activityAt >= staleDays * day;
   const kinds = new Set(item.signals.map((signal) => signal.kind));
   const status = item.yours ? Domain.statusOf(item.labels) : null;

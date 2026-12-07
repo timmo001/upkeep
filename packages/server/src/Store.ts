@@ -4841,8 +4841,24 @@ export class Store extends Context.Service<
         ]),
       );
 
+      // The pull requests Shepherd looks after, unless stopped, by
+      // `owner/name#number`
+      const shepherding = new Map(
+        (yield* sql<{ id: string; repo: string; number: number }>`
+          SELECT id, repo, number FROM shepherd_prs
+          WHERE number IS NOT NULL AND state != 'stopped'
+        `).map(
+          (pr) => [`${pr.repo.toLowerCase()}#${pr.number}`, pr.id] as const,
+        ),
+      );
+
       const items = rows.map((row): Domain.AttentionItem => {
         const { found, firstSeen, changedAt, hidden, stack } = toFound(row);
+
+        const shepherd =
+          found.kind === "pull" && found.number !== null
+            ? shepherding.get(`${found.repo.toLowerCase()}#${found.number}`)
+            : undefined;
 
         const signals =
           found.yours && needing.has(found.repo.toLowerCase())
@@ -4867,7 +4883,13 @@ export class Store extends Context.Service<
           ...found,
           signals,
           section: Attention.sectionOf(
-            { ...found, signals, noted, decided },
+            {
+              ...found,
+              signals,
+              noted,
+              decided,
+              shepherd: shepherd !== undefined,
+            },
             now,
             staleDays,
           ),
@@ -4877,6 +4899,7 @@ export class Store extends Context.Service<
           note,
           area: Attention.areaOf(found, areas),
           stack,
+          ...(shepherd !== undefined && { shepherd }),
         };
       });
 

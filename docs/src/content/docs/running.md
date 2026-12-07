@@ -1817,6 +1817,11 @@ server, which sorts each item into a section by its signals, with no model:
   signal, but doesn't block on its own.
 - **Going stale** (no activity for `staleDays`) and **Waiting on others**:
   the rest of your own.
+- **Shepherd is on it**, folded away: every pull request
+  [Shepherd](#shepherd) looks after and hasn't stopped, whatever its
+  signals, with **On Shepherd** linking to its Shepherd page. Shepherd fixes
+  what comes in and asks you in the Inbox when it needs you, so none of them
+  is in Needs you or Blocked.
 - **Your backlog** (your drafts, and your issues nobody else has joined) and
   **Watching** (everyone else's), folded away.
 

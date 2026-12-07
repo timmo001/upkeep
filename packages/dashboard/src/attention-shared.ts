@@ -10,7 +10,10 @@ import { octCheck, octDotFill, octX } from "./octicons.ts";
 
 /** The sections in the order they show, each with what it means. */
 export const sections: ReadonlyArray<{
-  readonly id: Exclude<Domain.AttentionSection, "backlog" | "watching">;
+  readonly id: Exclude<
+    Domain.AttentionSection,
+    "backlog" | "watching" | "shepherd"
+  >;
   readonly heading: string;
   readonly description: string;
 }> = [
@@ -59,10 +62,19 @@ export const sections: ReadonlyArray<{
 
 /** The sections folded away, with what each means. */
 export const folded: ReadonlyArray<{
-  readonly id: Extract<Domain.AttentionSection, "backlog" | "watching">;
+  readonly id: Extract<
+    Domain.AttentionSection,
+    "backlog" | "watching" | "shepherd"
+  >;
   readonly heading: string;
   readonly description: string;
 }> = [
+  {
+    id: "shepherd",
+    heading: "Shepherd is on it",
+    description:
+      "Pull requests Shepherd looks after: it fixes what comes in and asks you in the Inbox when it needs you",
+  },
   {
     id: "backlog",
     heading: "Your backlog",
