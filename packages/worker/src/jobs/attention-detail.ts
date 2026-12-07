@@ -60,6 +60,14 @@ const Read = Schema.Struct({
       headRefName: Schema.optionalKey(Schema.String),
       baseRefName: Schema.optionalKey(Schema.String),
       mergeable: Schema.optionalKey(Schema.String),
+      authorAssociation: Schema.optionalKey(Schema.String),
+      repository: Schema.optionalKey(
+        Schema.Struct({
+          squashMergeAllowed: Schema.Boolean,
+          mergeCommitAllowed: Schema.Boolean,
+          rebaseMergeAllowed: Schema.Boolean,
+        }),
+      ),
       additions: Schema.optionalKey(Schema.Int),
       deletions: Schema.optionalKey(Schema.Int),
       changedFiles: Schema.optionalKey(Schema.Int),
@@ -150,7 +158,8 @@ query ($url: URI!) {
     }
     ... on PullRequest {
       body headRefName baseRefName mergeable additions deletions changedFiles
-      baseRefOid headRefOid
+      baseRefOid headRefOid authorAssociation
+      repository { squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed }
       comments(last: 50) { nodes { ${author} body createdAt } }
       reviewRequests(first: 20) {
         nodes { requestedReviewer { ... on User { login } ... on Team { combinedSlug } } }
@@ -401,6 +410,16 @@ export const attentionDetail = Effect.fnUntraced(function* (
     head: resource.headRefName ?? null,
     base: resource.baseRefName ?? null,
     mergeable: resource.mergeable ?? null,
+    ...(resource.repository !== undefined && {
+      mergeMethods: [
+        ...(resource.repository.squashMergeAllowed ? ["squash" as const] : []),
+        ...(resource.repository.mergeCommitAllowed ? ["merge" as const] : []),
+        ...(resource.repository.rebaseMergeAllowed ? ["rebase" as const] : []),
+      ],
+    }),
+    ...(resource.authorAssociation !== undefined && {
+      authorAssociation: resource.authorAssociation,
+    }),
     additions: resource.additions ?? null,
     deletions: resource.deletions ?? null,
     changedFiles: resource.changedFiles ?? null,

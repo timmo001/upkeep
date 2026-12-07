@@ -1613,13 +1613,16 @@ export const Command = Schema.Union([
   }),
   /**
    * Review a pull request from its Attention page, as you: approve it, ask
-   * for changes, which needs a body, or leave a review comment.
+   * for changes, which needs a body, or leave a review comment. An approval
+   * with `merge` then merges it the way given, only if GitHub lets it now;
+   * it never turns on auto-merge.
    */
   Schema.Struct({
     kind: Schema.Literal("review"),
     url: Schema.String,
     event: Schema.Literals(["approve", "request-changes", "comment"]),
     body: Schema.NullOr(Schema.String.check(Schema.isMaxLength(65_000))),
+    merge: Schema.optionalKey(Schema.Literals(["squash", "merge", "rebase"])),
   }),
   /**
    * Open a pull request's review in Plannotator, on the worker named,
@@ -2798,6 +2801,18 @@ export const AttentionDetail = Schema.Struct({
   base: Schema.NullOr(Schema.String),
   /** GitHub's `MERGEABLE`, `CONFLICTING` or `UNKNOWN`, for a pull request. */
   mergeable: Schema.NullOr(Schema.String),
+  /**
+   * The ways its repository lets a pull request merge; missing from a page
+   * read before they were, which offers every way.
+   */
+  mergeMethods: Schema.optionalKey(
+    Schema.Array(Schema.Literals(["squash", "merge", "rebase"])),
+  ),
+  /**
+   * How its author stands with the repository, as GitHub says it, such as
+   * `MEMBER` or `CONTRIBUTOR`; missing from a page read before it was.
+   */
+  authorAssociation: Schema.optionalKey(Schema.String),
   additions: Schema.NullOr(Schema.Int),
   deletions: Schema.NullOr(Schema.Int),
   changedFiles: Schema.NullOr(Schema.Int),

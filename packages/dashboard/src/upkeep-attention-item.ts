@@ -40,6 +40,7 @@ import {
   phArrowRight,
   phArrowSquareOut,
   phArrowsLeftRight,
+  phCaretDown,
   phChatCircle,
   phCheck,
   phCheckCircle,
@@ -141,7 +142,32 @@ type DiffView = (typeof diffViews)[number]["value"];
 /** How long Approve waits for an Undo before it's sent. */
 const undoFor = 5000;
 
-/** The ways to merge, as the Merge menu offers them, squash first. */
+/**
+ * How GitHub marks an author who maintains the repository, whose pull
+ * request gets a plain approval to start with.
+ */
+const maintainers: ReadonlySet<string> = new Set([
+  "OWNER",
+  "MEMBER",
+  "COLLABORATOR",
+]);
+
+/**
+ * What an approval can say, after how you've approved before: plain for a
+ * maintainer, thanks for anyone else, and what you tested. `{author}` is the
+ * pull request's author.
+ */
+const approvalTemplates = [
+  { label: "Plain", text: "" },
+  { label: "Thanks", text: "Thanks @{author}!" },
+  {
+    label: "Thanks, tested",
+    text: "Thanks @{author}! Tested on a dev instance: ",
+  },
+  { label: "Tested", text: "Tested on a dev instance: " },
+] as const;
+
+/** The ways to merge, squash first, as the default. */
 const mergeMethods = [
   {
     value: "squash",
@@ -307,6 +333,13 @@ export class UpkeepAttentionItem extends LitElement {
         justify-content: flex-start;
         container-type: inline-size;
         width: 100%;
+      }
+
+      .templates {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        margin-block-end: var(--gw-space-2);
       }
 
       /* Wide, every action shows; narrow, the secondary ones fold into More */
@@ -598,22 +631,9 @@ export class UpkeepAttentionItem extends LitElement {
             variant="neutral"
             icon=${path}
             title=${`${label}: ${to?.title ?? ""} (${key})${kind === "next" && this.#readAhead() ? ", read ahead" : ""}`}
-            ><a
-              class=${kind}
-              href=${href}
-              ${ref((element) => {
-                if (kind === "next") {
-                  this.#nextLink =
-                    element instanceof HTMLAnchorElement ? element : undefined;
-                }
-              })}
-              >${label}</a
-            ></gw-button
+            ><a class=${kind} href=${href}>${label}</a></gw-button
           >`;
     };
-
-    // No next item, no link to move on with
-    if (next === undefined) this.#nextLink = undefined;
 
     return html`<div class="back">
       <a href=${attentionHref}
@@ -744,18 +764,26 @@ export class UpkeepAttentionItem extends LitElement {
               )}
             </div>`
       }
-      ${this.#actions(item)} ${this.#status(item)} ${this.#lastLine(item)}
+      ${this.#actions(item, detail)} ${this.#status(item)}
+      ${this.#lastLine(item)}
     </gw-stack>`;
   }
 
   /**
    * What can be done from here, each saying what it does: for a pull
-   * request, Approve, Request changes and Merge, as you; then Comment, Start
-   * agent, Tell the agent, Mark read, Hide and Open on GitHub.
+   * request, Approve, Approve and merge, Request changes and Merge, as you;
+   * then Comment, Start agent, Tell the agent, Mark read, Hide and Open on
+   * GitHub. Nothing here moves on to the next item by itself.
    */
-  #actions(item: Domain.AttentionItem) {
+  #actions(item: Domain.AttentionItem, detail: Domain.AttentionDetail | null) {
     const pull = item.kind === "pull";
     const approving = this.#approving?.url === item.url;
+
+    // Only the ways its repository allows, squash first as the default; a
+    // page read before they were known offers them all
+    const [method, ...others] = mergeMethods.filter(
+      (each) => detail?.mergeMethods?.includes(each.value) ?? true,
+    );
 
     // GitHub doesn't let you review your own pull request, so only someone
     // else's offers Approve and Request changes
@@ -769,10 +797,26 @@ export class UpkeepAttentionItem extends LitElement {
                 variant="success"
                 icon=${phCheck}
                 ?disabled=${approving}
-                title="Approve it as you, on GitHub. You get 5 seconds to undo"
-                @click=${() => this.#approve(item)}
+                title="Approve it as you, on GitHub, with a comment if you like. You get 5 seconds to undo"
+                @click=${(event: Event) =>
+                  this.#askApproval(event, item, detail, undefined)}
                 >Approve</gw-button
               >
+              ${
+                method === undefined
+                  ? nothing
+                  : html`<gw-button
+                      size="small"
+                      appearance="outlined"
+                      variant="success"
+                      icon=${phGitMerge}
+                      ?disabled=${approving}
+                      title=${`Approve it as you, then ${method.label.toLowerCase()} if GitHub lets it now. It never turns on auto-merge. You get 5 seconds to undo`}
+                      @click=${(event: Event) =>
+                        this.#askApproval(event, item, detail, method)}
+                      >Approve and merge</gw-button
+                    >`
+              }
               <gw-button
                 size="small"
                 appearance="outlined"
@@ -798,28 +842,42 @@ export class UpkeepAttentionItem extends LitElement {
           : nothing
       }
       ${
-        pull
-          ? html`<gw-menu-button
-              size="small"
-              appearance="outlined"
-              icon=${phGitMerge}
-              label="Merge"
-              heading="Merge, as you"
-              title="Merge it as you, now when it's ready, or once it is with auto-merge"
-              .items=${mergeMethods.map((method) => ({
-                value: method.value,
-                label: method.label,
-                description: method.description,
-              }))}
-              @select=${(event: Event) => {
-                const method = mergeMethods.find(
-                  (each) => each.value === chosen(event),
-                );
+        pull && method !== undefined
+          ? html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                icon=${phGitMerge}
+                title=${`${method.label} as you: ${method.description}`}
+                @click=${(event: Event) =>
+                  this.#confirmMerge(event, item, method)}
+                >${method.label}</gw-button
+              >${
+                others.length === 0
+                  ? nothing
+                  : html`<gw-menu-button
+                      size="small"
+                      appearance="outlined"
+                      labels="hide"
+                      icon=${phCaretDown}
+                      label="Other ways to merge"
+                      heading="Merge, as you"
+                      title="The other ways its repository lets it merge"
+                      .items=${others.map((each) => ({
+                        value: each.value,
+                        label: each.label,
+                        description: each.description,
+                      }))}
+                      @select=${(event: Event) => {
+                        const other = others.find(
+                          (each) => each.value === chosen(event),
+                        );
 
-                if (method !== undefined)
-                  this.#confirmMerge(event, item, method);
-              }}
-            ></gw-menu-button>`
+                        if (other !== undefined)
+                          this.#confirmMerge(event, item, other);
+                      }}
+                    ></gw-menu-button>`
+              }`
           : nothing
       }
       <gw-button
@@ -920,14 +978,12 @@ export class UpkeepAttentionItem extends LitElement {
         label: item.hidden ? "Show" : "Hide",
         description: item.hidden
           ? "Put it back in its section"
-          : "Hide it until anything about it changes, and move on to the next",
+          : "Hide it until anything about it changes",
         icon: item.hidden ? phEye : phEyeSlash,
         run: () => {
           if (!item.hidden) this.#remember(item, "Hid");
 
           registry.set(hideAttention, { url: item.url, hidden: !item.hidden });
-
-          if (!item.hidden) this.#moveOn();
         },
       },
     ];
@@ -980,14 +1036,6 @@ export class UpkeepAttentionItem extends LitElement {
     return AsyncResult.isSuccess(result) && result.value.detail !== null;
   }
 
-  /** The link to the next item in the section, when there is one. */
-  #nextLink: HTMLAnchorElement | undefined;
-
-  /** Go on to the next item in the section, when there is one. */
-  #moveOn() {
-    this.#nextLink?.click();
-  }
-
   /**
    * The item last acted on here and what was done, which stays in view on
    * the next item, with how it's going.
@@ -1033,27 +1081,103 @@ export class UpkeepAttentionItem extends LitElement {
 
   /** An approval waiting out its Undo, with what sends it. */
   #approving:
-    | { readonly url: string; readonly timer: ReturnType<typeof setTimeout> }
+    | {
+        readonly url: string;
+        readonly merging: boolean;
+        readonly timer: ReturnType<typeof setTimeout>;
+      }
     | undefined;
 
-  /** Approve after a few seconds, which Undo calls off. */
-  #approve(item: Domain.AttentionItem) {
+  /**
+   * Approve after a few seconds, which Undo calls off, with what it says,
+   * and merge it the way given if GitHub lets it then.
+   */
+  #approve(
+    item: Domain.AttentionItem,
+    body: string,
+    method: (typeof mergeMethods)[number] | undefined,
+  ) {
     const timer = setTimeout(() => {
       this.#approving = undefined;
-      this.#remember(item, "Approved");
+      this.#remember(
+        item,
+        method === undefined ? "Approved" : "Approved and merging",
+      );
       this.#act({
         kind: "review",
         url: item.url,
         event: "approve",
-        body: null,
+        body: body === "" ? null : body,
+        ...(method !== undefined && { merge: method.value }),
       });
-
-      // On through the section, as approving is the review queue's last step
-      if (this.url === item.url) this.#moveOn();
     }, undoFor);
 
-    this.#approving = { url: item.url, timer };
+    this.#approving = { url: item.url, merging: method !== undefined, timer };
     this.requestUpdate();
+  }
+
+  #approvalPrompt: GwPopover | undefined;
+
+  #approvalInput: GwInput | undefined;
+
+  /** What the approval prompt approves, and how it merges, once sent. */
+  #approval:
+    | {
+        readonly item: Domain.AttentionItem;
+        readonly method: (typeof mergeMethods)[number] | undefined;
+      }
+    | undefined;
+
+  /** A template's text for this pull request's author. */
+  #fill(text: string, item: Domain.AttentionItem) {
+    return text.replaceAll("{author}", item.author ?? "");
+  }
+
+  /**
+   * Ask what the approval says beside the button pressed, starting plain
+   * for a maintainer's pull request and with thanks for anyone else's.
+   */
+  #askApproval(
+    event: Event,
+    item: Domain.AttentionItem,
+    detail: Domain.AttentionDetail | null,
+    method: (typeof mergeMethods)[number] | undefined,
+  ) {
+    if (this.#approvalPrompt === undefined || this.#approvalInput === undefined)
+      return;
+
+    const plain =
+      item.author === null ||
+      maintainers.has(detail?.authorAssociation ?? "MEMBER");
+
+    this.#approval = { item, method };
+    this.#approvalPrompt.heading =
+      method === undefined
+        ? `Approve #${item.number ?? ""}`
+        : `Approve and ${method.label.toLowerCase()} #${item.number ?? ""}`;
+    this.#approvalInput.value = plain
+      ? ""
+      : this.#fill(approvalTemplates[1].text, item);
+    this.requestUpdate();
+    this.#approvalPrompt.show(
+      event.currentTarget instanceof Element ? event.currentTarget : undefined,
+    );
+  }
+
+  #approvalAnswered() {
+    const approval = this.#approval;
+
+    if (
+      this.#approvalPrompt?.returnValue === "approve" &&
+      approval !== undefined
+    )
+      this.#approve(
+        approval.item,
+        this.#approvalInput?.value.trim() ?? "",
+        approval.method,
+      );
+
+    this.#approval = undefined;
   }
 
   #undoApprove() {
@@ -1152,15 +1276,83 @@ export class UpkeepAttentionItem extends LitElement {
         url: merging.item.url,
         method: merging.method.value,
       });
-      this.#moveOn();
     }
 
     this.#merging = undefined;
   }
 
-  /** The popovers the actions share: one for text, one to confirm a merge. */
+  /**
+   * The popovers the actions share: one for text, one for what an approval
+   * says, with its templates, and one to confirm a merge.
+   */
   #popovers() {
+    const approval = this.#approval;
+
     return html`<gw-popover
+        ${ref((element) => {
+          this.#approvalPrompt =
+            element instanceof GwPopover ? element : undefined;
+        })}
+        @close=${() => this.#approvalAnswered()}
+      >
+        <div class="templates">
+          ${approvalTemplates.map(
+            (template) =>
+              html`<gw-button
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                title=${
+                  template.text === ""
+                    ? "Approve with nothing said"
+                    : approval === undefined
+                      ? template.text
+                      : this.#fill(template.text, approval.item)
+                }
+                @click=${() => {
+                  if (
+                    this.#approvalInput === undefined ||
+                    approval === undefined
+                  )
+                    return;
+
+                  this.#approvalInput.value = this.#fill(
+                    template.text,
+                    approval.item,
+                  );
+                  this.#approvalInput.focus();
+                }}
+                >${template.label}</gw-button
+              >`,
+          )}
+        </div>
+        <gw-input
+          multiline
+          rows="3"
+          label="What it says, if anything"
+          ${ref((element) => {
+            this.#approvalInput =
+              element instanceof GwInput ? element : undefined;
+          })}
+        ></gw-input>
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          value="cancel"
+          >Cancel</gw-button
+        >
+        <gw-button
+          slot="actions"
+          size="small"
+          variant="success"
+          value="approve"
+          icon=${approval?.method === undefined ? phCheck : phGitMerge}
+          >${approval?.method === undefined ? "Approve" : "Approve and merge"}</gw-button
+        >
+      </gw-popover>
+      <gw-popover
         ${ref((element) => {
           this.#prompt = element instanceof GwPopover ? element : undefined;
         })}
@@ -1317,7 +1509,10 @@ export class UpkeepAttentionItem extends LitElement {
 
     if (this.#approving?.url === item.url) {
       return html`<p class="status">
-        <span>Approving in ${undoFor / 1000} seconds.</span>
+        <span
+          >${this.#approving.merging ? "Approving and merging" : "Approving"} in
+          ${undoFor / 1000} seconds.</span
+        >
         <gw-button
           size="small"
           appearance="plain"

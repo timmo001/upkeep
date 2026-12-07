@@ -11,6 +11,7 @@
 import { Api, PullRequest } from "@timmo001/effect-gh";
 import type { Domain } from "@upkeep/api";
 import { Effect, Schema } from "effect";
+import { pretty, reason } from "../Failure";
 import { summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Schedules from "../Schedules";
@@ -149,11 +150,16 @@ const reviewed = {
   comment: "Reviewed",
 } as const;
 
-/** Review a pull request as you, from its Attention page. */
+/**
+ * Review a pull request as you, from its Attention page. An approval that
+ * asks to merge then merges it, only if GitHub lets it now: one it won't
+ * merge yet stays approved, with why, and no auto-merge is turned on.
+ */
 const review = Effect.fnUntraced(function* (
   command: Extract<Domain.Command, { readonly kind: "review" }>,
 ) {
   const { repo, number } = yield* itemOf(command.url);
+  const name = `${repo}#${number}`;
 
   yield* PullRequest.review(
     number,
@@ -161,7 +167,28 @@ const review = Effect.fnUntraced(function* (
       ? { repository: repo, event: command.event }
       : { repository: repo, event: command.event, body: command.body },
   );
-  yield* summary(`${reviewed[command.event]} ${repo}#${number}`);
+
+  if (command.event !== "approve" || command.merge === undefined)
+    return yield* summary(`${reviewed[command.event]} ${name}`);
+
+  const merged = yield* PullRequest.merge(number, {
+    repository: repo,
+    method: command.merge,
+    auto: false,
+  }).pipe(
+    Effect.as(undefined),
+    Effect.catchCause((cause) =>
+      RunLog.warn(`GitHub won't merge ${name} yet: ${pretty(cause)}`).pipe(
+        Effect.as(reason(cause)),
+      ),
+    ),
+  );
+
+  yield* summary(
+    merged === undefined
+      ? `Approved and merged ${name}`
+      : `Approved ${name}; it couldn't be merged yet: ${merged}`,
+  );
 });
 
 /** Comment on a pull request or issue as you, from its Attention page. */

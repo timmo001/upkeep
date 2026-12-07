@@ -1855,20 +1855,27 @@ without going to GitHub:
   order, or `k` and `j`. Then the title, the repository by name, who opened
   it, its branches, its size, its review and checks, and every tag.
 - **Actions,** each saying what it does, done as you by a worker on its own
-  GitHub login: for someone else's pull request, **Approve** (with 5 seconds
-  to undo) and **Request changes**, which asks what to change, as GitHub
-  doesn't let you review your own; for any pull request, **Merge**, as a squash,
-  merge commit or rebase, confirmed first, merging now when it's ready or
-  turning on auto-merge when it isn't. Then **Comment**, **Start agent**,
+  GitHub login: for someone else's pull request, **Approve**, **Approve and
+  merge** and **Request changes**, which asks what to change, as GitHub
+  doesn't let you review your own. Both approvals ask what to say first,
+  with templates (plain, thanks to the author, and what you tested), starting
+  plain for a maintainer's pull request and with thanks for anyone else's,
+  and give you 5 seconds to undo. Approve and merge merges only if GitHub
+  lets it right after the approval; otherwise it stays approved, and it
+  never turns on auto-merge. For any pull request, **Squash and merge**,
+  confirmed first, merging now when it's ready or turning on auto-merge when
+  it isn't, with the other ways beside it when the repository allows them.
+  Only the ways the repository allows show, squash first. Then **Comment**,
+  **Start agent**,
   **Tell the agent**, Open on GitHub, Mark read, **Review in Plannotator**
   for a pull request when a worker has `attention.review` (see below), and
   Hide. On a narrow screen everything after Start agent folds into a More
   menu. How the latest one is going shows under them, with its run.
 - **Going through a section:** **Go through** on a section's heading opens
-  its first item. Approving, merging or hiding an item moves on to the next
-  one in the section, with what you just did and how it's going still
-  showing there (a hidden one with **Show** to bring it back). The next item
-  is read ahead while you're on this one, so it shows at once.
+  its first item. Acting on an item never moves on by itself: **Next** does,
+  with what you just did and how it's going still showing there (a hidden
+  one with **Show** to bring it back). The next item is read ahead while
+  you're on this one, so it shows at once.
 - **Upkeep's read:** the context agent's note and the review write-up's
   longer read.
 - **The rest:** its description, the issues it closes, its checks (each
