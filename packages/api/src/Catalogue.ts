@@ -128,6 +128,18 @@ export const sourceReview: Job = {
   trackedAs: sources.id,
 };
 
+export const sourcesReview: Job = {
+  id: "sources-review",
+  name: "Sources review",
+  description:
+    "Once a month, have every repository reviewed against everything its sources say, not only what changed, a few a day",
+  schedule: "0 3 1 * *",
+  onRelease: false,
+  lane: "quick",
+  tracked: false,
+  trackedAs: sources.id,
+};
+
 export const proposal: Job = {
   id: "proposal",
   name: "Proposal",
@@ -247,7 +259,9 @@ export const wiki: Job = {
   // Sending an entry queues a run; this catches one whose run was lost
   schedule: "*/30 * * * *",
   onRelease: false,
-  lane: "agent",
+  // Its own lane, which doesn't free while the agent works, so one run files
+  // at a time and none waits behind a heal or a review
+  lane: "wiki",
   tracked: false,
 };
 
@@ -532,6 +546,7 @@ export const jobs: ReadonlyArray<Job> = [
   driftReview,
   sources,
   sourceReview,
+  sourcesReview,
   proposal,
   branchDrift,
   sync,

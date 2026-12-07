@@ -78,6 +78,42 @@ const checkRepository = Effect.fnUntraced(function* (
   return checks;
 });
 
+/**
+ * The monthly review: mark every source of every repository following any
+ * pending a full review, against all it says rather than what changed, and
+ * queue as many reviews as today allows. The `sources` job queues the rest
+ * over the following days, oldest first. With decisions on record in the
+ * wiki, a full review doesn't propose again what was dropped or put off.
+ */
+export const sourcesReview = Effect.fnUntraced(function* () {
+  const reporter = yield* Reporter;
+  const settings = yield* Settings.load();
+
+  const repos = yield* repositories(
+    yield* trackedRepos(Catalogue.sources.id),
+    "sources",
+  );
+
+  if (repos.length === 0) return skipped;
+
+  yield* reporter.pendFullReviews(repos);
+
+  const { queued, waiting } = yield* reporter.queueSourceReviews(
+    repos,
+    settings.sources?.dailyRuns ?? 8,
+  );
+
+  yield* summary(
+    [
+      `Marked ${listed(repos)} for a full review`,
+      `queued ${listed([...queued])}`,
+      ...(waiting.length === 0
+        ? []
+        : [`${listed([...waiting])} follow on later days`]),
+    ].join(", "),
+  );
+});
+
 /** Check every repository's sources, then queue reviews of those that changed. */
 export const sources = Effect.fnUntraced(function* () {
   const reporter = yield* Reporter;

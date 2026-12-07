@@ -353,17 +353,18 @@ loop. A run that ends while the server is restarting keeps trying to report
 how it ended for about a minute, so it isn't left running until it's lost. A
 worker reads GitHub through `gh`, logged in as whoever runs it.
 
-A worker runs jobs in seven lanes at once, one run per lane, so a long job
-doesn't hold up the others: heals in one, the agents (`change`, `skill-change`
-and `branch-drift`) in another, the quick jobs that read APIs or ask an agent for a
-few lines (such as `releases`, `watch`, `labels` and `notifications`) in a
-third, the jobs that clone and push to repositories in a fourth, where they
-take turns, the jobs that only read repositories or run their checks
-(`unreleased`, `ci` and `drift-review`) in a fifth, so they don't wait behind a
-long push, what the dashboard asks for, such as starting an agent, in a sixth,
-and the [machine jobs](#machines) that keep the worker's own machine current in
-the last. The command lane is held the same way, so a click is picked up
-straight away.
+A worker runs jobs in eight lanes at once, one run per lane, so a long job
+doesn't hold up the others: heals in one, the agents (`change`, `skill-change`,
+`source-review`, `proposal` and `branch-drift`) in another, the quick jobs that
+read APIs or ask an agent for a few lines (such as `releases`, `watch`, `labels`,
+`notifications` and `sources`) in a third, the jobs that clone and push to
+repositories in a fourth, where they take turns, the jobs that only read
+repositories or run their checks (`unreleased`, `ci` and `drift-review`) in a
+fifth, so they don't wait behind a long push, what the dashboard asks for, such
+as starting an agent, in a sixth, the [machine jobs](#machines) that keep the
+worker's own machine current in a seventh, and `wiki` in the last, which files
+one run at a time as the wiki's one writer. The command lane is held the same
+way, so a click is picked up straight away.
 
 A run in the agent lane, or one asking an agent to ask you in the Inbox from
 the command lane, frees its lane once its agent is going. The rest of the run,
@@ -1357,6 +1358,7 @@ page still shows, and the "workflow run failed" ones for its branch.
 | `drift-review`      | On request       | Hands each repository tracked for `drift` to an agent, through a heal, to review as a whole against the current release of every tool in its `tooling.yml`: what it's still missing, not only what changed since the last review. See [Drift](#drift).                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `sources`           | Every 6 hours    | Checks the sources each repository's `tooling.yml` follows, such as specs, design systems and docs, and queues a `source-review` for each repository with a changed one, a few a day. See [Sources](#sources).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `source-review`     | On a change      | Has an agent read a repository's changed sources against it: it sends what it learned to the wiki, keeps the source list current and proposes what the repository should change. See [Sources](#sources).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `sources-review`    | Monthly, the 1st | Marks every source of every repository following any for a full review, against all it says rather than what changed, and queues the reviews a few a day. See [Sources](#sources).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `proposal`          | On your answer   | Builds an approved proposal in a worktree, or lands its held patch, then checks and pushes it; or rewrites it with your note. See [Proposals](#proposals).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `branch-drift`      | Daily at 05:00   | Keeps each branch with a `.dot-branch.yml` in step with the branch it follows, on a push to any branch too: an agent rebases each one that's behind, parents first, and the worker pushes it with a lease. See [Branch drift](#branch-drift).                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `sync`              | Every 3 hours    | Runs groundwork's sync over the apps with a `sync.json`: carries their QML edits back to groundwork, copies its changes out, then checks and pushes each one. See [Sync](#sync).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -2319,6 +2321,13 @@ for, starting from the wiki. It:
   }
 }
 ```
+
+A review only reads what changed, so a repository can still miss what its
+sources already said. On the first of each month `sources-review` marks every
+source of every repository following any for a full review, against all it
+says now, and queues as many as the day allows; the `sources` job queues the
+rest on the following days. Decisions are on record in the wiki, so a full
+review doesn't propose again what was dropped or put off.
 
 `agent` is the first of `heal.agents` by default. Run one repository's review
 by hand with:

@@ -21,7 +21,7 @@ import { shepherdFix } from "./jobs/shepherd-fix";
 import { skillChange } from "./jobs/skill-changes";
 import { proposal } from "./jobs/proposal";
 import { sourceReview } from "./jobs/source-review";
-import { sources } from "./jobs/sources";
+import { sources, sourcesReview } from "./jobs/sources";
 import { skillConsumers, skillUpdates } from "./jobs/skills";
 import { stalledUpdates } from "./jobs/stalled-updates";
 import { sync } from "./jobs/sync";
@@ -45,6 +45,7 @@ export const handlers: Handlers = {
   drift: () => drift(),
   "drift-review": () => driftReview(),
   sources: () => sources(),
+  "sources-review": () => sourcesReview(),
   "source-review": () => sourceReview(),
   proposal: (_release, command) => proposal(command),
   "branch-drift": () => branchDrift(),

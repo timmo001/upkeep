@@ -21,8 +21,10 @@ export type JobId = typeof JobId.Type;
  * that clone and push to repositories, which take turns, `checks` for jobs
  * that read repositories or run their checks without pushing, so they don't
  * wait behind a long push, `command` for what the dashboard asks for, which a
- * worker checks for often so a click is answered in seconds, and `machine`
- * for jobs that update the worker's own machine.
+ * worker checks for often so a click is answered in seconds, `machine` for
+ * jobs that update the worker's own machine, and `wiki` for filing into the
+ * wiki, one run at a time as its one writer, without waiting behind heals
+ * and reviews.
  */
 export const Lane = Schema.Literals([
   "heal",
@@ -32,6 +34,7 @@ export const Lane = Schema.Literals([
   "checks",
   "command",
   "machine",
+  "wiki",
 ]);
 
 export type Lane = typeof Lane.Type;
