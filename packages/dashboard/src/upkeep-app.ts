@@ -78,6 +78,12 @@ export class UpkeepApp extends LitElement {
         }
       }
 
+      /* The quick search sits beside the brand, where the nav was, and the
+         other actions keep to the end */
+      upkeep-search {
+        margin-inline-end: auto;
+      }
+
       /* The picker takes the room it would need for every control, so keep
          what it shows at its end, beside Sign out */
       gw-app-bar gw-theme-picker {
