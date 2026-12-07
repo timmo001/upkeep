@@ -15,7 +15,7 @@ import * as Settings from "../settings";
 import { seen } from "../Sources";
 import { skipped } from "../Worker";
 import * as Worktrees from "../Worktrees";
-import { decode, repositories, toolingFile } from "./drift";
+import { decode, missing, toolingFile } from "./drift";
 
 export class SourcesFailed extends Schema.TaggedError<SourcesFailed>()(
   "SourcesFailed",
@@ -47,7 +47,10 @@ const checkRepository = Effect.fnUntraced(function* (
 
   if (info.archived || info.fork) return [];
 
-  const { sources } = yield* toolingOf(repo);
+  // Tracked without a tooling.yml follows nothing
+  const { sources } = yield* toolingOf(repo).pipe(
+    Effect.catchIf(missing, () => Effect.succeed({ sources: [] })),
+  );
 
   const checks = yield* Effect.forEach(
     sources.flatMap((source) => source.links.map((link) => ({ source, link }))),
@@ -89,10 +92,15 @@ export const sourcesReview = Effect.fnUntraced(function* () {
   const reporter = yield* Reporter;
   const settings = yield* Settings.load();
 
-  const repos = yield* repositories(
-    yield* trackedRepos(Catalogue.sources.id),
-    "sources",
-  );
+  // The repositories the sources job has seen follow any, as only they have
+  // anything to review
+  const repos = [
+    ...new Set(
+      (yield* reporter.sourceStates(
+        yield* trackedRepos(Catalogue.sources.id),
+      )).map((state) => state.repo),
+    ),
+  ].toSorted();
 
   if (repos.length === 0) return skipped;
 
@@ -121,10 +129,10 @@ export const sources = Effect.fnUntraced(function* () {
   const worktrees = yield* Worktrees.forRun("sources");
   const options = { cwd: worktrees.trusted, trusted: worktrees.trusted };
 
-  const repos = yield* repositories(
-    yield* trackedRepos(Catalogue.sources.id),
-    "sources",
-  );
+  // Each one's tooling.yml is read rather than found through code search,
+  // which takes a while to index one that's just gained `sources:`. Tracking
+  // for the job is the opt-in, so there are only a few.
+  const repos = yield* trackedRepos(Catalogue.sources.id);
 
   const checks: Array<Domain.SourceCheck> = [];
   const failed: Array<string> = [];

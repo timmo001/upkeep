@@ -379,7 +379,8 @@ export const latest = Effect.fnUntraced(function* (
   return tag;
 });
 
-const missing = (cause: unknown) =>
+/** Whether GitHub answered that a file or repository isn't there. */
+export const missing = (cause: unknown) =>
   cause instanceof GitHubHttpError && cause.status === 404;
 
 /** Whether a repository has a tooling.yml on its default branch. */
@@ -395,7 +396,7 @@ const hasToolingFile = (repo: string) =>
 
 /**
  * The tracked repositories of the signed-in account with a tooling.yml that
- * mentions `query`, `reviewed` for tools and `sources` for sources. A run
+ * mentions `query`, `reviewed` by default for tools. A run
  * for a few, such as one scoped to a repository, reads each one's file, since
  * code search takes a while to index a tooling.yml that was just added, and a
  * push adding one queues a run for it straight away.
