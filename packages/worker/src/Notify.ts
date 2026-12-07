@@ -97,21 +97,19 @@ export const fill = (
   );
 
 /**
- * Tell you through `notify.command` why `what` failed, for a command whose
- * terminal nobody sees, such as `upkeep open` run for an `upkeep://` link.
- * It points at the dashboard's `path`. Without `notify` nothing is said.
+ * Tell you `title` through `notify.command`, for a command whose terminal
+ * nobody sees, such as `upkeep open` run for an `upkeep://` link. It points
+ * at the dashboard's `path`. Without `notify` nothing is said.
  */
-export const tellFailure = Effect.fnUntraced(
-  function* (what: string, cause: Cause.Cause<unknown>, path: string) {
+export const tell = Effect.fnUntraced(
+  function* (title: string, path: string) {
     const notify = (yield* Settings.load()).notify;
 
-    if (notify === undefined || Cause.hasInterruptsOnly(cause)) return;
+    if (notify === undefined) return;
 
     const dashboard =
       notify.dashboard ??
       (yield* Config.String("UPKEEP_SERVER").pipe(Config.withDefault("")));
-
-    const title = `${what}: ${reason(cause)}`;
 
     const [program = "", ...args] = fill(
       notify.command,
@@ -123,6 +121,16 @@ export const tellFailure = Effect.fnUntraced(
   },
   (effect) => Effect.ignoreCause(effect),
 );
+
+/** Tell you why `what` failed, as `tell` does. */
+export const tellFailure = (
+  what: string,
+  cause: Cause.Cause<unknown>,
+  path: string,
+) =>
+  Cause.hasInterruptsOnly(cause)
+    ? Effect.void
+    : tell(`${what}: ${reason(cause)}`, path);
 
 /** A button on a question, as the ask command gets it. */
 export interface Action {

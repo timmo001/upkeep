@@ -825,12 +825,22 @@ Every session the dashboard shows, a heal's or a skill change's, also has **Open
 it on the machine the browser is on. The `upkeep-git` package registers the
 link with `upkeep open`, which opens the session through that machine's
 `attention.resume` as a worker would, importing it from the server (as the
-admin in `admin.env`) when it ran elsewhere. A session its worker didn't
-share with the server opens only on the machine it ran on, and one still
-running there, such as one waiting on a permission prompt, is answered there.
-When a link can't open its session, `upkeep open` says why through the
-machine's `notify` command, pointing at the Attention page. Run it by hand
-with `upkeep open <session>`.
+admin in `admin.env`) when it ran elsewhere. A session whose own directory is
+gone, such as a removed worktree, opens in its project's checkout.
+
+A session its worker didn't share with the server, or one still running on
+another machine, such as one waiting on a permission prompt, can't be
+imported. Instead `upkeep open` asks every machine in Herdr's saved list
+(`herdr machine list`) over SSH, at once, to run `upkeep open --here
+<session>`. The machine that has it opens it in its own Herdr through its own
+`attention.resume`, and this machine's Herdr shows it under that machine once
+the machine is enabled there. `--here` keeps the far side from asking any
+further. SSH runs in batch mode with a 5-second connection timeout, so a
+machine that's off, or would prompt for a password, counts as not having it.
+The dashboard's Resume in Herdr does the same. When a link can't open its
+session anywhere, `upkeep open` says why through the machine's `notify`
+command, pointing at the Attention page, and it says which machine opened it
+when another one did. Run it by hand with `upkeep open <session>`.
 
 Each worker also watches its own machine's OpenCode for any session, Upkeep's
 or yours, waiting on a permission prompt. Every 15 seconds it reads the

@@ -41,7 +41,7 @@ export const failedOutput = (output: string) => {
   return [...own.slice(-40), ...errors].join("\n");
 };
 
-class CommandFailed extends Schema.TaggedError<CommandFailed>()(
+export class CommandFailed extends Schema.TaggedError<CommandFailed>()(
   "CommandFailed",
   {
     command: Schema.String,

@@ -113,12 +113,12 @@ export const sessionActions = (options: {
       variant="neutral"
       icon=${phArrowSquareOut}
       href=${sessionLink(open)}
-      title="Opens it in OpenCode on the machine this browser is on, through Upkeep"
+      title="Opens it in OpenCode on the machine this browser is on, through Upkeep, or in Herdr on the machine that has it"
       @click=${() =>
         tracker.say(
           key,
           "here",
-          "Asked this machine to open it in OpenCode. Nothing opening means Upkeep isn't installed here",
+          "Asked this machine to open it. When it's on another machine, that one opens it in its Herdr, and a notification says why when none can",
         )}
       >Open here</gw-button
     >`;

@@ -49,7 +49,7 @@ const brief = (item: Domain.NeedsThread) => {
       ? []
       : [
           item.key.startsWith("needs:permission:")
-            ? `- An agent is waiting on a permission prompt in session ${entry.session.session}, in ${entry.session.directory} on ${entry.session.worker}. It can't write to them itself. Only ${entry.session.worker}'s OpenCode can answer it, since the session is still running there, so tell them to run \`opencode2 --session ${entry.session.session}\` on ${entry.session.worker}. Its Open here link, ${link(entry.session)}, works only on ${entry.session.worker} itself: don't offer it for any other machine.`
+            ? `- An agent is waiting on a permission prompt in session ${entry.session.session}, in ${entry.session.directory} on ${entry.session.worker}. It can't write to them itself. Only ${entry.session.worker}'s OpenCode can answer it, since the session is still running there. Its Open here link, ${link(entry.session)}, opens it there from any machine whose Herdr lists the machine ${entry.session.worker} runs on, in that machine's Herdr; on that machine itself, \`opencode2 --session ${entry.session.session}\` does too.`
             : `- The agent that left it worked in session ${entry.session.session}, in ${entry.session.directory} on ${entry.session.worker}. They can open it with ${link(entry.session)}.`,
         ]),
   ].join("\n");

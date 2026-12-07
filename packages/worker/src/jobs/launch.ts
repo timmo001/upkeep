@@ -11,7 +11,8 @@ import { homedir } from "node:os";
 import { Graphql, Workflow } from "@timmo001/effect-gh";
 import { Repository } from "@timmo001/effect-gh/cli";
 import { Api, Domain } from "@upkeep/api";
-import { Config, Effect, FileSystem, Path, Schema } from "effect";
+import { Config, Effect, FileSystem, Path, Result, Schema } from "effect";
+import { CommandFailed } from "../Command";
 import { reason } from "../Failure";
 import * as Lane from "../Lane";
 import * as Names from "../Names";
@@ -25,6 +26,12 @@ import { threadName } from "./fix";
 class LaunchFailed extends Schema.TaggedError<LaunchFailed>()("LaunchFailed", {
   message: Schema.String,
 }) {}
+
+/** A session neither OpenCode here has nor the server was given. */
+class SessionMissing extends Schema.TaggedError<SessionMissing>()(
+  "SessionMissing",
+  { message: Schema.String },
+) {}
 
 /** How much of a description or comment goes in the brief. */
 const maxText = 3000;
@@ -926,9 +933,14 @@ export const changeAgent = Effect.fnUntraced(function* (
 const KnownSession = Schema.Struct({
   data: Schema.Struct({
     title: Schema.optional(Schema.String),
+    projectID: Schema.optional(Schema.String),
     location: Schema.Struct({ directory: Schema.String }),
   }),
 });
+
+const Projects = Schema.fromJsonString(
+  Schema.Array(Schema.Struct({ id: Schema.String, canonical: Schema.String })),
+);
 
 /**
  * A session to open: its ID, the directory it worked in where known, and
@@ -961,8 +973,8 @@ const imported = Effect.fnUntraced(function* (
   const shared = yield* lookup(command.session);
 
   if (shared === null)
-    return yield* new LaunchFailed({
-      message: `Session ${command.session} isn't on this worker, and the worker that ran it didn't share it`,
+    return yield* new SessionMissing({
+      message: `Session ${command.session} isn't on this machine, and the worker that ran it didn't share it`,
     });
 
   const directory = (yield* fs.exists(command.directory))
@@ -986,10 +998,40 @@ const imported = Effect.fnUntraced(function* (
 });
 
 /**
+ * The checkout of the project a session belongs to, for one whose own
+ * directory is gone, such as a worktree removed after its run. Null when
+ * OpenCode here doesn't say or that's gone too.
+ */
+const projectDirectory = Effect.fnUntraced(function* (
+  opencode: string,
+  project: string | undefined,
+  home: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+
+  if (project === undefined) return null;
+
+  const canonical = yield* run(opencode, ["api", "get", "/api/project"], {
+    cwd: home,
+    trusted: "",
+  }).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Projects)),
+    Effect.map(
+      (projects) => projects.find(({ id }) => id === project)?.canonical,
+    ),
+    Effect.orElseSucceed(() => undefined),
+  );
+
+  return canonical !== undefined && (yield* fs.exists(canonical))
+    ? canonical
+    : null;
+});
+
+/**
  * Where a session is on this worker, its title and the OpenCode command: the
- * directory it worked in when OpenCode here has it, or else imported, from
- * what `lookup` finds shared on the server, into this machine's checkout of
- * its repository.
+ * directory it worked in when OpenCode here has it, its project's checkout
+ * when that directory is gone, or else imported, from what `lookup` finds
+ * shared on the server, into this machine's checkout of its repository.
  */
 const locate = Effect.fnUntraced(function* (
   command: Session,
@@ -1012,34 +1054,194 @@ const locate = Effect.fnUntraced(function* (
     Effect.orElseSucceed(() => null),
   );
 
+  const found =
+    here === null
+      ? null
+      : (yield* fs.exists(here.location.directory))
+        ? here.location.directory
+        : yield* projectDirectory(opencode, here.projectID, home);
+
   const directory =
-    here !== null && (yield* fs.exists(here.location.directory))
-      ? here.location.directory
-      : yield* imported(
-          command,
-          opencode,
-          settings.attention?.launch?.directory,
-          lookup,
-        );
+    found ??
+    (yield* imported(
+      command,
+      opencode,
+      settings.attention?.launch?.directory,
+      lookup,
+    ));
 
   const title = command.title ?? here?.title ?? session;
 
   return { directory, title, opencode };
 });
 
+/** A saved Herdr machine, as `herdr machine list --json` gives it. */
+const Machines = Schema.fromJsonString(
+  Schema.Array(Schema.Struct({ label: Schema.String, target: Schema.String })),
+);
+
+/** What `upkeep open --here` logs once its machine has the session. */
+const found = "Found session";
+
+/** How long a machine has to take the SSH connection, and then to open it. */
+const connectSeconds = 5;
+const openSeconds = 90;
+
+type Answer =
+  | {
+      readonly kind: "opened" | "missing" | "unreachable";
+      readonly label: string;
+    }
+  | { readonly kind: "failed"; readonly label: string; readonly why: string };
+
+const lastLine = (output: string) =>
+  output
+    .trim()
+    .split("\n")
+    .map((line) => line.trim())
+    .findLast((line) => line !== "") ?? "";
+
+/**
+ * Open a session this machine doesn't have on the one that does: every
+ * machine in Herdr's saved list is asked over SSH, at once, to run `upkeep
+ * open --here`, which opens it there through that machine's own
+ * `attention.resume` and never asks further. A machine that can't be reached
+ * without a prompt, or has no Upkeep, counts as not having it. Returns the
+ * machine that opened it.
+ */
+const openElsewhere = Effect.fnUntraced(function* (
+  session: string,
+  missing: SessionMissing,
+) {
+  const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
+  const options = { cwd: home, trusted: "" };
+
+  // It goes into a remote shell's command line, so only a plain ID will do
+  if (!/^ses_[A-Za-z0-9]+$/.test(session)) return yield* missing;
+
+  const machines = yield* run(
+    "herdr",
+    ["machine", "list", "--json"],
+    options,
+  ).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Machines)),
+    Effect.orElseSucceed(() => []),
+  );
+
+  if (machines.length === 0) return yield* missing;
+
+  yield* RunLog.info(
+    `Session ${session} isn't here, so asking ${machines.map(({ label }) => label).join(", ")}`,
+  );
+
+  const ask = Effect.fnUntraced(function* (machine: {
+    readonly label: string;
+    readonly target: string;
+  }) {
+    const { label } = machine;
+
+    const result = yield* run(
+      "ssh",
+      [
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        `ConnectTimeout=${connectSeconds}`,
+        machine.target,
+        // An interactive shell, so the PATH has Upkeep's tools
+        `zsh -ic 'upkeep open --here ${session}'`,
+      ],
+      options,
+    ).pipe(Effect.timeout(`${openSeconds} seconds`), Effect.result);
+
+    if (Result.isSuccess(result)) return { kind: "opened" as const, label };
+
+    const error = result.failure;
+
+    // ssh's own failure, such as no connection or a key it won't take, a
+    // timeout or no ssh at all count as not reaching it
+    if (!(error instanceof CommandFailed) || error.exitCode === 255)
+      return { kind: "unreachable" as const, label };
+
+    return error.output.includes(found)
+      ? { kind: "failed" as const, label, why: lastLine(error.output) }
+      : { kind: "missing" as const, label };
+  });
+
+  const answers: ReadonlyArray<Answer> = yield* Effect.forEach(machines, ask, {
+    concurrency: "unbounded",
+  });
+
+  const opened = answers.find(({ kind }) => kind === "opened");
+
+  if (opened !== undefined) {
+    yield* RunLog.info(`${opened.label} opened session ${session}`);
+
+    return opened.label;
+  }
+
+  const failed = answers.find((answer) => answer.kind === "failed");
+
+  if (failed !== undefined && failed.kind === "failed")
+    return yield* new LaunchFailed({
+      message: `${failed.label} has session ${session} but couldn't open it: ${failed.why}`,
+    });
+
+  const labels = (kind: Answer["kind"]) =>
+    answers
+      .flatMap((answer) => (answer.kind === kind ? [answer.label] : []))
+      .join(", ");
+
+  const without = labels("missing");
+  const unreachable = labels("unreachable");
+
+  return yield* new SessionMissing({
+    message: [
+      `Session ${session} isn't here`,
+      without === "" ? "" : ` or on ${without}`,
+      ", and wasn't shared",
+      unreachable === "" ? "" : `. Couldn't reach ${unreachable} to look`,
+    ].join(""),
+  });
+});
+
 /**
  * Open an agent's OpenCode session through `attention.resume`, such as in a
  * terminal pane: in the directory it worked in when OpenCode here has it, or
  * else imported, from what `lookup` finds shared on the server, into this
- * machine's checkout of its repository. Returns where it opened. The worker
+ * machine's checkout of its repository. Failing both, and unless `here` is
+ * set, the machine in Herdr's list that has it opens it instead. Returns the
+ * directory it opened in here, or the machine that opened it. The worker
  * runs it for the dashboard's Resume buttons, and `upkeep open` for an
  * `upkeep://` link.
  */
 export const openSession = Effect.fnUntraced(function* (
   command: Session,
   lookup: Lookup,
+  options: { readonly here?: boolean } = {},
 ) {
   const settings = yield* Settings.load();
+
+  // A lookup's errors are unknown, so the miss is told apart by its class
+  const located = yield* locate(command, settings, lookup).pipe(
+    Effect.catch((error) =>
+      error instanceof SessionMissing && options.here !== true
+        ? openElsewhere(command.session, error).pipe(
+            Effect.map((machine) => ({ machine })),
+          )
+        : Effect.fail(error),
+    ),
+  );
+
+  if ("machine" in located) return located;
+
+  const path = yield* Path.Path;
+  const { session } = command;
+  const { directory, title } = located;
+
+  // The machine that asked this one learns from this that it has it
+  yield* RunLog.info(`${found} ${session} in ${directory}`);
+
   const setup = settings.attention?.resume;
 
   if (setup === undefined)
@@ -1047,9 +1249,6 @@ export const openSession = Effect.fnUntraced(function* (
       message: "There's no attention.resume in Upkeep's settings here",
     });
 
-  const path = yield* Path.Path;
-  const { session } = command;
-  const { directory, title } = yield* locate(command, settings, lookup);
   const repo = yield* Names.repoAt(directory);
 
   const name =
@@ -1069,7 +1268,7 @@ export const openSession = Effect.fnUntraced(function* (
   yield* RunLog.info(`Opening session ${session} in ${directory}`);
   yield* run(program, args, { cwd: directory, trusted: "" });
 
-  return directory;
+  return { directory };
 });
 
 /** The open-session command: open the session on this worker. */
@@ -1078,8 +1277,13 @@ export const resume = Effect.fnUntraced(function* (
 ) {
   const reporter = yield* Reporter;
 
-  yield* openSession(command, reporter.session);
-  yield* summary(`Opened session ${command.session} for ${command.title}`);
+  const opened = yield* openSession(command, reporter.session);
+
+  yield* summary(
+    "machine" in opened
+      ? `${opened.machine} opened session ${command.session} for ${command.title}`
+      : `Opened session ${command.session} for ${command.title}`,
+  );
 });
 
 /** What an agent is told when you ask it to put its questions in the Inbox. */

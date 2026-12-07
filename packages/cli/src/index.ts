@@ -11,6 +11,7 @@ import {
   RunLog,
   selfUpdate,
   ShepherdPullRequests,
+  tell,
   tellFailure,
   Worker,
 } from "@upkeep/worker";
@@ -2311,6 +2312,12 @@ const open = Command.make(
       ),
     ),
     server: Flag.optional(server),
+    here: Flag.Boolean("here").pipe(
+      Flag.withDescription(
+        "Only open it if this machine has it, without asking the machines in Herdr's list",
+      ),
+      Flag.withDefault(false),
+    ),
   },
   Effect.fn("open")(
     function* (input) {
@@ -2339,11 +2346,25 @@ const open = Command.make(
             }).pipe(Effect.provide(adminClient(url))),
         });
 
-      const directory = yield* openSession(session, lookup).pipe(
-        Effect.provide(RunLog.RunLog.console),
+      const opened = yield* openSession(session, lookup, {
+        here: input.here,
+      }).pipe(Effect.provide(RunLog.RunLog.console));
+
+      if (!("machine" in opened))
+        return yield* Console.log(
+          `Opened session ${session.session} in ${opened.directory}`,
+        );
+
+      yield* Console.log(
+        `${opened.machine} opened session ${session.session} in its Herdr`,
       );
 
-      yield* Console.log(`Opened session ${session.session} in ${directory}`);
+      // Nothing shows here when Herdr here doesn't show that machine
+      if (input.target.startsWith("upkeep:"))
+        yield* tell(
+          `${opened.machine} opened the session in its Herdr`,
+          "attention",
+        );
     },
     // A link runs it with no terminal to show a failure in, so it's told instead
     (effect, input) =>
@@ -2357,7 +2378,7 @@ const open = Command.make(
   ),
 ).pipe(
   Command.withDescription(
-    "Open an agent's OpenCode session here through attention.resume, importing it from the server when it ran elsewhere",
+    "Open an agent's OpenCode session here through attention.resume, importing it from the server when it ran elsewhere, or else on the machine in Herdr's list that has it",
   ),
 );
 
