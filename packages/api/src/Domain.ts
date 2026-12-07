@@ -2072,6 +2072,14 @@ export const Command = Schema.Union([
 
 export type Command = typeof Command.Type;
 
+/** The OpenCode session a run's agent worked in, and its folder on the run's worker. */
+export const RunSession = Schema.Struct({
+  session: Schema.String,
+  directory: Schema.String,
+});
+
+export interface RunSession extends Schema.Schema.Type<typeof RunSession> {}
+
 export const Run = Schema.Struct({
   id: Schema.String,
   job: JobId,
@@ -2130,6 +2138,11 @@ export const Run = Schema.Struct({
   period: Schema.NullOr(Period),
   /** For a summary run: the model and variant that wrote it. */
   agent: Schema.NullOr(AgentModel),
+  /**
+   * The agent's session, for a run with one, such as a change or a heal.
+   * Missing from older servers.
+   */
+  session: Schema.optionalKey(Schema.NullOr(RunSession)),
 });
 
 export interface Run extends Schema.Schema.Type<typeof Run> {}

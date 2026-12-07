@@ -6,7 +6,7 @@
  */
 import type { Domain } from "@upkeep/api";
 import { Effect } from "effect";
-import { attention, summary } from "../Reporter";
+import { attention, Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import { skipped } from "../Worker";
@@ -73,6 +73,8 @@ export const change = Effect.fnUntraced(function* (
 
   yield* RunLog.info(`Changing ${command.repos.join(", ")}: ${command.prompt}`);
 
+  const reporter = yield* Reporter;
+
   const result = yield* across(
     "change",
     command.repos,
@@ -80,7 +82,12 @@ export const change = Effect.fnUntraced(function* (
     "change",
     (checkouts, minutes, watching, notes) =>
       prompt(command, checkouts, minutes, watching, notes),
-    () => Effect.void,
+    // The session goes on the run as soon as there is one, so its page can
+    // open it while the agent works
+    ({ session, directory }) =>
+      session === undefined || directory === undefined
+        ? Effect.void
+        : reporter.report({ session: { session, directory } }),
   );
 
   yield* summary(

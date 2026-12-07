@@ -2,7 +2,8 @@
  * `upkeep-run`: one run, what started it, what a command run was asked to
  * do, a heal's record when it's a heal, and its log as it grows. Everything you can do with it sits in one row
  * under its title: cancel it while it's going, and once it's ended run it
- * again or dismiss what it left for a person, then open a heal's session.
+ * again or dismiss what it left for a person, then open its agent's session,
+ * such as a change's or a heal's.
  */
 import { Catalogue, Domain } from "@upkeep/api";
 import type {
@@ -290,7 +291,22 @@ const healFacts = (heal: Domain.Heal) => html`
           </ul>`,
         )
   }
-  ${heal.session === null ? null : fact("Session", sessionCommand(heal.session))}
+`;
+
+/**
+ * The agent's session a run worked in, such as a change's or a heal's: the
+ * command that resumes it, and the machine and folder to run it in.
+ */
+const sessionFacts = (
+  session: Domain.RunSession,
+  worker: string | null,
+) => html`
+  ${fact("Session", sessionCommand(session.session))}
+  ${fact(
+    "Run it",
+    html`${worker === null ? "On the run's worker" : `On ${worker}`}, in
+      <code>${session.directory}</code>`,
+  )}
 `;
 
 export class UpkeepRun extends LitElement {
@@ -413,7 +429,7 @@ export class UpkeepRun extends LitElement {
   /**
    * Everything you can do with the run, in one row under its title: cancel
    * it while it's going, or once it's ended dismiss what it left for you and
-   * run it again, then, apart, open a heal's agent session. How the last one
+   * run it again, then, apart, open its agent's session. How the last one
    * pressed is going shows under the row.
    */
   #actions(current: Domain.Run) {
@@ -498,20 +514,23 @@ export class UpkeepRun extends LitElement {
       ? machinesFor(this.#agents.value.value, "resume")
       : [];
 
+    const open = current.session ?? null;
+
     const session =
-      heal?.session == null ||
-      heal.directory === null ||
-      current.worker === null
+      open === null || current.worker === null
         ? null
         : sessionActions({
             open: {
               worker: current.worker,
-              session: heal.session,
-              directory: heal.directory,
-              title: `${jobName(heal.job)} heal for ${target(heal)}`,
+              session: open.session,
+              directory: open.directory,
+              title:
+                heal === null
+                  ? jobName(current.job)
+                  : `${jobName(heal.job)} heal for ${target(heal)}`,
             },
             // A shared session opens on any worker that can open one
-            machines: heal.shared ? machines : [current.worker],
+            machines: heal?.shared === true ? machines : [current.worker],
             here: hereOf(this.#here.value),
             ask: current.attention ? current.id : null,
             tracker: this.#tracker,
@@ -654,6 +673,13 @@ export class UpkeepRun extends LitElement {
           ${current.startedAt === null ? null : fact("Took", duration(current))}
           ${current.heal === null ? null : healFacts(current.heal)}
           ${current.agent === null ? null : fact("Agent", agentLabel(current.agent))}
+          ${
+            current.session != null
+              ? sessionFacts(current.session, current.worker)
+              : current.heal?.session == null
+                ? null
+                : fact("Session", sessionCommand(current.heal.session))
+          }
         </dl>
         ${
           current.command === null
@@ -689,7 +715,7 @@ export class UpkeepRun extends LitElement {
               >`
         }
         ${
-          current.heal?.session == null
+          current.session == null && current.heal?.session == null
             ? null
             : html`<upkeep-schedules run-id=${current.id}></upkeep-schedules>`
         }

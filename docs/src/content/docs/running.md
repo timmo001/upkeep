@@ -787,14 +787,15 @@ then four. When GitHub's API isn't answering, it waits for it first, for up to
 on `gh` too, it looks like a GitHub outage, so the job is queued again instead
 of left for you.
 
-A heal's run page shows its session as the `opencode2 --session` command
-that resumes it, with a button to copy it and **Resume in Herdr**, which
+A heal's run page, and a change's, shows its session as the
+`opencode2 --session` command that resumes it, with a button to copy it, the
+worker and folder to run it in, and **Resume in Herdr**, which
 opens it in the checkout the agent worked in, through a worker's
 `attention.resume` (see [Attention](#attention)). When a heal ends with a
 session that needs you, the worker shares it with the server
 (`opencode session export`), so every worker with `attention.resume` gets a
 button too; one that doesn't have the session imports it first. A session
-that couldn't be shared only opens on the worker that ran it.
+that couldn't be shared, or a change's, only opens on the worker that ran it.
 
 When the heal left something for you, the page also has **Ask me in the
 Inbox**. It resumes the session in the background on the worker that ran it,

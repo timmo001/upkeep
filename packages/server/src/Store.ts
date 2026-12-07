@@ -1817,6 +1817,10 @@ const toRun = ({
   ...row,
   repo: scopeRepo,
   attention: attention !== 0,
+  session:
+    healSession === null || healDirectory === null
+      ? null
+      : { session: healSession, directory: healDirectory },
   release:
     releaseRepo === null || releaseTag === null
       ? null
@@ -3904,6 +3908,18 @@ export class Store extends Context.Service<
             attention: (update.attention ?? current.attention) ? 1 : 0,
             period: jsonColumn(update.period ?? current.period),
             agent: jsonColumn(update.agent ?? current.agent),
+            // Any run's agent session is kept where a heal's is, so Needs you
+            // and the session's schedules find it the same way
+            healSession:
+              update.session?.session ??
+              current.heal?.session ??
+              current.session?.session ??
+              null,
+            healDirectory:
+              update.session?.directory ??
+              current.heal?.directory ??
+              current.session?.directory ??
+              null,
           })}
           WHERE id = ${id}
         `.pipe(Effect.mapError(storeError));
@@ -6345,7 +6361,7 @@ export class Store extends Context.Service<
       id: string,
     ) {
       const current = yield* run(id);
-      const session = current.heal?.session ?? null;
+      const session = current.session?.session ?? null;
 
       if (session === null || current.worker === null)
         return { worker: null, session: null, schedules: [] };

@@ -60,6 +60,7 @@ import {
   Run,
   RunState,
   RunSchedules,
+  RunSession,
   SessionSchedules,
   Shepherd,
   ShepherdDecision,
@@ -793,7 +794,7 @@ export interface RegressionDecision extends Schema.Schema.Type<
  * What a run reports as it goes: `summary` replaces its summary, `change` is
  * added to its changes, `attention` marks it as needing a person, and
  * `period` and `agent` set the stretch of the inbox a summary run covers and
- * the model that writes it.
+ * the model that writes it, and `session` is the session its agent works in.
  */
 export const RunReport = Schema.Struct({
   summary: Schema.optionalKey(Schema.String),
@@ -801,6 +802,7 @@ export const RunReport = Schema.Struct({
   attention: Schema.optionalKey(Schema.Boolean),
   period: Schema.optionalKey(Period),
   agent: Schema.optionalKey(AgentModel),
+  session: Schema.optionalKey(RunSession),
 });
 
 export interface RunReport extends Schema.Schema.Type<typeof RunReport> {}
