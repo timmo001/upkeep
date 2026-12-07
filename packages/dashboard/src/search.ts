@@ -3,9 +3,11 @@
  * Shepherd pull request, release comparison, skill, note and recent run as a
  * command menu option, plus a few safe actions, each weighted by its kind,
  * the page you're on and its state. Groundwork's ranking does the rest, as
- * https://groundwork.timmo.dev/components/overlays/#ranking sets out. Pure,
- * so a test can build it without a page; `upkeep-search` feeds it the atoms.
+ * https://groundwork.timmo.dev/components/overlays/#ranking sets out, with a
+ * chip for each kind to narrow it. Pure, so a test can build it without a
+ * page; `upkeep-search` feeds it the atoms.
  */
+import type { CommandChip } from "@timmo001/groundwork-ui/gw-command-menu.ts";
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import { Domain } from "@upkeep/api";
 import { Match } from "effect";
@@ -115,6 +117,30 @@ const groupOrder: ReadonlyArray<Kind> = [
   "runs",
   "actions",
 ];
+
+/** The icon each kind's chip shows, the one its page or items use. */
+const kindIcon: Record<Kind, string> = {
+  pages: phSquaresFour,
+  repos: phFolder,
+  jobs: phBriefcase,
+  attention: phBell,
+  shepherd: phGitMerge,
+  releases: phRocketLaunch,
+  skills: phPuzzlePiece,
+  proposals: phLightbulb,
+  notes: phNotePencil,
+  runs: phPlayCircle,
+  actions: phPlay,
+};
+
+/**
+ * The menu's chips, one for each kind in the order the groups show, so the
+ * search can be narrowed to one kind. The menu leaves out those with nothing
+ * in them.
+ */
+export const searchChips: ReadonlyArray<CommandChip> = groupOrder.map(
+  (kind) => ({ value: kind, label: groups[kind], icon: kindIcon[kind] }),
+);
 
 /**
  * How much each kind counts: the places looked for most rank highest, and
