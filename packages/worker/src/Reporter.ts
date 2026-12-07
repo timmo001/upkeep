@@ -125,10 +125,6 @@ export class Reporter extends Context.Service<
       ReadonlyArray<Domain.CatchUpPlacement>,
       unknown
     >;
-    /** Send a write-up the catch-up job had an agent write. */
-    readonly catchUpWrite: (
-      write: Domain.CatchUpWrite,
-    ) => Effect.Effect<void, unknown>;
     /** Send the repositories a bump found using a repository. */
     readonly consumers: (
       found: Api.RepoConsumers,
@@ -345,7 +341,6 @@ export class Reporter extends Context.Service<
           }),
           catchUpPage: () => client.work.catchUpPage(),
           catchUpPlaced: () => client.work.catchUpPlaced(),
-          catchUpWrite: (write) => client.work.catchUpWrite({ payload: write }),
           consumers: (found) => client.work.consumers({ payload: found }),
           runId,
           report: (report) =>
@@ -470,10 +465,6 @@ export class Reporter extends Context.Service<
         catchUpPage: () =>
           Effect.fail("The catch-up job reads the page on a worker"),
         catchUpPlaced: () => Effect.succeed([]),
-        catchUpWrite: (write) =>
-          RunLog.info(`Would keep the write-up: ${write.headline}`).pipe(
-            Effect.provide(RunLog.RunLog.console),
-          ),
         consumers: (found) =>
           RunLog.info(
             `Would keep ${found.consumers.length} repositories as using ${found.repo}`,

@@ -289,26 +289,28 @@ export const caughtUp = UpkeepApi.runtime.fn((payload: Api.CaughtUp) =>
   ),
 );
 
-/** Run the catch-up job now, on the worker given, or any that takes it. */
-export const refreshCatchUp = UpkeepApi.runtime.fn((worker: string | null) =>
-  UpkeepApi.use((client) =>
-    client.catchUp.refresh({ payload: { worker } }),
-  ).pipe(
-    asDefects,
-    Effect.ensuring(Reactivity.invalidate([...catchUpKey, ...runsKey])),
+/**
+ * Read the page again at once, and have the server bring it up to date in
+ * the background, which shows as its runs finish.
+ */
+export const refreshCatchUp = UpkeepApi.runtime.fn(() =>
+  Reactivity.invalidate(catchUpKey).pipe(
+    Effect.andThen(
+      UpkeepApi.use((client) => client.catchUp.refresh()).pipe(asDefects),
+    ),
+    Effect.ensuring(Reactivity.invalidate(runsKey)),
   ),
 );
 
 /**
- * Open an agent on a Catch up section, one group or Needs doing now item in
- * it, or one of the write-up's actions, on the worker given.
+ * Open an agent on a Catch up section, or one group or Needs doing now item
+ * in it, on the worker given.
  */
 export const startCatchUpAgent = UpkeepApi.runtime.fn(
   (payload: {
     readonly worker: string;
     readonly section: string;
     readonly key: string | null;
-    readonly action?: string;
   }) =>
     UpkeepApi.use((client) =>
       client.attention.command({

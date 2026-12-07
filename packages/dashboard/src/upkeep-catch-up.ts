@@ -1,14 +1,14 @@
 /**
  * `upkeep-catch-up`: Catch up, the part of the Home page under its tiles
- * (`embedded`), what changed since you last caught up that you didn't do,
- * laid out like a `dot report`. The newest write-up
- * sits at the top with the one before folded under it, then Needs doing now,
- * then each area, the current context's first, then Everything else and
- * Dependencies, folded. Caught up marks work, personal or both as of when
- * the page was put together, so anything that came in since stays; This
- * week and a picked day look further back without marking anything. Refresh
- * runs the catch-up job on this machine, and every item and section has the
- * button that starts an agent on it.
+ * (`embedded`), what people changed since you last caught up that you
+ * didn't do, laid out like a `dot report`: Needs doing now, then each area,
+ * the current context's first, then Everything else and Dependencies,
+ * folded. On Home it hides once you're caught up. Caught up marks work,
+ * personal or both as of when the page was put together, so anything that
+ * came in since stays; This week and a picked day look further back without
+ * marking anything. Refresh reads the page again at once while the server
+ * reads new activity and sorts it in the background, and every item and
+ * section has the button that starts an agent on it.
  */
 import { Domain } from "@upkeep/api";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
@@ -38,11 +38,9 @@ import {
   drawn,
   empty,
   externalLink,
-  formatTime,
   shared,
   time,
   view,
-  written,
 } from "./ui.ts";
 import {
   agents,
@@ -207,38 +205,25 @@ export class UpkeepCatchUp extends LitElement {
     };
   }
 
-  /**
-   * The button that starts an agent on a section, one group or item in it,
-   * or one of the write-up's actions.
-   */
-  #agent(
-    section: string,
-    key: string | null,
-    size: "xs" | "small" = "xs",
-    action?: string,
-  ) {
+  /** The button that starts an agent on a section, or one group or item in it. */
+  #agent(section: string, key: string | null) {
     const { machines, first } = this.#machines();
 
     if (first === undefined) return nothing;
 
-    const pending = `agent:${section}:${key ?? ""}:${action ?? ""}`;
+    const pending = `agent:${section}:${key ?? ""}`;
 
     return machineButton({
       machines,
       first,
-      size,
+      size: "xs",
       icon: phRocketLaunch,
       busy: this.#pending.has(pending),
       label: (worker) =>
         machines.length > 1 ? `Agent on ${worker}` : "Start agent",
       launch: (worker) => {
         this.#pending.add(pending);
-        registry.set(
-          startCatchUpAgent,
-          action === undefined
-            ? { worker, section, key }
-            : { worker, section, key, action },
-        );
+        registry.set(startCatchUpAgent, { worker, section, key });
         this.requestUpdate();
         setTimeout(() => {
           this.#pending.delete(pending);
@@ -260,8 +245,6 @@ export class UpkeepCatchUp extends LitElement {
   }
 
   #header(page: Domain.CatchUp) {
-    const here = hereOf(this.#here.value);
-
     const contexts: ReadonlyArray<MenuItem> = [
       { value: "work", label: "Work only", icon: phBriefcase },
       { value: "personal", label: "Personal only", icon: phUser },
@@ -307,15 +290,20 @@ export class UpkeepCatchUp extends LitElement {
             ></gw-date-picker>`
           : nothing
       }
+      ${
+        page.sorting
+          ? html`<gw-chip slot="actions" size="small"
+              >Sorting new changes</gw-chip
+            >`
+          : nothing
+      }
       <gw-button
         slot="actions"
         appearance="outlined"
         variant="neutral"
         icon=${phArrowClockwise}
-        ?loading=${page.writing}
-        ?disabled=${page.writing}
-        @click=${() => registry.set(refreshCatchUp, here)}
-        >${page.writing ? "Writing it up" : "Refresh"}</gw-button
+        @click=${() => registry.set(refreshCatchUp, undefined)}
+        >Refresh</gw-button
       >
       <gw-control-group slot="actions">
         <gw-button
@@ -343,95 +331,6 @@ export class UpkeepCatchUp extends LitElement {
         ></gw-menu-button>
       </gw-control-group>
     </gw-page-header>`;
-  }
-
-  /** The newest write-up, with the one before folded under it. */
-  #writes(page: Domain.CatchUp) {
-    const [newest, before] = page.writes;
-
-    if (newest === undefined)
-      return page.writing
-        ? html`<gw-alert tone="info" heading="Writing it up"
-            >The catch-up is being written; it shows here when it's
-            done.</gw-alert
-          >`
-        : nothing;
-
-    // What came in after it was written, which it couldn't cover
-    const since = page.sections
-      .flatMap((section) => section.groups)
-      .filter((group) => group.lastAt > newest.to).length;
-
-    return html`
-      <gw-alert tone="info" heading=${newest.headline}>
-        ${this.#paragraph(newest, "now")}
-        <div class="meta">
-          Written ${time(newest.at)} by
-          ${newest.model}${
-            since === 0 ? "" : `, ${plural(since, "change")} since then`
-          }
-        </div>
-      </gw-alert>
-      ${this.#actions(newest)}
-      ${
-        before === undefined
-          ? nothing
-          : html`<gw-expansion
-              heading="The write-up before"
-              description=${`${before.headline} (${formatTime(before.at)})`}
-              storage-key="upkeep.catch-up.before"
-              .draw=${drawn(() =>
-                written(
-                  [
-                    before.headline,
-                    ...before.paragraphs.map((each) => each.text),
-                  ].join("\n\n"),
-                ),
-              )}
-            ></gw-expansion>`
-      }
-    `;
-  }
-
-  /** What the newest write-up recommends doing, each with an agent button. */
-  #actions(write: Domain.CatchUpWrite) {
-    if (write.actions.length === 0) return nothing;
-
-    return html`<gw-section
-      heading="What to do"
-      count=${write.actions.length}
-      storage-key=${sectionKey("actions")}
-    >
-      <div class="groups">
-        ${write.actions.map(
-          (action) =>
-            html`<gw-card level="3">
-              <span slot="heading">${action.title}</span>
-              <span slot="actions"
-                >${this.#agent("actions", null, "xs", action.id)}</span
-              >
-              <p class="paragraph">${action.why}</p>
-              <gw-row gap="s" wrap>
-                ${(action.repos.length === 0
-                  ? [action.repo]
-                  : action.repos
-                ).map((repo) => html`<gw-chip size="small">${repo}</gw-chip>`)}
-              </gw-row>
-            </gw-card>`,
-        )}
-      </div>
-    </gw-section>`;
-  }
-
-  /** A write-up's paragraph for a section, if it has one. */
-  #paragraph(write: Domain.CatchUpWrite | undefined, section: string) {
-    const text = write?.paragraphs.find(
-      (each) => each.section === section,
-    )?.text;
-
-    return text === undefined
-      ? nothing
-      : html`<p class="paragraph">${text}</p>`;
   }
 
   #now(page: Domain.CatchUp) {
@@ -530,8 +429,7 @@ export class UpkeepCatchUp extends LitElement {
     </gw-card>`;
   }
 
-  #section(page: Domain.CatchUp, section: Domain.CatchUpSection) {
-    const [newest] = page.writes;
+  #section(section: Domain.CatchUpSection) {
     const folded = section.kind !== "area";
 
     const automation = section.automation.reduce(
@@ -558,7 +456,6 @@ export class UpkeepCatchUp extends LitElement {
         ${this.#agent(section.id, null)}
       </span>
       <div class="groups">
-        ${this.#paragraph(newest, section.id)}
         ${section.groups.map((group) => this.#group(section, group))}
         ${
           section.dropped === 0
@@ -612,7 +509,6 @@ export class UpkeepCatchUp extends LitElement {
             >`
           : nothing
       }
-      ${this.#writes(page)}
       ${
         nothingNew
           ? html`${empty(phCheckCircle, "All caught up.")}
@@ -621,13 +517,26 @@ export class UpkeepCatchUp extends LitElement {
                 <a href=${attentionHref}>Attention</a>.
               </p>`
           : html`${this.#now(page)}
-            ${page.sections.map((section) => this.#section(page, section))}`
+            ${page.sections.map((section) => this.#section(section))}`
       }
     </gw-stack>`;
   }
 
   override render() {
-    return view(this.#page.value, (page) => this.#render(page));
+    const result = this.#page.value;
+
+    // On Home, caught up leaves nothing to show; looking further back still does
+    if (
+      this.embedded &&
+      this.#range === "marks" &&
+      AsyncResult.isSuccess(result) &&
+      result.value.now.length === 0 &&
+      result.value.sections.length === 0 &&
+      !result.value.unsorted
+    )
+      return nothing;
+
+    return view(result, (page) => this.#render(page));
   }
 }
 

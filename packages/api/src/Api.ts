@@ -29,7 +29,6 @@ import {
   CatchUp,
   CatchUpPlacement,
   CatchUpRules,
-  CatchUpWrite,
   Change,
   Command,
   DesktopTheme,
@@ -1192,12 +1191,14 @@ export class CatchUpGroup extends HttpApiGroup.make("catchUp")
       success: HttpApiSchema.NoContent,
     }),
     /**
-     * Run the catch-up job now, on the worker named, or any that takes it
-     * with null. One already waiting or running is returned instead.
+     * Bring the page up to date in the background: read new activity unless
+     * it was read in the last minute, and sort it into areas when something
+     * isn't, each on any worker that takes it. Returns the runs on their
+     * way, one already waiting or running counting; none when nothing's
+     * needed.
      */
     HttpApiEndpoint.post("refresh", "/refresh", {
-      payload: Schema.Struct({ worker: Schema.NullOr(Schema.String) }),
-      success: Run,
+      success: Schema.Array(Run),
     }),
   )
   .middleware(AdminAuthorization)
@@ -1612,11 +1613,6 @@ export class WorkGroup extends HttpApiGroup.make("work")
     /** The Catch up page as the dashboard reads it, for the catch-up job. */
     HttpApiEndpoint.get("catchUpPage", "/catch-up", {
       success: CatchUp,
-    }),
-    /** A write-up the catch-up job had an agent write. */
-    HttpApiEndpoint.post("catchUpWrite", "/catch-up/writes", {
-      payload: CatchUpWrite,
-      success: HttpApiSchema.NoContent,
     }),
     /**
      * The repositories a bump found using a repository, which replace what

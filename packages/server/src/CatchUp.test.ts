@@ -9,6 +9,7 @@ import {
   catchUpPage,
   headline,
   hitsOf,
+  isBotTalk,
   needsNow,
   personalAreas,
   placeGroup,
@@ -216,8 +217,7 @@ test("what Upkeep pushed alone makes no area, and folds into Everything else", (
       staleDays: 14,
     },
     ciJob: "ci",
-    writes: [],
-    writing: false,
+    sorting: false,
   });
 
   expect(
@@ -279,8 +279,7 @@ test("a run that failed for several repositories is one item, naming its release
       staleDays: 14,
     },
     ciJob: "ci",
-    writes: [],
-    writing: false,
+    sorting: false,
   });
 
   expect(page.now.map((item) => [item.title, item.repo, item.excerpt])).toEqual(
@@ -345,6 +344,26 @@ test("dependency updates go to Dependencies, whoever made them", () => {
       new Map(),
     ),
   ).toEqual({ section: "dependencies" });
+});
+
+test("bots reviewing or commenting are left out, people and dependency bots stay", () => {
+  const item = (actor: string, action: string): Domain.TimelineItem => ({
+    id: `${actor}-${action}`,
+    kind: "review",
+    action,
+    repo: "org/frontend",
+    actor,
+    at: 1,
+    title: "t",
+    url: "u",
+    subject: null,
+  });
+
+  expect(isBotTalk(item("Copilot", "reviewed"))).toBe(true);
+  expect(isBotTalk(item("coderabbitai[bot]", "commented"))).toBe(true);
+  expect(isBotTalk(item("maartenla", "approved"))).toBe(false);
+  expect(isBotTalk(item("renovate[bot]", "commented"))).toBe(false);
+  expect(isBotTalk(item("github-actions[bot]", "published"))).toBe(false);
 });
 
 test("what others in a stack wait on comes first, then the priority repositories", () => {
@@ -415,8 +434,7 @@ test("what others in a stack wait on comes first, then the priority repositories
       staleDays: 14,
     },
     ciJob: "ci",
-    writes: [],
-    writing: false,
+    sorting: false,
   };
 
   expect(needsNow(input).map((each) => each.url)).toEqual([

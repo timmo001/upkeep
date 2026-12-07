@@ -427,20 +427,21 @@ const execute = Effect.fnUntraced(function* (
 
 /**
  * The jobs a worker with these handlers takes under these settings. One with
- * no model to write one up leaves catch-up runs to another, and one without
- * assist settings leaves assist runs.
+ * no catch-up settings leaves catch-up runs to another, as its empty areas
+ * would replace the rules, and one without assist settings leaves assist
+ * runs.
  */
 export const jobsFor = (
   handlers: Handlers,
   choice: Settings.JobChoice,
   settings: Settings.Settings,
 ) => {
-  const writesCatchUp = Settings.catchUpAgent(settings) !== undefined;
+  const sortsCatchUp = settings.catchUp !== undefined;
   const assists = settings.assist !== undefined;
 
   return Record.keys(handlers).filter(
     (id) =>
-      (id !== Catalogue.catchUp.id || writesCatchUp) &&
+      (id !== Catalogue.catchUp.id || sortsCatchUp) &&
       (id !== Catalogue.assist.id || assists) &&
       Settings.takes(
         choice,

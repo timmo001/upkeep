@@ -1,109 +1,31 @@
 /**
- * The catch-up job: sort what changed since you last caught up into areas,
- * then have an agent write it up for the Catch up page. It sends the
- * worker's area rules, so the server sorts what comes in between runs; checks
- * the groups an area hasn't placed yet, from the files a pull request touches
- * or what the decision model makes of it; adds each area's search hits, by
- * their labels or else the decision model, each asked about once; and then
- * asks a quick model for a headline and a few sentences per section. It
- * runs on weekday mornings and whenever the page's Refresh asks.
+ * The catch-up job: sort what changed since you last caught up into areas
+ * for the Catch up page. It sends the worker's area rules, so the server
+ * sorts what comes in between runs; checks the groups an area hasn't placed
+ * yet, from the files a pull request touches or what the decision model
+ * makes of it; and adds each area's search hits, by their labels or else the
+ * decision model, each asked about once. It runs shortly after each read of
+ * activity, and when the page's Refresh finds something not checked yet.
  */
 import { Api } from "@timmo001/effect-gh";
 import { Domain } from "@upkeep/api";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { stripVTControlCharacters } from "node:util";
-import { Clock, Effect, FileSystem, Option, Schema } from "effect";
+import { Clock, Effect, Option, Schema } from "effect";
 import { Decision, DecisionModel } from "effect/ai";
 import * as Decisions from "../Decisions";
 import { reason } from "../Failure";
 import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
-import { run } from "./bump";
 import { Found, subjectOf } from "./timeline";
 
 /** How many groups one run asks the decision model about, newest first. */
 const maxDecisions = 40;
-
-/** How many groups of a section the agent reads. */
-const maxGroups = 25;
 
 /** How many hits each area search reads. */
 const maxHits = 50;
 
 /** How likely an item must be about an area to stay, by default. */
 const defaultMin = 0.5;
-
-class NoAgent extends Schema.TaggedError<NoAgent>()("NoAgent", {}) {
-  override get message() {
-    return "No model to write the catch-up: set catchUp.agent, or attention.agent, in the worker's settings";
-  }
-}
-
-class NoWrite extends Schema.TaggedError<NoWrite>()("NoWrite", {
-  reply: Schema.String,
-}) {
-  override get message() {
-    return `The agent's reply wasn't the JSON asked for: ${this.reply.slice(0, 300)}`;
-  }
-}
-
-/** How many actions a write-up offers at most. */
-const maxActions = 4;
-
-/**
- * What the agent writes: a headline, a paragraph per section, and what it
- * recommends doing. Its actions are read loosely and checked after, so one
- * with a mistyped repository drops on its own rather than losing the lot.
- */
-const Written = Schema.Struct({
-  headline: Schema.String,
-  paragraphs: Schema.Array(Domain.CatchUpParagraph),
-  actions: Schema.Array(
-    Schema.Struct({
-      title: Schema.String,
-      why: Schema.String,
-      repo: Schema.String,
-      repos: Schema.Array(Schema.String),
-      prompt: Schema.String,
-    }),
-  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
-});
-
-const repoName = /^[\w.-]+\/[\w.-]+$/;
-
-/** The actions worth offering: each with a real start repository, and an ID. */
-export const actionsOf = (
-  written: typeof Written.Type,
-): Array<Domain.CatchUpAction> =>
-  written.actions
-    .filter((action) => repoName.test(action.repo) && action.prompt !== "")
-    .slice(0, maxActions)
-    .map((action, index) => ({
-      id: `action-${index + 1}`,
-      title: action.title,
-      why: action.why,
-      repo: action.repo,
-      repos: action.repos.filter((repo) => repoName.test(repo)),
-      prompt: action.prompt.slice(0, 4000),
-    }));
-
-const decodeWritten = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Written),
-);
-
-/** The JSON object in the agent's reply, without OpenCode's header lines. */
-const writtenOf = (output: string) => {
-  const text = stripVTControlCharacters(output)
-    .split("\n")
-    .filter((line) => !line.startsWith("> "))
-    .join("\n");
-
-  return decodeWritten(
-    text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1),
-  );
-};
 
 /** A group in an area that hasn't placed it yet, with the area's settings. */
 interface Candidate {
@@ -480,66 +402,9 @@ const judgeHits = Effect.fnUntraced(function* (
   return judged.flatMap(Option.toArray);
 });
 
-/** A group as the agent reads it, in one line. */
-const describeGroup = (group: Domain.CatchUpGroup) => {
-  const title = group.subject?.title ?? group.items[0]?.title ?? group.key;
-  const number = group.subject === null ? "" : `#${group.subject.number} `;
-  const state = group.subject === null ? "" : `[${group.subject.state}] `;
-
-  const done = [
-    ...new Set(
-      group.items.map(
-        (item) =>
-          `${item.action}${item.actor === null ? "" : ` by ${item.actor}`}`,
-      ),
-    ),
-  ].slice(0, 4);
-
-  return `- ${state}${group.repo} ${number}${title}${done.length === 0 ? "" : `: ${done.join(", ")}`}`;
-};
-
-/** The prompt: how to write it, then Needs doing now and each section. */
-export const promptFor = (page: Domain.CatchUp, period: Domain.Period) =>
-  [
-    "You're writing a catch-up for a developer in Upkeep, a tool that keeps their repositories and their consumers up to date.",
-    `Below is what other people and tools changed in their repositories over ${Domain.describePeriod(period)}, sorted into sections. Their own work is left out: they already know it.`,
-    "",
-    'Reply with only one JSON object: {"headline": "...", "paragraphs": [{"section": "<id>", "text": "..."}], "actions": [{"title": "...", "why": "...", "repo": "owner/name", "repos": ["owner/name"], "prompt": "..."}]}.',
-    "The headline is one sentence on what matters most. Write one paragraph for Needs doing now when it has anything, with the section id `now`, and one for each section below that has anything, with its id.",
-    "Each paragraph is two to four short sentences of plain UK English: most important first, related changes grouped rather than listed, repositories by their short names, and what it means for them where that's clear. Don't invent anything that isn't below, and don't use headings, lists or em dashes.",
-    `Then list up to ${maxActions} actions: concrete things the developer should do that an agent could start on, such as fixing what several failures share, answering a review, or looking into a revert. Leave actions empty when nothing below calls for one, and never offer one just to read something. For each, \`title\` says what to do in a few words, \`why\` says in one sentence what in the list calls for it, \`repo\` is the full \`owner/name\` the agent should start in (the repository the fix belongs in, which may be the shared one behind several failures), \`repos\` lists every repository it touches, and \`prompt\` is what to ask that agent, with the details from below it needs. Take versions, package names and causes only from the error lines quoted with \`>\`, never from memory.`,
-    "",
-    "## Needs doing now [id: now]",
-    ...(page.now.length === 0
-      ? ["Nothing."]
-      : page.now.flatMap((item) => [
-          `- ${item.kind}: ${item.title} (${item.repo})${item.detail === null ? "" : `, ${item.detail}`}${item.stack ? ", others in its stack wait on it" : ""}`,
-          // A failure's error lines, so versions and causes come from the log
-          ...(item.excerpt === null
-            ? []
-            : item.excerpt.split("\n").map((line) => `    > ${line}`)),
-        ])),
-    ...page.sections.flatMap((section) => [
-      "",
-      `## ${section.title} [id: ${section.id}]${section.context === null ? "" : ` (${section.context})`}`,
-      ...section.groups.slice(0, maxGroups).map(describeGroup),
-      ...(section.groups.length > maxGroups
-        ? [`- and ${section.groups.length - maxGroups} more`]
-        : []),
-      ...section.automation.map(
-        (each) =>
-          `- Upkeep itself pushed ${each.count} ${each.count === 1 ? "change" : "changes"} to ${each.repo}`,
-      ),
-    ]),
-  ].join("\n");
-
 export const catchUp = Effect.fnUntraced(function* () {
   const reporter = yield* Reporter;
   const settings = yield* Settings.load();
-  const agent = Settings.catchUpAgent(settings);
-
-  if (agent === undefined) return yield* new NoAgent();
-
   const areas = settings.catchUp?.areas ?? [];
   const opencode = settings.heal?.opencode ?? "opencode2";
   const now = yield* Clock.currentTimeMillis;
@@ -624,61 +489,14 @@ export const catchUp = Effect.fnUntraced(function* () {
 
   const page = yield* reporter.catchUpPage();
 
-  if (page.now.length === 0 && page.sections.length === 0)
-    return yield* summary("Nothing to catch up on");
-
-  // 3. The write-up
-  const period: Domain.Period = { from: since, to: now, unread: false };
-
-  const written =
-    agent.variant === undefined
-      ? agent.model
-      : `${agent.model}#${agent.variant}`;
-
-  yield* reporter.report({
-    period,
-    agent: { model: agent.model, variant: agent.variant ?? null },
-  });
-
-  yield* RunLog.info(
-    `Asking ${written} to write up ${page.sections.length} sections and ${page.now.length} things that need doing now`,
+  const groups = page.sections.reduce(
+    (total, section) => total + section.groups.length,
+    0,
   );
 
-  // A week of changes is too long for one argument, so it goes as a file
-  const fs = yield* FileSystem.FileSystem;
-  const file = join(tmpdir(), `upkeep-catch-up-${now}.md`);
-
-  yield* fs.writeFileString(file, promptFor(page, period));
-
-  const output = yield* run(
-    opencode,
-    [
-      "run",
-      "--model",
-      written,
-      "--title",
-      "Upkeep catch up",
-      "--file",
-      file,
-      "Write the catch-up the attached file asks for.",
-    ],
-    { cwd: tmpdir(), trusted: tmpdir() },
-  ).pipe(Effect.ensuring(fs.remove(file).pipe(Effect.ignore)));
-
-  const answer = writtenOf(output);
-
-  if (Option.isNone(answer)) return yield* new NoWrite({ reply: output });
-
-  yield* reporter.catchUpWrite({
-    run: reporter.runId ?? "local",
-    at: yield* Clock.currentTimeMillis,
-    from: since,
-    to: now,
-    model: written,
-    headline: answer.value.headline,
-    paragraphs: answer.value.paragraphs,
-    actions: actionsOf(answer.value),
-  });
-
-  yield* summary(answer.value.headline);
+  yield* summary(
+    groups === 0 && page.now.length === 0
+      ? "Nothing to catch up on"
+      : `Sorted ${groups} ${groups === 1 ? "change" : "changes"} into ${page.sections.length} ${page.sections.length === 1 ? "section" : "sections"}`,
+  );
 });

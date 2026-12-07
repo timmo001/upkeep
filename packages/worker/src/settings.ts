@@ -213,7 +213,7 @@ const CatchUpArea = Schema.Struct({
 
 export type CatchUpArea = typeof CatchUpArea.Type;
 
-/** What the catch-up job sorts into areas, and who writes it up. */
+/** What the catch-up job sorts into areas, and which runs this worker takes. */
 const CatchUp = Schema.Struct({
   areas: Schema.optionalKey(Schema.Array(CatchUpArea)),
   /** Repositories whose reviews come first in Needs doing now. */
@@ -224,18 +224,9 @@ const CatchUp = Schema.Struct({
    */
   hubAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(1))),
   /**
-   * The OpenCode model and variant that writes it up, best a quick one;
-   * `attention.agent` by default.
-   */
-  agent: Schema.optionalKey(
-    Schema.Struct({
-      model: Schema.String,
-      variant: Schema.optionalKey(Schema.String),
-    }),
-  ),
-  /**
    * Which scheduled runs this worker takes: `first`, or `fallback` once the
-   * first has had 15 minutes. Without it, only those asked of it.
+   * first has had 15 minutes. Without it, only those asked of it, or of any
+   * worker.
    */
   schedule: Schema.optionalKey(Schema.Literals(["first", "fallback"])),
 });
@@ -759,14 +750,10 @@ export const agentSetup = (
   resume: settings.attention?.resume !== undefined,
   review: settings.attention?.review !== undefined,
   catchUp:
-    catchUpAgent(settings) === undefined
+    settings.catchUp === undefined
       ? null
-      : (settings.catchUp?.schedule ?? "manual"),
+      : (settings.catchUp.schedule ?? "manual"),
 });
-
-/** The model that writes up a catch-up run, if this worker has one. */
-export const catchUpAgent = (settings: Settings) =>
-  settings.catchUp?.agent ?? settings.attention?.agent;
 
 /** Read the settings, or the defaults when there's no file. */
 export const load = Effect.fnUntraced(function* () {

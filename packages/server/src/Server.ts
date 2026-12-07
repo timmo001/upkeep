@@ -1935,8 +1935,6 @@ const WorkHandlers = HttpApiBuilder.group(
         store.recordPlacements(payload.placements).pipe(Effect.orDie),
       catchUpPlaced: () => store.placements().pipe(Effect.orDie),
       catchUpPage: () => store.catchUp(undefined).pipe(Effect.orDie),
-      catchUpWrite: ({ payload }) =>
-        store.recordCatchUpWrite(payload).pipe(Effect.orDie),
       consumers: ({ payload }) =>
         store.recordConsumers(payload).pipe(Effect.orDie),
       skillChanges: () => store.skillChanges().pipe(Effect.orDie),
@@ -2602,26 +2600,66 @@ const CatchUpHandlers = HttpApiBuilder.group(
     return handlers.handleAll({
       get: ({ query }) => store.catchUp(query.from).pipe(Effect.orDie),
       caughtUp: ({ payload }) => store.caughtUp(payload).pipe(Effect.orDie),
-      refresh: Effect.fn(function* ({ payload }) {
-        const job = Catalogue.catchUp.id;
-        const [last] = yield* store.runs({ job, limit: 1 }).pipe(Effect.orDie);
+      refresh: Effect.fn(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const page = yield* store.catchUp(undefined).pipe(Effect.orDie);
 
-        if (last?.state === "queued" || last?.state === "running") return last;
+        const unchecked =
+          page.unsorted ||
+          page.sections.some((section) =>
+            section.groups.some((group) => group.unchecked),
+          );
 
-        const run = yield* store
-          .queueRun({
-            job,
-            trigger: "manual",
-            release: null,
-            command: { kind: "catch-up", worker: payload.worker },
-          })
-          .pipe(Effect.orDie);
+        // Activity read in the last minute is as new as it gets
+        const wanted = [
+          {
+            job: Catalogue.timeline.id,
+            stale: (last: Domain.Run) =>
+              last.finishedAt === null || now - last.finishedAt > 60_000,
+            command: undefined,
+          },
+          ...(unchecked
+            ? [
+                {
+                  job: Catalogue.catchUp.id,
+                  stale: () => true,
+                  command: { kind: "catch-up" as const, worker: null },
+                },
+              ]
+            : []),
+        ];
 
-        yield* Effect.logInfo("Queued catch-up").pipe(
-          Effect.annotateLogs({ run: run.id, worker: payload.worker ?? "" }),
-        );
+        const runs: Array<Domain.Run> = [];
 
-        return run;
+        for (const { job, stale, command } of wanted) {
+          const [last] = yield* store
+            .runs({ job, limit: 1 })
+            .pipe(Effect.orDie);
+
+          if (last?.state === "queued" || last?.state === "running") {
+            runs.push(last);
+
+            continue;
+          }
+
+          if (last !== undefined && !stale(last)) continue;
+
+          const run = yield* store
+            .queueRun({
+              job,
+              trigger: "manual",
+              release: null,
+              ...(command !== undefined && { command }),
+            })
+            .pipe(Effect.orDie);
+
+          yield* Effect.logInfo(`Queued ${job} for Catch up`).pipe(
+            Effect.annotateLogs({ run: run.id }),
+          );
+          runs.push(run);
+        }
+
+        return runs;
       }),
     });
   }),

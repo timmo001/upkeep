@@ -188,7 +188,8 @@ are live. Under it a tile for each of the other pages says what's waiting
 there, with the same counts as the nav's badges, and links to it: Attention,
 Shepherd, Skills, Releases, Activity, Repositories, Runs and Jobs. Under the
 tiles sits **Catch up**: what changed in your repositories since you last
-caught up, written up. See [Catch up](#catch-up). What needs you also gets a
+caught up, hidden once you're caught up. See [Catch up](#catch-up). What
+needs you also gets a
 thread in the Plannotator Inbox (see [Needs you threads](#needs-you-threads)).
 
 The nav's badges count what waits on each page: Attention's items that need
@@ -1365,7 +1366,7 @@ page still shows, and the "workflow run failed" ones for its branch.
 | `assist`            | On request       | Has an agent in a VM of its own draft a comment for an issue or pull request, and holds it for your answer in the Inbox before timmo001-bot posts it. Never healed. See [Assist](#assist).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `attention`         | Every 15 minutes | Reads the open pull requests, issues and notifications that involve you, the open ones on tracked repositories and the worker's own searches, with GitHub's signals for each, for the Attention page. See [Attention](#attention).                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `timeline`          | Every 15 minutes | Reads the events of each tracked repository and your own, and the timelines of your issues and pull requests elsewhere that changed, for the Activity page. Each read is conditional, so what hasn't changed costs nothing. See [Dashboard](#dashboard).                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `catch-up`          | Weekdays 08:00   | Sorts what changed since you last caught up into areas, checking items against an area's paths or topic, and has an agent write up each section, for the Catch up page. Refresh runs it too. See [Catch up](#catch-up).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `catch-up`          | Every 15 minutes | Sorts what changed since you last caught up into areas, checking items against an area's paths or topic, for the Catch up page, 5 minutes after each read of activity. Refresh runs it too when something isn't checked yet. See [Catch up](#catch-up).                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `shepherd-fix`      | On request       | Fixes what came in on one of Shepherd's pull requests, in its own worktree from a copy of the session it was pushed from, pushing what its setting lets it. See [How Shepherd fixes](#how-shepherd-fixes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `shepherd`          | Every 5 minutes  | Reads what happened on the pull requests Shepherd looks after, from your notifications and the App's events: failed checks, reviews, comments and conflicts, and which merged, closed or opened. See [Shepherd](#shepherd).                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `attention-context` | Every 3 hours    | Asks an agent for a short note on each Attention item that changed, naming what it waits on, and what to do about your comments. A comment also queues it. See [Attention](#attention).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -2065,22 +2066,17 @@ page), `{repo}`, `{number}` and `{name}` filled in, and is left running:
 ### Catch up
 
 Catch up, on the Home page under its tiles (and at `/catch-up`, which opens
-Home), shows what changed in your repositories
-since you last caught up, leaving out what you did yourself. Others reacting
-to your work, such as a review on your pull request, still shows. It's laid
-out like a report, in the order to read it:
+Home), shows what people changed in your repositories since you last caught
+up, leaving out what you did yourself and bots' reviews and comments, such
+as Copilot's after every push. Others reacting to your work, such as a
+person's review on your pull request, still shows. On Home it hides once
+there's nothing new. It's laid out like a report, in the order to read it:
 
-- **The write-up:** a headline and a paragraph for each section, which the
-  `catch-up` job has an agent write, with when it was written and how many
-  changes came in since. The one before it is folded underneath.
-- **What to do:** up to four things the write-up recommends, such as fixing
-  what several failures share, each with why and the repositories it
-  touches. Its agent starts in the repository the fix belongs in.
 - **Needs doing now,** whatever you're working on: a default branch's CI going
   red, another job failing, a revert, a review asked of you, and a review on
   your pull request. A failed run is one item however many repositories it
-  failed for, naming the release it was for, with its error's first line; the
-  write-up and its agent get the error's telling lines too. A pull request
+  failed for, naming the release it was for, with its error's first line;
+  its agent gets the error's telling lines too. A pull request
   in a stack comes first, one whose base is another found pull request's
   branch or the other way round, then those in `priorityRepos`, then the
   newest.
@@ -2095,11 +2091,14 @@ Work and personal are caught up apart: **Caught up** marks both, and its menu
 marks one. It marks them as of when the page was put together, so anything
 that came in while you read it still shows next time. Before the first mark, a
 context starts a week back. **This week** and **Pick a day** look further back
-without marking anything. **Refresh** runs the `catch-up` job on the machine
-the page is open on. Every item, section and action has the agent button,
-which starts an agent on it through the worker's `attention.launch`, briefed
-with the write-up and what happened. One started on a failure or an action
-sets out what it finds and asks before changing anything.
+without marking anything. **Refresh** reads the page again at once, and in
+the background has a worker read new activity, unless that was done in the
+last minute, and sort it with the `catch-up` job when something isn't
+checked yet; the page shows "Sorting new changes" until it's done, and
+updates by itself. Every item and section has the agent button, which starts
+an agent on it through the worker's `attention.launch`, briefed with what
+happened. One started on a failure sets out what it finds and asks before
+changing anything.
 
 Areas come from the `catchUp` settings. An area covers its `repos`, and the
 items its `searches` find wherever they are, with `{since}` replaced by the
@@ -2119,12 +2118,12 @@ by `hubAt` others or more (8 by default), such as a dotfiles or tooling
 repository, stays an area of its own rather than joining everything
 together. Each group is named after the repository most of it uses.
 
-`agent` is the model that writes it up, best a quick one, or else
-`attention.agent`. A worker with neither never takes a catch-up run. The
-`catch-up` job runs at 08:00 on weekdays: `schedule` set to `first` takes it,
-and `fallback` takes it once it has waited 15 minutes, so it's written even
-when the first machine is off. A worker with an agent and no `schedule` only
-runs it when Refresh asks it to.
+A worker with no `catchUp` settings never takes a catch-up run, as its empty
+areas would replace the rules. The `catch-up` job runs every 15 minutes, 5
+minutes after each read of activity: `schedule` set to `first` takes it, and
+`fallback` takes it once it has waited 15 minutes, so it's sorted even when
+the first machine is off. A worker with `catchUp` settings and no `schedule`
+only takes the runs Refresh queues.
 
 ```json
 {
@@ -2148,7 +2147,6 @@ runs it when Refresh asks it to.
     ],
     "priorityRepos": ["some-org/frontend", "some-org/core"],
     "hubAt": 8,
-    "agent": { "model": "provider/quick-model" },
     "schedule": "first"
   }
 }

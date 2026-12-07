@@ -231,8 +231,8 @@ export const catchUp: Job = {
   id: "catch-up",
   name: "Catch up",
   description:
-    "Sort what changed since you last caught up into areas, and have an agent write up each one, for the Catch up page",
-  schedule: "0 8 * * 1-5",
+    "Sort what changed since you last caught up into areas for the Catch up page, shortly after each read of activity",
+  schedule: "5,20,35,50 * * * *",
   onRelease: false,
   lane: "quick",
   tracked: false,

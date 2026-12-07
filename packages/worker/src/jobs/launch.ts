@@ -643,19 +643,14 @@ export const releaseAgent = Effect.fnUntraced(function* (
 });
 
 /**
- * The brief for a Catch up section, or one group in it: what to do, the
- * write-up's paragraph on it, then each group and what happened on it.
+ * The brief for a Catch up section, or one group in it: what to do, then
+ * each group and what happened on it.
  */
 export const catchUpBrief = (
-  page: Domain.CatchUp,
   section: Domain.CatchUpSection,
   groups: ReadonlyArray<Domain.CatchUpGroup>,
   prompt: string | null,
 ) => {
-  const paragraph = page.writes[0]?.paragraphs.find(
-    (each) => each.section === section.id,
-  )?.text;
-
   const title =
     groups.length === 1
       ? (groups[0]?.subject?.title ??
@@ -670,9 +665,6 @@ export const catchUpBrief = (
       "Catch me up on this: read what changed, say what it means for my work and whether anything needs doing, and tell me what you'd do before changing anything.",
     "",
     `This brief comes from Upkeep's Catch up page, the ${section.title} section: what other people and tools changed since I last caught up. For a pull request, check out its branch with \`gh pr checkout\` before looking at its code.`,
-    ...(paragraph === undefined
-      ? []
-      : ["", "The write-up said:", "", paragraph]),
     "",
     ...groups.flatMap((group) => {
       const subject = group.subject;
@@ -692,7 +684,7 @@ export const catchUpBrief = (
   ].join("\n");
 };
 
-/** What every agent started from a Catch up action or failure is told last. */
+/** What every agent started from a Catch up failure is told last. */
 const askFirst =
   "Set out what you find, the cause and what you'd change, then ask me before changing anything.";
 
@@ -708,61 +700,22 @@ const nowLines = (items: ReadonlyArray<Domain.CatchUpNow>) =>
   ]);
 
 /**
- * The brief for Needs doing now, or one item in it: what to do, the
- * write-up's paragraph on it, then each item with its error lines.
+ * The brief for Needs doing now, or one item in it: what to do, then each
+ * item with its error lines.
  */
 export const catchUpNowBrief = (
-  page: Domain.CatchUp,
   items: ReadonlyArray<Domain.CatchUpNow>,
   prompt: string | null,
-) => {
-  const paragraph = page.writes[0]?.paragraphs.find(
-    (each) => each.section === "now",
-  )?.text;
-
-  return [
+) =>
+  [
     `# ${items.length === 1 ? (items[0]?.title ?? "Needs doing now") : "Needs doing now"}`,
     "",
     prompt ??
       `Look into this: find out why it happened and what would fix it. ${askFirst}`,
     "",
     "This brief comes from Upkeep's Catch up page, the Needs doing now section. For a failed Upkeep run, read its full log with `upkeep log <run>`.",
-    ...(paragraph === undefined
-      ? []
-      : ["", "The write-up said:", "", paragraph]),
     "",
     ...nowLines(items),
-  ].join("\n");
-};
-
-/**
- * The brief for one of the write-up's actions: its prompt, why, the
- * repositories it touches, and the failures and reviews it was written
- * from.
- */
-export const catchUpActionBrief = (
-  page: Domain.CatchUp,
-  action: Domain.CatchUpAction,
-) =>
-  [
-    `# ${action.title}`,
-    "",
-    action.prompt,
-    "",
-    askFirst,
-    "",
-    `This brief comes from Upkeep's Catch up page, where the write-up recommended it: ${action.why}`,
-    ...(action.repos.length === 0
-      ? []
-      : ["", `It touches ${action.repos.join(", ")}.`]),
-    ...(page.now.length === 0
-      ? []
-      : [
-          "",
-          "What needed doing when it was written:",
-          "",
-          ...nowLines(page.now),
-        ]),
   ].join("\n");
 
 /** What a catch-up-agent command starts on: its brief, repository and title. */
@@ -770,20 +723,6 @@ const catchUpTarget = (
   page: Domain.CatchUp,
   command: Extract<Domain.Command, { readonly kind: "catch-up-agent" }>,
 ) => {
-  if (command.action !== undefined) {
-    const action = page.writes[0]?.actions.find(
-      (each) => each.id === command.action,
-    );
-
-    return action === undefined
-      ? undefined
-      : {
-          repo: action.repo,
-          title: action.title,
-          brief: catchUpActionBrief(page, action),
-        };
-  }
-
   if (command.section === "now") {
     const items =
       command.key === null
@@ -797,7 +736,7 @@ const catchUpTarget = (
       : {
           repo: first.repo,
           title: command.key === null ? "Needs doing now" : first.title,
-          brief: catchUpNowBrief(page, items, command.prompt),
+          brief: catchUpNowBrief(items, command.prompt),
         };
   }
 
@@ -820,14 +759,14 @@ const catchUpTarget = (
           command.key === null
             ? section.title
             : (first.subject?.title ?? first.items[0]?.title ?? section.title),
-        brief: catchUpBrief(page, section, groups, command.prompt),
+        brief: catchUpBrief(section, groups, command.prompt),
       };
 };
 
 /**
  * The catch-up-agent command: open an agent on a Catch up section or one
- * group in it, a Needs doing now item, or one of the write-up's actions,
- * briefed with the write-up and what happened, in its repository.
+ * group in it, or a Needs doing now item, briefed with what happened, in its
+ * repository.
  */
 export const catchUpAgent = Effect.fnUntraced(function* (
   command: Extract<Domain.Command, { readonly kind: "catch-up-agent" }>,

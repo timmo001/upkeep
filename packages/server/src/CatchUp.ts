@@ -47,8 +47,8 @@ export interface CatchUpInput {
   readonly changes: ReadonlyArray<UpkeepChange>;
   readonly attention: Domain.Attention;
   readonly ciJob: string;
-  readonly writes: ReadonlyArray<Domain.CatchUpWrite>;
-  readonly writing: boolean;
+  /** A catch-up run is waiting or running. */
+  readonly sorting: boolean;
 }
 
 /** How many repositories use one before it's an area of its own. */
@@ -185,6 +185,25 @@ const dependencyBots = /^(renovate|dependabot)\[bot\]$/i;
 
 const dependencyTitle =
   /^(chore\(deps[^)]*\)|build\(deps[^)]*\)|fix\(deps[^)]*\)|update |bump |lock file maintenance)/i;
+
+/** What a reviewer or commenter does, as the timeline names it. */
+const talk: ReadonlySet<string> = new Set([
+  "approved",
+  "requested changes",
+  "reviewed",
+  "commented",
+  "commented on the code",
+]);
+
+/**
+ * A bot reviewing or commenting, such as Copilot after every push: it says
+ * nothing a person did, and what it asks of your own pull requests Shepherd
+ * or Attention picks up.
+ */
+export const isBotTalk = (item: Domain.TimelineItem) =>
+  talk.has(item.action) &&
+  /^copilot$|\[bot\]$/i.test(item.actor ?? "") &&
+  !dependencyBots.test(item.actor ?? "");
 
 /** A dependency update, whoever made it. */
 export const isDependency = (group: Domain.TimelineGroup) =>
@@ -498,13 +517,16 @@ export const catchUpPage = (input: CatchUpInput): Domain.CatchUp => {
 
   const known = new Set(input.groups.map((group) => group.key));
 
-  // Each group keeps only what happened since its context's start
+  // Each group keeps only what people did since its context's start
   const groups = [
     ...input.groups,
     ...hitsOf(input.placements, known, input.login),
   ].flatMap((group) => {
     const from = fromOf(repoOf(group));
-    const items = group.items.filter((item) => item.at >= from);
+
+    const items = group.items.filter(
+      (item) => item.at >= from && !isBotTalk(item),
+    );
 
     return group.lastAt < from || (group.items.length > 0 && items.length === 0)
       ? []
@@ -612,8 +634,7 @@ export const catchUpPage = (input: CatchUpInput): Domain.CatchUp => {
     workTime,
     now: needsNow(input),
     sections,
-    writes: input.writes,
-    writing: input.writing,
+    sorting: input.sorting,
     unsorted: input.rules === null,
     at: input.now,
   };

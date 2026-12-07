@@ -1363,6 +1363,12 @@ const migrationSteps = {
   }),
   // Shepherd's pull requests that merged or closed, still to be told in the Inbox
   "0074_shepherd_ended": Shepherd.endedMigration,
+  // Catch up no longer has an agent write it up
+  "0075_drop_catch_up_writes": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`DROP TABLE IF EXISTS catch_up_writes`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1861,12 +1867,6 @@ const decodeChanged = Schema.decodeUnknownEffect(
       id: Schema.String,
       changes: Schema.fromJsonString(Schema.Array(Domain.Change)),
     }),
-  ),
-);
-
-const decodeWrites = Schema.decodeUnknownEffect(
-  Schema.Array(
-    Schema.Struct({ write: Schema.fromJsonString(Domain.CatchUpWrite) }),
   ),
 );
 
@@ -2795,10 +2795,6 @@ export class Store extends Context.Service<
       ReadonlyArray<Domain.CatchUpPlacement>,
       StoreError
     >;
-    /** Keep a write-up, and only the newest few. */
-    recordCatchUpWrite(
-      write: Domain.CatchUpWrite,
-    ): Effect.Effect<void, StoreError>;
     /** Replace the repositories kept as using a repository. */
     recordConsumers(found: Api.RepoConsumers): Effect.Effect<void, StoreError>;
     /**
@@ -6423,25 +6419,6 @@ export class Store extends Context.Service<
       Effect.mapError(storeError),
     );
 
-    /** The newest write-ups kept, which is plenty for the page's two. */
-    const keptWrites = 10;
-
-    const recordCatchUpWrite = Effect.fn("Store.recordCatchUpWrite")(
-      function* (write: Domain.CatchUpWrite) {
-        yield* sql`
-          INSERT OR REPLACE INTO catch_up_writes (run, at, write)
-          VALUES (${write.run}, ${write.at}, ${JSON.stringify(write)})
-        `;
-        yield* sql`
-          DELETE FROM catch_up_writes WHERE run NOT IN (
-            SELECT run FROM catch_up_writes ORDER BY at DESC LIMIT ${keptWrites}
-          )
-        `;
-      },
-      sql.withTransaction,
-      Effect.mapError(storeError),
-    );
-
     const recordConsumers = Effect.fn("Store.recordConsumers")(
       function* (found: Api.RepoConsumers) {
         const at = yield* Clock.currentTimeMillis;
@@ -6559,10 +6536,6 @@ export class Store extends Context.Service<
         `,
       );
 
-      const writes = yield* decodeWrites(
-        yield* sql`SELECT write FROM catch_up_writes ORDER BY at DESC LIMIT 2`,
-      );
-
       const [waiting] = yield* sql<{ count: number }>`
         SELECT count(*) AS count FROM runs
         WHERE job = ${Catalogue.catchUp.id} AND state IN ('queued', 'running')
@@ -6608,8 +6581,7 @@ export class Store extends Context.Service<
         ),
         attention: yield* attention(),
         ciJob: Catalogue.ci.id,
-        writes: writes.map((row) => row.write),
-        writing: (waiting?.count ?? 0) > 0,
+        sorting: (waiting?.count ?? 0) > 0,
       });
     }, Effect.mapError(storeError));
 
@@ -7046,7 +7018,6 @@ export class Store extends Context.Service<
       recordCatchUpRules: announce(touches("catch-up"), recordCatchUpRules),
       recordPlacements: announce(touches("catch-up"), recordPlacements),
       placements,
-      recordCatchUpWrite: announce(touches("catch-up"), recordCatchUpWrite),
       recordConsumers: announce(touches("catch-up"), recordConsumers),
       catchUp,
       recordRegressionDecision,

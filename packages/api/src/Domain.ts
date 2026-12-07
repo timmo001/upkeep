@@ -1836,16 +1836,14 @@ export const Command = Schema.Union([
   }),
   /**
    * Open an agent on a Catch up section, or one group in it with `key`
-   * (in `now`, an item's `catchUpNowKey`), or on one of the newest
-   * write-up's actions with `action`, on the worker named, through its
-   * `attention.launch`, with the write-up and what happened as the brief.
+   * (in `now`, an item's `catchUpNowKey`), on the worker named, through its
+   * `attention.launch`, with what happened as the brief.
    */
   Schema.Struct({
     kind: Schema.Literal("catch-up-agent"),
     worker: Schema.String,
     section: Schema.String,
     key: Schema.NullOr(Schema.String),
-    action: Schema.optionalKey(Schema.String),
     prompt: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4000))),
   }),
   /**
@@ -3108,53 +3106,6 @@ export interface CatchUpSection extends Schema.Schema.Type<
   typeof CatchUpSection
 > {}
 
-/** One section's paragraph in a write-up. */
-export const CatchUpParagraph = Schema.Struct({
-  section: Schema.String,
-  text: Schema.String,
-});
-
-export interface CatchUpParagraph extends Schema.Schema.Type<
-  typeof CatchUpParagraph
-> {}
-
-/**
- * Something the write-up recommends doing, which the page offers to start an
- * agent on: what it is, why, the repositories it touches, the one the agent
- * starts in, and what to ask it.
- */
-export const CatchUpAction = Schema.Struct({
-  id: Schema.String,
-  title: Schema.String,
-  why: Schema.String,
-  repo: RepoName,
-  repos: Schema.Array(RepoName),
-  prompt: Schema.String.check(Schema.isMaxLength(4000)),
-});
-
-export interface CatchUpAction extends Schema.Schema.Type<
-  typeof CatchUpAction
-> {}
-
-/** A write-up the catch-up job asked an agent for. */
-export const CatchUpWrite = Schema.Struct({
-  run: Schema.String,
-  at: Schema.Finite,
-  /** What it covered, from the earlier of the two marks to when it ran. */
-  from: Schema.Finite,
-  to: Schema.Finite,
-  /** The model and variant that wrote it, as `provider/model#variant`. */
-  model: Schema.String,
-  headline: Schema.String,
-  paragraphs: Schema.Array(CatchUpParagraph),
-  /** What it recommends doing; none in a write-up from before actions. */
-  actions: Schema.Array(CatchUpAction).pipe(
-    Schema.withDecodingDefaultKey(Effect.succeed([])),
-  ),
-});
-
-export interface CatchUpWrite extends Schema.Schema.Type<typeof CatchUpWrite> {}
-
 /**
  * The Catch up page: what changed since you last caught up, not by you, as
  * Needs doing now and then sections in the order to read them.
@@ -3171,10 +3122,8 @@ export const CatchUp = Schema.Struct({
   workTime: Schema.NullOr(Schema.Boolean),
   now: Schema.Array(CatchUpNow),
   sections: Schema.Array(CatchUpSection),
-  /** The newest write-up first, then the one before it. */
-  writes: Schema.Array(CatchUpWrite),
-  /** A catch-up run is waiting or running. */
-  writing: Schema.Boolean,
+  /** A catch-up run is waiting or running, sorting what isn't checked yet. */
+  sorting: Schema.Boolean,
   /** No worker has sent its rules yet, so nothing is sorted into areas. */
   unsorted: Schema.Boolean,
   /** When it was put together, which Caught up marks, so later items stay. */
