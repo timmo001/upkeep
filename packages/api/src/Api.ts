@@ -73,6 +73,8 @@ import {
   SkillChangeState,
   SkillsPage,
   SkillsSnapshot,
+  SourceCheck,
+  SourceState,
   StateChange,
   Status,
   Timeline,
@@ -495,6 +497,22 @@ export interface SkillChangeInput extends Schema.Schema.Type<
 > {}
 
 /** Move a held skill change on, such as once it's landed. */
+/** What a session, an agent in a run or you send for the wiki. */
+export const WikiEntryInput = Schema.Struct({
+  about: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
+  text: Schema.String.pipe(
+    Schema.check(Schema.isMinLength(1)),
+    Schema.check(Schema.isMaxLength(8000)),
+  ),
+  links: Schema.optionalKey(Schema.Array(Schema.String)),
+  repos: Schema.optionalKey(Schema.Array(RepoName)),
+  session: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+export interface WikiEntryInput extends Schema.Schema.Type<
+  typeof WikiEntryInput
+> {}
+
 export const SkillChangeStateUpdate = Schema.Struct({
   state: SkillChangeState,
   commit: Schema.optionalKey(Schema.String),
@@ -1440,6 +1458,71 @@ export class WorkGroup extends HttpApiGroup.make("work")
       success: Schema.Array(WikiEntry),
       error: [RunNotFound, RunNotClaimed],
     }),
+    /** Keep the entries an agent in the run sent for the wiki, and queue a `wiki` run. */
+    HttpApiEndpoint.post("addWikiEntries", "/runs/:id/wiki/entries", {
+      params: { id: Schema.String },
+      payload: Schema.Array(WikiEntryInput),
+      success: HttpApiSchema.NoContent,
+      error: [RunNotFound, RunNotClaimed],
+    }),
+    /** What the `sources` job last saw of each source these repositories follow. */
+    HttpApiEndpoint.post("sourceStates", "/runs/:id/sources/states", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({ repos: Schema.Array(Schema.String) }),
+      success: Schema.Array(SourceState),
+      error: [RunNotFound, RunNotClaimed],
+    }),
+    /**
+     * Keep how each of a repository's links checked, marking a source whose
+     * link moved, or was seen for the first time, as pending a review. Links
+     * the repository no longer lists are forgotten.
+     */
+    HttpApiEndpoint.post("recordSourceChecks", "/runs/:id/sources/checks", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({
+        repo: RepoName,
+        checks: Schema.Array(SourceCheck),
+      }),
+      success: HttpApiSchema.NoContent,
+      error: [RunNotFound, RunNotClaimed],
+    }),
+    /**
+     * Mark every source of these repositories pending a full review, against
+     * all it says rather than what changed, for the monthly review.
+     */
+    HttpApiEndpoint.post("pendFullReviews", "/runs/:id/sources/full", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({ repos: Schema.Array(Schema.String) }),
+      success: HttpApiSchema.NoContent,
+      error: [RunNotFound, RunNotClaimed],
+    }),
+    /**
+     * Queue a `source-review` for each repository, in order, up to what's
+     * left of `daily` reviews in the last 24 hours. Returns those queued and
+     * those left for later.
+     */
+    HttpApiEndpoint.post("queueSourceReviews", "/runs/:id/sources/reviews", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({
+        repos: Schema.Array(RepoName),
+        daily: Schema.Int,
+      }),
+      success: Schema.Struct({
+        queued: Schema.Array(Schema.String),
+        waiting: Schema.Array(Schema.String),
+      }),
+      error: [RunNotFound, RunNotClaimed],
+    }),
+    /** A review of these sources of a repository is done. */
+    HttpApiEndpoint.post("settleSourceReview", "/runs/:id/sources/settle", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({
+        repo: RepoName,
+        sources: Schema.Array(Schema.String),
+      }),
+      success: HttpApiSchema.NoContent,
+      error: [RunNotFound, RunNotClaimed],
+    }),
     /** Say how the run's entries went: filed in a commit, or failed and why. */
     HttpApiEndpoint.post("settleWiki", "/runs/:id/wiki", {
       params: { id: Schema.String },
@@ -2158,22 +2241,6 @@ export class NotesGroup extends HttpApiGroup.make("notes")
         "Standing notes the agents read, for a repository, Upkeep itself or the attention agent",
     }),
   ) {}
-
-/** What a session or you send for the wiki. */
-export const WikiEntryInput = Schema.Struct({
-  about: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
-  text: Schema.String.pipe(
-    Schema.check(Schema.isMinLength(1)),
-    Schema.check(Schema.isMaxLength(8000)),
-  ),
-  links: Schema.optionalKey(Schema.Array(Schema.String)),
-  repos: Schema.optionalKey(Schema.Array(RepoName)),
-  session: Schema.optionalKey(Schema.NullOr(Schema.String)),
-});
-
-export interface WikiEntryInput extends Schema.Schema.Type<
-  typeof WikiEntryInput
-> {}
 
 export class WikiGroup extends HttpApiGroup.make("wiki")
   .add(

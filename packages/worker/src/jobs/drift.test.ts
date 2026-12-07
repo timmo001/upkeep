@@ -31,6 +31,60 @@ test("drift review works on drift's repositories, with no opt-in of its own", ()
   expect(Catalogue.trackingJob(Catalogue.watch)).toBeNull();
 });
 
+test("a tooling.yml with only sources decodes with no tools, so drift skips it", async () => {
+  const decoded = await Effect.runPromise(
+    decode(
+      [
+        "sources:",
+        "  - name: WCAG 2.2",
+        "    links:",
+        "      - https://www.w3.org/TR/WCAG22/",
+        "    look:",
+        "      - Success criteria the components miss",
+      ].join("\n"),
+    ),
+  );
+
+  expect(decoded.tools).toEqual([]);
+  expect(decoded.sources.map((source) => source.name)).toEqual(["WCAG 2.2"]);
+});
+
+test("a source listed twice, or with a link that isn't https, is refused", async () => {
+  const source = (name: string, link: string) =>
+    [
+      `  - name: ${name}`,
+      "    links:",
+      `      - ${link}`,
+      "    look:",
+      "      - Anything new",
+    ].join("\n");
+
+  const twice = await Effect.runPromise(
+    Effect.flip(
+      decode(
+        [
+          "sources:",
+          source("Material 3", "https://m3.material.io"),
+          source("material 3", "https://m3.material.io/foundations"),
+        ].join("\n"),
+      ),
+    ),
+  );
+
+  const insecure = await Effect.runPromise(
+    Effect.flip(
+      decode(["sources:", source("Docs", "http://example.com")].join("\n")),
+    ),
+  );
+
+  expect(twice.message).toContain("material 3 is listed more than once");
+  expect(insecure.message).toContain("Docs has a link that isn't https");
+});
+
+test("source reviews work on the sources job's repositories", () => {
+  expect(Catalogue.trackingJob(Catalogue.sourceReview)).toBe("sources");
+});
+
 test("the newest tag is the highest stable version matching the pattern", () => {
   const tags = [
     "effect@4.0.9",

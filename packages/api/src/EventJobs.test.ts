@@ -34,12 +34,12 @@ test("a push to the default branch watches and syncs the repository", () => {
   ]);
 });
 
-test("a push that changes the dependency config or tooling.yml runs deps or drift", () => {
+test("a push that changes the dependency config or tooling.yml runs deps, or drift and sources", () => {
   expect(jobs(push("timmo001/app", [".github/renovate.json5"]))).toContain(
     "deps:timmo001/app",
   );
-  expect(jobs(push("timmo001/app", ["tooling.yml"]))).toContain(
-    "drift:timmo001/app",
+  expect(jobs(push("timmo001/app", ["tooling.yml"]))).toEqual(
+    expect.arrayContaining(["drift:timmo001/app", "sources:timmo001/app"]),
   );
   // Past the paths an event carries, either could have changed
   expect(jobs(push("timmo001/app", [], { truncated: true }))).toEqual([
@@ -47,6 +47,7 @@ test("a push that changes the dependency config or tooling.yml runs deps or drif
     "sync:timmo001/app",
     "deps:timmo001/app",
     "drift:timmo001/app",
+    "sources:timmo001/app",
     "branch-drift:timmo001/app",
   ]);
 });

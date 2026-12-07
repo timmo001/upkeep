@@ -91,7 +91,10 @@ export const runsFor = (event: GitHubEvent): ReadonlyArray<EventRun> => {
         ? [{ job: Catalogue.deps.id, ...own }]
         : []),
       ...(changed((path) => path === toolingFile)
-        ? [{ job: Catalogue.drift.id, ...own }]
+        ? [
+            { job: Catalogue.drift.id, ...own },
+            { job: Catalogue.sources.id, ...own },
+          ]
         : []),
       branchDrift,
     ];

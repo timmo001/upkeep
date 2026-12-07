@@ -600,6 +600,27 @@ export const Settings = Schema.Struct({
       ),
     }),
   ),
+  /** How repositories are reviewed against the sources they follow. */
+  sources: Schema.optionalKey(
+    Schema.Struct({
+      /**
+       * The OpenCode model and variant that reviews a repository against its
+       * changed sources; the first of `heal.agents` by default.
+       */
+      agent: Schema.optionalKey(
+        Schema.Struct({
+          model: Schema.String,
+          variant: Schema.optionalKey(Schema.String),
+        }),
+      ),
+      /** How long the agent has for a repository, 30 minutes by default. */
+      sessionMinutes: Schema.optionalKey(
+        Schema.Number.check(Schema.isGreaterThan(0)),
+      ),
+      /** How many source reviews start in a day, 8 by default. */
+      dailyRuns: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+    }),
+  ),
   branches: Schema.optionalKey(
     Schema.Struct({
       /**

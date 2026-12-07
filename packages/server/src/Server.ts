@@ -1818,6 +1818,66 @@ const WorkHandlers = HttpApiBuilder.group(
           yield* store.settleWikiEntries(params.id, payload);
         }).pipe(Effect.catchTag("StoreError", Effect.die));
       }),
+      addWikiEntries: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+
+          for (const entry of payload)
+            yield* store.addWikiEntry({ ...entry, run: params.id });
+
+          if (payload.length > 0)
+            yield* store.queueRun({
+              job: Catalogue.wiki.id,
+              trigger: "manual",
+              release: null,
+              command: null,
+            });
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
+      sourceStates: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+
+          return yield* store.sourceStates(payload.repos);
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
+      recordSourceChecks: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+          yield* store.recordSourceChecks(payload.repo, payload.checks);
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
+      pendFullReviews: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+          yield* store.pendFullReviews(payload.repos);
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
+      queueSourceReviews: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+
+          return yield* store.queueSourceReviews(payload.repos, payload.daily);
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
+      settleSourceReview: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+          yield* store.settleSourceReview(payload.repo, payload.sources);
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
       regressionDecision: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
 

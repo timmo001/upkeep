@@ -857,6 +857,41 @@ export const WikiEntry = Schema.Struct({
 
 export interface WikiEntry extends Schema.Schema.Type<typeof WikiEntry> {}
 
+/**
+ * One link of a source a repository follows in its `tooling.yml`, as the
+ * `sources` job last saw it: `seen` is its latest release or tag, its feed's
+ * newest entry or a hash of its page. `pending` until an agent has reviewed
+ * the repository against the change, and `full` when that review is the
+ * monthly one, against everything the source says rather than what changed.
+ */
+export const SourceState = Schema.Struct({
+  repo: RepoName,
+  source: Schema.String,
+  link: Schema.String,
+  seen: Schema.NullOr(Schema.String),
+  /** What it was before the change a review is pending for. */
+  previous: Schema.NullOr(Schema.String),
+  checkedAt: Schema.NullOr(Schema.Finite),
+  changedAt: Schema.NullOr(Schema.Finite),
+  reviewedAt: Schema.NullOr(Schema.Finite),
+  pending: Schema.Boolean,
+  full: Schema.Boolean,
+  /** Why the link couldn't be read last time. */
+  error: Schema.NullOr(Schema.String),
+});
+
+export interface SourceState extends Schema.Schema.Type<typeof SourceState> {}
+
+/** How a check of one link went. */
+export const SourceCheck = Schema.Struct({
+  source: Schema.String,
+  link: Schema.String,
+  seen: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+
+export interface SourceCheck extends Schema.Schema.Type<typeof SourceCheck> {}
+
 /** A GitHub issue or pull request, as its canonical URL. */
 export const AssistUrl = Schema.String.check(
   Schema.isPattern(

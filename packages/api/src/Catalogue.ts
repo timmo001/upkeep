@@ -105,6 +105,29 @@ export const driftReview: Job = {
   trackedAs: drift.id,
 };
 
+export const sources: Job = {
+  id: "sources",
+  name: "Sources",
+  description:
+    "Check the sources each repository's tooling.yml follows, such as specs, design systems and docs, and queue a review of each repository with a changed one, a few a day",
+  schedule: "20 */6 * * *",
+  onRelease: false,
+  lane: "quick",
+  tracked: true,
+};
+
+export const sourceReview: Job = {
+  id: "source-review",
+  name: "Source review",
+  description:
+    "Have an agent read a repository's changed sources against it: send what it learned to the wiki, keep its source list current and propose what the repository should change",
+  schedule: null,
+  onRelease: false,
+  lane: "agent",
+  tracked: false,
+  trackedAs: sources.id,
+};
+
 export const branchDrift: Job = {
   id: "branch-drift",
   name: "Branch drift",
@@ -496,6 +519,8 @@ export const jobs: ReadonlyArray<Job> = [
   stalledUpdates,
   drift,
   driftReview,
+  sources,
+  sourceReview,
   branchDrift,
   sync,
   deps,

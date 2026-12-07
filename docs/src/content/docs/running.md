@@ -1355,6 +1355,8 @@ page still shows, and the "workflow run failed" ones for its branch.
 | `stalled-updates`   | Hourly           | Takes over Renovate and Dependabot pull requests whose checks failed: squashes each onto the default branch, checks it, pushes it and closes the pull request. See [Stalled updates](#stalled-updates).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `drift`             | Every 6 hours    | Checks each repository's `tooling.yml` against the latest releases of its tools, pushes the pin moves that need no review, and fails with what to review for the rest. See [Drift](#drift).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `drift-review`      | On request       | Hands each repository tracked for `drift` to an agent, through a heal, to review as a whole against the current release of every tool in its `tooling.yml`: what it's still missing, not only what changed since the last review. See [Drift](#drift).                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `sources`           | Every 6 hours    | Checks the sources each repository's `tooling.yml` follows, such as specs, design systems and docs, and queues a `source-review` for each repository with a changed one, a few a day. See [Sources](#sources).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `source-review`     | On a change      | Has an agent read a repository's changed sources against it: it sends what it learned to the wiki, keeps the source list current and proposes what the repository should change. See [Sources](#sources).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `branch-drift`      | Daily at 05:00   | Keeps each branch with a `.dot-branch.yml` in step with the branch it follows, on a push to any branch too: an agent rebases each one that's behind, parents first, and the worker pushes it with a lease. See [Branch drift](#branch-drift).                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `sync`              | Every 3 hours    | Runs groundwork's sync over the apps with a `sync.json`: carries their QML edits back to groundwork, copies its changes out, then checks and pushes each one. See [Sync](#sync).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `deps`              | Every 6 hours    | Reads each repository's Renovate config, presets and all, without running Renovate, and logs the groups of updates it would open with who owns each: Renovate when it runs and automerges the group, otherwise Upkeep. In the repositories set to apply, it applies, checks and pushes Upkeep's groups, as a dry run by default.                                                                                                                                                                                                                                                                                                                                                                       |
@@ -2262,6 +2264,67 @@ reviews every repository tracked for `drift`; it has no opt-in of its own.
 Set
 `UPKEEP_DRIFT_DRY_RUN=true` to log what would be pushed instead, without
 failing for the reviews.
+
+### Sources
+
+Drift follows tools' releases. A repository also keeps up with sources that
+aren't releases, such as specs, design systems and docs, by listing them in
+the same `tooling.yml` with what to look for in each:
+
+```yaml
+sources:
+  - name: WCAG 2.2 # the wiki page it feeds
+    links:
+      - https://www.w3.org/TR/WCAG22/
+    section: Success Criteria # optional; watch only this heading's section
+    look:
+      - Success criteria the components don't meet yet
+  - name: QMD
+    links:
+      - https://github.com/tobi/qmd # a GitHub repository: its latest release
+    look:
+      - Search features the wiki's index could use
+```
+
+Every six hours, and on a push that changes `tooling.yml`, the `sources` job
+checks each link cheaply, without a checkout. A GitHub repository is followed
+to its latest release, or with `tags` to its newest matching tag, a feed to
+its newest entry, and any other page to a hash of its text, or of its
+`section`, with scripts, styles and markup stripped so a layout change doesn't
+count. `follow` (`release`, `tags`, `feed` or `page`) says which when the
+guess from the link is wrong. What was seen is kept on the server, so checking
+commits nothing. A link that can't be read keeps what was seen before and
+says why in the log.
+
+A source that changed, or that a repository has just started following, is
+pending a review. The job queues a `source-review` for each repository with
+one, oldest change first, up to `sources.dailyRuns` (8 by default) in a day;
+the rest wait for its next run. The review's agent, in a worktree of its own,
+reads each pending source against the repository with what it says to look
+for, starting from the wiki. It:
+
+- sends what it learned to the [wiki](#wiki);
+- keeps the source list current: a link that moved, a related source worth
+  following or a sharper `look` line is committed to `tooling.yml` and pushed
+  on its own, and nothing else is;
+- proposes what the repository itself should change, which waits for you.
+
+```json
+{
+  "sources": {
+    "agent": { "model": "provider/model" },
+    "sessionMinutes": 30,
+    "dailyRuns": 8
+  }
+}
+```
+
+`agent` is the first of `heal.agents` by default. Run one repository's review
+by hand with:
+
+```bash
+upkeep run source-review --repo timmo001/groundwork
+```
 
 ### Branch drift
 

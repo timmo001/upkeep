@@ -204,6 +204,39 @@ export class Reporter extends Context.Service<
       ReadonlyArray<Domain.WikiEntry>,
       unknown
     >;
+    /** Send entries an agent in this run wrote for the wiki. */
+    readonly addWikiEntries: (
+      entries: ReadonlyArray<Api.WikiEntryInput>,
+    ) => Effect.Effect<void, unknown>;
+    /** What was last seen of each source these repositories follow. */
+    readonly sourceStates: (
+      repos: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<Domain.SourceState>, unknown>;
+    /** Keep how a repository's links checked. */
+    readonly recordSourceChecks: (
+      repo: string,
+      checks: ReadonlyArray<Domain.SourceCheck>,
+    ) => Effect.Effect<void, unknown>;
+    /** Mark every source of these repositories pending a full review. */
+    readonly pendFullReviews: (
+      repos: ReadonlyArray<string>,
+    ) => Effect.Effect<void, unknown>;
+    /** Queue source reviews, up to `daily` a day. */
+    readonly queueSourceReviews: (
+      repos: ReadonlyArray<string>,
+      daily: number,
+    ) => Effect.Effect<
+      {
+        readonly queued: ReadonlyArray<string>;
+        readonly waiting: ReadonlyArray<string>;
+      },
+      unknown
+    >;
+    /** A review of these sources of a repository is done. */
+    readonly settleSourceReview: (
+      repo: string,
+      sources: ReadonlyArray<string>,
+    ) => Effect.Effect<void, unknown>;
     /** Say how this run's wiki entries went. */
     readonly settleWiki: (settled: {
       readonly ids: ReadonlyArray<string>;
@@ -398,6 +431,27 @@ export class Reporter extends Context.Service<
               .staleNote({ params: { ...params, note }, payload: { reason } })
               .pipe(Effect.asVoid),
           claimWiki: () => client.work.claimWiki({ params }),
+          addWikiEntries: (entries) =>
+            client.work.addWikiEntries({ params, payload: entries }),
+          sourceStates: (repos) =>
+            client.work.sourceStates({ params, payload: { repos } }),
+          recordSourceChecks: (repo, checks) =>
+            client.work.recordSourceChecks({
+              params,
+              payload: { repo, checks },
+            }),
+          pendFullReviews: (repos) =>
+            client.work.pendFullReviews({ params, payload: { repos } }),
+          queueSourceReviews: (repos, daily) =>
+            client.work.queueSourceReviews({
+              params,
+              payload: { repos, daily },
+            }),
+          settleSourceReview: (repo, sources) =>
+            client.work.settleSourceReview({
+              params,
+              payload: { repo, sources },
+            }),
           settleWiki: (settled) =>
             client.work.settleWiki({ params, payload: settled }),
           shepherd: () => client.work.shepherd(),
@@ -525,6 +579,28 @@ export class Reporter extends Context.Service<
             Effect.provide(RunLog.RunLog.console),
           ),
         claimWiki: () => Effect.succeed([]),
+        addWikiEntries: (entries) =>
+          RunLog.info(
+            `Would send ${entries.length} entries for the wiki: ${entries.map((entry) => entry.about).join(", ")}`,
+          ).pipe(Effect.provide(RunLog.RunLog.console)),
+        sourceStates: () => Effect.succeed([]),
+        recordSourceChecks: (repo, checks) =>
+          RunLog.info(
+            `Would keep ${checks.length} checks of ${repo}'s sources`,
+          ).pipe(Effect.provide(RunLog.RunLog.console)),
+        pendFullReviews: (repos) =>
+          RunLog.info(
+            `Would mark the sources of ${repos.length} repositories for a full review`,
+          ).pipe(Effect.provide(RunLog.RunLog.console)),
+        queueSourceReviews: (repos) =>
+          RunLog.info(`Would queue source reviews of ${repos.join(", ")}`).pipe(
+            Effect.provide(RunLog.RunLog.console),
+            Effect.as({ queued: [], waiting: repos }),
+          ),
+        settleSourceReview: (repo, sources) =>
+          RunLog.info(
+            `Would settle the review of ${repo}'s ${sources.join(", ")}`,
+          ).pipe(Effect.provide(RunLog.RunLog.console)),
         settleWiki: (settled) =>
           RunLog.info(
             `Would settle ${settled.ids.length} wiki entries as ${settled.state}`,

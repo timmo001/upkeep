@@ -1,0 +1,69 @@
+/**
+ * What an agent in one of Upkeep's runs is told of the wiki, and the entries
+ * it sends back. It reads the pages straight from the notes vault; it sends
+ * entries as a fenced `wiki` block of JSON in what it says last, which this
+ * files with the run, so the agent needs nothing but the worker to reach the
+ * server, as with standing notes.
+ */
+import { Api } from "@upkeep/api";
+import { Effect, Schema } from "effect";
+import { reason } from "./Failure";
+import { Reporter } from "./Reporter";
+import * as RunLog from "./RunLog";
+
+/** The text of a fenced block in what the agent said, such as ```wiki. */
+export const fenced = (said: string | null, name: string) =>
+  new RegExp(
+    String.raw`^\`\`\`${name}[ \t]*\n([\s\S]*?)\n\`\`\`[ \t]*$`,
+    "m",
+  ).exec(said ?? "")?.[1];
+
+/**
+ * How the agent reads the wiki and sends what it learned. `pages` names the
+ * pages most likely to cover the work, such as `sources/wcag-2-2`.
+ */
+export const prompt = (pages: ReadonlyArray<string> = []) =>
+  [
+    "The wiki in the notes vault's `wiki/` folder keeps what's been learned from outside sources, such as specs, design systems and the docs of tools and libraries, and the decisions made on them. Read its `index.md`, then the pages that touch this work, before researching an outside source yourself.",
+    ...(pages.length === 0
+      ? []
+      : [
+          `Start with ${pages.map((page) => `\`wiki/${page}.md\``).join(", ")}, where they exist.`,
+        ]),
+    'When you learn something lasting about an outside source that the next agent would otherwise research again, or a decision is made on one, send it for the wiki: end your summary with a fenced block tagged `wiki` holding a JSON array of entries, each `{ "about": <the source\'s name>, "text": <one finding in plain words>, "links": [<where you learned it>], "repos": [<owner/name it touches>] }`. Don\'t edit the wiki yourself. Leave out what its pages already say and anything only about this run. Never send how agents should work: that belongs in skills and AGENTS.md.',
+  ].join("\n\n");
+
+const Entries = Schema.fromJsonString(Schema.Array(Api.WikiEntryInput));
+
+/**
+ * Send the entries the agent wrote in its `wiki` block. A block that isn't
+ * an array of entries is logged and skipped rather than failing the run.
+ */
+export const record = Effect.fnUntraced(function* (said: string | null) {
+  const block = fenced(said, "wiki");
+
+  if (block === undefined) return [];
+
+  const entries = yield* Schema.decodeUnknownEffect(Entries)(block).pipe(
+    Effect.catch((cause) =>
+      RunLog.warn(
+        `Skipped the agent's wiki entries, which weren't a list of entries: ${String(cause)}`,
+      ).pipe(Effect.as([])),
+    ),
+  );
+
+  if (entries.length === 0) return [];
+
+  yield* (yield* Reporter).addWikiEntries(entries).pipe(
+    Effect.andThen(
+      RunLog.info(
+        `Sent ${entries.length} ${entries.length === 1 ? "entry" : "entries"} for the wiki: ${entries.map((entry) => entry.about).join(", ")}`,
+      ),
+    ),
+    Effect.catchCause((cause) =>
+      RunLog.warn(`Couldn't send the wiki entries: ${reason(cause)}`),
+    ),
+  );
+
+  return entries;
+});

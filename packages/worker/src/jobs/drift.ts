@@ -58,9 +58,36 @@ const Tool = Schema.Struct({
 
 export type Tool = typeof Tool.Type;
 
+/** How a source's change is spotted. */
+export const Follow = Schema.Literals(["release", "tags", "feed", "page"]);
+
+export type Follow = typeof Follow.Type;
+
+/**
+ * Something outside the repository it keeps up with, such as a spec, a design
+ * system or a tool's docs, which the `sources` job watches and an agent
+ * reads against the repository with `look`.
+ */
+const Source = Schema.Struct({
+  /** What it's called, such as `WCAG 2.2`: the wiki page it feeds. */
+  name: Schema.String,
+  links: Schema.Array(Schema.String),
+  /** How a change is spotted; guessed from each link when missing. */
+  follow: Schema.optionalKey(Follow),
+  /** For `tags`: the newest tag matching this pattern. */
+  tags: Schema.optionalKey(Schema.String),
+  /** For `page`: the heading whose section is watched, not the whole page. */
+  section: Schema.optionalKey(Schema.String),
+  /** What to look for, in plain words. */
+  look: Schema.Array(Schema.String),
+});
+
+export type Source = typeof Source.Type;
+
 /** Fields tooling-drift's pull requests used are allowed and ignored. */
 const ToolingFile = Schema.Struct({
-  tools: Schema.Array(Tool),
+  tools: Schema.optionalKey(Schema.Array(Tool)),
+  sources: Schema.optionalKey(Schema.Array(Source)),
 });
 
 export class DriftError extends Schema.TaggedError<DriftError>()("DriftError", {
@@ -100,8 +127,10 @@ export const decode = Effect.fnUntraced(function* (text: string) {
   );
 
   const seen = new Set<string>();
+  const tools = file.tools ?? [];
+  const sources = file.sources ?? [];
 
-  for (const tool of file.tools) {
+  for (const tool of tools) {
     if (!repositoryPattern.test(tool.repo))
       return yield* new DriftError({
         message: `${toolingFile}: ${JSON.stringify(tool.repo)} isn't an owner/name repository`,
@@ -125,8 +154,43 @@ export const decode = Effect.fnUntraced(function* (text: string) {
     seen.add(tool.repo.toLowerCase());
   }
 
-  return file;
+  const names = new Set<string>();
+
+  for (const source of sources) {
+    const problem =
+      source.name.trim() === ""
+        ? "a source has no name"
+        : names.has(source.name.toLowerCase())
+          ? `${source.name} is listed more than once`
+          : source.links.length === 0
+            ? `${source.name} has no links`
+            : source.look.length === 0
+              ? `${source.name} says nothing to look for`
+              : source.links.find((link) => !link.startsWith("https://")) !==
+                  undefined
+                ? `${source.name} has a link that isn't https`
+                : source.tags !== undefined && !validPattern(source.tags)
+                  ? `${source.name} tags ${JSON.stringify(source.tags)} isn't a valid pattern`
+                  : undefined;
+
+    if (problem !== undefined)
+      return yield* new DriftError({ message: `${toolingFile}: ${problem}` });
+
+    names.add(source.name.toLowerCase());
+  }
+
+  return { tools, sources };
 });
+
+const validPattern = (pattern: string) => {
+  try {
+    new RegExp(pattern);
+
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 /** Quote tags YAML would read as something else, such as 20261028.0. */
 const yamlTag = (tag: string) => {
@@ -282,7 +346,10 @@ interface Options {
 }
 
 /** The latest release of a tool, or its newest matching tag. */
-const latest = Effect.fnUntraced(function* (tool: Tool, options: Options) {
+export const latest = Effect.fnUntraced(function* (
+  tool: Pick<Tool, "repo" | "tags" | "prereleases">,
+  options: Options,
+) {
   if (tool.tags === undefined && tool.prereleases !== true) {
     const release = yield* Api.json(
       { endpoint: `repos/${tool.repo}/releases/latest`, method: "GET" },
@@ -325,13 +392,15 @@ const hasToolingFile = (repo: string) =>
   );
 
 /**
- * The tracked repositories of the signed-in account with a tooling.yml. A run
+ * The tracked repositories of the signed-in account with a tooling.yml that
+ * mentions `query`, `reviewed` for tools and `sources` for sources. A run
  * for a few, such as one scoped to a repository, reads each one's file, since
  * code search takes a while to index a tooling.yml that was just added, and a
  * push adding one queues a run for it straight away.
  */
-const repositories = Effect.fnUntraced(function* (
+export const repositories = Effect.fnUntraced(function* (
   tracked: ReadonlyArray<string>,
+  query = "reviewed",
 ) {
   const login = yield* GitHubApp.login;
 
@@ -346,7 +415,7 @@ const repositories = Effect.fnUntraced(function* (
   const names = new Set(tracked.map((repo) => repo.toLowerCase()));
 
   const results = yield* Search.code({
-    query: "reviewed",
+    query,
     owner: login,
     filename: toolingFile,
     limit: 1000,

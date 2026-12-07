@@ -1558,6 +1558,65 @@ test("a wiki entry is filed by one run, and one a lost run held comes back", () 
     }),
   ));
 
+test("a source is pending on first sight and when it moves, until reviewed", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const repo = "timmo001/groundwork";
+
+      const check = (seen: string | null, error: string | null = null) =>
+        store.recordSourceChecks(repo, [
+          { source: "WCAG 2.2", link: "https://w3.org/wcag", seen, error },
+        ]);
+
+      const state = Effect.map(store.sourceStates([repo]), (states) =>
+        states.map((each) => [each.seen, each.previous, each.pending]),
+      );
+
+      yield* check("aaa");
+      expect(yield* state).toEqual([["aaa", null, true]]);
+
+      yield* store.settleSourceReview(repo, ["WCAG 2.2"]);
+      yield* check("aaa");
+      expect(yield* state).toEqual([["aaa", null, false]]);
+
+      // A failed read keeps what was seen
+      yield* check(null, "timed out");
+      expect(yield* state).toEqual([["aaa", null, false]]);
+
+      // Two moves before a review keep where it moved from
+      yield* check("bbb");
+      yield* check("ccc");
+      expect(yield* state).toEqual([["ccc", "aaa", true]]);
+
+      // A link the file no longer lists is forgotten
+      yield* store.recordSourceChecks(repo, []);
+      expect(yield* state).toEqual([]);
+    }),
+  ));
+
+test("source reviews are queued up to the day's allowance, oldest first", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const first = yield* store.queueSourceReviews(
+        ["timmo001/a", "timmo001/b", "timmo001/c"],
+        2,
+      );
+
+      expect(first).toEqual({
+        queued: ["timmo001/a", "timmo001/b"],
+        waiting: ["timmo001/c"],
+      });
+
+      expect(yield* store.queueSourceReviews(["timmo001/c"], 2)).toEqual({
+        queued: [],
+        waiting: ["timmo001/c"],
+      });
+    }),
+  ));
+
 test("settling a job's heals clears its entry once none still needs a person", () =>
   run(
     Effect.gen(function* () {

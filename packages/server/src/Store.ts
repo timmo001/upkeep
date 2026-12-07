@@ -1391,6 +1391,27 @@ const migrationSteps = {
     `;
     yield* sql`CREATE INDEX wiki_entries_state ON wiki_entries (state, at)`;
   }),
+  // What the sources job last saw of each link a repository follows
+  "0077_source_state": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE source_state (
+        repo TEXT NOT NULL COLLATE NOCASE,
+        source TEXT NOT NULL,
+        link TEXT NOT NULL,
+        seen TEXT,
+        previous TEXT,
+        checked_at INTEGER,
+        changed_at INTEGER,
+        reviewed_at INTEGER,
+        pending INTEGER NOT NULL DEFAULT 0,
+        full INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        PRIMARY KEY (repo, source, link)
+      )
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1907,6 +1928,16 @@ const decodeWikiEntries = Schema.decodeUnknownEffect(
       ...Domain.WikiEntry.fields,
       links: Schema.fromJsonString(Schema.Array(Schema.String)),
       repos: Schema.fromJsonString(Schema.Array(Domain.RepoName)),
+    }),
+  ),
+);
+
+const decodeSourceStates = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      ...Domain.SourceState.fields,
+      pending: Schema.Finite,
+      full: Schema.Finite,
     }),
   ),
 );
@@ -2616,6 +2647,42 @@ export class Store extends Context.Service<
         readonly commit: string | null;
         readonly note: string | null;
       },
+    ): Effect.Effect<void, StoreError>;
+    /** What was last seen of each source these repositories follow. */
+    sourceStates(
+      repos: ReadonlyArray<string>,
+    ): Effect.Effect<ReadonlyArray<Domain.SourceState>, StoreError>;
+    /**
+     * Keep a repository's checks. A link whose `seen` moved, or that's new,
+     * marks its source pending a review; one that failed keeps what was seen
+     * before with the error; links not checked are forgotten.
+     */
+    recordSourceChecks(
+      repo: string,
+      checks: ReadonlyArray<Domain.SourceCheck>,
+    ): Effect.Effect<void, StoreError>;
+    /** Mark every source of these repositories pending a full review. */
+    pendFullReviews(
+      repos: ReadonlyArray<string>,
+    ): Effect.Effect<void, StoreError>;
+    /**
+     * Queue a `source-review` for each repository in turn, while fewer than
+     * `daily` were queued in the last 24 hours.
+     */
+    queueSourceReviews(
+      repos: ReadonlyArray<string>,
+      daily: number,
+    ): Effect.Effect<
+      {
+        readonly queued: ReadonlyArray<string>;
+        readonly waiting: ReadonlyArray<string>;
+      },
+      StoreError
+    >;
+    /** A review of these sources of a repository is done. */
+    settleSourceReview(
+      repo: string,
+      sources: ReadonlyArray<string>,
     ): Effect.Effect<void, StoreError>;
     /**
      * Keep what the context agent made of the items it was given. Answers
@@ -5347,6 +5414,125 @@ export class Store extends Context.Service<
       `;
     }, Effect.mapError(storeError));
 
+    const sourceStates = Effect.fn("Store.sourceStates")(function* (
+      repos: ReadonlyArray<string>,
+    ) {
+      if (repos.length === 0) return [];
+
+      const rows = yield* sql`
+        SELECT repo, source, link, seen, previous, checked_at, changed_at,
+          reviewed_at, pending, full, error
+        FROM source_state WHERE ${sql.in("repo", repos)}
+        ORDER BY repo, source, link
+      `.pipe(Effect.flatMap(decodeSourceStates));
+
+      return rows.map((row): Domain.SourceState => ({
+        ...row,
+        pending: row.pending !== 0,
+        full: row.full !== 0,
+      }));
+    }, Effect.mapError(storeError));
+
+    const recordSourceChecks = Effect.fn("Store.recordSourceChecks")(function* (
+      repo: string,
+      checks: ReadonlyArray<Domain.SourceCheck>,
+    ) {
+      const now = yield* Clock.currentTimeMillis;
+
+      // Each expression reads the row as it was, so a link that moved keeps
+      // what it was before the first change still waiting for a review
+      for (const check of checks)
+        yield* sql`
+            INSERT INTO source_state
+              (repo, source, link, seen, checked_at, changed_at, pending, error)
+            VALUES (
+              ${repo}, ${check.source}, ${check.link}, ${check.seen}, ${now},
+              ${check.seen === null ? null : now},
+              ${check.seen === null ? 0 : 1}, ${check.error}
+            )
+            ON CONFLICT (repo, source, link) DO UPDATE SET
+              checked_at = excluded.checked_at,
+              error = excluded.error,
+              previous = CASE
+                WHEN excluded.seen IS NOT NULL
+                  AND excluded.seen IS NOT source_state.seen
+                  AND source_state.pending = 0
+                THEN source_state.seen ELSE source_state.previous END,
+              changed_at = CASE
+                WHEN excluded.seen IS NOT NULL
+                  AND excluded.seen IS NOT source_state.seen
+                THEN excluded.checked_at ELSE source_state.changed_at END,
+              pending = CASE
+                WHEN excluded.seen IS NOT NULL
+                  AND excluded.seen IS NOT source_state.seen
+                THEN 1 ELSE source_state.pending END,
+              seen = COALESCE(excluded.seen, source_state.seen)
+          `;
+
+      const kept = new Set(
+        checks.map((check) => `${check.source}\n${check.link}`),
+      );
+
+      for (const row of yield* sourceStates([repo]))
+        if (!kept.has(`${row.source}\n${row.link}`))
+          yield* sql`
+              DELETE FROM source_state
+              WHERE repo = ${repo} AND source = ${row.source}
+                AND link = ${row.link}
+            `;
+    }, Effect.mapError(storeError));
+
+    const pendFullReviews = Effect.fn("Store.pendFullReviews")(function* (
+      repos: ReadonlyArray<string>,
+    ) {
+      if (repos.length === 0) return;
+
+      yield* sql`
+        UPDATE source_state SET pending = 1, full = 1
+        WHERE ${sql.in("repo", repos)}
+      `;
+    }, Effect.mapError(storeError));
+
+    const queueSourceReviews = Effect.fn("Store.queueSourceReviews")(function* (
+      repos: ReadonlyArray<string>,
+      daily: number,
+    ) {
+      const now = yield* Clock.currentTimeMillis;
+
+      const recent = yield* runs({
+        job: Catalogue.sourceReview.id,
+        since: now - 24 * 60 * 60 * 1000,
+        limit: 1000,
+      });
+
+      const room = Math.max(daily - recent.length, 0);
+      const queued = repos.slice(0, room);
+
+      for (const repo of queued)
+        yield* queueRun({
+          job: Catalogue.sourceReview.id,
+          trigger: "schedule",
+          release: null,
+          repo,
+        });
+
+      return { queued, waiting: repos.slice(room) };
+    }, Effect.mapError(storeError));
+
+    const settleSourceReview = Effect.fn("Store.settleSourceReview")(function* (
+      repo: string,
+      sources: ReadonlyArray<string>,
+    ) {
+      if (sources.length === 0) return;
+
+      yield* sql`
+          UPDATE source_state SET
+            pending = 0, full = 0, previous = NULL,
+            reviewed_at = ${yield* Clock.currentTimeMillis}
+          WHERE repo = ${repo} AND ${sql.in("source", sources)}
+        `;
+    }, Effect.mapError(storeError));
+
     const recordContext = Effect.fn("Store.recordContext")(
       function* (context: Api.AttentionContext) {
         const now = yield* Clock.currentTimeMillis;
@@ -7082,6 +7268,11 @@ export class Store extends Context.Service<
       wikiEntries,
       claimWikiEntries,
       settleWikiEntries,
+      sourceStates,
+      recordSourceChecks,
+      pendFullReviews,
+      queueSourceReviews,
+      settleSourceReview,
       recordContext: announce(touches("attention"), recordContext),
       cancel: announce(touchesRun("runs"), cancel),
       settleRemovedJobs: announce(
