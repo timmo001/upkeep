@@ -91,6 +91,74 @@ export const command = Effect.fnUntraced(function* (
 /** What GitHub says of a pull request that can be merged now. */
 const mergeableNow = new Set(["CLEAN", "HAS_HOOKS", "UNSTABLE"]);
 
+const AsyncMerge = Schema.Struct({
+  status: Schema.String,
+  details: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        message: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        uuid: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
+});
+
+class NotMerged extends Schema.TaggedError<NotMerged>()("NotMerged", {
+  message: Schema.String,
+}) {}
+
+/** How long a merge is waited on before it's left to finish by itself. */
+const mergeWaits = 20;
+
+/**
+ * Merge a pull request now through GitHub's asynchronous merge, the only way
+ * a stacked one merges, with the ones below it. It joins the merge queue
+ * where the branch has one. GitHub's answer is waited on for up to a minute:
+ * merged, queued, or failed with why, which fails with `NotMerged`.
+ */
+const mergeNow = Effect.fnUntraced(function* (
+  repo: string,
+  number: number,
+  method: "squash" | "merge" | "rebase",
+) {
+  const endpoint = `repos/${repo}/pulls/${number}/merge-async`;
+
+  let result = yield* Api.json(
+    {
+      endpoint,
+      method: "PUT",
+      body: { merge_method: method, merge_action: "default" },
+    },
+    AsyncMerge,
+  );
+
+  const uuid = result.details?.uuid ?? null;
+
+  for (let wait = 0; result.status === "pending" && uuid !== null; wait += 1) {
+    if (wait >= mergeWaits) return "pending" as const;
+
+    yield* Effect.sleep("3 seconds");
+    result = yield* Api.json(
+      { endpoint: `${endpoint}/${uuid}`, method: "GET" },
+      AsyncMerge,
+    );
+  }
+
+  if (result.status === "merged" || result.status === "enqueued")
+    return result.status;
+
+  return yield* new NotMerged({
+    message: result.details?.message ?? `GitHub said ${result.status}`,
+  });
+});
+
+/** How a merge's outcome reads in a run's summary. */
+const mergedWords = {
+  merged: "merged",
+  enqueued: "queued it to merge",
+  pending: "asked GitHub to merge it, which is still going",
+} as const;
+
 /**
  * Merge a pull request the way given when it's ready, else turn on
  * auto-merge so it merges once its checks and reviews allow.
@@ -114,8 +182,16 @@ const mergePull = Effect.fnUntraced(function* (
   yield* RunLog.info(
     `${name} is ${glance.mergeState.toLowerCase()}, so it's ${now ? "merged now" : "set to merge once it's ready"}`,
   );
-  yield* PullRequest.merge(number, { repository: repo, method, auto: !now });
-  yield* summary(now ? `Merged ${name}` : `Turned on auto-merge for ${name}`);
+
+  if (!now) {
+    yield* PullRequest.merge(number, { repository: repo, method, auto: true });
+
+    return yield* summary(`Turned on auto-merge for ${name}`);
+  }
+
+  const outcome = yield* mergeNow(repo, number, method);
+
+  yield* summary(`${name}: ${mergedWords[outcome]}`);
 });
 
 /** Squash-merge one of Shepherd's pull requests, now or once it's ready. */
@@ -171,23 +247,19 @@ const review = Effect.fnUntraced(function* (
   if (command.event !== "approve" || command.merge === undefined)
     return yield* summary(`${reviewed[command.event]} ${name}`);
 
-  const merged = yield* PullRequest.merge(number, {
-    repository: repo,
-    method: command.merge,
-    auto: false,
-  }).pipe(
-    Effect.as(undefined),
+  const merged = yield* mergeNow(repo, number, command.merge).pipe(
+    Effect.map((outcome) => ({ ok: true as const, outcome })),
     Effect.catchCause((cause) =>
       RunLog.warn(`GitHub won't merge ${name} yet: ${pretty(cause)}`).pipe(
-        Effect.as(reason(cause)),
+        Effect.as({ ok: false as const, why: reason(cause) }),
       ),
     ),
   );
 
   yield* summary(
-    merged === undefined
-      ? `Approved and merged ${name}`
-      : `Approved ${name}; it couldn't be merged yet: ${merged}`,
+    merged.ok
+      ? `Approved ${name} and ${mergedWords[merged.outcome]}`
+      : `Approved ${name}; it couldn't be merged yet: ${merged.why}`,
   );
 });
 

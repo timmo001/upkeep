@@ -789,6 +789,14 @@ export class UpkeepAttentionItem extends LitElement {
     // else's offers Approve and Request changes
     const reviewable = pull && !item.yours;
 
+    // What stops GitHub merging it at all, which no approval changes
+    const blocked =
+      detail?.mergeable === "CONFLICTING"
+        ? "It conflicts with its base branch, so GitHub can't merge it"
+        : item.signals.some((signal) => signal.kind === "draft")
+          ? "It's a draft, so GitHub can't merge it"
+          : null;
+
     return html`<div class="actions">
       ${
         reviewable
@@ -810,8 +818,8 @@ export class UpkeepAttentionItem extends LitElement {
                       appearance="outlined"
                       variant="success"
                       icon=${phGitMerge}
-                      ?disabled=${approving}
-                      title=${`Approve it as you, then ${method.label.toLowerCase()} if GitHub lets it now. It never turns on auto-merge. You get 5 seconds to undo`}
+                      ?disabled=${approving || blocked !== null}
+                      title=${blocked ?? `Approve it as you, then ${method.label.toLowerCase()} if GitHub lets it now, with any pull requests stacked below it. It never turns on auto-merge. You get 5 seconds to undo`}
                       @click=${(event: Event) =>
                         this.#askApproval(event, item, detail, method)}
                       >Approve and merge</gw-button
@@ -850,12 +858,13 @@ export class UpkeepAttentionItem extends LitElement {
                 appearance="outlined"
                 variant="neutral"
                 icon=${phGitMerge}
-                title=${`${method.label} as you: ${method.description}`}
+                ?disabled=${blocked !== null}
+                title=${blocked ?? `${method.label} as you: ${method.description}`}
                 @click=${(event: Event) =>
                   this.#confirmMerge(event, item, method)}
                 >${method.label}</gw-button
               >${
-                others.length === 0
+                others.length === 0 || blocked !== null
                   ? nothing
                   : html`<gw-menu-button
                       size="small"
