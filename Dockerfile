@@ -19,6 +19,7 @@ COPY docs/package.json docs/
 RUN bun install --frozen-lockfile --filter @upkeep/cli --ignore-scripts
 
 COPY packages packages
+COPY skills skills
 
 WORKDIR /src/packages/cli
 
