@@ -148,6 +148,17 @@ export const runs = Atom.family((job: string) =>
 );
 
 /**
+ * The latest runs of every job in one state, such as the ones running now
+ * for the Home page, so a long run isn't lost under newer ones.
+ */
+export const runsIn = Atom.family((state: Domain.RunState) =>
+  UpkeepApi.query("runs", "list", {
+    query: { state, limit: runsPage },
+    reactivityKeys: runsKey,
+  }),
+);
+
+/**
  * A local day, `YYYY-MM-DD`, as the times it runs from and up to, so a day
  * that a clock change makes shorter or longer still covers all of it.
  */

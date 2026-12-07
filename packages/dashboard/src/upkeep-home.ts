@@ -4,7 +4,9 @@
  * each of the other pages says what's waiting there and links to it, with
  * the same counts as the nav's badges, including the proposals waiting for an
  * answer, the sources changed since their last review and the wiki entries
- * still to file; and Catch up follows as a part of it.
+ * still to file. Each tile has its page's icon from the command bar. Under
+ * them, the runs going now, with how many wait in the queue last; and Catch
+ * up follows as a part of it.
  */
 import type { Domain } from "@upkeep/api";
 import { AsyncResult } from "effect/reactivity";
@@ -12,18 +14,18 @@ import { css, html, LitElement, nothing } from "lit";
 import { always, AtomController } from "./AtomController.ts";
 import { plural } from "./entries.ts";
 import {
+  phBell,
   phBinoculars,
   phBooks,
-  phCheckCircle,
+  phBriefcase,
   phClockCounterClockwise,
   phFolder,
-  phGitPullRequest,
+  phGitMerge,
   phLightbulb,
-  phPlay,
+  phPlayCircle,
   phPuzzlePiece,
+  phRocketLaunch,
   phSquaresFour,
-  phTag,
-  phWarningCircle,
 } from "./icons.ts";
 import {
   attentionCounts,
@@ -34,7 +36,7 @@ import {
   shepherdWaiting,
   skillsWaiting,
 } from "./summary.ts";
-import { shared } from "./ui.ts";
+import { jobName, shared, time } from "./ui.ts";
 import {
   activityHref,
   attention,
@@ -47,8 +49,10 @@ import {
   releasesPage,
   repos,
   reposHref,
-  runs,
+  runHref,
   runsHref,
+  runsIn,
+  runsPage,
   shepherdHref,
   shepherdPage,
   skillsHref,
@@ -70,6 +74,9 @@ import "./upkeep-catch-up.ts";
 
 /** A day, for what happened lately. */
 const day = 86_400_000;
+
+/** The Runs page narrowed to the runs going now. */
+const runningHref = `${runsHref}?state=running`;
 
 /** One tile: its page, and what it says once that page's data is in. */
 interface Tile {
@@ -102,6 +109,14 @@ export class UpkeepHome extends LitElement {
         flex-wrap: wrap;
         gap: var(--gw-space-1);
       }
+
+      .runs {
+        display: grid;
+        gap: var(--gw-space-2);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
     `,
   ];
 
@@ -131,7 +146,11 @@ export class UpkeepHome extends LitElement {
 
   readonly #repos = new AtomController(this, () => repos, always);
 
-  readonly #runs = new AtomController(this, () => runs(""), always);
+  // By state, as the latest runs fill up with queued ones and leave a long
+  // run behind
+  readonly #running = new AtomController(this, () => runsIn("running"), always);
+
+  readonly #queued = new AtomController(this, () => runsIn("queued"), always);
 
   readonly #jobs = new AtomController(this, () => jobs, always);
 
@@ -153,7 +172,7 @@ export class UpkeepHome extends LitElement {
       {
         heading: "Attention",
         href: attentionHref,
-        icon: phWarningCircle,
+        icon: phBell,
         result: this.#attention.value,
         line: () =>
           read(this.#attention.value, (page) => {
@@ -182,7 +201,7 @@ export class UpkeepHome extends LitElement {
       {
         heading: "Shepherd",
         href: shepherdHref,
-        icon: phGitPullRequest,
+        icon: phGitMerge,
         result: this.#shepherd.value,
         line: () =>
           read(
@@ -300,7 +319,7 @@ export class UpkeepHome extends LitElement {
       {
         heading: "Releases",
         href: releasesHref,
-        icon: phTag,
+        icon: phRocketLaunch,
         result: this.#releases.value,
         line: () =>
           read(this.#releases.value, (releases) => {
@@ -352,18 +371,14 @@ export class UpkeepHome extends LitElement {
       {
         heading: "Runs",
         href: runsHref,
-        icon: phPlay,
-        result: this.#runs.value,
+        icon: phPlayCircle,
+        result: this.#running.value,
         line: () =>
-          read(this.#runs.value, (latest) => {
-            const running = latest.filter(
-              (run) => run.state === "running",
-            ).length;
-
-            return running === 0
+          read(this.#running.value, (running) =>
+            running.length === 0
               ? "Nothing running"
-              : `${plural(running, "run")} running now`;
-          }),
+              : `${plural(running.length, "run")} running now`,
+          ),
         chips: () =>
           reads(this.#status.value, (now) => [
             {
@@ -376,7 +391,7 @@ export class UpkeepHome extends LitElement {
       {
         heading: "Jobs",
         href: jobsHref,
-        icon: phCheckCircle,
+        icon: phBriefcase,
         result: this.#jobs.value,
         line: () =>
           read(this.#jobs.value, (list) => {
@@ -399,7 +414,6 @@ export class UpkeepHome extends LitElement {
   #tile(tile: Tile) {
     if (AsyncResult.isFailure(tile.result)) {
       return html`<gw-card
-        title-link
         heading=${tile.heading}
         href=${tile.href}
         icon=${tile.icon}
@@ -418,8 +432,8 @@ export class UpkeepHome extends LitElement {
 
     const chips = tile.chips().filter((chip) => chip.count > 0);
 
+    // The whole tile is the link to its page
     return html`<gw-card
-      title-link
       heading=${tile.heading}
       href=${tile.href}
       icon=${tile.icon}
@@ -440,6 +454,89 @@ export class UpkeepHome extends LitElement {
     </gw-card>`;
   }
 
+  /**
+   * The runs going now, each linking to its own page, with how many wait in
+   * the queue as the last line, linking to the Runs page, which shows them.
+   * The heading links to the Runs page narrowed to the running ones.
+   */
+  #runningCard() {
+    const running = this.#running.value;
+    const queued = this.#queued.value;
+
+    if (AsyncResult.isFailure(running)) {
+      return html`<gw-card
+        title-link
+        heading="Running"
+        href=${runningHref}
+        icon=${phPlayCircle}
+        description="Couldn't load"
+      ></gw-card>`;
+    }
+
+    if (!AsyncResult.isSuccess(running)) {
+      return html`<gw-card
+        heading="Running"
+        icon=${phPlayCircle}
+        loading
+        lines="2"
+      ></gw-card>`;
+    }
+
+    const list = running.value;
+
+    // A full page may hold more than it shows
+    const waiting =
+      AsyncResult.isSuccess(queued) && queued.value.length > 0
+        ? `${queued.value.length}${queued.value.length >= runsPage ? "+" : ""}`
+        : "";
+
+    return html`<gw-card
+      title-link
+      heading="Running"
+      href=${runningHref}
+      icon=${phPlayCircle}
+      description=${
+        list.length === 0
+          ? "Nothing running"
+          : `${plural(list.length, "run")} running now`
+      }
+    >
+      ${
+        list.length === 0 && waiting === ""
+          ? nothing
+          : html`<ul class="runs">
+              ${list.map(
+                (run) =>
+                  html`<li>
+                    <a href=${runHref(run.id)}>${jobName(run.job)}</a>
+                    <span class="muted"
+                      >${[
+                        run.release === null
+                          ? run.repo
+                          : `${run.release.repo}@${run.release.tag}`,
+                        run.worker === null ? null : `on ${run.worker}`,
+                      ]
+                        .filter((part) => part != null)
+                        .join(" ")}${
+                        run.startedAt === null
+                          ? nothing
+                          : html`, started ${time(run.startedAt)}`
+                      }</span
+                    >
+                  </li>`,
+              )}
+              ${
+                waiting === ""
+                  ? nothing
+                  : html`<li>
+                      <a href=${runsHref}>${waiting} queued</a>
+                    </li>`
+              }
+            </ul>`
+      }
+    </gw-card>`;
+  }
+
   override render() {
     return html`<gw-stack gap="l">
       <gw-page-header
@@ -450,6 +547,7 @@ export class UpkeepHome extends LitElement {
       <gw-grid max="4"
         >${this.#tiles().map((tile) => this.#tile(tile))}</gw-grid
       >
+      ${this.#runningCard()}
       <upkeep-catch-up embedded></upkeep-catch-up>
     </gw-stack>`;
   }
