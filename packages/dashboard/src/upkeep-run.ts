@@ -1,6 +1,6 @@
 /**
- * `upkeep-run`: one run, what started it, a heal's record when it's a heal,
- * and its log as it grows. Everything you can do with it sits in one row
+ * `upkeep-run`: one run, what started it, what a command run was asked to
+ * do, a heal's record when it's a heal, and its log as it grows. Everything you can do with it sits in one row
  * under its title: cancel it while it's going, and once it's ended run it
  * again or dismiss what it left for a person, then open a heal's session.
  */
@@ -9,9 +9,11 @@ import type {
   TableColumn,
   TableRow,
 } from "@timmo001/groundwork-ui/gw-table.ts";
+import { Match } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, render, type TemplateResult } from "lit";
 import { ActionTracker, saying } from "./ActionTracker.ts";
+import { askedOf, type Input } from "./asked.ts";
 import { always, AtomController } from "./AtomController.ts";
 import {
   phArrowCounterClockwise,
@@ -160,6 +162,48 @@ const fact = (label: string, value: string | TemplateResult) =>
     <dd>${value}</dd>`;
 
 const target = (heal: Domain.Heal) => Domain.targetName(heal.target);
+
+/** One of a command's inputs, as the run page shows it. */
+const input = (each: Input, tracked: ReadonlySet<string>) =>
+  fact(
+    each.label,
+    Match.value(each).pipe(
+      Match.discriminatorsExhaustive("kind")({
+        text: ({ value }) => html`${value}`,
+        code: ({ value }) => html`<code>${value}</code>`,
+        link: ({ url }) => externalLink(url, url.replace("https://", "")),
+        repos: ({ repos: names }) =>
+          html`${names.map(
+            (name, index) =>
+              html`${index === 0 ? null : ", "}${repoLink(name, tracked)}`,
+          )}`,
+        run: ({ id }) =>
+          html`<a href=${runHref(id)}>The run that needs you</a>`,
+      }),
+    ),
+  );
+
+/**
+ * What a command run was asked to do: its inputs, then each prompt or
+ * comment a person wrote for it, so it shows while the run is still queued,
+ * before its log says anything.
+ */
+const askedSection = (
+  command: Domain.Command,
+  tracked: ReadonlySet<string>,
+) => {
+  const asked = askedOf(command);
+
+  return html`<gw-section
+    heading="Asked"
+    storage-key="upkeep.run.section.asked"
+  >
+    <dl>
+      ${asked.inputs.map((each) => input(each, tracked))}
+      ${asked.written.map((each) => fact(each.label, written(each.body)))}
+    </dl>
+  </gw-section>`;
+};
 
 /**
  * The runs a run is linked to: for a failure its heals, its retry and the run
@@ -587,6 +631,14 @@ export class UpkeepRun extends LitElement {
           )}
           ${runLinks(current)} ${fact("Trigger", capitalise(current.trigger))}
           ${
+            current.repo == null
+              ? null
+              : fact(
+                  "Repository",
+                  repoLink(current.repo, trackedOf(this.#repos.value)),
+                )
+          }
+          ${
             current.release === null
               ? null
               : fact(
@@ -603,6 +655,11 @@ export class UpkeepRun extends LitElement {
           ${current.heal === null ? null : healFacts(current.heal)}
           ${current.agent === null ? null : fact("Agent", agentLabel(current.agent))}
         </dl>
+        ${
+          current.command === null
+            ? null
+            : askedSection(current.command, trackedOf(this.#repos.value))
+        }
         ${
           current.summary === null
             ? null
