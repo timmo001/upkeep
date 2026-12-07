@@ -78,16 +78,23 @@ const prompt = (
   ].join("\n");
 };
 
-/** The commit subject for a scripted change: the prompt's first line, kept short. */
+/** The longest commit subject a scripted change gives, past which it's cut at a word. */
+const subjectMax = 120;
+
+/**
+ * The commit subject for a scripted change: the prompt's first line, whole
+ * unless it's past `subjectMax`, as a subject cut short can say the opposite
+ * of what was meant.
+ */
 export const subjectOf = (prompt: string) => {
   const line = (prompt.trim().split("\n")[0] ?? "").trim().replace(/\.+$/, "");
 
-  if (line.length <= 72) return line;
+  if (line.length <= subjectMax) return line;
 
-  const cut = line.slice(0, 72);
+  const cut = line.slice(0, subjectMax);
   const space = cut.lastIndexOf(" ");
 
-  return space > 40 ? cut.slice(0, space) : cut;
+  return space > subjectMax / 2 ? cut.slice(0, space) : cut;
 };
 
 /** What running a change's script came to. */
