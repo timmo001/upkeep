@@ -204,6 +204,10 @@ export class Reporter extends Context.Service<
       ReadonlyArray<Domain.WikiEntry>,
       unknown
     >;
+    /** Replace the wiki's pages on the server with these, for search. */
+    readonly putWikiPages: (
+      pages: ReadonlyArray<Omit<Domain.WikiPage, "at">>,
+    ) => Effect.Effect<void, unknown>;
     /** Send entries an agent in this run wrote for the wiki. */
     readonly addWikiEntries: (
       entries: ReadonlyArray<Api.WikiEntryInput>,
@@ -444,6 +448,8 @@ export class Reporter extends Context.Service<
           claimWiki: () => client.work.claimWiki({ params }),
           addWikiEntries: (entries) =>
             client.work.addWikiEntries({ params, payload: entries }),
+          putWikiPages: (pages) =>
+            client.work.putWikiPages({ params, payload: pages }),
           sourceStates: (repos) =>
             client.work.sourceStates({ params, payload: { repos } }),
           recordSourceChecks: (repo, checks) =>
@@ -606,6 +612,10 @@ export class Reporter extends Context.Service<
           RunLog.info(
             `Would send ${entries.length} entries for the wiki: ${entries.map((entry) => entry.about).join(", ")}`,
           ).pipe(Effect.provide(RunLog.RunLog.console)),
+        putWikiPages: (pages) =>
+          RunLog.info(`Would index ${pages.length} wiki pages`).pipe(
+            Effect.provide(RunLog.RunLog.console),
+          ),
         sourceStates: () => Effect.succeed([]),
         recordSourceChecks: (repo, checks) =>
           RunLog.info(

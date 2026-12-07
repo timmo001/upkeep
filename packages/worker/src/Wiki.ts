@@ -5,8 +5,9 @@
  * files with the run, so the agent needs nothing but the worker to reach the
  * server, as with standing notes.
  */
-import { Api } from "@upkeep/api";
-import { Effect, Schema } from "effect";
+import { Api, type Domain } from "@upkeep/api";
+import { Effect, Option, Result, Schema } from "effect";
+import { Yaml } from "effect/encoding";
 import { reason } from "./Failure";
 import { Reporter } from "./Reporter";
 import * as RunLog from "./RunLog";
@@ -32,6 +33,53 @@ export const prompt = (pages: ReadonlyArray<string> = []) =>
         ]),
     'When you learn something lasting about an outside source that the next agent would otherwise research again, or a decision is made on one, send it for the wiki: end your summary with a fenced block tagged `wiki` holding a JSON array of entries, each `{ "about": <the source\'s name>, "text": <one finding in plain words>, "links": [<where you learned it>], "repos": [<owner/name it touches>] }`. Don\'t edit the wiki yourself. Leave out what its pages already say and anything only about this run. Never send how agents should work: that belongs in skills and AGENTS.md.',
   ].join("\n\n");
+
+const Frontmatter = Schema.Struct({
+  source: Schema.optionalKey(Schema.String),
+  repo: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(Schema.String),
+  repos: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** A day, which YAML may have read as a date. */
+  checked: Schema.optionalKey(Schema.Union([Schema.String, Schema.Date])),
+});
+
+const dayOf = (value: string | Date | undefined) =>
+  value === undefined
+    ? null
+    : value instanceof Date
+      ? value.toISOString().slice(0, 10)
+      : value;
+
+/**
+ * A wiki page as the search index keeps it: its path without `.md`, its
+ * title and kind from its frontmatter, and its text. A page whose
+ * frontmatter can't be read is still indexed, by its file name.
+ */
+export const pageOf = (
+  path: string,
+  text: string,
+): Omit<Domain.WikiPage, "at"> => {
+  const match = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
+  const name = path.split("/").at(-1) ?? path;
+
+  const parsed =
+    match === null
+      ? undefined
+      : Result.getOrUndefined(Yaml.parse(match[1] ?? ""));
+
+  const front = Schema.decodeUnknownOption(Frontmatter)(parsed).pipe(
+    Option.getOrUndefined,
+  );
+
+  return {
+    path,
+    title: front?.source ?? front?.repo ?? name,
+    kind: front?.kind ?? null,
+    repos: front?.repos ?? (front?.repo === undefined ? [] : [front.repo]),
+    checked: dayOf(front?.checked),
+    body: (match?.[2] ?? text).trim(),
+  };
+};
 
 const Entries = Schema.fromJsonString(Schema.Array(Api.WikiEntryInput));
 

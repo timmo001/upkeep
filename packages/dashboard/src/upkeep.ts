@@ -1008,6 +1008,19 @@ export const wikiEntries = UpkeepApi.query("wiki", "entries", {
   reactivityKeys: runsKey,
 });
 
+/** Every page of the wiki, as the wiki job last read it. */
+export const wikiPages = UpkeepApi.query("wiki", "pages", {
+  reactivityKeys: runsKey,
+});
+
+/** The wiki's pages matching a search. */
+export const wikiSearch = Atom.family((q: string) =>
+  UpkeepApi.query("wiki", "search", {
+    query: { q },
+    reactivityKeys: runsKey,
+  }),
+);
+
 /** The Releases page: each repository's comparison with its last release. */
 export const releasesPage = UpkeepApi.query("releases", "get", {
   reactivityKeys: [...releasesKey, ...runsKey],

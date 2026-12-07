@@ -6,11 +6,12 @@
  * LLM Wiki: https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f
  */
 import type { Domain } from "@upkeep/api";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, FileSystem } from "effect";
 import { reason } from "../Failure";
 import { pushed, Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
+import * as Wiki from "../Wiki";
 import { skipped } from "../Worker";
 import * as Worktrees from "../Worktrees";
 import { AgentFailed, createSession, lastWords } from "./agent";
@@ -107,6 +108,33 @@ const titled = (entries: ReadonlyArray<Domain.WikiEntry>) => {
   return rest.length === 0 ? first : `${first} and ${rest.length} more`;
 };
 
+/** Send every page in the checkout's wiki folder to the server's search index. */
+const indexPages = Effect.fnUntraced(function* (
+  folder: string,
+  options: Options,
+) {
+  const fs = yield* FileSystem.FileSystem;
+
+  const files = (yield* run("git", ["ls-files", "--", folder], options))
+    .split("\n")
+    .filter((file) => file.endsWith(".md") && file !== `${folder}/README.md`);
+
+  const pages = yield* Effect.forEach(files, (file) =>
+    fs
+      .readFileString(`${options.cwd}/${file}`)
+      .pipe(
+        Effect.map((text) =>
+          Wiki.pageOf(file.slice(folder.length + 1, -".md".length), text),
+        ),
+      ),
+  );
+
+  yield* (yield* Reporter).putWikiPages(pages);
+  yield* RunLog.info(`Indexed ${pages.length} wiki pages`);
+
+  return pages.length;
+});
+
 /** File every entry waiting for the wiki. */
 export const wiki = Effect.fnUntraced(function* () {
   const settings = (yield* Settings.load()).wiki;
@@ -119,11 +147,20 @@ export const wiki = Effect.fnUntraced(function* () {
 
   const reporter = yield* Reporter;
   const entries = yield* reporter.claimWiki();
+  const folder = settings.path ?? "wiki";
 
-  if (entries.length === 0) return skipped;
+  // Nothing to file: bring the search index up to the vault, which may have
+  // been edited by hand
+  if (entries.length === 0) {
+    const prepared = yield* prepare(settings.repo, "wiki", "index");
+    const count = yield* indexPages(folder, prepared.options);
+
+    yield* Worktrees.discard(prepared.directory);
+
+    return yield* summary(`Indexed ${count} wiki pages, with nothing to file`);
+  }
 
   const ids = entries.map((entry) => entry.id);
-  const folder = settings.path ?? "wiki";
 
   yield* RunLog.info(
     `Filing ${entries.length} ${entries.length === 1 ? "entry" : "entries"}: ${titled(entries)}`,
@@ -167,6 +204,12 @@ export const wiki = Effect.fnUntraced(function* () {
       yield* push(settings.repo, prepared.branch, prepared.options);
       yield* pushed(settings.repo, commit, subject);
     }
+
+    yield* indexPages(folder, prepared.options).pipe(
+      Effect.catchCause((cause) =>
+        RunLog.warn(`Couldn't index the wiki's pages: ${reason(cause)}`),
+      ),
+    );
 
     yield* Worktrees.discard(prepared.directory);
 

@@ -858,6 +858,36 @@ export const WikiEntry = Schema.Struct({
 export interface WikiEntry extends Schema.Schema.Type<typeof WikiEntry> {}
 
 /**
+ * A page of the wiki as the `wiki` job last read it from the vault, such as
+ * `sources/wcag-2-2`, for the dashboard and search.
+ */
+export const WikiPage = Schema.Struct({
+  /** Its path in the wiki without `.md`, as its wikilinks name it. */
+  path: Schema.String,
+  /** The source's or repository's name, or the file's. */
+  title: Schema.String,
+  /** `spec`, `design-system`, `tool`, `docs`, `repo`, or null for the index and log. */
+  kind: Schema.NullOr(Schema.String),
+  repos: Schema.Array(Schema.String),
+  /** The day it was last brought up to date. */
+  checked: Schema.NullOr(Schema.String),
+  body: Schema.String,
+  at: Schema.Finite,
+});
+
+export interface WikiPage extends Schema.Schema.Type<typeof WikiPage> {}
+
+/** A page that matches a search, with the words around the match. */
+export const WikiHit = Schema.Struct({
+  path: Schema.String,
+  title: Schema.String,
+  kind: Schema.NullOr(Schema.String),
+  snippet: Schema.String,
+});
+
+export interface WikiHit extends Schema.Schema.Type<typeof WikiHit> {}
+
+/**
  * One link of a source a repository follows in its `tooling.yml`, as the
  * `sources` job last saw it: `seen` is its latest release or tag, its feed's
  * newest entry or a hash of its page. `pending` until an agent has reviewed

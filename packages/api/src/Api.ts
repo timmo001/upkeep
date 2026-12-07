@@ -85,6 +85,8 @@ import {
   TimelineWho,
   TrackedRepo,
   WikiEntry,
+  WikiHit,
+  WikiPage,
   WorkerAgents,
   WorkerMachine,
   WorkerSession,
@@ -1606,6 +1608,16 @@ export class WorkGroup extends HttpApiGroup.make("work")
       success: HttpApiSchema.NoContent,
       error: [RunNotFound, RunNotClaimed],
     }),
+    /**
+     * Replace the wiki's pages with these, as the run read them from the
+     * vault after filing, so search and the dashboard read the wiki as it is.
+     */
+    HttpApiEndpoint.put("putWikiPages", "/runs/:id/wiki/pages", {
+      params: { id: Schema.String },
+      payload: Schema.Array(WikiPage.mapFields(Struct.omit(["at"]))),
+      success: HttpApiSchema.NoContent,
+      error: [RunNotFound, RunNotClaimed],
+    }),
     /** Say how the run's entries went: filed in a commit, or failed and why. */
     HttpApiEndpoint.post("settleWiki", "/runs/:id/wiki", {
       params: { id: Schema.String },
@@ -2381,6 +2393,18 @@ export class WikiGroup extends HttpApiGroup.make("wiki")
     HttpApiEndpoint.post("add", "/entries", {
       payload: WikiEntryInput,
       success: WikiEntry,
+    }),
+    /** Every page of the wiki, as the `wiki` job last read it. */
+    HttpApiEndpoint.get("pages", "/pages", {
+      success: Schema.Array(WikiPage),
+    }),
+    /**
+     * The pages matching every word of `q`, best first, each with the words
+     * around its match.
+     */
+    HttpApiEndpoint.get("search", "/search", {
+      query: { q: Schema.String },
+      success: Schema.Array(WikiHit),
     }),
   )
   .middleware(AdminAuthorization)

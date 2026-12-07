@@ -1,18 +1,20 @@
 /**
- * `upkeep-wiki`: what agents and you sent for the wiki of what's been learned
- * from outside sources, and how the `wiki` job filed each: queued, being
- * filed, filed in a commit, or failed and why. The pages themselves live in
- * the notes vault, read in Obsidian.
+ * `upkeep-wiki`: the wiki of what's been learned from outside sources and the
+ * decisions on them. Search its pages, read each, and see what agents and you
+ * sent for it and how the `wiki` job filed each: queued, being filed, filed in
+ * a commit, or failed and why. The pages live in the notes vault.
  */
 import type { Domain } from "@upkeep/api";
+import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { css, html, LitElement, nothing } from "lit";
 import { always, AtomController } from "./AtomController.ts";
 import { jobHref, runHref } from "./hrefs.ts";
-import { phBooks } from "./icons.ts";
+import { phBooks, phMagnifyingGlass } from "./icons.ts";
 import { empty, externalLink, shared, time, view, written } from "./ui.ts";
-import { wikiEntries } from "./upkeep.ts";
+import { wikiEntries, wikiPages, wikiSearch } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
+import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/gw-section.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
@@ -33,7 +35,13 @@ const sender = (entry: Domain.WikiEntry) =>
       ? html`OpenCode session <code>${entry.session}</code>`
       : html`you`;
 
+/** The order pages show in: sources, then repositories, then the rest. */
+const order = (page: Domain.WikiPage) =>
+  page.path.startsWith("sources/") ? 0 : page.path.startsWith("repos/") ? 1 : 2;
+
 export class UpkeepWiki extends LitElement {
+  static override properties = { _query: { state: true } };
+
   static override styles = [
     shared,
     css`
@@ -48,10 +56,87 @@ export class UpkeepWiki extends LitElement {
         padding-left: 1.25em;
         overflow-wrap: anywhere;
       }
+
+      gw-input.search {
+        max-width: 24rem;
+      }
     `,
   ];
 
+  declare _query: string;
+
   readonly #entries = new AtomController(this, () => wikiEntries, always);
+
+  readonly #pages = new AtomController(this, () => wikiPages, always);
+
+  readonly #hits = new AtomController(this, () =>
+    wikiSearch(this._query.trim()),
+  );
+
+  constructor() {
+    super();
+    this._query = "";
+  }
+
+  #page(page: Domain.WikiPage, open = false) {
+    return html`<gw-expansion
+      heading=${page.title}
+      description=${page.path}
+      ?open=${open}
+    >
+      ${page.kind === null ? nothing : html`<gw-chip slot="actions" size="xs">${page.kind}</gw-chip>`}
+      ${written(page.body)}
+      <p class="meta">
+        ${page.checked === null ? "" : `Checked ${page.checked} · `}${
+          page.repos.length === 0 ? "" : `Touches ${page.repos.join(", ")} · `
+        }indexed
+        ${time(page.at)}
+      </p>
+    </gw-expansion>`;
+  }
+
+  #pagesSection(pages: ReadonlyArray<Domain.WikiPage>) {
+    const query = this._query.trim();
+
+    if (query !== "")
+      return view(this.#hits.value, (hits) => {
+        const byPath = new Map(pages.map((page) => [page.path, page]));
+
+        return html`<gw-section heading="Matching pages" count=${hits.length}>
+          ${
+            hits.length === 0
+              ? empty(phMagnifyingGlass, `No page mentions ${query}.`)
+              : html`<gw-stack gap="s">
+                  ${hits.map((hit) => {
+                    const page = byPath.get(hit.path);
+
+                    return page === undefined
+                      ? nothing
+                      : html`${written(`${hit.snippet}`)}${this.#page(page)}`;
+                  })}
+                </gw-stack>`
+          }
+        </gw-section>`;
+      });
+
+    return html`<gw-section
+      heading="Pages"
+      count=${pages.length}
+      storage-key="upkeep.wiki.pages"
+    >
+      ${
+        pages.length === 0
+          ? empty(phBooks, "The wiki has no pages indexed yet.")
+          : html`<gw-stack gap="s">
+              ${pages
+                .toSorted(
+                  (a, b) => order(a) - order(b) || a.path.localeCompare(b.path),
+                )
+                .map((page) => this.#page(page))}
+            </gw-stack>`
+      }
+    </gw-section>`;
+  }
 
   #entry(entry: Domain.WikiEntry) {
     return html`<gw-expansion
@@ -85,36 +170,49 @@ export class UpkeepWiki extends LitElement {
   }
 
   override render() {
-    return html`${view(
-      this.#entries.value,
-      (entries) =>
-        html`<gw-stack gap="l">
-          <gw-page-header
-            heading="Wiki"
-            description="What agents and you learned from outside sources, and the decisions on them, as sent for the wiki"
-          ></gw-page-header>
-          ${
-            entries.length === 0
-              ? empty(
-                  phBooks,
-                  "Nothing has been sent for the wiki yet. Agents send entries with wiki_add.",
-                )
-              : html`<gw-section
-                  heading="Entries"
-                  count=${entries.length}
-                  storage-key="upkeep.wiki.entries"
-                >
-                  <gw-stack gap="s">
+    return html`<gw-stack gap="l">
+      <gw-page-header
+        heading="Wiki"
+        description="What agents and you learned from outside sources, and the decisions on them"
+      ></gw-page-header>
+      <gw-input
+        class="search"
+        label="Search the wiki"
+        label-hidden
+        placeholder="Search the wiki"
+        icon=${phMagnifyingGlass}
+        @input=${(event: Event) => {
+          if (event.currentTarget instanceof GwInput)
+            this._query = event.currentTarget.value;
+        }}
+      ></gw-input>
+      ${view(this.#pages.value, (pages) => this.#pagesSection(pages))}
+      ${view(
+        this.#entries.value,
+        (entries) =>
+          html`<gw-section
+            heading="Sent for the wiki"
+            count=${entries.length}
+            collapsed
+            storage-key="upkeep.wiki.entries"
+          >
+            ${
+              entries.length === 0
+                ? empty(
+                    phBooks,
+                    "Nothing has been sent for the wiki yet. Agents send entries with wiki_add.",
+                  )
+                : html`<gw-stack gap="s">
                     ${entries.map((entry) => this.#entry(entry))}
-                  </gw-stack>
-                </gw-section>`
-          }
-          <p class="muted">
-            The <a href=${jobHref("wiki")}>wiki job</a> files each entry into
-            the wiki's pages in the notes vault.
-          </p>
-        </gw-stack>`,
-    )}`;
+                  </gw-stack>`
+            }
+          </gw-section>`,
+      )}
+      <p class="muted">
+        The <a href=${jobHref("wiki")}>wiki job</a> files what's sent into the
+        wiki's pages in the notes vault, and indexes them here.
+      </p>
+    </gw-stack>`;
   }
 }
 

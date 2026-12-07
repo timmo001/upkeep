@@ -1636,6 +1636,51 @@ test("a dropped proposal isn't raised again, and one put off comes back when due
     }),
   ));
 
+test("the wiki's search finds pages by every word, and replacing the pages replaces it", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const page = (path: string, title: string, body: string) => ({
+        path,
+        title,
+        kind: "spec",
+        repos: ["timmo001/groundwork"],
+        checked: "2026-12-07",
+        body,
+      });
+
+      yield* store.putWikiPages([
+        page(
+          "sources/wcag-2-2",
+          "WCAG 2.2",
+          "Targets are at least 24 by 24 pixels.",
+        ),
+        page(
+          "sources/material-3",
+          "Material 3",
+          "Motion durations and easing.",
+        ),
+      ]);
+
+      const paths = (text: string) =>
+        Effect.map(store.searchWiki(text), (hits) =>
+          hits.map((hit) => hit.path),
+        );
+
+      expect(yield* paths("target pixels")).toEqual(["sources/wcag-2-2"]);
+      // A part-typed last word still matches, and FTS5 syntax is just words
+      expect(yield* paths("easi")).toEqual(["sources/material-3"]);
+      expect(yield* paths('motion OR "')).toEqual([]);
+
+      yield* store.putWikiPages([page("sources/qmd", "QMD", "Local search.")]);
+      expect(yield* paths("target")).toEqual([]);
+      expect((yield* store.wikiPages()).map((each) => each.path)).toEqual([
+        "sources/qmd",
+      ]);
+    }),
+  ));
+
 test("source reviews are queued up to the day's allowance, oldest first", () =>
   run(
     Effect.gen(function* () {

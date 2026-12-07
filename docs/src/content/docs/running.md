@@ -2551,6 +2551,16 @@ then commits once and pushes. `wiki_entries` shows each entry as `queued`,
 was filing goes back to the next run, and a run on a worker with no `wiki`
 settings is skipped.
 
+After each run, with or without entries to file, the job reads every page in
+the wiki's folder and sends them to the server, which keeps them with an
+SQLite full-text index, so edits made in Obsidian are searchable within half
+an hour. The dashboard's Wiki page searches and shows them, and agents use
+`wiki_search`, which finds the pages matching every word, each word as a
+prefix, and `wiki_page`, which reads one in full. For search by meaning
+rather than words, run [QMD](https://github.com/tobi/qmd) over a checkout of
+the wiki, as the [`wiki` skill](https://github.com/timmo001/skills/tree/main/wiki)
+describes.
+
 ### Releases
 
 Every 15 minutes the `unreleased` job compares each repository tracked for it

@@ -1439,6 +1439,27 @@ const migrationSteps = {
     yield* sql`CREATE INDEX proposals_repo_title ON proposals (repo, title)`;
     yield* sql`CREATE INDEX proposals_state ON proposals (state, at)`;
   }),
+  // The wiki's pages as the wiki job last read them, with a full-text index
+  "0079_wiki_pages": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE wiki_pages (
+        path TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        kind TEXT,
+        repos TEXT NOT NULL,
+        checked TEXT,
+        body TEXT NOT NULL,
+        at INTEGER NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE VIRTUAL TABLE wiki_search USING fts5(
+        path UNINDEXED, title, body, tokenize = 'unicode61'
+      )
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1968,6 +1989,30 @@ const decodeSourceStates = Schema.decodeUnknownEffect(
     }),
   ),
 );
+
+const decodeWikiPages = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      ...Domain.WikiPage.fields,
+      repos: Schema.fromJsonString(Schema.Array(Schema.String)),
+    }),
+  ),
+);
+
+const decodeWikiHits = Schema.decodeUnknownEffect(Schema.Array(Domain.WikiHit));
+
+/**
+ * A search as an FTS5 query matching every word, each quoted so nothing typed
+ * is read as FTS5's own syntax, and each a prefix, so `target` finds
+ * `targets` and a word part-typed still matches.
+ */
+export const ftsQuery = (text: string) =>
+  text
+    .split(/\s+/)
+    .map((word) => word.replace(/"/g, ""))
+    .filter((word) => word !== "")
+    .map((word) => `"${word}"*`)
+    .join(" ");
 
 const decodeProposals = Schema.decodeUnknownEffect(
   Schema.Array(Domain.Proposal),
@@ -2679,6 +2724,16 @@ export class Store extends Context.Service<
         readonly note: string | null;
       },
     ): Effect.Effect<void, StoreError>;
+    /** Replace the wiki's pages, and their search index, with these. */
+    putWikiPages(
+      pages: ReadonlyArray<Omit<Domain.WikiPage, "at">>,
+    ): Effect.Effect<void, StoreError>;
+    /** Every page of the wiki, by path. */
+    wikiPages(): Effect.Effect<ReadonlyArray<Domain.WikiPage>, StoreError>;
+    /** The pages matching every word of a search, best first, at most 20. */
+    searchWiki(
+      text: string,
+    ): Effect.Effect<ReadonlyArray<Domain.WikiHit>, StoreError>;
     /** What was last seen of each source these repositories follow, or every one's with null. */
     sourceStates(
       repos: ReadonlyArray<string> | null,
@@ -5467,6 +5522,60 @@ export class Store extends Context.Service<
       `;
     }, Effect.mapError(storeError));
 
+    const putWikiPages = Effect.fn("Store.putWikiPages")(function* (
+      pages: ReadonlyArray<Omit<Domain.WikiPage, "at">>,
+    ) {
+      const at = yield* Clock.currentTimeMillis;
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`DELETE FROM wiki_pages`;
+          yield* sql`DELETE FROM wiki_search`;
+
+          for (const page of pages) {
+            yield* sql`
+              INSERT INTO wiki_pages ${sql.insert({
+                path: page.path,
+                title: page.title,
+                kind: page.kind,
+                repos: JSON.stringify(page.repos),
+                checked: page.checked,
+                body: page.body,
+                at,
+              })}
+            `;
+            yield* sql`
+              INSERT INTO wiki_search (path, title, body)
+              VALUES (${page.path}, ${page.title}, ${page.body})
+            `;
+          }
+        }),
+      );
+    }, Effect.mapError(storeError));
+
+    const wikiPages = Effect.fn("Store.wikiPages")(function* () {
+      return yield* sql`
+        SELECT path, title, kind, repos, checked, body, at
+        FROM wiki_pages ORDER BY path
+      `.pipe(Effect.flatMap(decodeWikiPages));
+    }, Effect.mapError(storeError));
+
+    const searchWiki = Effect.fn("Store.searchWiki")(function* (text: string) {
+      const query = ftsQuery(text);
+
+      if (query === "") return [];
+
+      return yield* sql`
+        SELECT wiki_search.path AS path, wiki_search.title AS title,
+          wiki_pages.kind AS kind,
+          snippet(wiki_search, 2, '**', '**', '…', 16) AS snippet
+        FROM wiki_search JOIN wiki_pages ON wiki_pages.path = wiki_search.path
+        WHERE wiki_search MATCH ${query}
+        ORDER BY bm25(wiki_search, 0, 4, 1)
+        LIMIT 20
+      `.pipe(Effect.flatMap(decodeWikiHits));
+    }, Effect.mapError(storeError));
+
     const sourceStates = Effect.fn("Store.sourceStates")(function* (
       repos: ReadonlyArray<string> | null,
     ) {
@@ -7451,6 +7560,9 @@ export class Store extends Context.Service<
       wikiEntries,
       claimWikiEntries,
       settleWikiEntries,
+      putWikiPages,
+      wikiPages,
+      searchWiki,
       sourceStates,
       recordSourceChecks,
       pendFullReviews,

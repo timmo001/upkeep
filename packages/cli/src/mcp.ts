@@ -370,6 +370,24 @@ const WikiEntries = Tool.make("wiki_entries", {
   failureMode: "return",
 }).annotate(Tool.Readonly, true);
 
+const WikiSearch = Tool.make("wiki_search", {
+  description:
+    "Search the wiki of what's been learned from outside sources (specs, design systems, tools' docs) and the decisions on them, by words: the pages matching every word, best first, with the words around each match. Read one in full with wiki_page. Search here before researching an outside source yourself.",
+  parameters: Schema.Struct({ query: Schema.String }),
+  success: Schema.Struct({ pages: Schema.Array(Domain.WikiHit) }),
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const WikiPageTool = Tool.make("wiki_page", {
+  description:
+    "Read one wiki page in full by its path, such as `sources/wcag-2-2`, `repos/owner/name` or `index`.",
+  parameters: Schema.Struct({ path: Schema.String }),
+  success: Domain.WikiPage,
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
 const Proposals = Tool.make("proposals", {
   description:
     "What source reviews proposed each repository should change: those `waiting` for the person's answer or put off (`later`, until `until`), then the latest decided. Each is a decision write-up (`why`, `how`, `tradeOffs`), with a `patch` when it's held as one.",
@@ -424,6 +442,8 @@ export const Tools = Toolkit.make(
   NoteKeep,
   WikiAdd,
   WikiEntries,
+  WikiSearch,
+  WikiPageTool,
   Proposals,
   ProposalAnswer,
 );
@@ -776,6 +796,34 @@ export const toolsLayer = Tools.toLayer(
               }),
             );
           }),
+        ),
+      wiki_search: (input: { readonly query: string }) =>
+        onServer(
+          Client.use((client) =>
+            client.wiki
+              .search({ query: { q: input.query } })
+              .pipe(Effect.map((pages) => ({ pages }))),
+          ),
+        ),
+      wiki_page: (input: { readonly path: string }) =>
+        onServer(
+          Client.use((client) =>
+            client.wiki.pages().pipe(
+              Effect.flatMap((pages) => {
+                const wanted = input.path
+                  .replace(/^wiki\//, "")
+                  .replace(/\.md$/, "");
+
+                const found = pages.find((page) => page.path === wanted);
+
+                return found === undefined
+                  ? Effect.fail({
+                      message: `No wiki page ${wanted}; wiki_search finds them`,
+                    })
+                  : Effect.succeed(found);
+              }),
+            ),
+          ),
         ),
       proposals: () =>
         onServer(

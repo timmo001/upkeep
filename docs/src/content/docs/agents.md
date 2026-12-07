@@ -40,6 +40,8 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `note_keep`       | Write  | Keeps a flagged note, clearing the flag                 |
 | `wiki_add`        | Write  | Sends what you learned from a source for the wiki       |
 | `wiki_entries`    | Read   | Lists the entries sent for the wiki and how each went   |
+| `wiki_search`     | Read   | Finds the wiki's pages matching every word              |
+| `wiki_page`       | Read   | Reads one wiki page in full                             |
 | `proposals`       | Read   | Lists what source reviews proposed, and your answers    |
 | `proposal_answer` | Ask    | Answers a proposal as you said                          |
 

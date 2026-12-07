@@ -1835,6 +1835,14 @@ const WorkHandlers = HttpApiBuilder.group(
           yield* store.settleWikiEntries(params.id, payload);
         }).pipe(Effect.catchTag("StoreError", Effect.die));
       }),
+      putWikiPages: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+          yield* store.putWikiPages(payload);
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
       addWikiEntries: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
 
@@ -3352,6 +3360,8 @@ const WikiHandlers = HttpApiBuilder.group(
 
     return handlers.handleAll({
       entries: () => store.wikiEntries().pipe(Effect.orDie),
+      pages: () => store.wikiPages().pipe(Effect.orDie),
+      search: ({ query }) => store.searchWiki(query.q).pipe(Effect.orDie),
       add: Effect.fn(function* ({ payload }) {
         const entry = yield* store.addWikiEntry(payload);
 
