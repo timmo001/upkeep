@@ -182,6 +182,10 @@ const Pull = Schema.Struct({
           author: Author,
           state: Schema.String,
           submittedAt: Schema.NullOr(Schema.String),
+          /** The commit it reviewed. */
+          commit: Schema.optionalKey(
+            Schema.NullOr(Schema.Struct({ oid: Schema.String })),
+          ),
         }),
       ),
     ),
@@ -248,7 +252,7 @@ const document = `
             }
           }
           latestReviews(first: 20) {
-            nodes { author { __typename login } state submittedAt }
+            nodes { author { __typename login } state submittedAt commit { oid } }
           }
         }
         ... on Issue {
@@ -539,11 +543,29 @@ export const read = (
       node.repository.viewerPermission ?? "",
     );
 
+    // Your approval of the code as it is now is your part done, so it leaves
+    // the review queue until a new commit comes
+    const youApproved = node.latestReviews.nodes.some(
+      (review) =>
+        review !== null &&
+        review.state === "APPROVED" &&
+        same(review.author?.login, you) &&
+        review.commit?.oid === node.headRefOid,
+    );
+
     // Someone else's that you can merge, with nothing in the way of a
     // review: checks passed, no conflicts, no changes asked for, and no
     // thread still open on the code as it is now. A bot's, such as a
-    // dependency update, is left to its own automation
-    if (!yours && !isBot(node.author) && !node.isDraft && canMerge) {
+    // dependency update, is left to its own automation, and one already
+    // approved, by you or anyone, waits only on a merge, not on you
+    if (
+      !yours &&
+      !youApproved &&
+      node.reviewDecision !== "APPROVED" &&
+      !isBot(node.author) &&
+      !node.isDraft &&
+      canMerge
+    ) {
       const openThreads = node.reviewThreads.nodes.some(
         (thread) => thread !== null && !thread.isResolved && !thread.isOutdated,
       );
@@ -561,9 +583,7 @@ export const read = (
         (issue) => issue !== null,
       );
 
-      if (clear && node.reviewDecision === "APPROVED") {
-        signal("approvable", "approved");
-      } else if (clear && copilotApproves(node) && (maintainer || agreed)) {
+      if (clear && copilotApproves(node) && (maintainer || agreed)) {
         signal(
           "approvable",
           maintainer ? "Copilot, maintainer" : "Copilot, agreed work",
@@ -724,14 +744,16 @@ export const pageOf = (thread: Thread) => {
 /**
  * Signals a notification's reason gives. A review request counts only while
  * it's still asked of you and not one of a mass request, when `request` says
- * so; undefined when that couldn't be read, which keeps it.
+ * so; undefined when that couldn't be read, which keeps it. Only a mention of
+ * you is one: a team's is everyone in it, such as a code owners team pinged
+ * on every pull request in its area, so it stays a notification only.
  */
 const notificationSignals = (
   thread: Thread,
   request: ReturnType<typeof requestFor> | undefined,
 ): Array<Domain.Signal> => [
   ...(thread.unread ? [{ kind: "unread" as const, detail: null }] : []),
-  ...(thread.reason === "mention" || thread.reason === "team_mention"
+  ...(thread.reason === "mention"
     ? [{ kind: "mentioned" as const, detail: null }]
     : []),
   ...(thread.reason === "review_requested" &&

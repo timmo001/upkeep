@@ -159,10 +159,28 @@ test("Copilot's approval with an open issue, on an older commit, or a closer loo
   }
 });
 
-test("a maintainer's approval is ready to approve whatever Copilot said", () => {
-  expect(
-    queue(pull({ reviewDecision: "APPROVED", copilotReview: { nodes: [] } })),
-  ).toEqual([{ kind: "approvable", detail: "approved" }]);
+test("one already approved waits only on a merge, and your approval of the latest commit takes it out", () => {
+  expect(queue(pull({ reviewDecision: "APPROVED" }))).toEqual([]);
+
+  const yours = (oid: string) =>
+    pull({
+      latestReviews: {
+        nodes: [
+          {
+            author: { __typename: "User", login: "you" },
+            state: "APPROVED",
+            submittedAt: "2026-12-03T00:00:00Z",
+            commit: { oid },
+          },
+        ],
+      },
+    });
+
+  expect(queue(yours(head))).toEqual([]);
+  // A new commit since brings it back
+  expect(queue(yours("older"))).toEqual([
+    { kind: "approvable", detail: "Copilot, maintainer" },
+  ]);
 });
 
 test("an open thread keeps it out of the queue, an outdated one doesn't", () => {
