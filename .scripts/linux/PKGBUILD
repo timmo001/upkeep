@@ -29,7 +29,15 @@ build() {
   bun install --frozen-lockfile --filter @upkeep/cli --filter @upkeep/extension --ignore-scripts
   (cd packages/extension && bun run build)
   cd packages/cli
-  UPKEEP_BUILD_VERSION="$pkgver" bun run build
+  # Bun's own runtime for the architecture rather than Arch's bun, which needs
+  # Arch's newer glibc, so the server can hand this binary to a worker on
+  # another distribution through `upkeep self-update`
+  local target
+  case "$CARCH" in
+    x86_64) target=bun-linux-x64 ;;
+    aarch64) target=bun-linux-arm64 ;;
+  esac
+  UPKEEP_BUILD_VERSION="$pkgver" bun run build --target="$target"
   local shell
   for shell in zsh bash fish; do
     ./dist/upkeep --completions "$shell" >"upkeep.$shell"
