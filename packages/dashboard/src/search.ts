@@ -717,7 +717,7 @@ export const searchOptions = (
         weigh(
           "runs",
           { repo, job: run.job, run: run.id },
-          failed(run.state) && run.attention,
+          failed(run.state) && Domain.waitsOnYou(run),
         ),
       );
     }),

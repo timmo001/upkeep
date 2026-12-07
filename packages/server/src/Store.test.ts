@@ -1,6 +1,6 @@
 /** The run lifecycle rules the server relies on, against an in-memory store. */
 import { BunServices } from "@effect/platform-bun";
-import type { Domain } from "@upkeep/api";
+import { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
 import { Effect, Option } from "effect";
 import * as RunStates from "./RunStates";
@@ -2535,5 +2535,51 @@ test("a skill holds one change waiting for you", () =>
           ["two", "waiting", "laptop"],
         ]),
       );
+    }),
+  ));
+
+test("a failure that needs you waits while a heal works on it", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const failed = yield* store.queueRun({
+        job: "ci",
+        trigger: "manual",
+        release: null,
+      });
+
+      yield* store.claim(["ci"], "desktop");
+      yield* store.report(failed.id, "desktop", { attention: true });
+      yield* store.finish(failed.id, "desktop", "failed", null);
+
+      const needing = Effect.map(store.needsYou(), (entries) =>
+        entries.map((entry) => entry.run),
+      );
+
+      expect(yield* needing).toEqual([failed.id]);
+
+      const heal = yield* store.queueRun({
+        job: "heal",
+        trigger: "heal",
+        release: null,
+        heal: { of: failed.id, job: "ci", target: { kind: "upkeep" } },
+      });
+
+      const healing = yield* store.run(failed.id);
+
+      expect(healing.state).toBe("healing");
+      expect(Domain.waitsOnYou(healing)).toBe(false);
+      expect(yield* needing).toEqual([]);
+
+      // A heal that broke leaves it needing you again
+      yield* store.claim(["heal"], "desktop");
+      yield* store.finish(heal.id, "desktop", "failed", null);
+
+      const left = yield* store.run(failed.id);
+
+      expect(left.state).toBe("failed");
+      expect(Domain.waitsOnYou(left)).toBe(true);
+      expect(yield* needing).toEqual([failed.id]);
     }),
   ));

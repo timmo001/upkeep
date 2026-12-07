@@ -462,7 +462,7 @@ export class UpkeepRun extends LitElement {
           >`,
         ]
       : [
-          current.attention
+          Domain.waitsOnYou(current)
             ? html`<gw-button
                 size="small"
                 appearance="outlined"
@@ -646,7 +646,7 @@ export class UpkeepRun extends LitElement {
           ${fact(
             current.heal === null ? "State" : "Result",
             html`${stateBadge(current.state)}
-            ${current.attention ? attentionBadge : null}`,
+            ${Domain.waitsOnYou(current) ? attentionBadge : null}`,
           )}
           ${runLinks(current)} ${fact("Trigger", capitalise(current.trigger))}
           ${

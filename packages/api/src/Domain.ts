@@ -388,6 +388,29 @@ export const isStillOpen = (run: {
   readonly heal: unknown;
 }) => isOpen(run) && !seenJobs.includes(run.job);
 
+/**
+ * The states of a failure a heal has taken on: waiting for one, being healed
+ * or retried. The heal asks you itself when it can't settle it, so while it's
+ * in one of these, what the run left for you waits.
+ */
+export const healingStates = [
+  "heal-waiting",
+  "healing",
+  "with-agent",
+  "retrying",
+] as const satisfies ReadonlyArray<RunState>;
+
+const healing: ReadonlySet<RunState> = new Set(healingStates);
+
+/**
+ * Whether a run left something for a person that needs them now: not while a
+ * heal works on it, as it can't both need you and be healed.
+ */
+export const waitsOnYou = (run: {
+  readonly state: RunState;
+  readonly attention: boolean;
+}) => run.attention && !healing.has(run.state);
+
 /** How a run can end. `github-down` is a failure GitHub caused. */
 export const Outcome = Schema.Literals([
   "succeeded",

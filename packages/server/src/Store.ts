@@ -5065,12 +5065,14 @@ export class Store extends Context.Service<
       const workTime = state.get("work_time");
 
       // Repositories with a run that left something for a person, with a
-      // heal of several consumers counting for each
+      // heal of several consumers counting for each, unless a heal has taken
+      // it on
       const needing = new Set(
         (yield* sql<{ repo: string }>`
           SELECT DISTINCT lower(coalesce(heal_target, release_repo)) AS repo
           FROM runs
           WHERE attention = 1
+            AND NOT ${sql.in("state", Domain.healingStates)}
             AND coalesce(heal_target, release_repo) IS NOT NULL
         `).flatMap(({ repo }) => repo.split(",")),
       );
@@ -6477,7 +6479,16 @@ export class Store extends Context.Service<
 
     // What needs you stays until it's dealt with, however long ago it came
     // up. An entry for a run whose agent left work for you gets the agent's
-    // session, which can ask you in the Inbox.
+    // session, which can ask you in the Inbox. One for a failure a heal has
+    // taken on waits, as the heal asks you itself if it must.
+    const notHealing = sql`
+      NOT EXISTS (
+        SELECT 1 FROM runs AS healed
+        WHERE healed.id = entries.run
+          AND ${sql.in("healed.state", Domain.healingStates)}
+      )
+    `;
+
     const needsYou = Effect.fn("Store.needsYou")(function* () {
       return yield* selectEntries(sql`
         SELECT
@@ -6506,6 +6517,7 @@ export class Store extends Context.Service<
           AND asker.heal_directory IS NOT NULL
           AND asker.worker IS NOT NULL
         WHERE entries.kind = 'needs' AND entries.dismissed_at IS NULL
+          AND ${notHealing}
         ORDER BY entries.last_at DESC, entries.id DESC
         LIMIT 500
       `);
@@ -6538,6 +6550,7 @@ export class Store extends Context.Service<
           AND asker.worker IS NOT NULL
         WHERE entries.kind = 'needs'
           AND (entries.inbox_worker IS NULL OR entries.inbox_worker = ${worker})
+          AND ${notHealing}
           AND (
             entries.dismissed_at IS NULL
             OR (entries.inbox_thread IS NOT NULL AND entries.inbox_archived = 0)

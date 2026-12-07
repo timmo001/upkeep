@@ -1139,7 +1139,7 @@ export class UpkeepRuns extends LitElement {
         wide: true,
         cell: draw(
           (run) =>
-            html`${run.attention ? attentionBadge : null}
+            html`${Domain.waitsOnYou(run) ? attentionBadge : null}
             ${run.summary?.split("\n")[0] ?? ""}`,
           "fill",
         ),
