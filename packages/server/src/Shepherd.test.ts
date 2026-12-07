@@ -352,6 +352,54 @@ test("one fix per pull request at a time, and what comes in meanwhile waits for 
     }),
   ));
 
+test("a conflict waits while a fix that may settle it is held for you", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      const pr = yield* shepherd.add({
+        repo: "me/app",
+        number: 5,
+        branch: "b",
+      });
+
+      yield* shepherd.report([
+        { id: pr.id, state: "open", head: "x", events: [failed("base")] },
+      ]);
+
+      const first = yield* fixRun;
+
+      yield* shepherd.claim(first, "station");
+      yield* shepherd.finish(first, {
+        ...nothing,
+        row: "Conflict that needed choices in real code",
+        outcome: "ask",
+        from: "x",
+        commit: "merged",
+      });
+
+      const conflict = {
+        ...failed("conflict:x"),
+        kind: "conflict" as const,
+      };
+
+      const held = yield* shepherd.report([
+        { id: pr.id, state: "open", head: "x", events: [conflict] },
+      ]);
+
+      expect(held.added).toBe(0);
+
+      yield* shepherd.answer(first, { answer: "drop" });
+
+      // Dropped, the conflict is still there, so the next read brings it
+      const after = yield* shepherd.report([
+        { id: pr.id, state: "open", head: "x", events: [conflict] },
+      ]);
+
+      expect(after.added).toBe(1);
+    }),
+  ));
+
 test("a held fix waits for one answer: sent back, the next fix starts from it with your note", () =>
   run(
     Effect.gen(function* () {

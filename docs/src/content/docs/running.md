@@ -1145,7 +1145,10 @@ for changes or saying something, each unresolved thread someone else spoke
 last in, each comment since Shepherd took the pull request, and a conflict
 with the base branch, which GitHub sends no event for. Copilot's review
 summary that says "No open issues" doesn't count, as it posts one after each
-push and has nothing to fix. Each is kept once, by what it is. Shepherd acts only on what you, people with write access,
+push and has nothing to fix. A conflict waits while a fix that may settle it,
+such as one that merged the base, is held for your answer; if it's still
+there after you answer, the next read brings it again. Each is kept once, by
+what it is. Shepherd acts only on what you, people with write access,
 Copilot and the bots in the worker's `shepherd.trusted` say; anyone else's is
 kept to show but never acted on.
 

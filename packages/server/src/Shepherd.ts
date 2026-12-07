@@ -957,7 +957,17 @@ export const make = Effect.gen(function* () {
           WHERE id = ${id}
         `;
 
+        // A fix held for you may settle a conflict already, such as one that
+        // merged the base, so the conflict waits for your answer; still
+        // there after it, the next read brings it again
+        const holding = yield* sql`
+          SELECT run FROM shepherd_fixes
+          WHERE pr = ${id} AND answer IS NULL AND ${heldFix}
+        `;
+
         for (const event of one.events) {
+          if (event.kind === "conflict" && holding.length > 0) continue;
+
           const rows = yield* sql`
             INSERT INTO shepherd_events ${sql.insert({
               id: yield* random.ulid,
