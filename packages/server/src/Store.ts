@@ -1342,6 +1342,17 @@ const migrationSteps = {
       ALTER TABLE attention_items ADD COLUMN stack INTEGER NOT NULL DEFAULT 0
     `;
   }),
+  // An agent started on a group had no item, which a command can't be now,
+  // so those runs keep their summary but lose the command that won't decode
+  "0071_group_agent_commands": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      UPDATE runs SET command = NULL
+      WHERE json_extract(command, '$.kind') = 'start-agent'
+        AND json_extract(command, '$.url') IS NULL
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
