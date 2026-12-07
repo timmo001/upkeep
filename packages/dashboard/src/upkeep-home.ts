@@ -1,16 +1,16 @@
 /**
  * `upkeep-home`: the Home page, where the dashboard opens. Its header says
- * Upkeep's one status, as the bar and `upkeep status` do; under it a tile for
- * each of the other pages says what's waiting there and links to it, with
- * the same counts as the nav's badges, including the proposals waiting for an
- * answer, the sources changed since their last review and the wiki entries
- * still to file. Each tile has its page's icon from the command bar. Under
- * them, the runs going now, with how many wait in the queue last; and Catch
- * up follows as a part of it.
+ * Upkeep's one status, as the bar and `upkeep status` do; under it the other
+ * pages are tiles in sections: what needs you, what's going on, the
+ * repositories, and what's known from outside sources. Each tile is a link
+ * to its page with that page's icon from the command bar, a line on where it
+ * stands and a badge for each count worth seeing, with the same counts as
+ * the nav's badges. What's going on opens with the runs going now, with how
+ * many wait in the queue last; and Catch up follows as a part of it.
  */
 import type { Domain } from "@upkeep/api";
 import { AsyncResult } from "effect/reactivity";
-import { css, html, LitElement, nothing } from "lit";
+import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { always, AtomController } from "./AtomController.ts";
 import { plural } from "./entries.ts";
 import {
@@ -78,8 +78,19 @@ const day = 86_400_000;
 /** The Runs page narrowed to the runs going now. */
 const runningHref = `${runsHref}?state=running`;
 
+/** The sections the tiles sit in, in the order they show. */
+const sections = [
+  { id: "you", heading: "Needs you" },
+  { id: "going", heading: "Going on" },
+  { id: "repos", heading: "Repositories" },
+  { id: "known", heading: "Knowledge" },
+] as const;
+
+type Section = (typeof sections)[number]["id"];
+
 /** One tile: its page, and what it says once that page's data is in. */
 interface Tile {
+  readonly section: Section;
   readonly heading: string;
   readonly href: string;
   readonly icon: string;
@@ -100,10 +111,22 @@ const reads = <A>(
 ): ReadonlyArray<Badge> =>
   AsyncResult.isSuccess(result) ? then(result.value) : [];
 
+/** How many of a list are in one of the states. */
+const inStates = <S extends string>(
+  list: ReadonlyArray<{ readonly state: S }>,
+  ...states: ReadonlyArray<S>
+) => list.filter((each) => states.includes(each.state)).length;
+
 export class UpkeepHome extends LitElement {
   static override styles = [
     shared,
     css`
+      /* A tile's content sits in its middle, so tiles of one row line up
+         however much each says */
+      .tile::part(card) {
+        justify-content: center;
+      }
+
       .chips {
         display: flex;
         flex-wrap: wrap;
@@ -165,11 +188,19 @@ export class UpkeepHome extends LitElement {
     return `${summary}. ${plural(workers.length, "worker")} live`;
   }
 
+  /** How many runs wait in the queue, or none until they're known. */
+  #queuedCount() {
+    return AsyncResult.isSuccess(this.#queued.value)
+      ? this.#queued.value.value.length
+      : 0;
+  }
+
   #tiles(): ReadonlyArray<Tile> {
     const now = Date.now();
 
     return [
       {
+        section: "you",
         heading: "Attention",
         href: attentionHref,
         icon: phBell,
@@ -199,6 +230,7 @@ export class UpkeepHome extends LitElement {
           }),
       },
       {
+        section: "you",
         heading: "Shepherd",
         href: shepherdHref,
         icon: phGitMerge,
@@ -216,9 +248,30 @@ export class UpkeepHome extends LitElement {
               tone: "accent",
               label: "waiting on you",
             },
+            {
+              count: inStates(shepherd.prs, "fixing"),
+              tone: "info",
+              label: "fixing",
+            },
+            {
+              count: inStates(shepherd.prs, "watching"),
+              tone: "neutral",
+              label: "watching",
+            },
+            {
+              count: inStates(shepherd.prs, "off-hours"),
+              tone: "neutral",
+              label: "off hours",
+            },
+            {
+              count: inStates(shepherd.prs, "pending"),
+              tone: "neutral",
+              label: "waiting for a pull request",
+            },
           ]),
       },
       {
+        section: "you",
         heading: "Skills",
         href: skillsHref,
         icon: phPuzzlePiece,
@@ -231,18 +284,34 @@ export class UpkeepHome extends LitElement {
               ? "No changes waiting"
               : `${plural(waiting, "change")} waiting for approval`;
           }),
-        chips: () => [],
+        chips: () =>
+          reads(this.#skills.value, (skills) => [
+            {
+              count: inStates(skills.changes, "working", "applying"),
+              tone: "info",
+              label: "being made",
+            },
+            {
+              count: inStates(skills.changes, "stale"),
+              tone: "warning",
+              label: "stale",
+            },
+            {
+              count: skills.repos.length,
+              tone: "neutral",
+              label: "repositories with skills",
+            },
+          ]),
       },
       {
+        section: "you",
         heading: "Proposals",
         href: proposalsHref,
         icon: phLightbulb,
         result: this.#proposals.value,
         line: () =>
           read(this.#proposals.value, (proposals) => {
-            const waiting = proposals.filter(
-              (proposal) => proposal.state === "waiting",
-            ).length;
+            const waiting = inStates(proposals, "waiting");
 
             return waiting === 0
               ? "Nothing waiting for your answer"
@@ -251,23 +320,158 @@ export class UpkeepHome extends LitElement {
         chips: () =>
           reads(this.#proposals.value, (proposals) => [
             {
-              count: proposals.filter(
-                (proposal) =>
-                  proposal.state === "building" ||
-                  proposal.state === "applying",
-              ).length,
-              tone: "accent",
+              count: inStates(proposals, "building", "applying"),
+              tone: "info",
               label: "being built",
             },
             {
-              count: proposals.filter((proposal) => proposal.state === "later")
-                .length,
+              count: inStates(proposals, "approved"),
+              tone: "success",
+              label: "to build yourself",
+            },
+            {
+              count: inStates(proposals, "stale"),
+              tone: "warning",
+              label: "stale",
+            },
+            {
+              count: inStates(proposals, "later"),
               tone: "neutral",
               label: "put off",
             },
           ]),
       },
       {
+        section: "going",
+        heading: "Runs",
+        href: runsHref,
+        icon: phPlayCircle,
+        result: this.#status.value,
+        line: () =>
+          read(this.#status.value, (now) => {
+            const failures = failuresWaiting(now);
+
+            return failures === 0
+              ? "No failures waiting on you"
+              : `${plural(failures, "failure")} waiting on you`;
+          }),
+        chips: () => [
+          ...reads(this.#running.value, (running) => [
+            { count: running.length, tone: "info", label: "running" },
+          ]),
+          {
+            count: this.#queuedCount(),
+            tone: "neutral",
+            label: "queued",
+          },
+        ],
+      },
+      {
+        section: "going",
+        heading: "Jobs",
+        href: jobsHref,
+        icon: phBriefcase,
+        result: this.#jobs.value,
+        line: () =>
+          read(this.#jobs.value, (list) => {
+            const { parked, paused } = jobsHeld(list);
+
+            return parked + paused === 0
+              ? `${plural(list.length, "job")}, each on its schedule`
+              : plural(list.length, "job");
+          }),
+        chips: () => [
+          ...reads(this.#jobs.value, (list) => {
+            const { parked, paused } = jobsHeld(list);
+
+            return [
+              { count: parked, tone: "warning", label: "parked" },
+              { count: paused, tone: "neutral", label: "paused" },
+            ];
+          }),
+          ...reads(this.#status.value, (now) => [
+            {
+              count: now.workers.length,
+              tone: "success",
+              label: now.workers.length === 1 ? "worker live" : "workers live",
+            },
+          ]),
+        ],
+      },
+      {
+        section: "repos",
+        heading: "Repositories",
+        href: reposHref,
+        icon: phFolder,
+        result: this.#repos.value,
+        line: () =>
+          read(
+            this.#repos.value,
+            (tracked) =>
+              `${plural(tracked.length, "repository", "repositories")} tracked`,
+          ),
+        chips: () =>
+          reads(this.#repos.value, (tracked) => [
+            {
+              count: tracked.filter((repo) => repo.addedAt >= now - 7 * day)
+                .length,
+              tone: "accent",
+              label: "added this week",
+            },
+          ]),
+      },
+      {
+        section: "repos",
+        heading: "Releases",
+        href: releasesHref,
+        icon: phRocketLaunch,
+        result: this.#releases.value,
+        line: () =>
+          read(this.#releases.value, (releases) => {
+            const due = releasesDue(releases).reduce(
+              (total, badge) => total + badge.count,
+              0,
+            );
+
+            return due === 0
+              ? "Nothing due a release"
+              : `${plural(due, "repository", "repositories")} due a release`;
+          }),
+        chips: () => reads(this.#releases.value, releasesDue),
+      },
+      {
+        section: "repos",
+        heading: "Activity",
+        href: activityHref,
+        icon: phClockCounterClockwise,
+        result: this.#activity.value,
+        line: () =>
+          read(this.#activity.value, (page: Domain.Timeline) => {
+            const recent = page.groups.filter(
+              (group) => group.lastAt >= now - day,
+            ).length;
+
+            // The first page only holds so many; a full one may hold more
+            const more =
+              recent === page.groups.length && page.next !== null ? "+" : "";
+
+            return recent === 0
+              ? "Nothing in the last day"
+              : `${recent}${more} in the last day`;
+          }),
+        chips: () =>
+          reads(this.#activity.value, (page: Domain.Timeline) => [
+            {
+              count: page.groups.filter(
+                (group) => group.lastAt >= now - day / 24,
+              ).length,
+              tone: "accent",
+              label: "in the last hour",
+            },
+          ]),
+      },
+      {
+        section: "known",
         heading: "Sources",
         href: sourcesHref,
         icon: phBinoculars,
@@ -294,6 +498,7 @@ export class UpkeepHome extends LitElement {
           ]),
       },
       {
+        section: "known",
         heading: "Wiki",
         href: wikiHref,
         icon: phBooks,
@@ -303,110 +508,16 @@ export class UpkeepHome extends LitElement {
         chips: () =>
           reads(this.#wikiEntries.value, (entries) => [
             {
-              count: entries.filter(
-                (entry) => entry.state === "queued" || entry.state === "filing",
-              ).length,
+              count: inStates(entries, "queued", "filing"),
               tone: "accent",
               label: "to file",
             },
             {
-              count: entries.filter((entry) => entry.state === "failed").length,
+              count: inStates(entries, "failed"),
               tone: "danger",
               label: "failed to file",
             },
           ]),
-      },
-      {
-        heading: "Releases",
-        href: releasesHref,
-        icon: phRocketLaunch,
-        result: this.#releases.value,
-        line: () =>
-          read(this.#releases.value, (releases) => {
-            const due = releasesDue(releases).reduce(
-              (total, badge) => total + badge.count,
-              0,
-            );
-
-            return due === 0
-              ? "Nothing due a release"
-              : `${plural(due, "repository", "repositories")} due a release`;
-          }),
-        chips: () => reads(this.#releases.value, releasesDue),
-      },
-      {
-        heading: "Activity",
-        href: activityHref,
-        icon: phClockCounterClockwise,
-        result: this.#activity.value,
-        line: () =>
-          read(this.#activity.value, (page: Domain.Timeline) => {
-            const recent = page.groups.filter(
-              (group) => group.lastAt >= now - day,
-            ).length;
-
-            // The first page only holds so many; a full one may hold more
-            const more =
-              recent === page.groups.length && page.next !== null ? "+" : "";
-
-            return recent === 0
-              ? "Nothing in the last day"
-              : `${recent}${more} in the last day`;
-          }),
-        chips: () => [],
-      },
-      {
-        heading: "Repositories",
-        href: reposHref,
-        icon: phFolder,
-        result: this.#repos.value,
-        line: () =>
-          read(
-            this.#repos.value,
-            (tracked) =>
-              `${plural(tracked.length, "repository", "repositories")} tracked`,
-          ),
-        chips: () => [],
-      },
-      {
-        heading: "Runs",
-        href: runsHref,
-        icon: phPlayCircle,
-        result: this.#running.value,
-        line: () =>
-          read(this.#running.value, (running) =>
-            running.length === 0
-              ? "Nothing running"
-              : `${plural(running.length, "run")} running now`,
-          ),
-        chips: () =>
-          reads(this.#status.value, (now) => [
-            {
-              count: failuresWaiting(now),
-              tone: "danger",
-              label: "failures waiting on you",
-            },
-          ]),
-      },
-      {
-        heading: "Jobs",
-        href: jobsHref,
-        icon: phBriefcase,
-        result: this.#jobs.value,
-        line: () =>
-          read(this.#jobs.value, (list) => {
-            const { parked, paused } = jobsHeld(list);
-
-            return parked + paused === 0
-              ? "Every job runs on its schedule"
-              : [
-                  parked === 0 ? "" : `${parked} parked`,
-                  paused === 0 ? "" : `${paused} paused`,
-                ]
-                  .filter((part) => part !== "")
-                  .join(", ");
-          }),
-        chips: () => [],
       },
     ];
   }
@@ -414,6 +525,7 @@ export class UpkeepHome extends LitElement {
   #tile(tile: Tile) {
     if (AsyncResult.isFailure(tile.result)) {
       return html`<gw-card
+        class="tile"
         heading=${tile.heading}
         href=${tile.href}
         icon=${tile.icon}
@@ -423,6 +535,7 @@ export class UpkeepHome extends LitElement {
 
     if (!AsyncResult.isSuccess(tile.result)) {
       return html`<gw-card
+        class="tile"
         heading=${tile.heading}
         icon=${tile.icon}
         loading
@@ -434,6 +547,7 @@ export class UpkeepHome extends LitElement {
 
     // The whole tile is the link to its page
     return html`<gw-card
+      class="tile"
       heading=${tile.heading}
       href=${tile.href}
       icon=${tile.icon}
@@ -461,7 +575,7 @@ export class UpkeepHome extends LitElement {
    */
   #runningCard() {
     const running = this.#running.value;
-    const queued = this.#queued.value;
+    const queued = this.#queuedCount();
 
     if (AsyncResult.isFailure(running)) {
       return html`<gw-card
@@ -486,9 +600,7 @@ export class UpkeepHome extends LitElement {
 
     // A full page may hold more than it shows
     const waiting =
-      AsyncResult.isSuccess(queued) && queued.value.length > 0
-        ? `${queued.value.length}${queued.value.length >= runsPage ? "+" : ""}`
-        : "";
+      queued === 0 ? "" : `${queued}${queued >= runsPage ? "+" : ""}`;
 
     return html`<gw-card
       title-link
@@ -537,17 +649,35 @@ export class UpkeepHome extends LitElement {
     </gw-card>`;
   }
 
+  /** A section's heading, then anything before its tiles, then the tiles. */
+  #section(
+    heading: string,
+    tiles: ReadonlyArray<Tile>,
+    before: TemplateResult | typeof nothing = nothing,
+  ) {
+    return html`<gw-stack>
+      <gw-page-header heading=${heading} level="2"></gw-page-header>
+      ${before}
+      <gw-grid max="4">${tiles.map((tile) => this.#tile(tile))}</gw-grid>
+    </gw-stack>`;
+  }
+
   override render() {
+    const tiles = this.#tiles();
+
     return html`<gw-stack gap="l">
       <gw-page-header
         heading="Home"
         icon=${phSquaresFour}
         description=${this.#statusLine()}
       ></gw-page-header>
-      <gw-grid max="4"
-        >${this.#tiles().map((tile) => this.#tile(tile))}</gw-grid
-      >
-      ${this.#runningCard()}
+      ${sections.map(({ id, heading }) =>
+        this.#section(
+          heading,
+          tiles.filter((tile) => tile.section === id),
+          id === "going" ? this.#runningCard() : nothing,
+        ),
+      )}
       <upkeep-catch-up embedded></upkeep-catch-up>
     </gw-stack>`;
   }
