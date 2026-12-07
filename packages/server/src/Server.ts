@@ -3369,18 +3369,24 @@ const WikiHandlers = HttpApiBuilder.group(
 
         const hits = yield* qmd.search(query.q);
 
-        // The kind is the index's, as QMD only knows the files
-        const kinds = new Map(
+        // The title and kind are the index's, as QMD only knows the files and
+        // titles a hit by the heading nearest its match, such as "Summary"
+        const pages = new Map(
           (yield* store.wikiPages().pipe(Effect.orDie)).map((page) => [
             page.path,
-            page.kind,
+            page,
           ]),
         );
 
-        return hits.map((hit): Domain.WikiHit => ({
-          ...hit,
-          kind: kinds.get(hit.path) ?? null,
-        }));
+        return hits.map((hit): Domain.WikiHit => {
+          const page = pages.get(hit.path);
+
+          return {
+            ...hit,
+            title: page?.title ?? hit.title,
+            kind: page?.kind ?? null,
+          };
+        });
       }),
       add: Effect.fn(function* ({ payload }) {
         const entry = yield* store.addWikiEntry(payload);
