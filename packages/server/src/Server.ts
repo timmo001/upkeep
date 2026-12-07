@@ -1428,6 +1428,15 @@ export const status = Effect.fn("status")(function* () {
       at: change.at,
     }));
 
+  const proposals: ReadonlyArray<Domain.NeedsYou> = (yield* store.proposals())
+    .filter((proposal) => proposal.state === "waiting")
+    .map((proposal) => ({
+      kind: "proposal",
+      title: `Proposal for ${proposal.repo.split("/").at(-1) ?? proposal.repo}: ${proposal.title}`,
+      path: "proposals",
+      at: proposal.at,
+    }));
+
   // A complete, current comparison whose suggestion reaches the repository's
   // minimum, once per suggestion, as the worker tells each title once
   const releases: ReadonlyArray<Domain.NeedsYou> =
@@ -1449,15 +1458,20 @@ export const status = Effect.fn("status")(function* () {
           ],
     );
 
-  const needs = [...entries, ...staleNotes, ...changes, ...releases].toSorted(
-    (a, b) => b.at - a.at,
-  );
+  const needs = [
+    ...entries,
+    ...staleNotes,
+    ...changes,
+    ...proposals,
+    ...releases,
+  ].toSorted((a, b) => b.at - a.at);
 
   // A suggested release is there to be told about, not something wrong
   const health: Domain.Health =
     idle !== null
       ? "degraded"
-      : entries.length + changes.length + staleNotes.length > 0
+      : entries.length + changes.length + proposals.length + staleNotes.length >
+          0
         ? "warning"
         : "ok";
 
@@ -1476,6 +1490,9 @@ export const status = Effect.fn("status")(function* () {
           changes.length === 0
             ? null
             : `${changes.length} skill ${changes.length === 1 ? "change" : "changes"} waiting`,
+          proposals.length === 0
+            ? null
+            : `${proposals.length} ${proposals.length === 1 ? "proposal" : "proposals"} waiting`,
           releases.length === 0
             ? null
             : `${releases.length} ${releases.length === 1 ? "release" : "releases"} suggested`,
@@ -1868,6 +1885,45 @@ const WorkHandlers = HttpApiBuilder.group(
           yield* store.claimed(params.id, worker.name);
 
           return yield* store.queueSourceReviews(payload.repos, payload.daily);
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
+      putProposals: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+
+          const kept = yield* store.putProposals(
+            payload.repo,
+            payload.mode,
+            payload.proposals,
+          );
+
+          // A repository that takes proposals as they come has each built now
+          if (payload.mode === "push")
+            for (const each of kept)
+              yield* startProposal(store, each).pipe(
+                Effect.catchTag("ProposalNotFound", Effect.die),
+              );
+
+          return kept;
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
+      proposal: Effect.fn(function* ({ params }) {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+
+          return yield* store.proposal(params.proposal);
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
+      updateProposal: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+          yield* store.updateProposal(params.proposal, payload);
         }).pipe(Effect.catchTag("StoreError", Effect.die));
       }),
       settleSourceReview: Effect.fn(function* ({ params, payload }) {
@@ -3120,6 +3176,158 @@ const NotesHandlers = HttpApiBuilder.group(
   }),
 );
 
+/** A proposal's text cut to fit a wiki entry beside the rest. */
+const clipped = (text: string, length: number) =>
+  text.length <= length ? text : `${text.slice(0, length - 1)}…`;
+
+/**
+ * File an answer to a proposal in the wiki's decisions, on the page of the
+ * source it came from, so later reviews know what was decided and why.
+ */
+const recordDecision = Effect.fn(function* (
+  store: Store["Service"],
+  proposal: Domain.Proposal,
+  picked: string,
+  note: string | null,
+) {
+  const day = new Date(yield* Clock.currentTimeMillis)
+    .toISOString()
+    .slice(0, 10);
+
+  yield* store.addWikiEntry({
+    about: proposal.source ?? proposal.repo,
+    text: [
+      `Decision on ${day} for ${proposal.repo}: ${proposal.title}.`,
+      "Choices: Approve, Request changes, Drop, Not now.",
+      `Picked: ${picked}.`,
+      `Why: ${note ?? "no reason given"}.`,
+      `What it proposed: ${clipped(proposal.why, 2500)}`,
+      `How: ${clipped(proposal.how, 2500)}`,
+      ...(proposal.tradeOffs === null
+        ? []
+        : [`Trade-offs: ${clipped(proposal.tradeOffs, 1000)}`]),
+    ].join("\n"),
+    links: [],
+    repos: [proposal.repo],
+  });
+
+  yield* store.queueRun({
+    job: Catalogue.wiki.id,
+    trigger: "manual",
+    release: null,
+    command: null,
+  });
+});
+
+/**
+ * Go ahead with a proposal: a write-up is kept for you to build, a held
+ * patch lands, and anything else has an agent build it.
+ */
+const startProposal = Effect.fn(function* (
+  store: Store["Service"],
+  proposal: Domain.Proposal,
+) {
+  if (proposal.mode === "write-up")
+    return yield* store.updateProposal(proposal.id, { state: "approved" });
+
+  const applying = proposal.patch !== null;
+
+  yield* store.queueRun({
+    job: Catalogue.proposal.id,
+    trigger: "manual",
+    release: null,
+    command: {
+      kind: applying ? "proposal-apply" : "proposal-build",
+      proposal: proposal.id,
+    },
+  });
+
+  return yield* store.updateProposal(proposal.id, {
+    state: applying ? "applying" : "building",
+  });
+});
+
+/**
+ * Your answers to proposals. Approve goes ahead with it, revise has an agent
+ * rewrite it, and drop and later end it or put it off; every answer but
+ * revise is filed in the wiki's decisions.
+ */
+const ProposalsHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "proposals",
+  Effect.fn(function* (handlers) {
+    const store = yield* Store;
+
+    return handlers.handleAll({
+      list: () => store.proposals().pipe(Effect.orDie),
+      answer: Effect.fn(
+        function* ({ params, payload }) {
+          const found = yield* store.proposal(params.id);
+          const note = payload.note ?? null;
+
+          switch (payload.answer) {
+            case "approve": {
+              const started = yield* startProposal(store, found);
+
+              yield* recordDecision(store, found, "Approve", note);
+
+              return note === null
+                ? started
+                : yield* store.updateProposal(found.id, { note });
+            }
+
+            case "revise":
+              yield* store.queueRun({
+                job: Catalogue.proposal.id,
+                trigger: "manual",
+                release: null,
+                command: {
+                  kind: "proposal-revise",
+                  proposal: found.id,
+                  comment: note ?? "Rewrite it more clearly",
+                },
+              });
+
+              return found;
+
+            case "drop": {
+              const dropped = yield* store.updateProposal(found.id, {
+                state: "dropped",
+                note,
+              });
+
+              yield* recordDecision(store, found, "Drop", note);
+
+              return dropped;
+            }
+
+            case "later": {
+              const days = payload.days ?? 90;
+              const now = yield* Clock.currentTimeMillis;
+
+              const later = yield* store.updateProposal(found.id, {
+                state: "later",
+                note,
+                until: now + days * 24 * 60 * 60 * 1000,
+              });
+
+              yield* recordDecision(
+                store,
+                found,
+                `Not now, for ${days} days`,
+                note,
+              );
+
+              return later;
+            }
+          }
+        },
+        Effect.catchTag("StoreError", Effect.die),
+      ),
+    });
+  }),
+);
+
 /**
  * Entries for the wiki: sending one queues a `wiki` run to file it, which a
  * waiting run already covers.
@@ -3274,6 +3482,7 @@ const apiRoutes = (
       ShepherdHandlers,
       NotesHandlers,
       WikiHandlers,
+      ProposalsHandlers,
       ThemeHandlers,
       TokensHandlers,
       BackupsHandlers,

@@ -232,6 +232,17 @@ export class Reporter extends Context.Service<
       },
       unknown
     >;
+    /** Keep what a source review proposed, as the repository's mode says. */
+    readonly putProposals: (
+      repo: string,
+      mode: Domain.ProposalMode,
+      proposals: ReadonlyArray<Api.ProposalInput>,
+    ) => Effect.Effect<ReadonlyArray<Domain.Proposal>, unknown>;
+    readonly proposal: (id: string) => Effect.Effect<Domain.Proposal, unknown>;
+    readonly updateProposal: (
+      id: string,
+      update: Api.ProposalUpdate,
+    ) => Effect.Effect<void, unknown>;
     /** A review of these sources of a repository is done. */
     readonly settleSourceReview: (
       repo: string,
@@ -447,6 +458,18 @@ export class Reporter extends Context.Service<
               params,
               payload: { repos, daily },
             }),
+          putProposals: (repo, mode, proposals) =>
+            client.work.putProposals({
+              params,
+              payload: { repo, mode, proposals },
+            }),
+          proposal: (id) =>
+            client.work.proposal({ params: { ...params, proposal: id } }),
+          updateProposal: (id, update) =>
+            client.work.updateProposal({
+              params: { ...params, proposal: id },
+              payload: update,
+            }),
           settleSourceReview: (repo, sources) =>
             client.work.settleSourceReview({
               params,
@@ -597,6 +620,15 @@ export class Reporter extends Context.Service<
             Effect.provide(RunLog.RunLog.console),
             Effect.as({ queued: [], waiting: repos }),
           ),
+        putProposals: (repo, _mode, proposals) =>
+          RunLog.info(
+            `Would propose for ${repo}: ${proposals.map((each) => each.title).join("; ")}`,
+          ).pipe(Effect.provide(RunLog.RunLog.console), Effect.as([])),
+        proposal: () => Effect.fail("Proposals are kept on the server"),
+        updateProposal: (id, update) =>
+          RunLog.info(
+            `Would move proposal ${id} to ${update.state ?? "the same state"}`,
+          ).pipe(Effect.provide(RunLog.RunLog.console)),
         settleSourceReview: (repo, sources) =>
           RunLog.info(
             `Would settle the review of ${repo}'s ${sources.join(", ")}`,

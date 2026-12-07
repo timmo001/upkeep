@@ -128,6 +128,17 @@ export const sourceReview: Job = {
   trackedAs: sources.id,
 };
 
+export const proposal: Job = {
+  id: "proposal",
+  name: "Proposal",
+  description:
+    "Build an approved proposal from a source review and push it, land its held patch, or rewrite it with your comment",
+  schedule: null,
+  onRelease: false,
+  lane: "agent",
+  tracked: false,
+};
+
 export const branchDrift: Job = {
   id: "branch-drift",
   name: "Branch drift",
@@ -521,6 +532,7 @@ export const jobs: ReadonlyArray<Job> = [
   driftReview,
   sources,
   sourceReview,
+  proposal,
   branchDrift,
   sync,
   deps,

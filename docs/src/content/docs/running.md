@@ -1357,6 +1357,7 @@ page still shows, and the "workflow run failed" ones for its branch.
 | `drift-review`      | On request       | Hands each repository tracked for `drift` to an agent, through a heal, to review as a whole against the current release of every tool in its `tooling.yml`: what it's still missing, not only what changed since the last review. See [Drift](#drift).                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `sources`           | Every 6 hours    | Checks the sources each repository's `tooling.yml` follows, such as specs, design systems and docs, and queues a `source-review` for each repository with a changed one, a few a day. See [Sources](#sources).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `source-review`     | On a change      | Has an agent read a repository's changed sources against it: it sends what it learned to the wiki, keeps the source list current and proposes what the repository should change. See [Sources](#sources).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `proposal`          | On your answer   | Builds an approved proposal in a worktree, or lands its held patch, then checks and pushes it; or rewrites it with your note. See [Proposals](#proposals).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `branch-drift`      | Daily at 05:00   | Keeps each branch with a `.dot-branch.yml` in step with the branch it follows, on a push to any branch too: an agent rebases each one that's behind, parents first, and the worker pushes it with a lease. See [Branch drift](#branch-drift).                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `sync`              | Every 3 hours    | Runs groundwork's sync over the apps with a `sync.json`: carries their QML edits back to groundwork, copies its changes out, then checks and pushes each one. See [Sync](#sync).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `deps`              | Every 6 hours    | Reads each repository's Renovate config, presets and all, without running Renovate, and logs the groups of updates it would open with who owns each: Renovate when it runs and automerges the group, otherwise Upkeep. In the repositories set to apply, it applies, checks and pushes Upkeep's groups, as a dry run by default.                                                                                                                                                                                                                                                                                                                                                                       |
@@ -2325,6 +2326,36 @@ by hand with:
 ```bash
 upkeep run source-review --repo timmo001/groundwork
 ```
+
+#### Proposals
+
+Each proposal is a decision written up: what changed in the source and why it
+matters (`why`), how it would be done (`how`) and what it costs or locks
+(`tradeOffs`). It needs you, in Upkeep's status and Needs you, until you
+answer it on the dashboard or with the `proposal_answer` operation:
+
+- **Approve** has the `proposal` job's agent build it in a worktree of its own,
+  or applies its held patch, then checks it with the repository's `validate`
+  or `check` task and pushes it to the default branch. One that can't be built,
+  or no longer applies, is marked stale with why.
+- **Request changes** has an agent rewrite it with your note, and it waits for
+  you again.
+- **Drop** ends it. A later review proposing the same title leaves it dropped.
+- **Not now** puts it off, for 90 days unless you say otherwise, then it waits
+  for you again. A review proposing it sooner, as its source changed again,
+  brings it back then.
+
+Every answer but Request changes is sent to the [wiki](#wiki) as a decision on
+the source's page, with your note as why, so later reviews know what was
+decided. A repository chooses what happens to its proposals with
+`proposals:` in its `tooling.yml`:
+
+| `proposals:`  | Does                                                                                          |
+| ------------- | --------------------------------------------------------------------------------------------- |
+| `held`        | The default: each waits for your answer, and the source list's own updates land on their own. |
+| `always-held` | As `held`, and the source list's updates wait for you too, as a held patch.                   |
+| `write-up`    | Approving one records it for you to build, rather than an agent building it.                  |
+| `push`        | Each is built and pushed straight away, as if you'd approved it, and you're told after.       |
 
 ### Branch drift
 

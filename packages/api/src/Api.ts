@@ -49,6 +49,9 @@ import {
   PermissionPrompts,
   Precedent,
   Impact,
+  Proposal,
+  ProposalMode,
+  ProposalState,
   Release,
   ReleaseEntry,
   ReleaseScan,
@@ -511,6 +514,60 @@ export const WikiEntryInput = Schema.Struct({
 
 export interface WikiEntryInput extends Schema.Schema.Type<
   typeof WikiEntryInput
+> {}
+
+/** A proposal as a source review sends it. */
+export const ProposalInput = Schema.Struct({
+  title: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
+  why: Schema.String,
+  how: Schema.String,
+  tradeOffs: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  source: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  patch: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  base: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+export interface ProposalInput extends Schema.Schema.Type<
+  typeof ProposalInput
+> {}
+
+/** How a worker moves a proposal on. */
+export const ProposalUpdate = Schema.Struct({
+  state: Schema.optionalKey(ProposalState),
+  title: Schema.optionalKey(Schema.String),
+  why: Schema.optionalKey(Schema.String),
+  how: Schema.optionalKey(Schema.String),
+  tradeOffs: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  commit: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  note: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  session: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+export interface ProposalUpdate extends Schema.Schema.Type<
+  typeof ProposalUpdate
+> {}
+
+export class ProposalNotFound extends Schema.TaggedError<ProposalNotFound>()(
+  "ProposalNotFound",
+  { id: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message() {
+    return `No proposal ${this.id}`;
+  }
+}
+
+/** Your answer to a waiting proposal. */
+export const ProposalAnswer = Schema.Struct({
+  answer: Schema.Literals(["approve", "revise", "drop", "later"]),
+  /** Why, or for `revise` what to change. */
+  note: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** For `later`: how many days until it comes back, 90 by default. */
+  days: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+});
+
+export interface ProposalAnswer extends Schema.Schema.Type<
+  typeof ProposalAnswer
 > {}
 
 export const SkillChangeStateUpdate = Schema.Struct({
@@ -1513,6 +1570,32 @@ export class WorkGroup extends HttpApiGroup.make("work")
       }),
       error: [RunNotFound, RunNotClaimed],
     }),
+    /**
+     * Keep what a source review proposed for a repository, as its mode says:
+     * a proposal like one still waiting updates it, one put off comes back,
+     * and one dropped before is left dropped.
+     */
+    HttpApiEndpoint.post("putProposals", "/runs/:id/proposals", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({
+        repo: RepoName,
+        mode: ProposalMode,
+        proposals: Schema.Array(ProposalInput),
+      }),
+      success: Schema.Array(Proposal),
+      error: [RunNotFound, RunNotClaimed],
+    }),
+    HttpApiEndpoint.get("proposal", "/runs/:id/proposals/:proposal", {
+      params: { id: Schema.String, proposal: Schema.String },
+      success: Proposal,
+      error: [RunNotFound, RunNotClaimed, ProposalNotFound],
+    }),
+    HttpApiEndpoint.post("updateProposal", "/runs/:id/proposals/:proposal", {
+      params: { id: Schema.String, proposal: Schema.String },
+      payload: ProposalUpdate,
+      success: HttpApiSchema.NoContent,
+      error: [RunNotFound, RunNotClaimed, ProposalNotFound],
+    }),
     /** A review of these sources of a repository is done. */
     HttpApiEndpoint.post("settleSourceReview", "/runs/:id/sources/settle", {
       params: { id: Schema.String },
@@ -2242,6 +2325,35 @@ export class NotesGroup extends HttpApiGroup.make("notes")
     }),
   ) {}
 
+export class ProposalsGroup extends HttpApiGroup.make("proposals")
+  .add(
+    /** Every proposal still waiting or put off, then the latest 100 decided. */
+    HttpApiEndpoint.get("list", "/", {
+      success: Schema.Array(Proposal),
+    }),
+    /**
+     * Answer a waiting proposal: approve builds it, or lands its patch, or
+     * for a write-up records it for you to build; revise has an agent rewrite
+     * it with your note; drop and later end it or put it off, and every
+     * answer goes into the wiki's decisions.
+     */
+    HttpApiEndpoint.post("answer", "/:id/answer", {
+      params: { id: Schema.String },
+      payload: ProposalAnswer,
+      success: Proposal,
+      error: ProposalNotFound,
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/proposals")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Proposals",
+      description:
+        "What source reviews propose each repository should change, waiting for your answer",
+    }),
+  ) {}
+
 export class WikiGroup extends HttpApiGroup.make("wiki")
   .add(
     /** The latest 200 entries, newest first, with how each went. */
@@ -2524,6 +2636,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(ShepherdGroup)
   .add(NotesGroup)
   .add(WikiGroup)
+  .add(ProposalsGroup)
   .add(ThemeGroup)
   .add(TokensGroup)
   .add(BackupsGroup)

@@ -12,7 +12,7 @@
  * heal hands to an agent.
  */
 import { Api, GitHubHttpError, Search } from "@timmo001/effect-gh";
-import { Catalogue, EventJobs } from "@upkeep/api";
+import { Catalogue, Domain, EventJobs } from "@upkeep/api";
 import {
   type Cause,
   Config,
@@ -88,6 +88,8 @@ export type Source = typeof Source.Type;
 const ToolingFile = Schema.Struct({
   tools: Schema.optionalKey(Schema.Array(Tool)),
   sources: Schema.optionalKey(Schema.Array(Source)),
+  /** What happens to what source reviews propose; `held` by default. */
+  proposals: Schema.optionalKey(Domain.ProposalMode),
 });
 
 export class DriftError extends Schema.TaggedError<DriftError>()("DriftError", {
@@ -179,7 +181,7 @@ export const decode = Effect.fnUntraced(function* (text: string) {
     names.add(source.name.toLowerCase());
   }
 
-  return { tools, sources };
+  return { tools, sources, proposals: file.proposals ?? "held" };
 });
 
 const validPattern = (pattern: string) => {

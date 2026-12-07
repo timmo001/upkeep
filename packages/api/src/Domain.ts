@@ -892,6 +892,75 @@ export const SourceCheck = Schema.Struct({
 
 export interface SourceCheck extends Schema.Schema.Type<typeof SourceCheck> {}
 
+/**
+ * What a repository does with what a source review proposes, set by
+ * `proposals:` in its `tooling.yml`: `held` (the default) waits for your
+ * answer and builds it once approved, `always-held` holds even the source
+ * list's own updates, `write-up` keeps the write-up for you to build, and
+ * `push` builds and pushes each straight away.
+ */
+export const ProposalMode = Schema.Literals([
+  "held",
+  "always-held",
+  "write-up",
+  "push",
+]);
+
+export type ProposalMode = typeof ProposalMode.Type;
+
+/**
+ * Where a proposal stands: `waiting` for your answer, `building` while an
+ * agent makes it, `applying` while its held patch lands, then `landed`;
+ * `approved` when it's a write-up for you to build; `later` after Not now,
+ * until `until` or its source changes again; `dropped`; or `stale` when it
+ * couldn't be built or no longer applies.
+ */
+export const ProposalState = Schema.Literals([
+  "waiting",
+  "building",
+  "applying",
+  "landed",
+  "approved",
+  "later",
+  "dropped",
+  "stale",
+]);
+
+export type ProposalState = typeof ProposalState.Type;
+
+/**
+ * A change a source review says a repository should make, written up as a
+ * decision: what changed, why it matters, how it would be done and what it
+ * costs, with a patch when it's held as one.
+ */
+export const Proposal = Schema.Struct({
+  id: Schema.String,
+  repo: RepoName,
+  /** The source it came from, the wiki page its decision goes to. */
+  source: Schema.NullOr(Schema.String),
+  title: Schema.String,
+  why: Schema.String,
+  how: Schema.String,
+  tradeOffs: Schema.NullOr(Schema.String),
+  /** `git format-patch` output when it's held as a patch. */
+  patch: Schema.NullOr(Schema.String),
+  /** The default branch's commit the patch is against. */
+  base: Schema.NullOr(Schema.String),
+  mode: ProposalMode,
+  state: ProposalState,
+  /** For `later`: when it comes back. */
+  until: Schema.NullOr(Schema.Finite),
+  /** Your note with your answer, or why it's stale. */
+  note: Schema.NullOr(Schema.String),
+  /** The commit it landed as. */
+  commit: Schema.NullOr(Schema.String),
+  /** The agent session that last worked on it. */
+  session: Schema.NullOr(Schema.String),
+  at: Schema.Finite,
+});
+
+export interface Proposal extends Schema.Schema.Type<typeof Proposal> {}
+
 /** A GitHub issue or pull request, as its canonical URL. */
 export const AssistUrl = Schema.String.check(
   Schema.isPattern(
@@ -1783,6 +1852,25 @@ export const Command = Schema.Union([
     run: Schema.optionalKey(Schema.String),
   }),
   /**
+   * Make an approved proposal: an agent builds it in its own checkout, then
+   * it's checked and pushed, on any worker.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("proposal-build"),
+    proposal: Schema.String,
+  }),
+  /** Land an approved proposal's held patch: apply, check and push it. */
+  Schema.Struct({
+    kind: Schema.Literal("proposal-apply"),
+    proposal: Schema.String,
+  }),
+  /** Have an agent rewrite a proposal with your comment. */
+  Schema.Struct({
+    kind: Schema.Literal("proposal-revise"),
+    proposal: Schema.String,
+    comment: Schema.String.check(Schema.isMaxLength(4000)),
+  }),
+  /**
    * Have an agent work on a skill in its own checkout and hold what it
    * commits for your approval, on any worker.
    */
@@ -2222,7 +2310,7 @@ export type Health = typeof Health.Type;
 
 /** Something that needs you, pointing at where to deal with it. */
 export const NeedsYou = Schema.Struct({
-  kind: Schema.Literals(["needs", "skill-change", "release"]),
+  kind: Schema.Literals(["needs", "skill-change", "proposal", "release"]),
   title: Schema.String,
   /**
    * The dashboard page it's on, relative to the dashboard: `runs/<id>`,

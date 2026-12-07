@@ -1412,6 +1412,33 @@ const migrationSteps = {
       )
     `;
   }),
+  // What source reviews propose each repository should change
+  "0078_proposals": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE proposals (
+        id TEXT PRIMARY KEY,
+        repo TEXT NOT NULL COLLATE NOCASE,
+        source TEXT,
+        title TEXT NOT NULL,
+        why TEXT NOT NULL,
+        how TEXT NOT NULL,
+        trade_offs TEXT,
+        patch TEXT,
+        base TEXT,
+        mode TEXT NOT NULL,
+        state TEXT NOT NULL,
+        until INTEGER,
+        note TEXT,
+        commit_sha TEXT,
+        session TEXT,
+        at INTEGER NOT NULL
+      )
+    `;
+    yield* sql`CREATE INDEX proposals_repo_title ON proposals (repo, title)`;
+    yield* sql`CREATE INDEX proposals_state ON proposals (state, at)`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1940,6 +1967,10 @@ const decodeSourceStates = Schema.decodeUnknownEffect(
       full: Schema.Finite,
     }),
   ),
+);
+
+const decodeProposals = Schema.decodeUnknownEffect(
+  Schema.Array(Domain.Proposal),
 );
 
 const decodeAssistDrafts = Schema.decodeUnknownEffect(
@@ -2684,6 +2715,28 @@ export class Store extends Context.Service<
       repo: string,
       sources: ReadonlyArray<string>,
     ): Effect.Effect<void, StoreError>;
+    /**
+     * Keep what a review proposed. One with the title of a proposal still
+     * waiting updates it, one put off comes back waiting, and one dropped
+     * before is left out. Returns those kept, in the order given.
+     */
+    putProposals(
+      repo: string,
+      mode: Domain.ProposalMode,
+      proposals: ReadonlyArray<Api.ProposalInput>,
+    ): Effect.Effect<ReadonlyArray<Domain.Proposal>, StoreError>;
+    /**
+     * Every proposal waiting or put off, newest first, then the latest 100
+     * decided. One put off past its time comes back waiting.
+     */
+    proposals(): Effect.Effect<ReadonlyArray<Domain.Proposal>, StoreError>;
+    proposal(
+      id: string,
+    ): Effect.Effect<Domain.Proposal, Api.ProposalNotFound | StoreError>;
+    updateProposal(
+      id: string,
+      update: Api.ProposalUpdate & { readonly until?: number | null },
+    ): Effect.Effect<Domain.Proposal, Api.ProposalNotFound | StoreError>;
     /**
      * Keep what the context agent made of the items it was given. Answers
      * about a comment that's gone, or been answered, since are skipped.
@@ -5533,6 +5586,135 @@ export class Store extends Context.Service<
         `;
     }, Effect.mapError(storeError));
 
+    const selectProposals = (condition: Statement.Fragment, limit = 500) =>
+      sql`
+        SELECT id, repo, source, title, why, how, trade_offs, patch, base,
+          mode, state, until, note, commit_sha AS "commit", session, at
+        FROM proposals WHERE ${condition}
+        ORDER BY at DESC, id DESC
+        LIMIT ${limit}
+      `.pipe(Effect.flatMap(decodeProposals));
+
+    // Put off long enough: back to waiting for an answer
+    const reviveLater = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+
+      yield* sql`
+        UPDATE proposals SET state = 'waiting', until = NULL, at = ${now}
+        WHERE state = 'later' AND until IS NOT NULL AND until <= ${now}
+      `;
+    });
+
+    const proposal = Effect.fn("Store.proposal")(
+      function* (id: string) {
+        const [found] = yield* selectProposals(sql`id = ${id}`, 1);
+
+        if (found === undefined) return yield* new Api.ProposalNotFound({ id });
+
+        return found;
+      },
+      Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
+      Effect.catchTag("SchemaError", (cause) => Effect.fail(storeError(cause))),
+    );
+
+    const putProposals = Effect.fn("Store.putProposals")(function* (
+      repo: string,
+      mode: Domain.ProposalMode,
+      inputs: ReadonlyArray<Api.ProposalInput>,
+    ) {
+      const kept: Array<Domain.Proposal> = [];
+
+      for (const input of inputs) {
+        const now = yield* Clock.currentTimeMillis;
+
+        const [earlier] = yield* selectProposals(
+          sql`repo = ${repo} AND lower(title) = lower(${input.title})
+            AND state IN ('waiting', 'later', 'dropped')`,
+          1,
+        );
+
+        if (earlier?.state === "dropped") continue;
+
+        const fields = {
+          source: input.source ?? null,
+          why: input.why,
+          how: input.how,
+          tradeOffs: input.tradeOffs ?? null,
+          patch: input.patch ?? null,
+          base: input.base ?? null,
+          mode,
+        };
+
+        const id = earlier?.id ?? (yield* random.ulid);
+
+        yield* earlier === undefined
+          ? sql`
+              INSERT INTO proposals ${sql.insert({
+                id,
+                repo,
+                title: input.title,
+                ...fields,
+                state: "waiting",
+                at: now,
+              })}
+            `
+          : sql`
+              UPDATE proposals SET
+                source = ${fields.source}, why = ${fields.why},
+                how = ${fields.how}, trade_offs = ${fields.tradeOffs},
+                patch = ${fields.patch}, base = ${fields.base},
+                mode = ${mode}, state = 'waiting', until = NULL, at = ${now}
+              WHERE id = ${id}
+            `;
+
+        kept.push(yield* proposal(id).pipe(Effect.orDie));
+      }
+
+      return kept;
+    }, Effect.mapError(storeError));
+
+    const proposals = Effect.fn("Store.proposals")(function* () {
+      yield* reviveLater;
+
+      const open = yield* selectProposals(
+        sql`state IN ('waiting', 'later', 'building', 'applying')`,
+      );
+
+      const decided = yield* selectProposals(
+        sql`state NOT IN ('waiting', 'later', 'building', 'applying')`,
+        100,
+      );
+
+      return [...open, ...decided];
+    }, Effect.mapError(storeError));
+
+    const updateProposal = Effect.fn("Store.updateProposal")(
+      function* (
+        id: string,
+        update: Api.ProposalUpdate & { readonly until?: number | null },
+      ) {
+        const before = yield* proposal(id);
+
+        yield* sql`
+          UPDATE proposals SET
+            state = ${update.state ?? before.state},
+            title = ${update.title ?? before.title},
+            why = ${update.why ?? before.why},
+            how = ${update.how ?? before.how},
+            trade_offs = ${update.tradeOffs === undefined ? before.tradeOffs : update.tradeOffs},
+            commit_sha = ${update.commit === undefined ? before.commit : update.commit},
+            note = ${update.note === undefined ? before.note : update.note},
+            session = ${update.session === undefined ? before.session : update.session},
+            until = ${update.until === undefined ? before.until : update.until},
+            at = ${yield* Clock.currentTimeMillis}
+          WHERE id = ${id}
+        `;
+
+        return yield* proposal(id);
+      },
+      Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
+    );
+
     const recordContext = Effect.fn("Store.recordContext")(
       function* (context: Api.AttentionContext) {
         const now = yield* Clock.currentTimeMillis;
@@ -7273,6 +7455,10 @@ export class Store extends Context.Service<
       pendFullReviews,
       queueSourceReviews,
       settleSourceReview,
+      putProposals: announce(touches("inbox"), putProposals),
+      proposals,
+      proposal,
+      updateProposal: announce(touches("inbox"), updateProposal),
       recordContext: announce(touches("attention"), recordContext),
       cancel: announce(touchesRun("runs"), cancel),
       settleRemovedJobs: announce(

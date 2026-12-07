@@ -2,10 +2,11 @@
  * The source-review job: an agent reads a repository's changed sources
  * against it, with what each source says to look for. It sends what it
  * learned to the wiki, keeps the repository's source list in `tooling.yml`
- * current, which lands on its own, and proposes what the repository should
- * change, which waits for you.
+ * current, which lands on its own unless the repository holds everything,
+ * and proposes what the repository should change, which waits for you as
+ * its `proposals:` mode says.
  */
-import { Catalogue, type Domain } from "@upkeep/api";
+import { type Api, Catalogue, type Domain } from "@upkeep/api";
 import { Effect, FileSystem, Path, Schema } from "effect";
 import { reason } from "../Failure";
 import { listed, pushed, Reporter, summary, trackedRepos } from "../Reporter";
@@ -131,29 +132,8 @@ export const proposalsIn = Effect.fnUntraced(function* (said: string | null) {
   );
 });
 
-/**
- * What happens to the proposals a review made. Until proposals are held for
- * you, they're logged on the run.
- */
-export type Propose = (
-  repo: string,
-  proposals: ReadonlyArray<Proposal>,
-  context: { readonly session: string; readonly directory: string },
-) => Effect.Effect<void, unknown, Reporter | RunLog.RunLog>;
-
-const logProposals: Propose = (repo, proposals) =>
-  Effect.forEach(
-    proposals,
-    (proposal) =>
-      RunLog.warn(`${repo}: would propose ${proposal.title}: ${proposal.why}`),
-    { discard: true },
-  );
-
 /** Review one repository against its pending sources. */
-export const reviewRepository = Effect.fnUntraced(function* (
-  repo: string,
-  propose: Propose,
-) {
+export const reviewRepository = Effect.fnUntraced(function* (repo: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const reporter = yield* Reporter;
@@ -169,7 +149,11 @@ export const reviewRepository = Effect.fnUntraced(function* (
   const prepared = yield* prepare(repo, "source", `${Date.now().toString(36)}`);
 
   const file = path.join(prepared.directory, toolingFile);
-  const { sources } = yield* decode(yield* fs.readFileString(file));
+
+  const { sources, proposals: mode } = yield* decode(
+    yield* fs.readFileString(file),
+  );
+
   const names = new Set(pending.map((state) => state.source));
   const due = sources.filter((source) => names.has(source.name));
 
@@ -245,6 +229,8 @@ export const reviewRepository = Effect.fnUntraced(function* (
       `${repo}: left out the agent's changes to ${changed.join(", ")}: only ${toolingFile} lands on its own`,
     );
 
+  const held: Array<Api.ProposalInput> = [];
+
   if (ownList && listDecodes) {
     const subject = `Update the sources ${repo.split("/").at(-1) ?? repo} follows`;
 
@@ -255,18 +241,47 @@ export const reviewRepository = Effect.fnUntraced(function* (
       prepared.options,
     );
 
-    const sha = yield* push(repo, prepared.branch, prepared.options);
+    // A repository that holds everything holds its source list's updates too
+    if (mode === "always-held") {
+      const patch = yield* run(
+        "git",
+        ["format-patch", "--stdout", `${prepared.base}..HEAD`],
+        prepared.options,
+      );
 
-    yield* pushed(repo, sha, subject);
-    yield* RunLog.info(`${repo}: pushed ${sha.slice(0, 7)}, ${subject}`);
+      held.push({
+        title: subject,
+        why: `The review of ${due.map((source) => source.name).join(", ")} changed the sources ${repo} follows, or what it looks for in them.`,
+        how: `Apply the held patch to ${toolingFile}.`,
+        patch,
+        base: prepared.base,
+      });
+    } else {
+      const sha = yield* push(repo, prepared.branch, prepared.options);
+
+      yield* pushed(repo, sha, subject);
+      yield* RunLog.info(`${repo}: pushed ${sha.slice(0, 7)}, ${subject}`);
+    }
   }
 
-  const proposals = yield* proposalsIn(said);
+  const proposals = [
+    ...held,
+    ...(yield* proposalsIn(said)).map((proposal): Api.ProposalInput => ({
+      title: proposal.title,
+      why: proposal.why,
+      how: proposal.how,
+      tradeOffs: proposal.tradeOffs ?? null,
+      source: proposal.source ?? null,
+    })),
+  ];
 
-  yield* propose(repo, proposals, {
-    session,
-    directory: prepared.directory,
-  });
+  if (proposals.length > 0) {
+    const kept = yield* reporter.putProposals(repo, mode, proposals);
+
+    yield* RunLog.info(
+      `${repo}: proposed ${kept.map((each) => each.title).join("; ")}${kept.length < proposals.length ? `, leaving out ${proposals.length - kept.length} dropped before` : ""}`,
+    );
+  }
 
   yield* reporter.settleSourceReview(repo, [...names]);
   yield* Worktrees.discard(prepared.directory);
@@ -275,16 +290,14 @@ export const reviewRepository = Effect.fnUntraced(function* (
 });
 
 /** Review each repository in the run's scope that has a pending source. */
-export const sourceReview = Effect.fnUntraced(function* (
-  propose: Propose = logProposals,
-) {
+export const sourceReview = Effect.fnUntraced(function* () {
   const repos = yield* trackedRepos(Catalogue.sources.id);
   const reviewed: Array<string> = [];
   const proposed: Array<string> = [];
   const failed: Array<string> = [];
 
   for (const repo of repos)
-    yield* reviewRepository(repo, propose).pipe(
+    yield* reviewRepository(repo).pipe(
       Effect.tap((outcome) =>
         Effect.sync(() => {
           if (outcome === "reviewed") reviewed.push(repo);

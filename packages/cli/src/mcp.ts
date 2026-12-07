@@ -370,6 +370,31 @@ const WikiEntries = Tool.make("wiki_entries", {
   failureMode: "return",
 }).annotate(Tool.Readonly, true);
 
+const Proposals = Tool.make("proposals", {
+  description:
+    "What source reviews proposed each repository should change: those `waiting` for the person's answer or put off (`later`, until `until`), then the latest decided. Each is a decision write-up (`why`, `how`, `tradeOffs`), with a `patch` when it's held as one.",
+  success: Schema.Struct({ proposals: Schema.Array(Domain.Proposal) }),
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const ProposalAnswer = Tool.make("proposal_answer", {
+  description:
+    "Answer a waiting proposal for the person, only when they've said what to do: `approve` builds it, or lands its patch; `revise` has an agent rewrite it with `note`; `drop` ends it for good; `later` puts it off for `days` (90 by default). Every answer but revise goes into the wiki's decisions with `note` as why.",
+  parameters: Schema.Struct({
+    proposal: Schema.String,
+    answer: Schema.Literals(["approve", "revise", "drop", "later"]),
+    note: Schema.optionalKey(Schema.String),
+    days: Schema.optionalKey(Schema.Int),
+  }),
+  success: Domain.Proposal,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false);
+
 /** Every operation an agent can call, shared by MCP and Code Mode. */
 export const Tools = Toolkit.make(
   Status,
@@ -399,6 +424,8 @@ export const Tools = Toolkit.make(
   NoteKeep,
   WikiAdd,
   WikiEntries,
+  Proposals,
+  ProposalAnswer,
 );
 
 /** A repository's path parameters from `owner/name`. */
@@ -749,6 +776,28 @@ export const toolsLayer = Tools.toLayer(
               }),
             );
           }),
+        ),
+      proposals: () =>
+        onServer(
+          Client.use((client) =>
+            client.proposals
+              .list()
+              .pipe(Effect.map((proposals) => ({ proposals }))),
+          ),
+        ),
+      proposal_answer: ({
+        proposal,
+        ...payload
+      }: {
+        readonly proposal: string;
+        readonly answer: "approve" | "revise" | "drop" | "later";
+        readonly note?: string;
+        readonly days?: number;
+      }) =>
+        onServer(
+          Client.use((client) =>
+            client.proposals.answer({ params: { id: proposal }, payload }),
+          ),
         ),
       wiki_entries: () =>
         onServer(

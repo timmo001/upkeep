@@ -1595,6 +1595,47 @@ test("a source is pending on first sight and when it moves, until reviewed", () 
     }),
   ));
 
+test("a dropped proposal isn't raised again, and one put off comes back when due", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const repo = "timmo001/groundwork";
+
+      const propose = (title: string) =>
+        store.putProposals(repo, "held", [
+          { title, why: "WCAG 2.2 added it", how: "Raise the minimum" },
+        ]);
+
+      const states = Effect.map(store.proposals(), (all) =>
+        all
+          .map((each) => [each.title, each.state])
+          .toSorted((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      );
+
+      const [target] = yield* propose("Larger targets");
+      const [motion] = yield* propose("Shorter motion");
+
+      // The same title again updates the waiting one rather than adding one
+      yield* propose("Larger targets");
+      expect(yield* states).toEqual([
+        ["Larger targets", "waiting"],
+        ["Shorter motion", "waiting"],
+      ]);
+
+      yield* store.updateProposal(target?.id ?? "", { state: "dropped" });
+      expect(yield* propose("Larger targets")).toEqual([]);
+
+      yield* store.updateProposal(motion?.id ?? "", {
+        state: "later",
+        until: 1,
+      });
+      expect(yield* states).toEqual([
+        ["Larger targets", "dropped"],
+        ["Shorter motion", "waiting"],
+      ]);
+    }),
+  ));
+
 test("source reviews are queued up to the day's allowance, oldest first", () =>
   run(
     Effect.gen(function* () {
