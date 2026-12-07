@@ -45,7 +45,10 @@ is expected.
 ## Release
 
 Release when a change should reach the Home Assistant app or mise-installed
-workers. Releases are part of this repository's rollout and need no go-ahead.
+workers, and always when it raises `protocol` in `packages/api/src/Api.ts`:
+the server refuses workers older than itself, and a mise-installed worker's
+self-update finds nothing newer until a release, so it takes no runs at all.
+Releases are part of this repository's rollout and need no go-ahead.
 
 1. Set `version` in `home-assistant/app/config.yaml`. The Release workflow
    fails unless the tag matches it exactly, with no `v`.

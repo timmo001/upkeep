@@ -149,7 +149,8 @@ export class RepoNotScopable extends Schema.TaggedError<RepoNotScopable>()(
  * The version of what a worker has to read from the server. Bump it whenever
  * a run gains a value an older worker can't decode, such as a new trigger, so
  * the server refuses older workers before handing them a run rather than
- * leaving it stranded until the lost-run sweep.
+ * leaving it stranded until the lost-run sweep. Release in the same rollout
+ * as a bump: workers installed from releases can only catch up through one.
  */
 export const protocol = 9;
 

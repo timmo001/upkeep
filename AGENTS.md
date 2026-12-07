@@ -54,8 +54,12 @@ Plannotator review. Once `mise run check` passes for a change:
    server picked it up, forcing its update when it hasn't, as the
    `upkeep-release` skill says. A push to main is what updates it, not a
    release.
-3. When the change has an issue, tick it off there, with a link to the commit.
-4. Report what landed and anything flagged.
+3. When the change raises `protocol` in `packages/api/src/Api.ts`, release
+   in the same rollout, as the `upkeep-release` skill says. The server refuses
+   older workers, and those installed from releases through mise can only
+   catch up through a new one.
+4. When the change has an issue, tick it off there, with a link to the commit.
+5. Report what landed and anything flagged.
 
 ## Notifications
 
