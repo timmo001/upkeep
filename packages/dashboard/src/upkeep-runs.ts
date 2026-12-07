@@ -56,6 +56,7 @@ import {
   externalLink,
   fillWindow,
   jobName,
+  Kept,
   repoLink,
   shared,
   stateBadge,
@@ -995,8 +996,8 @@ export class UpkeepRuns extends LitElement {
       empty-label="No runs match the filters"
       .more=${more}
       @more=${() => this.#loadOlder(all, states)}
-      .columns=${this.#columns(list, offlineRun)}
-      .rows=${this.#rows(list)}
+      .columns=${this.#keptColumns(list, offlineRun)}
+      .rows=${this.#rowsKept.of(JSON.stringify(list), () => this.#rows(list))}
     >
       ${this.#toolbar(filters, all.filter(offlineRun).length)}
     </gw-table>`;
@@ -1013,9 +1014,38 @@ export class UpkeepRuns extends LitElement {
       row-key="id"
       search-label="Search runs"
       empty-label=${`No ${stateLabel(state).toLowerCase()} runs`}
-      .columns=${this.#columns(list, () => false)}
-      .rows=${this.#rows(list)}
+      .columns=${this.#keptColumns(list, () => false)}
+      .rows=${this.#rowsKept.of(JSON.stringify(list), () => this.#rows(list))}
     ></gw-table>`;
+  }
+
+  readonly #columnsKept = new Kept<TableColumn[]>();
+
+  readonly #rowsKept = new Kept<TableRow[]>();
+
+  /**
+   * The columns, the same ones while what they draw is, so a redraw for
+   * anything else leaves the rows be. The times they show move on once a
+   * minute, when the page next redraws.
+   */
+  #keptColumns(
+    list: ReadonlyArray<Domain.Run>,
+    waitsOffline: (run: Domain.Run) => boolean,
+  ) {
+    const from = {
+      list,
+      job: this.job,
+      tracked: [...trackedOf(this.#repos.value)],
+      offline: list.flatMap((run) => (waitsOffline(run) ? [run.id] : [])),
+      lanes: list.flatMap((run) =>
+        run.state === "queued" ? [this.#laneOf(run.job)] : [],
+      ),
+      minute: Math.floor(Date.now() / 60_000),
+    };
+
+    return this.#columnsKept.of(JSON.stringify(from), () =>
+      this.#columns(list, waitsOffline),
+    );
   }
 
   /** The table's rows, by the values its sort and search go by. */

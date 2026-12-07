@@ -252,6 +252,30 @@ class FillWindow extends AsyncDirective {
 
 export const fillWindow = directive(FillWindow);
 
+/**
+ * A value kept while what it's made from is the same. A `gw-table` given new
+ * `rows` or `columns` draws every row again, which flickers and resets the
+ * rows' heights as it scrolls, so a page redrawn for something the table
+ * doesn't show, such as a worker checking in, hands it the same ones.
+ */
+export class Kept<A> {
+  #digest: string | undefined;
+  #value: { readonly value: A } | undefined;
+
+  /**
+   * The value kept, or one made again when `digest`, what it's made from as
+   * JSON, has changed.
+   */
+  of(digest: string, make: () => A): A {
+    if (this.#value === undefined || digest !== this.#digest) {
+      this.#digest = digest;
+      this.#value = { value: make() };
+    }
+
+    return this.#value.value;
+  }
+}
+
 /** A Phosphor icon, from one of `icons.ts`'s paths. */
 export const icon = (path: string) =>
   html`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
