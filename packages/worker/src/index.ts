@@ -20,6 +20,8 @@ export { Lookups } from "./deps/Datasources";
 
 export { openSession } from "./jobs/launch";
 
+export { tellFailure } from "./Notify";
+
 export { selfUpdate } from "./jobs/machine";
 
 export * as Outages from "./Outages";

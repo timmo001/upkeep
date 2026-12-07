@@ -8,7 +8,16 @@
  * setting and Remove, which stays until you answer it here or elsewhere.
  */
 import { Client, Domain } from "@upkeep/api";
-import { Clock, Config, Effect, FiberMap, Option, Ref, Schema } from "effect";
+import {
+  Cause,
+  Clock,
+  Config,
+  Effect,
+  FiberMap,
+  Option,
+  Ref,
+  Schema,
+} from "effect";
 import { reason } from "./Failure";
 import { run } from "./jobs/bump";
 import * as Settings from "./settings";
@@ -86,6 +95,34 @@ export const fill = (
       .replaceAll("{title}", item.title)
       .replaceAll("{url}", `${dashboard.replace(/\/+$/, "")}/${item.path}`),
   );
+
+/**
+ * Tell you through `notify.command` why `what` failed, for a command whose
+ * terminal nobody sees, such as `upkeep open` run for an `upkeep://` link.
+ * It points at the dashboard's `path`. Without `notify` nothing is said.
+ */
+export const tellFailure = Effect.fnUntraced(
+  function* (what: string, cause: Cause.Cause<unknown>, path: string) {
+    const notify = (yield* Settings.load()).notify;
+
+    if (notify === undefined || Cause.hasInterruptsOnly(cause)) return;
+
+    const dashboard =
+      notify.dashboard ??
+      (yield* Config.String("UPKEEP_SERVER").pipe(Config.withDefault("")));
+
+    const title = `${what}: ${reason(cause)}`;
+
+    const [program = "", ...args] = fill(
+      notify.command,
+      { key: title, title, path },
+      dashboard,
+    );
+
+    yield* run(program, args, { cwd: process.cwd(), trusted: "" });
+  },
+  (effect) => Effect.ignoreCause(effect),
+);
 
 /** A button on a question, as the ask command gets it. */
 export interface Action {

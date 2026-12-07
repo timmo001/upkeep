@@ -11,6 +11,7 @@ import {
   RunLog,
   selfUpdate,
   ShepherdPullRequests,
+  tellFailure,
   Worker,
 } from "@upkeep/worker";
 import {
@@ -2311,36 +2312,49 @@ const open = Command.make(
     ),
     server: Flag.optional(server),
   },
-  Effect.fn("open")(function* (input) {
-    const session = sessionOf(input.target);
+  Effect.fn("open")(
+    function* (input) {
+      const session = sessionOf(input.target);
 
-    if (session === null) {
-      return yield* new UsageError({
-        message: `${input.target} isn't an upkeep://open/<session> link`,
-      });
-    }
+      if (session === null) {
+        return yield* new UsageError({
+          message: `${input.target} isn't an upkeep://open/<session> link`,
+        });
+      }
 
-    const lookup = (id: string) =>
-      Option.match(input.server, {
-        onNone: () => Effect.succeed(null),
-        onSome: (url) =>
-          Effect.gen(function* () {
-            const client = yield* Client;
+      const lookup = (id: string) =>
+        Option.match(input.server, {
+          onNone: () => Effect.succeed(null),
+          onSome: (url) =>
+            Effect.gen(function* () {
+              const client = yield* Client;
 
-            return yield* client.sessions
-              .get({ params: { id } })
-              .pipe(
-                Effect.catchTag("SessionNotFound", () => Effect.succeed(null)),
-              );
-          }).pipe(Effect.provide(adminClient(url))),
-      });
+              return yield* client.sessions
+                .get({ params: { id } })
+                .pipe(
+                  Effect.catchTag("SessionNotFound", () =>
+                    Effect.succeed(null),
+                  ),
+                );
+            }).pipe(Effect.provide(adminClient(url))),
+        });
 
-    const directory = yield* openSession(session, lookup).pipe(
-      Effect.provide(RunLog.RunLog.console),
-    );
+      const directory = yield* openSession(session, lookup).pipe(
+        Effect.provide(RunLog.RunLog.console),
+      );
 
-    yield* Console.log(`Opened session ${session.session} in ${directory}`);
-  }),
+      yield* Console.log(`Opened session ${session.session} in ${directory}`);
+    },
+    // A link runs it with no terminal to show a failure in, so it's told instead
+    (effect, input) =>
+      input.target.startsWith("upkeep:")
+        ? effect.pipe(
+            Effect.tapCause((cause) =>
+              tellFailure("Couldn't open the session", cause, "attention"),
+            ),
+          )
+        : effect,
+  ),
 ).pipe(
   Command.withDescription(
     "Open an agent's OpenCode session here through attention.resume, importing it from the server when it ran elsewhere",
