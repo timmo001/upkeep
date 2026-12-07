@@ -405,6 +405,46 @@ export const startAgent = UpkeepApi.runtime.fn(
     ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
 );
 
+/** Show a run's page, as the app's own links do. */
+const showRun = (run: Domain.Run) =>
+  Effect.sync(() => {
+    history.pushState(
+      null,
+      "",
+      new URL(runHref(run.id), document.baseURI).href,
+    );
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+
+/**
+ * Ask for a change across the repositories given: with a worker, an agent
+ * you steer opens there in Herdr; without, the change job's agent makes it
+ * on any worker. Then show its run.
+ */
+export const requestChange = UpkeepApi.runtime.fn(
+  ({
+    worker,
+    repos,
+    prompt,
+  }: {
+    readonly worker: string | null;
+    readonly repos: ReadonlyArray<string>;
+    readonly prompt: string;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.attention.command({
+        payload:
+          worker === null
+            ? { kind: "change", repos, prompt }
+            : { kind: "change-agent", worker, repos, prompt },
+      }),
+    ).pipe(
+      asDefects,
+      Effect.tap(showRun),
+      Effect.ensuring(Reactivity.invalidate(runsKey)),
+    ),
+);
+
 /**
  * Open an agent's OpenCode session on the worker given: in the directory it
  * worked in, or one the worker imports it into.

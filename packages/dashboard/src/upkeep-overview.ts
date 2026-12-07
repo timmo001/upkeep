@@ -2,7 +2,7 @@
  * `upkeep-overview`: the Jobs page. Every job, grouped by the lane it runs
  * in, with its latest run (and latest batch, for a job that fans out), a
  * button to run it (unless it runs on releases,
- * which need one given) and, for a parked job, why and
+ * which need one given; Change asks what to change and where) and, for a parked job, why and
  * a button to unpark it, and a switch to pause or resume one that starts by
  * itself; then each
  * worker's agents, with their roles, models and what they're for, the notes
@@ -13,7 +13,7 @@ import type {
   TableColumn,
   TableRow,
 } from "@timmo001/groundwork-ui/gw-table.ts";
-import type { Domain } from "@upkeep/api";
+import { Catalogue, type Domain } from "@upkeep/api";
 import cronstrue from "cronstrue";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement } from "lit";
@@ -45,6 +45,7 @@ import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/gw-section.ts";
 import "@timmo001/groundwork-ui/define/gw-table.ts";
 import "./upkeep-backups.ts";
+import "./upkeep-change.ts";
 import "./upkeep-notes.ts";
 
 /** Each lane's heading: a lane runs one run at a time, so a job waits only behind its own lane. */
@@ -97,16 +98,19 @@ export const batchSummary = (batch: Domain.BatchProgress) => {
 
 export const jobActions = (job: Domain.JobStatus) => html`
   ${
-    // A job that runs on releases needs one, which the button can't give
+    // A job that runs on releases needs one, which the button can't give, and
+    // a change needs what to change and where, which Change asks for
     job.onRelease
       ? null
-      : html`<gw-button
-          size="small"
-          appearance="filled"
-          icon=${phPlay}
-          @click=${() => registry.set(runJob, job.id)}
-          >Run</gw-button
-        >`
+      : job.id === Catalogue.change.id
+        ? html`<upkeep-change size="small"></upkeep-change>`
+        : html`<gw-button
+            size="small"
+            appearance="filled"
+            icon=${phPlay}
+            @click=${() => registry.set(runJob, job.id)}
+            >Run</gw-button
+          >`
   }
   ${
     job.parked === null

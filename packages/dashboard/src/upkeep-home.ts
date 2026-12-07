@@ -1,8 +1,9 @@
 /**
  * `upkeep-home`: the Home page, where the dashboard opens. Its header says
- * Upkeep's one status, as the bar and `upkeep status` do; under it the other
- * pages are tiles in sections: what needs you, the repositories, what's going
- * on, and what's known from outside sources. Each tile is a link to its page
+ * Upkeep's one status, as the bar and `upkeep status` do, with Change to ask
+ * for a change; under it the other pages are tiles in sections: what needs
+ * you, the repositories, what's going on, and what's known from outside
+ * sources. Each tile is a link to its page
  * with the page's icon and description from the command menu, and badges for
  * where it stands, with the same counts as the nav's badges, or one saying
  * there's nothing when there isn't. What's going on opens with the runs going
@@ -74,6 +75,7 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-catch-up.ts";
+import "./upkeep-change.ts";
 import "./upkeep-runs.ts";
 
 /** A day, for what happened lately. */
@@ -677,7 +679,9 @@ export class UpkeepHome extends LitElement {
         heading="Home"
         icon=${phSquaresFour}
         description=${this.#statusLine()}
-      ></gw-page-header>
+      >
+        <upkeep-change slot="actions"></upkeep-change>
+      </gw-page-header>
       ${sections.map(({ id, heading }) =>
         this.#section(
           heading,

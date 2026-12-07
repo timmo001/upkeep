@@ -1,6 +1,6 @@
 /**
- * `upkeep-repo`: one tracked repository's page. Its name, a way to rename
- * it, its GitHub link, the jobs it's opted into, its notes for agents, and
+ * `upkeep-repo`: one tracked repository's page. Its name, Change to ask for
+ * a change starting from it, a way to rename it, its GitHub link, the jobs it's opted into, its notes for agents, and
  * a link to the Activity page narrowed to it, for what changed in it.
  */
 import "@timmo001/groundwork-ui/define/gw-input.ts";
@@ -27,6 +27,7 @@ import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
+import "./upkeep-change.ts";
 import "./upkeep-notes.ts";
 
 export class UpkeepRepo extends LitElement {
@@ -160,6 +161,10 @@ export class UpkeepRepo extends LitElement {
             found === undefined ? `${this.repo}, not tracked` : this.repo
           }
         >
+          <upkeep-change
+            slot="actions"
+            .repos=${[found?.repo ?? this.repo]}
+          ></upkeep-change>
           ${found === undefined ? nothing : this.#renameButton(found)}
           <gw-button
             slot="actions"

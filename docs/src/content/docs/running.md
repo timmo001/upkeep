@@ -916,6 +916,20 @@ The same change can be asked for through the API, as the `change` command:
 `POST /api/attention/commands` with `{ "kind": "change", "repos": [...],
 "prompt": "..." }`.
 
+On the dashboard, Change sits in the header of Home, Repositories and each
+repository's page, and on the Change job in place of its Run button. It asks
+for the repositories, from a searchable picker that takes several, with a
+repository's own page picked already, and the prompt. Its menu says where
+the change is made: On any worker runs the `change` job as above, and In
+Herdr on a machine, offered for each worker that's up with
+`attention.launch`, the one the dashboard is open on first, opens an agent
+there for you to steer instead. That's the `change-agent` command,
+`{ "kind": "change-agent", "worker": "...", "repos": [...], "prompt": "..." }`:
+the worker opens its `attention.launch` in its checkout of the first
+repository, found or cloned as for an agent from the Attention page, with a
+brief of your prompt and where each of the others is checked out there.
+Either way, the dashboard then shows the run.
+
 ## Assist
 
 ```bash

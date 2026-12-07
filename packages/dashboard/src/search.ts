@@ -9,7 +9,7 @@
  */
 import type { CommandChip } from "@timmo001/groundwork-ui/gw-command-menu.ts";
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
-import { Domain } from "@upkeep/api";
+import { Catalogue, Domain } from "@upkeep/api";
 import { Match } from "effect";
 import {
   activityHref,
@@ -755,16 +755,22 @@ const actions = (
       const weight = weigh("jobs", { job: job.id }) * actionWeight;
 
       return [
-        entry(
-          "actions",
-          {
-            value: `act:run:${job.id}`,
-            label: `Run ${job.name} now`,
-            icon: phPlay,
-            keywords: [job.id, "start, trigger, queue a run"],
-          },
-          weight,
-        ),
+        // A run of the change job without what to change does nothing; the
+        // Change button asks for it
+        ...(job.id === Catalogue.change.id
+          ? []
+          : [
+              entry(
+                "actions",
+                {
+                  value: `act:run:${job.id}`,
+                  label: `Run ${job.name} now`,
+                  icon: phPlay,
+                  keywords: [job.id, "start, trigger, queue a run"],
+                },
+                weight,
+              ),
+            ]),
         job.paused === null
           ? entry(
               "actions",
