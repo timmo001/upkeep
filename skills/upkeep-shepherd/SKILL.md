@@ -7,11 +7,14 @@ description: Drive Upkeep's Shepherd, which looks after pull requests once they'
 
 Shepherd is the part of Upkeep that looks after a pull request once it's pushed. It notices failed checks, reviews, review threads, comments and conflicts, then fixes them on a worker, in the pull request's own worktree and a copy of the session it was pushed from. Routine fixes are pushed straight away; bigger ones wait for the author. It reports each fix in the Plannotator Inbox thread the push came from, and replies and resolves threads on GitHub once a fix lands. It never merges by itself.
 
+Shepherd works as the user: its commits are authored as them and its pushes are their own changes. Never describe them as someone else's work, or as Shepherd's rather than the user's.
+
 Prefer the `upkeep` Code Mode namespace, then `upkeep shepherd` on the command line. The dashboard's **Shepherd** page shows the same, with buttons for all of it.
 
 ## Pull requests it looks after
 
 - `dot git commit --push` hands the pushed branch's pull request to Shepherd, or the branch until its pull request opens, with this session. `--no-shepherd` skips it. So after a push, don't start watching the pull request's CI or reviews yourself, and don't fix what comes in: Shepherd does.
+- So the remote branch can move under you. When a push is rejected because it has new commits, fetch it and keep them: put your unpushed commits on top of the remote branch and push again, never force-pushing over it.
 - `upkeep shepherd add <url | owner/name#123 | owner/name:branch>` hands one over by hand; `upkeep shepherd remove <pr>` takes it away.
 - Someone else's pull request starts at Strict and waits until the author picks a setting.
 
