@@ -38,7 +38,7 @@ import {
   shepherdWaiting,
   skillsWaiting,
 } from "./summary.ts";
-import { jobName, shared, time } from "./ui.ts";
+import { shared } from "./ui.ts";
 import {
   activityHref,
   attention,
@@ -51,7 +51,6 @@ import {
   releasesPage,
   repos,
   reposHref,
-  runHref,
   runsHref,
   runsIn,
   runsPage,
@@ -73,6 +72,7 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-catch-up.ts";
+import "./upkeep-runs.ts";
 
 /** A day, for what happened lately. */
 const day = 86_400_000;
@@ -134,14 +134,6 @@ export class UpkeepHome extends LitElement {
         display: flex;
         flex-wrap: wrap;
         gap: var(--gw-space-1);
-      }
-
-      .runs {
-        display: grid;
-        gap: var(--gw-space-2);
-        margin: 0;
-        padding: 0;
-        list-style: none;
       }
     `,
   ];
@@ -564,9 +556,9 @@ export class UpkeepHome extends LitElement {
   }
 
   /**
-   * The runs going now, each linking to its own page, with how many wait in
-   * the queue as the last line, linking to the Runs page, which shows them.
-   * The heading links to the Runs page narrowed to the running ones.
+   * The runs going now, in the Runs page's table, with how many wait in the
+   * queue under it, linking to the Runs page, which shows them. The heading
+   * links to the Runs page narrowed to the running ones.
    */
   #runningCard() {
     const running = this.#running.value;
@@ -597,6 +589,7 @@ export class UpkeepHome extends LitElement {
     const waiting =
       queued === 0 ? "" : `${queued}${queued >= runsPage ? "+" : ""}`;
 
+    // The Runs page's own table, showing only the running runs
     return html`<gw-card
       title-link
       heading="Running"
@@ -609,37 +602,14 @@ export class UpkeepHome extends LitElement {
       }
     >
       ${
-        list.length === 0 && waiting === ""
+        list.length === 0
           ? nothing
-          : html`<ul class="runs">
-              ${list.map(
-                (run) =>
-                  html`<li>
-                    <a href=${runHref(run.id)}>${jobName(run.job)}</a>
-                    <span class="muted"
-                      >${[
-                        run.release === null
-                          ? run.repo
-                          : `${run.release.repo}@${run.release.tag}`,
-                        run.worker === null ? null : `on ${run.worker}`,
-                      ]
-                        .filter((part) => part != null)
-                        .join(" ")}${
-                        run.startedAt === null
-                          ? nothing
-                          : html`, started ${time(run.startedAt)}`
-                      }</span
-                    >
-                  </li>`,
-              )}
-              ${
-                waiting === ""
-                  ? nothing
-                  : html`<li>
-                      <a href=${runsHref}>${waiting} queued</a>
-                    </li>`
-              }
-            </ul>`
+          : html`<upkeep-runs state="running"></upkeep-runs>`
+      }
+      ${
+        waiting === ""
+          ? nothing
+          : html`<a href=${runsHref}>${waiting} queued</a>`
       }
     </gw-card>`;
   }

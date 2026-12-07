@@ -16,7 +16,9 @@
  * those. The filters
  * are kept in the page's query, so a link keeps them; the table's own view
  * state stays in groundwork's shared store.
- * Older runs load a page at a time as the table scrolls to its end.
+ * Older runs load a page at a time as the table scrolls to its end. With
+ * `state`, it shows only the runs of every job in that state, such as the
+ * running ones on Home, in the same table without the filters.
  */
 import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import {
@@ -73,6 +75,7 @@ import {
   runHref,
   runs,
   runsOn,
+  runsIn,
   runsOnKey,
   runsPage,
 } from "./upkeep.ts";
@@ -412,6 +415,7 @@ const datePresets: ReadonlyArray<DatePreset> = [
 export class UpkeepRuns extends LitElement {
   static override properties = {
     job: {},
+    state: {},
   };
 
   static override styles = [
@@ -438,11 +442,18 @@ export class UpkeepRuns extends LitElement {
   /** The job to show the runs of, or every job's when empty. */
   declare job: string;
 
+  /**
+   * One state to show only the runs of every job in, without the filters,
+   * such as the running ones on Home, or none for the whole list.
+   */
+  declare state: Domain.RunState | "";
+
   #sheet: GwSheet | undefined;
 
   constructor() {
     super();
     this.job = "";
+    this.state = "";
   }
 
   /** The day the list is narrowed to, `YYYY-MM-DD`, or every day when empty. */
@@ -457,14 +468,17 @@ export class UpkeepRuns extends LitElement {
     return query().has("open");
   }
 
-  // One day's runs, or only the open failures, come from the server, so a day
-  // long past shows without paging back to it
+  // One state's runs, one day's, or only the open failures, come from the
+  // server, so none is lost under newer runs and a day long past shows
+  // without paging back to it
   readonly #runs = new AtomController(
     this,
     () =>
-      this.#day === "" && !this.#open
-        ? runs(this.job)
-        : runsOn(runsOnKey(this.job, this.#day, this.#open)),
+      this.state !== ""
+        ? runsIn(this.state)
+        : this.#day === "" && !this.#open
+          ? runs(this.job)
+          : runsOn(runsOnKey(this.job, this.#day, this.#open)),
     always,
   );
 
@@ -640,6 +654,8 @@ export class UpkeepRuns extends LitElement {
 
   /** Where the table keeps its own view state, such as its sort. */
   get #storageKey() {
+    if (this.state !== "") return `upkeep.${this.state}-runs.table`;
+
     return this.job === "" ? "upkeep.runs.table" : "upkeep.job-runs.table";
   }
 
@@ -983,6 +999,70 @@ export class UpkeepRuns extends LitElement {
         }),
     );
 
+    // The search always shows, so it doesn't come and go as the filters
+    // narrow the rows
+    return html`<gw-table
+      storage-key=${this.#storageKey}
+      label="Runs"
+      contained
+      ${fillWindow()}
+      row-key="id"
+      search="always"
+      search-label="Search runs"
+      empty-label="No runs match the filters"
+      .more=${more}
+      @more=${() => this.#loadOlder(all, states)}
+      .columns=${this.#columns(list, waitsOffline)}
+      .rows=${this.#rows(list)}
+    >
+      ${this.#toolbar(filters, all.filter(waitsOffline).length)}
+    </gw-table>`;
+  }
+
+  /**
+   * The runs in the one state `state` fixes, in the same table with none of
+   * its filters, for a page such as Home that shows only those.
+   */
+  #fixedTable(state: Domain.RunState, list: ReadonlyArray<Domain.Run>) {
+    return html`<gw-table
+      storage-key=${this.#storageKey}
+      label=${`${stateLabel(state)} runs`}
+      row-key="id"
+      search-label="Search runs"
+      empty-label=${`No ${stateLabel(state).toLowerCase()} runs`}
+      .columns=${this.#columns(list, () => false)}
+      .rows=${this.#rows(list)}
+    ></gw-table>`;
+  }
+
+  /** The table's rows, by the values its sort and search go by. */
+  #rows(list: ReadonlyArray<Domain.Run>): TableRow[] {
+    return list.map((run) => ({
+      id: run.id,
+      state: run.state,
+      job: jobName(run.job),
+      trigger:
+        run.heal === null
+          ? run.trigger
+          : `${run.trigger} ${jobName(run.heal.job)}`,
+      summary: run.summary?.split("\n")[0] ?? "",
+      release:
+        run.release === null
+          ? (run.repo ?? "")
+          : `${run.release.repo}@${run.release.tag}`,
+      worker: run.worker ?? "",
+      queued: run.queuedAt,
+    }));
+  }
+
+  /**
+   * The table's columns, drawing the runs in `list`, with `waitsOffline`
+   * marking the ones queued for a machine that's offline.
+   */
+  #columns(
+    list: ReadonlyArray<Domain.Run>,
+    waitsOffline: (run: Domain.Run) => boolean,
+  ): TableColumn[] {
     const byId = new Map(list.map((run) => [run.id, run]));
 
     // Every column fits its content, holding the widest it has been, but the
@@ -996,7 +1076,7 @@ export class UpkeepRuns extends LitElement {
         return cell(run === undefined ? "" : content(run), size);
       };
 
-    const columns: TableColumn[] = [
+    return [
       {
         id: "state",
         header: "State",
@@ -1087,43 +1167,15 @@ export class UpkeepRuns extends LitElement {
         cell: draw((run) => duration(run), "fit"),
       },
     ];
-
-    // The search always shows, so it doesn't come and go as the filters
-    // narrow the rows
-    return html`<gw-table
-      storage-key=${this.#storageKey}
-      label="Runs"
-      contained
-      ${fillWindow()}
-      row-key="id"
-      search="always"
-      search-label="Search runs"
-      empty-label="No runs match the filters"
-      .more=${more}
-      @more=${() => this.#loadOlder(all, states)}
-      .columns=${columns}
-      .rows=${list.map((run) => ({
-        id: run.id,
-        state: run.state,
-        job: jobName(run.job),
-        trigger:
-          run.heal === null
-            ? run.trigger
-            : `${run.trigger} ${jobName(run.heal.job)}`,
-        summary: run.summary?.split("\n")[0] ?? "",
-        release:
-          run.release === null
-            ? (run.repo ?? "")
-            : `${run.release.repo}@${run.release.tag}`,
-        worker: run.worker ?? "",
-        queued: run.queuedAt,
-      }))}
-    >
-      ${this.#toolbar(filters, all.filter(waitsOffline).length)}
-    </gw-table>`;
   }
 
   override render() {
+    const { state } = this;
+
+    if (state !== "") {
+      return view(this.#runs.value, (list) => this.#fixedTable(state, list));
+    }
+
     return view(this.#runs.value, (latest) => {
       const all = this.#merged(latest);
 
