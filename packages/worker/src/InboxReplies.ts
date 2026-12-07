@@ -1,13 +1,13 @@
 /**
- * Brings heal agents back when you answer them in the Plannotator Inbox. A
- * heal's agent runs headless and ends with its turn, so when it asks you
- * something in the Inbox, your answer finds no live session to wake and
- * waits there. Once a minute the worker reads the Inbox threads of each heal
- * that's left for you and whose session worked on this machine, and when you
- * replied since, it resumes the session in the background in the heal's
- * worktree, telling the agent to read your answer and carry on. A session
- * that's already running, such as one you resumed with Plannotator's own
- * Resume button, is left to read it there.
+ * Brings Upkeep's agents back when you answer them in the Plannotator Inbox.
+ * A heal's, a change's or any other run's agent runs headless and ends with
+ * its turn, so when it asks you something in the Inbox, your answer finds no
+ * live session to wake and waits there. Once a minute the worker reads the
+ * Inbox threads of each run that's left for you and whose session worked on
+ * this machine, and when you replied since, it resumes the session in the
+ * background in the run's worktree, telling the agent to read your answer and
+ * carry on. A session that's already running, such as one you resumed with
+ * Plannotator's own Resume button, is left to read it there.
  */
 import { Client, type Domain } from "@upkeep/api";
 import {
@@ -24,7 +24,7 @@ import { signed } from "./jobs/agent";
 import { run } from "./jobs/bump";
 import * as Settings from "./settings";
 
-/** How far back heals left for you are looked at. */
+/** How far back runs left for you are looked at. */
 const lookBackMillis = 14 * 24 * 60 * 60 * 1000;
 
 /** A session's Inbox threads, as `plannotator inbox call read_thread` lists them. */
@@ -52,29 +52,28 @@ const resumePrompt = (run: string) =>
     `Upkeep shows run ${run} as needing them until it's dismissed. Once the work is done and nothing waits on them any more, dismiss it with Upkeep's \`dismiss\` tool or \`upkeep dismiss ${run}\`, and say so in the thread.`,
   ].join(" ");
 
-/** A heal left for you whose session worked here, in a worktree still here. */
+/** A run left for you whose session worked here, in a worktree still here. */
 const waitingHere = Effect.fnUntraced(function* (
-  heals: ReadonlyArray<Domain.Run>,
+  runs: ReadonlyArray<Domain.Run>,
 ) {
   const fs = yield* FileSystem.FileSystem;
 
-  const candidates = heals.flatMap((heal) =>
-    heal.attention &&
-    heal.finishedAt !== null &&
-    heal.heal?.session !== null &&
-    heal.heal?.session !== undefined &&
-    heal.heal.directory !== null
+  const candidates = runs.flatMap((run) =>
+    run.attention &&
+    run.finishedAt !== null &&
+    run.session !== null &&
+    run.session !== undefined
       ? [
           {
-            run: heal.id,
-            session: heal.heal.session,
-            directory: heal.heal.directory,
+            run: run.id,
+            session: run.session.session,
+            directory: run.session.directory,
           },
         ]
       : [],
   );
 
-  // A session healed twice shows once, with its newest heal
+  // A session left for you twice shows once, with its newest run
   const latest = new Map(
     candidates
       .toReversed()
@@ -135,7 +134,7 @@ export const runningHere = (session: string) =>
 
 /**
  * Your latest reply the session hasn't read, as its message ID, or none.
- * The Inbox files threads by project, found from the heal's worktree.
+ * The Inbox files threads by project, found from the run's worktree.
  */
 export const unreadReply = Effect.fnUntraced(function* (
   session: string,
@@ -169,7 +168,7 @@ export const unreadReply = Effect.fnUntraced(function* (
 });
 
 /**
- * Follow the Inbox for replies to heals left for you, resuming each session
+ * Follow the Inbox for replies to runs left for you, resuming each session
  * once for each reply, until the worker stops.
  */
 export const follow = Effect.gen(function* () {
@@ -189,7 +188,7 @@ export const follow = Effect.gen(function* () {
     const minutes = settings.sessionMinutes ?? 30;
 
     yield* Effect.logInfo(
-      `You replied in the Inbox to heal ${waiting.run}: resuming session ${waiting.session} in ${waiting.directory}`,
+      `You replied in the Inbox to run ${waiting.run}: resuming session ${waiting.session} in ${waiting.directory}`,
     );
 
     const options = { cwd: waiting.directory, trusted: "" };
@@ -234,11 +233,11 @@ export const follow = Effect.gen(function* () {
   const check = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
 
-    const heals = yield* client.work.heals({
+    const runs = yield* client.work.leftForYou({
       query: { since: now - lookBackMillis },
     });
 
-    for (const waiting of yield* waitingHere(heals)) {
+    for (const waiting of yield* waitingHere(runs)) {
       if ((yield* Ref.get(running)).has(waiting.session)) continue;
 
       const reply = yield* unreadReply(waiting.session, waiting.directory).pipe(
@@ -276,7 +275,10 @@ export const follow = Effect.gen(function* () {
     }
   }).pipe(
     Effect.catchCause((cause) =>
-      Effect.logDebug("Couldn't check the Inbox for replies to heals", cause),
+      Effect.logDebug(
+        "Couldn't check the Inbox for replies to runs left for you",
+        cause,
+      ),
     ),
   );
 

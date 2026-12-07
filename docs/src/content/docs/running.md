@@ -787,7 +787,7 @@ then four. When GitHub's API isn't answering, it waits for it first, for up to
 on `gh` too, it looks like a GitHub outage, so the job is queued again instead
 of left for you.
 
-A heal's run page, and a change's, shows its session as the
+The page of any run with an agent's session shows it as the
 `opencode2 --session` command that resumes it, with a button to copy it, the
 worker and folder to run it in, and **Resume in Herdr**, which
 opens it in the checkout the agent worked in, through a worker's
@@ -805,15 +805,18 @@ Inbox, then end its turn. The agent gets ten minutes to send it. It's also
 told the heal's run ID, and dismisses the run once the work is done and
 nothing waits on you.
 
-A heal's agent runs headless, so its session has ended by the time you answer
-it in the Inbox, whether it asked there by itself or through **Ask me in the
-Inbox**. Once a minute, each worker reads the Inbox threads of the heals left
-for you whose worktree is on its machine, with
+Every agent Upkeep starts (a heal, a change, a skill change, a branch rebase,
+a source review, a proposal or a wiki filing) keeps its session on its run.
+It runs headless, so its session has ended by the time you answer it in the
+Inbox, whether it asked there by itself or through **Ask me in the Inbox**.
+Once a minute, each worker reads the Inbox threads of the runs from the last
+two weeks left for you whose worktree is on its machine, with
 `plannotator inbox call --session <session> read_thread`. When you've replied
 since, even in a thread you've since archived, it resumes the session in the background in that worktree, with
 `opencode run --auto` and the heal's `sessionMinutes`, telling the agent to
 read your reply, carry on, answer you in the same thread and dismiss the run
-once nothing waits on you. Each reply resumes the session once.
+once nothing waits on you. Each reply resumes the session once. A branch drift
+run that leaves several branches for you keeps the last one's session.
 
 Every agent Upkeep runs that may write in the Inbox (heals, changes, skill
 changes, branch drift, Needs you threads, and sessions resumed for your

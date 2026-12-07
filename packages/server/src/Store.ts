@@ -2441,6 +2441,13 @@ export class Store extends Context.Service<
     /** Every heal queued since `since`, newest first. */
     heals(since: number): Effect.Effect<ReadonlyArray<Domain.Run>, StoreError>;
     /**
+     * Every finished run queued since `since` that left something for a
+     * person and kept an agent's session, newest first.
+     */
+    leftForYou(
+      since: number,
+    ): Effect.Effect<ReadonlyArray<Domain.Run>, StoreError>;
+    /**
      * The last `limit` finished heals of a job's runs for one target before
      * the heal `id`, newest first.
      */
@@ -4072,6 +4079,16 @@ export class Store extends Context.Service<
       return yield* selectRuns(sql`
         SELECT * FROM runs
         WHERE heal_of IS NOT NULL AND queued_at >= ${since}
+        ORDER BY queued_at DESC, id DESC
+      `);
+    }, Effect.mapError(storeError));
+
+    const leftForYou = Effect.fn("Store.leftForYou")(function* (since: number) {
+      return yield* selectRuns(sql`
+        SELECT * FROM runs
+        WHERE attention = 1 AND finished_at IS NOT NULL
+          AND heal_session IS NOT NULL AND heal_directory IS NOT NULL
+          AND queued_at >= ${since}
         ORDER BY queued_at DESC, id DESC
       `);
     }, Effect.mapError(storeError));
@@ -7508,6 +7525,7 @@ export class Store extends Context.Service<
       activity,
       healsSince,
       heals,
+      leftForYou,
       earlierHeals,
       park: announce(touches("runs"), park),
       unpark: announce(touches("runs"), unpark),

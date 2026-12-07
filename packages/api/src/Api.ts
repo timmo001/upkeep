@@ -1524,6 +1524,15 @@ export class WorkGroup extends HttpApiGroup.make("work")
       query: { since: Schema.FiniteFromString },
       success: Schema.Array(Run),
     }),
+    /**
+     * The finished runs queued since `since` that left something for a
+     * person and kept an agent's session, newest first: heals, changes and
+     * any other agent run, for resuming when the person answers in the Inbox.
+     */
+    HttpApiEndpoint.get("leftForYou", "/runs/left-for-you", {
+      query: { since: Schema.FiniteFromString },
+      success: Schema.Array(Run),
+    }),
     /** The notes agents read now: every one not past its expiry. */
     HttpApiEndpoint.get("notes", "/notes", {
       success: Schema.Array(Note),

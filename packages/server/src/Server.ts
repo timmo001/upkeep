@@ -1850,6 +1850,8 @@ const WorkHandlers = HttpApiBuilder.group(
         );
       }),
       heals: ({ query }) => store.heals(query.since).pipe(Effect.orDie),
+      leftForYou: ({ query }) =>
+        store.leftForYou(query.since).pipe(Effect.orDie),
       notes: () => store.notes(true).pipe(Effect.orDie),
       addNote: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
