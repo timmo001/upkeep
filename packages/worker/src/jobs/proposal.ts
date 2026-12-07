@@ -8,7 +8,13 @@
 import type { Domain } from "@upkeep/api";
 import { Effect, Exit, FileSystem, Schema } from "effect";
 import { reason } from "../Failure";
-import { attention, pushed, Reporter, summary } from "../Reporter";
+import {
+  attention,
+  session as keepSession,
+  pushed,
+  Reporter,
+  summary,
+} from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import { skipped } from "../Worker";
@@ -145,6 +151,7 @@ const build = Effect.fnUntraced(function* (id: string) {
     );
 
     yield* reporter.updateProposal(id, { session });
+    yield* keepSession(session, prepared.directory);
 
     yield* work(
       setup.opencode,
@@ -277,6 +284,8 @@ const revise = Effect.fnUntraced(function* (id: string, comment: string) {
     setup.agent,
     prepared.options,
   );
+
+  yield* keepSession(session, prepared.directory);
 
   yield* work(
     setup.opencode,

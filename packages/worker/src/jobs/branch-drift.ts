@@ -15,7 +15,13 @@ import { Effect, FileSystem, Option, Path, Result, Schema } from "effect";
 import { Yaml } from "effect/encoding";
 import { reason } from "../Failure";
 import * as Lane from "../Lane";
-import { attention, pushed, summary, trackedRepos } from "../Reporter";
+import {
+  attention,
+  pushed,
+  session as keepSession,
+  summary,
+  trackedRepos,
+} from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import { skipped } from "../Worker";
@@ -613,21 +619,25 @@ const rebase = Effect.fnUntraced(function* (
     Effect.orElseSucceed(() => null),
   );
 
+  // The session goes on the run, so its page opens it and your answer in the
+  // Inbox resumes it
   const left = (why: string) =>
-    ({
-      kind: "needs-you",
-      note: `${why}; its worktree ${directory} and session ${session} are kept for you`,
-      raises: true,
-    }) satisfies Outcome;
+    keepSession(session, directory).pipe(
+      Effect.as({
+        kind: "needs-you",
+        note: `${why}; its worktree ${directory} and session ${session} are kept for you`,
+        raises: true,
+      } satisfies Outcome),
+    );
 
-  if (stopped !== null) return left(stopped);
+  if (stopped !== null) return yield* left(stopped);
 
   if (said?.includes(needsYouLine) === true)
-    return left("the agent stopped for you");
+    return yield* left("the agent stopped for you");
 
   const why = yield* unfinished(start, target, options);
 
-  if (why !== null) return left(why);
+  if (why !== null) return yield* left(why);
 
   // A rebase that only replayed the branch's own commits changed nothing
   // worth reading. When they can't be compared, only the agent's own line
@@ -666,7 +676,7 @@ const rebase = Effect.fnUntraced(function* (
     );
 
     if (now === start)
-      return left("the push failed, and the branch hasn't moved");
+      return yield* left("the push failed, and the branch hasn't moved");
 
     yield* Worktrees.discard(directory);
 

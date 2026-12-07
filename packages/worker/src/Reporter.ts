@@ -719,6 +719,16 @@ export const pushed = Effect.fnUntraced(function* (
   });
 });
 
+/**
+ * Keep an agent's session on the run, so its page can open it and the
+ * worker can resume it when you answer it in the Inbox. A run with several
+ * sessions keeps the last one it reports.
+ */
+export const session = (session: string, directory: string) =>
+  Reporter.use((reporter) =>
+    reporter.report({ session: { session, directory } }),
+  );
+
 /** Mark the run as having left something for a person. */
 export const attention = Reporter.use((reporter) =>
   reporter.report({ attention: true }),

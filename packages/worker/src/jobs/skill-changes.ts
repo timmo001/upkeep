@@ -10,7 +10,13 @@ import type { Api as UpkeepApi, Domain } from "@upkeep/api";
 import { Config, Effect, Exit, FileSystem, Path } from "effect";
 import { reason as why } from "../Failure";
 import * as Names from "../Names";
-import { attention, pushed, Reporter, summary } from "../Reporter";
+import {
+  attention,
+  session as keepSession,
+  pushed,
+  Reporter,
+  summary,
+} from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import * as Wiki from "../Wiki";
@@ -355,6 +361,7 @@ const start = Effect.fnUntraced(function* (command: Start) {
   };
 
   yield* reporter.putSkillChange(id, held);
+  yield* keepSession(session, prepared.directory);
   yield* RunLog.info(
     `Created OpenCode session ${session} in ${prepared.directory}`,
   );
@@ -515,6 +522,7 @@ const revise = Effect.fnUntraced(function* (command: Revise) {
   };
 
   yield* reporter.putSkillChange(change.id, held);
+  yield* keepSession(session, prepared.directory);
   yield* RunLog.info(
     `Created OpenCode session ${session} in ${prepared.directory}`,
   );

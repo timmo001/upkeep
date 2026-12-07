@@ -9,7 +9,7 @@
 import type { Domain } from "@upkeep/api";
 import { Effect, Exit, FileSystem } from "effect";
 import { reason } from "../Failure";
-import { pushed, Reporter, summary } from "../Reporter";
+import { session as keepSession, pushed, Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import * as Wiki from "../Wiki";
@@ -178,6 +178,7 @@ export const wiki = Effect.fnUntraced(function* () {
     );
 
     yield* RunLog.info(`Created OpenCode session ${session}`);
+    yield* keepSession(session, prepared.directory);
 
     const stopped = yield* work(
       setup.opencode,

@@ -9,7 +9,14 @@
 import { type Api, Catalogue, type Domain } from "@upkeep/api";
 import { Effect, FileSystem, Path, Schema } from "effect";
 import { reason } from "../Failure";
-import { listed, pushed, Reporter, summary, trackedRepos } from "../Reporter";
+import {
+  session as keepSession,
+  listed,
+  pushed,
+  Reporter,
+  summary,
+  trackedRepos,
+} from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import { skipped } from "../Worker";
@@ -180,6 +187,7 @@ export const reviewRepository = Effect.fnUntraced(function* (repo: string) {
   yield* RunLog.info(
     `${repo}: reviewing ${due.map((source) => source.name).join(", ")} in OpenCode session ${session}`,
   );
+  yield* keepSession(session, prepared.directory);
 
   yield* work(
     setup.opencode,
