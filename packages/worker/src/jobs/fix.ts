@@ -22,7 +22,7 @@ import * as RunLog from "../RunLog";
 import * as Schedules from "../Schedules";
 import * as Settings from "../settings";
 import * as Worktrees from "../Worktrees";
-import { createSession, lastWords, recordCommits } from "./agent";
+import { createSession, lastWords, recordCommits, signed } from "./agent";
 import { run, usesMise } from "./bump";
 
 const RepositoryInfo = Schema.Struct({ default_branch: Schema.String });
@@ -329,11 +329,16 @@ export const across = Effect.fnUntraced(function* (
         session,
         "--title",
         `${title} ${name}`,
-        ask(
-          checkouts,
-          minutes,
-          yield* CiTimings.advice(checkouts.map(({ repo }) => repo)),
-          yield* Notes.prompt(scopes),
+        yield* signed(
+          opencode,
+          session,
+          ask(
+            checkouts,
+            minutes,
+            yield* CiTimings.advice(checkouts.map(({ repo }) => repo)),
+            yield* Notes.prompt(scopes),
+          ),
+          options,
         ),
       ],
       options,

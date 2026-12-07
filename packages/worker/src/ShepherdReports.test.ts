@@ -53,6 +53,7 @@ const fix = (
     commit,
     pushed: outcome === "ship" || outcome === "show",
     evidence: "Ran the menu tests",
+    agent: "openai/gpt-5#high",
     at: 1,
     endedAt: 2,
     reported: null,
@@ -91,17 +92,19 @@ test("a held fix asks the question that fits what it can do", () => {
   expect(asked).toContain("````diff\n+ a\n````");
 });
 
-test("a ship is one line, and a show carries its diff and what it checked", () => {
+test("a ship is one line, and a show carries its diff, what it checked and its model", () => {
   const shipped = bodyOf(fix("ship", "ccccccc3"), null);
 
   expect(shipped).toBe(
-    "**Shipped** to [me/app#7](https://github.com/me/app/pull/7): [ccccccc](https://github.com/me/app/commit/ccccccc3). Fixed the failing test.",
+    "**Shipped** to [me/app#7](https://github.com/me/app/pull/7): [ccccccc](https://github.com/me/app/commit/ccccccc3) · `openai/gpt-5#high`. Fixed the failing test.",
   );
 
   const shown = bodyOf(fix("show", "ccccccc3"), { text: "+ b", more: 12 });
 
   expect(shown).toContain("### Show:");
-  expect(shown).toContain("**Checked:** Ran the menu tests");
+  expect(shown).toContain(
+    "**Checked:** Ran the menu tests · **Agent:** `openai/gpt-5#high`",
+  );
   expect(shown).toContain("12 more lines are in the attached patch.");
   expect(shown).not.toContain(":::question");
 });

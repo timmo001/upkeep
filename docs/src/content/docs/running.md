@@ -801,6 +801,12 @@ since, even in a thread you've since archived, it resumes the session in the bac
 read your reply, carry on, answer you in the same thread and dismiss the run
 once nothing waits on you. Each reply resumes the session once.
 
+Every agent Upkeep runs that may write in the Inbox (heals, changes, skill
+changes, branch drift, Needs you threads, and sessions resumed for your
+replies or **Ask me in the Inbox**) is told to end each Inbox message with
+an `Agent:` line naming the model and variant its session runs on, as
+OpenCode has it then. Assist drafts carry the same in their last line.
+
 Every session the dashboard shows, a heal's or a skill change's, also has **Open here**, an `upkeep://open/<session>` link that opens
 it on the machine the browser is on. The `upkeep-git` package registers the
 link with `upkeep open`, which opens the session through that machine's
@@ -1250,6 +1256,10 @@ has one, so each fix is a message:
   change nothing or Send back.
 - **Follow-up** asks Fix it here or Leave it. Opening an issue or a pull
   request for it is yours to do for now.
+
+Each names the model and variant its agent ran on, as
+`provider/model#variant`, read from the session after the fix, since a copy
+of your session keeps whatever model it had. The Shepherd page shows it too.
 
 You can answer in the Inbox or on the dashboard's Shepherd page, and the first
 answer stands. The worker that holds the fix acts on it within a minute and

@@ -91,6 +91,57 @@ const resolveModel = Effect.fnUntraced(function* (
   return { id, providerID, variant: agent.variant };
 });
 
+/** A model and variant as messages name them: `provider/model#variant`. */
+export const modelName = (model: Model) =>
+  model.variant === undefined ? model.model : `${model.model}#${model.variant}`;
+
+/**
+ * The model and variant a session runs on, as OpenCode has it now, such as
+ * a copy of a session someone else started; none when it can't be read.
+ */
+export const sessionModel = (
+  opencode: string,
+  session: string,
+  options: Options,
+) =>
+  run(opencode, ["api", "get", `/api/session/${session}`], options).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Session))),
+    Effect.map(({ data }) =>
+      data.model === undefined
+        ? null
+        : modelName({
+            model: `${data.model.providerID}/${data.model.id}`,
+            ...(data.model.variant !== undefined && {
+              variant: data.model.variant,
+            }),
+          }),
+    ),
+    Effect.orElseSucceed(() => null),
+  );
+
+/**
+ * What an agent writing in the Plannotator Inbox is told, so each message
+ * says which model wrote it.
+ */
+const signInbox = (model: string) =>
+  `End every message you send in the Plannotator Inbox with this line, as it is: _Agent: \`${model}\`_`;
+
+/**
+ * A prompt with the line that has the agent end its Inbox messages with the
+ * model and variant its session runs on, read from OpenCode, so a resumed or
+ * copied session names the model it really has.
+ */
+export const signed = Effect.fnUntraced(function* (
+  opencode: string,
+  session: string,
+  prompt: string,
+  options: Options,
+) {
+  const model = yield* sessionModel(opencode, session, options);
+
+  return model === null ? prompt : `${prompt}\n\n${signInbox(model)}`;
+});
+
 /** Create the session with its model set, and check OpenCode kept both. */
 export const createSession = Effect.fnUntraced(function* (
   opencode: string,

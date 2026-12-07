@@ -449,6 +449,7 @@ export class UpkeepShepherd extends LitElement {
       ${fix.row === null ? nothing : html`<p>Row: ${fix.row}</p>`}
       ${fix.summary === null ? nothing : written(fix.summary)}
       ${fix.evidence === null ? nothing : html`<p>Checked: ${fix.evidence}</p>`}
+      ${fix.agent === null ? nothing : html`<p>Agent: <code>${fix.agent}</code></p>`}
       <p class="muted">
         ${time(fix.at)} on
         ${fix.worker}${
@@ -950,6 +951,7 @@ export class UpkeepShepherdPr extends LitElement {
       </div>
       ${fix.row === null ? nothing : html`<p>Row: ${fix.row}</p>`}
       ${fix.evidence === null ? nothing : html`<p>Checked: ${fix.evidence}</p>`}
+      ${fix.agent === null ? nothing : html`<p>Agent: <code>${fix.agent}</code></p>`}
       <p class="muted">
         ${time(fix.at)} on
         ${fix.worker}${fix.commit === null ? nothing : html`, ${commit}`},

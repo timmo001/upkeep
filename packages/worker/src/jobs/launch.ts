@@ -18,6 +18,7 @@ import * as Names from "../Names";
 import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
+import { signed } from "./agent";
 import { run } from "./bump";
 import { threadName } from "./fix";
 
@@ -1080,6 +1081,8 @@ export const askInbox = Effect.fnUntraced(function* (
   // The command lane is free for the next click once the agent is going
   yield* Lane.release;
 
+  const options = { cwd: directory, trusted: "" };
+
   yield* run(
     opencode,
     // Nobody is there to answer a permission prompt; denied ones stay denied
@@ -1088,9 +1091,14 @@ export const askInbox = Effect.fnUntraced(function* (
       "--auto",
       "--session",
       command.session,
-      askInboxPrompt(command.run),
+      yield* signed(
+        opencode,
+        command.session,
+        askInboxPrompt(command.run),
+        options,
+      ),
     ],
-    { cwd: directory, trusted: "" },
+    options,
   ).pipe(
     Effect.timeoutOrElse({
       duration: `${askInboxMinutes} minutes`,

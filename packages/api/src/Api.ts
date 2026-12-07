@@ -399,6 +399,8 @@ export const ShepherdFixResult = Schema.Struct({
   commit: Schema.NullOr(Schema.String),
   pushed: Schema.Boolean,
   evidence: Schema.NullOr(Schema.String),
+  /** The model and variant its agent ran on, as `provider/model#variant`; none when code alone fixed it. */
+  agent: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Stop the pull request, and why, such as Copilot contradicting itself. */
   stop: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** The copy of the session it worked in, for the next fix to reuse. */

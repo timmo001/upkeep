@@ -91,8 +91,14 @@ export const bodyOf = (report: Api.ShepherdReport, diff: Diff | null) => {
   const { fix, pr } = report;
   const setting = settingName[pr.setting];
   const row = fix.row === null ? "" : `"${fix.row}"`;
-  const checked = fix.evidence === null ? [] : [`**Checked:** ${fix.evidence}`];
+
+  const checked = [
+    ...(fix.evidence === null ? [] : [`**Checked:** ${fix.evidence}`]),
+    ...(fix.agent === null ? [] : [`**Agent:** \`${fix.agent}\``]),
+  ].join(" · ");
+
   const shown = diff === null ? [] : [diffBlock(diff)];
+  const agent = fix.agent === null ? "" : ` · \`${fix.agent}\``;
 
   switch (fix.outcome) {
     case "show":
@@ -103,7 +109,7 @@ export const bodyOf = (report: Api.ShepherdReport, diff: Diff | null) => {
         "",
         summaryOf(fix),
         "",
-        ...checked,
+        checked,
         "",
         ...shown,
       ].join("\n");
@@ -133,7 +139,7 @@ export const bodyOf = (report: Api.ShepherdReport, diff: Diff | null) => {
         "",
         summaryOf(fix),
         "",
-        ...checked,
+        checked,
         "",
         ...shown,
         "",
@@ -152,7 +158,7 @@ export const bodyOf = (report: Api.ShepherdReport, diff: Diff | null) => {
     }
 
     default:
-      return `**Shipped** to ${prLink(pr)}${fix.commit === null ? "" : `: ${commitLink(pr, fix.commit)}`}. ${firstLine(fix)}`.trimEnd();
+      return `**Shipped** to ${prLink(pr)}${fix.commit === null ? "" : `: ${commitLink(pr, fix.commit)}`}${agent}. ${firstLine(fix)}`.trimEnd();
   }
 };
 

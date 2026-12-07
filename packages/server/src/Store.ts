@@ -1353,6 +1353,8 @@ const migrationSteps = {
         AND json_extract(command, '$.url') IS NULL
     `;
   }),
+  // The model and variant each Shepherd fix's agent ran on
+  "0072_shepherd_fix_agent": Shepherd.agentMigration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);

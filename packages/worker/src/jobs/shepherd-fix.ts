@@ -28,7 +28,7 @@ import * as Suggest from "../shepherd/Suggest";
 import { fixingSkill } from "../shepherd/Fixing";
 import * as Talk from "../shepherd/Talk";
 import * as Worktrees from "../Worktrees";
-import { AgentFailed, createSession, lastWords } from "./agent";
+import { AgentFailed, createSession, lastWords, sessionModel } from "./agent";
 import { usesMise } from "./bump";
 import { containers } from "./fix";
 
@@ -889,6 +889,9 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     Effect.orElseSucceed(() => null),
   );
 
+  // A copy of your session runs on whatever model it had, so it's read back
+  const model = yield* sessionModel(opencode, session, options);
+
   yield* Notes.record(said, [pr.repo]);
 
   const stop = lineOf(said, "Stop");
@@ -915,6 +918,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       summary: said ?? "The agent left the stack's rebase unfinished",
       stop,
       fork: session,
+      agent: model,
     } satisfies Api.ShepherdFixResult;
   }
 
@@ -981,6 +985,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     commit: madeChanges ? head : codeCommit,
     pushed: pushes || codeCommit !== null,
     evidence,
+    agent: model,
     stop,
     fork: session,
     talk,

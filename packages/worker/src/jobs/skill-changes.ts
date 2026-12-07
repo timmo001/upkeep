@@ -27,7 +27,7 @@ import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import { skipped } from "../Worker";
 import * as Worktrees from "../Worktrees";
-import { AgentFailed, createSession, lastWords } from "./agent";
+import { AgentFailed, createSession, lastWords, signed } from "./agent";
 import { miseTasks, run, usesMise } from "./bump";
 import { inbox } from "./fix";
 
@@ -215,7 +215,15 @@ const work = Effect.fnUntraced(function* (
 
   const outcome = yield* run(
     opencode,
-    ["run", "--auto", "--session", session, "--title", title, text],
+    [
+      "run",
+      "--auto",
+      "--session",
+      session,
+      "--title",
+      title,
+      yield* signed(opencode, session, text, options),
+    ],
     options,
   ).pipe(
     Effect.as(undefined),

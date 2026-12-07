@@ -20,6 +20,7 @@ import {
   Schema,
 } from "effect";
 import { reason } from "./Failure";
+import { signed } from "./jobs/agent";
 import { run } from "./jobs/bump";
 import * as Settings from "./settings";
 
@@ -191,18 +192,22 @@ export const follow = Effect.gen(function* () {
       `You replied in the Inbox to heal ${waiting.run}: resuming session ${waiting.session} in ${waiting.directory}`,
     );
 
-    yield* run(
+    const options = { cwd: waiting.directory, trusted: "" };
+
+    yield* signed(
       opencode,
-      // Nobody is there to answer a permission prompt; denied ones stay denied
-      [
-        "run",
-        "--auto",
-        "--session",
-        waiting.session,
-        resumePrompt(waiting.run),
-      ],
-      { cwd: waiting.directory, trusted: "" },
+      waiting.session,
+      resumePrompt(waiting.run),
+      options,
     ).pipe(
+      Effect.flatMap((prompt) =>
+        run(
+          opencode,
+          // Nobody is there to answer a permission prompt; denied ones stay denied
+          ["run", "--auto", "--session", waiting.session, prompt],
+          options,
+        ),
+      ),
       Effect.timeout(`${minutes} minutes`),
       Effect.tap(() =>
         Effect.logInfo(

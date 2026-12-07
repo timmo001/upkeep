@@ -1176,6 +1176,8 @@ export const ShepherdFix = Schema.Struct({
   pushed: Schema.Boolean,
   /** What the agent checked, in a line. */
   evidence: Schema.NullOr(Schema.String),
+  /** The model and variant its agent ran on, as `provider/model#variant`. */
+  agent: Schema.NullOr(Schema.String),
   at: Schema.Finite,
   endedAt: Schema.NullOr(Schema.Finite),
   /** Its message in the Plannotator Inbox, as `<message id>` or, for a question, `<message id>/<key>`. */

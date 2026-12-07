@@ -11,7 +11,7 @@ import { Client, type Domain } from "@upkeep/api";
 import { Clock, Effect, Option, Ref, Schedule, Schema } from "effect";
 import { reason } from "./Failure";
 import { runningHere, unreadReply } from "./InboxReplies";
-import { createSession } from "./jobs/agent";
+import { createSession, signed } from "./jobs/agent";
 import { run } from "./jobs/bump";
 import { threadName } from "./jobs/fix";
 import * as Settings from "./settings";
@@ -98,20 +98,31 @@ const backPrompt = (item: Domain.NeedsThread) =>
   ].join("\n");
 
 /** Run the agent in its session in the background, for at most its time. */
-const work = (
+const work = Effect.fnUntraced(function* (
   opencode: string,
   session: string,
   prompt: string,
   minutes: number,
   directory: string,
   title: string,
-) =>
-  run(
+) {
+  const options = { cwd: directory, trusted: "" };
+
+  return yield* run(
     opencode,
     // Nobody is there to answer a permission prompt; denied ones stay denied
-    ["run", "--auto", "--session", session, "--title", title, prompt],
-    { cwd: directory, trusted: "" },
+    [
+      "run",
+      "--auto",
+      "--session",
+      session,
+      "--title",
+      title,
+      yield* signed(opencode, session, prompt, options),
+    ],
+    options,
   ).pipe(Effect.timeout(`${minutes} minutes`));
+});
 
 /** The newest thread the session wrote in, if it wrote in one. */
 const newestThread = (session: string, project: string) =>

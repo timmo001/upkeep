@@ -171,6 +171,13 @@ export const controlsMigration = Effect.gen(function* () {
   `;
 });
 
+/** The model and variant each fix's agent ran on, for its Inbox message. */
+export const agentMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`ALTER TABLE shepherd_fixes ADD COLUMN agent TEXT`;
+});
+
 const decodeTalk = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Array(Domain.ShepherdTalk)),
 );
@@ -281,6 +288,7 @@ const FixRow = Schema.Struct({
   commitSha: Schema.NullOr(Schema.String),
   pushed: Schema.Int,
   evidence: Schema.NullOr(Schema.String),
+  agent: Schema.NullOr(Schema.String),
   at: Schema.Finite,
   endedAt: Schema.NullOr(Schema.Finite),
   reported: Schema.NullOr(Schema.String),
@@ -1416,6 +1424,7 @@ export const make = Effect.gen(function* () {
           commitSha: result.commit,
           pushed: result.pushed ? 1 : 0,
           evidence: result.evidence,
+          agent: result.agent ?? null,
           endedAt: now,
         })}
         WHERE run = ${run}

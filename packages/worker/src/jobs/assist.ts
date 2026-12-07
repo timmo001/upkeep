@@ -26,6 +26,7 @@ import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import * as Vms from "../Vms";
 import { skipped } from "../Worker";
+import { modelName } from "./agent";
 
 type Assist = Extract<Domain.Command, { readonly kind: "assist" }>;
 
@@ -601,7 +602,7 @@ const message = (
     "",
     "---",
     "",
-    `Checked: ${draft.checked} · ${model} · Upkeep run \`${runId}\``,
+    `Checked: ${draft.checked} · Agent: \`${model}\` · Upkeep run \`${runId}\``,
     "",
     ...(sites.length === 0 ? [] : [...sites, ""]),
     ...question,
@@ -851,7 +852,7 @@ export const assist = Effect.fnUntraced(function* (
         project_path: settings.project ?? process.cwd(),
         thread: `Assist: ${repo}#${item.number}`,
         subject: `Assist: ${repo}#${item.number}`,
-        body: message(command, draft, output, model, runId, {
+        body: message(command, draft, output, modelName(agent.value), runId, {
           network,
           reached: outcome.reached,
           held,
