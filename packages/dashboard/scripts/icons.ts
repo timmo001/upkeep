@@ -29,6 +29,7 @@ const names = [
   "clock",
   "clock-counter-clockwise",
   "copy",
+  "dots-three",
   "dots-three-vertical",
   "download-simple",
   "envelope-open",

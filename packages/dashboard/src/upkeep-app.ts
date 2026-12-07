@@ -6,6 +6,7 @@
  */
 import "@timmo001/groundwork-ui/define/gw-app-bar.ts";
 import { GwAppBar } from "@timmo001/groundwork-ui/gw-app-bar.ts";
+import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-theme-picker.ts";
@@ -15,7 +16,7 @@ import { css, html, LitElement, nothing } from "lit";
 import { ref } from "lit/directives/ref.js";
 import logo from "../favicon.svg";
 import { AtomController, registry } from "./AtomController.ts";
-import { phSidebar, phSignOut } from "./icons.ts";
+import { phDotsThree, phSidebar, phSignOut } from "./icons.ts";
 import { bindTheme, offerDesktopTheme } from "./theme.ts";
 import {
   attentionCounts,
@@ -26,7 +27,7 @@ import {
   shepherdWaiting,
   skillsWaiting,
 } from "./summary.ts";
-import { shared } from "./ui.ts";
+import { chosen, shared } from "./ui.ts";
 import {
   activityHref,
   attention,
@@ -76,6 +77,23 @@ const counted = (count: number, label: string): ReadonlyArray<Badge> => [
 
 /** The width in pixels below which the nav moves into the app bar's menu. */
 const menuBelow = 900;
+
+/**
+ * The width in pixels below which only the first links fit beside the brand
+ * and actions, and the rest go in a … menu at the end of the nav.
+ */
+const moreBelow = 1360;
+
+/** How many links stay in the bar while the rest are in the … menu. */
+const keptLinks = 4;
+
+/** A nav link: where it goes, what it's called, whether it's open, and its counts. */
+interface NavLink {
+  readonly href: string;
+  readonly label: string;
+  readonly current: boolean;
+  readonly badges?: ReadonlyArray<Badge>;
+}
 
 export class UpkeepApp extends LitElement {
   static override styles = [
@@ -162,15 +180,19 @@ export class UpkeepApp extends LitElement {
 
   readonly #narrow = window.matchMedia(`(max-width: ${menuBelow - 0.02}px)`);
 
+  readonly #crowded = window.matchMedia(`(max-width: ${moreBelow - 0.02}px)`);
+
   readonly #onNarrow = () => this.requestUpdate();
 
   override connectedCallback() {
     super.connectedCallback();
     this.#narrow.addEventListener("change", this.#onNarrow);
+    this.#crowded.addEventListener("change", this.#onNarrow);
   }
 
   override disconnectedCallback() {
     this.#narrow.removeEventListener("change", this.#onNarrow);
+    this.#crowded.removeEventListener("change", this.#onNarrow);
     super.disconnectedCallback();
   }
 
@@ -232,12 +254,42 @@ export class UpkeepApp extends LitElement {
     };
   }
 
-  #link(
-    href: string,
-    label: string,
-    current: boolean,
-    badges: ReadonlyArray<Badge> = [],
-  ) {
+  /**
+   * The links past the first few, in a … menu at the end of the nav, each
+   * with its counts in words. It shows as set while one of them is open.
+   */
+  #more(links: ReadonlyArray<NavLink>) {
+    return html`<gw-menu-button
+      appearance="plain"
+      labels="hide"
+      icon=${phDotsThree}
+      label="More pages"
+      ?active=${links.some((link) => link.current)}
+      .items=${links.map((link) => {
+        const counts = (link.badges ?? [])
+          .filter((badge) => badge.count > 0)
+          .map((badge) =>
+            badge.label === ""
+              ? `${badge.count}`
+              : `${badge.count} ${badge.label}`,
+          );
+
+        return {
+          value: link.href,
+          label: link.label,
+          checked: link.current,
+          ...(counts.length > 0 && { description: counts.join(", ") }),
+        };
+      })}
+      @select=${(event: Event) => {
+        const href = chosen(event);
+
+        if (href !== undefined) window.location.assign(href);
+      }}
+    ></gw-menu-button>`;
+  }
+
+  #link({ href, label, current, badges = [] }: NavLink) {
     return html`<gw-button appearance="plain" variant="neutral"
       ><a href=${href} aria-current=${current ? "page" : "false"}
         >${label}${badges.flatMap((badge) =>
@@ -279,6 +331,42 @@ export class UpkeepApp extends LitElement {
     const kiosk = this.#kiosk.value;
     const narrow = this.#narrow.matches;
 
+    const links: ReadonlyArray<NavLink> = [
+      { href: homeHref, label: "Home", current: onHome },
+      { href: activityHref, label: "Activity", current: onActivity },
+      {
+        href: attentionHref,
+        label: "Attention",
+        current: onAttention,
+        badges: badges.attention,
+      },
+      {
+        href: shepherdHref,
+        label: "Shepherd",
+        current: onShepherd,
+        badges: badges.shepherd,
+      },
+      {
+        href: skillsHref,
+        label: "Skills",
+        current: onSkills,
+        badges: badges.skills,
+      },
+      {
+        href: releasesHref,
+        label: "Releases",
+        current: onReleases,
+        badges: badges.releases,
+      },
+      { href: runsHref, label: "Runs", current: onRuns, badges: badges.runs },
+      { href: jobsHref, label: "Jobs", current: onJobs, badges: badges.jobs },
+    ];
+
+    // In the app bar's own menu every link has room; between that and a wide
+    // screen, the rest go in the … menu
+    const crowded = this.#crowded.matches && !narrow;
+    const shown = crowded ? links.slice(0, keptLinks) : links;
+
     return html`
       <upkeep-notices></upkeep-notices>
       <gw-app-bar
@@ -308,14 +396,8 @@ export class UpkeepApp extends LitElement {
               : nothing
           }</a
         >
-        ${this.#link(homeHref, "Home", onHome)}
-        ${this.#link(activityHref, "Activity", onActivity)}
-        ${this.#link(attentionHref, "Attention", onAttention, badges.attention)}
-        ${this.#link(shepherdHref, "Shepherd", onShepherd, badges.shepherd)}
-        ${this.#link(skillsHref, "Skills", onSkills, badges.skills)}
-        ${this.#link(releasesHref, "Releases", onReleases, badges.releases)}
-        ${this.#link(runsHref, "Runs", onRuns, badges.runs)}
-        ${this.#link(jobsHref, "Jobs", onJobs, badges.jobs)}
+        ${shown.map((link) => this.#link(link))}
+        ${crowded ? this.#more(links.slice(keptLinks)) : nothing}
         ${
           kiosk && narrow
             ? html`<gw-button
