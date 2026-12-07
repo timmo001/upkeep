@@ -285,6 +285,8 @@ export interface SearchPage {
   readonly href: string;
   readonly label: string;
   readonly icon: string;
+  /** What the page is, in a line, for the menu and Home's tiles. */
+  readonly description: string;
   readonly about: ReadonlyArray<string>;
 }
 
@@ -292,6 +294,7 @@ const homePage: SearchPage = {
   href: homeHref,
   label: "Home",
   icon: phSquaresFour,
+  description: "What needs doing and what's going on, at a glance",
   about: [
     "overview of what needs doing, catch up, summary",
     "start page, dashboard tiles",
@@ -305,6 +308,7 @@ const pages: ReadonlyArray<SearchPage> = [
     href: activityHref,
     label: "Activity",
     icon: phClockCounterClockwise,
+    description: "What happened lately across your repositories",
     about: [
       "timeline of what happened lately, history",
       "merged, released, pushed, commits, events across repositories",
@@ -314,6 +318,7 @@ const pages: ReadonlyArray<SearchPage> = [
     href: attentionHref,
     label: "Attention",
     icon: phBell,
+    description: "Pull requests and issues waiting on you",
     about: [
       "pull requests and issues waiting on me, review queue",
       "needs me, approve, decide, blocked, stale, notifications",
@@ -324,6 +329,7 @@ const pages: ReadonlyArray<SearchPage> = [
     href: shepherdHref,
     label: "Shepherd",
     icon: phGitMerge,
+    description: "Your pull requests, looked after once they're pushed",
     about: [
       "my pull requests looked after once pushed",
       "CI fixes, failing checks, review comments, conflicts",
@@ -334,6 +340,7 @@ const pages: ReadonlyArray<SearchPage> = [
     href: skillsHref,
     label: "Skills",
     icon: phPuzzlePiece,
+    description: "Agent skills in each repository, and changes to them",
     about: [
       "agent skills in each repository",
       "held skill changes to approve, imports, upstream updates",
@@ -343,6 +350,7 @@ const pages: ReadonlyArray<SearchPage> = [
     href: proposalsHref,
     label: "Proposals",
     icon: phLightbulb,
+    description: "Changes proposed from the sources repositories follow",
     about: [
       "changes proposed from specs, design systems and docs a repository follows",
       "approve, request changes, drop, not now, decisions, standards",
@@ -352,6 +360,7 @@ const pages: ReadonlyArray<SearchPage> = [
     href: sourcesHref,
     label: "Sources",
     icon: phBinoculars,
+    description: "Specs, design systems and docs your repositories follow",
     about: [
       "outside sources each repository follows in tooling.yml",
       "specs, design systems, docs, feeds, what changed, source reviews",
@@ -361,6 +370,7 @@ const pages: ReadonlyArray<SearchPage> = [
     href: wikiHref,
     label: "Wiki",
     icon: phBooks,
+    description: "What agents learned from outside sources",
     about: [
       "what agents learned from outside sources, research, knowledge",
       "wiki entries filed, decisions on sources",
@@ -370,6 +380,7 @@ const pages: ReadonlyArray<SearchPage> = [
     href: releasesHref,
     label: "Releases",
     icon: phRocketLaunch,
+    description: "What changed since each repository's last release",
     about: [
       "what changed since each repository's last release",
       "release comparisons, changelog, next version, publish, tags",
@@ -379,6 +390,7 @@ const pages: ReadonlyArray<SearchPage> = [
     href: runsHref,
     label: "Runs",
     icon: phPlayCircle,
+    description: "Every job run, how it went and its log",
     about: [
       "job runs, what ran and how it went",
       "failures, logs, heals, retries, history",
@@ -388,6 +400,7 @@ const pages: ReadonlyArray<SearchPage> = [
     href: jobsHref,
     label: "Jobs",
     icon: phBriefcase,
+    description: "The jobs Upkeep runs, and when",
     about: [
       "the jobs Upkeep runs, catalogue, schedules, cron",
       "parked, paused, run a job now, workers, Upkeep notes",
@@ -397,6 +410,7 @@ const pages: ReadonlyArray<SearchPage> = [
     href: reposHref,
     label: "Repos",
     icon: phFolder,
+    description: "The repositories Upkeep looks after",
     about: [
       "tracked repositories, watched repositories",
       "consumers, names, notes for agents",
@@ -416,6 +430,10 @@ const noData: SearchData = {
   counts: {},
   themes: [],
 };
+
+/** What a page is, in a line, by its link, as the menu describes it. */
+export const pageDescription = (href: string) =>
+  pages.find((page) => page.href === href)?.description ?? "";
 
 /** The nav page the route belongs to, for the jump button and the menu's mark. */
 export const currentPage = (route: Route): SearchPage => {
@@ -506,10 +524,12 @@ export const searchOptions = (
           label: page.label,
           icon: page.icon,
           keywords: page.about,
-          ...(data.counts[page.href] !== undefined &&
-            data.counts[page.href] !== "" && {
-              description: data.counts[page.href],
-            }),
+          // What the page is, then what waits there, as the nav counts it
+          description:
+            data.counts[page.href] === undefined ||
+            data.counts[page.href] === ""
+              ? page.description
+              : `${page.description} · ${data.counts[page.href]}`,
         },
         kindWeight.pages * (page.href === context.page ? listWeight : 1),
       ),
