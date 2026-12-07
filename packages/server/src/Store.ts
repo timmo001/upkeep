@@ -1361,6 +1361,8 @@ const migrationSteps = {
 
     yield* sql`ALTER TABLE worker_agents ADD COLUMN inbox TEXT`;
   }),
+  // Shepherd's pull requests that merged or closed, still to be told in the Inbox
+  "0074_shepherd_ended": Shepherd.endedMigration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);

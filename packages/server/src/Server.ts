@@ -2102,6 +2102,12 @@ const WorkHandlers = HttpApiBuilder.group(
 
         return yield* store.shepherd.reports(worker.name).pipe(Effect.orDie);
       }),
+      shepherdEnded: () => store.shepherd.ended().pipe(Effect.orDie),
+      shepherdEndedTake: ({ params }) =>
+        store.shepherd.takeEnded(params.id).pipe(
+          Effect.map((taken) => ({ taken })),
+          Effect.orDie,
+        ),
       shepherdReported: Effect.fn(function* ({ params, payload }) {
         yield* store.shepherd
           .reported(params.id, payload.reported, payload.thread)

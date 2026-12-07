@@ -8,13 +8,24 @@
  * question. Your answer, from that question or the dashboard, is acted on
  * here, where the held commit is: Approve merges it onto the branch's tip and
  * pushes it, Send back leaves it and your note to the next fix, and Drop lets
- * it go. Then it says what came of it in the same thread.
+ * it go. Then it says what came of it in the same thread. Once a pull request
+ * merges or closes, it's told in its thread, which is then archived.
  */
 import { type Api, Client, type Domain } from "@upkeep/api";
-import { Effect, FileSystem, Option, Path, Schedule, Schema } from "effect";
+import {
+  Clock,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Schedule,
+  Schema,
+} from "effect";
 import { run } from "./Command";
 import { reason } from "./Failure";
+import * as InboxTell from "./InboxTell";
 import { RunLog } from "./RunLog";
+import * as Settings from "./settings";
 import { mergeHeld, prepare, push, worktreeId } from "./jobs/shepherd-fix";
 import * as PullRequests from "./shepherd/PullRequests";
 import * as Talk from "./shepherd/Talk";
@@ -588,6 +599,76 @@ const handle = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   );
 });
 
+/** How long one let go of waits for its own thread before it's told elsewhere. */
+const ownThreadFor = 10 * 60 * 1000;
+
+/** What a merged or closed pull request's message says, in a line. */
+export const endedText = (ended: Api.ShepherdEnded) =>
+  `${ended.merged ? "**Merged**" : "**Closed** without merging"}: [${ended.repo}#${ended.number}](https://github.com/${ended.repo}/pull/${ended.number})${ended.title === null ? "" : ` ${ended.title}`}. Shepherd has let it go.`;
+
+/**
+ * Tell one pull request Shepherd let go of in the Inbox, then archive the
+ * thread: in the thread it was pushed from, or Shepherd's own, when that's
+ * on this machine. Every worker tries, and the one whose thread it is takes
+ * it. One no worker could tell in its own thread within 10 minutes, or with
+ * none, goes in the merges thread here instead.
+ */
+const tellEnded = Effect.fnUntraced(function* (ended: Api.ShepherdEnded) {
+  const client = yield* Client;
+  const settings = yield* Settings.load();
+  const project = InboxTell.projectOf(settings);
+
+  const directory = yield* Worktrees.directoryOf(ended.repo).pipe(
+    Effect.orElseSucceed(() => project),
+  );
+
+  const body = endedText(ended);
+
+  for (const thread of [ended.thread, ended.reportThread]) {
+    if (thread === null) continue;
+
+    const told = yield* InboxTell.sendAndArchive({
+      project_path: directory,
+      reply_to: thread,
+      body,
+      idempotency_key: `upkeep-shepherd-ended-${ended.id}`,
+    }).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+
+    if (told) {
+      yield* client.work.shepherdEndedTake({ params: { id: ended.id } });
+
+      return yield* Effect.logInfo(
+        `Shepherd: told you ${ended.repo}#${ended.number} ${ended.merged ? "merged" : "closed"}, in its thread, and archived it`,
+      );
+    }
+  }
+
+  const now = yield* Clock.currentTimeMillis;
+  const own = ended.thread !== null || ended.reportThread !== null;
+
+  if (own && now - ended.at < ownThreadFor) return;
+
+  const { taken } = yield* client.work.shepherdEndedTake({
+    params: { id: ended.id },
+  });
+
+  if (!taken) return;
+
+  yield* InboxTell.sendAndArchive({
+    project_path: project,
+    thread: InboxTell.mergedThread,
+    subject: InboxTell.mergedThread,
+    body,
+    idempotency_key: `upkeep-shepherd-ended-${ended.id}`,
+  });
+  yield* Effect.logInfo(
+    `Shepherd: told you ${ended.repo}#${ended.number} ${ended.merged ? "merged" : "closed"}, in the merges thread, and archived it`,
+  );
+});
+
 /** Follow this worker's Shepherd fixes in the Inbox, until it stops. */
 export const follow = Effect.gen(function* () {
   const client = yield* Client;
@@ -598,6 +679,15 @@ export const follow = Effect.gen(function* () {
         Effect.catchCause((cause) =>
           Effect.logWarning(
             `Couldn't report or act on Shepherd's fix ${report.fix.run} on ${nameOf(report.pr)}: ${reason(cause)}`,
+          ),
+        ),
+      );
+
+    for (const ended of yield* client.work.shepherdEnded())
+      yield* tellEnded(ended).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `Couldn't tell you ${ended.repo}#${ended.number} ended: ${reason(cause)}`,
           ),
         ),
       );

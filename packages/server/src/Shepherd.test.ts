@@ -202,6 +202,14 @@ test("a pass's events are kept once each, and a merged pull request is let go", 
 
       expect(ended.ended).toBe(1);
       expect((yield* shepherd.page()).prs).toHaveLength(0);
+
+      // It waits to be told in the Inbox, by the one worker that takes it
+      const [told] = yield* shepherd.ended();
+
+      expect(told).toMatchObject({ repo: "me/app", number: 3, merged: true });
+      expect(yield* shepherd.takeEnded(pr.id)).toBe(true);
+      expect(yield* shepherd.takeEnded(pr.id)).toBe(false);
+      expect(yield* shepherd.ended()).toHaveLength(0);
     }),
   ));
 

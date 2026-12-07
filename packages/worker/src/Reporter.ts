@@ -205,6 +205,11 @@ export class Reporter extends Context.Service<
     ) => Effect.Effect<void, unknown>;
     /** Shepherd's pull requests and the repositories' settings. */
     readonly shepherd: () => Effect.Effect<Domain.Shepherd, unknown>;
+    /** Shepherd's pull requests that merged or closed, still to be told. */
+    readonly shepherdEnded: () => Effect.Effect<
+      ReadonlyArray<Api.ShepherdEnded>,
+      unknown
+    >;
     /** Send what a Shepherd pass saw of its pull requests. */
     readonly shepherdReport: (
       prs: ReadonlyArray<Api.ShepherdSeen>,
@@ -386,6 +391,7 @@ export class Reporter extends Context.Service<
               .staleNote({ params: { ...params, note }, payload: { reason } })
               .pipe(Effect.asVoid),
           shepherd: () => client.work.shepherd(),
+          shepherdEnded: () => client.work.shepherdEnded(),
           shepherdReport: (prs) =>
             client.work.shepherdReport({ payload: { prs } }),
           shepherdClaim: () => client.work.shepherdClaim({ params }),
@@ -514,6 +520,7 @@ export class Reporter extends Context.Service<
           ),
         shepherd: () =>
           Effect.fail("Shepherd's pull requests are on the server"),
+        shepherdEnded: () => Effect.succeed([]),
         shepherdReport: (prs) =>
           RunLog.info(
             `Would send what Shepherd saw of ${prs.length} pull requests`,

@@ -418,6 +418,28 @@ export interface ShepherdFixResult extends Schema.Schema.Type<
   typeof ShepherdFixResult
 > {}
 
+/**
+ * A pull request Shepherd let go of as it merged or closed, still to be told
+ * in the Inbox: in the thread it was pushed from, on the machine it was
+ * pushed from, or Shepherd's own on the worker that fixed it.
+ */
+export const ShepherdEnded = Schema.Struct({
+  id: Schema.String,
+  repo: Schema.String,
+  number: Schema.Int,
+  title: Schema.NullOr(Schema.String),
+  merged: Schema.Boolean,
+  thread: Schema.NullOr(Schema.String),
+  machine: Schema.NullOr(Schema.String),
+  reportThread: Schema.NullOr(Schema.String),
+  forkWorker: Schema.NullOr(Schema.String),
+  at: Schema.Finite,
+});
+
+export interface ShepherdEnded extends Schema.Schema.Type<
+  typeof ShepherdEnded
+> {}
+
 /** Your answer to a held fix, with a note for the next fix when it's sent back. */
 export const ShepherdFixAnswer = Schema.Struct({
   answer: ShepherdDecision,
@@ -1826,6 +1848,18 @@ export class WorkGroup extends HttpApiGroup.make("work")
      */
     HttpApiEndpoint.get("shepherdReports", "/shepherd/reports", {
       success: Schema.Array(ShepherdReport),
+    }),
+    /** The pull requests Shepherd let go of, still to be told in the Inbox. */
+    HttpApiEndpoint.get("shepherdEnded", "/shepherd/ended", {
+      success: Schema.Array(ShepherdEnded),
+    }),
+    /**
+     * Take one to tell, so only one worker does: whether it was still there
+     * to take.
+     */
+    HttpApiEndpoint.post("shepherdEndedTake", "/shepherd/ended/:id/take", {
+      params: { id: Schema.String },
+      success: Schema.Struct({ taken: Schema.Boolean }),
     }),
     /**
      * Where a fix was reported in the Inbox, and the thread Shepherd opened

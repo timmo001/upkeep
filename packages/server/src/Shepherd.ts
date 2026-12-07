@@ -178,6 +178,29 @@ export const agentMigration = Effect.gen(function* () {
   yield* sql`ALTER TABLE shepherd_fixes ADD COLUMN agent TEXT`;
 });
 
+/** The pull requests let go of as they merged or closed, still to be told. */
+export const endedMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`
+    CREATE TABLE shepherd_ended (
+      id TEXT PRIMARY KEY,
+      repo TEXT NOT NULL,
+      number INTEGER NOT NULL,
+      title TEXT,
+      merged INTEGER NOT NULL,
+      thread TEXT,
+      machine TEXT,
+      report_thread TEXT,
+      fork_worker TEXT,
+      at INTEGER NOT NULL
+    )
+  `;
+});
+
+/** How long a notice of a pull request let go of waits to be told. */
+const endedKeptFor = 7 * 24 * 60 * 60 * 1000;
+
 const decodeTalk = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Array(Domain.ShepherdTalk)),
 );
@@ -491,6 +514,16 @@ export interface ShepherdStore {
     repo: string,
     hours: Domain.ShepherdHours | null,
   ) => Effect.Effect<Domain.ShepherdRepo, ShepherdError>;
+  /**
+   * The pull requests let go of as they merged or closed, still to be told
+   * in the Inbox, oldest first; those a week old are dropped.
+   */
+  readonly ended: () => Effect.Effect<
+    ReadonlyArray<Api.ShepherdEnded>,
+    ShepherdError
+  >;
+  /** Take one to tell, so only one worker does: whether it was still there. */
+  readonly takeEnded: (id: string) => Effect.Effect<boolean, ShepherdError>;
   /** Pause all of Shepherd, or carry on: while paused, nothing is read or fixed. */
   readonly pause: (paused: boolean) => Effect.Effect<boolean, ShepherdError>;
   /**
@@ -704,6 +737,42 @@ export const make = Effect.gen(function* () {
     `;
   });
 
+  /**
+   * Note a pull request that merged or closed, to tell in the Inbox, before
+   * it's forgotten. A branch that never had one has nothing to tell.
+   */
+  const noteEnded = (
+    row: {
+      readonly id: string;
+      readonly repo: string;
+      readonly number: number | null;
+      readonly title: string | null;
+      readonly thread: string | null;
+      readonly machine: string | null;
+      readonly reportThread: string | null;
+      readonly forkWorker: string | null;
+    },
+    merged: boolean,
+    now: number,
+  ) =>
+    row.number === null
+      ? Effect.void
+      : sql`
+          INSERT INTO shepherd_ended ${sql.insert({
+            id: row.id,
+            repo: row.repo,
+            number: row.number,
+            title: row.title,
+            merged: merged ? 1 : 0,
+            thread: row.thread,
+            machine: row.machine,
+            reportThread: row.reportThread,
+            forkWorker: row.forkWorker,
+            at: now,
+          })}
+          ON CONFLICT (id) DO NOTHING
+        `.pipe(Effect.asVoid);
+
   /** Delete a pull request and everything kept of it. */
   const forget = (id: string) =>
     Effect.gen(function* () {
@@ -854,6 +923,7 @@ export const make = Effect.gen(function* () {
         if (current === undefined) continue;
 
         if (one.state === "merged" || one.state === "closed") {
+          yield* noteEnded(current, one.state === "merged", now);
           yield* forget(current.id);
           ended += 1;
 
@@ -936,7 +1006,10 @@ export const make = Effect.gen(function* () {
       if (event.event === "pull_request" && event.action === "closed") {
         const closed = matched.filter((row) => row.number !== null);
 
-        for (const row of closed) yield* forget(row.id);
+        for (const row of closed) {
+          yield* noteEnded(row, about.merged, now);
+          yield* forget(row.id);
+        }
 
         return { stale: 0, joined: 0, ended: closed.length };
       }
@@ -964,6 +1037,45 @@ export const make = Effect.gen(function* () {
       SqlError: (cause) => Effect.fail(failed(cause)),
       SchemaError: (cause) => Effect.fail(failed(cause)),
     }),
+  );
+
+  const endedList = Effect.fn("Shepherd.ended")(
+    function* () {
+      const now = yield* Clock.currentTimeMillis;
+
+      // One no worker could tell in a week isn't news any more
+      yield* sql`DELETE FROM shepherd_ended WHERE at < ${now - endedKeptFor}`;
+
+      const rows = yield* sql<{
+        readonly id: string;
+        readonly repo: string;
+        readonly number: number;
+        readonly title: string | null;
+        readonly merged: number;
+        readonly thread: string | null;
+        readonly machine: string | null;
+        readonly reportThread: string | null;
+        readonly forkWorker: string | null;
+        readonly at: number;
+      }>`SELECT * FROM shepherd_ended ORDER BY at`;
+
+      return rows.map((row): Api.ShepherdEnded => ({
+        ...row,
+        merged: row.merged !== 0,
+      }));
+    },
+    Effect.catchTag("SqlError", (cause) => Effect.fail(failed(cause))),
+  );
+
+  const takeEnded = Effect.fn("Shepherd.takeEnded")(
+    function* (id: string) {
+      const taken = yield* sql<{ readonly id: string }>`
+        DELETE FROM shepherd_ended WHERE id = ${id} RETURNING id
+      `;
+
+      return taken.length > 0;
+    },
+    Effect.catchTag("SqlError", (cause) => Effect.fail(failed(cause))),
   );
 
   const remove = Effect.fn("Shepherd.remove")(
@@ -1496,6 +1608,8 @@ export const make = Effect.gen(function* () {
     reported,
     answer,
     settle,
+    ended: endedList,
+    takeEnded,
     evidenceFor,
     hours,
     setRepoHours,
