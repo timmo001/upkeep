@@ -12,7 +12,7 @@ Prefer the `upkeep` Code Mode namespace, then the MCP server (`upkeep mcp`); fal
 - `upkeep runs --json` lists runs, newest first; filter with `--job` and `--state failed`.
 - `upkeep log <run> --json` prints a run's log as JSON lines. A failed run's `error` holds why it failed.
 - `upkeep run <job>` queues a run (write). `upkeep run <job> --local` runs it on this machine and reports nothing, which is the safe way to try a job. Add `--repo owner/name` to work on only that tracked repository.
-- `upkeep change <owner/repo>... --prompt "<change>"` queues a change job: an agent on a free worker makes the change in each repository, runs their checks and pushes to the default branch (write). Several can wait at once. It asks in the Plannotator Inbox when it needs you, and your answer there resumes it.
+- `upkeep change <owner/repo>... --prompt "<change>"` queues a change job: an agent on a free worker makes the change in each repository, runs their checks and pushes to the default branch (write). Several can wait at once. It asks in the Plannotator Inbox when it needs you, and your answer there resumes it. For a mechanical change, add `--script "<shell command>"`: the worker runs it in each checkout, runs the checks and pushes with no agent, the prompt's first line as the commit subject, and the agent takes over only where it fails.
 - `upkeep cancel <run>` drops a queued run or stops a running one (write).
 - `upkeep retry <run>` runs a finished run again, a heal as the same heal, and dismisses the old one (write). `upkeep dismiss <run>` clears what a run left for a person and its Needs you item (write).
 - `upkeep runs --job heal` lists heals: what each one heals, what was decided and what was done (read).

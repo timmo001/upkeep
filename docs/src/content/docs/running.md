@@ -942,6 +942,20 @@ its session to open with `upkeep open`. One that stopped, ran out of time or
 asked for you is marked as needing you, and your answer in the Inbox resumes
 it. A failed change is never healed.
 
+```bash
+upkeep change timmo001/a timmo001/b --prompt "Rename the CI workflow" --script "git mv .github/workflows/ci.yml .github/workflows/check.yml"
+```
+
+A change with `--script` is tried without an agent first. The worker checks
+out each repository, runs the script there with `sh -c` (for up to 15 minutes
+each), then the repository's `check` and `build` mise tasks where it has them,
+and commits what changed with the prompt's first line as the subject. Only
+once every repository has got that far does it push each one, so a script that
+fails in one doesn't leave the change half landed. A repository the script
+didn't change is left alone. When the script, the checks or a checkout fails,
+nothing is pushed and the agent takes the change over as usual, told what the
+script was and how it failed.
+
 Any worker with `change` in its jobs takes the oldest waiting change once its
 agent lane is free, as heals are taken, so several can wait at once. Only a
 request with the same repositories, in the same order, and the same prompt as
@@ -954,7 +968,7 @@ agents on your own machines the same.
 
 The same change can be asked for through the API, as the `change` command:
 `POST /api/attention/commands` with `{ "kind": "change", "repos": [...],
-"prompt": "..." }`.
+"prompt": "...", "script": "..." }`, where `script` is optional.
 
 On the dashboard, Change sits in the header of Home, Repositories and each
 repository's page, and on the Change job in place of its Run button. It asks

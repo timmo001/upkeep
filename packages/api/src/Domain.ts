@@ -1948,7 +1948,9 @@ export const Command = Schema.Union([
   /**
    * Have one agent make the change asked for across the repositories given,
    * in one session over checkouts side by side, checking and pushing each on
-   * its own, on any worker.
+   * its own, on any worker. With a `script`, the worker runs it in each
+   * checkout first and pushes what it changed once the checks pass, with no
+   * agent; the agent takes over only where it fails.
    */
   Schema.Struct({
     kind: Schema.Literal("change"),
@@ -1956,6 +1958,10 @@ export const Command = Schema.Union([
     prompt: Schema.String.check(
       Schema.isMinLength(1),
       Schema.isMaxLength(4000),
+    ),
+    /** A shell command making the change in each checkout. Missing from older servers. */
+    script: Schema.optionalKey(
+      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
     ),
   }),
   /**

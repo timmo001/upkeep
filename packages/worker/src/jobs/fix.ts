@@ -55,7 +55,7 @@ export const threadName =
  * or only mention it. Your answer resumes the session, which queues it.
  */
 export const changeOffer =
-  "When you find work beyond what you were asked for that an Upkeep change job suits, such as a fix that belongs in another repository, don't make it and don't only mention it: ask in the Inbox whether to start a change job for it, naming the repositories and the prompt you'd give it. Your session is resumed with their answer. When they say yes, queue it with `upkeep change <owner/repo>... --prompt \"...\"` and say in the thread which run it started.";
+  'When you find work beyond what you were asked for that an Upkeep change job suits, such as a fix that belongs in another repository, don\'t make it and don\'t only mention it: ask in the Inbox whether to start a change job for it, naming the repositories and the prompt you\'d give it. Your session is resumed with their answer. When they say yes, queue it with `upkeep change <owner/repo>... --prompt "..."`, adding `--script "..."` with a shell command when the change is mechanical enough for one, and say in the thread which run it started.';
 
 /**
  * The rule for the Plannotator Inbox: only what needs the person goes there.

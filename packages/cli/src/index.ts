@@ -520,7 +520,15 @@ const change = Command.make(
       Argument.atLeast(1),
     ),
     prompt: Flag.String("prompt").pipe(
-      Flag.withDescription("The change to make, for the agent"),
+      Flag.withDescription(
+        "The change to make, for the agent; its first line is the commit subject when a script makes it",
+      ),
+    ),
+    script: Flag.String("script").pipe(
+      Flag.withDescription(
+        "A shell command that makes the change in each checkout, tried with no agent first; the agent takes over when it or the checks fail",
+      ),
+      Flag.optional,
     ),
     server,
     json,
@@ -530,7 +538,15 @@ const change = Command.make(
       const client = yield* Client;
 
       const queued = yield* client.attention.command({
-        payload: { kind: "change", repos: input.repos, prompt: input.prompt },
+        payload: {
+          kind: "change",
+          repos: input.repos,
+          prompt: input.prompt,
+          ...Option.match(input.script, {
+            onNone: () => ({}),
+            onSome: (script) => ({ script }),
+          }),
+        },
       });
 
       if (input.json) {
