@@ -60,6 +60,32 @@ export const inboxLink = (
 };
 
 /**
+ * The workers that haven't asked for work lately, so a run queued for one
+ * can't start. None until the workers load, so nothing hides before then.
+ */
+export const downWorkers = (
+  workers: ReadonlyArray<Worker>,
+  now = Date.now(),
+): ReadonlySet<string> =>
+  new Set(
+    workers.flatMap((each) => (now - each.at < upFor ? [] : [each.worker])),
+  );
+
+/**
+ * The worker a run's command names, as a machine job's run does, which only
+ * that worker takes.
+ */
+export const workerFor = (run: Domain.Run) =>
+  run.command !== null && "worker" in run.command ? run.command.worker : null;
+
+/** Whether a run is queued for a worker that's down, so waits until it's back. */
+export const waitsOffline = (run: Domain.Run, down: ReadonlySet<string>) => {
+  const worker = workerFor(run);
+
+  return run.state === "queued" && worker !== null && down.has(worker);
+};
+
+/**
  * The workers up now that can `launch` an agent, `resume` a session or open
  * a `review` in Plannotator, by name.
  */

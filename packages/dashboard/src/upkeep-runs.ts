@@ -37,7 +37,7 @@ import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { always, AtomController, registry } from "./AtomController.ts";
-import { upFor } from "./machines.ts";
+import { downWorkers, waitsOffline, workerFor } from "./machines.ts";
 import {
   phBookBookmark,
   phBriefcase,
@@ -337,13 +337,6 @@ const presetOf = (
   );
 
 /**
- * The worker a run's command names, as a machine job's run does, which only
- * that worker takes.
- */
-const workerFor = (run: Domain.Run) =>
-  run.command !== null && "worker" in run.command ? run.command.worker : null;
-
-/**
  * The release a run is for, or the one repository it was narrowed to, which
  * links to its page when it's tracked, marked when it's one of a batch,
  * which its job's page shows the progress of.
@@ -493,17 +486,12 @@ export class UpkeepRuns extends LitElement {
     return query().has("offline");
   }
 
-  /**
-   * The workers that haven't asked for work lately, so a run queued for one
-   * can't start. None until the workers load, so nothing hides before then.
-   */
-  #down(now = Date.now()) {
-    const list = AsyncResult.isSuccess(this.#workers.value)
-      ? this.#workers.value.value
-      : [];
-
-    return new Set(
-      list.flatMap((each) => (now - each.at < upFor ? [] : [each.worker])),
+  /** The workers that haven't asked for work lately. */
+  #down() {
+    return downWorkers(
+      AsyncResult.isSuccess(this.#workers.value)
+        ? this.#workers.value.value
+        : [],
     );
   }
 
@@ -974,12 +962,7 @@ export class UpkeepRuns extends LitElement {
 
     // A run queued for a machine that's offline can't start until it's back
     const down = this.#down();
-
-    const waitsOffline = (run: Domain.Run) => {
-      const worker = workerFor(run);
-
-      return run.state === "queued" && worker !== null && down.has(worker);
-    };
+    const offlineRun = (run: Domain.Run) => waitsOffline(run, down);
 
     const offline: Offline = this.#offlineOnly
       ? "only"
@@ -989,7 +972,7 @@ export class UpkeepRuns extends LitElement {
       (run) =>
         (!this.#open || Domain.isStillOpen(run)) &&
         (done || !isDone(run)) &&
-        (offline === "keep" || (offline === "only") === waitsOffline(run)) &&
+        (offline === "keep" || (offline === "only") === offlineRun(run)) &&
         filters.every(({ filter, value }) => {
           const of = filter.of(run);
 
@@ -1012,10 +995,10 @@ export class UpkeepRuns extends LitElement {
       empty-label="No runs match the filters"
       .more=${more}
       @more=${() => this.#loadOlder(all, states)}
-      .columns=${this.#columns(list, waitsOffline)}
+      .columns=${this.#columns(list, offlineRun)}
       .rows=${this.#rows(list)}
     >
-      ${this.#toolbar(filters, all.filter(waitsOffline).length)}
+      ${this.#toolbar(filters, all.filter(offlineRun).length)}
     </gw-table>`;
   }
 

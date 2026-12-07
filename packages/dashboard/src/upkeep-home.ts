@@ -6,8 +6,8 @@
  * with the page's icon and description from the command menu, and badges for
  * where it stands, with the same counts as the nav's badges, or one saying
  * there's nothing when there isn't. What's going on opens with the runs going
- * now, with how many wait in the queue last; and Catch up follows as a part
- * of it.
+ * now, with how many wait in the queue last, apart from those waiting for a
+ * machine that's offline; and Catch up follows as a part of it.
  */
 import type { Domain } from "@upkeep/api";
 import { AsyncResult } from "effect/reactivity";
@@ -39,8 +39,10 @@ import {
   skillsWaiting,
 } from "./summary.ts";
 import { shared } from "./ui.ts";
+import { downWorkers, waitsOffline, workerFor } from "./machines.ts";
 import {
   activityHref,
+  agents,
   attention,
   attentionHref,
   jobs,
@@ -79,6 +81,9 @@ const day = 86_400_000;
 
 /** The Runs page narrowed to the runs going now. */
 const runningHref = `${runsHref}?state=running`;
+
+/** The Runs page narrowed to the runs waiting for a machine that's offline. */
+const offlineHref = `${runsHref}?offline`;
 
 /** The sections the tiles sit in, in the order they show. */
 const sections = [
@@ -172,6 +177,8 @@ export class UpkeepHome extends LitElement {
 
   readonly #jobs = new AtomController(this, () => jobs, always);
 
+  readonly #workers = new AtomController(this, () => agents, always);
+
   /** The header's line: Upkeep's status and the live workers. */
   #statusLine() {
     const result = this.#status.value;
@@ -183,15 +190,37 @@ export class UpkeepHome extends LitElement {
     return `${summary}. ${plural(workers.length, "worker")} live`;
   }
 
-  /** How many runs wait in the queue, or none until they're known. */
-  #queuedCount() {
-    return AsyncResult.isSuccess(this.#queued.value)
-      ? this.#queued.value.value.length
-      : 0;
+  /**
+   * The queued runs, split into those waiting their turn and those waiting
+   * for a machine that's offline, which only start once it's back, with the
+   * machines they wait for. Whether a full page may hold more, too.
+   */
+  #queuedSplit() {
+    const queued = AsyncResult.isSuccess(this.#queued.value)
+      ? this.#queued.value.value
+      : [];
+
+    const down = downWorkers(
+      AsyncResult.isSuccess(this.#workers.value)
+        ? this.#workers.value.value
+        : [],
+    );
+
+    const offline = queued.filter((run) => waitsOffline(run, down));
+
+    return {
+      waiting: queued.length - offline.length,
+      offline: offline.length,
+      machines: [
+        ...new Set(offline.flatMap((run) => workerFor(run) ?? [])),
+      ].toSorted((a, b) => a.localeCompare(b)),
+      more: queued.length >= runsPage,
+    };
   }
 
   #tiles(): ReadonlyArray<Tile> {
     const now = Date.now();
+    const queued = this.#queuedSplit();
 
     return [
       {
@@ -405,10 +434,15 @@ export class UpkeepHome extends LitElement {
             { count: running.length, tone: "info", label: "running" },
           ]),
           {
-            count: this.#queuedCount(),
+            count: queued.waiting,
             tone: "neutral",
             label: "queued",
-            more: this.#queuedCount() >= runsPage,
+            more: queued.more,
+          },
+          {
+            count: queued.offline,
+            tone: "neutral",
+            label: `waiting for ${queued.machines.join(", ")}, offline`,
           },
         ],
       },
@@ -562,7 +596,7 @@ export class UpkeepHome extends LitElement {
    */
   #runningCard() {
     const running = this.#running.value;
-    const queued = this.#queuedCount();
+    const queued = this.#queuedSplit();
 
     if (AsyncResult.isFailure(running)) {
       return html`<gw-card
@@ -587,7 +621,7 @@ export class UpkeepHome extends LitElement {
 
     // A full page may hold more than it shows
     const waiting =
-      queued === 0 ? "" : `${queued}${queued >= runsPage ? "+" : ""}`;
+      queued.waiting === 0 ? "" : `${queued.waiting}${queued.more ? "+" : ""}`;
 
     // The Runs page's own table, showing only the running runs
     return html`<gw-card
@@ -610,6 +644,14 @@ export class UpkeepHome extends LitElement {
         waiting === ""
           ? nothing
           : html`<a href=${runsHref}>${waiting} queued</a>`
+      }
+      ${
+        queued.offline === 0
+          ? nothing
+          : html`<a href=${offlineHref}
+              >${queued.offline} waiting for ${queued.machines.join(", ")},
+              offline</a
+            >`
       }
     </gw-card>`;
   }
