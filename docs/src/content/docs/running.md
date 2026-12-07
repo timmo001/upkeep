@@ -1865,7 +1865,10 @@ without going to GitHub:
   never turns on auto-merge. For any pull request, **Squash and merge**,
   confirmed first, merging now when it's ready or turning on auto-merge when
   it isn't, with the other ways beside it when the repository allows them.
-  Only the ways the repository allows show, squash first. Then **Comment**,
+  Only the ways the repository allows show, squash first. Once an approval,
+  merge, change request or comment succeeds, the server reads the Attention
+  page again, so the item moves to where it stands, or leaves once merged,
+  without waiting for the next scheduled read. Then **Comment**,
   **Start agent**,
   **Tell the agent**, Open on GitHub, Mark read, **Review in Plannotator**
   for a pull request when a worker has `attention.review` (see below), and

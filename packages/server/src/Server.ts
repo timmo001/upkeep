@@ -394,6 +394,38 @@ const machineStuckAfter = Duration.hours(3);
 const machineStuckKey = (job: string, worker: string) =>
   `needs:machine:${job}:${worker}`;
 
+/** The Attention page's actions on an item, whose outcome changes where it stands. */
+const itemActions: ReadonlySet<string> = new Set([
+  "review",
+  "merge",
+  "comment",
+]);
+
+/**
+ * Read the Attention page again once an action on an item succeeds, such as
+ * a merge or an approval, so the item and its page show where it stands now
+ * rather than at the next scheduled read. A read already queued does that.
+ */
+const refreshAttention = Effect.fn("refreshAttention")(function* (
+  run: Domain.Run,
+) {
+  if (
+    run.state !== "succeeded" ||
+    run.command === null ||
+    !itemActions.has(run.command.kind)
+  )
+    return;
+
+  const store = yield* Store;
+  const job = Catalogue.attention.id;
+
+  const waiting = yield* store.runs({ job, states: ["queued"], limit: 1 });
+
+  if (waiting.length > 0) return;
+
+  yield* queue({ job, trigger: "event", release: null });
+});
+
 /**
  * Follow a machine run that ended, which no heal looks at: a job still
  * failing on its worker hours after it started, at least twice, such as on a
@@ -1637,6 +1669,11 @@ const WorkHandlers = HttpApiBuilder.group(
         );
 
         yield* followMachine(ended).pipe(
+          Effect.provideService(Store, store),
+          Effect.catchCause(Effect.logError),
+        );
+
+        yield* refreshAttention(ended).pipe(
           Effect.provideService(Store, store),
           Effect.catchCause(Effect.logError),
         );
