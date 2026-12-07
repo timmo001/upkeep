@@ -3328,6 +3328,18 @@ const ProposalsHandlers = HttpApiBuilder.group(
   }),
 );
 
+const SourcesHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "sources",
+  Effect.fn(function* (handlers) {
+    const store = yield* Store;
+
+    return handlers.handle("list", () =>
+      store.sourceStates(null).pipe(Effect.orDie),
+    );
+  }),
+);
+
 /**
  * Entries for the wiki: sending one queues a `wiki` run to file it, which a
  * waiting run already covers.
@@ -3483,6 +3495,7 @@ const apiRoutes = (
       NotesHandlers,
       WikiHandlers,
       ProposalsHandlers,
+      SourcesHandlers,
       ThemeHandlers,
       TokensHandlers,
       BackupsHandlers,

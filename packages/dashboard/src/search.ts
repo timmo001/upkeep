@@ -23,18 +23,24 @@ import {
   runHref,
   runsHref,
   shepherdHref,
+  proposalsHref,
   shepherdPrHref,
   skillsHref,
+  sourcesHref,
+  wikiHref,
 } from "./hrefs.ts";
 import {
   phArrowClockwise,
   phArrowSquareOut,
   phBell,
+  phBinoculars,
+  phBooks,
   phBriefcase,
   phClockCounterClockwise,
   phFolder,
   phGitMerge,
   phGitPullRequest,
+  phLightbulb,
   phNotePencil,
   phPalette,
   phPause,
@@ -56,6 +62,8 @@ export interface SearchData {
   readonly releases: ReadonlyArray<Domain.ReleaseEntry>;
   readonly skills: ReadonlyArray<Domain.SkillsSnapshot>;
   readonly notes: ReadonlyArray<Domain.Note>;
+  /** Proposals waiting for your answer. */
+  readonly proposals?: ReadonlyArray<Domain.Proposal>;
   readonly runs: ReadonlyArray<Domain.Run>;
   /** Each page's counts in words, such as "3 need you", by its href. */
   readonly counts: Readonly<Record<string, string>>;
@@ -75,6 +83,7 @@ type Kind =
   | "shepherd"
   | "releases"
   | "skills"
+  | "proposals"
   | "notes"
   | "runs"
   | "actions";
@@ -87,6 +96,7 @@ const groups: Record<Kind, string> = {
   shepherd: "Shepherd",
   releases: "Releases",
   skills: "Skills",
+  proposals: "Proposals",
   notes: "Notes",
   runs: "Runs",
   actions: "Actions",
@@ -100,6 +110,7 @@ const groupOrder: ReadonlyArray<Kind> = [
   "shepherd",
   "releases",
   "skills",
+  "proposals",
   "notes",
   "runs",
   "actions",
@@ -117,6 +128,7 @@ const kindWeight: Record<Kind, number> = {
   shepherd: 1,
   releases: 0.9,
   skills: 0.9,
+  proposals: 0.9,
   runs: 0.8,
   notes: 0.7,
   actions: 0.8,
@@ -177,6 +189,9 @@ const contextOf = (route: Route, data: SearchData): Context =>
         };
       },
       Skills: (): Context => ({ page: skillsHref, kind: "skills" }),
+      Sources: (): Context => ({ page: sourcesHref }),
+      Proposals: (): Context => ({ page: proposalsHref, kind: "proposals" }),
+      Wiki: (): Context => ({ page: wikiHref }),
       Releases: (): Context => ({ page: releasesHref, kind: "releases" }),
       Release: ({ repo }): Context => ({
         page: releasesHref,
@@ -296,6 +311,33 @@ const pages: ReadonlyArray<SearchPage> = [
     about: [
       "agent skills in each repository",
       "held skill changes to approve, imports, upstream updates",
+    ],
+  },
+  {
+    href: proposalsHref,
+    label: "Proposals",
+    icon: phLightbulb,
+    about: [
+      "changes proposed from specs, design systems and docs a repository follows",
+      "approve, request changes, drop, not now, decisions, standards",
+    ],
+  },
+  {
+    href: sourcesHref,
+    label: "Sources",
+    icon: phBinoculars,
+    about: [
+      "outside sources each repository follows in tooling.yml",
+      "specs, design systems, docs, feeds, what changed, source reviews",
+    ],
+  },
+  {
+    href: wikiHref,
+    label: "Wiki",
+    icon: phBooks,
+    about: [
+      "what agents learned from outside sources, research, knowledge",
+      "wiki entries filed, decisions on sources",
     ],
   },
   {
@@ -568,6 +610,24 @@ export const searchOptions = (
           },
           weigh("skills", { repo: snapshot.repo }),
         ),
+      ),
+    ),
+
+    ...(data.proposals ?? []).map((proposal) =>
+      entry(
+        "proposals",
+        {
+          value: `go:${proposalsHref}?q=${encodeURIComponent(proposal.title)}`,
+          label: proposal.title,
+          icon: phLightbulb,
+          description: `${proposal.repo}${proposal.source === null ? "" : ` · from ${proposal.source}`}`,
+          keywords: [
+            proposal.repo,
+            "proposal waiting for your answer",
+            ...(proposal.source === null ? [] : [proposal.source]),
+          ],
+        },
+        weigh("proposals", { repo: proposal.repo }, true),
       ),
     ),
 

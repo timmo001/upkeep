@@ -17,6 +17,7 @@ import { AtomController, registry } from "./AtomController.ts";
 import {
   attentionHref,
   jobsHref,
+  proposalsHref,
   releasesHref,
   runsHref,
   shepherdHref,
@@ -43,6 +44,7 @@ import {
   jobs,
   notes,
   pauseJob,
+  proposalsPage,
   releasesPage,
   repos,
   resumeJob,
@@ -115,6 +117,8 @@ export class UpkeepSearch extends LitElement {
 
   readonly #notes = new AtomController(this, () => notes);
 
+  readonly #proposals = new AtomController(this, () => proposalsPage);
+
   readonly #runs = new AtomController(this, () => runs(""));
 
   readonly #status = new AtomController(this, () => status);
@@ -128,6 +132,12 @@ export class UpkeepSearch extends LitElement {
     const counts = loaded(attentionPage, attentionCounts, undefined);
     const now = Date.now();
 
+    const waiting = loaded(
+      this.#proposals.value,
+      (value) => value.filter((proposal) => proposal.state === "waiting"),
+      [],
+    );
+
     return {
       jobs: jobList,
       repos: loaded(this.#repos.value, (value) => value, []),
@@ -140,8 +150,10 @@ export class UpkeepSearch extends LitElement {
         (value) => value.filter((note) => Domain.noteCurrent(note, now)),
         [],
       ),
+      proposals: waiting,
       runs: loaded(this.#runs.value, (value) => value, []),
       counts: {
+        [proposalsHref]: counted([[waiting.length, "waiting"]]),
         [attentionHref]: counted([
           [counts?.needsYou ?? 0, "need you"],
           [

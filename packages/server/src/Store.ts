@@ -2679,9 +2679,9 @@ export class Store extends Context.Service<
         readonly note: string | null;
       },
     ): Effect.Effect<void, StoreError>;
-    /** What was last seen of each source these repositories follow. */
+    /** What was last seen of each source these repositories follow, or every one's with null. */
     sourceStates(
-      repos: ReadonlyArray<string>,
+      repos: ReadonlyArray<string> | null,
     ): Effect.Effect<ReadonlyArray<Domain.SourceState>, StoreError>;
     /**
      * Keep a repository's checks. A link whose `seen` moved, or that's new,
@@ -5468,14 +5468,15 @@ export class Store extends Context.Service<
     }, Effect.mapError(storeError));
 
     const sourceStates = Effect.fn("Store.sourceStates")(function* (
-      repos: ReadonlyArray<string>,
+      repos: ReadonlyArray<string> | null,
     ) {
-      if (repos.length === 0) return [];
+      if (repos?.length === 0) return [];
 
       const rows = yield* sql`
         SELECT repo, source, link, seen, previous, checked_at, changed_at,
           reviewed_at, pending, full, error
-        FROM source_state WHERE ${sql.in("repo", repos)}
+        FROM source_state
+        WHERE ${repos === null ? sql`1 = 1` : sql.in("repo", repos)}
         ORDER BY repo, source, link
       `.pipe(Effect.flatMap(decodeSourceStates));
 

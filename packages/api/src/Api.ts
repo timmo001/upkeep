@@ -2325,6 +2325,23 @@ export class NotesGroup extends HttpApiGroup.make("notes")
     }),
   ) {}
 
+export class SourcesGroup extends HttpApiGroup.make("sources")
+  .add(
+    /** What the `sources` job last saw of every source, by repository. */
+    HttpApiEndpoint.get("list", "/", {
+      success: Schema.Array(SourceState),
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/sources")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Sources",
+      description:
+        "The specs, design systems and docs each repository follows, as the sources job last saw them",
+    }),
+  ) {}
+
 export class ProposalsGroup extends HttpApiGroup.make("proposals")
   .add(
     /** Every proposal still waiting or put off, then the latest 100 decided. */
@@ -2637,6 +2654,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(NotesGroup)
   .add(WikiGroup)
   .add(ProposalsGroup)
+  .add(SourcesGroup)
   .add(ThemeGroup)
   .add(TokensGroup)
   .add(BackupsGroup)

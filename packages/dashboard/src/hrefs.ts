@@ -36,6 +36,12 @@ export const releasesHref = "releases";
 
 export const shepherdHref = "shepherd";
 
+export const sourcesHref = "sources";
+
+export const proposalsHref = "proposals";
+
+export const wikiHref = "wiki";
+
 /** One of Shepherd's pull requests, by its ID. */
 export const shepherdPrHref = (id: string) =>
   `shepherd/${encodeURIComponent(id)}`;

@@ -975,6 +975,39 @@ export const requestSkillChange = UpkeepApi.runtime.fn(
     ),
 );
 
+/** What source reviews proposed: those waiting or put off, then the latest decided. */
+export const proposalsPage = UpkeepApi.query("proposals", "list", {
+  reactivityKeys: [...inboxKey, ...runsKey],
+});
+
+/** Your answer to a proposal. */
+export const answerProposal = UpkeepApi.runtime.fn(
+  ({
+    id,
+    ...payload
+  }: {
+    readonly id: string;
+    readonly answer: "approve" | "revise" | "drop" | "later";
+    readonly note: string | null;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.proposals.answer({ params: { id }, payload }),
+    ).pipe(
+      asDefects,
+      Effect.ensuring(Reactivity.invalidate([...inboxKey, ...runsKey])),
+    ),
+);
+
+/** What the sources job last saw of each source a repository follows. */
+export const sourcesPage = UpkeepApi.query("sources", "list", {
+  reactivityKeys: runsKey,
+});
+
+/** The latest entries sent for the wiki, and how each was filed. */
+export const wikiEntries = UpkeepApi.query("wiki", "entries", {
+  reactivityKeys: runsKey,
+});
+
 /** The Releases page: each repository's comparison with its last release. */
 export const releasesPage = UpkeepApi.query("releases", "get", {
   reactivityKeys: [...releasesKey, ...runsKey],
@@ -1262,6 +1295,9 @@ export type Route = Data.TaggedEnum<{
   Attention: {};
   AttentionItem: { readonly url: string };
   Skills: {};
+  Sources: {};
+  Proposals: {};
+  Wiki: {};
   Releases: {};
   Release: { readonly repo: string };
   Repos: {};
@@ -1295,6 +1331,12 @@ const catchUpPattern = new URLPattern({ pathname: "/catch-up{/}?" });
 const activityPattern = new URLPattern({ pathname: "/activity{/}?" });
 
 const skillsPattern = new URLPattern({ pathname: "/skills{/}?" });
+
+const sourcesPattern = new URLPattern({ pathname: "/sources{/}?" });
+
+const proposalsPattern = new URLPattern({ pathname: "/proposals{/}?" });
+
+const wikiPattern = new URLPattern({ pathname: "/wiki{/}?" });
 
 const repoPattern = new URLPattern({ pathname: "/repos/:owner/:name" });
 
@@ -1344,6 +1386,12 @@ const parseRoute = (): Route => {
   if (activityPattern.test({ pathname: path })) return Route.Activity();
 
   if (skillsPattern.test({ pathname: path })) return Route.Skills();
+
+  if (sourcesPattern.test({ pathname: path })) return Route.Sources();
+
+  if (proposalsPattern.test({ pathname: path })) return Route.Proposals();
+
+  if (wikiPattern.test({ pathname: path })) return Route.Wiki();
 
   if (releasesPattern.test({ pathname: path })) return Route.Releases();
 
