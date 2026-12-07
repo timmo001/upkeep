@@ -15,12 +15,12 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@effect/platform-bun": "4.2.0",
+    "@effect/platform-bun": "4.2.1",
     "@timmo001/effect-gh": "1.0.1",
     "@upkeep/api": "workspace:*",
     "@upkeep/server": "workspace:*",
     "@upkeep/worker": "workspace:*",
-    "effect": "4.2.0"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@effect/tsgo": "0.76.0",

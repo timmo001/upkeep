@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@upkeep/api": "workspace:*",
-    "effect": "4.2.0"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@effect/tsgo": "0.76.0",

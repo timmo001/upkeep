@@ -13,18 +13,18 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@effect/ai-cloudflare": "4.2.0",
-    "@effect/ai-typesafe": "4.2.0",
+    "@effect/ai-cloudflare": "4.2.1",
+    "@effect/ai-typesafe": "4.2.1",
     "@plannotator/sem-jiff": "0.2.3",
     "@timmo001/effect-gh": "1.0.1",
     "@upkeep/api": "workspace:*",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "jsonata": "2.3.1",
     "minimatch": "11.0.10",
     "semver": "7.8.6"
   },
   "devDependencies": {
-    "@effect/platform-bun": "4.2.0",
+    "@effect/platform-bun": "4.2.1",
     "@effect/tsgo": "0.76.0",
     "@oxlint/plugins": "1.96.0",
     "@timmo001/oxlint-rules": "0.7.1",

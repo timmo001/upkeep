@@ -15,7 +15,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@effect/platform-browser": "4.2.0",
+    "@effect/platform-browser": "4.2.1",
     "@fontsource-variable/geist-mono": "5.3.0",
     "@fontsource-variable/mona-sans": "5.3.0",
     "@pierre/diffs": "https://github.com/backnotprop/plannotator/raw/73dc0adf973622866fde1fbc45e480481d7eaf0c/vendor/pierre-diffs/pierre-diffs-1.7.2-sem.12.tgz",
@@ -25,7 +25,7 @@
     "@timmo001/groundwork-ui": "0.56.0",
     "@upkeep/api": "workspace:*",
     "cronstrue": "3.64.0",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "lit": "3.3.3",
     "marked": "18.4.0",
     "marked-footnote": "1.4.0",
