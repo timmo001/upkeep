@@ -1,6 +1,7 @@
 ---
 # The tools Upkeep wraps, and the release of each last reviewed, for the
-# drift job to check against their latest releases.
+# drift job to check against their latest releases, and the sources it keeps
+# up with beyond releases, for the sources job.
 tools:
   - repo: backnotprop/plannotator
     reviewed: v0.29.22
@@ -22,3 +23,21 @@ tools:
       start a session twice, so ask in the Plannotator Inbox whether to keep
       Upkeep's resume or switch to Plannotator's, and change nothing until
       it's answered.
+sources:
+  - name: Karpathy's LLM Wiki
+    links:
+      - https://gist.githubusercontent.com/karpathy/442a6bf555914893e9891c11519de94f/raw
+    follow: page
+    look:
+      - Changes to the pattern the wiki job follows (ingest, query and lint,
+        index.md and log.md, the schema file) that its prompt or the wiki's
+        format should take up
+      - New tools or tips for keeping an LLM-written wiki current
+  - name: QMD
+    links:
+      - https://github.com/tobi/qmd
+    look:
+      - Search, MCP or HTTP API features the wiki's search could use, such as
+        metadata filters or contexts
+      - Changes to how collections are indexed or served that would affect
+        running it over the wiki
