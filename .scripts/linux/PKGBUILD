@@ -9,7 +9,7 @@ arch=('x86_64' 'aarch64')
 url="https://github.com/timmo001/upkeep"
 license=('Apache-2.0')
 install=upkeep.install
-makedepends=('git' 'bun')
+makedepends=('git' 'bun' 'curl')
 depends=('glibc' 'systemd' 'git' 'github-cli')
 provides=('upkeep')
 conflicts=('upkeep' 'upkeep-bin')
@@ -26,18 +26,31 @@ pkgver() {
 
 build() {
   cd "$pkgname"
+  # The binary embeds the runtime of the Bun that compiles it. Arch's bun
+  # needs Arch's newer glibc, so the build runs on Bun's own release, at the
+  # version and checksum mise.lock pins, so the server can hand the binary to
+  # a worker on another distribution through `upkeep self-update`
+  local platform
+  case "$CARCH" in
+    x86_64) platform=linux-x64 ;;
+    aarch64) platform=linux-arm64 ;;
+  esac
+  local url checksum
+  read -r url checksum < <(bun -e "
+    const lock = Bun.TOML.parse(await Bun.file('mise.lock').text());
+    const entry = lock.tools.bun[0]['platforms.$platform'];
+    console.log(entry.url, entry.checksum.replace('sha256:', ''));
+  ")
+  curl -fsSL "$url" -o "$srcdir/bun.zip"
+  echo "$checksum  $srcdir/bun.zip" | sha256sum -c -
+  bsdtar -xf "$srcdir/bun.zip" -C "$srcdir"
+  local zip="${url##*/}"
+  export PATH="$srcdir/${zip%.zip}:$PATH"
+  bun --version
   bun install --frozen-lockfile --filter @upkeep/cli --filter @upkeep/extension --ignore-scripts
   (cd packages/extension && bun run build)
   cd packages/cli
-  # Bun's own runtime for the architecture rather than Arch's bun, which needs
-  # Arch's newer glibc, so the server can hand this binary to a worker on
-  # another distribution through `upkeep self-update`
-  local target
-  case "$CARCH" in
-    x86_64) target=bun-linux-x64 ;;
-    aarch64) target=bun-linux-arm64 ;;
-  esac
-  UPKEEP_BUILD_VERSION="$pkgver" bun run build --target="$target"
+  UPKEEP_BUILD_VERSION="$pkgver" bun run build
   local shell
   for shell in zsh bash fish; do
     ./dist/upkeep --completions "$shell" >"upkeep.$shell"
