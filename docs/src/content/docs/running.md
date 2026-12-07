@@ -968,7 +968,7 @@ agents on your own machines the same.
 
 The same change can be asked for through the API, as the `change` command:
 `POST /api/attention/commands` with `{ "kind": "change", "repos": [...],
-"prompt": "...", "script": "..." }`, where `script` is optional.
+"prompt": "...", "script": "..." }`, where `script` is optional. The Change dialog on the dashboard does not take a script yet.
 
 On the dashboard, Change sits in the header of Home, Repositories and each
 repository's page, and on the Change job in place of its Run button. It asks
