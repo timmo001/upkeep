@@ -5,7 +5,7 @@
 import { BunStdio } from "@effect/platform-bun";
 import { Api, Client, Domain } from "@upkeep/api";
 import { version } from "@upkeep/server";
-import { Effect, Layer, Schema } from "effect";
+import { Config, Effect, Layer, Schema } from "effect";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import { adminClientFromEnv } from "./clients";
 import { Job, Jobs, JobsError } from "./jobs/Jobs";
@@ -345,6 +345,32 @@ const NoteKeep = Tool.make("note_keep", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
+const WikiAdd = Tool.make("wiki_add", {
+  description:
+    "Send something lasting you learned from an outside source, such as a spec, a design system, a library's or tool's docs or a change in one, or a decision made on one, for Upkeep's wiki job to file into the wiki. One finding per call, in plain words, with the links you learned it from and the repositories (owner/name) it touches. `about` names the source, such as `WCAG 2.2`. Facts and decisions only: never how agents should work, which belongs in skills and AGENTS.md.",
+  parameters: Schema.Struct({
+    about: Schema.String,
+    text: Schema.String,
+    links: Schema.optionalKey(Schema.Array(Schema.String)),
+    repos: Schema.optionalKey(Schema.Array(Schema.String)),
+  }),
+  success: Domain.WikiEntry,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false);
+
+const WikiEntries = Tool.make("wiki_entries", {
+  description:
+    "The latest entries sent for the wiki, newest first: `queued` until a wiki run takes it, `filing`, then `filed` with the commit it landed in (null when the wiki already said it), or `failed` with why in `note`.",
+  parameters: Schema.Struct({}),
+  success: Schema.Struct({ entries: Schema.Array(Domain.WikiEntry) }),
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
 /** Every operation an agent can call, shared by MCP and Code Mode. */
 export const Tools = Toolkit.make(
   Status,
@@ -372,6 +398,8 @@ export const Tools = Toolkit.make(
   NoteDelete,
   NoteStale,
   NoteKeep,
+  WikiAdd,
+  WikiEntries,
 );
 
 /** A repository's path parameters from `owner/name`. */
@@ -687,6 +715,46 @@ export const toolsLayer = Tools.toLayer(
         onServer(
           Client.use((client) =>
             client.notes.keep({ params: { id: input.note } }),
+          ),
+        ),
+      wiki_add: (input: {
+        readonly about: string;
+        readonly text: string;
+        readonly links?: ReadonlyArray<string>;
+        readonly repos?: ReadonlyArray<string>;
+      }) =>
+        onServer(
+          Effect.gen(function* () {
+            // The session that sent it, so the wiki's log can point back
+            const session = yield* Config.String("OPENCODE_SESSION_ID").pipe(
+              Config.withDefault(""),
+            );
+
+            const repos = yield* Schema.decodeUnknownEffect(
+              Schema.Array(Domain.RepoName),
+            )(input.repos ?? []).pipe(
+              Effect.mapError(() => ({
+                message: `Each of repos must be owner/name: ${(input.repos ?? []).join(", ")}`,
+              })),
+            );
+
+            return yield* Client.use((client) =>
+              client.wiki.add({
+                payload: {
+                  about: input.about,
+                  text: input.text,
+                  links: input.links ?? [],
+                  repos,
+                  session: session === "" ? null : session,
+                },
+              }),
+            );
+          }),
+        ),
+      wiki_entries: () =>
+        onServer(
+          Client.use((client) =>
+            client.wiki.entries().pipe(Effect.map((entries) => ({ entries }))),
           ),
         ),
     };

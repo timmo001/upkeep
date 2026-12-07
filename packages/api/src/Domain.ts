@@ -815,6 +815,48 @@ export const SkillChange = Schema.Struct({
 
 export interface SkillChange extends Schema.Schema.Type<typeof SkillChange> {}
 
+/**
+ * Where an entry for the wiki stands: `queued` until a `wiki` run claims it,
+ * `filing` while that run's agent works it into the pages, then `filed` in a
+ * commit or `failed` with why.
+ */
+export const WikiEntryState = Schema.Literals([
+  "queued",
+  "filing",
+  "filed",
+  "failed",
+]);
+
+export type WikiEntryState = typeof WikiEntryState.Type;
+
+/**
+ * Something an agent or you learned from an outside source, such as a spec,
+ * a design system or a tool's docs, or a decision on one, sent for the `wiki`
+ * job to file into the wiki's pages.
+ */
+export const WikiEntry = Schema.Struct({
+  id: Schema.String,
+  /** The source or repository it's about, such as `WCAG 2.2`. */
+  about: Schema.String,
+  text: Schema.String,
+  /** Where it was learned. */
+  links: Schema.Array(Schema.String),
+  /** The repositories it touches. */
+  repos: Schema.Array(RepoName),
+  /** The run that sent it, or null when an agent session or you did. */
+  run: Schema.NullOr(Schema.String),
+  /** The OpenCode session that sent it, when one did. */
+  session: Schema.NullOr(Schema.String),
+  state: WikiEntryState,
+  /** The commit it was filed in, or null when it added nothing new. */
+  commit: Schema.NullOr(Schema.String),
+  /** What the filing agent said, or why it failed. */
+  note: Schema.NullOr(Schema.String),
+  at: Schema.Finite,
+});
+
+export interface WikiEntry extends Schema.Schema.Type<typeof WikiEntry> {}
+
 /** A GitHub issue or pull request, as its canonical URL. */
 export const AssistUrl = Schema.String.check(
   Schema.isPattern(

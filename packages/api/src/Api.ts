@@ -79,6 +79,7 @@ import {
   TimelineItem,
   TimelineWho,
   TrackedRepo,
+  WikiEntry,
   WorkerAgents,
   WorkerMachine,
   WorkerSession,
@@ -1430,6 +1431,27 @@ export class WorkGroup extends HttpApiGroup.make("work")
       success: Note,
       error: [RunNotFound, RunNotClaimed, NoteNotFound],
     }),
+    /**
+     * Take the entries waiting for the wiki, oldest first, for the run to
+     * file: each moves to `filing` so no other run takes it.
+     */
+    HttpApiEndpoint.post("claimWiki", "/runs/:id/wiki/claim", {
+      params: { id: Schema.String },
+      success: Schema.Array(WikiEntry),
+      error: [RunNotFound, RunNotClaimed],
+    }),
+    /** Say how the run's entries went: filed in a commit, or failed and why. */
+    HttpApiEndpoint.post("settleWiki", "/runs/:id/wiki", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({
+        ids: Schema.Array(Schema.String),
+        state: Schema.Literals(["filed", "failed"]),
+        commit: Schema.NullOr(Schema.String),
+        note: Schema.NullOr(Schema.String),
+      }),
+      success: HttpApiSchema.NoContent,
+      error: [RunNotFound, RunNotClaimed],
+    }),
     /** Record a decision the decision model made on a regression check. */
     HttpApiEndpoint.post(
       "regressionDecision",
@@ -2137,6 +2159,44 @@ export class NotesGroup extends HttpApiGroup.make("notes")
     }),
   ) {}
 
+/** What a session or you send for the wiki. */
+export const WikiEntryInput = Schema.Struct({
+  about: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
+  text: Schema.String.pipe(
+    Schema.check(Schema.isMinLength(1)),
+    Schema.check(Schema.isMaxLength(8000)),
+  ),
+  links: Schema.optionalKey(Schema.Array(Schema.String)),
+  repos: Schema.optionalKey(Schema.Array(RepoName)),
+  session: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+export interface WikiEntryInput extends Schema.Schema.Type<
+  typeof WikiEntryInput
+> {}
+
+export class WikiGroup extends HttpApiGroup.make("wiki")
+  .add(
+    /** The latest 200 entries, newest first, with how each went. */
+    HttpApiEndpoint.get("entries", "/entries", {
+      success: Schema.Array(WikiEntry),
+    }),
+    /** Send an entry for the wiki, which queues a `wiki` run to file it. */
+    HttpApiEndpoint.post("add", "/entries", {
+      payload: WikiEntryInput,
+      success: WikiEntry,
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/wiki")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Wiki",
+      description:
+        "What agents and you learned from outside sources, filed into the wiki by the wiki job",
+    }),
+  ) {}
+
 export class ShepherdGroup extends HttpApiGroup.make("shepherd")
   .add(
     /** Every pull request Shepherd looks after, and the repositories' settings. */
@@ -2396,6 +2456,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(SessionsGroup)
   .add(ShepherdGroup)
   .add(NotesGroup)
+  .add(WikiGroup)
   .add(ThemeGroup)
   .add(TokensGroup)
   .add(BackupsGroup)

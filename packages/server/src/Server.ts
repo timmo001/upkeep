@@ -1801,6 +1801,23 @@ const WorkHandlers = HttpApiBuilder.group(
           });
         }).pipe(Effect.catchTag("StoreError", Effect.die));
       }),
+      claimWiki: Effect.fn(function* ({ params }) {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+
+          return yield* store.claimWikiEntries(params.id);
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
+      settleWiki: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+          yield* store.settleWikiEntries(params.id, payload);
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
       regressionDecision: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
 
@@ -3043,6 +3060,34 @@ const NotesHandlers = HttpApiBuilder.group(
   }),
 );
 
+/**
+ * Entries for the wiki: sending one queues a `wiki` run to file it, which a
+ * waiting run already covers.
+ */
+const WikiHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "wiki",
+  Effect.fn(function* (handlers) {
+    const store = yield* Store;
+
+    return handlers.handleAll({
+      entries: () => store.wikiEntries().pipe(Effect.orDie),
+      add: Effect.fn(function* ({ payload }) {
+        const entry = yield* store.addWikiEntry(payload);
+
+        yield* store.queueRun({
+          job: Catalogue.wiki.id,
+          trigger: "manual",
+          release: null,
+          command: null,
+        });
+
+        return entry;
+      }, Effect.orDie),
+    });
+  }),
+);
+
 const SessionsHandlers = HttpApiBuilder.group(
   Api.Api,
   "sessions",
@@ -3168,6 +3213,7 @@ const apiRoutes = (
       SessionsHandlers,
       ShepherdHandlers,
       NotesHandlers,
+      WikiHandlers,
       ThemeHandlers,
       TokensHandlers,
       BackupsHandlers,

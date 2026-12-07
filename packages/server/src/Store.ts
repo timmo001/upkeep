@@ -1369,6 +1369,28 @@ const migrationSteps = {
 
     yield* sql`DROP TABLE IF EXISTS catch_up_writes`;
   }),
+  // What agents and you send for the wiki, until a wiki run files it
+  "0076_wiki_entries": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE wiki_entries (
+        id TEXT PRIMARY KEY,
+        about TEXT NOT NULL,
+        text TEXT NOT NULL,
+        links TEXT NOT NULL,
+        repos TEXT NOT NULL,
+        run TEXT,
+        session TEXT,
+        state TEXT NOT NULL,
+        filing_run TEXT,
+        commit_sha TEXT,
+        note TEXT,
+        at INTEGER NOT NULL
+      )
+    `;
+    yield* sql`CREATE INDEX wiki_entries_state ON wiki_entries (state, at)`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1875,6 +1897,16 @@ const decodeSkillChanges = Schema.decodeUnknownEffect(
     Schema.Struct({
       ...Domain.SkillChange.fields,
       skills: Schema.fromJsonString(Schema.Array(Schema.String)),
+    }),
+  ),
+);
+
+const decodeWikiEntries = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      ...Domain.WikiEntry.fields,
+      links: Schema.fromJsonString(Schema.Array(Schema.String)),
+      repos: Schema.fromJsonString(Schema.Array(Domain.RepoName)),
     }),
   ),
 );
@@ -2561,6 +2593,30 @@ export class Store extends Context.Service<
       id: string,
       stale: { readonly reason: string; readonly run: string | null } | null,
     ): Effect.Effect<Domain.Note, Api.NoteNotFound | StoreError>;
+    /** Keep an entry for the wiki, queued for a `wiki` run to file. */
+    addWikiEntry(
+      entry: Api.WikiEntryInput & { readonly run?: string | null },
+    ): Effect.Effect<Domain.WikiEntry, StoreError>;
+    /** The latest 200 entries for the wiki, newest first. */
+    wikiEntries(): Effect.Effect<ReadonlyArray<Domain.WikiEntry>, StoreError>;
+    /**
+     * Hand the run every queued entry, oldest first, marking each `filing`
+     * for it. An entry a run that's no longer running was filing comes back
+     * too, so a lost run loses nothing.
+     */
+    claimWikiEntries(
+      run: string,
+    ): Effect.Effect<ReadonlyArray<Domain.WikiEntry>, StoreError>;
+    /** Settle the run's entries as filed in a commit, or failed and why. */
+    settleWikiEntries(
+      run: string,
+      settled: {
+        readonly ids: ReadonlyArray<string>;
+        readonly state: "filed" | "failed";
+        readonly commit: string | null;
+        readonly note: string | null;
+      },
+    ): Effect.Effect<void, StoreError>;
     /**
      * Keep what the context agent made of the items it was given. Answers
      * about a comment that's gone, or been answered, since are skipped.
@@ -5205,6 +5261,92 @@ export class Store extends Context.Service<
       Effect.catchTag("SchemaError", (cause) => Effect.fail(storeError(cause))),
     );
 
+    const selectWikiEntries = (
+      condition: Statement.Fragment,
+      newest: boolean,
+    ) =>
+      sql`
+        SELECT id, about, text, links, repos, run, session, state,
+          commit_sha AS "commit", note, at
+        FROM wiki_entries WHERE ${condition}
+        ORDER BY ${newest ? sql`at DESC, id DESC` : sql`at, id`}
+        LIMIT 200
+      `.pipe(Effect.flatMap(decodeWikiEntries));
+
+    const addWikiEntry = Effect.fn("Store.addWikiEntry")(function* (
+      entry: Api.WikiEntryInput & { readonly run?: string | null },
+    ) {
+      const id = yield* random.ulid;
+
+      yield* sql`
+        INSERT INTO wiki_entries ${sql.insert({
+          id,
+          about: entry.about,
+          text: entry.text,
+          links: JSON.stringify(entry.links ?? []),
+          repos: JSON.stringify(entry.repos ?? []),
+          run: entry.run ?? null,
+          session: entry.session ?? null,
+          state: "queued",
+          at: yield* Clock.currentTimeMillis,
+        })}
+      `;
+
+      const [added] = yield* selectWikiEntries(sql`id = ${id}`, true);
+
+      if (added === undefined)
+        return yield* Effect.die(`The wiki entry ${id} wasn't kept`);
+
+      return added;
+    }, Effect.mapError(storeError));
+
+    const wikiEntries = Effect.fn("Store.wikiEntries")(function* () {
+      return yield* selectWikiEntries(sql`1 = 1`, true);
+    }, Effect.mapError(storeError));
+
+    const claimWikiEntries = Effect.fn("Store.claimWikiEntries")(function* (
+      run: string,
+    ) {
+      // One statement, so two runs claiming at once never share an entry
+      yield* sql`
+        UPDATE wiki_entries SET state = 'filing', filing_run = ${run}
+        WHERE state = 'queued'
+          OR (
+            state = 'filing'
+            AND NOT EXISTS (
+              SELECT 1 FROM runs
+              WHERE runs.id = wiki_entries.filing_run AND runs.state = 'running'
+            )
+          )
+      `;
+
+      return yield* selectWikiEntries(
+        sql`state = 'filing' AND filing_run = ${run}`,
+        false,
+      );
+    }, Effect.mapError(storeError));
+
+    const settleWikiEntries = Effect.fn("Store.settleWikiEntries")(function* (
+      run: string,
+      settled: {
+        readonly ids: ReadonlyArray<string>;
+        readonly state: "filed" | "failed";
+        readonly commit: string | null;
+        readonly note: string | null;
+      },
+    ) {
+      if (settled.ids.length === 0) return;
+
+      yield* sql`
+        UPDATE wiki_entries SET
+          state = ${settled.state},
+          commit_sha = ${settled.commit},
+          note = ${settled.note}
+        WHERE filing_run = ${run} AND state = 'filing'
+          AND ${sql.in("id", settled.ids)}
+      `;
+    }, Effect.mapError(storeError));
+
     const recordContext = Effect.fn("Store.recordContext")(
       function* (context: Api.AttentionContext) {
         const now = yield* Clock.currentTimeMillis;
@@ -6936,6 +7078,10 @@ export class Store extends Context.Service<
       editNote: announce(touches("inbox", "attention"), editNote),
       removeNote: announce(touches("inbox", "attention"), removeNote),
       staleNote: announce(touches("inbox", "attention"), staleNote),
+      addWikiEntry,
+      wikiEntries,
+      claimWikiEntries,
+      settleWikiEntries,
       recordContext: announce(touches("attention"), recordContext),
       cancel: announce(touchesRun("runs"), cancel),
       settleRemovedJobs: announce(

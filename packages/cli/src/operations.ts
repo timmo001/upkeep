@@ -38,6 +38,8 @@ export const access = {
   note_delete: "ask",
   note_stale: "write",
   note_keep: "write",
+  wiki_add: "write",
+  wiki_entries: "read",
 } satisfies { readonly [Name in ToolName]: Access };
 
 /** An operation's access class. */

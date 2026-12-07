@@ -199,6 +199,18 @@ export class Reporter extends Context.Service<
       id: string,
       reason: string,
     ) => Effect.Effect<void, unknown>;
+    /** Take the entries waiting for the wiki, for this run to file. */
+    readonly claimWiki: () => Effect.Effect<
+      ReadonlyArray<Domain.WikiEntry>,
+      unknown
+    >;
+    /** Say how this run's wiki entries went. */
+    readonly settleWiki: (settled: {
+      readonly ids: ReadonlyArray<string>;
+      readonly state: "filed" | "failed";
+      readonly commit: string | null;
+      readonly note: string | null;
+    }) => Effect.Effect<void, unknown>;
     /** Shepherd's pull requests and the repositories' settings. */
     readonly shepherd: () => Effect.Effect<Domain.Shepherd, unknown>;
     /** Shepherd's pull requests that merged or closed, still to be told. */
@@ -385,6 +397,9 @@ export class Reporter extends Context.Service<
             client.work
               .staleNote({ params: { ...params, note }, payload: { reason } })
               .pipe(Effect.asVoid),
+          claimWiki: () => client.work.claimWiki({ params }),
+          settleWiki: (settled) =>
+            client.work.settleWiki({ params, payload: settled }),
           shepherd: () => client.work.shepherd(),
           shepherdEnded: () => client.work.shepherdEnded(),
           shepherdReport: (prs) =>
@@ -509,6 +524,11 @@ export class Reporter extends Context.Service<
           RunLog.info(`Would flag note ${id} as out of date: ${reason}`).pipe(
             Effect.provide(RunLog.RunLog.console),
           ),
+        claimWiki: () => Effect.succeed([]),
+        settleWiki: (settled) =>
+          RunLog.info(
+            `Would settle ${settled.ids.length} wiki entries as ${settled.state}`,
+          ).pipe(Effect.provide(RunLog.RunLog.console)),
         shepherd: () =>
           Effect.fail("Shepherd's pull requests are on the server"),
         shepherdEnded: () => Effect.succeed([]),

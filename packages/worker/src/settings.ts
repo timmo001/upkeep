@@ -575,6 +575,31 @@ export const Settings = Schema.Struct({
       ),
     }),
   ),
+  /**
+   * The wiki this worker files entries into: a private repository, as
+   * `owner/name`, kept here rather than in Upkeep so it stays private.
+   */
+  wiki: Schema.optionalKey(
+    Schema.Struct({
+      repo: Schema.String,
+      /** The folder in it holding the wiki, `wiki` by default. */
+      path: Schema.optionalKey(Schema.String),
+      /**
+       * The OpenCode model and variant that files entries; the first of
+       * `heal.agents` by default.
+       */
+      agent: Schema.optionalKey(
+        Schema.Struct({
+          model: Schema.String,
+          variant: Schema.optionalKey(Schema.String),
+        }),
+      ),
+      /** How long the agent has for a run, 20 minutes by default. */
+      sessionMinutes: Schema.optionalKey(
+        Schema.Number.check(Schema.isGreaterThan(0)),
+      ),
+    }),
+  ),
   branches: Schema.optionalKey(
     Schema.Struct({
       /**

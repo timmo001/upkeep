@@ -428,8 +428,8 @@ const execute = Effect.fnUntraced(function* (
 /**
  * The jobs a worker with these handlers takes under these settings. One with
  * no catch-up settings leaves catch-up runs to another, as its empty areas
- * would replace the rules, and one without assist settings leaves assist
- * runs.
+ * would replace the rules, one without assist settings leaves assist runs,
+ * and one without wiki settings leaves wiki runs to the worker that keeps it.
  */
 export const jobsFor = (
   handlers: Handlers,
@@ -438,11 +438,13 @@ export const jobsFor = (
 ) => {
   const sortsCatchUp = settings.catchUp !== undefined;
   const assists = settings.assist !== undefined;
+  const keepsWiki = settings.wiki !== undefined;
 
   return Record.keys(handlers).filter(
     (id) =>
       (id !== Catalogue.catchUp.id || sortsCatchUp) &&
       (id !== Catalogue.assist.id || assists) &&
+      (id !== Catalogue.wiki.id || keepsWiki) &&
       Settings.takes(
         choice,
         Catalogue.jobs.find((job) => job.id === id),

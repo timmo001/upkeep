@@ -25,6 +25,7 @@ import { sync } from "./jobs/sync";
 import { timeline } from "./jobs/timeline";
 import { unreleased } from "./jobs/unreleased";
 import { watch } from "./jobs/watch";
+import { wiki } from "./jobs/wiki";
 import type { Handlers } from "./Worker";
 
 export const handlers: Handlers = {
@@ -47,6 +48,7 @@ export const handlers: Handlers = {
   "skill-consumers": () => skillConsumers(),
   "skill-updates": () => skillUpdates(),
   "skill-change": (_release, command) => skillChange(command),
+  wiki: () => wiki(),
   change: (_release, command) => change(command),
   assist: (_release, command) => assist(command),
   "catch-up": () => catchUp(),

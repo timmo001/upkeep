@@ -1362,6 +1362,7 @@ page still shows, and the "workflow run failed" ones for its branch.
 | `skill-consumers`   | Every 3 hours    | Syncs the shared skills into the repositories listed in the skills repository's `consumers.yml`, through its own `skill-maintenance`. See [Skills](#skills).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `skill-updates`     | Hourly           | Pushes the shared skills' updates that need no review, and starts a `skill-change` for each that needs an agent. See [Skills](#skills).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `skill-change`      | On request       | Has an agent change a skill and holds its commit as a patch for your approval, or lands, revises or starts again on a held change, or opens an agent on one. See [Skills](#skills).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `wiki`              | On an entry      | Files the entries agents and you send with `wiki_add` into the wiki, as its one writer, then checks, commits and pushes it. A half-hourly run catches an entry whose run was lost. See [Wiki](#wiki).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `change`            | On request       | Has one agent make a change you asked for across several repositories in one session, checking and pushing each on its own. Never healed. See [Changes](#changes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `assist`            | On request       | Has an agent in a VM of its own draft a comment for an issue or pull request, and holds it for your answer in the Inbox before timmo001-bot posts it. Never healed. See [Assist](#assist).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `attention`         | Every 15 minutes | Reads the open pull requests, issues and notifications that involve you, the open ones on tracked repositories and the worker's own searches, with GitHub's signals for each, for the Attention page. See [Attention](#attention).                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -2416,6 +2417,45 @@ with the folder holding them:
   }
 }
 ```
+
+### Wiki
+
+The wiki keeps what agents and you learn from outside sources, such as specs,
+design systems and the docs of the tools a repository uses, and the decisions
+made on them, so the next agent starts from it rather than researching again.
+It holds facts and decisions only: how agents should work belongs in skills
+and `AGENTS.md`. It follows Andrej Karpathy's
+[LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f):
+Markdown pages an agent keeps current, an `index.md` read first, an
+append-only `log.md`, and a README that sets the format.
+
+It lives in a folder of a private repository, named in the worker's settings
+rather than here, with that README and the repository's own checks for the
+format:
+
+```json
+{
+  "wiki": {
+    "repo": "owner/notes",
+    "path": "wiki",
+    "agent": { "model": "provider/model" },
+    "sessionMinutes": 20
+  }
+}
+```
+
+`path` is `wiki` by default, `agent` the first of `heal.agents`, and
+`sessionMinutes` 20.
+
+Any agent session sends an entry with the `wiki_add` operation, through the
+MCP server or the OpenCode plugin: what it learned, the links it learned it
+from and the repositories it touches. Sending one queues a run of the `wiki`
+job, its only writer. The run takes every entry waiting, has an agent fold
+them into the pages as the README says, runs the repository's `mise run check`,
+then commits once and pushes. `wiki_entries` shows each entry as `queued`,
+`filing`, `filed` with its commit, or `failed` with why. An entry a lost run
+was filing goes back to the next run, and a run on a worker with no `wiki`
+settings is skipped.
 
 ### Releases
 

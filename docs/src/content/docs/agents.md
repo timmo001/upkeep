@@ -38,8 +38,10 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `note_delete`  | Ask    | Deletes a note                                          |
 | `note_stale`   | Write  | Flags a note as out of date, asking you about it        |
 | `note_keep`    | Write  | Keeps a flagged note, clearing the flag                 |
+| `wiki_add`     | Write  | Sends what you learned from a source for the wiki       |
+| `wiki_entries` | Read   | Lists the entries sent for the wiki and how each went   |
 
-`status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule` and `note` operations talk to the server in `UPKEEP_SERVER` as the admin in
+`status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule`, `note` and `wiki` operations talk to the server in `UPKEEP_SERVER` as the admin in
 `UPKEEP_ADMIN_TOKEN`, from the environment or `~/.config/upkeep/admin.env`.
 `run` with the `assist` job also takes `url`, `ask` and optionally `agent`, to
 have an agent draft a comment that waits for your approval in the Inbox; see

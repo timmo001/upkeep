@@ -1506,6 +1506,58 @@ test("a run that held a skill change stops needing you once it lands", () =>
     }),
   ));
 
+test("a wiki entry is filed by one run, and one a lost run held comes back", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const claimed = Effect.fnUntraced(function* () {
+        yield* store.queueRun({
+          job: "wiki",
+          trigger: "manual",
+          release: null,
+          command: null,
+        });
+
+        return Option.getOrThrow(yield* store.claim(["wiki"], "desktop")).id;
+      });
+
+      const states = Effect.map(store.wikiEntries(), (entries) =>
+        entries.map((entry) => [entry.about, entry.state, entry.commit]),
+      );
+
+      yield* store.addWikiEntry({ about: "WCAG 2.2", text: "Target size" });
+
+      const first = yield* claimed();
+      const second = yield* claimed();
+
+      expect(
+        (yield* store.claimWikiEntries(first)).map((entry) => entry.about),
+      ).toEqual(["WCAG 2.2"]);
+      // The first run is still filing it
+      expect(yield* store.claimWikiEntries(second)).toEqual([]);
+
+      yield* store.settleWikiEntries(first, {
+        ids: (yield* store.wikiEntries()).map((entry) => entry.id),
+        state: "filed",
+        commit: "abc",
+        note: null,
+      });
+
+      expect(yield* states).toEqual([["WCAG 2.2", "filed", "abc"]]);
+
+      yield* store.addWikiEntry({ about: "Material 3", text: "Motion" });
+      yield* store.claimWikiEntries(second);
+      yield* store.finish(second, "desktop", "failed", "lost");
+
+      const third = yield* claimed();
+
+      expect(
+        (yield* store.claimWikiEntries(third)).map((entry) => entry.about),
+      ).toEqual(["Material 3"]);
+    }),
+  ));
+
 test("settling a job's heals clears its entry once none still needs a person", () =>
   run(
     Effect.gen(function* () {

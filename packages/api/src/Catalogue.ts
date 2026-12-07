@@ -205,6 +205,18 @@ export const skillChange: Job = {
   tracked: false,
 };
 
+export const wiki: Job = {
+  id: "wiki",
+  name: "Wiki",
+  description:
+    "File what agents and you sent into the wiki, keeping its pages, index and log in step",
+  // Sending an entry queues a run; this catches one whose run was lost
+  schedule: "*/30 * * * *",
+  onRelease: false,
+  lane: "agent",
+  tracked: false,
+};
+
 export const change: Job = {
   id: "change",
   name: "Change",
@@ -491,6 +503,7 @@ export const jobs: ReadonlyArray<Job> = [
   skillConsumers,
   skillUpdates,
   skillChange,
+  wiki,
   change,
   assist,
   catchUp,
