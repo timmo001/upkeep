@@ -23,6 +23,7 @@ import {
 } from "effect/http";
 import { HttpApiMiddleware } from "effect/http-api";
 import { Atom, AtomHttpApi, Reactivity } from "effect/reactivity";
+import { runHref } from "./hrefs.ts";
 import { update, versioned } from "./update.ts";
 
 const storage = Atom.runtime(BrowserKeyValueStore.layerLocalStorage);
@@ -1479,49 +1480,4 @@ export const toggleHomeAssistantSidebar = () =>
   window.parent.postMessage({ type: "home-assistant/toggle-menu" }, "*");
 
 /** Links resolve against the page's base, so they work under any prefix. */
-export const homeHref = "./";
-
-export const jobsHref = "jobs";
-
-export const runsHref = "runs";
-
-export const reposHref = "repos";
-
-export const attentionHref = "attention";
-
-/**
- * An Attention item's own page, by its GitHub URL, or undefined for one that
- * isn't a pull request or issue, such as a notification on a discussion.
- */
-export const attentionItemHref = (url: string) => {
-  const path =
-    /^https:\/\/github\.com\/([^/]+\/[^/]+\/(?:pull|issues)\/\d+)$/.exec(
-      url,
-    )?.[1];
-
-  return path === undefined ? undefined : `attention/${path}`;
-};
-
-export const activityHref = "activity";
-
-export const skillsHref = "skills";
-
-export const releasesHref = "releases";
-
-export const shepherdHref = "shepherd";
-
-/** One of Shepherd's pull requests, by its ID. */
-export const shepherdPrHref = (id: string) =>
-  `shepherd/${encodeURIComponent(id)}`;
-
-/** A repository's release comparison, by `owner/name`. */
-export const releaseHref = (repo: string) =>
-  `releases/${repo.split("/").map(encodeURIComponent).join("/")}`;
-
-/** A tracked repository's page, by `owner/name`. */
-export const repoHref = (repo: string) =>
-  `repos/${repo.split("/").map(encodeURIComponent).join("/")}`;
-
-export const jobHref = (id: string) => `jobs/${encodeURIComponent(id)}`;
-
-export const runHref = (id: string) => `runs/${encodeURIComponent(id)}`;
+export * from "./hrefs.ts";
