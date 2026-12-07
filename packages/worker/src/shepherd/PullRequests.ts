@@ -467,6 +467,22 @@ const timeOf = (at: string | null, fallback: number) => {
   return Number.isNaN(parsed) ? fallback : parsed;
 };
 
+/**
+ * Copilot's review summary when it found nothing, such as "Needs a closer
+ * look" with "No open issues": it posts one after every push, and what it
+ * did find comes as review threads of their own, so the summary alone has
+ * nothing to fix.
+ */
+export const emptyCopilotReview = (review: {
+  readonly author: { readonly login: string } | null;
+  readonly state: string;
+  readonly body: string;
+}) =>
+  review.author !== null &&
+  copilot.has(review.author.login.toLowerCase()) &&
+  review.state !== "CHANGES_REQUESTED" &&
+  /\bno open issues\b/i.test(review.body);
+
 /** What a conflict with the base looks like as an event, from any read. */
 export const conflictOf = (
   glance: Glance,
@@ -519,6 +535,7 @@ export const eventsOf = Effect.fnUntraced(function* (
       (review) =>
         review.author?.login !== full.viewer &&
         timeOf(review.submittedAt, 0) >= since &&
+        !emptyCopilotReview(review) &&
         (review.state === "CHANGES_REQUESTED" ||
           (review.state === "COMMENTED" && review.body.trim() !== "")),
     ),

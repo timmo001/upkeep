@@ -1,7 +1,39 @@
 /** Which checks count on a pull request, and what on it Shepherd looks at. */
 import { expect, test } from "bun:test";
 import { Effect } from "effect";
-import { eventsOf, type Full, latestChecks } from "./PullRequests";
+import {
+  emptyCopilotReview,
+  eventsOf,
+  type Full,
+  latestChecks,
+} from "./PullRequests";
+
+test("Copilot's summary with no open issues has nothing to fix", () => {
+  const review = (login: string, body: string) => ({
+    author: { login },
+    state: "COMMENTED",
+    body,
+  });
+
+  expect(
+    emptyCopilotReview(
+      review(
+        "copilot-pull-request-reviewer[bot]",
+        "### 🔵 Needs a closer look\n\nHuman review is needed.\n\n**No open issues** 🎉",
+      ),
+    ),
+  ).toBe(true);
+  expect(
+    emptyCopilotReview(
+      review(
+        "copilot-pull-request-reviewer[bot]",
+        "### 🟡 Changes recommended\n\n<summary><strong>2 open issues</strong></summary>",
+      ),
+    ),
+  ).toBe(false);
+  // A person saying the same still counts
+  expect(emptyCopilotReview(review("someone", "No open issues"))).toBe(false);
+});
 
 test("a check run again or superseded counts once, as its latest", () => {
   expect(
