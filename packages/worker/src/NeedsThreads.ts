@@ -19,6 +19,13 @@ import * as Settings from "./settings";
 /** How long before an item whose agent opened no thread is tried again. */
 const retryMillis = 60 * 60 * 1000;
 
+/** A session's `upkeep://` link, carrying its directory and title as the dashboard's does. */
+const link = (session: Domain.EntrySession) =>
+  `upkeep://open/${encodeURIComponent(session.session)}?${new URLSearchParams({
+    directory: session.directory,
+    title: session.title,
+  }).toString()}`;
+
 /** A session's threads, newest activity first, as `read_thread` lists them. */
 const Threads = Schema.fromJsonString(
   Schema.Struct({
@@ -42,8 +49,8 @@ const brief = (item: Domain.NeedsThread) => {
       ? []
       : [
           item.key.startsWith("needs:permission:")
-            ? `- An agent is waiting on a permission prompt in session ${entry.session.session}, in ${entry.session.directory} on ${entry.session.worker}. It can't write to them itself. Give them its Open here link, upkeep://open/${entry.session.session}, and the command \`opencode2 --session ${entry.session.session}\`.`
-            : `- The agent that left it worked in session ${entry.session.session}, in ${entry.session.directory} on ${entry.session.worker}. They can open it with upkeep://open/${entry.session.session}.`,
+            ? `- An agent is waiting on a permission prompt in session ${entry.session.session}, in ${entry.session.directory} on ${entry.session.worker}. It can't write to them itself. Only ${entry.session.worker}'s OpenCode can answer it, since the session is still running there, so tell them to run \`opencode2 --session ${entry.session.session}\` on ${entry.session.worker}. Its Open here link, ${link(entry.session)}, works only on ${entry.session.worker} itself: don't offer it for any other machine.`
+            : `- The agent that left it worked in session ${entry.session.session}, in ${entry.session.directory} on ${entry.session.worker}. They can open it with ${link(entry.session)}.`,
         ]),
   ].join("\n");
 };
