@@ -10,7 +10,7 @@
  * in a work repository, outside working time, isn't read and waits as
  * off-hours, so nothing is fixed until working time is back. Notifications
  * about a pull request Shepherd has handled, its workflow runs' too, are
- * then marked read. It also clears the worktrees of pull requests that are
+ * then marked done. It also clears the worktrees of pull requests that are
  * done, or idle for a week.
  */
 import { Api as GitHubApi, PullRequest } from "@timmo001/effect-gh";
@@ -86,14 +86,15 @@ const seenAs = (seen: Api.ShepherdSeen) => seen;
 const nameOf = (pr: Domain.ShepherdPr) =>
   pr.number === null ? `${pr.repo}:${pr.branch}` : `${pr.repo}#${pr.number}`;
 
-/** A pull request's unread notifications: when the latest came, and their threads. */
+/** A pull request's notifications: when the latest came, and their threads. */
 export interface Notified {
   readonly at: number;
   readonly threads: ReadonlyArray<string>;
 }
 
 /**
- * Each pull request's unread notifications, by `owner/name#number`. Read
+ * Each pull request's notifications still in your inbox, read or not, by
+ * `owner/name#number`, so ones already read are cleared too. Read
  * conditionally and kept between runs, so an unchanged list costs nothing.
  */
 const notified = Effect.fnUntraced(function* (
@@ -102,7 +103,7 @@ const notified = Effect.fnUntraced(function* (
 ) {
   const { value } = yield* kept.get({
     endpoint: "notifications",
-    query: { per_page: 50 },
+    query: { all: "true", per_page: 50 },
   });
 
   const threads = yield* decodeThreads(value);
@@ -151,18 +152,21 @@ export const offHours = (
 
 /**
  * Whether Shepherd has handled what a pull request's notifications are
- * about: it read the pull request since the latest came, and nothing trusted
- * waits for a fix nor is one under way.
+ * about: it read the pull request since the latest came, nothing trusted
+ * waits for a fix nor is one under way, and it isn't stopped, which leaves
+ * them for you.
  */
 export const handled = (pr: Domain.ShepherdPr, note: Notified) =>
   pr.waiting === 0 &&
   pr.state !== "fixing" &&
+  pr.state !== "stopped" &&
   pr.readAt !== null &&
   note.at <= pr.readAt;
 
 /**
- * Mark read the notifications of each pull request Shepherd has handled.
- * Ones you replied to yourself go too. Returns how many.
+ * Mark done the notifications of each pull request Shepherd has handled, so
+ * they leave your inbox rather than stay there read. Ones you replied to
+ * yourself go too. Returns how many.
  */
 const markHandled = Effect.fnUntraced(function* (
   prs: ReadonlyArray<Domain.ShepherdPr>,
@@ -180,12 +184,12 @@ const markHandled = Effect.fnUntraced(function* (
     for (const thread of note.threads)
       yield* GitHubApi.empty({
         endpoint: `notifications/threads/${thread}`,
-        method: "PATCH",
+        method: "DELETE",
       });
 
     marked += note.threads.length;
     yield* RunLog.info(
-      `Marked ${note.threads.length} notification${note.threads.length === 1 ? "" : "s"} on ${nameOf(pr)} read, as Shepherd has handled them`,
+      `Cleared ${note.threads.length} notification${note.threads.length === 1 ? "" : "s"} on ${nameOf(pr)}, as Shepherd has handled them`,
     );
   }
 
@@ -402,7 +406,7 @@ export const shepherd = Effect.fnUntraced(function* () {
   ).pipe(
     Effect.catchCause((cause) =>
       RunLog.warn(
-        `Couldn't mark handled notifications read: ${pretty(cause)}`,
+        `Couldn't clear handled notifications: ${pretty(cause)}`,
       ).pipe(Effect.as(0)),
     ),
   );
@@ -421,7 +425,7 @@ export const shepherd = Effect.fnUntraced(function* () {
       `${reported.added} new things to look at`,
       ...(reported.joined > 0 ? [`${reported.joined} joined`] : []),
       ...(reported.ended > 0 ? [`${reported.ended} merged or closed`] : []),
-      ...(read > 0 ? [`${read} notifications marked read`] : []),
+      ...(read > 0 ? [`${read} notifications cleared`] : []),
       ...(away > 0 ? [`${away} left until working time`] : []),
       ...(failed > 0 ? [`${failed} couldn't be read`] : []),
     ].join(", "),

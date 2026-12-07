@@ -1,4 +1,4 @@
-/** When the Shepherd pass marks a pull request's notifications read. */
+/** When the Shepherd pass clears a pull request's notifications. */
 import type { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
 import { handled, hoursOf, offHours, pullOf } from "./shepherd";
@@ -64,12 +64,13 @@ test("only working hours wait, and only when the check says it isn't work time",
   expect(offHours("any", false)).toBe(false);
 });
 
-test("notifications are read once Shepherd read past them with nothing left to fix", () => {
+test("notifications are cleared once Shepherd read past them with nothing left to fix", () => {
   expect(handled(pr, note)).toBe(true);
 
-  // Something trusted still waits, or a fix is under way
+  // Something trusted still waits, a fix is under way, or it's stopped
   expect(handled({ ...pr, waiting: 1 }, note)).toBe(false);
   expect(handled({ ...pr, state: "fixing" }, note)).toBe(false);
+  expect(handled({ ...pr, state: "stopped" }, note)).toBe(false);
 
   // A notification newer than its last read, or one never read in full
   expect(handled(pr, { ...note, at: 150 })).toBe(false);

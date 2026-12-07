@@ -1306,11 +1306,12 @@ upkeep shepherd hours timmo001/upkeep work
 upkeep shepherd answer <run> send-back --note "Keep the old name"
 ```
 
-Each pass then marks read your notifications about a pull request Shepherd
-has handled: one it read since they came, with nothing trusted waiting for a
-fix and none under way. That includes ones about your own replies, comments
-from people it doesn't act on, which its Shepherd page still shows, and the
-"workflow run failed" ones for its branch.
+Each pass then clears (marks done) your notifications about a pull request
+Shepherd has handled, read or not: one it read since they came, with nothing
+trusted waiting for a fix, none under way, and not stopped. So a review
+leaves your inbox once Shepherd has acted on it. That includes ones about
+your own replies, comments from people it doesn't act on, which its Shepherd
+page still shows, and the "workflow run failed" ones for its branch.
 
 ## Jobs
 
