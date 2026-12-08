@@ -1,13 +1,15 @@
 /**
- * `upkeep-wiki`: the wiki of what's been learned from outside sources and the
- * decisions on them, as a knowledge base. A side view down the left holds
- * the search, then All pages, Log and Sent, then the sources by kind and the
- * repositories by owner, each folding open to its pages, with the open
- * page's headings under it; on a phone it opens as a sheet from Browse.
- * Beside it is what that picks: every page or one group's as rows, the
- * filing log newest first, what was sent and how the `wiki` job filed each,
- * a page of its own, or what a search found. The pages live in the notes
- * vault.
+ * `upkeep-wiki`: the wiki as a knowledge base of each codebase and
+ * everything it's built on. A side view down the left holds the search,
+ * then Home, Gaps, Log and Sent, then the repositories by owner and the
+ * sources by kind, each folding open to its pages and their topic pages,
+ * with the open page's headings under it; on a phone it opens as a sheet from
+ * Browse. Beside it is what that picks: the home, with a card for each
+ * repository, the sources by kind and what changed lately; one group's pages
+ * as rows; every gap still to fill; the filing log, newest first; what was
+ * sent and how the `wiki` job filed each; a page of its own; or what a search
+ * found, the pages it names first. `/` goes to the search. The pages live in
+ * the notes vault.
  */
 import type { Domain } from "@upkeep/api";
 import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
@@ -22,6 +24,7 @@ import { always, AtomController } from "./AtomController.ts";
 import {
   jobHref,
   runHref,
+  wikiGapsHref,
   wikiGroupHref,
   wikiHref,
   wikiLogHref,
@@ -30,14 +33,16 @@ import {
 } from "./hrefs.ts";
 import {
   phBooks,
+  phCircleDashed,
   phClockCounterClockwise,
+  phHouse,
   phMagnifyingGlass,
   phPaperPlaneRight,
-  phSquaresFour,
 } from "./icons.ts";
 import {
   empty,
   externalLink,
+  icon,
   Kept,
   shared,
   time,
@@ -55,16 +60,27 @@ import {
   wikiSearch,
 } from "./upkeep.ts";
 import {
+  gapsIn,
+  gapsOf,
   groupsOf,
+  isRepoPage,
+  jumpTo,
   type LogEntry,
   logEntries,
-  ownPages,
   summaries,
   summaryOf,
   titlesOf,
+  topicsOf,
+  usesOf,
   type WikiGroup,
 } from "./wiki.ts";
-import { wikiRow, wikiRows, wikiRowStyles } from "./wiki-row.ts";
+import {
+  inline,
+  shortDay,
+  wikiRow,
+  wikiRows,
+  wikiRowStyles,
+} from "./wiki-row.ts";
 import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -88,13 +104,18 @@ const stateTone: Record<Domain.WikiEntryState, Tone> = {
 };
 
 const sectionHeadings = {
-  sources: "Sources",
   repos: "Repositories",
+  sources: "Sources",
   other: "Other",
 } as const;
 
+const sections = ["repos", "sources", "other"] as const;
+
 /** What an outline row's `value` starts with, before its heading's id. */
 const headingValue = "heading:";
+
+/** How many sources a repository's card names before saying how many more. */
+const usesShown = 4;
 
 const sender = (entry: Domain.WikiEntry) =>
   entry.run !== null
@@ -122,6 +143,19 @@ const picked = (event: Event) =>
     onNone: () => "",
     onSome: ({ value }) => value,
   });
+
+/** Whether a key press is typing into something, so `/` is a character there. */
+const typing = (event: KeyboardEvent) =>
+  event
+    .composedPath()
+    .some(
+      (target) =>
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target instanceof HTMLInputElement ||
+          target instanceof HTMLTextAreaElement ||
+          target instanceof HTMLSelectElement),
+    );
 
 export class UpkeepWiki extends LitElement {
   static override properties = {
@@ -165,6 +199,16 @@ export class UpkeepWiki extends LitElement {
         font-size: var(--gw-font-size-xl);
       }
 
+      .heading .more {
+        margin-left: auto;
+        font-size: var(--gw-font-size-s);
+        font-weight: normal;
+      }
+
+      * + .heading {
+        margin-top: var(--gw-space-7);
+      }
+
       .list-group {
         margin: var(--gw-space-5) 0 var(--gw-space-2);
         color: var(--gw-color-text-secondary);
@@ -176,6 +220,83 @@ export class UpkeepWiki extends LitElement {
 
       .heading + .list-group {
         margin-top: 0;
+      }
+
+      .counts {
+        margin: 0 0 var(--gw-space-5);
+        color: var(--gw-color-text-secondary);
+      }
+
+      .cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+        gap: var(--gw-space-3);
+      }
+
+      .card {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-2);
+        padding: var(--gw-space-4);
+        border: var(--gw-border-width, 1px) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-panel);
+        background: var(--gw-color-surface-raised);
+        color: inherit;
+        text-decoration: none;
+      }
+
+      a.card:hover {
+        background: var(--gw-color-fill-neutral-hovered);
+      }
+
+      a.card:focus-visible {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: var(--gw-focus-offset);
+      }
+
+      .card-title {
+        display: flex;
+        gap: var(--gw-space-2);
+        align-items: center;
+        color: var(--gw-color-text-strong);
+        font-weight: var(--gw-font-weight-strong);
+        overflow-wrap: anywhere;
+      }
+
+      .card-title .icon {
+        flex: none;
+        color: var(--gw-color-text-secondary);
+      }
+
+      .card-title .count {
+        margin-left: auto;
+        color: var(--gw-color-text-secondary);
+        font-weight: normal;
+      }
+
+      .card-line {
+        margin: 0;
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-s);
+        line-height: 1.45;
+      }
+
+      .card-line code {
+        padding: 0.1em 0.3em;
+        border-radius: 4px;
+        background: color-mix(in srgb, currentColor 10%, transparent);
+        font-size: 0.875em;
+      }
+
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-1);
+        margin-top: auto;
+      }
+
+      .gap-text {
+        line-height: 1.45;
       }
 
       .entry-title {
@@ -235,6 +356,8 @@ export class UpkeepWiki extends LitElement {
 
   #page: UpkeepWikiPage | undefined;
 
+  #search: GwInput | undefined;
+
   constructor() {
     super();
     this.tab = "pages";
@@ -245,6 +368,32 @@ export class UpkeepWiki extends LitElement {
     this._asked = "";
     this._headings = [];
   }
+
+  override connectedCallback() {
+    super.connectedCallback();
+    window.addEventListener("keydown", this.#onSlash);
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    window.removeEventListener("keydown", this.#onSlash);
+  }
+
+  /** `/` goes to the search, unless it's typed into something. */
+  readonly #onSlash = (event: KeyboardEvent) => {
+    if (
+      event.key !== "/" ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      typing(event)
+    )
+      return;
+
+    event.preventDefault();
+    this.#layout?.showSide();
+    this.#search?.focus();
+  };
 
   /** What's being searched for, as the results show it, or empty for none. */
   get #searched() {
@@ -257,7 +406,12 @@ export class UpkeepWiki extends LitElement {
 
     if (this.group !== "") return wikiGroupHref(this.group);
 
-    return { pages: wikiHref, log: wikiLogHref, sent: wikiSentHref }[this.tab];
+    return {
+      pages: wikiHref,
+      gaps: wikiGapsHref,
+      log: wikiLogHref,
+      sent: wikiSentHref,
+    }[this.tab];
   }
 
   /** The Sent row's chip: what's still to file, else what failed. */
@@ -279,8 +433,15 @@ export class UpkeepWiki extends LitElement {
     return failed > 0 ? { chip: `${failed} failed`, chipTone: "danger" } : {};
   }
 
-  /** A page's row in the side view, with the open page's headings under it. */
-  #pageItem(page: Domain.WikiPage, group: WikiGroup): NavItem {
+  /**
+   * A page's row in the side view: its topic pages under it, and the open
+   * page's headings after them.
+   */
+  #pageItem(
+    page: Domain.WikiPage,
+    pages: ReadonlyArray<Domain.WikiPage>,
+    short: boolean,
+  ): NavItem {
     const outline =
       page.path === this.path
         ? this._headings
@@ -294,34 +455,50 @@ export class UpkeepWiki extends LitElement {
 
     return {
       // A repository reads by its name under its owner's group
-      label:
-        group.section === "repos"
-          ? (page.title.split("/").at(-1) ?? page.title)
-          : page.title,
+      label: short ? (page.title.split("/").at(-1) ?? page.title) : page.title,
       href: wikiPageHref(page.path),
-      // No headings reads as no children, so it has no chevron
-      children: outline,
+      // No children reads as none, so it has no chevron
+      children: [
+        ...topicsOf(pages, page.path).map((topic) =>
+          this.#pageItem(topic, pages, false),
+        ),
+        ...outline,
+      ],
     };
   }
 
   #navItems(
+    pages: ReadonlyArray<Domain.WikiPage>,
     groups: ReadonlyArray<WikiGroup>,
-    count: number,
+    gaps: number,
   ): ReadonlyArray<NavItem> {
     const chip = this.#sentChip();
 
     const digest = JSON.stringify([
-      groups.map((group) => [group.key, group.pages.map((page) => page.title)]),
+      pages.map((page) => [page.path, page.title]),
       this.path,
       this._headings,
       chip,
+      gaps,
     ]);
 
+    const gapsItem: NavItem =
+      gaps === 0
+        ? { label: "Gaps", href: wikiGapsHref, icon: phCircleDashed }
+        : {
+            label: "Gaps",
+            href: wikiGapsHref,
+            icon: phCircleDashed,
+            chip: `${gaps}`,
+            chipTone: "warning",
+          };
+
     return this.#items.of(digest, () => [
-      { label: "All pages", href: wikiHref, icon: phSquaresFour, count },
+      { label: "Home", href: wikiHref, icon: phHouse },
+      gapsItem,
       { label: "Log", href: wikiLogHref, icon: phClockCounterClockwise },
       { label: "Sent", href: wikiSentHref, icon: phPaperPlaneRight, ...chip },
-      ...(["sources", "repos", "other"] as const).flatMap((section) => {
+      ...sections.flatMap((section) => {
         const inSection = groups.filter((group) => group.section === section);
 
         return inSection.length === 0
@@ -336,7 +513,7 @@ export class UpkeepWiki extends LitElement {
                   icon: group.icon,
                   count: group.pages.length,
                   children: group.pages.map((page) =>
-                    this.#pageItem(page, group),
+                    this.#pageItem(page, pages, group.section === "repos"),
                   ),
                 })),
               },
@@ -364,20 +541,32 @@ export class UpkeepWiki extends LitElement {
       this._headings = next;
   };
 
-  #side(groups: ReadonlyArray<WikiGroup>, count: number) {
+  #side(
+    pages: ReadonlyArray<Domain.WikiPage>,
+    groups: ReadonlyArray<WikiGroup>,
+    gaps: number,
+  ) {
     return html`<div slot="side" class="side">
       <gw-input
         label="Search the wiki"
         label-hidden
-        placeholder="Search the wiki"
+        placeholder="Search the wiki  /"
         icon=${phMagnifyingGlass}
         .value=${this._query}
+        ${ref((element) => {
+          this.#search = element instanceof GwInput ? element : undefined;
+        })}
         @input=${(event: Event) => {
           if (event.currentTarget instanceof GwInput)
             this._query = event.currentTarget.value;
         }}
         @keydown=${(event: KeyboardEvent) => {
           if (event.key === "Enter") this._asked = this._query;
+
+          if (event.key === "Escape") {
+            this._query = "";
+            this._asked = "";
+          }
         }}
       ></gw-input>
       <gw-switch
@@ -395,54 +584,189 @@ export class UpkeepWiki extends LitElement {
         label="Wiki"
         storage-key="upkeep.wiki.nav"
         current=${this.#current}
-        .items=${this.#navItems(groups, count)}
+        .items=${this.#navItems(pages, groups, gaps)}
         @pick=${this.#onPick}
       ></gw-nav-list>
     </div>`;
   }
 
-  /** Every page, or one group's, as rows under their section's heading. */
-  #pagesView(
+  /** A repository's card: what it is, what it's built on and its gaps. */
+  #repoCard(
+    page: Domain.WikiPage,
+    pages: ReadonlyArray<Domain.WikiPage>,
+    known: ReadonlyMap<string, string>,
+  ) {
+    const titles = new Map(pages.map((each) => [each.path, each.title]));
+
+    const uses = usesOf(page).map(
+      (use) => titles.get(use.path) ?? use.path.split("/").at(-1) ?? use.path,
+    );
+
+    const gaps = [page, ...topicsOf(pages, page.path)].flatMap(gapsIn).length;
+    const line = summaryOf(page, known);
+
+    return html`<a class="card" href=${wikiPageHref(page.path)}>
+      <span class="card-title">${icon(phBooks)} ${page.title}</span>
+      ${line === "" ? nothing : html`<p class="card-line">${inline(line)}</p>`}
+      <span class="chips">
+        ${uses
+          .slice(0, usesShown)
+          .map((use) => html`<gw-chip size="xs">${use}</gw-chip>`)}
+        ${
+          uses.length > usesShown
+            ? html`<gw-chip size="xs">+${uses.length - usesShown}</gw-chip>`
+            : nothing
+        }
+        ${
+          gaps === 0
+            ? nothing
+            : html`<gw-chip size="xs" tone="warning"
+                >${gaps} ${gaps === 1 ? "gap" : "gaps"}</gw-chip
+              >`
+        }
+      </span>
+    </a>`;
+  }
+
+  /** A kind's card: how many sources it has and the first few. */
+  #kindCard(group: WikiGroup) {
+    const names = group.pages.slice(0, 5).map((page) => page.title);
+
+    return html`<a class="card" href=${wikiGroupHref(group.key)}>
+      <span class="card-title"
+        >${icon(group.icon)} ${group.label}
+        <span class="count">${group.pages.length}</span></span
+      >
+      <p class="card-line">
+        ${names.join(" · ")}${group.pages.length > names.length ? " …" : ""}
+      </p>
+    </a>`;
+  }
+
+  /** The wiki's home: the repositories, the sources by kind and what changed lately. */
+  #homeView(
     pages: ReadonlyArray<Domain.WikiPage>,
     groups: ReadonlyArray<WikiGroup>,
+    gaps: number,
   ) {
     const known = summaries(pages);
+    const repoPages = pages.filter(isRepoPage);
+    const sources = groups.filter((group) => group.section === "sources");
 
-    const row = (page: Domain.WikiPage) =>
-      wikiRow(page, summaryOf(page, known));
-
-    if (this.group !== "") {
-      const group = groups.find((each) => each.key === this.group);
-
-      if (group === undefined)
-        return empty(phBooks, "The wiki has no pages in this group.");
-
-      return html`<h2 class="heading">
-          ${group.label} <gw-chip size="small">${group.pages.length}</gw-chip>
-        </h2>
-        ${wikiRows(group.pages.map(row))}`;
-    }
-
-    const count = groups.reduce(
+    const sourceCount = sources.reduce(
       (total, group) => total + group.pages.length,
       0,
     );
 
-    if (count === 0)
+    const log = pages.find((page) => page.path === "log");
+
+    const recent =
+      log === undefined ? [] : logEntries(log.body).toReversed().slice(0, 6);
+
+    if (repoPages.length + sourceCount === 0)
       return empty(phBooks, "The wiki has no pages indexed yet.");
 
-    return html`<h2 class="heading">
-        All pages <gw-chip size="small">${count}</gw-chip>
-      </h2>
-      ${(["sources", "repos", "other"] as const).map((section) => {
-        const inSection = groups
-          .filter((group) => group.section === section)
-          .flatMap((group) => group.pages);
-
-        return inSection.length === 0
+    return html`<p class="counts">
+        ${repoPages.length}
+        ${repoPages.length === 1 ? "repository" : "repositories"} ·
+        ${sourceCount} ${sourceCount === 1 ? "source" : "sources"} ·
+        <a href=${wikiGapsHref}
+          >${gaps} ${gaps === 1 ? "gap" : "gaps"} to fill</a
+        >
+      </p>
+      <h2 class="heading">Repositories</h2>
+      <div class="cards">
+        ${repoPages
+          .toSorted((a, b) => a.title.localeCompare(b.title))
+          .map((page) => this.#repoCard(page, pages, known))}
+      </div>
+      <h2 class="heading">Sources</h2>
+      <div class="cards">${sources.map((group) => this.#kindCard(group))}</div>
+      ${
+        recent.length === 0
           ? nothing
-          : html`<h3 class="list-group">${sectionHeadings[section]}</h3>
-              ${wikiRows(inSection.map(row))}`;
+          : html`<h2 class="heading">
+                Recently <a class="more" href=${wikiLogHref}>The whole log</a>
+              </h2>
+              <div class="rows">
+                ${recent.map(
+                  (entry) =>
+                    html`<a class="row" href=${wikiLogHref}>
+                      <span class="row-main">
+                        <span class="row-title"
+                          >${entry.title}
+                          ${
+                            entry.type === ""
+                              ? nothing
+                              : html`<gw-chip size="xs">${entry.type}</gw-chip>`
+                          }</span
+                        >
+                        <span class="row-meta"
+                          >${entry.day === "" ? "" : shortDay(entry.day)}</span
+                        >
+                      </span>
+                    </a>`,
+                )}
+              </div>`
+      }`;
+  }
+
+  /** One group's pages as rows. */
+  #groupView(
+    pages: ReadonlyArray<Domain.WikiPage>,
+    groups: ReadonlyArray<WikiGroup>,
+  ) {
+    const known = summaries(pages);
+    const group = groups.find((each) => each.key === this.group);
+
+    if (group === undefined)
+      return empty(phBooks, "The wiki has no pages in this group.");
+
+    return html`<h2 class="heading">
+        ${group.label} <gw-chip size="small">${group.pages.length}</gw-chip>
+      </h2>
+      ${wikiRows(group.pages.map((page) => wikiRow(page, summaryOf(page, known))))}`;
+  }
+
+  /** Every gap still to fill, a page at a time, the pages with most first. */
+  #gapsView(pages: ReadonlyArray<Domain.WikiPage>) {
+    const byPage = gapsOf(pages);
+    const count = byPage.reduce((total, gaps) => total + gaps.length, 0);
+
+    const heading = html`<h2 class="heading">
+      Gaps <gw-chip size="small" tone="warning">${count}</gw-chip>
+    </h2>`;
+
+    if (count === 0)
+      return html`${heading}${empty(phCircleDashed, "Every page says all it should.")}`;
+
+    return html`${heading}
+      <p class="counts">
+        What the pages should say but nobody knows yet, marked
+        <code>> [!TODO]</code>. Agents fill them as what they learn comes in.
+      </p>
+      ${byPage.map((gaps) => {
+        const page = gaps[0]?.page;
+
+        return page === undefined
+          ? nothing
+          : html`<h3 class="list-group">${page.title}</h3>
+              <div class="rows">
+                ${gaps.map(
+                  (gap) =>
+                    html`<a class="row" href=${wikiPageHref(page.path)}>
+                      <span class="row-icon">${icon(phCircleDashed)}</span>
+                      <span class="row-main">
+                        <span class="gap-text">${inline(gap.text)}</span>
+                        ${
+                          gap.section === ""
+                            ? nothing
+                            : html`<span class="row-meta">${gap.section}</span>`
+                        }
+                      </span>
+                    </a>`,
+                )}
+              </div>`;
       })}`;
   }
 
@@ -545,31 +869,54 @@ export class UpkeepWiki extends LitElement {
       )}`;
   }
 
-  /** The pages matching the search, as rows with the words around each match. */
+  /**
+   * What a search found: the pages it names first, as you type, then the
+   * pages whose text matches, with the words around each match.
+   */
   #results(pages: ReadonlyArray<Domain.WikiPage>, query: string) {
-    return view(this.#hits.value, (hits) => {
+    const known = summaries(pages);
+    const named = this._meaning ? [] : jumpTo(pages, query);
+    const shown = new Set(named.map((page) => page.path));
+
+    const jump =
+      named.length === 0
+        ? nothing
+        : html`<h2 class="heading">Pages</h2>
+            ${wikiRows(named.map((page) => wikiRow(page, summaryOf(page, known))))}`;
+
+    return html`${jump}
+    ${view(this.#hits.value, (hits) => {
       const byPath = new Map(pages.map((page) => [page.path, page]));
 
       const found = hits.flatMap((hit) => {
         const page = byPath.get(hit.path);
 
-        return page === undefined ? [] : [wikiRow(page, hit.snippet)];
+        return page === undefined || shown.has(page.path)
+          ? []
+          : [wikiRow(page, hit.snippet)];
       });
 
       return html`<h2 class="heading">
-          Matching pages <gw-chip size="small">${found.length}</gw-chip>
+          ${named.length === 0 ? "Matching pages" : "Mentioned in"}
+          <gw-chip size="small">${found.length}</gw-chip>
         </h2>
         ${
           found.length === 0
-            ? empty(phMagnifyingGlass, `No page mentions ${query}.`)
+            ? empty(
+                phMagnifyingGlass,
+                named.length === 0
+                  ? `No page mentions ${query}.`
+                  : `No other page mentions ${query}.`,
+              )
             : wikiRows(found)
         }`;
-    });
+    })}`;
   }
 
   #content(
     pages: ReadonlyArray<Domain.WikiPage>,
     groups: ReadonlyArray<WikiGroup>,
+    gaps: number,
   ) {
     const query = this.#searched;
 
@@ -592,12 +939,16 @@ export class UpkeepWiki extends LitElement {
     }
 
     switch (this.tab) {
+      case "gaps":
+        return this.#gapsView(pages);
       case "log":
         return this.#logView(pages);
       case "sent":
         return this.#sentView();
       case "pages":
-        return this.#pagesView(pages, groups);
+        return this.group === ""
+          ? this.#homeView(pages, groups, gaps)
+          : this.#groupView(pages, groups);
     }
   }
 
@@ -605,11 +956,15 @@ export class UpkeepWiki extends LitElement {
     return html`<gw-stack gap="l">
       <gw-page-header
         heading="Wiki"
-        description="What agents and you learned from outside sources, and the decisions on them"
+        description="What's known about each codebase and everything it's built on"
       ></gw-page-header>
       ${view(this.#pages.value, (pages) => {
         const groups = groupsOf(pages);
-        const count = pages.filter((page) => !ownPages.has(page.path)).length;
+
+        const gaps = gapsOf(pages).reduce(
+          (total, each) => total + each.length,
+          0,
+        );
 
         return html`<gw-side-layout
           label="Wiki"
@@ -618,12 +973,15 @@ export class UpkeepWiki extends LitElement {
               element instanceof GwSideLayout ? element : undefined;
           })}
         >
-          ${this.#side(groups, count)} ${this.#content(pages, groups)}
+          ${this.#side(pages, groups, gaps)}
+          ${this.#content(pages, groups, gaps)}
         </gw-side-layout>`;
       })}
       <p class="muted">
         The <a href=${jobHref("wiki")}>wiki job</a> files what's sent into the
-        wiki's pages in the notes vault, and indexes them here.
+        wiki's pages in the notes vault, the
+        <a href=${jobHref("wiki-survey")}>wiki survey</a> writes each
+        repository's pages from its code, and both index them here.
       </p>
     </gw-stack>`;
   }

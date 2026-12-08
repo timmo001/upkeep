@@ -1356,8 +1356,11 @@ export const setShepherdRepo = UpkeepApi.runtime.fn(
     ).pipe(asDefects, afterShepherd),
 );
 
-/** The wiki's views: its pages, the filing log, and what was sent for it. */
-export type WikiTab = "pages" | "log" | "sent";
+/**
+ * The wiki's views: its home, or one group's pages, the gaps still to fill,
+ * the filing log, and what was sent for it.
+ */
+export type WikiTab = "pages" | "gaps" | "log" | "sent";
 
 export type Route = Data.TaggedEnum<{
   Shepherd: {};
@@ -1412,7 +1415,9 @@ const proposalsPattern = new URLPattern({ pathname: "/proposals{/}?" });
 
 const wikiPattern = new URLPattern({ pathname: "/wiki{/}?" });
 
-const wikiTabPattern = new URLPattern({ pathname: "/wiki/:tab(log|sent){/}?" });
+const wikiTabPattern = new URLPattern({
+  pathname: "/wiki/:tab(gaps|log|sent){/}?",
+});
 
 /** One group of the wiki's pages: a kind of source, or an owner's repositories. */
 const wikiGroupPattern = new URLPattern({
@@ -1482,7 +1487,7 @@ const parseRoute = (): Route => {
     "tab"
   ];
 
-  if (wikiTab === "log" || wikiTab === "sent")
+  if (wikiTab === "gaps" || wikiTab === "log" || wikiTab === "sent")
     return Route.Wiki({ tab: wikiTab, group: "" });
 
   const wikiGroup = wikiGroupPattern.exec({ pathname: path })?.pathname.groups;

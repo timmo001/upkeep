@@ -1,22 +1,54 @@
 /**
  * `upkeep-wiki-page`: one page of the wiki, as the Wiki shows it beside its
- * side view at `wiki/<path>`, such as `wiki/sources/wcag-2-2`. Where it sits
- * in the wiki, its title, then its details as properties: its kind, the day
- * it was checked, the source's own links, the repositories it touches and its
- * tags. Then its text, drawn as GitHub would with its `[[links]]` going to
- * each page here, and the pages that link to it. Each render fires
+ * side view at `wiki/<path>`, such as `wiki/repos/timmo001/upkeep`. Where it
+ * sits in the wiki, its title with how many gaps it has left, the first line
+ * of its Summary, then its details as properties: its kind, its links, the
+ * repository on GitHub and in Upkeep, the repositories using a source, its
+ * topic pages, the day it was checked and its tags. A repository's page shows
+ * what it uses as cards by kind, each going to that source's page. Then its
+ * text, drawn as GitHub would with its `[[links]]` going to each page here
+ * and its gaps as boxes, and the pages that link to it. Each render fires
  * `headings` with the text's headings, for the side view's outline.
  */
 import type { Domain } from "@upkeep/api";
 import { Option, Schema } from "effect";
 import { css, html, LitElement, nothing } from "lit";
 import { ref } from "lit/directives/ref.js";
-import { wikiGroupHref, wikiHref, wikiPageHref } from "./hrefs.ts";
+import {
+  wikiGapsHref,
+  wikiGroupHref,
+  wikiHref,
+  wikiPageHref,
+} from "./hrefs.ts";
 import { phBooks } from "./icons.ts";
-import { empty, externalLink, repoLink, shared, time } from "./ui.ts";
+import { empty, externalLink, icon, repoLink, shared, time } from "./ui.ts";
 import { type MarkdownHeading, UpkeepMarkdown } from "./upkeep-markdown.ts";
-import { groupKey, groupsOf, kindLabel, linkedFrom } from "./wiki.ts";
-import { shortDay, wikiRow, wikiRows, wikiRowStyles } from "./wiki-row.ts";
+import {
+  byKind,
+  gapsIn,
+  groupKey,
+  groupsOf,
+  isRepoPage,
+  kindGroupLabel,
+  kindIcon,
+  kindLabel,
+  ledeOf,
+  lineageOf,
+  linkedFrom,
+  topicsOf,
+  type Use,
+  usedBy,
+  usesOf,
+  withoutLede,
+  withoutSection,
+} from "./wiki.ts";
+import {
+  inline,
+  shortDay,
+  wikiRow,
+  wikiRows,
+  wikiRowStyles,
+} from "./wiki-row.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "./upkeep-markdown.ts";
 
@@ -50,7 +82,8 @@ export class UpkeepWikiPage extends LitElement {
     wikiRowStyles,
     css`
       :host {
-        max-width: 56rem;
+        display: block;
+        max-width: 60rem;
       }
 
       .crumbs {
@@ -64,10 +97,33 @@ export class UpkeepWikiPage extends LitElement {
       }
 
       h1 {
-        margin: 0 0 var(--gw-space-4);
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-3);
+        align-items: center;
+        margin: 0 0 var(--gw-space-2);
         color: var(--gw-color-text-strong);
         font-size: var(--gw-font-size-2xl);
         line-height: 1.2;
+      }
+
+      h1 .icon {
+        width: 1.5rem;
+        height: 1.5rem;
+        color: var(--gw-color-text-secondary);
+      }
+
+      .lede {
+        margin: 0 0 var(--gw-space-4);
+        font-size: var(--gw-font-size-l);
+        line-height: 1.5;
+      }
+
+      .lede code {
+        padding: 0.1em 0.3em;
+        border-radius: 4px;
+        background: color-mix(in srgb, currentColor 10%, transparent);
+        font-size: 0.875em;
       }
 
       .props {
@@ -91,6 +147,68 @@ export class UpkeepWikiPage extends LitElement {
         gap: var(--gw-space-1) var(--gw-space-3);
         margin: 0;
         overflow-wrap: anywhere;
+      }
+
+      .label {
+        margin: var(--gw-space-4) 0 var(--gw-space-2);
+        color: var(--gw-color-text-secondary);
+        font-size: var(--gw-font-size-s);
+        font-weight: var(--gw-font-weight-strong);
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+
+      .uses {
+        margin-bottom: var(--gw-space-6);
+      }
+
+      .use-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+        gap: var(--gw-space-2);
+      }
+
+      .use {
+        display: flex;
+        gap: var(--gw-space-2);
+        align-items: flex-start;
+        padding: var(--gw-space-2) var(--gw-space-3);
+        border: var(--gw-border-width, 1px) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-m);
+        background: var(--gw-color-surface-raised);
+        color: inherit;
+        font-size: var(--gw-font-size-s);
+        text-decoration: none;
+      }
+
+      a.use:hover {
+        background: var(--gw-color-fill-neutral-hovered);
+      }
+
+      a.use:focus-visible {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: var(--gw-focus-offset);
+      }
+
+      .use .icon {
+        flex: none;
+        margin-top: 0.15rem;
+        color: var(--gw-color-text-secondary);
+      }
+
+      .use-title {
+        display: block;
+        color: var(--gw-color-text-strong);
+        font-weight: var(--gw-font-weight-strong);
+      }
+
+      .use-line {
+        display: block;
+        color: var(--gw-color-text-secondary);
+      }
+
+      .use.missing {
+        border-style: dashed;
       }
 
       .linked {
@@ -142,7 +260,7 @@ export class UpkeepWikiPage extends LitElement {
     );
   };
 
-  /** A repository it touches: its wiki page when there is one, else its page in Upkeep. */
+  /** A repository: its wiki page when there is one, else its page in Upkeep. */
   #repo(repo: string) {
     const path = `repos/${repo}`;
 
@@ -151,15 +269,28 @@ export class UpkeepWikiPage extends LitElement {
       : repoLink(repo, this.tracked);
   }
 
-  #props(page: Domain.WikiPage) {
+  #props(page: Domain.WikiPage, topics: ReadonlyArray<Domain.WikiPage>) {
+    const repo = isRepoPage(page) ? page.path.slice("repos/".length) : null;
+
+    const users = page.path.startsWith("sources/")
+      ? usedBy(this.pages, page)
+      : [];
+
     return html`<dl class="props">
       <dt>Kind</dt>
       <dd><gw-chip size="small">${kindLabel(page.kind)}</gw-chip></dd>
       ${
-        page.checked === null
+        repo === null
           ? nothing
-          : html`<dt>Checked</dt>
-              <dd>${shortDay(page.checked)} ${page.checked.slice(0, 4)}</dd>`
+          : html`<dt>Repository</dt>
+              <dd>
+                ${externalLink(`https://github.com/${repo}`, "GitHub")}
+                ${
+                  this.tracked.has(repo.toLowerCase())
+                    ? repoLink(repo, this.tracked, "In Upkeep")
+                    : nothing
+                }
+              </dd>`
       }
       ${
         page.links.length === 0
@@ -167,15 +298,43 @@ export class UpkeepWikiPage extends LitElement {
           : html`<dt>${page.links.length === 1 ? "Link" : "Links"}</dt>
               <dd>
                 ${page.links.map((link) =>
-                  externalLink(link, link.replace(/^https?:\/\//, "")),
+                  externalLink(
+                    link,
+                    link.replace(/^https?:\/\//, "").replace(/\/$/, ""),
+                  ),
                 )}
               </dd>`
       }
       ${
-        page.repos.length === 0
+        users.length === 0
           ? nothing
-          : html`<dt>${page.kind === "repo" ? "Repository" : "Touches"}</dt>
-              <dd>${page.repos.map((repo) => this.#repo(repo))}</dd>`
+          : html`<dt>Used by</dt>
+              <dd>${users.map((each) => this.#repo(each))}</dd>`
+      }
+      ${
+        repo !== null || page.repos.length === 0 || users.length > 0
+          ? nothing
+          : html`<dt>Repository</dt>
+              <dd>${page.repos.map((each) => this.#repo(each))}</dd>`
+      }
+      ${
+        topics.length === 0
+          ? nothing
+          : html`<dt>Pages</dt>
+              <dd>
+                ${topics.map(
+                  (topic) =>
+                    html`<a href=${wikiPageHref(topic.path)}
+                      >${topic.title}</a
+                    >`,
+                )}
+              </dd>`
+      }
+      ${
+        page.checked === null
+          ? nothing
+          : html`<dt>Checked</dt>
+              <dd>${shortDay(page.checked)} ${page.checked.slice(0, 4)}</dd>`
       }
       ${
         page.tags.length === 0
@@ -190,29 +349,104 @@ export class UpkeepWikiPage extends LitElement {
     </dl>`;
   }
 
+  /** What a repository uses, as cards by the kind of each source. */
+  #uses(uses: ReadonlyArray<Use>) {
+    const byPath = new Map(this.pages.map((page) => [page.path, page]));
+
+    const kinds = Map.groupBy(
+      uses,
+      (use) => byPath.get(use.path)?.kind ?? "other",
+    );
+
+    const card = (use: Use) => {
+      const source = byPath.get(use.path);
+      const title = source?.title ?? use.path.split("/").at(-1) ?? use.path;
+
+      const content = html`${icon(kindIcon(source?.kind ?? null))}
+        <span>
+          <span class="use-title">${title}</span>
+          ${
+            use.line === ""
+              ? nothing
+              : html`<span class="use-line">${inline(use.line)}</span>`
+          }
+        </span>`;
+
+      return source === undefined
+        ? html`<div
+            class="use missing"
+            title=${`The wiki has no ${use.path} page yet`}
+          >
+            ${content}
+          </div>`
+        : html`<a class="use" href=${wikiPageHref(use.path)}>${content}</a>`;
+    };
+
+    return html`<section class="uses" aria-label="Uses">
+      ${[...kinds]
+        .toSorted(([a], [b]) => byKind(a, b))
+        .map(
+          ([kind, list]) =>
+            html`<p class="label">
+                ${kind === "other" ? "Not in the wiki yet" : kindGroupLabel(kind)}
+              </p>
+              <div class="use-grid">${list.map(card)}</div>`,
+        )}
+    </section>`;
+  }
+
   override render() {
     const page = this.pages.find((each) => each.path === this.path);
 
     if (page === undefined)
       return empty(phBooks, `The wiki has no ${this.path} page yet.`);
 
+    const lineage = lineageOf(this.pages, page.path);
+    const top = lineage[0] ?? page;
+
     const group = groupsOf(this.pages).find(
-      (each) => each.key === groupKey(page),
+      (each) => each.key === groupKey(top),
     );
 
+    const topics = topicsOf(this.pages, page.path);
+    const uses = usesOf(page);
+    const gaps = gapsIn(page).length;
+    const lede = ledeOf(page);
     const from = linkedFrom(this.pages, page.path);
+
+    // The lede and the Uses cards say what the text says, so it isn't drawn twice
+    const body = withoutLede(
+      uses.length === 0 ? page.body : withoutSection(page.body, "Uses"),
+      lede,
+    );
 
     return html`<p class="crumbs">
         <a href=${wikiHref}>Wiki</a>${
           group === undefined
             ? nothing
             : html` / <a href=${wikiGroupHref(group.key)}>${group.label}</a>`
-        }
+        }${lineage.map(
+          (each) =>
+            html` / <a href=${wikiPageHref(each.path)}>${each.title}</a>`,
+        )}
       </p>
-      <h1>${page.title}</h1>
-      ${this.#props(page)}
+      <h1>
+        ${icon(kindIcon(page.kind))} ${page.title}
+        ${
+          gaps === 0
+            ? nothing
+            : html`<a href=${wikiGapsHref}
+                ><gw-chip size="small" tone="warning"
+                  >${gaps} ${gaps === 1 ? "gap" : "gaps"}</gw-chip
+                ></a
+              >`
+        }
+      </h1>
+      ${lede === "" ? nothing : html`<p class="lede">${inline(lede)}</p>`}
+      ${this.#props(page, topics)}
+      ${uses.length === 0 ? nothing : this.#uses(uses)}
       <upkeep-markdown
-        .content=${page.body}
+        .content=${body}
         .wikiPages=${this.titles}
         @headings=${this.#onHeadings}
         ${ref((element) => {

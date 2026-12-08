@@ -2,7 +2,8 @@
  * `upkeep-markdown`: what someone wrote on GitHub, drawn as GitHub draws it,
  * from {@link renderMarkdown}. Like the Home Assistant frontend's markdown
  * element, it opens other sites' links in a new tab, turns GitHub's
- * `> [!NOTE]` alerts into alert boxes, scrolls to a `#` link in the content
+ * `> [!NOTE]` alerts into alert boxes, and the wiki's `> [!TODO]` gaps
+ * into boxes of their own, scrolls to a `#` link in the content
  * itself, as the browser can't in a shadow root, and loads the diagram
  * element only when there's a diagram. Given the wiki's pages, it reads a
  * wiki page: `[[links]]` go to each page in the dashboard, by its title when
@@ -19,16 +20,20 @@ import {
   userContentPrefix,
 } from "./markdown.ts";
 
-/** GitHub's alert types, as `> [!NOTE]` opens them, and their titles. */
+/**
+ * GitHub's alert types, as `> [!NOTE]` opens them, and their titles, plus the
+ * wiki's `> [!TODO]`, a gap it doesn't know the answer to yet.
+ */
 const alerts = new Map([
   ["note", "Note"],
   ["tip", "Tip"],
   ["important", "Important"],
   ["warning", "Warning"],
   ["caution", "Caution"],
+  ["todo", "To fill in"],
 ]);
 
-const alertPattern = /^\s*\[!(note|tip|important|warning|caution)\]\s*/i;
+const alertPattern = /^\s*\[!(note|tip|important|warning|caution|todo)\]\s*/i;
 
 /** A heading in the content, as `headings` lists them. */
 export interface MarkdownHeading {
@@ -260,6 +265,16 @@ export class UpkeepMarkdown extends LitElement {
 
     .alert-caution {
       --alert: light-dark(#d1242f, #f85149);
+    }
+
+    /* A gap in the wiki, dashed as it's still open */
+    .alert-todo {
+      --alert: var(--gw-color-warning);
+
+      border-left-style: dashed;
+      border-radius: 0 6px 6px 0;
+      background: var(--gw-color-fill-warning-quiet);
+      color: var(--gw-color-text-primary);
     }
 
     /* Footnotes, smaller, under a rule, as on GitHub */

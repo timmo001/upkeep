@@ -45,6 +45,9 @@ export const wikiHref = "wiki";
 /** The wiki's Log tab, which is how its `log` page reads. */
 export const wikiLogHref = "wiki/log";
 
+/** The wiki's gaps: what its pages mark `> [!TODO]`, still to be filled in. */
+export const wikiGapsHref = "wiki/gaps";
+
 /** The wiki's Sent tab: what was sent for it and how each was filed. */
 export const wikiSentHref = "wiki/sent";
 

@@ -1,6 +1,7 @@
 /**
  * `upkeep-repo`: one tracked repository's page. Its name, Change to ask for
- * a change starting from it, a way to rename it, its GitHub link, the jobs it's opted into, its notes for agents, and
+ * a change starting from it, a way to rename it, its page in the wiki once it
+ * has one, its GitHub link, the jobs it's opted into, its notes for agents, and
  * a link to the Activity page narrowed to it, for what changed in it.
  */
 import "@timmo001/groundwork-ui/define/gw-input.ts";
@@ -12,8 +13,10 @@ import { css, html, LitElement, nothing } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { AtomController, registry } from "./AtomController.ts";
 import { titleOf, titlesOf } from "./entries.ts";
+import { AsyncResult } from "effect/reactivity";
 import {
   phArrowCounterClockwise,
+  phBooks,
   phCheck,
   phClockCounterClockwise,
   phGithubLogo,
@@ -21,7 +24,14 @@ import {
 } from "./icons.ts";
 import { shared, view } from "./ui.ts";
 import { narrowActivityTo } from "./upkeep-activity.ts";
-import { activityHref, jobHref, renameRepo, repos } from "./upkeep.ts";
+import { wikiPageHref } from "./hrefs.ts";
+import {
+  activityHref,
+  jobHref,
+  renameRepo,
+  repos,
+  wikiPages,
+} from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -49,6 +59,8 @@ export class UpkeepRepo extends LitElement {
   declare repo: string;
 
   readonly #repos = new AtomController(this, () => repos);
+
+  readonly #wiki = new AtomController(this, () => wikiPages);
 
   #rename: GwPopover | undefined;
 
@@ -147,6 +159,26 @@ export class UpkeepRepo extends LitElement {
     </gw-popover>`;
   }
 
+  /** The Wiki button, to the repository's page in the wiki, once it has one. */
+  #wikiButton() {
+    const result = this.#wiki.value;
+
+    if (!AsyncResult.isSuccess(result)) return nothing;
+
+    const path = `repos/${this.repo}`.toLowerCase();
+    const page = result.value.find((each) => each.path.toLowerCase() === path);
+
+    return page === undefined
+      ? nothing
+      : html`<gw-button
+          slot="actions"
+          appearance="outlined"
+          variant="neutral"
+          icon=${phBooks}
+          ><a href=${wikiPageHref(page.path)}>Wiki</a></gw-button
+        >`;
+  }
+
   #render(tracked: ReadonlyArray<Domain.TrackedRepo>) {
     const name = this.repo.toLowerCase();
     const found = tracked.find((repo) => repo.repo.toLowerCase() === name);
@@ -177,6 +209,7 @@ export class UpkeepRepo extends LitElement {
               >Activity</a
             ></gw-button
           >
+          ${this.#wikiButton()}
           <gw-button
             slot="actions"
             appearance="outlined"
