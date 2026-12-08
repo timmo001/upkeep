@@ -30,6 +30,7 @@ import {
   skillsHref,
   sourcesHref,
   wikiHref,
+  wikiPageHref,
 } from "./hrefs.ts";
 import {
   phArrowClockwise,
@@ -66,6 +67,8 @@ export interface SearchData {
   readonly notes: ReadonlyArray<Domain.Note>;
   /** Proposals waiting for your answer. */
   readonly proposals?: ReadonlyArray<Domain.Proposal>;
+  /** The wiki's pages. */
+  readonly wiki?: ReadonlyArray<Domain.WikiPage>;
   readonly runs: ReadonlyArray<Domain.Run>;
   /** Each page's counts in words, such as "3 need you", by its href. */
   readonly counts: Readonly<Record<string, string>>;
@@ -86,6 +89,7 @@ type Kind =
   | "releases"
   | "skills"
   | "proposals"
+  | "wiki"
   | "notes"
   | "runs"
   | "actions";
@@ -99,6 +103,7 @@ const groups: Record<Kind, string> = {
   releases: "Releases",
   skills: "Skills",
   proposals: "Proposals",
+  wiki: "Wiki",
   notes: "Notes",
   runs: "Runs",
   actions: "Actions",
@@ -113,6 +118,7 @@ const groupOrder: ReadonlyArray<Kind> = [
   "releases",
   "skills",
   "proposals",
+  "wiki",
   "notes",
   "runs",
   "actions",
@@ -128,6 +134,7 @@ const kindIcon: Record<Kind, string> = {
   releases: phRocketLaunch,
   skills: phPuzzlePiece,
   proposals: phLightbulb,
+  wiki: phBooks,
   notes: phNotePencil,
   runs: phPlayCircle,
   actions: phPlay,
@@ -155,6 +162,7 @@ const kindWeight: Record<Kind, number> = {
   releases: 0.9,
   skills: 0.9,
   proposals: 0.9,
+  wiki: 0.9,
   runs: 0.8,
   notes: 0.7,
   actions: 0.8,
@@ -217,7 +225,8 @@ const contextOf = (route: Route, data: SearchData): Context =>
       Skills: (): Context => ({ page: skillsHref, kind: "skills" }),
       Sources: (): Context => ({ page: sourcesHref }),
       Proposals: (): Context => ({ page: proposalsHref, kind: "proposals" }),
-      Wiki: (): Context => ({ page: wikiHref }),
+      Wiki: (): Context => ({ page: wikiHref, kind: "wiki" }),
+      WikiPage: (): Context => ({ page: wikiHref, kind: "wiki" }),
       Releases: (): Context => ({ page: releasesHref, kind: "releases" }),
       Release: ({ repo }): Context => ({
         page: releasesHref,
@@ -676,6 +685,27 @@ export const searchOptions = (
         weigh("proposals", { repo: proposal.repo }, true),
       ),
     ),
+
+    ...(data.wiki ?? [])
+      .filter((page) => page.path !== "index")
+      .map((page) =>
+        entry(
+          "wiki",
+          {
+            value: `go:${wikiPageHref(page.path)}`,
+            label: page.title,
+            icon: phBooks,
+            description: [page.kind ?? "wiki", page.path].join(" · "),
+            keywords: [
+              page.path,
+              "wiki page, what's known about it",
+              ...page.repos,
+              ...page.tags,
+            ],
+          },
+          weigh("wiki", {}),
+        ),
+      ),
 
     ...data.notes.map((note) =>
       entry(

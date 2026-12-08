@@ -1356,6 +1356,9 @@ export const setShepherdRepo = UpkeepApi.runtime.fn(
     ).pipe(asDefects, afterShepherd),
 );
 
+/** The wiki's tabs: its pages, the filing log, and what was sent for it. */
+export type WikiTab = "pages" | "log" | "sent";
+
 export type Route = Data.TaggedEnum<{
   Shepherd: {};
   ShepherdPr: { readonly id: string };
@@ -1366,7 +1369,8 @@ export type Route = Data.TaggedEnum<{
   Skills: {};
   Sources: {};
   Proposals: {};
-  Wiki: {};
+  Wiki: { readonly tab: WikiTab };
+  WikiPage: { readonly path: string };
   Releases: {};
   Release: { readonly repo: string };
   Repos: {};
@@ -1406,6 +1410,11 @@ const sourcesPattern = new URLPattern({ pathname: "/sources{/}?" });
 const proposalsPattern = new URLPattern({ pathname: "/proposals{/}?" });
 
 const wikiPattern = new URLPattern({ pathname: "/wiki{/}?" });
+
+const wikiTabPattern = new URLPattern({ pathname: "/wiki/:tab(log|sent){/}?" });
+
+/** A wiki page, by its path in the wiki, such as `sources/wcag-2-2`. */
+const wikiPagePattern = new URLPattern({ pathname: "/wiki/:path+" });
 
 const repoPattern = new URLPattern({ pathname: "/repos/:owner/:name" });
 
@@ -1460,7 +1469,24 @@ const parseRoute = (): Route => {
 
   if (proposalsPattern.test({ pathname: path })) return Route.Proposals();
 
-  if (wikiPattern.test({ pathname: path })) return Route.Wiki();
+  if (wikiPattern.test({ pathname: path })) return Route.Wiki({ tab: "pages" });
+
+  const wikiTab = wikiTabPattern.exec({ pathname: path })?.pathname.groups[
+    "tab"
+  ];
+
+  if (wikiTab === "log" || wikiTab === "sent")
+    return Route.Wiki({ tab: wikiTab });
+
+  const wikiPage = wikiPagePattern.exec({ pathname: path })?.pathname.groups[
+    "path"
+  ];
+
+  if (wikiPage !== undefined) {
+    return Route.WikiPage({
+      path: wikiPage.split("/").map(decodeURIComponent).join("/"),
+    });
+  }
 
   if (releasesPattern.test({ pathname: path })) return Route.Releases();
 

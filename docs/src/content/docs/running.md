@@ -2635,9 +2635,18 @@ settings is skipped.
 After each run, with or without entries to file, the job reads every page in
 the wiki's folder and sends them to the server, which keeps them with an
 SQLite full-text index, so edits made in Obsidian are searchable within half
-an hour. The dashboard's Wiki page searches and shows them, and agents use
-`wiki_search`, which finds the pages matching every word, each word as a
-prefix, and `wiki_page`, which reads one in full.
+an hour. Agents use `wiki_search`, which finds the pages matching every word,
+each word as a prefix, and `wiki_page`, which reads one in full.
+
+The dashboard's Wiki page reads it as a knowledge base, with three tabs:
+Pages, every source page by kind and every repository page with its line
+from `index.md`; Log, what `log.md` says was filed, newest first; and Sent,
+the entries sent and how each was filed. Each page opens on its own, at
+`wiki/<path>` such as `wiki/sources/wcag-2-2`, drawn as GitHub draws
+Markdown, with its `[[links]]` going to each page. Beside it are its kind,
+the day it was checked, the links and tags in its frontmatter, the
+repositories it touches, an outline of its headings and the pages linking to
+it. The quick search finds pages by name too.
 
 Search by meaning, for a question in plain words, goes through
 [QMD](https://github.com/tobi/qmd): keyword and vector search over the wiki,

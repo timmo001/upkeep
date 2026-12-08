@@ -49,6 +49,7 @@ import "./upkeep-skills.ts";
 import "./upkeep-sources.ts";
 import "./upkeep-proposals.ts";
 import "./upkeep-wiki.ts";
+import "./upkeep-wiki-page.ts";
 
 export class UpkeepApp extends LitElement {
   static override styles = [
@@ -226,7 +227,9 @@ export class UpkeepApp extends LitElement {
             Releases: () => html`<upkeep-releases></upkeep-releases>`,
             Sources: () => html`<upkeep-sources></upkeep-sources>`,
             Proposals: () => html`<upkeep-proposals></upkeep-proposals>`,
-            Wiki: () => html`<upkeep-wiki></upkeep-wiki>`,
+            Wiki: ({ tab }) => html`<upkeep-wiki .tab=${tab}></upkeep-wiki>`,
+            WikiPage: ({ path }) =>
+              html`<upkeep-wiki-page .path=${path}></upkeep-wiki-page>`,
             Release: ({ repo }) =>
               html`<upkeep-releases .repo=${repo}></upkeep-releases>`,
             Repos: () => html`<upkeep-repos></upkeep-repos>`,

@@ -3,7 +3,8 @@
  * dashboard. A jump button shows the page you're on, with a chip when
  * anything needs you, and opens groundwork's command menu on it or on Cmd+K
  * or Ctrl+K. The menu finds every page and the things in them, as `search.ts`
- * lists and weights them, with a chip for each kind to narrow it to one, and
+ * lists and weights them, wiki pages among them, with a chip for each kind to
+ * narrow it to one, and
  * offers the places a pasted GitHub link has. It keeps no history of what's
  * picked, so pages stay in their own order rather than moving about.
  */
@@ -57,6 +58,7 @@ import {
   shepherdPage,
   skillsPage,
   status,
+  wikiPages,
 } from "./upkeep.ts";
 
 /** A value from an atom that's loaded, or `none` until it has. */
@@ -121,6 +123,8 @@ export class UpkeepSearch extends LitElement {
 
   readonly #proposals = new AtomController(this, () => proposalsPage);
 
+  readonly #wiki = new AtomController(this, () => wikiPages);
+
   readonly #runs = new AtomController(this, () => runs(""));
 
   readonly #status = new AtomController(this, () => status);
@@ -153,6 +157,7 @@ export class UpkeepSearch extends LitElement {
         [],
       ),
       proposals: waiting,
+      wiki: loaded(this.#wiki.value, (value) => value, []),
       runs: loaded(this.#runs.value, (value) => value, []),
       counts: {
         [proposalsHref]: counted([[waiting.length, "waiting"]]),
