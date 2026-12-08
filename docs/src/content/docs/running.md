@@ -1436,7 +1436,7 @@ page still shows, and the "workflow run failed" ones for its branch.
 | `skill-updates`     | Hourly           | Pushes the shared skills' updates that need no review, and starts a `skill-change` for each that needs an agent. See [Skills](#skills).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `skill-change`      | On request       | Has an agent change a skill and holds its commit as a patch for your approval, or lands, revises or starts again on a held change, or opens an agent on one. See [Skills](#skills).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `wiki`              | On an entry      | Files the entries agents and you send with `wiki_add` into the wiki, then checks, commits and pushes it. A half-hourly run catches an entry whose run was lost. See [Wiki](#wiki).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `wiki-survey`       | Monthly          | Has an agent read a repository whole, its code, docs, commits and pull requests, and write its pages in the wiki and the pages of the sources it uses, marking what it couldn't find as gaps. One run for each repository tracked for it. See [Wiki](#wiki).                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `wiki-survey`       | On request       | Has an agent read a repository whole, its code, docs, commits and pull requests, and write its pages in the wiki and the pages of the sources it uses, marking what it couldn't find as gaps. An agent asks for one after a change that reshapes a repository, or you do, with instructions as a head start. See [Wiki](#wiki).                                                                                                                                                                                                                                                                                                                                                                        |
 | `change`            | On request       | Has one agent make a change you asked for across several repositories in one session, checking and pushing each on its own. Never healed. See [Changes](#changes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `assist`            | On request       | Has an agent in a VM of its own draft a comment for an issue or pull request, and holds it for your answer in the Inbox before timmo001-bot posts it. Never healed. See [Assist](#assist).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `attention`         | Every 15 minutes | Reads the open pull requests, issues and notifications that involve you, the open ones on tracked repositories and the worker's own searches, with GitHub's signals for each, for the Attention page. See [Attention](#attention).                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -2635,21 +2635,38 @@ reads one repository whole: its README, `AGENTS.md` and docs, its manifests
 and CI, its code with its header comments and docstrings, and its commits,
 merged pull requests and open issues. Its agent writes the repository's page
 and topic pages under it, and a page for each source it uses with links to
-the source's official docs, marking each gap it couldn't fill. It runs once a
-month for each repository tracked for it, so the pages keep up with the code,
-and on request for one:
+the source's official docs, marking each gap it couldn't fill. A survey is a
+long agent session, so it runs only when one is needed, never on a schedule:
+an agent asks for one through the shared `wiki` skill after a change that
+reshapes a repository, or you do. Instructions give it a head start, such as
+what changed or where to begin, and it still reads the whole repository
+around them. A repository has to be tracked for it, and run without
+`--repo`, it surveys each one that is:
 
 ```bash
 upkeep track timmo001/groundwork --jobs wiki-survey
-upkeep run wiki-survey --repo timmo001/groundwork
+upkeep run wiki-survey --repo timmo001/groundwork \
+  --instructions "The server moved to a queue of its own; start with packages/queue"
 ```
+
+An agent that stops early, such as when its connection to OpenCode drops, or
+leaves the notes' checks failing, is sent back to its session with the
+failure to finish, while its time lasts, so the pages it wrote aren't lost.
+
+What changes in a source a repository follows reaches the wiki through the
+[sources](#sources) job instead: a source review judges whether the change
+matters to the repository and sends what does as entries, so nothing is
+written for a change that doesn't.
 
 Any agent session sends an entry with the `wiki_add` operation, through the
 MCP server or the OpenCode plugin: what it learned about a repository or a
-source, the links it learned it from and the repositories it touches. Sending
-one queues a run of the `wiki` job. The run takes every entry waiting, has an agent fold
-them into the pages as the README says, runs the repository's `mise run check`,
-then commits once and pushes. `wiki_entries` shows each entry as `queued`,
+source, the links it learned it from, the repositories it touches, and
+optionally instructions, a head start for the filing agent. Sending one
+queues a run of the `wiki` job. The run takes every entry waiting and checks
+out the tracked repositories they name, up to four, beside the notes, so its
+agent checks each entry against the code and fills the gaps near it while
+it's there. It folds them into the pages as the README says, runs the notes'
+`mise run check`, then commits once and pushes. `wiki_entries` shows each entry as `queued`,
 `filing`, `filed` with its commit, or `failed` with why. An entry a lost run
 was filing goes back to the next run, and a run on a worker with no `wiki`
 settings is skipped.
