@@ -4,7 +4,11 @@
  * element, it opens other sites' links in a new tab, turns GitHub's
  * `> [!NOTE]` alerts into alert boxes, scrolls to a `#` link in the content
  * itself, as the browser can't in a shadow root, and loads the diagram
- * element only when there's a diagram.
+ * element only when there's a diagram. Given the wiki's pages, it reads a
+ * wiki page: `[[links]]` go to each page in the dashboard, by its title when
+ * the link names none, and one to a page the wiki doesn't have yet shows as
+ * plain text. Each render fires
+ * `headings` with the content's headings, for a page's outline.
  */
 import { css, html, LitElement, type PropertyValues } from "lit";
 import { ref } from "lit/directives/ref.js";
@@ -26,8 +30,32 @@ const alerts = new Map([
 
 const alertPattern = /^\s*\[!(note|tip|important|warning|caution)\]\s*/i;
 
+/** A heading in the content, as `headings` lists them. */
+export interface MarkdownHeading {
+  readonly id: string;
+  readonly text: string;
+  readonly level: number;
+}
+
+/** The wiki page a dashboard link opens, by the link as written, if any. */
+const linkedWikiPage = (written: string) => {
+  const href = written.replace(/^\.\//, "");
+
+  if (href === "wiki") return "index";
+
+  if (href === "wiki/log") return "log";
+
+  if (!href.startsWith("wiki/")) return undefined;
+
+  try {
+    return decodeURIComponent(href.slice("wiki/".length));
+  } catch {
+    return undefined;
+  }
+};
+
 export class UpkeepMarkdown extends LitElement {
-  static override properties = { content: {} };
+  static override properties = { content: {}, wikiPages: { attribute: false } };
 
   static override styles = css`
     /* Lines drawn from the text's own colour, so they show on any theme */
@@ -245,10 +273,23 @@ export class UpkeepMarkdown extends LitElement {
     sup a {
       text-decoration: none;
     }
+
+    /* A wikilink to a page the wiki doesn't have yet */
+    .missing {
+      color: var(--gw-color-text-secondary);
+      text-decoration: underline dotted;
+      cursor: help;
+    }
   `;
 
   /** The Markdown, as written on GitHub. */
   declare content: string;
+
+  /**
+   * The wiki's pages' titles by path, for content that's a wiki page;
+   * undefined reads it as GitHub would, without `[[links]]`.
+   */
+  declare wikiPages: ReadonlyMap<string, string> | undefined;
 
   /** The drawn content. */
   #body: HTMLElement | undefined;
@@ -256,6 +297,7 @@ export class UpkeepMarkdown extends LitElement {
   constructor() {
     super();
     this.content = "";
+    this.wikiPages = undefined;
   }
 
   override connectedCallback() {
@@ -269,7 +311,14 @@ export class UpkeepMarkdown extends LitElement {
   }
 
   override updated(changed: PropertyValues<this>) {
-    if (changed.has("content")) this.#settle();
+    if (changed.has("content") || changed.has("wikiPages")) this.#settle();
+  }
+
+  /** Scroll to one of the content's headings, by its id. */
+  scrollToHeading(id: string) {
+    this.#body
+      ?.querySelector(`[id="${CSS.escape(id)}"]`)
+      ?.scrollIntoView({ block: "start" });
   }
 
   /**
@@ -281,8 +330,23 @@ export class UpkeepMarkdown extends LitElement {
 
     if (body === undefined) return;
 
+    const pages = this.wikiPages;
+
     for (const link of body.querySelectorAll("a")) {
-      if (link.host !== location.host) {
+      const page = linkedWikiPage(link.getAttribute("href") ?? "");
+      const title = page === undefined ? undefined : pages?.get(page);
+
+      if (pages !== undefined && page !== undefined && title === undefined) {
+        const missing = document.createElement("span");
+
+        missing.className = "missing";
+        missing.title = `The wiki has no ${page} page yet`;
+        missing.append(...link.childNodes);
+        link.replaceWith(missing);
+      } else if (title !== undefined && link.textContent === page) {
+        // A bare [[path]] reads as the page's title
+        link.textContent = title;
+      } else if (link.host !== location.host) {
         link.target = "_blank";
         link.rel = "noreferrer noopener";
       }
@@ -323,6 +387,16 @@ export class UpkeepMarkdown extends LitElement {
     if (body.querySelector("upkeep-mermaid") !== null) {
       void import("./upkeep-mermaid.ts");
     }
+
+    this.dispatchEvent(
+      new CustomEvent<ReadonlyArray<MarkdownHeading>>("headings", {
+        detail: [...body.querySelectorAll("h1, h2, h3")].map((heading) => ({
+          id: heading.id,
+          text: heading.textContent?.trim() ?? "",
+          level: Number(heading.tagName.slice(1)),
+        })),
+      }),
+    );
   }
 
   /** Scroll to a `#` link in the content, as GitHub's ids have a prefix. */
@@ -375,7 +449,7 @@ export class UpkeepMarkdown extends LitElement {
         this.#body = element instanceof HTMLElement ? element : undefined;
       })}
     >
-      ${unsafeHTML(renderMarkdown(this.content))}
+      ${unsafeHTML(renderMarkdown(this.content, this.wikiPages !== undefined))}
     </div>`;
   }
 }

@@ -42,6 +42,26 @@ export const proposalsHref = "proposals";
 
 export const wikiHref = "wiki";
 
+/** The wiki's Log tab, which is how its `log` page reads. */
+export const wikiLogHref = "wiki/log";
+
+/** The wiki's Sent tab: what was sent for it and how each was filed. */
+export const wikiSentHref = "wiki/sent";
+
+/** The wiki's own pages, which its tabs show best. */
+const wikiTabPages = new Map([
+  ["index", wikiHref],
+  ["log", wikiLogHref],
+]);
+
+/**
+ * A wiki page's own page, by its path such as `sources/wcag-2-2`. The index
+ * is the Pages tab and the log the Log tab.
+ */
+export const wikiPageHref = (path: string) =>
+  wikiTabPages.get(path) ??
+  `wiki/${path.split("/").map(encodeURIComponent).join("/")}`;
+
 /** One of Shepherd's pull requests, by its ID. */
 export const shepherdPrHref = (id: string) =>
   `shepherd/${encodeURIComponent(id)}`;
