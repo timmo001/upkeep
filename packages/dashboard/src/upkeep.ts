@@ -1356,7 +1356,7 @@ export const setShepherdRepo = UpkeepApi.runtime.fn(
     ).pipe(asDefects, afterShepherd),
 );
 
-/** The wiki's tabs: its pages, the filing log, and what was sent for it. */
+/** The wiki's views: its pages, the filing log, and what was sent for it. */
 export type WikiTab = "pages" | "log" | "sent";
 
 export type Route = Data.TaggedEnum<{
@@ -1369,7 +1369,8 @@ export type Route = Data.TaggedEnum<{
   Skills: {};
   Sources: {};
   Proposals: {};
-  Wiki: { readonly tab: WikiTab };
+  /** A view of the wiki; `group` narrows its pages, such as `kind/spec`, or is empty. */
+  Wiki: { readonly tab: WikiTab; readonly group: string };
   WikiPage: { readonly path: string };
   Releases: {};
   Release: { readonly repo: string };
@@ -1412,6 +1413,11 @@ const proposalsPattern = new URLPattern({ pathname: "/proposals{/}?" });
 const wikiPattern = new URLPattern({ pathname: "/wiki{/}?" });
 
 const wikiTabPattern = new URLPattern({ pathname: "/wiki/:tab(log|sent){/}?" });
+
+/** One group of the wiki's pages: a kind of source, or an owner's repositories. */
+const wikiGroupPattern = new URLPattern({
+  pathname: "/wiki/:by(kind|owner)/:name{/}?",
+});
 
 /** A wiki page, by its path in the wiki, such as `sources/wcag-2-2`. */
 const wikiPagePattern = new URLPattern({ pathname: "/wiki/:path+" });
@@ -1469,14 +1475,24 @@ const parseRoute = (): Route => {
 
   if (proposalsPattern.test({ pathname: path })) return Route.Proposals();
 
-  if (wikiPattern.test({ pathname: path })) return Route.Wiki({ tab: "pages" });
+  if (wikiPattern.test({ pathname: path }))
+    return Route.Wiki({ tab: "pages", group: "" });
 
   const wikiTab = wikiTabPattern.exec({ pathname: path })?.pathname.groups[
     "tab"
   ];
 
   if (wikiTab === "log" || wikiTab === "sent")
-    return Route.Wiki({ tab: wikiTab });
+    return Route.Wiki({ tab: wikiTab, group: "" });
+
+  const wikiGroup = wikiGroupPattern.exec({ pathname: path })?.pathname.groups;
+
+  if (wikiGroup?.["by"] !== undefined && wikiGroup["name"] !== undefined) {
+    return Route.Wiki({
+      tab: "pages",
+      group: `${wikiGroup["by"]}/${decodeURIComponent(wikiGroup["name"])}`,
+    });
+  }
 
   const wikiPage = wikiPagePattern.exec({ pathname: path })?.pathname.groups[
     "path"

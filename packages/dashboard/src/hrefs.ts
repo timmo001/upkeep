@@ -48,7 +48,11 @@ export const wikiLogHref = "wiki/log";
 /** The wiki's Sent tab: what was sent for it and how each was filed. */
 export const wikiSentHref = "wiki/sent";
 
-/** The wiki's own pages, which its tabs show best. */
+/** One group of the wiki's pages, by its key, such as `kind/spec`. */
+export const wikiGroupHref = (group: string) =>
+  `wiki/${group.split("/").map(encodeURIComponent).join("/")}`;
+
+/** The wiki's own pages, which its views show best. */
 const wikiTabPages = new Map([
   ["index", wikiHref],
   ["log", wikiLogHref],

@@ -1,10 +1,18 @@
 /**
- * What the dashboard reads from the wiki's pages beyond their text: each
- * page's one-line summary from `index.md`, the pages a page links to and
- * those linking to it, how kinds read, and `log.md`'s entries. Pure, so the
- * Wiki page and a wiki page's own page share it.
+ * What the dashboard reads from the wiki's pages beyond their text: the
+ * groups the side view lists them in, each page's one-line summary from
+ * `index.md`, the pages a page links to and those linking to it, how kinds
+ * read and their icons, and `log.md`'s entries. Pure, so the Wiki's views and
+ * a page's own view share it.
  */
 import type { Domain } from "@upkeep/api";
+import {
+  phBookBookmark,
+  phBooks,
+  phFolder,
+  phPalette,
+  phWrench,
+} from "./icons.ts";
 import { wikiLinkPath } from "./markdown.ts";
 import type { Kept } from "./ui.ts";
 
@@ -21,7 +29,7 @@ export const titlesOf = (
   return kept.of(JSON.stringify(titles), () => new Map(titles));
 };
 
-/** The pages the wiki keeps for itself, which the tabs show rather than lists. */
+/** The pages the wiki keeps for itself, which its views show rather than list. */
 export const ownPages: ReadonlySet<string> = new Set(["index", "log"]);
 
 const kindLabels = new Map([
@@ -47,6 +55,107 @@ export const byKind = (a: string, b: string) => {
   };
 
   return rank(a) - rank(b) || a.localeCompare(b);
+};
+
+const kindIcons = new Map([
+  ["spec", phBookBookmark],
+  ["design-system", phPalette],
+  ["tool", phWrench],
+  ["docs", phBooks],
+  ["repo", phFolder],
+]);
+
+/** The icon a page's kind shows with. */
+export const kindIcon = (kind: string | null) =>
+  kindIcons.get(kind ?? "") ?? phBooks;
+
+const kindGroupLabels = new Map([
+  ["spec", "Specs"],
+  ["design-system", "Design systems"],
+  ["tool", "Tools"],
+  ["docs", "Docs"],
+]);
+
+/**
+ * A group of pages the side view lists: the sources of one kind, one
+ * owner's repositories, or the rest. `key` is its address under `wiki/`,
+ * such as `kind/spec` or `owner/timmo001`.
+ */
+export interface WikiGroup {
+  readonly key: string;
+  readonly label: string;
+  readonly icon: string;
+  readonly section: "sources" | "repos" | "other";
+  readonly pages: ReadonlyArray<Domain.WikiPage>;
+}
+
+/** The group a page belongs in, by its key. */
+export const groupKey = (page: Domain.WikiPage) => {
+  if (page.path.startsWith("sources/")) return `kind/${page.kind ?? "other"}`;
+
+  const owner = /^repos\/([^/]+)\//.exec(page.path)?.[1];
+
+  return owner === undefined ? "other" : `owner/${owner}`;
+};
+
+/**
+ * Every page but the index and log in its group: sources by kind in the
+ * kinds' order, then repositories by owner, then the rest, each group's
+ * pages by title.
+ */
+export const groupsOf = (
+  pages: ReadonlyArray<Domain.WikiPage>,
+): ReadonlyArray<WikiGroup> => {
+  const listed = pages
+    .filter((page) => !ownPages.has(page.path))
+    .toSorted((a, b) => a.title.localeCompare(b.title));
+
+  const rank = { sources: 0, repos: 1, other: 2 } as const;
+
+  const group = (
+    key: string,
+    grouped: ReadonlyArray<Domain.WikiPage>,
+  ): WikiGroup => {
+    const name = key.slice(key.indexOf("/") + 1);
+
+    if (key.startsWith("kind/")) {
+      return {
+        key,
+        label: kindGroupLabels.get(name) ?? kindLabel(name),
+        icon: kindIcon(name),
+        section: "sources",
+        pages: grouped,
+      };
+    }
+
+    if (key.startsWith("owner/")) {
+      return {
+        key,
+        label: name,
+        icon: phFolder,
+        section: "repos",
+        pages: grouped,
+      };
+    }
+
+    return {
+      key,
+      label: "Other pages",
+      icon: phBooks,
+      section: "other",
+      pages: grouped,
+    };
+  };
+
+  return [...Map.groupBy(listed, groupKey)]
+    .map(([key, grouped]) => group(key, grouped))
+    .toSorted(
+      (a, b) =>
+        rank[a.section] - rank[b.section] ||
+        (a.section === "sources"
+          ? byKind(a.key.slice(5), b.key.slice(5))
+          : a.label.localeCompare(b.label)),
+    );
 };
 
 const wikiLinkPattern = /\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]/g;

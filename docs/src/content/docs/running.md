@@ -2638,15 +2638,19 @@ SQLite full-text index, so edits made in Obsidian are searchable within half
 an hour. Agents use `wiki_search`, which finds the pages matching every word,
 each word as a prefix, and `wiki_page`, which reads one in full.
 
-The dashboard's Wiki page reads it as a knowledge base, with three tabs:
-Pages, every source page by kind and every repository page with its line
-from `index.md`; Log, what `log.md` says was filed, newest first; and Sent,
-the entries sent and how each was filed. Each page opens on its own, at
-`wiki/<path>` such as `wiki/sources/wcag-2-2`, drawn as GitHub draws
-Markdown, with its `[[links]]` going to each page. Beside it are its kind,
-the day it was checked, the links and tags in its frontmatter, the
-repositories it touches, an outline of its headings and the pages linking to
-it. The quick search finds pages by name too.
+The dashboard's Wiki page reads it as a knowledge base. A side view down
+the left holds the search, then All pages, Log and Sent, then the sources by
+kind and the repositories by owner, each folding open to its pages; on a
+phone it opens as a sheet from Browse. All pages lists every page as a row
+with its line from `index.md`, and each group, at an address such as
+`wiki/kind/spec` or `wiki/owner/<owner>`, lists its own. Log shows what
+`log.md` says was filed, newest first, and Sent the entries sent and how
+each was filed. Each page opens on its own, at `wiki/<path>` such as
+`wiki/sources/wcag-2-2`, drawn as GitHub draws Markdown, with its
+`[[links]]` going to each page: its kind, the day it was checked, the links
+and tags in its frontmatter and the repositories it touches sit under its
+title, the pages linking to it at the end, and an outline of its headings
+under it in the side view. The quick search finds pages by name too.
 
 Search by meaning, for a question in plain words, goes through
 [QMD](https://github.com/tobi/qmd): keyword and vector search over the wiki,
