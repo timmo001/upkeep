@@ -362,8 +362,8 @@ repositories in a fourth, where they take turns, the jobs that only read
 repositories or run their checks (`unreleased`, `ci` and `drift-review`) in a
 fifth, so they don't wait behind a long push, what the dashboard asks for, such
 as starting an agent, in a sixth, the [machine jobs](#machines) that keep the
-worker's own machine current in a seventh, and `wiki` in the last, which files
-one run at a time as the wiki's one writer. The command lane is held the same
+worker's own machine current in a seventh, and `wiki` and `wiki-survey` in the
+last, which writes the wiki one run at a time. The command lane is held the same
 way, so a click is picked up straight away.
 
 A run in the agent lane, or one asking an agent to ask you in the Inbox from
@@ -1435,7 +1435,8 @@ page still shows, and the "workflow run failed" ones for its branch.
 | `skill-consumers`   | Every 3 hours    | Syncs the shared skills into the repositories listed in the skills repository's `consumers.yml`, through its own `skill-maintenance`. See [Skills](#skills).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `skill-updates`     | Hourly           | Pushes the shared skills' updates that need no review, and starts a `skill-change` for each that needs an agent. See [Skills](#skills).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `skill-change`      | On request       | Has an agent change a skill and holds its commit as a patch for your approval, or lands, revises or starts again on a held change, or opens an agent on one. See [Skills](#skills).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `wiki`              | On an entry      | Files the entries agents and you send with `wiki_add` into the wiki, as its one writer, then checks, commits and pushes it. A half-hourly run catches an entry whose run was lost. See [Wiki](#wiki).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `wiki`              | On an entry      | Files the entries agents and you send with `wiki_add` into the wiki, then checks, commits and pushes it. A half-hourly run catches an entry whose run was lost. See [Wiki](#wiki).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `wiki-survey`       | Monthly          | Has an agent read a repository whole, its code, docs, commits and pull requests, and write its pages in the wiki and the pages of the sources it uses, marking what it couldn't find as gaps. One run for each repository tracked for it. See [Wiki](#wiki).                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `change`            | On request       | Has one agent make a change you asked for across several repositories in one session, checking and pushing each on its own. Never healed. See [Changes](#changes).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `assist`            | On request       | Has an agent in a VM of its own draft a comment for an issue or pull request, and holds it for your answer in the Inbox before timmo001-bot posts it. Never healed. See [Assist](#assist).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `attention`         | Every 15 minutes | Reads the open pull requests, issues and notifications that involve you, the open ones on tracked repositories and the worker's own searches, with GitHub's signals for each, for the Attention page. See [Attention](#attention).                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -2595,11 +2596,17 @@ with the folder holding them:
 
 ### Wiki
 
-The wiki keeps what agents and you learn from outside sources, such as specs,
-design systems and the docs of the tools a repository uses, and the decisions
-made on them, so the next agent starts from it rather than researching again.
-It holds facts and decisions only: how agents should work belongs in skills
-and `AGENTS.md`. It follows Andrej Karpathy's
+The wiki is a knowledge base of each repository and everything it's built on.
+A repository's page says what it is, how it's laid out and fits together,
+what it uses, its conventions, tooling, quirks and decisions, with topic pages
+under it for the parts that need more. A source's page, for each library,
+platform, spec, design system, tool, device or cross-cutting topic such as a
+browser quirk, says what it says now, its quirks, what changed and what was
+decided, and which repositories use it. What nobody knows yet is marked as a
+gap, a `> [!TODO]` line where the answer belongs, so it's filled in as it
+comes in. The next agent starts from it rather than researching again. It
+holds facts and decisions only: how agents should work belongs in skills and
+`AGENTS.md`. It follows Andrej Karpathy's
 [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f):
 Markdown pages an agent keeps current, an `index.md` read first, an
 append-only `log.md`, and a README that sets the format.
@@ -2614,18 +2621,33 @@ format:
     "repo": "owner/notes",
     "path": "wiki",
     "agent": { "model": "provider/model" },
-    "sessionMinutes": 20
+    "sessionMinutes": 20,
+    "surveyMinutes": 45
   }
 }
 ```
 
-`path` is `wiki` by default, `agent` the first of `heal.agents`, and
-`sessionMinutes` 20.
+`path` is `wiki` by default, `agent` the first of `heal.agents`,
+`sessionMinutes` 20 and `surveyMinutes` 45.
+
+Two jobs write it, one run at a time in the wiki's lane. The `wiki-survey` job
+reads one repository whole: its README, `AGENTS.md` and docs, its manifests
+and CI, its code with its header comments and docstrings, and its commits,
+merged pull requests and open issues. Its agent writes the repository's page
+and topic pages under it, and a page for each source it uses with links to
+the source's official docs, marking each gap it couldn't fill. It runs once a
+month for each repository tracked for it, so the pages keep up with the code,
+and on request for one:
+
+```bash
+upkeep track timmo001/groundwork --jobs wiki-survey
+upkeep run wiki-survey --repo timmo001/groundwork
+```
 
 Any agent session sends an entry with the `wiki_add` operation, through the
-MCP server or the OpenCode plugin: what it learned, the links it learned it
-from and the repositories it touches. Sending one queues a run of the `wiki`
-job, its only writer. The run takes every entry waiting, has an agent fold
+MCP server or the OpenCode plugin: what it learned about a repository or a
+source, the links it learned it from and the repositories it touches. Sending
+one queues a run of the `wiki` job. The run takes every entry waiting, has an agent fold
 them into the pages as the README says, runs the repository's `mise run check`,
 then commits once and pushes. `wiki_entries` shows each entry as `queued`,
 `filing`, `filed` with its commit, or `failed` with why. An entry a lost run
@@ -2639,18 +2661,27 @@ an hour. Agents use `wiki_search`, which finds the pages matching every word,
 each word as a prefix, and `wiki_page`, which reads one in full.
 
 The dashboard's Wiki page reads it as a knowledge base. A side view down
-the left holds the search, then All pages, Log and Sent, then the sources by
-kind and the repositories by owner, each folding open to its pages; on a
-phone it opens as a sheet from Browse. All pages lists every page as a row
-with its line from `index.md`, and each group, at an address such as
-`wiki/kind/spec` or `wiki/owner/<owner>`, lists its own. Log shows what
-`log.md` says was filed, newest first, and Sent the entries sent and how
-each was filed. Each page opens on its own, at `wiki/<path>` such as
-`wiki/sources/wcag-2-2`, drawn as GitHub draws Markdown, with its
-`[[links]]` going to each page: its kind, the day it was checked, the links
-and tags in its frontmatter and the repositories it touches sit under its
-title, the pages linking to it at the end, and an outline of its headings
-under it in the side view. The quick search finds pages by name too.
+the left holds the search, then Home, Gaps, Log and Sent, then the
+repositories by owner and the sources by kind, each folding open to its pages
+and the topic pages under them; on a phone it opens as a sheet from Browse.
+`/` goes to the search. Home has a card for each repository, saying what it
+is, what it's built on and how many gaps it has left, the sources by kind,
+and what was filed lately. Each group, at an address such as
+`wiki/owner/<owner>` or `wiki/kind/library`, lists its pages. Gaps lists
+every `> [!TODO]` still open, page by page. Log shows what `log.md` says was
+filed, newest first, and Sent the entries sent and how each was filed.
+
+Each page opens on its own, at `wiki/<path>` such as
+`wiki/repos/timmo001/upkeep`, drawn as GitHub draws Markdown, with its
+`[[links]]` going to each page and its gaps drawn as boxes. Under its title
+sit the first line of its Summary, its kind, its links, its topic pages and
+the day it was checked; a repository's page links to GitHub and its page in
+Upkeep, and shows what it uses as cards by kind, each going to the source's
+page; a source's page lists the repositories that use it. The pages linking
+to it come at the end, and an outline of its headings sits under it in the
+side view. A tracked repository's page in Upkeep links to its wiki page.
+Typing in the search lists the pages it names first, then the pages whose
+text mentions it.
 
 Search by meaning, for a question in plain words, goes through
 [QMD](https://github.com/tobi/qmd): keyword and vector search over the wiki,
