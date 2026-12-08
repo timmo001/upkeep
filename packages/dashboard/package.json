@@ -24,7 +24,7 @@
     "@timmo001/groundwork-tokens": "0.61.0",
     "@timmo001/groundwork-ui": "0.61.0",
     "@upkeep/api": "workspace:*",
-    "cronstrue": "3.64.0",
+    "cronstrue": "3.66.0",
     "effect": "4.2.1",
     "lit": "3.3.3",
     "marked": "18.4.0",
