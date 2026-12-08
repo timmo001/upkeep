@@ -3,18 +3,27 @@
  * waiting, one fix per pull request at a time, and fix what came in. It
  * works in the pull request's own worktree, reused by each fix, on its
  * branch's tip. Code does what needs no agent first: bringing the branch up
- * to date with its base, by a merge commit or, for a stack, `gh stack sync`,
- * and running the formatter for a failed format check. What's left goes to
- * an agent working from a copy of the session the pull request was pushed
- * from, reused by later fixes, or from a write-up of it without one. The
- * agent commits and picks the fix's row; the rules can only make that row
- * stricter, and its outcome under the pull request's setting decides
- * whether the fix is pushed or held. Nothing is ever force-pushed.
+ * to date with its base, by a merge commit or, for a GitHub stack,
+ * `gh stack rebase`, and running the formatter for a failed format check.
+ * What's left goes to an agent working from a copy of the session the pull
+ * request was pushed from, reused by later fixes, or from a write-up of it
+ * without one. The agent commits and picks the fix's row; the rules can only
+ * make that row stricter, and its outcome under the pull request's setting
+ * decides whether the fix is pushed or held. Nothing is force-pushed but a
+ * rebased stack, through `gh stack push`'s lease.
  */
 import { Api as GitHubApi } from "@timmo001/effect-gh";
-import { Stack } from "@timmo001/effect-gh/cli";
+import { GhCommandError, Stack } from "@timmo001/effect-gh/cli";
 import { type Api, Domain } from "@upkeep/api";
-import { Config, Effect, FileSystem, Option, Path, Schema } from "effect";
+import {
+  Cause,
+  Config,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Schema,
+} from "effect";
 import { run } from "../Command";
 import { pretty } from "../Failure";
 import * as Lane from "../Lane";
@@ -155,70 +164,208 @@ const settleLockfiles = Effect.fnUntraced(function* (options: Options) {
 });
 
 /**
- * Sync a stack onto its trunk with `gh stack sync`, which rebases and pushes
- * it, or where that won't, `gh stack rebase` and a push. A rebase that stops
- * on a conflict is left paused for the agent. Returns none when the stack
- * can't be worked on here, such as a branch checked out elsewhere.
+ * A stacked pull request Shepherd can't bring up to date by itself, and why.
+ * A GitHub stack only merges with a linear history, so it never falls back to
+ * a merge commit: the fix stops and asks you instead. It fails the steps of
+ * the rebase, and {@link updateBase} returns it.
  */
-const syncStack = Effect.fnUntraced(function* (
+export class StackStopped extends Schema.TaggedError<StackStopped>()(
+  "StackStopped",
+  { why: Schema.String },
+) {
+  override get message() {
+    return this.why;
+  }
+}
+
+/** What a failed gh stack command said last, or its failure in words. */
+const stackReason = (cause: Cause.Cause<unknown>) => {
+  const error = Cause.squash(cause);
+
+  const said =
+    error instanceof GhCommandError
+      ? error.stderr.trim().split("\n").at(-1)?.trim()
+      : undefined;
+
+  return said === undefined || said === "" ? pretty(cause) : said;
+};
+
+/**
+ * Point a local branch at origin's tip, fetched first, as gh stack works on
+ * the local branches and pushes them over origin's. GitHub's is the one
+ * Shepherd fixes, as for any pull request, so a stale local copy, such as one
+ * left behind by a fix that was held, is moved rather than replayed. One
+ * checked out in a worktree can't be moved, and fails.
+ */
+const matchOrigin = Effect.fnUntraced(function* (
+  branch: string,
+  options: Options,
+) {
+  yield* git(
+    [
+      "fetch",
+      "--quiet",
+      "origin",
+      `+refs/heads/${branch}:refs/remotes/origin/${branch}`,
+    ],
+    options,
+  );
+  yield* git(["branch", "--force", branch, `origin/${branch}`], options);
+});
+
+/**
+ * Leave the worktree detached at its tip, as it's made, so it doesn't hold
+ * its branch: gh stack moves the stack's branches from other worktrees too.
+ */
+const detach = (options: Options) =>
+  git(["checkout", "--quiet", "--detach"], options).pipe(Effect.ignore);
+
+/**
+ * Bring a GitHub stack up to date with `gh stack rebase`, onto the latest
+ * trunk through every branch below, and push it with `gh stack push`. gh
+ * stack needs a branch checked out, so the worktree is put on the pull
+ * request's, with the stack's branches matching origin first, and detached
+ * again after, unless a rebase stopped on a conflict, which is left paused
+ * on it for the agent. Returns none when the branch isn't in a GitHub stack,
+ * and {@link StackStopped} when it is but can't be rebased here.
+ */
+const rebaseStack = (full: PullRequests.Full, options: Options) =>
+  rebaseStackOn(full, options).pipe(
+    Effect.tap((result) =>
+      Option.isSome(result) && result.value === "rebase-conflict"
+        ? Effect.void
+        : detach(options),
+    ),
+    Effect.tapError(() => detach(options)),
+    // Commands fail untyped, so the stop is picked out as a value here
+    Effect.catch((error) =>
+      error instanceof StackStopped
+        ? Effect.succeed(
+            Option.some<
+              "synced" | "current" | "rebase-conflict" | StackStopped
+            >(error),
+          )
+        : Effect.fail(error),
+    ),
+  );
+
+const rebaseStackOn = Effect.fnUntraced(function* (
   full: PullRequests.Full,
   options: Options,
 ) {
   const cwd = { cwd: options.cwd };
 
-  const checkedOut = yield* Stack.checkout(full.number, cwd).pipe(
+  const stopped = (what: string) => (cause: Cause.Cause<unknown>) =>
+    Effect.fail(new StackStopped({ why: `${what}: ${stackReason(cause)}` }));
+
+  yield* Effect.gen(function* () {
+    yield* matchOrigin(full.branch, options);
+    yield* git(["switch", "--quiet", full.branch], options);
+  }).pipe(Effect.catchCause(stopped(`Couldn't check ${full.branch} out`)));
+
+  const inStack = yield* Stack.checkout(full.number, cwd).pipe(
     Effect.as(true),
-    Effect.catchCause((cause) =>
-      RunLog.warn(
-        `gh stack couldn't check out ${full.branch}'s stack, so it takes a merge commit: ${pretty(cause)}`,
-      ).pipe(Effect.as(false)),
+    Effect.catchTag("GhCommandError", (error) =>
+      Stack.exitReason(error) === "not-in-stack" ||
+      Stack.exitReason(error) === "stacks-unavailable"
+        ? Effect.succeed(false)
+        : Effect.fail(error),
+    ),
+    Effect.catchCause(
+      stopped(`gh stack couldn't check ${full.branch}'s stack out`),
     ),
   );
 
-  if (!checkedOut) return Option.none<"synced" | "rebase-conflict">();
+  if (!inStack) return Option.none<"synced" | "current" | "rebase-conflict">();
 
-  const synced = yield* Stack.sync({}, cwd).pipe(
-    Effect.map((result) => result !== "diverged"),
-    Effect.orElseSucceed(() => false),
+  const view = yield* Stack.view(cwd).pipe(
+    Effect.catchCause(stopped(`gh stack couldn't read ${full.branch}'s stack`)),
   );
 
-  if (synced) return Option.some("synced" as const);
+  // The rebase rewrites every branch still open, bottom first
+  const layers = view.branches
+    .filter((branch) => !branch.isMerged && !branch.isQueued)
+    .map((branch) => branch.name);
+
+  yield* Effect.gen(function* () {
+    yield* git(
+      [
+        "fetch",
+        "--quiet",
+        "origin",
+        `+refs/heads/${view.trunk}:refs/remotes/origin/${view.trunk}`,
+      ],
+      options,
+    );
+
+    for (const layer of layers)
+      if (layer !== full.branch) yield* matchOrigin(layer, options);
+  }).pipe(
+    Effect.catchCause(stopped("Couldn't match the stack's branches to GitHub")),
+  );
+
+  // A rebase drops merge commits, and with them any edits made in them, so a
+  // stack that has some is linearised by you
+  const merges = yield* Effect.forEach(layers, (layer, index) =>
+    git(
+      [
+        "rev-list",
+        "--count",
+        "--merges",
+        `origin/${layers[index - 1] ?? view.trunk}..origin/${layer}`,
+      ],
+      options,
+    ).pipe(
+      Effect.map((out) => {
+        const count = Number(out.trim());
+
+        return count > 0 ? [`${count} on ${layer}`] : [];
+      }),
+    ),
+  ).pipe(Effect.map((each) => each.flat()));
+
+  if (merges.length > 0)
+    return yield* new StackStopped({
+      why: `The stack has merge commits (${merges.join(", ")}), and GitHub only merges a stack with a linear history. Rebase it with gh stack rebase, carrying over any edits made in those merges, as a rebase drops them`,
+    });
+
+  const start = yield* headOf(options);
 
   const rebased = yield* Stack.rebase({}, cwd).pipe(
     Effect.as("done" as const),
     Effect.catchTag("GhCommandError", (error) =>
-      Effect.succeed(
-        Stack.exitReason(error) === "conflict"
-          ? ("conflict" as const)
-          : ("failed" as const),
+      Stack.exitReason(error) === "conflict"
+        ? Effect.succeed("conflict" as const)
+        : Effect.fail(error),
+    ),
+    Effect.catchCause((cause) =>
+      Stack.abortRebase(cwd).pipe(
+        Effect.ignore,
+        Effect.andThen(
+          stopped(`gh stack couldn't rebase ${full.branch}'s stack`)(cause),
+        ),
       ),
     ),
-    Effect.orElseSucceed(() => "failed" as const),
   );
-
-  if (rebased === "done") {
-    yield* Stack.push({}, cwd);
-
-    return Option.some("synced" as const);
-  }
 
   if (rebased === "conflict") return Option.some("rebase-conflict" as const);
 
-  yield* Stack.abortRebase(cwd).pipe(Effect.ignore);
-  yield* RunLog.warn(
-    `gh stack couldn't sync or rebase ${full.branch}, so it takes a merge commit`,
+  if ((yield* headOf(options)) === start)
+    return Option.some("current" as const);
+
+  yield* Stack.push({}, cwd).pipe(
+    Effect.catchCause(stopped(`gh stack couldn't push ${full.branch}'s stack`)),
   );
 
-  return Option.none<"synced" | "rebase-conflict">();
+  return Option.some("synced" as const);
 });
 
 /**
- * Bring the branch up to date with its base, by code alone. A stack is
- * synced or rebased through gh stack, with a rebase that conflicts left
- * paused for the agent. Anything else, or a stack gh stack can't work on,
- * takes a merge commit: one whose only conflicts are in lockfiles is settled
- * by installing again, and any other that conflicts is undone and left for
- * the agent.
+ * Bring the branch up to date with its base, by code alone. A branch in a
+ * GitHub stack is rebased through gh stack, with a rebase that conflicts left
+ * paused for the agent, and never merged into. Anything else takes a merge
+ * commit: one whose only conflicts are in lockfiles is settled by installing
+ * again, and any other that conflicts is undone and left for the agent.
  */
 export const updateBase = Effect.fnUntraced(function* (
   full: PullRequests.Full,
@@ -231,9 +378,9 @@ export const updateBase = Effect.fnUntraced(function* (
     full.base !== full.defaultBranch;
 
   if (stacked) {
-    const synced = yield* syncStack(full, options);
+    const rebased = yield* rebaseStack(full, options);
 
-    if (Option.isSome(synced)) return synced.value;
+    if (Option.isSome(rebased)) return rebased.value;
   }
 
   yield* git(
@@ -746,11 +893,21 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   ) {
     const updated = yield* updateBase(full, options);
 
+    if (updated instanceof StackStopped) {
+      yield* RunLog.warn(`${name}: ${updated.why}`);
+
+      return {
+        ...nothing,
+        summary: `${name}: ${updated.why}`,
+        stop: updated.why,
+      } satisfies Api.ShepherdFixResult;
+    }
+
     if (updated === "conflict") base = "conflict";
     else if (updated === "rebase-conflict") base = "rebase";
     else if (updated === "synced") {
       synced = true;
-      done.push(`synced the stack onto ${full.base}`);
+      done.push(`rebased the stack onto ${full.base}`);
     } else if (updated === "lockfiles") {
       row = lockfileRow;
       done.push(`merged ${full.base} in, installing again for its lockfiles`);
@@ -776,8 +933,9 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   const afterCode = yield* headOf(options);
 
-  // What code did lands first, whatever the agent makes of the rest
-  if (afterCode !== start && !synced) {
+  // What code did lands first, whatever the agent makes of the rest; a
+  // rebased stack is already up, unless the formatter added to it on top
+  if (afterCode !== start && (!synced || done.includes("formatted it"))) {
     yield* push(target, options);
     yield* RunLog.info(`${name}: pushed what code fixed: ${done.join(", ")}`);
   }
@@ -912,6 +1070,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   if (rebasing) {
     yield* Stack.abortRebase({ cwd: directory }).pipe(Effect.ignore);
+    yield* detach(options);
     yield* RunLog.warn(`${name}: the agent left the stack's rebase unfinished`);
 
     return {
@@ -960,7 +1119,27 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     );
   }
 
-  const failed = ran !== "done" && stop === null && !madeChanges;
+  if (base === "rebase") yield* detach(options);
+
+  // A conflict GitHub reports that nothing here settled would otherwise go
+  // quiet, as it's only raised again once the branch moves
+  const unsettled =
+    !madeChanges &&
+    codeCommit === null &&
+    left.some((event) => event.kind === "conflict");
+
+  if (unsettled && stop === null)
+    yield* RunLog.warn(
+      `${name}: GitHub says it conflicts, but the fix changed nothing, so it stops for you`,
+    );
+
+  const stopped =
+    stop ??
+    (unsettled
+      ? `GitHub says it conflicts with ${full.base}, but the fix found nothing to change${full.base === full.defaultBranch ? "" : ". In a stack, GitHub tests the merge against the trunk through every pull request below it"}`
+      : null);
+
+  const failed = ran !== "done" && stopped === null && !madeChanges;
 
   // What it says on GitHub goes once the fix is up; a held one waits for you
   const talk = Talk.parse(said, left);
@@ -988,7 +1167,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     pushed: pushes || codeCommit !== null,
     evidence,
     agent: model,
-    stop,
+    stop: stopped,
     fork: session,
     talk,
     talked: pushes,
