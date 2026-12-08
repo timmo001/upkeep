@@ -8,7 +8,7 @@
  * period costs little.
  */
 import { Api, Graphql } from "@timmo001/effect-gh";
-import { Domain } from "@upkeep/api";
+import { Catalogue, Domain } from "@upkeep/api";
 import { homedir } from "node:os";
 import { Clock, Effect, Schema } from "effect";
 import { reason } from "../Failure";
@@ -1045,7 +1045,16 @@ export const attention = Effect.fnUntraced(function* () {
   const now = yield* Clock.currentTimeMillis;
   const kept = yield* Kept.make("attention");
   const { login } = yield* Api.json({ endpoint: "user", method: "GET" }, User);
-  const repos = yield* reporter.repos();
+
+  // A repository tracked only for the wiki to read isn't one you look after,
+  // so its pull requests and issues stay out
+  const repos = yield* Effect.forEach(
+    Catalogue.jobs.filter(
+      (job) => job.tracked && job.id !== Catalogue.wikiSurvey.id,
+    ),
+    (job) => reporter.repos(job.id),
+    { concurrency: "unbounded" },
+  ).pipe(Effect.map((each) => [...new Set(each.flat())]));
 
   // A review asked of a team of yours is asked of you; without them, only
   // what's asked of you by name, or a search's word, counts
