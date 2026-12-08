@@ -56,11 +56,18 @@ export const sectionOf = (
   now: number,
   staleDays: number,
 ): Domain.AttentionSection => {
-  // What comes in on it is Shepherd's to fix or ask you about
-  if (item.shepherd === true) return "shepherd";
+  const kinds = new Set(item.signals.map((signal) => signal.kind));
+
+  // What comes in on it is Shepherd's to fix or ask you about. Someone
+  // else's you pushed to still waits on your review or approval, which
+  // Shepherd doesn't give
+  if (
+    item.shepherd === true &&
+    (item.yours || !(kinds.has("approvable") || kinds.has("reviewable")))
+  )
+    return "shepherd";
 
   const quiet = now - item.activityAt >= staleDays * day;
-  const kinds = new Set(item.signals.map((signal) => signal.kind));
   const status = item.yours ? Domain.statusOf(item.labels) : null;
 
   // A reply left longer than the stale window has gone quiet instead
