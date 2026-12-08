@@ -1,10 +1,11 @@
 /**
  * The notifications job: dismiss GitHub notifications for dependency
  * updates that have merged, since GitHub can't switch them off, in the
- * repositories tracked for it; anywhere, those of pull requests that merged,
- * telling you in the Plannotator Inbox which; and those that only tell of
+ * repositories tracked for it; anywhere, mark read those of pull requests
+ * that merged, keeping them on GitHub so you can see what went in, and tell
+ * you in the Plannotator Inbox which; and dismiss those that only tell of
  * bots and you since you last read them, such as Copilot reviewing your pull
- * request after every push. Each run logs what it dismissed and what it
+ * request after every push. Each run logs what it settled and what it
  * couldn't check, and anything else is left for a person.
  */
 import { Api, Graphql } from "@timmo001/effect-gh";
@@ -204,12 +205,13 @@ const byBot = (pr: PullRequest) =>
   /\[bot\]$/i.test(pr.user.login);
 
 /**
- * Dismiss one thread when its pull request merged, unless it mentions you, in
- * case that's a question; when it's a merged dependency update; or, while
- * it's unread, when only bots and you have been on it since you last read
- * it. The thread is read again just before, and left when it has changed
- * since, so a new comment is never dismissed with it. Returns what came of
- * it, and a merged one to tell you of.
+ * Settle one thread: mark it read when its pull request merged, unless it
+ * mentions you, in case that's a question, keeping it in your notifications
+ * so you can still see what went in; or dismiss it when it's a merged
+ * dependency update, or, while it's unread, when only bots and you have been
+ * on it since you last read it. The thread is read again just before, and
+ * left when it has changed since, so a new comment is never settled with it.
+ * Returns what came of it, and a merged one to tell you of.
  */
 const review = Effect.fnUntraced(function* (
   thread: Thread,
@@ -227,16 +229,16 @@ const review = Effect.fnUntraced(function* (
     PullRequest,
   );
 
-  const why =
+  const outcome =
     dependencies && settled(pr)
-      ? "a merged dependency update"
+      ? { why: "a merged dependency update", keep: false }
       : pr.merged && thread.reason !== "mention"
-        ? "it merged"
+        ? { why: "it merged", keep: true }
         : thread.unread && (yield* botsOnly(thread, url))
-          ? "only bots and you since you last read it"
+          ? { why: "only bots and you since you last read it", keep: false }
           : null;
 
-  if (why === null) return left;
+  if (outcome === null) return left;
 
   const endpoint = `notifications/threads/${thread.id}`;
   const current = yield* Api.json({ endpoint, method: "GET" }, Thread);
@@ -248,13 +250,17 @@ const review = Effect.fnUntraced(function* (
   }
 
   // Read first, so its last read moves past it and a later run, which sees
-  // done threads too, leaves it until something new comes
+  // read and done threads too, leaves it until something new comes
   yield* Api.empty({ endpoint, method: "PATCH" });
-  yield* Api.empty({ endpoint, method: "DELETE" });
-  yield* RunLog.info(`${label(thread)}: dismissed, as ${why}`);
+
+  if (!outcome.keep) yield* Api.empty({ endpoint, method: "DELETE" });
+
+  yield* RunLog.info(
+    `${label(thread)}: ${outcome.keep ? "marked read" : "dismissed"}, as ${outcome.why}`,
+  );
 
   return {
-    outcome: "dismissed" as const,
+    outcome: outcome.keep ? ("read" as const) : ("dismissed" as const),
     // A bot's, such as a dependency update, merges too often to tell of
     merged:
       pr.merged && !byBot(pr)
@@ -267,8 +273,8 @@ const review = Effect.fnUntraced(function* (
 export const mergedMessage = (merged: ReadonlyArray<Merged>) =>
   [
     merged.length === 1
-      ? "A pull request you follow merged, so its notification is cleared:"
-      : `${merged.length} pull requests you follow merged, so their notifications are cleared:`,
+      ? "A pull request you follow merged. Its notification is marked read and kept on GitHub:"
+      : `${merged.length} pull requests you follow merged. Their notifications are marked read and kept on GitHub:`,
     "",
     ...merged.map(
       ({ repo, pr }) =>
@@ -393,6 +399,7 @@ export const notifications = Effect.fnUntraced(function* () {
   );
 
   let dismissed = 0;
+  let marked = 0;
   let unchecked = 0;
   const merged: Array<Merged> = [];
 
@@ -410,6 +417,8 @@ export const notifications = Effect.fnUntraced(function* () {
 
     if (result.outcome === "dismissed") dismissed += 1;
 
+    if (result.outcome === "read") marked += 1;
+
     if (result.outcome === "unchecked") unchecked += 1;
 
     if (result.merged !== null) merged.push(result.merged);
@@ -418,7 +427,7 @@ export const notifications = Effect.fnUntraced(function* () {
   yield* tell(merged);
 
   yield* summary(
-    `Dismissed ${dismissed} of ${threads.length} pull request notifications${merged.length > 0 ? `, ${merged.length} merged told in the Inbox` : ""}${unchecked > 0 ? `, ${unchecked} couldn't be checked` : ""}`,
+    `Dismissed ${dismissed} of ${threads.length} pull request notifications${marked > 0 ? `, ${marked} merged marked read` : ""}${merged.length > 0 ? `, ${merged.length} merged told in the Inbox` : ""}${unchecked > 0 ? `, ${unchecked} couldn't be checked` : ""}`,
   );
 
   if (unchecked > 0)
