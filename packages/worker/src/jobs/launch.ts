@@ -1028,10 +1028,38 @@ const projectDirectory = Effect.fnUntraced(function* (
 });
 
 /**
- * Where a session is on this worker, its title and the OpenCode command: the
- * directory it worked in when OpenCode here has it, its project's checkout
- * when that directory is gone, or else imported, from what `lookup` finds
- * shared on the server, into this machine's checkout of its repository.
+ * The nearest folder above `directory` that's still here, or else `home`,
+ * for a session whose directory and project are both gone, such as a
+ * survey's folder of worktrees, which is its own project and goes with its
+ * run. OpenCode opens a session by its ID from any directory.
+ */
+const nearestFolder = Effect.fnUntraced(function* (
+  directory: string,
+  home: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  let folder = path.dirname(directory);
+
+  while (folder !== path.dirname(folder) && !(yield* fs.exists(folder)))
+    folder = path.dirname(folder);
+
+  const nearest = folder === path.dirname(folder) ? home : folder;
+
+  yield* RunLog.info(
+    `${directory} and its project's checkout are gone, so opening the session in ${nearest}`,
+  );
+
+  return nearest;
+});
+
+/**
+ * Where a session is on this worker, its title and the OpenCode command.
+ * When OpenCode here has it, that's the directory it worked in, its
+ * project's checkout when that directory is gone, or the nearest folder of
+ * it still here when both are. Otherwise it's imported, from what `lookup`
+ * finds shared on the server, into this machine's checkout of its
+ * repository.
  */
 const locate = Effect.fnUntraced(function* (
   command: Session,
@@ -1059,7 +1087,8 @@ const locate = Effect.fnUntraced(function* (
       ? null
       : (yield* fs.exists(here.location.directory))
         ? here.location.directory
-        : yield* projectDirectory(opencode, here.projectID, home);
+        : ((yield* projectDirectory(opencode, here.projectID, home)) ??
+          (yield* nearestFolder(here.location.directory, home)));
 
   const directory =
     found ??
@@ -1226,8 +1255,9 @@ const openElsewhere = Effect.fnUntraced(function* (
 /**
  * Open an agent's OpenCode session through `attention.resume`, such as in a
  * terminal pane: in the directory it worked in when OpenCode here has it, or
- * else imported, from what `lookup` finds shared on the server, into this
- * machine's checkout of its repository. Failing both, and unless `here` is
+ * the nearest one still here once that's gone, or else imported, from what
+ * `lookup` finds shared on the server, into this machine's checkout of its
+ * repository. Failing both, and unless `here` is
  * set, the machine in Herdr's list that has it opens it instead. Returns the
  * directory it opened in here, or the machine that opened it. The worker
  * runs it for the dashboard's Resume buttons, and `upkeep open` for an
