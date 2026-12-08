@@ -368,7 +368,9 @@ export class UpkeepWikiPage extends LitElement {
           ${
             use.line === ""
               ? nothing
-              : html`<span class="use-line">${inline(use.line)}</span>`
+              : html`<span class="use-line"
+                  >${inline(use.line, this.titles)}</span
+                >`
           }
         </span>`;
 
@@ -442,7 +444,7 @@ export class UpkeepWikiPage extends LitElement {
               >`
         }
       </h1>
-      ${lede === "" ? nothing : html`<p class="lede">${inline(lede)}</p>`}
+      ${lede === "" ? nothing : html`<p class="lede">${inline(lede, this.titles)}</p>`}
       ${this.#props(page, topics)}
       ${uses.length === 0 ? nothing : this.#uses(uses)}
       <upkeep-markdown

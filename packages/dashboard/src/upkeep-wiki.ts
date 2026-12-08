@@ -596,7 +596,7 @@ export class UpkeepWiki extends LitElement {
     pages: ReadonlyArray<Domain.WikiPage>,
     known: ReadonlyMap<string, string>,
   ) {
-    const titles = new Map(pages.map((each) => [each.path, each.title]));
+    const titles = titlesOf(this.#titles, pages);
 
     const uses = usesOf(page).map(
       (use) => titles.get(use.path) ?? use.path.split("/").at(-1) ?? use.path,
@@ -607,7 +607,7 @@ export class UpkeepWiki extends LitElement {
 
     return html`<a class="card" href=${wikiPageHref(page.path)}>
       <span class="card-title">${icon(phBooks)} ${page.title}</span>
-      ${line === "" ? nothing : html`<p class="card-line">${inline(line)}</p>`}
+      ${line === "" ? nothing : html`<p class="card-line">${inline(line, titles)}</p>`}
       <span class="chips">
         ${uses
           .slice(0, usesShown)
@@ -725,7 +725,11 @@ export class UpkeepWiki extends LitElement {
     return html`<h2 class="heading">
         ${group.label} <gw-chip size="small">${group.pages.length}</gw-chip>
       </h2>
-      ${wikiRows(group.pages.map((page) => wikiRow(page, summaryOf(page, known))))}`;
+      ${wikiRows(
+        group.pages.map((page) =>
+          wikiRow(page, summaryOf(page, known), titlesOf(this.#titles, pages)),
+        ),
+      )}`;
   }
 
   /** Every gap still to fill, a page at a time, the pages with most first. */
@@ -757,7 +761,9 @@ export class UpkeepWiki extends LitElement {
                     html`<a class="row" href=${wikiPageHref(page.path)}>
                       <span class="row-icon">${icon(phCircleDashed)}</span>
                       <span class="row-main">
-                        <span class="gap-text">${inline(gap.text)}</span>
+                        <span class="gap-text"
+                          >${inline(gap.text, titlesOf(this.#titles, pages))}</span
+                        >
                         ${
                           gap.section === ""
                             ? nothing
@@ -882,7 +888,15 @@ export class UpkeepWiki extends LitElement {
       named.length === 0
         ? nothing
         : html`<h2 class="heading">Pages</h2>
-            ${wikiRows(named.map((page) => wikiRow(page, summaryOf(page, known))))}`;
+            ${wikiRows(
+              named.map((page) =>
+                wikiRow(
+                  page,
+                  summaryOf(page, known),
+                  titlesOf(this.#titles, pages),
+                ),
+              ),
+            )}`;
 
     return html`${jump}
     ${view(this.#hits.value, (hits) => {
@@ -893,7 +907,7 @@ export class UpkeepWiki extends LitElement {
 
         return page === undefined || shown.has(page.path)
           ? []
-          : [wikiRow(page, hit.snippet)];
+          : [wikiRow(page, hit.snippet, titlesOf(this.#titles, pages))];
       });
 
       return html`<h2 class="heading">

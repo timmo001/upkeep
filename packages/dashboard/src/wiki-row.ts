@@ -8,6 +8,7 @@
 import type { Domain } from "@upkeep/api";
 import { css, html } from "lit";
 import { wikiPageHref } from "./hrefs.ts";
+import { wikiLinkPath } from "./markdown.ts";
 import { icon } from "./ui.ts";
 import { kindIcon, kindLabel } from "./wiki.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -26,12 +27,23 @@ export const shortDay = (value: string) => {
 
 /**
  * A line of Markdown inside a link: its `code` and **matches** drawn, its
- * links as their text, so no link sits inside another.
+ * links as their text, so no link sits inside another. A `[[path]]` naming
+ * no label reads as its page's title from `titles`, or else its last part.
  */
-export const inline = (text: string) =>
+export const inline = (
+  text: string,
+  titles: ReadonlyMap<string, string> = new Map(),
+) =>
   text
-    .replaceAll(/\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g, (_, path, label) =>
-      String(label ?? path),
+    .replaceAll(
+      /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g,
+      (_, path: string, label: string | undefined) => {
+        if (label !== undefined) return label;
+
+        const page = wikiLinkPath(path);
+
+        return titles.get(page) ?? page.split("/").at(-1) ?? page;
+      },
     )
     .replaceAll(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1")
     .split(/(`[^`]+`|\*\*[^*]+\*\*)/)
@@ -62,8 +74,15 @@ const meta = (page: Domain.WikiPage) => {
     .join(" · ");
 };
 
-/** A page as a row, with `line` under its title: its summary or a search's snippet. */
-export const wikiRow = (page: Domain.WikiPage, line: string) =>
+/**
+ * A page as a row, with `line` under its title: its summary or a search's
+ * snippet, its links read by `titles`.
+ */
+export const wikiRow = (
+  page: Domain.WikiPage,
+  line: string,
+  titles?: ReadonlyMap<string, string>,
+) =>
   html`<a class="row" href=${wikiPageHref(page.path)}>
     <span class="row-icon">${icon(kindIcon(page.kind))}</span>
     <span class="row-main">
@@ -71,7 +90,7 @@ export const wikiRow = (page: Domain.WikiPage, line: string) =>
         >${page.title}
         <gw-chip size="xs">${kindLabel(page.kind)}</gw-chip></span
       >
-      ${line === "" ? "" : html`<span class="row-line">${inline(line)}</span>`}
+      ${line === "" ? "" : html`<span class="row-line">${inline(line, titles)}</span>`}
       ${
         meta(page) === ""
           ? ""
