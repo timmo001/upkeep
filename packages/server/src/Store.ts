@@ -1467,6 +1467,12 @@ const migrationSteps = {
     yield* sql`ALTER TABLE wiki_pages ADD COLUMN links TEXT NOT NULL DEFAULT '[]'`;
     yield* sql`ALTER TABLE wiki_pages ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'`;
   }),
+  // A head start for the agent filing a wiki entry
+  "0081_wiki_entry_instructions": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE wiki_entries ADD COLUMN instructions TEXT`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -5485,8 +5491,8 @@ export class Store extends Context.Service<
       newest: boolean,
     ) =>
       sql`
-        SELECT id, about, text, links, repos, run, session, state,
-          commit_sha AS "commit", note, at
+        SELECT id, about, text, instructions, links, repos, run, session,
+          state, commit_sha AS "commit", note, at
         FROM wiki_entries WHERE ${condition}
         ORDER BY ${newest ? sql`at DESC, id DESC` : sql`at, id`}
         LIMIT 200
@@ -5502,6 +5508,10 @@ export class Store extends Context.Service<
           id,
           about: entry.about,
           text: entry.text,
+          instructions:
+            entry.instructions === undefined || entry.instructions.trim() === ""
+              ? null
+              : entry.instructions,
           links: JSON.stringify(entry.links ?? []),
           repos: JSON.stringify(entry.repos ?? []),
           run: entry.run ?? null,

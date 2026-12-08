@@ -429,6 +429,12 @@ const run = Command.make(
     ),
     release,
     repo,
+    instructions: Flag.String("instructions").pipe(
+      Flag.withDescription(
+        "For wiki-survey with --repo: a head start, such as what changed or where to begin; the survey still reads the whole repository",
+      ),
+      Flag.optional,
+    ),
     local: Flag.Boolean("local").pipe(
       Flag.withDescription(
         "Run it here and print its log, instead of queueing it on the server",
@@ -483,8 +489,28 @@ const run = Command.make(
       });
     }
 
+    const instructions = Option.getOrElse(input.instructions, () => "").trim();
+
+    if (
+      instructions !== "" &&
+      (input.job !== "wiki-survey" || Option.isNone(input.repo))
+    ) {
+      return yield* new UsageError({
+        message: "--instructions is for wiki-survey with --repo",
+      });
+    }
+
     const queued = yield* Effect.gen(function* () {
       const client = yield* Client;
+
+      if (instructions !== "" && Option.isSome(input.repo))
+        return yield* client.attention.command({
+          payload: {
+            kind: "wiki-survey",
+            repo: input.repo.value,
+            instructions,
+          },
+        });
 
       return yield* client.jobs.run({
         params: { id: input.job },

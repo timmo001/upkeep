@@ -216,6 +216,10 @@ export const askedOf = (command: Domain.Command): Asked =>
         ],
         written: wrote("Prompt", each.prompt),
       }),
+      "wiki-survey": (each): Asked => ({
+        inputs: [repos("Repository", [each.repo])],
+        written: wrote("Head start", each.instructions),
+      }),
       "change-agent": (each): Asked => ({
         inputs: [
           repos(

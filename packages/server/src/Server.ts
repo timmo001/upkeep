@@ -2589,6 +2589,7 @@ const commandJobs: Partial<Record<Domain.Command["kind"], string>> = {
   change: Catalogue.change.id,
   assist: Catalogue.assist.id,
   "catch-up": Catalogue.catchUp.id,
+  "wiki-survey": Catalogue.wikiSurvey.id,
 };
 
 /** Queue a `skill-*` command as a run of the skill-change job. */
@@ -2912,6 +2913,8 @@ const AttentionHandlers = HttpApiBuilder.group(
                   trigger: "manual",
                   release: null,
                   command: payload,
+                  // A survey shows on the runs of the repository it surveys
+                  ...(payload.kind === "wiki-survey" && { repo: payload.repo }),
                 })
                 .pipe(
                   Effect.tap((run) =>

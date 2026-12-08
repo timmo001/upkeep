@@ -1526,14 +1526,22 @@ test("a wiki entry is filed by one run, and one a lost run held comes back", () 
         entries.map((entry) => [entry.about, entry.state, entry.commit]),
       );
 
-      yield* store.addWikiEntry({ about: "WCAG 2.2", text: "Target size" });
+      yield* store.addWikiEntry({
+        about: "WCAG 2.2",
+        text: "Target size",
+        instructions: "Start with the dashboard's buttons",
+      });
 
       const first = yield* claimed();
       const second = yield* claimed();
 
+      // The filing run gets the entry's head start with it
       expect(
-        (yield* store.claimWikiEntries(first)).map((entry) => entry.about),
-      ).toEqual(["WCAG 2.2"]);
+        (yield* store.claimWikiEntries(first)).map((entry) => [
+          entry.about,
+          entry.instructions,
+        ]),
+      ).toEqual([["WCAG 2.2", "Start with the dashboard's buttons"]]);
       // The first run is still filing it
       expect(yield* store.claimWikiEntries(second)).toEqual([]);
 

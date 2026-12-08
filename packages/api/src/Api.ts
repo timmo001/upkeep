@@ -153,7 +153,7 @@ export class RepoNotScopable extends Schema.TaggedError<RepoNotScopable>()(
  * leaving it stranded until the lost-run sweep. Release in the same rollout
  * as a bump: workers installed from releases can only catch up through one.
  */
-export const protocol = 9;
+export const protocol = 10;
 
 /** A worker claimed work with an older protocol than the server's. */
 export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
@@ -529,6 +529,10 @@ export const WikiEntryInput = Schema.Struct({
   ),
   links: Schema.optionalKey(Schema.Array(Schema.String)),
   repos: Schema.optionalKey(Schema.Array(RepoName)),
+  /** A head start for the filing agent: where to look or what to gather around it. */
+  instructions: Schema.optionalKey(
+    Schema.String.pipe(Schema.check(Schema.isMaxLength(4000))),
+  ),
   session: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 

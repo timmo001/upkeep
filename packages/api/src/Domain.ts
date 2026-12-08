@@ -856,15 +856,20 @@ export const WikiEntryState = Schema.Literals([
 export type WikiEntryState = typeof WikiEntryState.Type;
 
 /**
- * Something an agent or you learned from an outside source, such as a spec,
- * a design system or a tool's docs, or a decision on one, sent for the `wiki`
- * job to file into the wiki's pages.
+ * Something an agent or you learned about a repository's code or an outside
+ * source, such as a spec, a library or a tool's docs, or a decision on one,
+ * sent for the `wiki` job to file into the wiki's pages.
  */
 export const WikiEntry = Schema.Struct({
   id: Schema.String,
   /** The source or repository it's about, such as `WCAG 2.2`. */
   about: Schema.String,
   text: Schema.String,
+  /**
+   * A head start for the filing agent: where to look or what to gather
+   * around it. Missing from older servers.
+   */
+  instructions: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Where it was learned. */
   links: Schema.Array(Schema.String),
   /** The repositories it touches. */
@@ -1992,6 +1997,18 @@ export const Command = Schema.Union([
     ),
     /** A shell command making the change in each checkout. Missing from older servers. */
     script: Schema.optionalKey(
+      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
+    ),
+  }),
+  /**
+   * Survey one repository into the wiki now, on the worker that keeps it,
+   * with `instructions` as a head start: where to begin and what to look
+   * for. The survey still reads the whole repository around it.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("wiki-survey"),
+    repo: RepoName,
+    instructions: Schema.optionalKey(
       Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4000)),
     ),
   }),

@@ -5,10 +5,13 @@
  * source it's built on, with a gap marked for everything it couldn't find.
  * An agent that stops early, or leaves the notes' checks failing, is sent
  * back to its session to finish while its time lasts. The `wiki` job then
- * fills those gaps as entries come in. It runs in the
- * wiki's lane, as the wiki's other writer, one repository at a time.
+ * fills those gaps as entries come in. It runs only when asked, as a survey
+ * is a long agent session: by an agent after a change that reshapes a
+ * repository, or by you, optionally with instructions as a head start. It
+ * runs in the wiki's lane, as the wiki's other writer, one repository at a
+ * time.
  */
-import { Catalogue } from "@upkeep/api";
+import { Catalogue, type Domain } from "@upkeep/api";
 import { Clock, Effect, Path } from "effect";
 import { reason } from "../Failure";
 import {
@@ -23,14 +26,33 @@ import * as Settings from "../settings";
 import { skipped } from "../Worker";
 import * as Worktrees from "../Worktrees";
 import { AgentFailed, createSession, lastWords } from "./agent";
-import { run, usesMise } from "./bump";
+import { run } from "./bump";
 import {
   agentSettings,
   commitWiki,
   indexPages,
   type WikiSettings,
 } from "./wiki";
-import { defaultBranch, type Options, push, work } from "./worktree-agent";
+import { type Options, push, sideBySide, work } from "./worktree-agent";
+
+/**
+ * What a head start says to the agent: start there, and still look around,
+ * as what it names is where to begin rather than all there is.
+ */
+export const headStart = (instructions: string | undefined) =>
+  instructions === undefined || instructions.trim() === ""
+    ? []
+    : [
+        "",
+        "You were given a head start:",
+        "",
+        ...instructions
+          .trim()
+          .split("\n")
+          .map((line) => `> ${line}`),
+        "",
+        "Begin there, then keep going: gather the related details around it in the code, docs, history and the sources involved, and anything else the pages should say. It's where to start, not the whole of what to look at.",
+      ];
 
 /** What the agent is asked to do with the repository. */
 export const prompt = (
@@ -38,9 +60,11 @@ export const prompt = (
   code: string,
   folder: string,
   minutes: number,
+  instructions?: string,
 ) =>
   [
     `You keep the wiki in \`${folder}/\` of the notes checkout here, and you're surveying ${repo}, checked out at \`${code}\`. Read \`${folder}/README.md\` first and follow it exactly: it sets the layout, each page's frontmatter and sections, how gaps are marked, and how \`index.md\` and \`log.md\` are kept.`,
+    ...headStart(instructions),
     "",
     `Write down everything someone needs to know about ${repo} to work on it, and about everything it's built on. Read, in this order:`,
     "",
@@ -101,33 +125,18 @@ export const followUp = (
 const survey = Effect.fnUntraced(function* (
   repo: string,
   settings: WikiSettings,
+  instructions?: string,
 ) {
   const path = yield* Path.Path;
-  const trusted = yield* Worktrees.root;
   const folder = settings.path ?? "wiki";
   const setup = yield* agentSettings(settings);
   const minutes = settings.surveyMinutes ?? 45;
 
   // The notes and the repository side by side in one folder the agent works
   // from, as it can't be asked to reach outside it
-  const own = yield* Worktrees.forAgent("survey", true);
-
-  const checkout = Effect.fnUntraced(function* (name: string) {
-    const branch = yield* defaultBranch(name);
-
-    const directory = yield* Worktrees.checkout(name, branch, own.place(name));
-
-    // The agent's shell runs in OpenCode's service, which would ask before
-    // trusting a new worktree's mise config
-    if (yield* usesMise(directory))
-      yield* run("mise", ["trust"], { cwd: directory, trusted: "" });
-
-    return { directory, branch, options: { cwd: directory, trusted } };
-  });
-
+  const { folder: where, trusted, checkout } = yield* sideBySide("survey");
   const notes = yield* checkout(settings.repo);
   const code = yield* checkout(repo);
-  const where = own.folder ?? path.dirname(notes.directory);
 
   const outcome = yield* Effect.gen(function* () {
     const base = (yield* run(
@@ -158,7 +167,13 @@ const survey = Effect.fnUntraced(function* (
       setup.opencode,
       session,
       title,
-      prompt(repo, path.relative(where, code.directory), wiki, minutes),
+      prompt(
+        repo,
+        path.relative(where, code.directory),
+        wiki,
+        minutes,
+        instructions,
+      ),
       minutes,
       options,
     );
@@ -222,8 +237,13 @@ const survey = Effect.fnUntraced(function* (
   return outcome;
 });
 
-/** Survey each repository in the run's scope into the wiki. */
-export const wikiSurvey = Effect.fnUntraced(function* () {
+/**
+ * Survey each repository in the run's scope into the wiki, or the one a
+ * `wiki-survey` command names, with its instructions as a head start.
+ */
+export const wikiSurvey = Effect.fnUntraced(function* (
+  command: Domain.Command | null,
+) {
   const settings = (yield* Settings.load()).wiki;
 
   if (settings === undefined) {
@@ -232,7 +252,18 @@ export const wikiSurvey = Effect.fnUntraced(function* () {
     return skipped;
   }
 
-  const repos = yield* trackedRepos(Catalogue.wikiSurvey.id);
+  const asked = command?.kind === "wiki-survey" ? command : null;
+  const tracked = yield* trackedRepos(Catalogue.wikiSurvey.id);
+
+  if (
+    asked !== null &&
+    !tracked.some((repo) => repo.toLowerCase() === asked.repo.toLowerCase())
+  )
+    return yield* new AgentFailed({
+      message: `${asked.repo} isn't tracked for wiki-survey, so it wasn't surveyed`,
+    });
+
+  const repos = asked === null ? tracked : [asked.repo];
 
   if (repos.length === 0) return skipped;
 
@@ -241,7 +272,7 @@ export const wikiSurvey = Effect.fnUntraced(function* () {
   const failed: Array<string> = [];
 
   for (const repo of repos)
-    yield* survey(repo, settings).pipe(
+    yield* survey(repo, settings, asked?.instructions).pipe(
       Effect.tap((commit) =>
         Effect.sync(() => (commit === null ? unchanged : surveyed).push(repo)),
       ),

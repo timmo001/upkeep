@@ -1,13 +1,15 @@
 /**
- * The wiki job: the wiki's one writer. It takes the entries agents and you
- * sent, has an agent fold them into the wiki's pages in a checkout of its
- * private repository, following the format the wiki's README sets, then runs
+ * The wiki job: it takes the entries agents and you sent, has an agent fold
+ * them into the wiki's pages in a checkout of its private repository, with
+ * the repositories they name checked out beside it to check them against and
+ * each entry's instructions as a head start, following the format the wiki's
+ * README sets, then runs
  * that repository's checks, commits only the wiki's folder and pushes. The
  * pattern is Karpathy's
  * LLM Wiki: https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f
  */
 import type { Domain } from "@upkeep/api";
-import { Effect, Exit, FileSystem } from "effect";
+import { Effect, Exit, FileSystem, Path } from "effect";
 import { reason } from "../Failure";
 import { session as keepSession, pushed, Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
@@ -17,7 +19,13 @@ import { skipped } from "../Worker";
 import * as Worktrees from "../Worktrees";
 import { AgentFailed, createSession, lastWords } from "./agent";
 import { run } from "./bump";
-import { type Options, prepare, push, work } from "./worktree-agent";
+import {
+  type Options,
+  prepare,
+  push,
+  sideBySide,
+  work,
+} from "./worktree-agent";
 
 export type WikiSettings = NonNullable<Settings.Settings["wiki"]>;
 
@@ -50,19 +58,51 @@ const shown = (entry: Domain.WikiEntry) =>
     ...(entry.repos.length === 0
       ? []
       : [`Repositories: ${entry.repos.join(", ")}`, ""]),
+    ...(entry.instructions == null || entry.instructions.trim() === ""
+      ? []
+      : [
+          "Head start from whoever sent it, where to begin rather than all there is to look at:",
+          "",
+          ...entry.instructions
+            .trim()
+            .split("\n")
+            .map((line) => `> ${line}`),
+          "",
+        ]),
     `Sent by ${entry.run === null ? (entry.session === null ? "the person" : `OpenCode session ${entry.session}`) : `Upkeep run ${entry.run}`}.`,
   ].join("\n");
 
+/** A repository an entry names, checked out beside the notes. */
+interface CodeCheckout {
+  readonly repo: string;
+  /** Its folder, relative to where the agent works. */
+  readonly folder: string;
+}
+
 /** What the agent is asked to do with the entries. */
-const prompt = (folder: string, entries: ReadonlyArray<Domain.WikiEntry>) =>
+export const prompt = (
+  folder: string,
+  entries: ReadonlyArray<Domain.WikiEntry>,
+  code: ReadonlyArray<CodeCheckout> = [],
+) =>
   [
-    `You keep the wiki in \`${folder}/\` of this checkout. Read \`${folder}/README.md\` first and follow it exactly: it sets the layout, each page's frontmatter and sections, and how \`index.md\` and \`log.md\` are kept.`,
+    `You keep the wiki in \`${folder}/\` of the notes checkout here. Read \`${folder}/README.md\` first and follow it exactly: it sets the layout, each page's frontmatter and sections, how gaps are marked, and how \`index.md\` and \`log.md\` are kept.`,
+    ...(code.length === 0
+      ? []
+      : [
+          "",
+          "The repositories the entries name are checked out beside it, at their default branch's tip, for you to read:",
+          "",
+          ...code.map((each) => `- ${each.repo} in \`${each.folder}\``),
+          "",
+          "Check each entry against the code before filing it, citing the files it rests on, and while you're in a repository's pages, fill the gaps near it that the code answers. Edit nothing in those checkouts.",
+        ]),
     "",
-    "File each entry below. For each one, read `index.md`, then update the pages of the sources it's about, or add one with the kind that fits it, and the page of every repository it names. A finding about a repository's own code goes in that repository's page, in the section it belongs to, or a topic page under it. Add a dated entry under Changes, record any decision under Decisions with its choices, the pick, why and its thread, keep `index.md` in step and append a line to `log.md`. Where an entry answers a `> [!TODO]` gap, write the answer in its place and remove the marker. An entry the pages already say, with nothing new, is only logged. Where an entry contradicts a page, say so on the page rather than quietly replacing it. Link every source and repository you mention with its wikilink.",
+    "File each entry below. For each one, read `index.md`, then update the pages of the sources it's about, or add one with the kind that fits it, and the page of every repository it names. A finding about a repository's own code goes in that repository's page, in the section it belongs to, or a topic page under it. Add a dated entry under Changes, record any decision under Decisions with its choices, the pick, why and its thread, keep `index.md` in step and append a line to `log.md`. Where an entry answers a `> [!TODO]` gap, write the answer in its place and remove the marker. An entry the pages already say, with nothing new, is only logged. Where an entry contradicts a page, say so on the page rather than quietly replacing it. Link every source and repository you mention with its wikilink. An entry with a head start begins where it says, then gathers the related details around it, in the code and the sources' docs, that the pages should say too.",
     "",
     "The wiki holds facts about codebases and the outside sources they use, and decisions on them. Never write how agents should work: leave that out of the wiki, and say in your summary that you left it out.",
     "",
-    "Run `mise run check` until it passes. Don't commit and don't push: the worker does. End with a short summary of the pages you changed, for someone reading it cold.",
+    "Run `mise run check` in the notes checkout until it passes. Don't commit and don't push: the worker does. End with a short summary of the pages you changed, for someone reading it cold.",
     "",
     "## Entries",
     "",
@@ -136,6 +176,44 @@ export const indexPages = Effect.fnUntraced(function* (
   return pages.length;
 });
 
+/** The most repositories checked out beside the notes for one filing. */
+const codeLimit = 4;
+
+/**
+ * The repositories the entries name that Upkeep tracks, the most named
+ * first, for the agent to read beside the notes.
+ */
+const codeFor = Effect.fnUntraced(function* (
+  entries: ReadonlyArray<Domain.WikiEntry>,
+) {
+  const tracked = new Map(
+    (yield* (yield* Reporter).repos()).map((repo) => [
+      repo.toLowerCase(),
+      repo,
+    ]),
+  );
+
+  const named = entries.flatMap((entry) => [
+    ...entry.repos,
+    // An entry about a repository's own code names it in `about`
+    ...(/^[\w.-]+\/[\w.-]+$/.test(entry.about) ? [entry.about] : []),
+  ]);
+
+  const counts = Map.groupBy(
+    named.flatMap((repo) => {
+      const found = tracked.get(repo.toLowerCase());
+
+      return found === undefined ? [] : [found];
+    }),
+    (repo) => repo,
+  );
+
+  return [...counts]
+    .toSorted(([, a], [, b]) => b.length - a.length)
+    .slice(0, codeLimit)
+    .map(([repo]) => repo);
+});
+
 /** File every entry waiting for the wiki. */
 export const wiki = Effect.fnUntraced(function* () {
   const settings = (yield* Settings.load()).wiki;
@@ -168,60 +246,85 @@ export const wiki = Effect.fnUntraced(function* () {
   );
 
   const filed = yield* Effect.gen(function* () {
+    const path = yield* Path.Path;
     const setup = yield* agentSettings(settings);
-    const prepared = yield* prepare(settings.repo, "wiki", ids[0] ?? "wiki");
 
-    const session = yield* createSession(
-      setup.opencode,
-      setup.agent,
-      prepared.options,
-    );
+    // The notes and the code the entries name side by side, so the agent can
+    // check an entry against the code and fill the gaps near it
+    const { folder: where, trusted, checkout } = yield* sideBySide("wiki");
 
-    yield* RunLog.info(`Created OpenCode session ${session}`);
-    yield* keepSession(session, prepared.directory);
+    return yield* Effect.gen(function* () {
+      const notes = yield* checkout(settings.repo);
 
-    const stopped = yield* work(
-      setup.opencode,
-      session,
-      `Wiki: ${titled(entries)}`,
-      prompt(folder, entries),
-      setup.minutes,
-      prepared.options,
-    );
+      const base = (yield* run(
+        "git",
+        ["rev-parse", "HEAD"],
+        notes.options,
+      )).trim();
 
-    const said = yield* lastWords(
-      setup.opencode,
-      session,
-      prepared.options,
-    ).pipe(Effect.orElseSucceed(() => null));
+      const code = yield* Effect.forEach(yield* codeFor(entries), (repo) =>
+        checkout(repo).pipe(
+          Effect.map((each) => [
+            { repo, folder: path.relative(where, each.directory) },
+          ]),
+          Effect.catchCause((cause) =>
+            RunLog.warn(
+              `Couldn't check out ${repo} beside the notes: ${reason(cause)}`,
+            ).pipe(Effect.as([])),
+          ),
+        ),
+      ).pipe(Effect.map((each) => each.flat()));
 
-    // The repository's own checks, the wiki's format among them
-    yield* run("mise", ["install", "--quiet"], prepared.options);
-    yield* run("mise", ["run", "check"], prepared.options);
+      const options = { cwd: where, trusted };
 
-    const subject = `wiki: file ${titled(entries)}`;
+      const session = yield* createSession(
+        setup.opencode,
+        setup.agent,
+        options,
+      );
 
-    const commit = yield* commitWiki(
-      prepared.base,
-      folder,
-      subject,
-      prepared.options,
-    );
+      yield* RunLog.info(
+        `Created OpenCode session ${session}${code.length === 0 ? "" : `, with ${code.map((each) => each.repo).join(", ")} beside the notes`}`,
+      );
+      yield* keepSession(session, where);
 
-    if (commit !== null) {
-      yield* push(settings.repo, prepared.branch, prepared.options);
-      yield* pushed(settings.repo, commit, subject);
-    }
+      const stopped = yield* work(
+        setup.opencode,
+        session,
+        `Wiki: ${titled(entries)}`,
+        prompt(
+          path.join(path.relative(where, notes.directory), folder),
+          entries,
+          code,
+        ),
+        setup.minutes,
+        options,
+      );
 
-    yield* indexPages(folder, prepared.options).pipe(
-      Effect.catchCause((cause) =>
-        RunLog.warn(`Couldn't index the wiki's pages: ${reason(cause)}`),
-      ),
-    );
+      const said = yield* lastWords(setup.opencode, session, options).pipe(
+        Effect.orElseSucceed(() => null),
+      );
 
-    yield* Worktrees.discard(prepared.directory);
+      // The repository's own checks, the wiki's format among them
+      yield* run("mise", ["install", "--quiet"], notes.options);
+      yield* run("mise", ["run", "check"], notes.options);
 
-    return { commit, note: said ?? stopped };
+      const subject = `wiki: file ${titled(entries)}`;
+      const commit = yield* commitWiki(base, folder, subject, notes.options);
+
+      if (commit !== null) {
+        yield* push(settings.repo, notes.branch, notes.options);
+        yield* pushed(settings.repo, commit, subject);
+      }
+
+      yield* indexPages(folder, notes.options).pipe(
+        Effect.catchCause((cause) =>
+          RunLog.warn(`Couldn't index the wiki's pages: ${reason(cause)}`),
+        ),
+      );
+
+      return { commit, note: said ?? stopped };
+    }).pipe(Effect.ensuring(Worktrees.discard(where)));
   }).pipe(Effect.exit);
 
   if (Exit.isFailure(filed)) {

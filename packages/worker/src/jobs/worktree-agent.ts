@@ -66,6 +66,34 @@ export const prepare = Effect.fnUntraced(function* (
   return { directory, branch, base, options };
 });
 
+/**
+ * A folder of its own for an agent that works across several repositories,
+ * such as the wiki's notes beside the code it writes about, and a way to
+ * check each out in it, as `<owner>/<name>`, at its default branch's tip.
+ * Discard the folder when the agent is done.
+ */
+export const sideBySide = Effect.fnUntraced(function* (kind: string) {
+  const path = yield* Path.Path;
+  const trusted = yield* Worktrees.root;
+  const own = yield* Worktrees.forAgent(kind, true);
+  const folder = own.folder ?? path.join(trusted, kind);
+
+  const checkout = Effect.fnUntraced(function* (repo: string) {
+    const branch = yield* defaultBranch(repo);
+
+    const directory = yield* Worktrees.checkout(repo, branch, own.place(repo));
+
+    // The agent's shell runs in OpenCode's service, which would ask before
+    // trusting a new worktree's mise config
+    if (yield* usesMise(directory))
+      yield* run("mise", ["trust"], { cwd: directory, trusted: "" });
+
+    return { repo, directory, branch, options: { cwd: directory, trusted } };
+  });
+
+  return { folder, trusted, checkout };
+});
+
 /** Run the agent in its session, for at most its minutes. */
 export const work = Effect.fnUntraced(function* (
   opencode: string,

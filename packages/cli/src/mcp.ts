@@ -79,7 +79,7 @@ const Log = Tool.make("log", {
 
 const Run = Tool.make("run", {
   description:
-    'Queue a run of a job on the server. A run of the same job and release that\'s still waiting is returned instead of a second one. Give repo to work on only that tracked repository; a waiting run for it or for every repository is returned instead. For `assist`, give url (an issue or pull request) and ask (what to find out or write), and optionally agent (one of the worker\'s assist.agents by name, what it\'s for or its model) and evidence, in which case ask may be left out: for a pull request "screenshots" for before and after screenshots of what it changes and "tests" to run its checks, for an issue "details" to find its duplicates and ask only for what it\'s missing, "reproduce" to try its steps in a VM and "triage" to bring in what triage has seen of the same failure, with machine names hidden. hold: true makes it wait for approval even on the person\'s own issues and pull requests, where the bot may post straight away: an agent in a VM of its own drafts a comment, held for the person\'s approval in the Inbox before timmo001-bot posts it, and an assist already queued or running for the URL is returned instead.',
+    'Queue a run of a job on the server. A run of the same job and release that\'s still waiting is returned instead of a second one. Give repo to work on only that tracked repository; a waiting run for it or for every repository is returned instead. For `assist`, give url (an issue or pull request) and ask (what to find out or write), and optionally agent (one of the worker\'s assist.agents by name, what it\'s for or its model) and evidence, in which case ask may be left out: for a pull request "screenshots" for before and after screenshots of what it changes and "tests" to run its checks, for an issue "details" to find its duplicates and ask only for what it\'s missing, "reproduce" to try its steps in a VM and "triage" to bring in what triage has seen of the same failure, with machine names hidden. hold: true makes it wait for approval even on the person\'s own issues and pull requests, where the bot may post straight away: an agent in a VM of its own drafts a comment, held for the person\'s approval in the Inbox before timmo001-bot posts it, and an assist already queued or running for the URL is returned instead. For `wiki-survey`, give repo and optionally instructions, a head start such as what changed or where to begin; the survey still reads the whole repository around it.',
   parameters: Schema.Struct({
     job: Domain.JobId,
     release: Schema.optionalKey(Domain.Release),
@@ -89,6 +89,7 @@ const Run = Tool.make("run", {
     evidence: Schema.optionalKey(Schema.Array(Domain.AssistEvidence)),
     hold: Schema.optionalKey(Schema.Boolean),
     agent: Schema.optionalKey(Schema.String),
+    instructions: Schema.optionalKey(Schema.String),
   }),
   success: Domain.Run,
   failure: UpkeepError,
@@ -347,12 +348,13 @@ const NoteKeep = Tool.make("note_keep", {
 
 const WikiAdd = Tool.make("wiki_add", {
   description:
-    "Send something lasting you learned about a repository's code or an outside source, such as a library, platform, spec, design system, tool or device, a change in one, a quirk, the answer to a page's [!TODO] gap, or a decision made on one, for Upkeep's wiki job to file into the wiki. One finding per call, in plain words, with the links you learned it from and the repositories (owner/name) it touches. `about` names the source, such as `WCAG 2.2`, or the repository, such as `timmo001/upkeep`. Facts and decisions only: never how agents should work, which belongs in skills and AGENTS.md.",
+    "Send something lasting you learned about a repository's code or an outside source, such as a library, platform, spec, design system, tool or device, a change in one, a quirk, the answer to a page's [!TODO] gap, or a decision made on one, for Upkeep's wiki job to file into the wiki. One finding per call, in plain words, with the links you learned it from and the repositories (owner/name) it touches. `about` names the source, such as `WCAG 2.2`, or the repository, such as `timmo001/upkeep`. `instructions` optionally gives the filing agent a head start, such as where in the code to look; it still gathers the related details around it. The filing agent reads the code of the tracked repositories it names. Facts and decisions only: never how agents should work, which belongs in skills and AGENTS.md.",
   parameters: Schema.Struct({
     about: Schema.String,
     text: Schema.String,
     links: Schema.optionalKey(Schema.Array(Schema.String)),
     repos: Schema.optionalKey(Schema.Array(Schema.String)),
+    instructions: Schema.optionalKey(Schema.String),
   }),
   success: Domain.WikiEntry,
   failure: UpkeepError,
@@ -528,55 +530,76 @@ export const toolsLayer = Tools.toLayer(
         readonly evidence?: ReadonlyArray<Domain.AssistEvidence> | undefined;
         readonly hold?: boolean | undefined;
         readonly agent?: string | undefined;
+        readonly instructions?: string | undefined;
       }) =>
-        input.job === "assist"
+        input.job === "wiki-survey" && (input.instructions ?? "").trim() !== ""
           ? onServer(
               Effect.gen(function* () {
-                const url = Domain.assistUrlOf(input.url ?? "");
-                const evidence = input.evidence ?? [];
-
-                const ask = input.ask?.trim()
-                  ? input.ask
-                  : Domain.evidenceAsk(evidence);
-
-                if (!Schema.is(Domain.AssistUrl)(url) || ask === "")
+                if (input.repo === undefined)
                   return yield* new UpkeepError({
                     message:
-                      "An assist needs url, an issue or pull request's GitHub URL, and ask or evidence",
+                      "A wiki survey with instructions needs repo, the owner/name to survey",
                   });
-
-                const mismatch = Domain.evidenceMismatch(url, evidence);
-
-                if (mismatch !== undefined)
-                  return yield* new UpkeepError({ message: mismatch });
 
                 const client = yield* Client;
 
                 return yield* client.attention.command({
                   payload: {
-                    kind: "assist",
-                    url,
-                    ask,
-                    ...(evidence.length > 0 && { evidence }),
-                    ...(input.hold === true && { hold: true }),
-                    ...(input.agent !== undefined && { agent: input.agent }),
+                    kind: "wiki-survey",
+                    repo: input.repo,
+                    instructions: (input.instructions ?? "").trim(),
                   },
                 });
               }),
             )
-          : onServer(
-              Client.use((client) =>
-                client.jobs.run({
-                  params: { id: input.job },
-                  payload: {
-                    ...(input.release !== undefined && {
-                      release: input.release,
-                    }),
-                    ...(input.repo !== undefined && { repo: input.repo }),
-                  },
+          : input.job === "assist"
+            ? onServer(
+                Effect.gen(function* () {
+                  const url = Domain.assistUrlOf(input.url ?? "");
+                  const evidence = input.evidence ?? [];
+
+                  const ask = input.ask?.trim()
+                    ? input.ask
+                    : Domain.evidenceAsk(evidence);
+
+                  if (!Schema.is(Domain.AssistUrl)(url) || ask === "")
+                    return yield* new UpkeepError({
+                      message:
+                        "An assist needs url, an issue or pull request's GitHub URL, and ask or evidence",
+                    });
+
+                  const mismatch = Domain.evidenceMismatch(url, evidence);
+
+                  if (mismatch !== undefined)
+                    return yield* new UpkeepError({ message: mismatch });
+
+                  const client = yield* Client;
+
+                  return yield* client.attention.command({
+                    payload: {
+                      kind: "assist",
+                      url,
+                      ask,
+                      ...(evidence.length > 0 && { evidence }),
+                      ...(input.hold === true && { hold: true }),
+                      ...(input.agent !== undefined && { agent: input.agent }),
+                    },
+                  });
                 }),
+              )
+            : onServer(
+                Client.use((client) =>
+                  client.jobs.run({
+                    params: { id: input.job },
+                    payload: {
+                      ...(input.release !== undefined && {
+                        release: input.release,
+                      }),
+                      ...(input.repo !== undefined && { repo: input.repo }),
+                    },
+                  }),
+                ),
               ),
-            ),
       cancel: (input: { readonly run: string }) =>
         onServer(
           Client.use((client) =>
@@ -771,6 +794,7 @@ export const toolsLayer = Tools.toLayer(
         readonly text: string;
         readonly links?: ReadonlyArray<string>;
         readonly repos?: ReadonlyArray<string>;
+        readonly instructions?: string;
       }) =>
         onServer(
           Effect.gen(function* () {
@@ -794,6 +818,10 @@ export const toolsLayer = Tools.toLayer(
                   text: input.text,
                   links: input.links ?? [],
                   repos,
+                  ...(input.instructions !== undefined &&
+                    input.instructions.trim() !== "" && {
+                      instructions: input.instructions,
+                    }),
                   session: session === "" ? null : session,
                 },
               }),
