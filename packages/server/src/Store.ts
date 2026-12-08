@@ -3740,16 +3740,19 @@ export class Store extends Context.Service<
               AND (trigger = 'manual'
                 OR job NOT IN (SELECT job FROM paused))
               -- Never the same work twice at once: a run of a job for the
-              -- same repository, release and command as one running waits
-              -- for it, so lanes running several at a time, and workers,
-              -- don't double up
+              -- same repository, or with no repository for the same release
+              -- and command, as one running waits for it, so lanes running
+              -- several at a time, and workers, don't double up
               AND (${sql.in("job", parallelJobs)} OR NOT EXISTS (
                 SELECT 1 FROM runs AS going
                 WHERE going.state = 'running' AND going.job = runs.job
                   AND going.scope_repo IS runs.scope_repo
                   AND going.release_repo IS runs.release_repo
                   AND going.release_tag IS runs.release_tag
-                  AND going.command IS runs.command
+                  -- Two surveys of one repository are the same work, whatever
+                  -- head start each was given
+                  AND (going.scope_repo IS NOT NULL
+                    OR going.command IS runs.command)
               ))
               -- A command for one worker waits for that one
               AND coalesce(json_extract(command, '$.worker'), ${worker})

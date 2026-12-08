@@ -379,8 +379,8 @@ heals take `heal.sessions`. Set them in the worker's settings:
 ```
 
 Whatever the lanes allow, the server never runs a job twice at once for the
-same repository, release and command, so a second run of it waits for the
-first. Heals, the agents and the command lane are the exception, as each of
+same repository, or with no repository for the same release and command, so a
+second run of it waits for the first. Heals, the agents and the command lane are the exception, as each of
 their runs finds its own work once it starts.
 
 A run in the agent lane, or one asking an agent to ask you in the Inbox from

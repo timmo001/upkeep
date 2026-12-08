@@ -800,8 +800,19 @@ test("a run waits while the same job runs for the same repository, but not anoth
 
       yield* survey("timmo001/b");
 
-      // queueRun only folds into a waiting run, so this one waits behind the first
-      const again = yield* survey("timmo001/a");
+      // queueRun only folds into a waiting run, so this one, with its own
+      // head start, still waits behind the first
+      const again = yield* store.queueRun({
+        job: "wiki-survey",
+        trigger: "manual",
+        release: null,
+        repo: "timmo001/a",
+        command: {
+          kind: "wiki-survey",
+          repo: "timmo001/a",
+          instructions: "Start with the queue",
+        },
+      });
 
       expect(again.id).not.toBe(first.id);
 
