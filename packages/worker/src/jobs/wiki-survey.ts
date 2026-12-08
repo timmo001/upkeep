@@ -8,8 +8,8 @@
  * fills those gaps as entries come in. It runs only when asked, as a survey
  * is a long agent session: by an agent after a change that reshapes a
  * repository, or by you, optionally with instructions as a head start. It
- * runs in the wiki's lane, as the wiki's other writer, one repository at a
- * time.
+ * runs in a lane of its own, several repositories at a time, landing its
+ * pages onto whatever the other surveys and filings pushed meanwhile.
  */
 import { Catalogue, type Domain } from "@upkeep/api";
 import { Clock, Effect, Path } from "effect";
@@ -31,10 +31,12 @@ import {
   agentSettings,
   commitWiki,
   indexPages,
+  land,
   sessionEnds,
+  settleMinutes,
   type WikiSettings,
 } from "./wiki";
-import { type Options, push, sideBySide, work } from "./worktree-agent";
+import { type Options, sideBySide, work } from "./worktree-agent";
 
 /**
  * What a head start says to the agent: start there, and still look around,
@@ -219,12 +221,29 @@ const survey = Effect.fnUntraced(function* (
     yield* run("mise", ["run", "check"], notes.options);
 
     const subject = `wiki: survey ${repo}`;
-    const commit = yield* commitWiki(base, folder, subject, notes.options);
+    const made = yield* commitWiki(base, folder, subject, notes.options);
 
-    if (commit !== null) {
-      yield* push(settings.repo, notes.branch, notes.options);
-      yield* pushed(settings.repo, commit, subject);
-    }
+    // Other surveys and filings push beside it, so it lands onto theirs
+    const commit =
+      made === null
+        ? null
+        : yield* land(
+            settings.repo,
+            notes,
+            folder,
+            path.relative(where, notes.directory),
+            (text) =>
+              work(
+                setup.opencode,
+                session,
+                title,
+                text,
+                settleMinutes,
+                options,
+              ),
+          );
+
+    if (commit !== null) yield* pushed(settings.repo, commit, subject);
 
     yield* indexPages(folder, notes.options).pipe(
       Effect.catchCause((cause) =>

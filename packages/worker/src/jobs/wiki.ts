@@ -4,8 +4,8 @@
  * the repositories they name checked out beside it to check them against and
  * each entry's instructions as a head start, following the format the wiki's
  * README sets, then runs
- * that repository's checks, commits only the wiki's folder and pushes. The
- * pattern is Karpathy's
+ * that repository's checks, commits only the wiki's folder and lands it onto
+ * whatever surveys pushed meanwhile. The pattern is Karpathy's
  * LLM Wiki: https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f
  */
 import type { Domain } from "@upkeep/api";
@@ -22,7 +22,7 @@ import { run } from "./bump";
 import {
   type Options,
   prepare,
-  push,
+  pushOnce,
   sideBySide,
   work,
 } from "./worktree-agent";
@@ -150,6 +150,164 @@ export const commitWiki = Effect.fnUntraced(function* (
   );
 
   return (yield* run("git", ["rev-parse", "HEAD"], options)).trim();
+});
+
+/** How many times a run rebases its pages onto others' before giving up. */
+const landAttempts = 5;
+
+/** How long the agent has to settle its pages with another run's. */
+export const settleMinutes = 10;
+
+/** A conflict marker git left in a file, at the start of a line. */
+const conflictMarker = /^(<{7}|>{7})( |$)/m;
+
+/** What the agent is told when its pages and another run's conflict. */
+export const conflicted = (files: ReadonlyArray<string>, minutes: number) =>
+  [
+    "Another run changed the wiki while you worked, and rebasing your pages onto theirs stopped with conflicts in:",
+    "",
+    ...files.map((file) => `- \`${file}\``),
+    "",
+    `Resolve each conflict in place, keeping what both sides say: merge lists such as the frontmatter's \`repos\` and \`links\` and the index's entries, keep the later \`checked\` date, and remove every conflict marker. Don't run git: the worker finishes the rebase. Then run \`mise run check\` in the notes checkout until it passes. You have ${minutes} minutes.`,
+  ].join("\n");
+
+/** What the agent is told when the pages fail their checks after a rebase. */
+export const failingAfterRebase = (failing: string, minutes: number) =>
+  [
+    "Your pages were rebased onto another run's changes to the wiki, and `mise run check` in the notes checkout now fails:",
+    "",
+    "```text",
+    failing,
+    "```",
+    "",
+    `Fix it, keeping what both runs wrote, and run \`mise run check\` until it passes. Don't run git. You have ${minutes} minutes.`,
+  ].join("\n");
+
+/**
+ * Push a wiki run's commit, which other writers, a filing and surveys of
+ * other repositories, may have beaten to the branch. It rebases onto theirs:
+ * `log.md`, which only grows at its end, keeps both sides' lines, and any
+ * other conflict, or checks that fail after the rebase, go back to the
+ * agent in its session through `settle`. Returns the commit that landed.
+ */
+export const land = Effect.fnUntraced(function* <E, R>(
+  repo: string,
+  notes: { readonly branch: string; readonly options: Options },
+  folder: string,
+  /** The notes checkout's folder as the agent sees it, to name the files. */
+  shown: string,
+  settle: (text: string) => Effect.Effect<unknown, E, R>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  // Outside the checkout, so it's never committed; its patterns are read from
+  // the checkout's root
+  const attributes = path.join(
+    path.dirname(notes.options.cwd),
+    `.${path.basename(notes.options.cwd)}-attributes`,
+  );
+
+  yield* fs.writeFileString(attributes, `${folder}/log.md merge=union\n`);
+
+  const git = (args: ReadonlyArray<string>) =>
+    run(
+      "git",
+      ["-c", `core.attributesFile=${attributes}`, ...args],
+      notes.options,
+    );
+
+  const checks = run("mise", ["run", "check"], notes.options).pipe(
+    Effect.as(null),
+    Effect.catch((error) =>
+      Effect.succeed(error instanceof Error ? error.message : String(error)),
+    ),
+  );
+
+  for (let attempt = 1; ; attempt++) {
+    if (yield* pushOnce(repo, notes.branch, notes.options))
+      return (yield* git(["rev-parse", "HEAD"])).trim();
+
+    if (attempt >= landAttempts)
+      return yield* new AgentFailed({
+        message: `The wiki's pages didn't land after ${landAttempts} tries`,
+      });
+
+    yield* git(["fetch", "--quiet", "origin", notes.branch]);
+
+    const rebased = yield* git(["rebase", "--quiet", "FETCH_HEAD"]).pipe(
+      Effect.as(true),
+      Effect.catch(() => Effect.succeed(false)),
+    );
+
+    if (!rebased) {
+      const files = (yield* git(["diff", "--name-only", "--diff-filter=U"]))
+        .split("\n")
+        .filter((file) => file !== "");
+
+      // Only the wiki's own pages are the agent's to settle
+      if (
+        files.length === 0 ||
+        files.some((file) => !file.startsWith(`${folder}/`))
+      ) {
+        yield* git(["rebase", "--abort"]).pipe(Effect.ignore);
+
+        return yield* new AgentFailed({
+          message: `Rebasing the wiki's pages stopped on ${files.length === 0 ? "something other than a conflict" : files.join(", ")}`,
+        });
+      }
+
+      yield* RunLog.info(
+        `Another run changed ${files.join(", ")} meanwhile, so the agent is settling them`,
+      );
+
+      yield* settle(
+        conflicted(
+          files.map((file) => path.join(shown, file)),
+          settleMinutes,
+        ),
+      );
+
+      const left = yield* Effect.filter(files, (file) =>
+        fs.readFileString(path.join(notes.options.cwd, file)).pipe(
+          Effect.map((text) => conflictMarker.test(text)),
+          Effect.orElseSucceed(() => false),
+        ),
+      );
+
+      if (left.length > 0) {
+        yield* git(["rebase", "--abort"]).pipe(Effect.ignore);
+
+        return yield* new AgentFailed({
+          message: `The agent left conflicts in ${left.join(", ")}`,
+        });
+      }
+
+      yield* git(["add", "--all", "--", folder]);
+      yield* git(["-c", "core.editor=true", "rebase", "--continue"]);
+    }
+
+    // What both runs wrote has to pass the notes' checks together
+    const failing = yield* checks;
+
+    if (failing !== null) {
+      yield* RunLog.info(
+        "The pages fail their checks after the rebase, so the agent is fixing them",
+      );
+      yield* settle(failingAfterRebase(failing, settleMinutes));
+
+      const still = yield* checks;
+
+      if (still !== null)
+        return yield* new AgentFailed({
+          message: `The pages still fail their checks after the rebase: ${still.split("\n")[0] ?? still}`,
+        });
+
+      // The agent's fixes go in the run's one commit
+      yield* git(["add", "--all", "--", folder]);
+      yield* git(["commit", "--quiet", "--no-verify", "--amend", "--no-edit"]);
+    }
+  }
 });
 
 const titled = (entries: ReadonlyArray<Domain.WikiEntry>) => {
@@ -320,19 +478,35 @@ export const wiki = Effect.fnUntraced(function* () {
       yield* run("mise", ["run", "check"], notes.options);
 
       const subject = `wiki: file ${titled(entries)}`;
-      const commit = yield* commitWiki(base, folder, subject, notes.options);
+      const made = yield* commitWiki(base, folder, subject, notes.options);
 
       // An agent that stopped, such as one that never started, and changed
       // nothing didn't file them, whatever the pages already said
-      if (commit === null && stopped !== null)
+      if (made === null && stopped !== null)
         return yield* new AgentFailed({
           message: stopped.split("\n")[0] ?? stopped,
         });
 
-      if (commit !== null) {
-        yield* push(settings.repo, notes.branch, notes.options);
-        yield* pushed(settings.repo, commit, subject);
-      }
+      const commit =
+        made === null
+          ? null
+          : yield* land(
+              settings.repo,
+              notes,
+              folder,
+              path.relative(where, notes.directory),
+              (text) =>
+                work(
+                  setup.opencode,
+                  session,
+                  `Wiki: ${titled(entries)}`,
+                  text,
+                  settleMinutes,
+                  options,
+                ),
+            );
+
+      if (commit !== null) yield* pushed(settings.repo, commit, subject);
 
       yield* indexPages(folder, notes.options).pipe(
         Effect.catchCause((cause) =>

@@ -48,7 +48,7 @@ import "./upkeep-change.ts";
 import "./upkeep-notes.ts";
 import "./upkeep-pause.ts";
 
-/** Each lane's heading: a lane runs one run at a time, so a job waits only behind its own lane. */
+/** Each lane's heading: a job waits only behind its own lane. */
 const laneLabels = new Map<string, string>([
   ["quick", "Quick lane: short jobs"],
   ["repos", "Repositories lane: jobs that change repositories"],
@@ -57,6 +57,8 @@ const laneLabels = new Map<string, string>([
   ["agent", "Agent lane: agents you asked for, until each is going"],
   ["command", "Command lane: what the dashboard asks for"],
   ["machine", "Machine lane: keeping each worker's own machine current"],
+  ["wiki", "Wiki lane: filing what was sent into the wiki"],
+  ["survey", "Survey lane: reading repositories into the wiki"],
 ]);
 
 /** Whether only a person starts a job: it has no schedule and no release. */

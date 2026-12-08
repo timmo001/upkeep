@@ -155,6 +155,21 @@ const pushLockOf = (repo: string) => {
 };
 
 /**
+ * Push the checkout's HEAD once, in turn with this worker's other pushes to
+ * the repository, saying whether it landed. A rejected push is logged.
+ */
+export const pushOnce = (repo: string, branch: string, options: Options) =>
+  run("git", ["push", "--quiet", "origin", `HEAD:${branch}`], options).pipe(
+    Effect.as(true),
+    Effect.catch((error) =>
+      RunLog.info(
+        `The push to ${repo} didn't land: ${error instanceof Error ? error.message : String(error)}`,
+      ).pipe(Effect.as(false)),
+    ),
+    Semaphore.withPermits(pushLockOf(repo), 1),
+  );
+
+/**
  * Push the checkout's HEAD, rebasing onto the branch when it moved. Pushes
  * from this worker take turns, and one from another worker can still move
  * the branch between the rebase and the push; that's tried a few more times.

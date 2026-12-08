@@ -260,7 +260,7 @@ export const wiki: Job = {
   schedule: "*/30 * * * *",
   onRelease: false,
   // Its own lane, which doesn't free while the agent works, so one run files
-  // at a time and none waits behind a heal or a review
+  // at a time and none waits behind a heal, a review or a survey
   lane: "wiki",
   tracked: false,
 };
@@ -275,8 +275,10 @@ export const wikiSurvey: Job = {
   // Run without a repository, it surveys each one tracked for it
   schedule: null,
   onRelease: false,
-  // The wiki's lane, as it writes the wiki, so it never files beside a wiki run
-  lane: "wiki",
+  // A lane of its own, so filing never waits behind an hour-long survey, and
+  // surveys of different repositories run side by side. Each lands its pages
+  // by rebasing onto what the others pushed meanwhile.
+  lane: "survey",
   tracked: true,
   fanOut: true,
 };

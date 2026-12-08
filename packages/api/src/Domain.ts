@@ -13,8 +13,9 @@ export const JobId = Schema.String.check(
 export type JobId = typeof JobId.Type;
 
 /**
- * Which of a worker's lanes runs a job. Each lane runs one run at a time, so
- * a job only waits behind the jobs in its own lane: `heal` for heals, which
+ * Which of a worker's lanes runs a job. Each lane runs one run at a time, or
+ * as many as the worker's settings give it, so a job only waits behind the
+ * jobs in its own lane: `heal` for heals, which
  * can run an agent for a long while, `agent` for the agents you ask for,
  * such as a change, which free the lane once the agent is going, `quick` for
  * short jobs that read APIs or ask an agent for a few lines, `repos` for jobs
@@ -22,9 +23,9 @@ export type JobId = typeof JobId.Type;
  * that read repositories or run their checks without pushing, so they don't
  * wait behind a long push, `command` for what the dashboard asks for, which a
  * worker checks for often so a click is answered in seconds, `machine` for
- * jobs that update the worker's own machine, and `wiki` for filing into the
- * wiki, one run at a time as its one writer, without waiting behind heals
- * and reviews.
+ * jobs that update the worker's own machine, `wiki` for filing into the
+ * wiki, one run at a time, without waiting behind heals, reviews or surveys,
+ * and `survey` for wiki surveys, each a long agent session on one repository.
  */
 export const Lane = Schema.Literals([
   "heal",
@@ -35,6 +36,7 @@ export const Lane = Schema.Literals([
   "command",
   "machine",
   "wiki",
+  "survey",
 ]);
 
 export type Lane = typeof Lane.Type;
