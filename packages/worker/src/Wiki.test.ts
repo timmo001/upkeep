@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { fenced, pageOf } from "./Wiki";
 
-test("a page's title, kind, repositories and day come from its frontmatter", () => {
+test("a page's title, kind, repositories, links, tags and day come from its frontmatter", () => {
   const page = pageOf(
     "sources/wcag-2-2",
     [
@@ -26,6 +26,8 @@ test("a page's title, kind, repositories and day come from its frontmatter", () 
     title: "WCAG 2.2",
     kind: "spec",
     repos: ["timmo001/groundwork"],
+    links: ["https://www.w3.org/TR/WCAG22/"],
+    tags: [],
     checked: "2026-12-07",
     body: "## Summary",
   });

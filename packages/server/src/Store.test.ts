@@ -1646,6 +1646,8 @@ test("the wiki's search finds pages by every word, and replacing the pages repla
         title,
         kind: "spec",
         repos: ["timmo001/groundwork"],
+        links: ["https://example.com/spec"],
+        tags: [],
         checked: "2026-12-07",
         body,
       });
@@ -1675,8 +1677,8 @@ test("the wiki's search finds pages by every word, and replacing the pages repla
 
       yield* store.putWikiPages([page("sources/qmd", "QMD", "Local search.")]);
       expect(yield* paths("target")).toEqual([]);
-      expect((yield* store.wikiPages()).map((each) => each.path)).toEqual([
-        "sources/qmd",
+      expect(yield* store.wikiPages()).toMatchObject([
+        { path: "sources/qmd", links: ["https://example.com/spec"], tags: [] },
       ]);
     }),
   ));

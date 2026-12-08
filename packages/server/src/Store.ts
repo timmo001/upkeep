@@ -1460,6 +1460,13 @@ const migrationSteps = {
       )
     `;
   }),
+  // A wiki page's source links and tags, for its page on the dashboard
+  "0080_wiki_page_links": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE wiki_pages ADD COLUMN links TEXT NOT NULL DEFAULT '[]'`;
+    yield* sql`ALTER TABLE wiki_pages ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1999,6 +2006,8 @@ const decodeWikiPages = Schema.decodeUnknownEffect(
     Schema.Struct({
       ...Domain.WikiPage.fields,
       repos: Schema.fromJsonString(Schema.Array(Schema.String)),
+      links: Schema.fromJsonString(Schema.Array(Schema.String)),
+      tags: Schema.fromJsonString(Schema.Array(Schema.String)),
     }),
   ),
 );
@@ -5574,6 +5583,8 @@ export class Store extends Context.Service<
                 title: page.title,
                 kind: page.kind,
                 repos: JSON.stringify(page.repos),
+                links: JSON.stringify(page.links),
+                tags: JSON.stringify(page.tags),
                 checked: page.checked,
                 body: page.body,
                 at,
@@ -5590,7 +5601,7 @@ export class Store extends Context.Service<
 
     const wikiPages = Effect.fn("Store.wikiPages")(function* () {
       return yield* sql`
-        SELECT path, title, kind, repos, checked, body, at
+        SELECT path, title, kind, repos, links, tags, checked, body, at
         FROM wiki_pages ORDER BY path
       `.pipe(Effect.flatMap(decodeWikiPages));
     }, Effect.mapError(storeError));

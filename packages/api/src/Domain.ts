@@ -895,6 +895,14 @@ export const WikiPage = Schema.Struct({
   /** `spec`, `design-system`, `tool`, `docs`, `repo`, or null for the index and log. */
   kind: Schema.NullOr(Schema.String),
   repos: Schema.Array(Schema.String),
+  /** The source's own links; empty from a worker older than them. */
+  links: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
+  ),
+  /** Its frontmatter's tags; empty from a worker older than them. */
+  tags: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
+  ),
   /** The day it was last brought up to date. */
   checked: Schema.NullOr(Schema.String),
   body: Schema.String,

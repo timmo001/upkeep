@@ -39,6 +39,8 @@ const Frontmatter = Schema.Struct({
   repo: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(Schema.String),
   repos: Schema.optionalKey(Schema.Array(Schema.String)),
+  links: Schema.optionalKey(Schema.Array(Schema.String)),
+  tags: Schema.optionalKey(Schema.Array(Schema.String)),
   /** A day, which YAML may have read as a date. */
   checked: Schema.optionalKey(Schema.Union([Schema.String, Schema.Date])),
 });
@@ -52,7 +54,7 @@ const dayOf = (value: string | Date | undefined) =>
 
 /**
  * A wiki page as the search index keeps it: its path without `.md`, its
- * title and kind from its frontmatter, and its text. A page whose
+ * title, kind, links and tags from its frontmatter, and its text. A page whose
  * frontmatter can't be read is still indexed, by its file name.
  */
 export const pageOf = (
@@ -76,6 +78,8 @@ export const pageOf = (
     title: front?.source ?? front?.repo ?? name,
     kind: front?.kind ?? null,
     repos: front?.repos ?? (front?.repo === undefined ? [] : [front.repo]),
+    links: front?.links ?? [],
+    tags: front?.tags ?? [],
     checked: dayOf(front?.checked),
     body: (match?.[2] ?? text).trim(),
   };
