@@ -19,10 +19,10 @@ import { AgentFailed, createSession, lastWords } from "./agent";
 import { run } from "./bump";
 import { type Options, prepare, push, work } from "./worktree-agent";
 
-type WikiSettings = NonNullable<Settings.Settings["wiki"]>;
+export type WikiSettings = NonNullable<Settings.Settings["wiki"]>;
 
 /** The model a wiki run's agent works with, and for how long. */
-const agentSettings = Effect.fnUntraced(function* (wiki: WikiSettings) {
+export const agentSettings = Effect.fnUntraced(function* (wiki: WikiSettings) {
   const settings = yield* Settings.load();
   const agent = wiki.agent ?? settings.heal?.agents?.[0];
 
@@ -58,9 +58,9 @@ const prompt = (folder: string, entries: ReadonlyArray<Domain.WikiEntry>) =>
   [
     `You keep the wiki in \`${folder}/\` of this checkout. Read \`${folder}/README.md\` first and follow it exactly: it sets the layout, each page's frontmatter and sections, and how \`index.md\` and \`log.md\` are kept.`,
     "",
-    "File each entry below. For each one, read `index.md`, then update the pages of the sources it's about, or add one, and the page of every repository it names. Add a dated entry under Changes, record any decision under Decisions with its choices, the pick, why and its thread, keep `index.md` in step and append a line to `log.md`. An entry the pages already say, with nothing new, is only logged. Where an entry contradicts a page, say so on the page rather than quietly replacing it.",
+    "File each entry below. For each one, read `index.md`, then update the pages of the sources it's about, or add one with the kind that fits it, and the page of every repository it names. A finding about a repository's own code goes in that repository's page, in the section it belongs to, or a topic page under it. Add a dated entry under Changes, record any decision under Decisions with its choices, the pick, why and its thread, keep `index.md` in step and append a line to `log.md`. Where an entry answers a `> [!TODO]` gap, write the answer in its place and remove the marker. An entry the pages already say, with nothing new, is only logged. Where an entry contradicts a page, say so on the page rather than quietly replacing it. Link every source and repository you mention with its wikilink.",
     "",
-    "The wiki holds facts about outside sources and decisions on them. Never write how agents should work: leave that out of the wiki, and say in your summary that you left it out.",
+    "The wiki holds facts about codebases and the outside sources they use, and decisions on them. Never write how agents should work: leave that out of the wiki, and say in your summary that you left it out.",
     "",
     "Run `mise run check` until it passes. Don't commit and don't push: the worker does. End with a short summary of the pages you changed, for someone reading it cold.",
     "",
@@ -74,7 +74,7 @@ const prompt = (folder: string, entries: ReadonlyArray<Domain.WikiEntry>) =>
  * commit, leaving out anything else, such as a lock file the checks' tools
  * rewrote. Null when it changed nothing there.
  */
-const commitWiki = Effect.fnUntraced(function* (
+export const commitWiki = Effect.fnUntraced(function* (
   base: string,
   folder: string,
   subject: string,
@@ -110,7 +110,7 @@ const titled = (entries: ReadonlyArray<Domain.WikiEntry>) => {
 };
 
 /** Send every page in the checkout's wiki folder to the server's search index. */
-const indexPages = Effect.fnUntraced(function* (
+export const indexPages = Effect.fnUntraced(function* (
   folder: string,
   options: Options,
 ) {

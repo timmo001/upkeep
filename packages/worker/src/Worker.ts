@@ -459,7 +459,8 @@ export const jobsFor = (
     (id) =>
       (id !== Catalogue.catchUp.id || sortsCatchUp) &&
       (id !== Catalogue.assist.id || assists) &&
-      (id !== Catalogue.wiki.id || keepsWiki) &&
+      ((id !== Catalogue.wiki.id && id !== Catalogue.wikiSurvey.id) ||
+        keepsWiki) &&
       Settings.takes(
         choice,
         Catalogue.jobs.find((job) => job.id === id),

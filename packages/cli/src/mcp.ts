@@ -347,7 +347,7 @@ const NoteKeep = Tool.make("note_keep", {
 
 const WikiAdd = Tool.make("wiki_add", {
   description:
-    "Send something lasting you learned from an outside source, such as a spec, a design system, a library's or tool's docs or a change in one, or a decision made on one, for Upkeep's wiki job to file into the wiki. One finding per call, in plain words, with the links you learned it from and the repositories (owner/name) it touches. `about` names the source, such as `WCAG 2.2`. Facts and decisions only: never how agents should work, which belongs in skills and AGENTS.md.",
+    "Send something lasting you learned about a repository's code or an outside source, such as a library, platform, spec, design system, tool or device, a change in one, a quirk, the answer to a page's [!TODO] gap, or a decision made on one, for Upkeep's wiki job to file into the wiki. One finding per call, in plain words, with the links you learned it from and the repositories (owner/name) it touches. `about` names the source, such as `WCAG 2.2`, or the repository, such as `timmo001/upkeep`. Facts and decisions only: never how agents should work, which belongs in skills and AGENTS.md.",
   parameters: Schema.Struct({
     about: Schema.String,
     text: Schema.String,
@@ -372,7 +372,7 @@ const WikiEntries = Tool.make("wiki_entries", {
 
 const WikiSearch = Tool.make("wiki_search", {
   description:
-    "Search the wiki of what's been learned from outside sources (specs, design systems, tools' docs) and the decisions on them: by words, the pages matching every word, or with `meaning`, the pages closest to what the query means, through QMD, for a question in plain words. Best first, with the words around each match. Read one in full with wiki_page. Search here before researching an outside source yourself.",
+    "Search the wiki of what's known about each repository (its layout, architecture, conventions, tooling and quirks) and the outside sources it uses (libraries, platforms, specs, design systems, tools, devices), and the decisions on them: by words, the pages matching every word, or with `meaning`, the pages closest to what the query means, through QMD, for a question in plain words. Best first, with the words around each match. Read one in full with wiki_page. Search here before researching a repository or an outside source yourself.",
   parameters: Schema.Struct({
     query: Schema.String,
     meaning: Schema.optionalKey(Schema.Boolean),
@@ -384,7 +384,7 @@ const WikiSearch = Tool.make("wiki_search", {
 
 const WikiPageTool = Tool.make("wiki_page", {
   description:
-    "Read one wiki page in full by its path, such as `sources/wcag-2-2`, `repos/owner/name` or `index`.",
+    "Read one wiki page in full by its path, such as `sources/wcag-2-2`, `repos/owner/name`, a topic page under one such as `repos/owner/name/architecture`, or `index`.",
   parameters: Schema.Struct({ path: Schema.String }),
   success: Domain.WikiPage,
   failure: UpkeepError,

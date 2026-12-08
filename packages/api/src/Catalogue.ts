@@ -265,6 +265,21 @@ export const wiki: Job = {
   tracked: false,
 };
 
+export const wikiSurvey: Job = {
+  id: "wiki-survey",
+  name: "Wiki survey",
+  description:
+    "Have an agent read a repository whole, its code, docs, commits and pull requests, and write its pages in the wiki and the pages of the sources it uses, marking what it couldn't find as gaps to fill",
+  // Once a month, so the pages keep up with the code; one run for each
+  // repository tracked for it
+  schedule: "0 2 9 * *",
+  onRelease: false,
+  // The wiki's lane, as it writes the wiki, so it never files beside a wiki run
+  lane: "wiki",
+  tracked: true,
+  fanOut: true,
+};
+
 export const change: Job = {
   id: "change",
   name: "Change",
@@ -556,6 +571,7 @@ export const jobs: ReadonlyArray<Job> = [
   skillUpdates,
   skillChange,
   wiki,
+  wikiSurvey,
   change,
   assist,
   catchUp,

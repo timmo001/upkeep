@@ -1,0 +1,202 @@
+/**
+ * The wiki-survey job: an agent reads one repository whole, its code, docs,
+ * docstrings, commits and pull requests, and writes what it found into the
+ * wiki: the repository's page and topic pages under it, and a page for each
+ * source it's built on, with a gap marked for everything it couldn't find.
+ * The `wiki` job then fills those gaps as entries come in. It runs in the
+ * wiki's lane, as the wiki's other writer, one repository at a time.
+ */
+import { Catalogue } from "@upkeep/api";
+import { Effect, Path } from "effect";
+import { reason } from "../Failure";
+import {
+  session as keepSession,
+  listed,
+  pushed,
+  summary,
+  trackedRepos,
+} from "../Reporter";
+import * as RunLog from "../RunLog";
+import * as Settings from "../settings";
+import { skipped } from "../Worker";
+import * as Worktrees from "../Worktrees";
+import { AgentFailed, createSession, lastWords } from "./agent";
+import { run, usesMise } from "./bump";
+import {
+  agentSettings,
+  commitWiki,
+  indexPages,
+  type WikiSettings,
+} from "./wiki";
+import { defaultBranch, push, work } from "./worktree-agent";
+
+/** What the agent is asked to do with the repository. */
+export const prompt = (
+  repo: string,
+  code: string,
+  folder: string,
+  minutes: number,
+) =>
+  [
+    `You keep the wiki in \`${folder}/\` of the notes checkout here, and you're surveying ${repo}, checked out at \`${code}\`. Read \`${folder}/README.md\` first and follow it exactly: it sets the layout, each page's frontmatter and sections, how gaps are marked, and how \`index.md\` and \`log.md\` are kept.`,
+    "",
+    `Write down everything someone needs to know about ${repo} to work on it, and about everything it's built on. Read, in this order:`,
+    "",
+    "- Its README, `AGENTS.md`, docs folder and docs site, and any `tooling.yml`.",
+    "- Its manifests and config: `package.json`, `go.mod`, `pyproject.toml`, `Cargo.toml`, `mise.toml`, lock files, CI workflows, Dockerfiles and the like, for what it uses and how it's built, checked, released and deployed.",
+    "- Its code: the entry points, each package or module, and the header comments and docstrings, for its layout, architecture and conventions.",
+    `- Its history: \`git log\` in the checkout, and its merged pull requests and open issues with \`gh pr list --repo ${repo} --state merged --limit 50\` and \`gh issue list --repo ${repo}\`, for decisions, quirks and what's changing.`,
+    "",
+    `Then write \`${folder}/repos/${repo}.md\` with every section the README sets, keeping what's already there and correcting what's out of date. Split a part that needs more than a few paragraphs into a topic page under \`${folder}/repos/${repo}/\`, such as its architecture, a package or its release process, and link it from the repository's page. Under Uses, list every library, platform, spec, design system, tool and device it's built on or talks to, each linking its source page.`,
+    "",
+    `For each source it uses, read its page if there is one and add what ${repo} shows about it, or add a page: its official docs first in \`links\`, what it says now that matters here, and any quirk the code works around, citing the file. Add ${repo} to its \`repos\` and its Repos it touches. Look sources up at their official docs where the code alone doesn't say enough. Give a big source a topic page for the part ${repo} leans on, such as \`sources/effect/schema\`.`,
+    "",
+    "Cite where each fact came from: a file in the repository, a commit, a pull request or a source's docs. Where something should be known but you couldn't find it, mark it as a `> [!TODO]` gap where the answer belongs rather than guessing, so it's filled in as information comes in. Write facts about the code, never how agents should work.",
+    "",
+    `Set the repository page's \`checked\` to today and \`surveyed\` to the commit you read, keep \`index.md\` in step with every page you add, and append a \`survey\` entry to \`log.md\`. Edit nothing outside \`${folder}/\` and nothing in the surveyed checkout.`,
+    "",
+    `Run \`mise run check\` in the notes checkout until it passes. Don't commit and don't push: the worker does. You have ${minutes} minutes. End with a short summary of the pages you wrote and the gaps you left, for someone reading it cold.`,
+  ].join("\n");
+
+/** Survey one repository into the wiki, returning the commit it pushed or null. */
+const survey = Effect.fnUntraced(function* (
+  repo: string,
+  settings: WikiSettings,
+) {
+  const path = yield* Path.Path;
+  const trusted = yield* Worktrees.root;
+  const folder = settings.path ?? "wiki";
+  const setup = yield* agentSettings(settings);
+  const minutes = settings.surveyMinutes ?? 45;
+
+  // The notes and the repository side by side in one folder the agent works
+  // from, as it can't be asked to reach outside it
+  const own = yield* Worktrees.forAgent("survey", true);
+
+  const checkout = Effect.fnUntraced(function* (name: string) {
+    const branch = yield* defaultBranch(name);
+
+    const directory = yield* Worktrees.checkout(name, branch, own.place(name));
+
+    // The agent's shell runs in OpenCode's service, which would ask before
+    // trusting a new worktree's mise config
+    if (yield* usesMise(directory))
+      yield* run("mise", ["trust"], { cwd: directory, trusted: "" });
+
+    return { directory, branch, options: { cwd: directory, trusted } };
+  });
+
+  const notes = yield* checkout(settings.repo);
+  const code = yield* checkout(repo);
+  const where = own.folder ?? path.dirname(notes.directory);
+
+  const outcome = yield* Effect.gen(function* () {
+    const base = (yield* run(
+      "git",
+      ["rev-parse", "HEAD"],
+      notes.options,
+    )).trim();
+
+    const surveyed = (yield* run(
+      "git",
+      ["rev-parse", "--short", "HEAD"],
+      code.options,
+    )).trim();
+
+    const options = { cwd: where, trusted };
+    const session = yield* createSession(setup.opencode, setup.agent, options);
+
+    yield* RunLog.info(
+      `${repo}: surveying at ${surveyed} in OpenCode session ${session}`,
+    );
+    yield* keepSession(session, where);
+
+    yield* work(
+      setup.opencode,
+      session,
+      `Wiki survey: ${repo}`,
+      prompt(
+        repo,
+        path.relative(where, code.directory),
+        path.join(path.relative(where, notes.directory), folder),
+        minutes,
+      ),
+      minutes,
+      options,
+    );
+
+    const said = yield* lastWords(setup.opencode, session, options).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+
+    // The notes' own checks, the wiki's format among them
+    yield* run("mise", ["install", "--quiet"], notes.options);
+    yield* run("mise", ["run", "check"], notes.options);
+
+    const subject = `wiki: survey ${repo}`;
+    const commit = yield* commitWiki(base, folder, subject, notes.options);
+
+    if (commit !== null) {
+      yield* push(settings.repo, notes.branch, notes.options);
+      yield* pushed(settings.repo, commit, subject);
+    }
+
+    yield* indexPages(folder, notes.options).pipe(
+      Effect.catchCause((cause) =>
+        RunLog.warn(`Couldn't index the wiki's pages: ${reason(cause)}`),
+      ),
+    );
+
+    if (said !== null) yield* RunLog.info(said);
+
+    return commit;
+  }).pipe(Effect.ensuring(Worktrees.discard(where)));
+
+  return outcome;
+});
+
+/** Survey each repository in the run's scope into the wiki. */
+export const wikiSurvey = Effect.fnUntraced(function* () {
+  const settings = (yield* Settings.load()).wiki;
+
+  if (settings === undefined) {
+    yield* RunLog.info("This worker keeps no wiki: it has no wiki.repo");
+
+    return skipped;
+  }
+
+  const repos = yield* trackedRepos(Catalogue.wikiSurvey.id);
+
+  if (repos.length === 0) return skipped;
+
+  const surveyed: Array<string> = [];
+  const unchanged: Array<string> = [];
+  const failed: Array<string> = [];
+
+  for (const repo of repos)
+    yield* survey(repo, settings).pipe(
+      Effect.tap((commit) =>
+        Effect.sync(() => (commit === null ? unchanged : surveyed).push(repo)),
+      ),
+      Effect.catchCause((cause) =>
+        RunLog.warn(`${repo}: ${reason(cause)}`).pipe(
+          Effect.andThen(Effect.sync(() => failed.push(repo))),
+        ),
+      ),
+    );
+
+  yield* summary(
+    [
+      `Surveyed ${listed(surveyed)} into the wiki`,
+      ...(unchanged.length === 0
+        ? []
+        : [`${listed(unchanged)} had nothing new`]),
+      ...(failed.length === 0 ? [] : [`${listed(failed)} failed`]),
+    ].join(", "),
+  );
+
+  if (failed.length > 0)
+    return yield* new AgentFailed({
+      message: `The survey of ${listed(failed)} failed`,
+    });
+});

@@ -598,6 +598,10 @@ export const Settings = Schema.Struct({
       sessionMinutes: Schema.optionalKey(
         Schema.Number.check(Schema.isGreaterThan(0)),
       ),
+      /** How long the agent has to survey a repository, 45 minutes by default. */
+      surveyMinutes: Schema.optionalKey(
+        Schema.Number.check(Schema.isGreaterThan(0)),
+      ),
     }),
   ),
   /** How repositories are reviewed against the sources they follow. */
