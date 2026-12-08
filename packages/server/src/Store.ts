@@ -2268,20 +2268,26 @@ const runNeedsKey = (run: string) => `needs:run:${run}`;
 /** The start of the entries for the permission prompts on a worker's machine. */
 const promptPrefix = (worker: string) => `needs:permission:${worker}:`;
 
-/** A prompt's entry, saying which agent waits and what it wants to do. */
+/**
+ * A prompt's entry, saying which agent waits and what it wants to do, and
+ * linking its session's Open here, as opening it is how the prompt's answered.
+ */
 const promptEntry = (worker: string, prompt: Domain.PermissionPrompt) => {
   const title = prompt.title ?? "An agent";
+
+  const session = {
+    worker,
+    session: prompt.session,
+    directory: prompt.directory,
+    title,
+  };
 
   return {
     key: `${promptPrefix(worker)}${prompt.id}`,
     title: `${title} is waiting on permission`,
     detail: `Wants ${prompt.resources.length === 0 ? prompt.action : `${prompt.action}: ${prompt.resources.join(", ")}`}, in ${prompt.directory} on ${worker}`,
-    session: {
-      worker,
-      session: prompt.session,
-      directory: prompt.directory,
-      title,
-    },
+    url: Domain.sessionLink(session),
+    session,
   };
 };
 
@@ -6333,7 +6339,6 @@ export class Store extends Context.Service<
             {
               ...entry,
               kind: "needs",
-              url: null,
               job: null,
               run: heal?.id ?? null,
               routine: false,

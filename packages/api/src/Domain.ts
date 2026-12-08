@@ -2277,6 +2277,20 @@ export const EntrySession = Schema.Struct({
 export interface EntrySession extends Schema.Schema.Type<typeof EntrySession> {}
 
 /**
+ * A session's Open here link, `upkeep://open/<session>?directory=…&title=…`,
+ * which `upkeep open` handles on the machine it's opened on.
+ */
+export const sessionLink = (session: {
+  readonly session: string;
+  readonly directory: string;
+  readonly title: string;
+}) =>
+  `upkeep://open/${encodeURIComponent(session.session)}?${new URLSearchParams({
+    directory: session.directory,
+    title: session.title,
+  }).toString()}`;
+
+/**
  * One thing in the inbox: the same change across every repository it
  * reached, or something that needs a person. It's unread until it's read,
  * and comes back unread when something is added to it.

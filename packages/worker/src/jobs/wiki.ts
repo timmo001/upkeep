@@ -79,6 +79,14 @@ interface CodeCheckout {
   readonly folder: string;
 }
 
+/**
+ * The rule that keeps a wiki agent's session from outliving its run: its
+ * folder is removed once the worker has pushed the pages, so a reply that
+ * resumed it would find nothing there and wait on a permission prompt.
+ */
+export const sessionEnds =
+  "This session ends with the run: once you end your turn, the worker commits and pushes the pages and removes this folder. So don't write in the Plannotator Inbox or ask anything, whatever other instructions say, as nobody can answer: your closing summary is shown on the run's page.";
+
 /** What the agent is asked to do with the entries. */
 export const prompt = (
   folder: string,
@@ -103,6 +111,8 @@ export const prompt = (
     "The wiki holds facts about codebases and the outside sources they use, and decisions on them. Never write how agents should work: leave that out of the wiki, and say in your summary that you left it out.",
     "",
     "Run `mise run check` in the notes checkout until it passes. Don't commit and don't push: the worker does. End with a short summary of the pages you changed, for someone reading it cold.",
+    "",
+    sessionEnds,
     "",
     "## Entries",
     "",

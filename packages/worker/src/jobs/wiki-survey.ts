@@ -31,6 +31,7 @@ import {
   agentSettings,
   commitWiki,
   indexPages,
+  sessionEnds,
   type WikiSettings,
 } from "./wiki";
 import { type Options, push, sideBySide, work } from "./worktree-agent";
@@ -82,6 +83,8 @@ export const prompt = (
     `Set the repository page's \`checked\` to today and \`surveyed\` to the commit you read, keep \`index.md\` in step with every page you add, and append a \`survey\` entry to \`log.md\`. Edit nothing outside \`${folder}/\` and nothing in the surveyed checkout.`,
     "",
     `Run \`mise run check\` in the notes checkout until it passes. Don't commit and don't push: the worker does. You have ${minutes} minutes. End with a short summary of the pages you wrote and the gaps you left, for someone reading it cold.`,
+    "",
+    sessionEnds,
   ].join("\n");
 
 /** How many times the agent is sent back to finish a survey. */
