@@ -33,6 +33,10 @@ const Threads = Schema.fromJsonString(
   }),
 );
 
+/** Whether the item is an agent waiting on a permission prompt. */
+const isPrompt = (item: Domain.NeedsThread) =>
+  item.key.startsWith("needs:permission:");
+
 /** The item as the agent reads it, with what settles it. */
 const brief = (item: Domain.NeedsThread) => {
   const { entry } = item;
@@ -47,13 +51,29 @@ const brief = (item: Domain.NeedsThread) => {
     `- First raised ${new Date(entry.firstAt).toISOString()}, last ${new Date(entry.lastAt).toISOString()}${entry.count > 1 ? `, ${entry.count} times` : ""}`,
     ...(entry.session === null
       ? []
-      : [
-          item.key.startsWith("needs:permission:")
-            ? `- An agent is waiting on a permission prompt in session ${entry.session.session}, in ${entry.session.directory} on ${entry.session.worker}. It can't write to them itself. Only ${entry.session.worker}'s OpenCode can answer it, since the session is still running there. Its Open here link, ${link(entry.session)}, opens it there from any machine whose Herdr lists the machine ${entry.session.worker} runs on, in that machine's Herdr; on that machine itself, \`opencode2 --session ${entry.session.session}\` does too.`
-            : `- The agent that left it worked in session ${entry.session.session}, in ${entry.session.directory} on ${entry.session.worker}. They can open it with ${link(entry.session)}.`,
-        ]),
+      : isPrompt(item)
+        ? [
+            `- An agent is waiting on a permission prompt in session ${entry.session.session}, in ${entry.session.directory} on ${entry.session.worker}. You can't answer it yourself: only ${entry.session.worker}'s OpenCode can, since the session is still running there.`,
+            `- Open here link: ${link(entry.session)} (opens the session from any machine whose Herdr lists the machine ${entry.session.worker} runs on, in that machine's Herdr)`,
+            `- On ${entry.session.worker} itself: \`opencode2 --session ${entry.session.session}\``,
+          ]
+        : [
+            `- The agent that left it worked in session ${entry.session.session}, in ${entry.session.directory} on ${entry.session.worker}. They can open it with ${link(entry.session)}.`,
+          ]),
   ].join("\n");
 };
+
+/**
+ * How a permission prompt's message opens: with the way to answer it, so
+ * nothing waits on a reply first, and one question after it.
+ */
+const prompting = (item: Domain.NeedsThread) =>
+  isPrompt(item)
+    ? [
+        "This item is a permission prompt, which only the person can answer. Open your message with the Open here link and the `opencode2 --session` command from the item below, each as a plain line of its own they can click or copy, before the context. Don't ask whether to dismiss it or look at it first.",
+        "Then ask one question only: whether to dismiss the item once they've answered the prompt themselves, or leave it. Upkeep dismisses it by itself once the prompt is answered or gone, so there's nothing to run when they choose to dismiss it. Don't use `upkeep dismiss` for it: a run it links is the one its agent works for, which answering the prompt doesn't settle.",
+      ]
+    : [];
 
 /**
  * How a question reads, as the `interview` skill writes one: what each choice
@@ -76,6 +96,7 @@ const openPrompt = (item: Domain.NeedsThread) =>
     "Load the `plannotator` and `interview` skills. Open the way `interview` says: they read it cold, away from the terminal, so say that Upkeep raised it and why, what happened, where it stands and what they can do.",
     `First list this project's threads (read_thread with no id and asked_by "anyone") for one about the same work, such as one the agent that left it already opened. If there is one, reply in it with that context instead of opening another. Otherwise start a new thread once you've read what happened. ${threadName} Upkeep's own title for the item, below, often doesn't say enough on its own.`,
     "Ask one decision at a time, then end your turn. Upkeep resumes this session when they answer.",
+    ...prompting(item),
     asking,
     settling,
     "",
@@ -97,6 +118,7 @@ const backPrompt = (item: Domain.NeedsThread) =>
   [
     "The item this session settled with the person has come back, so Upkeep resumed you.",
     "Load the `plannotator` skill and post in the same thread, which Upkeep has archived: say it's back, what's new since, and what they can do, asking as before. Then end your turn.",
+    ...prompting(item),
     asking,
     settling,
     "",
