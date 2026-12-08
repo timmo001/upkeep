@@ -1891,6 +1891,15 @@ const WorkHandlers = HttpApiBuilder.group(
           yield* store.settleWikiEntries(params.id, payload);
         }).pipe(Effect.catchTag("StoreError", Effect.die));
       }),
+
+          // A run files a batch at a time, so the rest get a run of their own
+          if ((yield* store.wikiEntriesWaiting()) > 0)
+            yield* store.queueRun({
+              job: Catalogue.wiki.id,
+              trigger: "manual",
+              release: null,
+              command: null,
+            });
       putWikiPages: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
 

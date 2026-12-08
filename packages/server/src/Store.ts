@@ -1993,6 +1993,15 @@ const decodeWikiEntries = Schema.decodeUnknownEffect(
       ...Domain.WikiEntry.fields,
       links: Schema.fromJsonString(Schema.Array(Schema.String)),
       repos: Schema.fromJsonString(Schema.Array(Domain.RepoName)),
+/** The most entries one wiki run files. */
+const wikiClaimCount = 30;
+
+/**
+ * How many characters of entries one wiki run files, well under the 128 KiB
+ * Linux allows one argument, leaving room for the prompt around them.
+ */
+const wikiClaimBudget = 60_000;
+
     }),
   ),
 );
@@ -2739,9 +2748,9 @@ export class Store extends Context.Service<
     /** The latest 200 entries for the wiki, newest first. */
     wikiEntries(): Effect.Effect<ReadonlyArray<Domain.WikiEntry>, StoreError>;
     /**
-     * Hand the run every queued entry, oldest first, marking each `filing`
-     * for it. An entry a run that's no longer running was filing comes back
-     * too, so a lost run loses nothing.
+     * Hand the run the oldest queued entries, as many as fit one agent's
+     * prompt, marking each `filing` for it. An entry a run that's no longer
+     * running was filing comes back too, so a lost run loses nothing.
      */
     claimWikiEntries(
       run: string,
@@ -2756,6 +2765,8 @@ export class Store extends Context.Service<
         readonly note: string | null;
       },
     ): Effect.Effect<void, StoreError>;
+    /** How many entries wait to be filed, including those a lost run held. */
+    wikiEntriesWaiting(): Effect.Effect<number, StoreError>;
     /** Replace the wiki's pages, and their search index, with these. */
     putWikiPages(
       pages: ReadonlyArray<Omit<Domain.WikiPage, "at">>,
@@ -5542,18 +5553,47 @@ export class Store extends Context.Service<
     const claimWikiEntries = Effect.fn("Store.claimWikiEntries")(function* (
       run: string,
     ) {
-      // One statement, so two runs claiming at once never share an entry
+      // As many of the oldest as fit one agent's prompt, which goes to
+      // OpenCode as one argument that Linux caps at 128 KiB; the rest wait
+      // for the next run
+      const waiting = yield* sql<{ id: string; size: number }>`
+        SELECT id,
+          length(about) + length(text) + length(links) + length(repos)
+            + coalesce(length(instructions), 0) AS size
+        FROM wiki_entries WHERE ${waitingWikiEntry}
+        ORDER BY at, id
+        LIMIT ${wikiClaimCount}
+      `;
+
+      const ids: Array<string> = [];
+      let total = 0;
+
+      for (const entry of waiting) {
+        if (ids.length > 0 && total + entry.size > wikiClaimBudget) break;
+
+        ids.push(entry.id);
+        total += entry.size;
+      }
+
+      if (ids.length === 0) return [];
+
+      // Still waiting, so two runs claiming at once never share an entry
       yield* sql`
         UPDATE wiki_entries SET state = 'filing', filing_run = ${run}
-        WHERE state = 'queued'
-          OR (
-            state = 'filing'
-            AND NOT EXISTS (
-              SELECT 1 FROM runs
-              WHERE runs.id = wiki_entries.filing_run AND runs.state = 'running'
-            )
-          )
+        WHERE ${sql.in("id", ids)} AND ${waitingWikiEntry}
       `;
+    // An entry waiting to be filed: queued, or held by a run that's gone
+    const waitingWikiEntry = sql`(
+      state = 'queued'
+      OR (
+        state = 'filing'
+        AND NOT EXISTS (
+          SELECT 1 FROM runs
+          WHERE runs.id = wiki_entries.filing_run AND runs.state = 'running'
+        )
+      )
+    )`;
+
 
       return yield* selectWikiEntries(
         sql`state = 'filing' AND filing_run = ${run}`,
@@ -5576,6 +5616,17 @@ export class Store extends Context.Service<
         UPDATE wiki_entries SET
           state = ${settled.state},
           commit_sha = ${settled.commit},
+    const wikiEntriesWaiting = Effect.fn("Store.wikiEntriesWaiting")(
+      function* () {
+        const [row] = yield* sql<{ count: number }>`
+          SELECT count(*) AS count FROM wiki_entries WHERE ${waitingWikiEntry}
+        `;
+
+        return row?.count ?? 0;
+      },
+      Effect.mapError(storeError),
+    );
+
           note = ${settled.note}
         WHERE filing_run = ${run} AND state = 'filing'
           AND ${sql.in("id", settled.ids)}
@@ -7647,6 +7698,7 @@ export class Store extends Context.Service<
       updateProposal: announce(touches("inbox"), updateProposal),
       recordContext: announce(touches("attention"), recordContext),
       cancel: announce(touchesRun("runs"), cancel),
+      wikiEntriesWaiting,
       settleRemovedJobs: announce(
         ({ result }: { readonly result: ReadonlyArray<string> }) =>
           result.length === 0

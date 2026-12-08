@@ -322,6 +322,13 @@ export const wiki = Effect.fnUntraced(function* () {
       const subject = `wiki: file ${titled(entries)}`;
       const commit = yield* commitWiki(base, folder, subject, notes.options);
 
+      // An agent that stopped, such as one that never started, and changed
+      // nothing didn't file them, whatever the pages already said
+      if (commit === null && stopped !== null)
+        return yield* new AgentFailed({
+          message: stopped.split("\n")[0] ?? stopped,
+        });
+
       if (commit !== null) {
         yield* push(settings.repo, notes.branch, notes.options);
         yield* pushed(settings.repo, commit, subject);

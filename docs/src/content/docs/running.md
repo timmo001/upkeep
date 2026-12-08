@@ -2662,11 +2662,15 @@ Any agent session sends an entry with the `wiki_add` operation, through the
 MCP server or the OpenCode plugin: what it learned about a repository or a
 source, the links it learned it from, the repositories it touches, and
 optionally instructions, a head start for the filing agent. Sending one
-queues a run of the `wiki` job. The run takes every entry waiting and checks
-out the tracked repositories they name, up to four, beside the notes, so its
+queues a run of the `wiki` job. The run takes the oldest entries waiting, as
+many as fit one agent's prompt (up to 30, or about 60,000 characters), and
+another run follows for the rest. It checks out the tracked repositories
+they name, up to four, beside the notes, so its
 agent checks each entry against the code and fills the gaps near it while
 it's there. It folds them into the pages as the README says, runs the notes'
-`mise run check`, then commits once and pushes. `wiki_entries` shows each entry as `queued`,
+`mise run check`, then commits once and pushes. A run whose agent stopped
+without changing anything fails its entries with why, rather than calling
+them filed. `wiki_entries` shows each entry as `queued`,
 `filing`, `filed` with its commit, or `failed` with why. An entry a lost run
 was filing goes back to the next run, and a run on a worker with no `wiki`
 settings is skipped.

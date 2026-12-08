@@ -1506,6 +1506,36 @@ test("a run that held a skill change stops needing you once it lands", () =>
     }),
   ));
 
+test("a wiki run claims the oldest entries that fit one prompt, leaving the rest waiting", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      yield* store.queueRun({
+        job: "wiki",
+        trigger: "manual",
+        release: null,
+        command: null,
+      });
+
+      const id = Option.getOrThrow(yield* store.claim(["wiki"], "desktop")).id;
+
+      // Ten entries of about 7,500 characters: seven fit the 60,000 budget
+      for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+        yield* store.addWikiEntry({
+          about: `Source ${n}`,
+          text: "x".repeat(7500),
+        });
+
+      const claimed = yield* store.claimWikiEntries(id);
+
+      expect(claimed.map((entry) => entry.about)).toEqual(
+        [1, 2, 3, 4, 5, 6, 7].map((n) => `Source ${n}`),
+      );
+      expect(yield* store.wikiEntriesWaiting()).toBe(3);
+    }),
+  ));
+
 test("a wiki entry is filed by one run, and one a lost run held comes back", () =>
   run(
     Effect.gen(function* () {
