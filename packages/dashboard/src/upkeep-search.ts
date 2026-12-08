@@ -3,8 +3,9 @@
  * dashboard. A jump button shows the page you're on, with a chip when
  * anything needs you, and opens groundwork's command menu on it or on Cmd+K
  * or Ctrl+K. The menu finds every page and the things in them, as `search.ts`
- * lists and weights them, with a chip for each kind to narrow it to one,
- * remembers what's picked, and offers the places a pasted GitHub link has.
+ * lists and weights them, with a chip for each kind to narrow it to one, and
+ * offers the places a pasted GitHub link has. It keeps no history of what's
+ * picked, so pages stay in their own order rather than moving about.
  */
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-command-button.ts";
@@ -273,7 +274,6 @@ export class UpkeepSearch extends LitElement {
       >
       <gw-command-menu
         id="search"
-        history-key="upkeep"
         label="Go to"
         placeholder="Search pages, repositories, jobs, pull requests…"
         value=${`go:${here.href}`}
