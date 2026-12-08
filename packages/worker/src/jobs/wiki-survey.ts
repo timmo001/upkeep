@@ -3,11 +3,13 @@
  * docstrings, commits and pull requests, and writes what it found into the
  * wiki: the repository's page and topic pages under it, and a page for each
  * source it's built on, with a gap marked for everything it couldn't find.
- * The `wiki` job then fills those gaps as entries come in. It runs in the
+ * An agent that stops early, or leaves the notes' checks failing, is sent
+ * back to its session to finish while its time lasts. The `wiki` job then
+ * fills those gaps as entries come in. It runs in the
  * wiki's lane, as the wiki's other writer, one repository at a time.
  */
 import { Catalogue } from "@upkeep/api";
-import { Effect, Path } from "effect";
+import { Clock, Effect, Path } from "effect";
 import { reason } from "../Failure";
 import {
   session as keepSession,
@@ -28,7 +30,7 @@ import {
   indexPages,
   type WikiSettings,
 } from "./wiki";
-import { defaultBranch, push, work } from "./worktree-agent";
+import { defaultBranch, type Options, push, work } from "./worktree-agent";
 
 /** What the agent is asked to do with the repository. */
 export const prompt = (
@@ -56,6 +58,43 @@ export const prompt = (
     `Set the repository page's \`checked\` to today and \`surveyed\` to the commit you read, keep \`index.md\` in step with every page you add, and append a \`survey\` entry to \`log.md\`. Edit nothing outside \`${folder}/\` and nothing in the surveyed checkout.`,
     "",
     `Run \`mise run check\` in the notes checkout until it passes. Don't commit and don't push: the worker does. You have ${minutes} minutes. End with a short summary of the pages you wrote and the gaps you left, for someone reading it cold.`,
+  ].join("\n");
+
+/** How many times the agent is sent back to finish a survey. */
+const followUps = 3;
+
+/** Why the notes' checks fail, or null when they pass. */
+const checkFailure = (options: Options) =>
+  run("mise", ["run", "check"], options).pipe(
+    Effect.as(null),
+    Effect.catch((error) =>
+      Effect.succeed(error instanceof Error ? error.message : String(error)),
+    ),
+  );
+
+/** What the agent is told when it's sent back to finish. */
+export const followUp = (
+  wiki: string,
+  stopped: string | null,
+  failing: string | null,
+  minutes: number,
+) =>
+  [
+    stopped === null
+      ? "Your survey isn't finished yet."
+      : `Your survey stopped before it finished (${stopped.split("\n")[0] ?? ""}). The pages you wrote are still here.`,
+    ...(failing === null
+      ? []
+      : [
+          "",
+          `\`mise run check\` in the notes checkout fails:`,
+          "",
+          "```text",
+          failing,
+          "```",
+        ]),
+    "",
+    `Carry on where you left off: finish the pages, keep \`${wiki}/index.md\` in step with every page you added, append the \`survey\` entry to \`${wiki}/log.md\` if it isn't there, and run \`mise run check\` in the notes checkout until it passes. Don't commit and don't push. You have ${minutes} minutes. End with the short summary of the pages you wrote and the gaps you left.`,
   ].join("\n");
 
 /** Survey one repository into the wiki, returning the commit it pushed or null. */
@@ -111,26 +150,54 @@ const survey = Effect.fnUntraced(function* (
     );
     yield* keepSession(session, where);
 
-    yield* work(
+    const started = yield* Clock.currentTimeMillis;
+    const title = `Wiki survey: ${repo}`;
+    const wiki = path.join(path.relative(where, notes.directory), folder);
+
+    let stopped = yield* work(
       setup.opencode,
       session,
-      `Wiki survey: ${repo}`,
-      prompt(
-        repo,
-        path.relative(where, code.directory),
-        path.join(path.relative(where, notes.directory), folder),
-        minutes,
-      ),
+      title,
+      prompt(repo, path.relative(where, code.directory), wiki, minutes),
       minutes,
       options,
     );
+
+    yield* run("mise", ["install", "--quiet"], notes.options);
+
+    // A survey is long, so a dropped connection or a failing check sends the
+    // agent back to its own session to finish, while its time lasts, rather
+    // than throwing away the pages it wrote
+    for (let turn = 0; turn < followUps; turn++) {
+      const failing = yield* checkFailure(notes.options);
+
+      if (failing === null && stopped === null) break;
+
+      const left = Math.floor(
+        minutes - ((yield* Clock.currentTimeMillis) - started) / 60_000,
+      );
+
+      if (left < 3) break;
+
+      yield* RunLog.info(
+        `${repo}: sending the agent back to finish, with ${left} minutes left`,
+      );
+
+      stopped = yield* work(
+        setup.opencode,
+        session,
+        title,
+        followUp(wiki, stopped, failing, left),
+        left,
+        options,
+      );
+    }
 
     const said = yield* lastWords(setup.opencode, session, options).pipe(
       Effect.orElseSucceed(() => null),
     );
 
     // The notes' own checks, the wiki's format among them
-    yield* run("mise", ["install", "--quiet"], notes.options);
     yield* run("mise", ["run", "check"], notes.options);
 
     const subject = `wiki: survey ${repo}`;
