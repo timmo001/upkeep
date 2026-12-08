@@ -780,6 +780,48 @@ test("a run asked for by hand is taken before older ones", () =>
     }),
   ));
 
+test("a run waits while the same job runs for the same repository, but not another's", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const survey = (repo: string) =>
+        store.queueRun({
+          job: "wiki-survey",
+          trigger: "manual",
+          release: null,
+          repo,
+          command: { kind: "wiki-survey", repo },
+        });
+
+      const first = yield* survey("timmo001/a");
+
+      yield* store.claim(["wiki-survey"], "desktop");
+
+      yield* survey("timmo001/b");
+
+      // queueRun only folds into a waiting run, so this one waits behind the first
+      const again = yield* survey("timmo001/a");
+
+      expect(again.id).not.toBe(first.id);
+
+      const next = Option.getOrThrow(
+        yield* store.claim(["wiki-survey"], "desktop"),
+      );
+
+      expect(next.repo).toBe("timmo001/b");
+      expect(Option.isNone(yield* store.claim(["wiki-survey"], "laptop"))).toBe(
+        true,
+      );
+
+      yield* store.finish(first.id, "desktop", "succeeded", null);
+
+      expect(
+        Option.getOrThrow(yield* store.claim(["wiki-survey"], "laptop")).id,
+      ).toBe(again.id);
+    }),
+  ));
+
 test("a command for one worker waits for that one", () =>
   run(
     Effect.gen(function* () {
@@ -1520,7 +1562,7 @@ test("a wiki run claims the oldest entries that fit one prompt, leaving the rest
 
       const id = Option.getOrThrow(yield* store.claim(["wiki"], "desktop")).id;
 
-      // Ten entries of about 7,500 characters: seven fit the 60,000 budget
+      // Ten entries of about 7,500 characters: three fit the 30,000 budget
       for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
         yield* store.addWikiEntry({
           about: `Source ${n}`,
@@ -1530,9 +1572,9 @@ test("a wiki run claims the oldest entries that fit one prompt, leaving the rest
       const claimed = yield* store.claimWikiEntries(id);
 
       expect(claimed.map((entry) => entry.about)).toEqual(
-        [1, 2, 3, 4, 5, 6, 7].map((n) => `Source ${n}`),
+        [1, 2, 3].map((n) => `Source ${n}`),
       );
-      expect(yield* store.wikiEntriesWaiting()).toBe(3);
+      expect(yield* store.wikiEntriesWaiting()).toBe(7);
     }),
   ));
 
@@ -1563,7 +1605,6 @@ test("a wiki entry is filed by one run, and one a lost run held comes back", () 
       });
 
       const first = yield* claimed();
-      const second = yield* claimed();
 
       // The filing run gets the entry's head start with it
       expect(
@@ -1572,8 +1613,16 @@ test("a wiki entry is filed by one run, and one a lost run held comes back", () 
           entry.instructions,
         ]),
       ).toEqual([["WCAG 2.2", "Start with the dashboard's buttons"]]);
-      // The first run is still filing it
-      expect(yield* store.claimWikiEntries(second)).toEqual([]);
+
+      // Another run waits for the first rather than filing beside it
+      yield* store.queueRun({
+        job: "wiki",
+        trigger: "manual",
+        release: null,
+        command: null,
+      });
+
+      expect(Option.isNone(yield* store.claim(["wiki"], "laptop"))).toBe(true);
 
       yield* store.settleWikiEntries(first, {
         ids: (yield* store.wikiEntries()).map((entry) => entry.id),
@@ -1581,8 +1630,11 @@ test("a wiki entry is filed by one run, and one a lost run held comes back", () 
         commit: "abc",
         note: null,
       });
+      yield* store.finish(first, "desktop", "succeeded", null);
 
       expect(yield* states).toEqual([["WCAG 2.2", "filed", "abc"]]);
+
+      const second = yield* claimed();
 
       yield* store.addWikiEntry({ about: "Material 3", text: "Motion" });
       yield* store.claimWikiEntries(second);

@@ -1993,14 +1993,27 @@ const decodeSkillChanges = Schema.decodeUnknownEffect(
   ),
 );
 
-/** The most entries one wiki run files. */
-const wikiClaimCount = 30;
+/**
+ * The jobs whose runs go side by side by design, each finding its own work
+ * once it starts, such as a Shepherd fix taking a pull request, so two alike
+ * aren't the same work twice.
+ */
+const parallelJobs = Catalogue.jobs
+  .filter((job) => ["heal", "agent", "command"].includes(job.lane))
+  .map((job) => job.id);
+
+/**
+ * The most entries one wiki run files. Each needs its pages and code read, so
+ * a bigger batch outgrows the agent's context, which compacts and loses the
+ * entries it read first.
+ */
+const wikiClaimCount = 10;
 
 /**
  * How many characters of entries one wiki run files, well under the 128 KiB
- * Linux allows one argument, leaving room for the prompt around them.
+ * Linux allows one argument and the agent's context.
  */
-const wikiClaimBudget = 60_000;
+const wikiClaimBudget = 30_000;
 
 const decodeWikiEntries = Schema.decodeUnknownEffect(
   Schema.Array(
@@ -3726,6 +3739,18 @@ export class Store extends Context.Service<
             WHERE state = 'queued' AND ${sql.in("job", jobs)}
               AND (trigger = 'manual'
                 OR job NOT IN (SELECT job FROM paused))
+              -- Never the same work twice at once: a run of a job for the
+              -- same repository, release and command as one running waits
+              -- for it, so lanes running several at a time, and workers,
+              -- don't double up
+              AND (${sql.in("job", parallelJobs)} OR NOT EXISTS (
+                SELECT 1 FROM runs AS going
+                WHERE going.state = 'running' AND going.job = runs.job
+                  AND going.scope_repo IS runs.scope_repo
+                  AND going.release_repo IS runs.release_repo
+                  AND going.release_tag IS runs.release_tag
+                  AND going.command IS runs.command
+              ))
               -- A command for one worker waits for that one
               AND coalesce(json_extract(command, '$.worker'), ${worker})
                 = ${worker}

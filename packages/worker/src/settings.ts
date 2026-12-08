@@ -547,6 +547,20 @@ export const Settings = Schema.Struct({
       ),
     }),
   ),
+  /**
+   * How many runs a lane takes at once on this worker, for the lanes whose
+   * runs can go side by side: `quick` and `checks` 2 by default, and `survey`
+   * 3. The server never runs the same job for the same repository twice at
+   * once, so the extra ones take other jobs or repositories. Heals follow
+   * `heal.sessions`, and the rest run one at a time.
+   */
+  lanes: Schema.optionalKey(
+    Schema.Struct({
+      quick: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+      checks: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+      survey: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+    }),
+  ),
   skills: Schema.optionalKey(
     Schema.Struct({
       /**

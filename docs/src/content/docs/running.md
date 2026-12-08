@@ -353,18 +353,35 @@ loop. A run that ends while the server is restarting keeps trying to report
 how it ended for about a minute, so it isn't left running until it's lost. A
 worker reads GitHub through `gh`, logged in as whoever runs it.
 
-A worker runs jobs in eight lanes at once, one run per lane, so a long job
-doesn't hold up the others: heals in one, the agents (`change`, `skill-change`,
-`source-review`, `proposal` and `branch-drift`) in another, the quick jobs that
-read APIs or ask an agent for a few lines (such as `releases`, `watch`, `labels`,
+A worker runs jobs in nine lanes at once, so a long job doesn't hold up the
+others: heals in one, the agents (`change`, `skill-change`, `source-review`,
+`proposal` and `branch-drift`) in another, the quick jobs that read APIs or ask
+an agent for a few lines (such as `releases`, `watch`, `labels`,
 `notifications` and `sources`) in a third, the jobs that clone and push to
 repositories in a fourth, where they take turns, the jobs that only read
 repositories or run their checks (`unreleased`, `ci` and `drift-review`) in a
 fifth, so they don't wait behind a long push, what the dashboard asks for, such
 as starting an agent, in a sixth, the [machine jobs](#machines) that keep the
-worker's own machine current in a seventh, and `wiki` and `wiki-survey` in the
-last, which writes the wiki one run at a time. The command lane is held the same
-way, so a click is picked up straight away.
+worker's own machine current in a seventh, `wiki`, which files what's sent into
+the wiki one run at a time, in an eighth, and `wiki-survey` in the last, so
+filing never waits behind an hour-long survey. The command lane is held the
+same way, so a click is picked up straight away.
+
+Most lanes take one run at a time. The quick and checks lanes take two and the
+survey lane three, so CI doesn't wait behind a drift review, Shepherd doesn't
+wait behind Attention, and surveys of different repositories go together;
+heals take `heal.sessions`. Set them in the worker's settings:
+
+```json
+{
+  "lanes": { "quick": 2, "checks": 2, "survey": 3 }
+}
+```
+
+Whatever the lanes allow, the server never runs a job twice at once for the
+same repository, release and command, so a second run of it waits for the
+first. Heals, the agents and the command lane are the exception, as each of
+their runs finds its own work once it starts.
 
 A run in the agent lane, or one asking an agent to ask you in the Inbox from
 the command lane, frees its lane once its agent is going. The rest of the run,
@@ -2633,7 +2650,11 @@ format:
 `path` is `wiki` by default, `agent` the first of `heal.agents`,
 `sessionMinutes` 20 and `surveyMinutes` 45.
 
-Two jobs write it, one run at a time in the wiki's lane. The `wiki-survey` job
+Two jobs write it, each in a lane of its own: filing one run at a time, and
+surveys several at once, each of a different repository. A run whose push
+finds another got there first rebases its pages onto theirs. `log.md` keeps
+both runs' lines, and any other conflict, or checks that fail once both are
+together, goes back to its agent to settle, keeping what both wrote. The `wiki-survey` job
 reads one repository whole: its README, `AGENTS.md` and docs, its manifests
 and CI, its code with its header comments and docstrings, and its commits,
 merged pull requests and open issues. Its agent writes the repository's page
@@ -2666,8 +2687,8 @@ MCP server or the OpenCode plugin: what it learned about a repository or a
 source, the links it learned it from, the repositories it touches, and
 optionally instructions, a head start for the filing agent. Sending one
 queues a run of the `wiki` job. The run takes the oldest entries waiting, as
-many as fit one agent's prompt (up to 30, or about 60,000 characters), and
-another run follows for the rest. It checks out the tracked repositories
+many as one agent can file without its context filling up (up to 10, or about
+30,000 characters), and another run follows for the rest. It checks out the tracked repositories
 they name, up to four, beside the notes, so its
 agent checks each entry against the code and fills the gaps near it while
 it's there. It folds them into the pages as the README says, runs the notes'

@@ -576,7 +576,8 @@ export class UpkeepRun extends LitElement {
 
   /**
    * What a queued run waits behind: the runs going in its lane, and how many
-   * queued before it there. Each worker runs one run per lane at a time.
+   * queued before it there. Each worker runs one run per lane at a time, or
+   * as many as its settings give the lane.
    */
   #waiting(current: Domain.Run) {
     if (current.state !== "queued") return null;

@@ -933,13 +933,24 @@ export const work = Effect.fn("Worker.work")(function* (
   );
 
   // Heals run side by side, as many as the settings allow, so a drift review
-  // handed off for several repositories isn't worked through one at a time
-  const healSessions = yield* Settings.load().pipe(
-    Effect.map((settings) => settings.heal?.sessions ?? 3),
-    Effect.orElseSucceed(() => 3),
-  );
-
-  const copies = (name: Domain.Lane) => (name === "heal" ? healSessions : 1);
+  // handed off for several repositories isn't worked through one at a time.
+  // So do quick jobs, checks and surveys, so CI doesn't wait behind a drift
+  // review or Shepherd behind Attention, and surveys of different
+  // repositories go together. The server keeps two copies off the same work.
+  const copies = (name: Domain.Lane) => {
+    switch (name) {
+      case "heal":
+        return loaded.heal?.sessions ?? 3;
+      case "quick":
+        return loaded.lanes?.quick ?? 2;
+      case "checks":
+        return loaded.lanes?.checks ?? 2;
+      case "survey":
+        return loaded.lanes?.survey ?? 3;
+      default:
+        return 1;
+    }
+  };
 
   // Telling you what's new that needs you runs beside the lanes, once a minute,
   // and so do following the desktop's Omarchy theme, the permission prompts
