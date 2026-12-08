@@ -3,8 +3,8 @@
  * in, with its latest run (and latest batch, for a job that fans out), a
  * button to run it (unless it runs on releases,
  * which need one given; Change asks what to change and where) and, for a parked job, why and
- * a button to unpark it, and a switch to pause or resume one that starts by
- * itself; then each
+ * a button to unpark it, and a switch to pause one that starts by itself,
+ * asking why, or resume it; then each
  * worker's agents, with their roles, models and what they're for, the notes
  * for agents working on Upkeep, and the store's backups. Each table
  * starts with its groups folded away. The latest runs have their own page.
@@ -18,7 +18,7 @@ import cronstrue from "cronstrue";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement } from "lit";
 import { always, AtomController, registry } from "./AtomController.ts";
-import { phPause, phPlay, phPlayPause } from "./icons.ts";
+import { phPlay, phPlayPause } from "./icons.ts";
 import {
   agentLabel,
   fillWindow,
@@ -33,7 +33,6 @@ import {
   agents,
   jobHref,
   jobs,
-  pauseJob,
   resumeJob,
   runHref,
   runJob,
@@ -47,6 +46,7 @@ import "@timmo001/groundwork-ui/define/gw-table.ts";
 import "./upkeep-backups.ts";
 import "./upkeep-change.ts";
 import "./upkeep-notes.ts";
+import "./upkeep-pause.ts";
 
 /** Each lane's heading: a lane runs one run at a time, so a job waits only behind its own lane. */
 const laneLabels = new Map<string, string>([
@@ -130,15 +130,11 @@ export const jobActions = (job: Domain.JobStatus) => html`
     job.paused === null
       ? onRequest(job)
         ? null
-        : html`<gw-button
+        : html`<upkeep-pause
             size="small"
-            appearance="outlined"
-            variant="neutral"
-            icon=${phPause}
-            title="Stop queueing it until it's resumed"
-            @click=${() => registry.set(pauseJob, job.id)}
-            >Pause</gw-button
-          >`
+            job=${job.id}
+            name=${job.name}
+          ></upkeep-pause>`
       : html`<gw-button
           size="small"
           appearance="outlined"
@@ -203,7 +199,8 @@ export class UpkeepOverview extends LitElement {
                 job.paused === null
                   ? null
                   : html`<div class="muted">
-                      Paused ${time(job.paused.at)} by ${job.paused.by}
+                      Paused ${time(job.paused.at)} by ${job.paused.by}:
+                      ${job.paused.reason}
                     </div>`
               }`,
         ),

@@ -27,7 +27,7 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `retry`           | Write  | Runs a finished run again, a heal as the same heal      |
 | `dismiss`         | Write  | Clears what a run left for a person                     |
 | `unpark`          | Write  | Lets a parked job be queued again                       |
-| `pause`           | Write  | Turns a job off until it's resumed                      |
+| `pause`           | Write  | Turns a job off until it's resumed, saying why          |
 | `resume`          | Write  | Turns a paused job back on                              |
 | `schedules`       | Read   | Lists the schedules on a run's agent session            |
 | `schedule`        | Write  | Pauses, resumes or deletes one of those schedules       |

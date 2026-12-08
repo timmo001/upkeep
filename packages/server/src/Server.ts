@@ -1164,16 +1164,18 @@ const JobsHandlers = HttpApiBuilder.group(
           );
         }
       }),
-      pause: Effect.fn(function* ({ params }) {
+      pause: Effect.fn(function* ({ params, payload }) {
         if (Option.isNone(findJob(params.id))) {
           return yield* new Api.JobNotFound({ id: params.id });
         }
 
         const admin = yield* Api.CurrentAdmin;
 
-        yield* store.pause(params.id, admin.name).pipe(Effect.orDie);
+        yield* store
+          .pause(params.id, admin.name, payload.reason)
+          .pipe(Effect.orDie);
         yield* Effect.logInfo(`Paused ${params.id}`).pipe(
-          Effect.annotateLogs({ admin: admin.name }),
+          Effect.annotateLogs({ admin: admin.name, reason: payload.reason }),
         );
       }),
       resume: Effect.fn(function* ({ params }) {
@@ -1889,8 +1891,6 @@ const WorkHandlers = HttpApiBuilder.group(
         yield* Effect.gen(function* () {
           yield* store.claimed(params.id, worker.name);
           yield* store.settleWikiEntries(params.id, payload);
-        }).pipe(Effect.catchTag("StoreError", Effect.die));
-      }),
 
           // A run files a batch at a time, so the rest get a run of their own
           if ((yield* store.wikiEntriesWaiting()) > 0)
@@ -1900,6 +1900,8 @@ const WorkHandlers = HttpApiBuilder.group(
               release: null,
               command: null,
             });
+        }).pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
       putWikiPages: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
 

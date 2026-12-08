@@ -978,7 +978,13 @@ const jobToggle = (options: {
       function* (input) {
         const client = yield* Client;
 
-        yield* client.jobs[options.name]({ params: { id: input.job } });
+        // Pausing from here is always a person asking for it
+        yield* options.name === "pause"
+          ? client.jobs.pause({
+              params: { id: input.job },
+              payload: { reason: Domain.userRequest },
+            })
+          : client.jobs.resume({ params: { id: input.job } });
         yield* Console.log(options.done(input.job));
       },
       (effect, input) => Effect.provide(effect, adminClient(input.server)),
@@ -988,7 +994,7 @@ const jobToggle = (options: {
 const pause = jobToggle({
   name: "pause",
   description:
-    "Turn a job off without stopping anything: nothing queues it until it's resumed. Pause heal to stop every heal",
+    "Turn a job off without stopping anything, giving User request as the reason: nothing queues it until it's resumed. Pause heal to stop every heal",
   done: (job) => `Paused ${job}; it only runs by hand until it's resumed`,
 });
 

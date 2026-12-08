@@ -1473,6 +1473,12 @@ const migrationSteps = {
 
     yield* sql`ALTER TABLE wiki_entries ADD COLUMN instructions TEXT`;
   }),
+  // Why a job was paused, which the jobs paused before had no way to say
+  "0082_pause_reasons": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE paused ADD COLUMN reason TEXT NOT NULL DEFAULT 'User request'`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1987,12 +1993,6 @@ const decodeSkillChanges = Schema.decodeUnknownEffect(
   ),
 );
 
-const decodeWikiEntries = Schema.decodeUnknownEffect(
-  Schema.Array(
-    Schema.Struct({
-      ...Domain.WikiEntry.fields,
-      links: Schema.fromJsonString(Schema.Array(Schema.String)),
-      repos: Schema.fromJsonString(Schema.Array(Domain.RepoName)),
 /** The most entries one wiki run files. */
 const wikiClaimCount = 30;
 
@@ -2002,6 +2002,12 @@ const wikiClaimCount = 30;
  */
 const wikiClaimBudget = 60_000;
 
+const decodeWikiEntries = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      ...Domain.WikiEntry.fields,
+      links: Schema.fromJsonString(Schema.Array(Schema.String)),
+      repos: Schema.fromJsonString(Schema.Array(Domain.RepoName)),
     }),
   ),
 );
@@ -2514,8 +2520,12 @@ export class Store extends Context.Service<
     stopWaiting(job: string, repo: string): Effect.Effect<boolean, StoreError>;
     /** Every waiting heal, oldest first. */
     waiting(): Effect.Effect<ReadonlyArray<Waiting>, StoreError>;
-    /** Pause a job, keeping when and by whom when it's already paused. */
-    pause(job: string, by: string): Effect.Effect<void, StoreError>;
+    /** Pause a job, keeping when, by whom and why when it's already paused. */
+    pause(
+      job: string,
+      by: string,
+      reason: string,
+    ): Effect.Effect<void, StoreError>;
     /** Resume a paused job, returning whether it was paused. */
     resume(job: string): Effect.Effect<boolean, StoreError>;
     /** The paused jobs, by job ID. */
@@ -2755,6 +2765,8 @@ export class Store extends Context.Service<
     claimWikiEntries(
       run: string,
     ): Effect.Effect<ReadonlyArray<Domain.WikiEntry>, StoreError>;
+    /** How many entries wait to be filed, including those a lost run held. */
+    wikiEntriesWaiting(): Effect.Effect<number, StoreError>;
     /** Settle the run's entries as filed in a commit, or failed and why. */
     settleWikiEntries(
       run: string,
@@ -2765,8 +2777,6 @@ export class Store extends Context.Service<
         readonly note: string | null;
       },
     ): Effect.Effect<void, StoreError>;
-    /** How many entries wait to be filed, including those a lost run held. */
-    wikiEntriesWaiting(): Effect.Effect<number, StoreError>;
     /** Replace the wiki's pages, and their search index, with these. */
     putWikiPages(
       pages: ReadonlyArray<Omit<Domain.WikiPage, "at">>,
@@ -4254,12 +4264,17 @@ export class Store extends Context.Service<
       `.pipe(Effect.flatMap(decodeWaiting));
     }, Effect.mapError(storeError));
 
-    const pause = Effect.fn("Store.pause")(function* (job: string, by: string) {
+    const pause = Effect.fn("Store.pause")(function* (
+      job: string,
+      by: string,
+      reason: string,
+    ) {
       yield* sql`
         INSERT INTO paused ${sql.insert({
           job,
           pausedAt: yield* Clock.currentTimeMillis,
           pausedBy: by,
+          reason,
         })}
         ON CONFLICT (job) DO NOTHING
       `;
@@ -4275,7 +4290,7 @@ export class Store extends Context.Service<
 
     const paused = Effect.fn("Store.paused")(function* () {
       const rows = yield* sql`
-        SELECT job, paused_at AS at, paused_by AS by FROM paused
+        SELECT job, paused_at AS at, paused_by AS by, reason FROM paused
       `.pipe(Effect.flatMap(decodePaused));
 
       return new Map(
@@ -5550,6 +5565,18 @@ export class Store extends Context.Service<
       return yield* selectWikiEntries(sql`1 = 1`, true);
     }, Effect.mapError(storeError));
 
+    // An entry waiting to be filed: queued, or held by a run that's gone
+    const waitingWikiEntry = sql`(
+      state = 'queued'
+      OR (
+        state = 'filing'
+        AND NOT EXISTS (
+          SELECT 1 FROM runs
+          WHERE runs.id = wiki_entries.filing_run AND runs.state = 'running'
+        )
+      )
+    )`;
+
     const claimWikiEntries = Effect.fn("Store.claimWikiEntries")(function* (
       run: string,
     ) {
@@ -5582,24 +5609,23 @@ export class Store extends Context.Service<
         UPDATE wiki_entries SET state = 'filing', filing_run = ${run}
         WHERE ${sql.in("id", ids)} AND ${waitingWikiEntry}
       `;
-    // An entry waiting to be filed: queued, or held by a run that's gone
-    const waitingWikiEntry = sql`(
-      state = 'queued'
-      OR (
-        state = 'filing'
-        AND NOT EXISTS (
-          SELECT 1 FROM runs
-          WHERE runs.id = wiki_entries.filing_run AND runs.state = 'running'
-        )
-      )
-    )`;
-
 
       return yield* selectWikiEntries(
         sql`state = 'filing' AND filing_run = ${run}`,
         false,
       );
     }, Effect.mapError(storeError));
+
+    const wikiEntriesWaiting = Effect.fn("Store.wikiEntriesWaiting")(
+      function* () {
+        const [row] = yield* sql<{ count: number }>`
+          SELECT count(*) AS count FROM wiki_entries WHERE ${waitingWikiEntry}
+        `;
+
+        return row?.count ?? 0;
+      },
+      Effect.mapError(storeError),
+    );
 
     const settleWikiEntries = Effect.fn("Store.settleWikiEntries")(function* (
       run: string,
@@ -5616,17 +5642,6 @@ export class Store extends Context.Service<
         UPDATE wiki_entries SET
           state = ${settled.state},
           commit_sha = ${settled.commit},
-    const wikiEntriesWaiting = Effect.fn("Store.wikiEntriesWaiting")(
-      function* () {
-        const [row] = yield* sql<{ count: number }>`
-          SELECT count(*) AS count FROM wiki_entries WHERE ${waitingWikiEntry}
-        `;
-
-        return row?.count ?? 0;
-      },
-      Effect.mapError(storeError),
-    );
-
           note = ${settled.note}
         WHERE filing_run = ${run} AND state = 'filing'
           AND ${sql.in("id", settled.ids)}
@@ -7683,6 +7698,7 @@ export class Store extends Context.Service<
       addWikiEntry,
       wikiEntries,
       claimWikiEntries,
+      wikiEntriesWaiting,
       settleWikiEntries,
       putWikiPages,
       wikiPages,
@@ -7698,7 +7714,6 @@ export class Store extends Context.Service<
       updateProposal: announce(touches("inbox"), updateProposal),
       recordContext: announce(touches("attention"), recordContext),
       cancel: announce(touchesRun("runs"), cancel),
-      wikiEntriesWaiting,
       settleRemovedJobs: announce(
         ({ result }: { readonly result: ReadonlyArray<string> }) =>
           result.length === 0

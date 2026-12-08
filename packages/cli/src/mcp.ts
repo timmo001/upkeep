@@ -149,8 +149,11 @@ const Unpark = Tool.make("unpark", {
 
 const Pause = Tool.make("pause", {
   description:
-    "Turn a job off without stopping the server or worker: nothing queues it by schedule, release or heal until it's resumed, though it can still be run by hand. Pause heal to stop every heal.",
-  parameters: Schema.Struct({ job: Domain.JobId }),
+    "Turn a job off without stopping the server or worker: nothing queues it by schedule, release or heal until it's resumed, though it can still be run by hand. Give reason, why it's paused, which shows on the job in the dashboard. Pause heal to stop every heal.",
+  parameters: Schema.Struct({
+    job: Domain.JobId,
+    reason: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
+  }),
   success: Schema.Struct({ job: Domain.JobId }),
   failure: UpkeepError,
   failureMode: "return",
@@ -626,11 +629,14 @@ export const toolsLayer = Tools.toLayer(
               .pipe(Effect.as({ job: input.job })),
           ),
         ),
-      pause: (input: { readonly job: string }) =>
+      pause: (input: { readonly job: string; readonly reason: string }) =>
         onServer(
           Client.use((client) =>
             client.jobs
-              .pause({ params: { id: input.job } })
+              .pause({
+                params: { id: input.job },
+                payload: { reason: input.reason },
+              })
               .pipe(Effect.as({ job: input.job })),
           ),
         ),

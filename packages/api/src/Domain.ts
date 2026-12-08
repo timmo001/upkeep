@@ -680,17 +680,24 @@ export const WaitingHeal = Schema.Struct({
 export interface WaitingHeal extends Schema.Schema.Type<typeof WaitingHeal> {}
 
 /**
- * A job someone turned off: nothing queues it by schedule, release or heal
- * until it's resumed, though it can still be run by hand. Pausing `heal`
- * stops every heal.
+ * A job someone turned off, and why: nothing queues it by schedule, release
+ * or heal until it's resumed, though it can still be run by hand. Pausing
+ * `heal` stops every heal.
  */
 export const Paused = Schema.Struct({
   at: Schema.Finite,
   /** The admin who paused it. */
   by: Schema.String,
+  reason: Schema.String,
 });
 
 export interface Paused extends Schema.Schema.Type<typeof Paused> {}
+
+/**
+ * The reason a job is paused for when a person gave none, such as from the
+ * CLI.
+ */
+export const userRequest = "User request";
 
 /**
  * What an inbox entry is about: something that needs a person, a

@@ -914,11 +914,14 @@ export const unparkJob = UpkeepApi.runtime.fn((job: string) =>
   ),
 );
 
-export const pauseJob = UpkeepApi.runtime.fn((job: string) =>
-  UpkeepApi.use((client) => client.jobs.pause({ params: { id: job } })).pipe(
-    asDefects,
-    Effect.ensuring(Reactivity.invalidate(runsKey)),
-  ),
+export const pauseJob = UpkeepApi.runtime.fn(
+  (input: { readonly job: string; readonly reason: string }) =>
+    UpkeepApi.use((client) =>
+      client.jobs.pause({
+        params: { id: input.job },
+        payload: { reason: input.reason },
+      }),
+    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
 );
 
 export const resumeJob = UpkeepApi.runtime.fn((job: string) =>

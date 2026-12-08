@@ -1097,11 +1097,14 @@ export class JobsGroup extends HttpApiGroup.make("jobs")
       error: JobNotFound,
     }),
     /**
-     * Turn a job off: nothing queues it until it's resumed, though it can
-     * still be run by hand. A run already going carries on.
+     * Turn a job off, saying why: nothing queues it until it's resumed,
+     * though it can still be run by hand. A run already going carries on.
      */
     HttpApiEndpoint.put("pause", "/:id/pause", {
       params: { id: Schema.String },
+      payload: Schema.Struct({
+        reason: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
+      }),
       success: HttpApiSchema.NoContent,
       error: JobNotFound,
     }),

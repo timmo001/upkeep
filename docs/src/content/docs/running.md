@@ -656,7 +656,10 @@ nothing queues it on its schedule, on releases or as a heal until
 `upkeep resume <job>`, and runs of it already waiting stay in the queue
 untaken. A run already going carries on, and it can still be run by hand.
 Pausing `heal` stops every heal. The dashboard has the same switch on each
-job.
+job. Every pause has a reason, which shows on the job until it's resumed: the
+CLI gives `User request`, the dashboard's Pause asks for one and gives
+`User request` when it's left empty, and the `pause` tool in MCP and Code Mode
+needs one.
 
 Once an hour the server deletes finished runs older than `UPKEEP_KEEP_DAYS`
 and their logs, keeping the latest `UPKEEP_KEEP_RUNS` of each job. Queued and

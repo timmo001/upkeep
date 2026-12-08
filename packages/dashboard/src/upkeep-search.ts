@@ -230,8 +230,9 @@ export class UpkeepSearch extends LitElement {
       case "run":
         registry.set(runJob, argument);
         break;
+      // The palette has nowhere to ask why, so it's a user request
       case "pause":
-        registry.set(pauseJob, argument);
+        registry.set(pauseJob, { job: argument, reason: Domain.userRequest });
         break;
       case "resume":
         registry.set(resumeJob, argument);
