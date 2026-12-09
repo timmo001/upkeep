@@ -1916,8 +1916,8 @@ const WorkHandlers = HttpApiBuilder.group(
         yield* Effect.gen(function* () {
           yield* store.claimed(params.id, worker.name);
 
-          for (const entry of payload)
-            yield* store.addWikiEntry({ ...entry, run: params.id });
+          // What the run's agent sent at once is one group, filed together
+          yield* store.addWikiEntries(payload, params.id);
 
           if (payload.length > 0)
             yield* store.queueRun({
@@ -3468,6 +3468,18 @@ const WikiHandlers = HttpApiBuilder.group(
         });
 
         return entry;
+      }, Effect.orDie),
+      addMany: Effect.fn(function* ({ payload }) {
+        const entries = yield* store.addWikiEntries(payload, null);
+
+        yield* store.queueRun({
+          job: Catalogue.wiki.id,
+          trigger: "manual",
+          release: null,
+          command: null,
+        });
+
+        return entries;
       }, Effect.orDie),
     });
   }),

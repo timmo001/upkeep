@@ -116,6 +116,13 @@ export const prompt = (
     "",
     "## Entries",
     "",
+    // A run files one group at a time, or entries sent alone
+    ...(entries[0]?.group == null
+      ? []
+      : [
+          "These were sent together, from one piece of work, so file them as one: where they touch the same pages, write them as one account rather than one entry after another.",
+          "",
+        ]),
     ...entries.map(shown).join("\n\n").split("\n"),
   ].join("\n");
 

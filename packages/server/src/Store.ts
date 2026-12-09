@@ -1479,6 +1479,12 @@ const migrationSteps = {
 
     yield* sql`ALTER TABLE paused ADD COLUMN reason TEXT NOT NULL DEFAULT 'User request'`;
   }),
+  // Wiki entries sent together, which one run files together
+  "0083_wiki_entry_groups": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE wiki_entries ADD COLUMN entry_group TEXT`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -2008,6 +2014,13 @@ const parallelJobs = Catalogue.jobs
  * entries it read first.
  */
 const wikiClaimCount = 10;
+
+/**
+ * The most entries of one group a wiki run files. A group's entries come from
+ * one piece of work and share their pages and code, so the run takes the
+ * whole group, as one call sends it, rather than {@link wikiClaimCount}.
+ */
+const wikiGroupClaimCount = Api.maxWikiEntries;
 
 /**
  * How many characters of entries one wiki run files, well under the 128 KiB
@@ -2768,12 +2781,21 @@ export class Store extends Context.Service<
     addWikiEntry(
       entry: Api.WikiEntryInput & { readonly run?: string | null },
     ): Effect.Effect<Domain.WikiEntry, StoreError>;
+    /**
+     * Keep entries sent together for the wiki, as a group one `wiki` run
+     * files together, in the order they came. One alone is no group.
+     */
+    addWikiEntries(
+      entries: ReadonlyArray<Api.WikiEntryInput>,
+      run: string | null,
+    ): Effect.Effect<ReadonlyArray<Domain.WikiEntry>, StoreError>;
     /** The latest 200 entries for the wiki, newest first. */
     wikiEntries(): Effect.Effect<ReadonlyArray<Domain.WikiEntry>, StoreError>;
     /**
      * Hand the run the oldest queued entries, as many as fit one agent's
-     * prompt, marking each `filing` for it. An entry a run that's no longer
-     * running was filing comes back too, so a lost run loses nothing.
+     * prompt, marking each `filing` for it: the oldest entry's whole group,
+     * or entries sent alone. An entry a run that's no longer running was
+     * filing comes back too, so a lost run loses nothing.
      */
     claimWikiEntries(
       run: string,
@@ -5552,14 +5574,17 @@ export class Store extends Context.Service<
     ) =>
       sql`
         SELECT id, about, text, instructions, links, repos, run, session,
-          state, commit_sha AS "commit", note, at
+          entry_group AS "group", state, commit_sha AS "commit", note, at
         FROM wiki_entries WHERE ${condition}
         ORDER BY ${newest ? sql`at DESC, id DESC` : sql`at, id`}
         LIMIT 200
       `.pipe(Effect.flatMap(decodeWikiEntries));
 
-    const addWikiEntry = Effect.fn("Store.addWikiEntry")(function* (
-      entry: Api.WikiEntryInput & { readonly run?: string | null },
+    const insertWikiEntry = Effect.fnUntraced(function* (
+      entry: Api.WikiEntryInput,
+      run: string | null,
+      group: string | null,
+      at: number,
     ) {
       const id = yield* random.ulid;
 
@@ -5574,12 +5599,26 @@ export class Store extends Context.Service<
               : entry.instructions,
           links: JSON.stringify(entry.links ?? []),
           repos: JSON.stringify(entry.repos ?? []),
-          run: entry.run ?? null,
+          run,
           session: entry.session ?? null,
+          entry_group: group,
           state: "queued",
-          at: yield* Clock.currentTimeMillis,
+          at,
         })}
       `;
+
+      return id;
+    });
+
+    const addWikiEntry = Effect.fn("Store.addWikiEntry")(function* (
+      entry: Api.WikiEntryInput & { readonly run?: string | null },
+    ) {
+      const id = yield* insertWikiEntry(
+        entry,
+        entry.run ?? null,
+        null,
+        yield* Clock.currentTimeMillis,
+      );
 
       const [added] = yield* selectWikiEntries(sql`id = ${id}`, true);
 
@@ -5588,6 +5627,27 @@ export class Store extends Context.Service<
 
       return added;
     }, Effect.mapError(storeError));
+
+    const addWikiEntries = Effect.fn("Store.addWikiEntries")(
+      function* (
+        entries: ReadonlyArray<Api.WikiEntryInput>,
+        run: string | null,
+      ) {
+        const group = entries.length > 1 ? yield* random.ulid : null;
+        const now = yield* Clock.currentTimeMillis;
+
+        // A millisecond apart, so the group is filed in the order it came
+        const ids = yield* Effect.forEach(entries, (entry, index) =>
+          insertWikiEntry(entry, run, group, now + index),
+        );
+
+        return ids.length === 0
+          ? []
+          : yield* selectWikiEntries(sql.in("id", ids), false);
+      },
+      sql.withTransaction,
+      Effect.mapError(storeError),
+    );
 
     const wikiEntries = Effect.fn("Store.wikiEntries")(function* () {
       return yield* selectWikiEntries(sql`1 = 1`, true);
@@ -5608,16 +5668,29 @@ export class Store extends Context.Service<
     const claimWikiEntries = Effect.fn("Store.claimWikiEntries")(function* (
       run: string,
     ) {
-      // As many of the oldest as fit one agent's prompt, which goes to
-      // OpenCode as one argument that Linux caps at 128 KiB; the rest wait
-      // for the next run
+      // The oldest entry's group, all together, or the oldest entries sent
+      // alone, so one piece of work isn't split between runs or mixed with
+      // others
+      const [oldest] = yield* sql<{ group: string | null }>`
+        SELECT entry_group AS "group" FROM wiki_entries
+        WHERE ${waitingWikiEntry}
+        ORDER BY at, id
+        LIMIT 1
+      `;
+
+      if (oldest === undefined) return [];
+
+      // As many as fit one agent's prompt, which goes to OpenCode as one
+      // argument that Linux caps at 128 KiB; the rest wait for the next run
       const waiting = yield* sql<{ id: string; size: number }>`
         SELECT id,
           length(about) + length(text) + length(links) + length(repos)
             + coalesce(length(instructions), 0) AS size
-        FROM wiki_entries WHERE ${waitingWikiEntry}
+        FROM wiki_entries
+        WHERE ${waitingWikiEntry}
+          AND ${oldest.group === null ? sql`entry_group IS NULL` : sql`entry_group = ${oldest.group}`}
         ORDER BY at, id
-        LIMIT ${wikiClaimCount}
+        LIMIT ${oldest.group === null ? wikiClaimCount : wikiGroupClaimCount}
       `;
 
       const ids: Array<string> = [];
@@ -7724,6 +7797,7 @@ export class Store extends Context.Service<
       removeNote: announce(touches("inbox", "attention"), removeNote),
       staleNote: announce(touches("inbox", "attention"), staleNote),
       addWikiEntry,
+      addWikiEntries,
       wikiEntries,
       claimWikiEntries,
       wikiEntriesWaiting,

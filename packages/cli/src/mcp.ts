@@ -351,15 +351,19 @@ const NoteKeep = Tool.make("note_keep", {
 
 const WikiAdd = Tool.make("wiki_add", {
   description:
-    "Send something lasting you learned about a repository's code or an outside source, such as a library, platform, spec, design system, tool or device, a change in one, a quirk, the answer to a page's [!TODO] gap, or a decision made on one, for Upkeep's wiki job to file into the wiki. One finding per call, in plain words, with the links you learned it from and the repositories (owner/name) it touches. `about` names the source, such as `WCAG 2.2`, or the repository, such as `timmo001/upkeep`. `instructions` optionally gives the filing agent a head start, such as where in the code to look; it still gathers the related details around it. The filing agent reads the code of the tracked repositories it names. Facts and decisions only: never how agents should work, which belongs in skills and AGENTS.md.",
+    "Send what lasting you learned about a repository's code or an outside source, such as a library, platform, spec, design system, tool or device, a change in one, a quirk, the answer to a page's [!TODO] gap, or a decision made on one, for Upkeep's wiki job to file into the wiki. Send everything from one piece of work in one call, one finding per entry: entries sent together are filed together by one run, which sees them side by side. Each entry is in plain words, with the links you learned it from and the repositories (owner/name) it touches. `about` names the source, such as `WCAG 2.2`, or the repository, such as `timmo001/upkeep`. `instructions` optionally gives the filing agent a head start, such as where in the code to look; it still gathers the related details around it. The filing agent reads the code of the tracked repositories they name. Facts and decisions only: never how agents should work, which belongs in skills and AGENTS.md.",
   parameters: Schema.Struct({
-    about: Schema.String,
-    text: Schema.String,
-    links: Schema.optionalKey(Schema.Array(Schema.String)),
-    repos: Schema.optionalKey(Schema.Array(Schema.String)),
-    instructions: Schema.optionalKey(Schema.String),
+    entries: Schema.Array(
+      Schema.Struct({
+        about: Schema.String,
+        text: Schema.String,
+        links: Schema.optionalKey(Schema.Array(Schema.String)),
+        repos: Schema.optionalKey(Schema.Array(Schema.String)),
+        instructions: Schema.optionalKey(Schema.String),
+      }),
+    ),
   }),
-  success: Domain.WikiEntry,
+  success: Schema.Struct({ entries: Schema.Array(Domain.WikiEntry) }),
   failure: UpkeepError,
   failureMode: "return",
 })
@@ -796,42 +800,57 @@ export const toolsLayer = Tools.toLayer(
           ),
         ),
       wiki_add: (input: {
-        readonly about: string;
-        readonly text: string;
-        readonly links?: ReadonlyArray<string>;
-        readonly repos?: ReadonlyArray<string>;
-        readonly instructions?: string;
+        readonly entries: ReadonlyArray<{
+          readonly about: string;
+          readonly text: string;
+          readonly links?: ReadonlyArray<string>;
+          readonly repos?: ReadonlyArray<string>;
+          readonly instructions?: string;
+        }>;
       }) =>
         onServer(
           Effect.gen(function* () {
-            // The session that sent it, so the wiki's log can point back
+            if (input.entries.length === 0)
+              return yield* Effect.fail({ message: "Send at least one entry" });
+
+            if (input.entries.length > Api.maxWikiEntries)
+              return yield* Effect.fail({
+                message: `Send at most ${Api.maxWikiEntries} entries in one call`,
+              });
+
+            // The session that sent them, so the wiki's log can point back
             const session = yield* Config.String("OPENCODE_SESSION_ID").pipe(
               Config.withDefault(""),
             );
 
-            const repos = yield* Schema.decodeUnknownEffect(
-              Schema.Array(Domain.RepoName),
-            )(input.repos ?? []).pipe(
-              Effect.mapError(() => ({
-                message: `Each of repos must be owner/name: ${(input.repos ?? []).join(", ")}`,
-              })),
+            const payload = yield* Effect.forEach(
+              input.entries,
+              Effect.fnUntraced(function* (entry) {
+                const repos = yield* Schema.decodeUnknownEffect(
+                  Schema.Array(Domain.RepoName),
+                )(entry.repos ?? []).pipe(
+                  Effect.mapError(() => ({
+                    message: `Each of repos must be owner/name: ${(entry.repos ?? []).join(", ")}`,
+                  })),
+                );
+
+                return {
+                  about: entry.about,
+                  text: entry.text,
+                  links: entry.links ?? [],
+                  repos,
+                  ...(entry.instructions !== undefined &&
+                    entry.instructions.trim() !== "" && {
+                      instructions: entry.instructions,
+                    }),
+                  session: session === "" ? null : session,
+                };
+              }),
             );
 
             return yield* Client.use((client) =>
-              client.wiki.add({
-                payload: {
-                  about: input.about,
-                  text: input.text,
-                  links: input.links ?? [],
-                  repos,
-                  ...(input.instructions !== undefined &&
-                    input.instructions.trim() !== "" && {
-                      instructions: input.instructions,
-                    }),
-                  session: session === "" ? null : session,
-                },
-              }),
-            );
+              client.wiki.addMany({ payload }),
+            ).pipe(Effect.map((entries) => ({ entries })));
           }),
         ),
       wiki_search: (input: {

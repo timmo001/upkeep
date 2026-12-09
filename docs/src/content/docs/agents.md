@@ -38,7 +38,7 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `note_delete`     | Ask    | Deletes a note                                          |
 | `note_stale`      | Write  | Flags a note as out of date, asking you about it        |
 | `note_keep`       | Write  | Keeps a flagged note, clearing the flag                 |
-| `wiki_add`        | Write  | Sends what you learned from a source for the wiki       |
+| `wiki_add`        | Write  | Sends a piece of work's findings for the wiki at once   |
 | `wiki_entries`    | Read   | Lists the entries sent for the wiki and how each went   |
 | `wiki_search`     | Read   | Finds the wiki's pages matching every word              |
 | `wiki_page`       | Read   | Reads one wiki page in full                             |

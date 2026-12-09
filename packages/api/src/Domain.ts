@@ -887,6 +887,11 @@ export const WikiEntry = Schema.Struct({
   run: Schema.NullOr(Schema.String),
   /** The OpenCode session that sent it, when one did. */
   session: Schema.NullOr(Schema.String),
+  /**
+   * Shared by the entries sent together in one call, which one run files
+   * together; null for one sent alone. Missing from older servers.
+   */
+  group: Schema.optionalKey(Schema.NullOr(Schema.String)),
   state: WikiEntryState,
   /** The commit it was filed in, or null when it added nothing new. */
   commit: Schema.NullOr(Schema.String),

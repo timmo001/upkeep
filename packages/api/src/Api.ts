@@ -540,6 +540,12 @@ export interface WikiEntryInput extends Schema.Schema.Type<
   typeof WikiEntryInput
 > {}
 
+/**
+ * The most entries one call sends for the wiki. Entries sent together are a
+ * group, which one `wiki` run files together.
+ */
+export const maxWikiEntries = 50;
+
 /** Search by meaning was asked for, and the server has no QMD to ask, or it failed. */
 export class MeaningUnavailable extends Schema.TaggedError<MeaningUnavailable>()(
   "MeaningUnavailable",
@@ -2448,6 +2454,17 @@ export class WikiGroup extends HttpApiGroup.make("wiki")
     HttpApiEndpoint.post("add", "/entries", {
       payload: WikiEntryInput,
       success: WikiEntry,
+    }),
+    /**
+     * Send several entries for the wiki as a group, which one `wiki` run
+     * files together, beside each other.
+     */
+    HttpApiEndpoint.post("addMany", "/entries/many", {
+      payload: Schema.Array(WikiEntryInput).pipe(
+        Schema.check(Schema.isMinLength(1)),
+        Schema.check(Schema.isMaxLength(maxWikiEntries)),
+      ),
+      success: Schema.Array(WikiEntry),
     }),
     /** Every page of the wiki, as the `wiki` job last read it. */
     HttpApiEndpoint.get("pages", "/pages", {

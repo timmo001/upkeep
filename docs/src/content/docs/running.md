@@ -2682,13 +2682,17 @@ What changes in a source a repository follows reaches the wiki through the
 matters to the repository and sends what does as entries, so nothing is
 written for a change that doesn't.
 
-Any agent session sends an entry with the `wiki_add` operation, through the
-MCP server or the OpenCode plugin: what it learned about a repository or a
-source, the links it learned it from, the repositories it touches, and
-optionally instructions, a head start for the filing agent. Sending one
-queues a run of the `wiki` job. The run takes the oldest entries waiting, as
-many as one agent can file without its context filling up (up to 10, or about
-30,000 characters), and another run follows for the rest. It checks out the tracked repositories
+Any agent session sends entries with the `wiki_add` operation, through the
+MCP server or the OpenCode plugin: for each, what it learned about a
+repository or a source, the links it learned it from, the repositories it
+touches, and optionally instructions, a head start for the filing agent.
+Sending them queues a run of the `wiki` job. Entries sent in one call, up to
+50, are a group, as are those an agent in a run sends with it, and one run
+files a group together, so one piece of work isn't split between runs or
+mixed with others. Each run takes the oldest entry's whole group, or the
+oldest entries sent alone, as many as one agent can file without its context
+filling up (up to 10), and either way no more than about 30,000 characters;
+another run follows for the rest. It checks out the tracked repositories
 they name, up to four, beside the notes, so its
 agent checks each entry against the code and fills the gaps near it while
 it's there. It folds them into the pages as the README says, runs the notes'

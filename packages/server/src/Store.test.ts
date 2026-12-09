@@ -1589,6 +1589,63 @@ test("a wiki run claims the oldest entries that fit one prompt, leaving the rest
     }),
   ));
 
+test("a wiki run files a group sent together as one, apart from entries sent alone", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const claimed = Effect.fnUntraced(function* () {
+        yield* store.queueRun({
+          job: "wiki",
+          trigger: "manual",
+          release: null,
+          command: null,
+        });
+
+        const id = Option.getOrThrow(
+          yield* store.claim(["wiki"], "desktop"),
+        ).id;
+
+        const entries = yield* store.claimWikiEntries(id);
+
+        yield* store.settleWikiEntries(id, {
+          ids: entries.map((entry) => entry.id),
+          state: "filed",
+          commit: null,
+          note: null,
+        });
+        yield* store.finish(id, "desktop", "succeeded", null);
+
+        return entries.map((entry) => entry.about);
+      });
+
+      yield* store.addWikiEntry({ about: "Alone 1", text: "First" });
+
+      // Twelve together, more than ten entries sent alone would make
+      yield* store.addWikiEntries(
+        Array.from({ length: 12 }, (_, n) => ({
+          about: `Group ${n + 1}`,
+          text: "Part of one piece of work",
+        })),
+        null,
+      );
+
+      yield* store.addWikiEntry({ about: "Alone 2", text: "Second" });
+
+      // Which goes first rests on the clock, but neither run mixes them
+      const runs = [yield* claimed(), yield* claimed()].toSorted(
+        (a, b) => a.length - b.length,
+      );
+
+      expect(runs[0]?.toSorted()).toEqual(["Alone 1", "Alone 2"]);
+      // In the order they were sent
+      expect(runs[1]).toEqual(
+        Array.from({ length: 12 }, (_, n) => `Group ${n + 1}`),
+      );
+      expect(yield* store.wikiEntriesWaiting()).toBe(0);
+    }),
+  ));
+
 test("a wiki entry is filed by one run, and one a lost run held comes back", () =>
   run(
     Effect.gen(function* () {
