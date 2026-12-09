@@ -15,7 +15,7 @@
   "dependencies": {
     "@effect/ai-cloudflare": "4.2.1",
     "@effect/ai-typesafe": "4.2.1",
-    "@plannotator/sem-jiff": "0.2.5",
+    "@plannotator/sem-jiff": "0.2.6",
     "@timmo001/effect-gh": "1.0.1",
     "@upkeep/api": "workspace:*",
     "effect": "4.2.1",

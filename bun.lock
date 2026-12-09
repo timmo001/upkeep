@@ -197,7 +197,7 @@
       "dependencies": {
         "@effect/ai-cloudflare": "4.2.1",
         "@effect/ai-typesafe": "4.2.1",
-        "@plannotator/sem-jiff": "0.2.5",
+        "@plannotator/sem-jiff": "0.2.6",
         "@timmo001/effect-gh": "1.0.1",
         "@upkeep/api": "workspace:*",
         "effect": "4.2.1",
@@ -907,7 +907,7 @@
 
     "@pierre/theming": ["@pierre/theming@1.0.2", "", { "peerDependencies": { "@pierre/theme": "^1.1.0 || ^2.0.0", "@shikijs/themes": "^3.0.0 || ^4.0.0", "react": "^18.3.1 || ^19.0.0", "react-dom": "^18.3.1 || ^19.0.0", "shiki": "^3.0.0 || ^4.0.0" }, "optionalPeers": ["@pierre/theme", "@shikijs/themes", "react", "react-dom", "shiki"] }, "sha512-RmXLLqtx31UGcR8kZyO5hGAQ1EXz6loT1Cu0BFAGsbnBboIxp2BlomkLfWyvdT4WZXnBGyu25onL1gKpFQuSUw=="],
 
-    "@plannotator/sem-jiff": ["@plannotator/sem-jiff@0.2.5", "", { "dependencies": { "@vscode/diff": "^0.0.2-133", "diff": "^8.0.4", "web-tree-sitter": "^0.27.1" }, "bin": { "sem-jiff-copy-wasm": "dist/copy-wasm-bin.js" } }, "sha512-b0T1pUaMch2uygfN0d6rSytNnB8epEdumWPfQaXtNgj8bAiKn4yhyj7CLzhjIs7uX7ZVZN5c6r4x9uTEUaU0XQ=="],
+    "@plannotator/sem-jiff": ["@plannotator/sem-jiff@0.2.6", "", { "dependencies": { "@vscode/diff": "^0.0.2-133", "diff": "^8.0.4", "web-tree-sitter": "^0.27.1" }, "bin": { "sem-jiff-copy-wasm": "dist/copy-wasm-bin.js" } }, "sha512-Lp5gj6sNuci5fP4qNHIxxQSG0nRHSqdJw2XFWOt7Y0O8jKUnEqvizfMXnud1/hmGsLvUA1U6up9exvSA5Kx0aw=="],
 
     "@poppinss/colors": ["@poppinss/colors@4.1.6", "", { "dependencies": { "kleur": "^4.1.5" } }, "sha512-H9xkIdFswbS8n1d6vmRd8+c10t2Qe+rZITbbDHHkQixH5+2x1FDGmi/0K+WgWiqQFKPSlIYB7jlH6Kpfn6Fleg=="],
 
