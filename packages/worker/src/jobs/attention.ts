@@ -553,6 +553,13 @@ export const read = (
         review.commit?.oid === node.headRefOid,
     );
 
+    // A pull request that follows another, such as docs for a code change,
+    // waits until its parent merges, so you don't review a change that may
+    // still move
+    const parentOpen =
+      labels.some((label) => same(label, "has-parent")) &&
+      !labels.some((label) => same(label, "parent-merged"));
+
     // Someone else's that you can merge, with nothing in the way of a
     // review: checks passed, no conflicts, no changes asked for, and no
     // thread still open on the code as it is now. A bot's, such as a
@@ -564,6 +571,7 @@ export const read = (
       node.reviewDecision !== "APPROVED" &&
       !isBot(node.author) &&
       !node.isDraft &&
+      !parentOpen &&
       canMerge
     ) {
       const openThreads = node.reviewThreads.nodes.some(

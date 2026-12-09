@@ -146,6 +146,16 @@ test("Copilot's approval counts for agreed work from a contributor, but not with
   ).toEqual([{ kind: "approvable", detail: "Copilot, agreed work" }]);
 });
 
+test("a pull request waiting on its parent stays out of the review queue until the parent merges", () => {
+  const waiting = { nodes: [{ name: "has-parent" }] };
+  const merged = { nodes: [{ name: "has-parent" }, { name: "parent-merged" }] };
+
+  expect(queue(pull({ labels: waiting }))).toEqual([]);
+  expect(queue(pull({ labels: merged }))).toEqual([
+    { kind: "approvable", detail: "Copilot, maintainer" },
+  ]);
+});
+
 test("Copilot's approval with an open issue, on an older commit, or a closer look isn't enough", () => {
   for (const copilotReview of [
     { nodes: [{ body: approveOneIssue, commit: { oid: head } }] },
