@@ -72,6 +72,7 @@ import {
   ShepherdRepo,
   ShepherdSetting,
   ShepherdSettled,
+  ShepherdStackPlace,
   ShepherdTalk,
   SkillChange,
   SkillChangeState,
@@ -375,6 +376,8 @@ export const ShepherdSeen = Schema.Struct({
   branch: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
   /** The branch it merges into. */
   base: Schema.optionalKey(Schema.String),
+  /** Its place in its GitHub stack, or null when it's in none. */
+  stack: Schema.optionalKey(Schema.NullOr(ShepherdStackPlace)),
   /** What a full read covered, as `<sha>:<checks state>`, when it was read in full. */
   readMark: Schema.optionalKey(Schema.String),
   /** What it noticed; one seen before, by its key, is skipped. */

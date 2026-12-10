@@ -23,6 +23,7 @@ const pr = {
   reportThread: null,
   head: null,
   base: "main",
+  stack: null,
   fork: null,
   forkWorker: null,
   attempts: 0,

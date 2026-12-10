@@ -252,6 +252,15 @@ export const stackMigration = Effect.gen(function* () {
   yield* sql`CREATE INDEX shepherd_fixes_pr ON shepherd_fixes (pr)`;
 });
 
+/** Each pull request's place in its GitHub stack, as the last pass read it. */
+export const stackPlaceMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN stack_number INTEGER`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN stack_size INTEGER`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN stack_position INTEGER`;
+});
+
 /** How long a notice of a pull request let go of waits to be told. */
 const endedKeptFor = 7 * 24 * 60 * 60 * 1000;
 
@@ -317,6 +326,9 @@ const PrRow = Schema.Struct({
   hours: Schema.NullOr(Domain.ShepherdHours),
   head: Schema.NullOr(Schema.String),
   base: Schema.NullOr(Schema.String),
+  stackNumber: Schema.NullOr(Schema.Int),
+  stackSize: Schema.NullOr(Schema.Int),
+  stackPosition: Schema.NullOr(Schema.Int),
   fork: Schema.NullOr(Schema.String),
   forkWorker: Schema.NullOr(Schema.String),
   attempts: Schema.Int,
@@ -713,9 +725,16 @@ export const make = Effect.gen(function* () {
         exported,
         stale,
         carry: _carry,
+        stackNumber,
+        stackSize,
+        stackPosition,
         ...row
       }: typeof PrRow.Type): Domain.ShepherdPr => ({
         ...row,
+        stack:
+          stackNumber === null || stackSize === null || stackPosition === null
+            ? null
+            : { number: stackNumber, size: stackSize, position: stackPosition },
         setting: row.override ?? repoSetting(row.repo).setting,
         theirs: theirs !== 0,
         confirm: confirm !== 0,
@@ -1008,6 +1027,9 @@ export const make = Effect.gen(function* () {
             head = coalesce(${one.head}, head),
             branch = coalesce(${one.branch ?? null}, branch),
             base = coalesce(${one.base ?? null}, base),
+            stack_number = ${one.stack === undefined ? sql`stack_number` : (one.stack?.number ?? null)},
+            stack_size = ${one.stack === undefined ? sql`stack_size` : (one.stack?.size ?? null)},
+            stack_position = ${one.stack === undefined ? sql`stack_position` : (one.stack?.position ?? null)},
             title = coalesce(${one.title ?? null}, title),
             read_mark = coalesce(${one.readMark ?? null}, read_mark),
             read_at = ${one.readMark === undefined ? sql`read_at` : now},
@@ -1464,7 +1486,8 @@ export const make = Effect.gen(function* () {
 
   /**
    * The Shepherd pull requests in the stack `current` is in, bottom first, it
-   * too: down through the one whose branch it merges into, up through the one
+   * too: those in the same GitHub stack, in GitHub's order, or without one,
+   * down through the one whose branch it merges into and up through the one
    * that merges into its branch. A branch with more than one on it ends the
    * walk that way, as the stack isn't a line there.
    */
@@ -1472,6 +1495,12 @@ export const make = Effect.gen(function* () {
     const rows = yield* select(
       sql`repo = ${current.repo} AND number IS NOT NULL`,
     );
+
+    // GitHub's own stack, in its order, when the last read found one
+    if (current.stackNumber !== null)
+      return rows
+        .filter((row) => row.stackNumber === current.stackNumber)
+        .toSorted((a, b) => (a.stackPosition ?? 0) - (b.stackPosition ?? 0));
 
     const walk = (
       next: (at: typeof PrRow.Type) => ReadonlyArray<typeof PrRow.Type>,

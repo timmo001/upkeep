@@ -77,6 +77,7 @@ const full = {
   branch: "fix",
   base: "main",
   defaultBranch: "main",
+  stack: null,
   fork: false,
   headRepo: "a/b",
   maintainersCanPush: true,

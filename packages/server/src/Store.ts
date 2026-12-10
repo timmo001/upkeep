@@ -1487,6 +1487,8 @@ const migrationSteps = {
   }),
   // One Shepherd fix per run and pull request, so a stack is fixed in one run
   "0084_shepherd_stack_fixes": Shepherd.stackMigration,
+  // Each Shepherd pull request's place in its GitHub stack
+  "0085_shepherd_stack_place": Shepherd.stackPlaceMigration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);

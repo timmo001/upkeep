@@ -30,6 +30,7 @@ import {
   phTrash,
   phX,
 } from "./icons.ts";
+import { placeIn, stacksOf } from "./shepherd-stacks.ts";
 import { cell } from "./upkeep-cell.ts";
 import {
   capitalise,
@@ -166,45 +167,6 @@ const heldChoices = (fix: Pick<Domain.ShepherdFix, "outcome" | "commit">) =>
 /** A pull request by `owner/name#number`, or its branch while it has none. */
 const nameOf = (pr: Domain.ShepherdPr) =>
   pr.number === null ? `${pr.repo}, ${pr.branch}` : `${pr.repo}#${pr.number}`;
-
-/**
- * The stacks among the pull requests, each bottom first: from one whose base
- * isn't another's branch, up through the one that merges into its branch,
- * as the server finds them for a fix. A branch with more than one on it ends
- * the stack there. Only stacks of two or more.
- */
-export const stacksOf = (
-  prs: ReadonlyArray<Domain.ShepherdPr>,
-): ReadonlyArray<ReadonlyArray<Domain.ShepherdPr>> => {
-  const open = prs.filter((pr) => pr.number !== null);
-
-  const same = (a: Domain.ShepherdPr, b: Domain.ShepherdPr) =>
-    a.repo.toLowerCase() === b.repo.toLowerCase();
-
-  const bottoms = open.filter(
-    (pr) => !open.some((other) => same(other, pr) && other.branch === pr.base),
-  );
-
-  return bottoms.flatMap((bottom) => {
-    const stack = [bottom];
-
-    for (;;) {
-      const at = stack.at(-1);
-
-      const above = open.filter(
-        (pr) => at !== undefined && same(pr, at) && pr.base === at.branch,
-      );
-
-      const [only] = above;
-
-      if (only === undefined || above.length > 1 || stack.includes(only)) break;
-
-      stack.push(only);
-    }
-
-    return stack.length > 1 ? [stack] : [];
-  });
-};
 
 const githubUrl = (pr: Domain.ShepherdPr) =>
   pr.number === null
@@ -357,7 +319,8 @@ const styles = css`
     display: grid;
     gap: var(--gw-space-1);
     margin: 0;
-    padding-inline-start: var(--gw-space-5);
+    padding: 0;
+    list-style: none;
   }
 
   ol.layers > li {
@@ -726,13 +689,17 @@ export class UpkeepShepherd extends LitElement {
         ${stacks.map((stack) => {
           const [bottom] = stack;
           const fixing = stack.some((pr) => pr.state === "fixing");
+          const size = bottom?.stack?.size ?? stack.length;
 
           return html`<li>
             <div class="line">
               <strong>${bottom?.repo ?? ""}</strong>
               <span class="muted"
-                >${stack.length} pull requests on
-                <code>${bottom?.base ?? "its trunk"}</code></span
+                >${
+                  size === stack.length
+                    ? `${stack.length} pull requests`
+                    : `${stack.length} of its ${size} pull requests, the rest merged or not Shepherd's`
+                }</span
               >
               ${fixing ? chip("accent", "Fixing as one") : nothing}
             </div>
@@ -740,6 +707,7 @@ export class UpkeepShepherd extends LitElement {
               ${stack.map(
                 (pr) =>
                   html`<li>
+                    <span class="muted">${placeIn(pr, stack)}</span>
                     <a href=${shepherdPrHref(pr.id)}
                       >${pr.title ?? pr.branch}</a
                     >
@@ -770,9 +738,7 @@ export class UpkeepShepherd extends LitElement {
 
     // Where each stacked pull request sits, such as 2 of 4
     const layerOf = new Map(
-      stacks.flatMap((stack) =>
-        stack.map((pr, index) => [pr.id, `${index + 1} of ${stack.length}`]),
-      ),
+      stacks.flatMap((stack) => stack.map((pr) => [pr.id, placeIn(pr, stack)])),
     );
 
     const draw =
@@ -1252,8 +1218,7 @@ export class UpkeepShepherdPr extends LitElement {
             ? nothing
             : fact(
                 "Stack",
-                html`Layer ${stack.indexOf(pr) + 1} of ${stack.length}, fixed as
-                one:
+                html`Layer ${placeIn(pr, stack)}, fixed as one:
                 ${stack.map(
                   (layer, index) =>
                     html`${index === 0 ? nothing : ", "}${

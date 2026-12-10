@@ -6,7 +6,7 @@
  * `watch` and `reviews` share it.
  */
 import { Api, GitHub, Graphql } from "@timmo001/effect-gh";
-import type { Api as UpkeepApi } from "@upkeep/api";
+import type { Domain, Api as UpkeepApi } from "@upkeep/api";
 import { Effect, Schema } from "effect";
 
 const Author = Schema.NullOr(Schema.Struct({ login: Schema.String }));
@@ -59,7 +59,41 @@ const Thread = Schema.Struct({
 export interface Thread extends Schema.Schema.Type<typeof Thread> {}
 
 const baseFields =
-  "number title url state merged mergeable mergeStateStatus headRefOid headRefName baseRefName isCrossRepository maintainerCanModify headRepository { nameWithOwner }";
+  "number title url state merged mergeable mergeStateStatus headRefOid headRefName baseRefName isCrossRepository maintainerCanModify headRepository { nameWithOwner } stack { number size entries(first: 50) { nodes { position pullRequest { number } } } }";
+
+/** A pull request's GitHub stack as a read has it, every entry merged ones too. */
+const GitHubStack = Schema.NullOr(
+  Schema.Struct({
+    number: Schema.Int,
+    size: Schema.Int,
+    entries: Schema.Struct({
+      nodes: Schema.Array(
+        Schema.Struct({
+          position: Schema.Int,
+          pullRequest: Schema.NullOr(Schema.Struct({ number: Schema.Int })),
+        }),
+      ),
+    }),
+  }),
+);
+
+const StackField = Schema.optionalKey(GitHubStack);
+
+/** Where a pull request sits in its GitHub stack, from what a read found. */
+const placeOf = (
+  number: number,
+  stack: typeof GitHubStack.Type | undefined,
+): Domain.ShepherdStackPlace | null => {
+  if (stack === undefined || stack === null) return null;
+
+  const entry = stack.entries.nodes.find(
+    (node) => node.pullRequest?.number === number,
+  );
+
+  return entry === undefined
+    ? null
+    : { number: stack.number, size: stack.size, position: entry.position };
+};
 
 const Light = {
   number: Schema.Int,
@@ -77,6 +111,7 @@ const Light = {
   headRepository: Schema.NullOr(
     Schema.Struct({ nameWithOwner: Schema.String }),
   ),
+  stack: StackField,
 };
 
 const DefaultBranch = Schema.NullOr(Schema.Struct({ name: Schema.String }));
@@ -221,6 +256,8 @@ export interface Glance {
   readonly maintainersCanPush: boolean;
   /** The checks on its head, such as SUCCESS, PENDING or FAILURE; NONE without any. */
   readonly checks: string;
+  /** Its place in its GitHub stack, or null outside one. */
+  readonly stack: Domain.ShepherdStackPlace | null;
 }
 
 /** A check on the head commit, as a read finds it. */
@@ -281,6 +318,7 @@ export const glance = Effect.fnUntraced(function* (
     headRepo: pull.headRepository?.nameWithOwner ?? null,
     maintainersCanPush: pull.maintainerCanModify,
     checks: pull.commits.nodes[0]?.commit.statusCheckRollup?.state ?? "NONE",
+    stack: placeOf(pull.number, pull.stack),
   } satisfies Glance;
 });
 
@@ -336,6 +374,7 @@ export const read = Effect.fnUntraced(function* (repo: string, number: number) {
     headRepo: pull.headRepository?.nameWithOwner ?? null,
     maintainersCanPush: pull.maintainerCanModify,
     checks: rollup?.state ?? "NONE",
+    stack: placeOf(pull.number, pull.stack),
     checksRun: latestChecks(
       (rollup?.contexts.nodes ?? []).map((context): Check =>
         context.__typename === "CheckRun"

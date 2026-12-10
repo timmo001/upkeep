@@ -1436,6 +1436,21 @@ export const ShepherdFix = Schema.Struct({
 
 export interface ShepherdFix extends Schema.Schema.Type<typeof ShepherdFix> {}
 
+/**
+ * Where a pull request sits in its GitHub stack, as GitHub has it: the
+ * stack's number, how many pull requests it holds, merged ones too, and this
+ * one's position, 1 at the bottom.
+ */
+export const ShepherdStackPlace = Schema.Struct({
+  number: Schema.Int,
+  size: Schema.Int,
+  position: Schema.Int,
+});
+
+export interface ShepherdStackPlace extends Schema.Schema.Type<
+  typeof ShepherdStackPlace
+> {}
+
 /** A pull request Shepherd looks after, or a pushed branch waiting for one. */
 export const ShepherdPr = Schema.Struct({
   id: Schema.String,
@@ -1471,6 +1486,8 @@ export const ShepherdPr = Schema.Struct({
   head: Schema.NullOr(Schema.String),
   /** The branch it merges into, when it was last read. */
   base: Schema.NullOr(Schema.String),
+  /** Its place in its GitHub stack when it was last read, or null outside one. */
+  stack: Schema.NullOr(ShepherdStackPlace),
   /** The copy of its session fixes work in, and the worker that has it. */
   fork: Schema.NullOr(Schema.String),
   forkWorker: Schema.NullOr(Schema.String),

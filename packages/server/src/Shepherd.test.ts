@@ -667,6 +667,60 @@ test("three failed fixes in a row stop the pull request, and a push brings those
     }),
   ));
 
+test("a GitHub stack is taken in GitHub's order, with its place kept", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      const first = yield* shepherd.add({
+        repo: "me/docs",
+        number: 21,
+        branch: "first",
+      });
+
+      const second = yield* shepherd.add({
+        repo: "me/docs",
+        number: 22,
+        branch: "second",
+      });
+
+      // Two merged below them, so they're 3 and 4 of 4
+      yield* shepherd.report([
+        {
+          id: second.id,
+          state: "open",
+          head: "b",
+          base: "first",
+          stack: { number: 7, size: 4, position: 4 },
+          events: [failed("lint")],
+        },
+        {
+          id: first.id,
+          state: "open",
+          head: "a",
+          base: "main",
+          stack: { number: 7, size: 4, position: 3 },
+          events: [],
+        },
+      ]);
+
+      expect((yield* shepherd.pr(second.id)).stack).toEqual({
+        number: 7,
+        size: 4,
+        position: 4,
+      });
+
+      const claimed = Option.getOrThrow(
+        yield* shepherd.claim(yield* fixRun, "station"),
+      );
+
+      expect(claimed.stack.map((layer) => layer.pr.id)).toEqual([
+        first.id,
+        second.id,
+      ]);
+    }),
+  ));
+
 test("a stack is fixed in one run, one at a time, with each pull request's own result", () =>
   run(
     Effect.gen(function* () {
