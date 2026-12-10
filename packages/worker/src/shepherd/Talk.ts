@@ -20,6 +20,8 @@ export const instructions = [
   "Item <n>: resolve (the fix does what it asked; nothing is said, and its thread is resolved)",
   "Item <n>: reply <a sentence or two> (only to turn it down, to explain a fix that differs from what was suggested, or to answer a question; plain words, posted as the person)",
   "Item <n>: evidence <what you ran and what it showed> (test results or other proof behind a reply, posted by timmo001-bot)",
+  "",
+  "Fix a Copilot finding only when it's a real bug in this pull request's own code. Turn the rest down with a reply line and a resolve line for the same item, so its thread closes.",
 ].join("\n");
 
 // Each part stays on its own line, so a bare "resolve" never takes the next

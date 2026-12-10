@@ -28,7 +28,7 @@ Then either fix it, turn it down or set it aside, as below.
 ## Saying no
 
 - **Requests for tests** follow the repository's own test policy: add one only where that policy asks for it.
-- **Copilot** raises new findings each round; that's normal. When it contradicts something it said before, change nothing and stop, so the author decides.
+- **Copilot** raises new findings each round; that's normal. Fix only a real bug in this pull request's own code, one you can show from the code or a run. Turn the rest down: style, naming, hypotheticals, code the pull request didn't touch, and anything the repository's own rules already settle. Give each one an `Item <n>: reply` line saying why in a sentence and an `Item <n>: resolve` line, so its thread closes. When it contradicts something it said before, change nothing and stop, so the author decides.
 - **A race claimed from reading the code** is reproduced with realistic input before it's fixed. One the repository's own tests catch is fixed.
 - **A comment you turn down:** change nothing for it, and say why with your evidence. Turning down a person's comment always waits for the author; turning down Copilot's depends on the pull request's setting.
 - **Something that should be separate** is the author's call: change nothing for it, and recommend one of an issue on their own tracker, an issue on this repository, a stacked pull request, a follow-up pull request based on this branch, fixing it here, or nothing.
@@ -53,7 +53,7 @@ Item <n>: evidence <what you ran and what it showed>
 
 One `Item` line for each review, thread or comment you took up:
 
-- **resolve** when the fix does what it asked: nothing is said, and its thread is resolved.
+- **resolve** when the fix does what it asked: nothing is said, and its thread is resolved. A Copilot finding you turn down gets one too, after its reply.
 - **reply** only to turn it down, to explain a fix that differs from what was suggested, or to answer a question. It goes up as the author, so write it as they would: short and plain.
 - **evidence** for test results or other proof behind a reply. It goes up as the author's bot, with a footnote saying so.
 
