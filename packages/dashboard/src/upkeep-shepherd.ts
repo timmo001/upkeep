@@ -156,7 +156,7 @@ const answeredText: Record<
 };
 
 /** What a held fix's buttons say, by what it can do, as its Inbox question does. */
-const heldChoices = (fix: Domain.ShepherdFix) =>
+const heldChoices = (fix: Pick<Domain.ShepherdFix, "outcome" | "commit">) =>
   fix.outcome === "follow-up"
     ? { approve: null, revise: "Fix it here", drop: "Leave it" }
     : fix.commit === null
@@ -166,6 +166,45 @@ const heldChoices = (fix: Domain.ShepherdFix) =>
 /** A pull request by `owner/name#number`, or its branch while it has none. */
 const nameOf = (pr: Domain.ShepherdPr) =>
   pr.number === null ? `${pr.repo}, ${pr.branch}` : `${pr.repo}#${pr.number}`;
+
+/**
+ * The stacks among the pull requests, each bottom first: from one whose base
+ * isn't another's branch, up through the one that merges into its branch,
+ * as the server finds them for a fix. A branch with more than one on it ends
+ * the stack there. Only stacks of two or more.
+ */
+export const stacksOf = (
+  prs: ReadonlyArray<Domain.ShepherdPr>,
+): ReadonlyArray<ReadonlyArray<Domain.ShepherdPr>> => {
+  const open = prs.filter((pr) => pr.number !== null);
+
+  const same = (a: Domain.ShepherdPr, b: Domain.ShepherdPr) =>
+    a.repo.toLowerCase() === b.repo.toLowerCase();
+
+  const bottoms = open.filter(
+    (pr) => !open.some((other) => same(other, pr) && other.branch === pr.base),
+  );
+
+  return bottoms.flatMap((bottom) => {
+    const stack = [bottom];
+
+    for (;;) {
+      const at = stack.at(-1);
+
+      const above = open.filter(
+        (pr) => at !== undefined && same(pr, at) && pr.base === at.branch,
+      );
+
+      const [only] = above;
+
+      if (only === undefined || above.length > 1 || stack.includes(only)) break;
+
+      stack.push(only);
+    }
+
+    return stack.length > 1 ? [stack] : [];
+  });
+};
 
 const githubUrl = (pr: Domain.ShepherdPr) =>
   pr.number === null
@@ -304,6 +343,28 @@ const styles = css`
 
   .untrusted {
     opacity: 0.8;
+  }
+
+  ul.stacks {
+    display: grid;
+    gap: var(--gw-space-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  ol.layers {
+    display: grid;
+    gap: var(--gw-space-1);
+    margin: 0;
+    padding-inline-start: var(--gw-space-5);
+  }
+
+  ol.layers > li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gw-space-2);
   }
 
   p {
@@ -446,9 +507,25 @@ export class UpkeepShepherd extends LitElement {
     registry.set(answerShepherdFix, { run, answer: "revise", note });
   }
 
-  /** A held fix with what it did and its buttons, or what your answer is doing. */
-  #held(fix: Domain.ShepherdFix, pr: Domain.ShepherdPr | undefined) {
-    const choices = heldChoices(fix);
+  /**
+   * A held fix with what it did and its buttons, or what your answer is
+   * doing. A stack's is one, with a line for each of its pull requests, and
+   * answered once for all of them.
+   */
+  #held(
+    layers: ReadonlyArray<Domain.ShepherdFix>,
+    byId: ReadonlyMap<string, Domain.ShepherdPr>,
+  ) {
+    const [first] = layers;
+
+    if (first === undefined) return nothing;
+
+    // Held as a whole when any of its layers has a commit
+    const fix = first;
+    const commit = layers.find((each) => each.commit !== null)?.commit ?? null;
+    const pr = byId.get(first.pr);
+    const stacked = layers.length > 1;
+    const choices = heldChoices({ outcome: fix.outcome, commit });
 
     const answered = fix.answer === null ? null : answeredText[fix.answer](fix);
 
@@ -459,14 +536,47 @@ export class UpkeepShepherd extends LitElement {
           outcomeLabel[fix.outcome ?? "ask"],
         )}
         ${
-          pr === undefined
-            ? nothing
-            : html`<a href=${shepherdPrHref(pr.id)}
-                  >${pr.title ?? nameOf(pr)}</a
-                >
-                <span class="muted">${nameOf(pr)}</span>`
+          stacked
+            ? html`<span
+                >A stack of ${layers.length} in
+                ${pr?.repo ?? "its repository"}</span
+              >`
+            : pr === undefined
+              ? nothing
+              : html`<a href=${shepherdPrHref(pr.id)}
+                    >${pr.title ?? nameOf(pr)}</a
+                  >
+                  <span class="muted">${nameOf(pr)}</span>`
         }
       </div>
+      ${
+        stacked
+          ? html`<ol class="layers">
+              ${layers.map((layer) => {
+                const on = byId.get(layer.pr);
+
+                return html`<li>
+                  ${
+                    on === undefined
+                      ? nothing
+                      : html`<a href=${shepherdPrHref(on.id)}
+                            >${on.title ?? nameOf(on)}</a
+                          >
+                          <span class="muted">${nameOf(on)}</span>`
+                  }
+                  ${
+                    layer.commit === null
+                      ? html`<span class="muted">unchanged</span>`
+                      : html`<span class="muted"
+                          >held as
+                          <code>${layer.commit.slice(0, 7)}</code></span
+                        >`
+                  }
+                </li>`;
+              })}
+            </ol>`
+          : nothing
+      }
       ${fix.row === null ? nothing : html`<p>Row: ${fix.row}</p>`}
       ${fix.summary === null ? nothing : written(fix.summary)}
       ${fix.evidence === null ? nothing : html`<p>Checked: ${fix.evidence}</p>`}
@@ -474,9 +584,9 @@ export class UpkeepShepherd extends LitElement {
       <p class="muted">
         ${time(fix.at)} on
         ${fix.worker}${
-          fix.commit === null || pr === undefined
+          commit === null || pr === undefined || stacked
             ? nothing
-            : html`, held as <code>${fix.commit.slice(0, 7)}</code>`
+            : html`, held as <code>${commit.slice(0, 7)}</code>`
         },
         <a href=${runHref(fix.run)}>its run</a>${
           pr === undefined
@@ -542,15 +652,18 @@ export class UpkeepShepherd extends LitElement {
     const byId = new Map(prs.map((pr) => [pr.id, pr]));
     const waiting = prs.filter((pr) => pr.confirm || pr.state === "stopped");
 
-    if (waiting.length + held.length === 0) return nothing;
+    // A stack's fix is held once, with a row for each of its pull requests
+    const runs = [...Map.groupBy(held, (fix) => fix.run).values()];
+
+    if (waiting.length + runs.length === 0) return nothing;
 
     return html`<gw-section
       heading="Waiting on you"
-      count=${waiting.length + held.length}
+      count=${waiting.length + runs.length}
       storage-key="upkeep.shepherd.section.waiting"
     >
       <ul class="waiting">
-        ${held.map((fix) => this.#held(fix, byId.get(fix.pr)))}
+        ${runs.map((layers) => this.#held(layers, byId))}
         ${waiting.map(
           (pr) =>
             html`<li>
@@ -599,8 +712,68 @@ export class UpkeepShepherd extends LitElement {
     </gw-section>`;
   }
 
-  #prs(prs: ReadonlyArray<Domain.ShepherdPr>) {
+  /**
+   * Each stack as one, bottom first, with each pull request's state and what
+   * waits on it: a stack is fixed in one run, so they're read together.
+   */
+  #stacks(stacks: ReadonlyArray<ReadonlyArray<Domain.ShepherdPr>>) {
+    return html`<gw-section
+      heading="Stacks"
+      count=${stacks.length}
+      storage-key="upkeep.shepherd.section.stacks"
+    >
+      <ul class="stacks">
+        ${stacks.map((stack) => {
+          const [bottom] = stack;
+          const fixing = stack.some((pr) => pr.state === "fixing");
+
+          return html`<li>
+            <div class="line">
+              <strong>${bottom?.repo ?? ""}</strong>
+              <span class="muted"
+                >${stack.length} pull requests on
+                <code>${bottom?.base ?? "its trunk"}</code></span
+              >
+              ${fixing ? chip("accent", "Fixing as one") : nothing}
+            </div>
+            <ol class="layers">
+              ${stack.map(
+                (pr) =>
+                  html`<li>
+                    <a href=${shepherdPrHref(pr.id)}
+                      >${pr.title ?? pr.branch}</a
+                    >
+                    <span class="muted">${nameOf(pr)}</span>
+                    ${stateChip(pr)}
+                    ${
+                      pr.waiting === 0
+                        ? nothing
+                        : html`<span class="muted"
+                            >${plural(pr.waiting, "thing", "things")} to
+                            fix</span
+                          >`
+                    }
+                  </li>`,
+              )}
+            </ol>
+          </li>`;
+        })}
+      </ul>
+    </gw-section>`;
+  }
+
+  #prs(
+    prs: ReadonlyArray<Domain.ShepherdPr>,
+    stacks: ReadonlyArray<ReadonlyArray<Domain.ShepherdPr>>,
+  ) {
     const byId = new Map(prs.map((pr) => [pr.id, pr]));
+
+    // Where each stacked pull request sits, such as 2 of 4
+    const layerOf = new Map(
+      stacks.flatMap((stack) =>
+        stack.map((pr, index) => [pr.id, `${index + 1} of ${stack.length}`]),
+      ),
+    );
 
     const draw =
       (
@@ -642,6 +815,12 @@ export class UpkeepShepherd extends LitElement {
         ),
       },
       {
+        id: "stack",
+        header: "Stack",
+        searchable: false,
+        cell: draw((pr) => layerOf.get(pr.id) ?? "", "6rem"),
+      },
+      {
         id: "state",
         header: "State",
         searchable: false,
@@ -681,6 +860,7 @@ export class UpkeepShepherd extends LitElement {
         id: pr.id,
         title: `${pr.title ?? pr.branch} ${nameOf(pr)}`,
         setting: settings.indexOf(pr.setting),
+        stack: layerOf.get(pr.id) ?? "",
         state: pr.state,
         last: pr.lastEvent?.title ?? "",
         waiting: pr.waiting,
@@ -767,6 +947,7 @@ export class UpkeepShepherd extends LitElement {
     return view(this.#page.value, (page) => {
       const prs = page.prs;
       const fixing = prs.filter((pr) => pr.state === "fixing").length;
+      const stacks = stacksOf(prs);
 
       return html`<gw-stack gap="l">
           <gw-page-header
@@ -796,13 +977,14 @@ export class UpkeepShepherd extends LitElement {
               : nothing
           }
           ${this.#waiting(page)}
+          ${stacks.length === 0 ? nothing : this.#stacks(stacks)}
           ${
             prs.length === 0
               ? empty(
                   phGitPullRequest,
                   "Shepherd isn't looking after any pull requests. Hand it one with upkeep shepherd add.",
                 )
-              : this.#prs(prs)
+              : this.#prs(prs, stacks)
           }
           ${this.#others(prs)}
           ${page.repos.length === 0 ? nothing : this.#repos(page.repos)}
@@ -1059,10 +1241,31 @@ export class UpkeepShepherdPr extends LitElement {
         );
   }
 
-  #detail(pr: Domain.ShepherdPr) {
+  #detail(pr: Domain.ShepherdPr, all: ReadonlyArray<Domain.ShepherdPr>) {
+    const stack = stacksOf(all).find((each) => each.includes(pr));
+
     return html`<dl>
         ${fact("On GitHub", externalLink(githubUrl(pr), nameOf(pr)))}
         ${fact("State", html`${stateChip(pr)}${pr.stopped === null ? nothing : html` ${pr.stopped}`}`)}
+        ${
+          stack === undefined
+            ? nothing
+            : fact(
+                "Stack",
+                html`Layer ${stack.indexOf(pr) + 1} of ${stack.length}, fixed as
+                one:
+                ${stack.map(
+                  (layer, index) =>
+                    html`${index === 0 ? nothing : ", "}${
+                      layer === pr
+                        ? nameOf(layer)
+                        : html`<a href=${shepherdPrHref(layer.id)}
+                            >${nameOf(layer)}</a
+                          >`
+                    }`,
+                )}`,
+              )
+        }
         ${fact(
           "Setting",
           pr.override === null
@@ -1245,7 +1448,7 @@ export class UpkeepShepherdPr extends LitElement {
           heading=${pr.title ?? pr.branch}
           description=${`${nameOf(pr)}, from ${pr.branch}${pr.base === null ? "" : ` into ${pr.base}`}`}
         ></gw-page-header>
-        ${this.#detail(pr)} ${this.#timeline(pr)}
+        ${this.#detail(pr, page.prs)} ${this.#timeline(pr)}
       </gw-stack>`;
     });
   }
