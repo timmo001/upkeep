@@ -32,7 +32,7 @@ import { pretty } from "../Failure";
 import * as Lane from "../Lane";
 import * as Notes from "../Notes";
 import * as Wiki from "../Wiki";
-import { Reporter, summary } from "../Reporter";
+import { Reporter, session as keepSession, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import * as PullRequests from "../shepherd/PullRequests";
@@ -1417,6 +1417,9 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     options,
   );
 
+  // On the run, so its page and the Inbox's messages can open it
+  yield* keepSession(session, options.cwd);
+
   const which = {
     fresh: "a new one",
     reused: "the copy earlier fixes used",
@@ -1925,6 +1928,8 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     agent,
     options,
   );
+
+  yield* keepSession(session, options.cwd);
 
   yield* RunLog.info(`${name}: the agent works in session ${session}`);
 

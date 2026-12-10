@@ -96,6 +96,21 @@ export const fill = (
       .replaceAll("{url}", `${dashboard.replace(/\/+$/, "")}/${item.path}`),
   );
 
+/** Where the dashboard's pages are: `notify.dashboard`, else the server's. */
+const dashboardOf = (notify: Settings.Settings["notify"]) =>
+  notify?.dashboard === undefined
+    ? Config.String("UPKEEP_SERVER").pipe(Config.withDefault(""))
+    : Effect.succeed(notify.dashboard);
+
+/** A dashboard page's address, such as `runs/<id>`, or null with no dashboard set. */
+export const dashboardPage = Effect.fnUntraced(function* (page: string) {
+  const dashboard = yield* dashboardOf((yield* Settings.load()).notify);
+
+  return dashboard === ""
+    ? null
+    : `${dashboard.replace(/\/+$/, "")}/${page.replace(/^\/+/, "")}`;
+});
+
 /**
  * Tell you `title` through `notify.command`, for a command whose terminal
  * nobody sees, such as `upkeep open` run for an `upkeep://` link. It points
@@ -107,9 +122,7 @@ export const tell = Effect.fnUntraced(
 
     if (notify === undefined) return;
 
-    const dashboard =
-      notify.dashboard ??
-      (yield* Config.String("UPKEEP_SERVER").pipe(Config.withDefault("")));
+    const dashboard = yield* dashboardOf(notify);
 
     const [program = "", ...args] = fill(
       notify.command,

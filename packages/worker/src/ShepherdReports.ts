@@ -3,16 +3,18 @@
  * to held ones. Once a minute the worker that made each fix posts it: in the
  * thread its pull request was pushed from, or else in a "Shepherd: <pull
  * request>" thread of its own, as it is when that thread is on another
- * machine, which can't be written to from here. A Ship is a line, a Show a heading with what
- * it checked and its diff, and an Ask or a follow-up the same with a
- * question. Your answer, from that question or the dashboard, is acted on
+ * machine, which can't be written to from here. A Ship or a Show is a line,
+ * with links to its run and its agent's session and a Show's patch
+ * attached. An Ask or a follow-up says what's held and why, with the same
+ * links and the patch, then asks; a held fix of one pull request is posted
+ * as a guided review first, with the question after it. Your answer, from that question or the dashboard, is acted on
  * here, where the held commit is: Approve puts it on the branch's tip,
  * merged on its own or reapplied in a stack when the branch moved since, and
  * pushes it, Send back leaves it and your note to the next fix, and Drop lets
  * it go. Then it says what came of it in the same thread. Once a pull request
  * merges or closes, it's told in its thread, which is then archived.
  */
-import { type Api, Client, type Domain } from "@upkeep/api";
+import { type Api, Client, Domain } from "@upkeep/api";
 import {
   Clock,
   Effect,
@@ -25,6 +27,7 @@ import {
 import { run } from "./Command";
 import { reason } from "./Failure";
 import * as InboxTell from "./InboxTell";
+import * as Notify from "./Notify";
 import { RunLog } from "./RunLog";
 import * as Settings from "./settings";
 import {
@@ -49,8 +52,22 @@ import {
 import * as Talk from "./shepherd/Talk";
 import * as Worktrees from "./Worktrees";
 
-/** How much of a diff a message shows; past it, the whole one is attached. */
-const diffLines = 300;
+/** Where a fix's message points: its run's dashboard page and its agent's session, as links. */
+export interface Links {
+  readonly run: string | null;
+  readonly session: string | null;
+}
+
+/** A fix's links as a message ends with them, or nothing with neither. */
+const linksLine = (links: Links) =>
+  [
+    ...(links.run === null ? [] : [`[Run](${links.run})`]),
+    ...(links.session === null ? [] : [`[Open the session](${links.session})`]),
+  ].join(" · ");
+
+/** A one-line message with its links after it. */
+const oneLine = (text: string, links: Links) =>
+  [text.trimEnd(), linksLine(links)].filter((part) => part !== "").join(" ");
 
 const settingName: Record<Domain.ShepherdSetting, string> = {
   "hands-off": "Hands-off",
@@ -68,24 +85,6 @@ const prLink = (pr: Domain.ShepherdPr) =>
 
 const commitLink = (pr: Domain.ShepherdPr, sha: string) =>
   `[${sha.slice(0, 7)}](https://github.com/${pr.repo}/commit/${sha})`;
-
-/** A fix's diff as a message shows it, cut short past `diffLines`. */
-export interface Diff {
-  readonly text: string;
-  /** Lines left out, which the attached file has. */
-  readonly more: number;
-}
-
-/** A diff as a message shows it: fenced so its own fences can't end it. */
-const diffBlock = (diff: Diff) =>
-  [
-    "````diff",
-    diff.text.trimEnd(),
-    "````",
-    ...(diff.more > 0
-      ? ["", `${diff.more} more lines are in the attached patch.`]
-      : []),
-  ].join("\n");
 
 /** The agent's summary, kept to a length a message can carry. */
 const summaryOf = (fix: Domain.ShepherdFix) => {
@@ -138,163 +137,207 @@ const layerLines = (report: Api.ShepherdReport, held: boolean) =>
       : `- ${prLink(pr)}: ${held ? "held" : "pushed"} ${commitLink(pr, fix.commit)}`,
   );
 
+/** What a held fix's message holds, by what it's about. */
+interface Held {
+  readonly fix: Domain.ShepherdFix;
+  readonly heading: string;
+  /** Why it waits for you, in a sentence. */
+  readonly held: string;
+  /** Lines between that and the summary, such as a stack's layers. */
+  readonly layers: ReadonlyArray<string>;
+  readonly question: string;
+  readonly explained: string;
+}
+
+/**
+ * A held fix's message: the issue, the fix, what was checked and where to
+ * look, then the question. The patch goes with it, not in it.
+ */
+const heldBody = (held: Held, links: Links, patched: boolean) => {
+  const { fix } = held;
+
+  const checked = [
+    ...(fix.evidence === null ? [] : [`**Checked:** ${fix.evidence}`]),
+    ...(fix.agent === null ? [] : [`**Agent:** \`${fix.agent}\``]),
+  ].join(" · ");
+
+  const where = [
+    linksLine(links),
+    ...(patched ? ["The patch is attached."] : []),
+  ]
+    .filter((part) => part !== "")
+    .join(" · ");
+
+  return [
+    `### ${fix.outcome === "follow-up" ? "Follow-up" : "Ask"}: ${held.heading}`,
+    "",
+    held.held,
+    "",
+    ...(held.layers.length === 0 ? [] : [...held.layers, ""]),
+    summaryOf(fix),
+    "",
+    ...(checked === "" ? [] : [checked, ""]),
+    ...(where === "" ? [] : [where, ""]),
+    ":::question",
+    held.question,
+    "",
+    held.explained,
+    "",
+    ...choicesOf(fix).map((choice) => `- [ ] ${choice}`),
+    ":::",
+  ].join("\n");
+};
+
 /** What a stack's fix says: one message, with a line for each layer. */
-const stackBody = (report: Api.ShepherdReport, diff: Diff | null) => {
+const stackBody = (
+  report: Api.ShepherdReport,
+  links: Links,
+  patched: boolean,
+) => {
   const fix = stackFix(report);
   const { pr } = report;
   const setting = settingName[pr.setting];
   const row = fix.row === null ? "" : `"${fix.row}"`;
   const name = stackName(report);
-
-  const checked = [
-    ...(fix.evidence === null ? [] : [`**Checked:** ${fix.evidence}`]),
-    ...(fix.agent === null ? [] : [`**Agent:** \`${fix.agent}\``]),
-  ].join(" · ");
-
-  const shown = diff === null ? [] : [diffBlock(diff)];
-
-  switch (fix.outcome) {
-    case "show":
-      return [
-        `### Show: ${name}`,
-        "",
-        `Pushed as ${row}, which ${setting} pushes and shows you:`,
-        "",
-        ...layerLines(report, false),
-        "",
-        summaryOf(fix),
-        "",
-        checked,
-        "",
-        ...shown,
-      ].join("\n");
-
-    case "ask":
-    case "follow-up": {
-      const choices = choicesOf(fix);
-
-      const held =
-        fix.outcome === "follow-up"
-          ? `The agent thinks part of what came in belongs outside this stack, so it's left for you to call.`
-          : fix.commit === null
-            ? `Nothing was changed: ${row} waits for you under ${setting}.`
-            : `Held, not pushed: ${row} waits for you under ${setting}, for the whole stack.`;
-
-      return [
-        `### ${fix.outcome === "ask" ? "Ask" : "Follow-up"}: ${name}`,
-        "",
-        held,
-        "",
-        ...(fix.commit === null ? [] : [...layerLines(report, true), ""]),
-        summaryOf(fix),
-        "",
-        checked,
-        "",
-        ...shown,
-        "",
-        ":::question",
-        fix.outcome === "follow-up"
-          ? `What should happen to it on ${name}?`
-          : fix.commit === null
-            ? `Leave ${name} as the agent says?`
-            : `Push this fix to every layer of ${name}?`,
-        "",
-        fix.outcome === "follow-up"
-          ? "Fix it here sends it back to the next fix to do in this stack. Leave it changes nothing."
-          : fix.commit === null
-            ? "Agree, change nothing posts the agent's replies on GitHub and changes nothing. Send back gives the next fix your note."
-            : "Approve pushes every layer at once, reapplied on any that moved on GitHub since. Send back gives the next fix your note, starting from this one. Drop lets it go.",
-        "",
-        ...choices.map((choice) => `- [ ] ${choice}`),
-        ":::",
-      ].join("\n");
-    }
-
-    default:
-      return [
-        `**Shipped** to ${name}${fix.agent === null ? "" : ` · \`${fix.agent}\``}. ${firstLine(fix)}`.trimEnd(),
-        "",
-        ...layerLines(report, false),
-      ].join("\n");
-  }
-};
-
-/** What a fix's message says, with its diff when it changed anything. */
-export const bodyOf = (report: Api.ShepherdReport, diff: Diff | null) => {
-  if (isStack(report)) return stackBody(report, diff);
-
-  const { fix, pr } = report;
-  const setting = settingName[pr.setting];
-  const row = fix.row === null ? "" : `"${fix.row}"`;
-
-  const checked = [
-    ...(fix.evidence === null ? [] : [`**Checked:** ${fix.evidence}`]),
-    ...(fix.agent === null ? [] : [`**Agent:** \`${fix.agent}\``]),
-  ].join(" · ");
-
-  const shown = diff === null ? [] : [diffBlock(diff)];
   const agent = fix.agent === null ? "" : ` · \`${fix.agent}\``;
 
   switch (fix.outcome) {
     case "show":
+    case "ship":
+    case null:
       return [
-        `### Show: ${prLink(pr)}`,
+        oneLine(
+          `${fix.outcome === "show" ? "**Shown** on" : "**Shipped** to"} ${name}${agent}. ${firstLine(fix)}`,
+          links,
+        ),
         "",
-        `Pushed ${fix.commit === null ? "" : `${commitLink(pr, fix.commit)} `}as ${row}, which ${setting} pushes and shows you.`,
-        "",
-        summaryOf(fix),
-        "",
-        checked,
-        "",
-        ...shown,
+        ...layerLines(report, false),
       ].join("\n");
 
     case "ask":
-    case "follow-up": {
-      const choices = choicesOf(fix);
-
-      const held =
-        fix.outcome === "follow-up"
-          ? `The agent thinks part of what came in belongs outside this pull request, so it's left for you to call.`
-          : fix.commit === null
-            ? `Nothing was changed: ${row} waits for you under ${setting}.`
-            : `Held ${commitLink(pr, fix.commit)}, not pushed: ${row} waits for you under ${setting}.`;
-
-      const explained =
-        fix.outcome === "follow-up"
-          ? "Fix it here sends it back to the next fix to do in this pull request. Leave it changes nothing; opening an issue or a pull request for it is yours to do for now."
-          : fix.commit === null
-            ? "Agree, change nothing posts the agent's replies on GitHub and changes nothing. Send back gives the next fix your note."
-            : "Approve pushes it, merged onto anything pushed since. Send back gives the next fix your note, starting from this one. Drop lets it go.";
-
-      return [
-        `### ${fix.outcome === "ask" ? "Ask" : "Follow-up"}: ${prLink(pr)}`,
-        "",
-        held,
-        "",
-        summaryOf(fix),
-        "",
-        checked,
-        "",
-        ...shown,
-        "",
-        ":::question",
-        fix.outcome === "follow-up"
-          ? `What should happen to it on ${nameOf(pr)}?`
-          : fix.commit === null
-            ? `Leave ${nameOf(pr)} as the agent says?`
-            : `Push this fix to ${nameOf(pr)}?`,
-        "",
-        explained,
-        "",
-        ...choices.map((choice) => `- [ ] ${choice}`),
-        ":::",
-      ].join("\n");
-    }
-
-    default:
-      return `**Shipped** to ${prLink(pr)}${fix.commit === null ? "" : `: ${commitLink(pr, fix.commit)}`}${agent}. ${firstLine(fix)}`.trimEnd();
+    case "follow-up":
+      return heldBody(
+        {
+          fix,
+          heading: name,
+          held:
+            fix.outcome === "follow-up"
+              ? `The agent thinks part of what came in belongs outside this stack, so it's left for you to call.`
+              : fix.commit === null
+                ? `Nothing was changed: ${row} waits for you under ${setting}.`
+                : `Held, not pushed: ${row} waits for you under ${setting}, for the whole stack.`,
+          layers: fix.commit === null ? [] : layerLines(report, true),
+          question:
+            fix.outcome === "follow-up"
+              ? `What should happen to it on ${name}?`
+              : fix.commit === null
+                ? `Leave ${name} as the agent says?`
+                : `Push this fix to every layer of ${name}?`,
+          explained:
+            fix.outcome === "follow-up"
+              ? "Fix it here sends it back to the next fix to do in this stack. Leave it changes nothing."
+              : fix.commit === null
+                ? "Agree, change nothing posts the agent's replies on GitHub and changes nothing. Send back gives the next fix your note."
+                : "Approve pushes every layer at once, reapplied on any that moved on GitHub since. Send back gives the next fix your note, starting from this one. Drop lets it go.",
+        },
+        links,
+        patched,
+      );
   }
+};
+
+/**
+ * What a fix's message says: one line for what went up, or the held fix and
+ * its question. `patched` says whether its patch goes with it.
+ */
+export const bodyOf = (
+  report: Api.ShepherdReport,
+  links: Links,
+  patched: boolean,
+) => {
+  if (isStack(report)) return stackBody(report, links, patched);
+
+  const { fix, pr } = report;
+  const setting = settingName[pr.setting];
+  const row = fix.row === null ? "" : `"${fix.row}"`;
+  const agent = fix.agent === null ? "" : ` · \`${fix.agent}\``;
+
+  switch (fix.outcome) {
+    case "show":
+    case "ship":
+    case null:
+      return oneLine(
+        `${fix.outcome === "show" ? "**Shown** on" : "**Shipped** to"} ${prLink(pr)}${fix.commit === null ? "" : `: ${commitLink(pr, fix.commit)}`}${agent}. ${firstLine(fix)}`,
+        links,
+      );
+
+    case "ask":
+    case "follow-up":
+      return heldBody(
+        {
+          fix,
+          heading: prLink(pr),
+          held:
+            fix.outcome === "follow-up"
+              ? `The agent thinks part of what came in belongs outside this pull request, so it's left for you to call.`
+              : fix.commit === null
+                ? `Nothing was changed: ${row} waits for you under ${setting}.`
+                : `Held ${commitLink(pr, fix.commit)}, not pushed: ${row} waits for you under ${setting}.`,
+          layers: [],
+          question:
+            fix.outcome === "follow-up"
+              ? `What should happen to it on ${nameOf(pr)}?`
+              : fix.commit === null
+                ? `Leave ${nameOf(pr)} as the agent says?`
+                : `Push this fix to ${nameOf(pr)}?`,
+          explained:
+            fix.outcome === "follow-up"
+              ? "Fix it here sends it back to the next fix to do in this pull request. Leave it changes nothing; opening an issue or a pull request for it is yours to do for now."
+              : fix.commit === null
+                ? "Agree, change nothing posts the agent's replies on GitHub and changes nothing. Send back gives the next fix your note."
+                : "Approve pushes it, merged onto anything pushed since. Send back gives the next fix your note, starting from this one. Drop lets it go.",
+        },
+        links,
+        patched,
+      );
+  }
+};
+
+/**
+ * A held fix as a guided review: one chapter, the agent's summary, over every
+ * file its patch changes. None for a patch that changes no file.
+ */
+export const guideOf = (report: Api.ShepherdReport, patch: string) => {
+  const { fix, pr } = report;
+
+  const files = [
+    ...new Set(
+      [...patch.matchAll(/^diff --git a\/.+? b\/(.+)$/gm)].flatMap(
+        ([, file]) => (file === undefined ? [] : [file]),
+      ),
+    ),
+  ];
+
+  if (files.length === 0) return Option.none();
+
+  return Option.some({
+    title: `Shepherd's held fix on ${nameOf(pr)}${pr.title === null ? "" : `: ${pr.title}`}`,
+    intent: firstLine(fix) || "A fix Shepherd held for you to approve.",
+    sections: [
+      {
+        title: "The fix",
+        overview: [
+          summaryOf(fix) || "The agent left no summary.",
+          ...(fix.evidence === null ? [] : [`**Checked:** ${fix.evidence}`]),
+        ].join("\n\n"),
+        diffs: files.map((file) => ({
+          file,
+          summary: "Changed by this fix.",
+        })),
+      },
+    ],
+    unplacedFiles: [],
+  });
 };
 
 const Answer = Schema.Struct({
@@ -440,6 +483,12 @@ interface SendMessage {
   supersedes?: ReadonlyArray<string>;
 }
 
+/** A guided review to post with the Inbox's `submit_guide`, routed as a message is. */
+interface SubmitGuide extends Omit<SendMessage, "attachments" | "supersedes"> {
+  readonly guide: unknown;
+  readonly patch: string;
+}
+
 /** A message, and the rest of its thread, to read with `read_thread`. */
 interface ReadThread {
   readonly project_path: string;
@@ -450,8 +499,8 @@ interface ReadThread {
 }
 
 const inbox = (
-  tool: "send_message" | "read_thread",
-  input: SendMessage | ReadThread,
+  tool: "send_message" | "submit_guide" | "read_thread",
+  input: SendMessage | SubmitGuide | ReadThread,
   cwd: string,
 ) =>
   run("plannotator", ["inbox", "call", tool, JSON.stringify(input)], {
@@ -463,7 +512,10 @@ const Sent = Schema.fromJsonString(
   Schema.Struct({
     message_id: Schema.String,
     thread_id: Schema.String,
-    questions: Schema.Array(Schema.Struct({ key: Schema.String })),
+    // A guided review asks nothing
+    questions: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ key: Schema.String })),
+    ),
   }),
 );
 
@@ -567,6 +619,8 @@ interface About {
   readonly body: string;
   readonly key: string;
   readonly attachments: ReadonlyArray<string>;
+  /** A guided review to post instead of a message, with the patch it's over. */
+  readonly guide?: { readonly guide: unknown; readonly patch: string };
 }
 
 /**
@@ -586,9 +640,10 @@ const sendAbout = Effect.fnUntraced(function* (
     about.attachments.length === 0 ? {} : { attachments: about.attachments };
 
   const send = (input: SendMessage) =>
-    inbox("send_message", input, directory).pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(Sent)),
-    );
+    (about.guide === undefined
+      ? inbox("send_message", input, directory)
+      : inbox("submit_guide", { ...input, ...about.guide }, directory)
+    ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Sent)));
 
   const reply = (where: string) =>
     send({
@@ -639,36 +694,59 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   const path = yield* Path.Path;
   const { fix, pr } = report;
   const directory = yield* Worktrees.directoryOf(pr.repo);
-
-  const whole = yield* (
-    isStack(report) ? stackDiffOf(report, directory) : diffOf(fix, directory)
-  ).pipe(Effect.orElseSucceed(() => Option.none<string>()));
+  const held = fix.outcome === "ask" || fix.outcome === "follow-up";
 
   // Ship is one line; what it pushed is on the pull request
-  const shown =
-    fix.outcome === "ship" ? Option.none<string>() : Option.map(whole, String);
+  const whole =
+    fix.outcome === "ship"
+      ? Option.none<string>()
+      : yield* (
+          isStack(report)
+            ? stackDiffOf(report, directory)
+            : diffOf(fix, directory)
+        ).pipe(Effect.orElseSucceed(() => Option.none<string>()));
 
-  const lines = Option.map(shown, (text) => text.split("\n"));
-
-  const diff = Option.match(lines, {
-    onNone: () => null,
-    onSome: (all) => ({
-      text: all.slice(0, diffLines).join("\n"),
-      more: Math.max(0, all.length - diffLines),
-    }),
-  });
+  const links: Links = {
+    run: yield* Notify.dashboardPage(`runs/${fix.run}`).pipe(
+      Effect.orElseSucceed(() => null),
+    ),
+    session:
+      pr.fork === null
+        ? null
+        : Domain.sessionLink({
+            session: pr.fork,
+            directory,
+            title: `Shepherd: ${nameOf(pr)}`,
+          }),
+  };
 
   // The Inbox keeps its own copy of an attachment, so this one goes after
-  const folder =
-    diff !== null && diff.more > 0
-      ? yield* fs.makeTempDirectory({ prefix: "upkeep-shepherd-" })
-      : null;
+  const folder = Option.isSome(whole)
+    ? yield* fs.makeTempDirectory({ prefix: "upkeep-shepherd-" })
+    : null;
 
   const patch =
     folder === null ? null : path.join(folder, `${worktreeId(pr)}.patch`);
 
-  if (patch !== null && Option.isSome(shown))
-    yield* fs.writeFileString(patch, shown.value);
+  if (patch !== null && Option.isSome(whole))
+    yield* fs.writeFileString(patch, whole.value);
+
+  // A held fix of one pull request goes first as a guided review of its diff
+  const guide =
+    held && !isStack(report) && fix.commit !== null
+      ? yield* git(
+          ["diff", fix.from ?? `${fix.commit}^`, fix.commit],
+          directory,
+        ).pipe(
+          Effect.map((diff) =>
+            Option.map(guideOf(report, diff), (guide) => ({
+              guide,
+              patch: diff,
+            })),
+          ),
+          Effect.orElseSucceed(() => Option.none()),
+        )
+      : Option.none();
 
   // A stack's goes in the first of its pull requests' threads it can write to
   const threads = [
@@ -680,11 +758,36 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
     ]),
   ];
 
-  const { sent, where } = yield* sendAbout(pr, {
+  const key = `upkeep-shepherd-${fix.run}-report`;
+
+  const guided = Option.isNone(guide)
+    ? Option.none()
+    : yield* sendAbout(pr, {
+        directory,
+        threads,
+        body: `Shepherd's held fix on ${prLink(pr)}, to read before its question below.`,
+        key: `${key}-guide`,
+        attachments: [],
+        guide: guide.value,
+      }).pipe(
+        Effect.tapCause((cause) =>
+          Effect.logWarning(
+            `Shepherd: couldn't post the guided review of ${nameOf(pr)}'s fix, so its question goes alone`,
+            cause,
+          ),
+        ),
+        Effect.option,
+      );
+
+  // The question follows the guided review, in its thread
+  const asked = yield* sendAbout(pr, {
     directory,
-    threads,
-    body: bodyOf(report, diff),
-    key: `upkeep-shepherd-${fix.run}-report`,
+    threads: Option.match(guided, {
+      onNone: () => threads,
+      onSome: ({ sent }) => [sent.message_id],
+    }),
+    body: bodyOf(report, links, patch !== null),
+    key,
     attachments: patch === null ? [] : [patch],
   }).pipe(
     Effect.ensuring(
@@ -694,7 +797,14 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
     ),
   );
 
-  const question = sent.questions.at(-1);
+  const { sent } = asked;
+
+  const where = Option.match(guided, {
+    onNone: () => asked.where,
+    onSome: (guided) => guided.where,
+  });
+
+  const question = sent.questions?.at(-1);
 
   yield* client.work.shepherdReported({
     params: { id: fix.run },
@@ -1220,7 +1330,7 @@ const handleStop = Effect.fnUntraced(function* (stop: Api.ShepherdStop) {
       attachments: [],
     });
 
-    const question = sent.questions.at(-1);
+    const question = sent.questions?.at(-1);
 
     yield* client.work.shepherdStopAsked({
       params: { id: pr.id },
