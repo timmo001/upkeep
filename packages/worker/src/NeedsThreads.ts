@@ -39,9 +39,10 @@ export const lineOf = (item: Domain.NeedsThread, page: string | null) => {
       ? null
       : `[Open the session](${Domain.sessionLink(entry.session)}) on ${entry.session.worker}`;
 
-  const where = item.key.startsWith("needs:permission:")
-    ? `Answer it with the Inbox's own prompt${opened === null ? "" : `, or ${opened}`}`
-    : (opened ?? (page === null ? null : `[Open it in Upkeep](${page})`));
+  const where =
+    opened !== null && item.key.startsWith("needs:permission:")
+      ? `${opened} to answer it`
+      : (opened ?? (page === null ? null : `[Open it in Upkeep](${page})`));
 
   return `**${entry.title}**${where === null ? "" : ` · ${where}`}`;
 };
