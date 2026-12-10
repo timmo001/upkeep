@@ -275,6 +275,18 @@ export const stopsMigration = Effect.gen(function* () {
   yield* sql`ALTER TABLE shepherd_prs ADD COLUMN stop_at INTEGER`;
 });
 
+/**
+ * A stop an agent's session holds while it works on the stack: `held_by` is
+ * the session, `held_at` when, so a push from that session lets go of its
+ * holds and nothing else.
+ */
+export const holdsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN held_by TEXT`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN held_at INTEGER`;
+});
+
 /** How long a notice of a pull request let go of waits to be told. */
 const endedKeptFor = 7 * 24 * 60 * 60 * 1000;
 
@@ -349,6 +361,8 @@ const PrRow = Schema.Struct({
   stopAsked: Schema.NullOr(Schema.String),
   stopWorker: Schema.NullOr(Schema.String),
   stopAt: Schema.NullOr(Schema.Finite),
+  heldBy: Schema.NullOr(Schema.String),
+  heldAt: Schema.NullOr(Schema.Finite),
   readMark: Schema.NullOr(Schema.String),
   readAt: Schema.NullOr(Schema.Finite),
   stale: Schema.Int,
@@ -445,6 +459,8 @@ interface Changed {
   readonly state?: Domain.ShepherdState;
   readonly stopped?: string | null;
   readonly stopAsked?: string | null;
+  readonly heldBy?: string | null;
+  readonly heldAt?: number | null;
   readonly hours?: Domain.ShepherdHours | null;
 }
 
@@ -485,6 +501,19 @@ export interface ShepherdStore {
   readonly resume: (
     id: string,
   ) => Effect.Effect<Domain.ShepherdPr, Api.ShepherdPrNotFound | ShepherdError>;
+  /**
+   * Stop every layer of the pull request's stack, or just it outside one,
+   * for a session that's about to work on it, with the fixes still running
+   * on them, which finish and stay stopped.
+   */
+  readonly hold: (
+    id: string,
+    session: string,
+  ) => Effect.Effect<Api.ShepherdHeld, Api.ShepherdPrNotFound | ShepherdError>;
+  /** Resume what a session holds, and nothing else; the pull requests let go of. */
+  readonly release: (
+    session: string,
+  ) => Effect.Effect<ReadonlyArray<Domain.ShepherdPr>, ShepherdError>;
   /** Set a repository's setting, or null for the one it starts on. */
   readonly setRepo: (
     repo: string,
@@ -1270,8 +1299,73 @@ export const make = Effect.gen(function* () {
     return yield* change(id, {
       state: current.number === null ? "pending" : "watching",
       stopped: null,
+      heldBy: null,
+      heldAt: null,
     });
   });
+
+  const hold = Effect.fn("Shepherd.hold")(
+    function* (id: string, session: string) {
+      const one = yield* pr(id);
+      const now = yield* Clock.currentTimeMillis;
+
+      // A stack is held whole: a fix on one layer carries up the others
+      const ids =
+        one.stack === null
+          ? [one.id]
+          : (yield* select(
+              sql`repo = ${one.repo} AND stack_number = ${one.stack.number}`,
+            )).map((row) => row.id);
+
+      // A fix already under way finishes, pushing what it would have; its end
+      // leaves the pull request stopped, so the hold outlasts it
+      const running = yield* sql<{ readonly run: string }>`
+      SELECT DISTINCT run FROM shepherd_fixes
+      WHERE state = 'running' AND ${sql.in("pr", ids)}
+    `;
+
+      const held: Array<Domain.ShepherdPr> = [];
+
+      for (const layer of ids)
+        held.push(
+          yield* change(layer, {
+            state: "stopped",
+            stopped: `Held while session ${session} works on the stack`,
+            heldBy: session,
+            heldAt: now,
+          }),
+        );
+
+      return { layers: held, running: running.map(({ run }) => run), at: now };
+    },
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(failed(cause)),
+      SchemaError: (cause) => Effect.fail(failed(cause)),
+    }),
+  );
+
+  const letGo = Effect.fn("Shepherd.release")(
+    function* (session: string) {
+      const held = yield* select(sql`held_by = ${session}`);
+      const released: Array<Domain.ShepherdPr> = [];
+
+      for (const row of held)
+        released.push(
+          yield* change(row.id, {
+            state: row.number === null ? "pending" : "watching",
+            stopped: null,
+            heldBy: null,
+            heldAt: null,
+          }).pipe(Effect.catchTag("ShepherdPrNotFound", Effect.die)),
+        );
+
+      return released;
+    },
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(failed(cause)),
+      SchemaError: (cause) => Effect.fail(failed(cause)),
+    }),
+  );
 
   const hours = Effect.fn("Shepherd.hours")(function* (
     id: string,
@@ -1999,6 +2093,8 @@ export const make = Effect.gen(function* () {
     level,
     stop,
     resume,
+    hold,
+    release: letGo,
     setRepo,
     session,
     events,

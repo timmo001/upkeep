@@ -776,6 +776,67 @@ test("a GitHub stack is taken in GitHub's order, with its place kept", () =>
     }),
   ));
 
+test("a hold stops a whole stack for its session, and letting go frees only that session's holds", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      const layer = (number: number, branch: string) =>
+        shepherd.add({ repo: "me/held", number, branch });
+
+      const bottom = yield* layer(31, "bottom");
+      const middle = yield* layer(32, "middle");
+      const top = yield* layer(33, "top");
+
+      yield* shepherd.report(
+        [bottom, middle, top].map((pr, index) => ({
+          id: pr.id,
+          state: "open" as const,
+          head: pr.branch,
+          base: index === 0 ? "main" : "below",
+          stack: { number: 9, size: 3, position: index + 1 },
+          events: [],
+        })),
+      );
+
+      const stack = [bottom.id, middle.id, top.id].toSorted();
+
+      // Holding the middle layer holds all three
+      const held = yield* shepherd.hold(middle.id, "ses_mine");
+
+      expect(held.layers.map(({ id }) => id).toSorted()).toEqual(stack);
+      expect(
+        held.layers.every(
+          (pr) => pr.state === "stopped" && pr.heldBy === "ses_mine",
+        ),
+      ).toBe(true);
+
+      // A stop you made, and another session's hold, aren't this session's
+      const yours = yield* shepherd.add({
+        repo: "me/other",
+        number: 5,
+        branch: "yours",
+      });
+
+      const theirs = yield* shepherd.add({
+        repo: "me/other",
+        number: 6,
+        branch: "theirs",
+      });
+
+      yield* shepherd.stop(yours.id, "Stopped by you");
+      yield* shepherd.hold(theirs.id, "ses_theirs");
+
+      const released = yield* shepherd.release("ses_mine");
+
+      expect(released.map(({ id }) => id).toSorted()).toEqual(stack);
+      expect((yield* shepherd.pr(top.id)).state).toBe("watching");
+      expect((yield* shepherd.pr(top.id)).heldBy).toBeNull();
+      expect((yield* shepherd.pr(yours.id)).state).toBe("stopped");
+      expect((yield* shepherd.pr(theirs.id)).heldBy).toBe("ses_theirs");
+    }),
+  ));
+
 test("a stack is fixed in one run, one at a time, with each pull request's own result", () =>
   run(
     Effect.gen(function* () {

@@ -346,6 +346,28 @@ export interface ShepherdAnswer extends Schema.Schema.Type<
   typeof ShepherdAnswer
 > {}
 
+/** The session holding or letting go of pull requests while it works on them. */
+export const ShepherdHolder = Schema.Struct({
+  session: Schema.String.check(Schema.isMinLength(1)),
+});
+
+export interface ShepherdHolder extends Schema.Schema.Type<
+  typeof ShepherdHolder
+> {}
+
+/**
+ * What a hold took: every layer of the stack, now stopped for the session,
+ * the runs of fixes still under way on them, which finish and push what they
+ * would have, and when it took them.
+ */
+export const ShepherdHeld = Schema.Struct({
+  layers: Schema.Array(ShepherdPr),
+  running: Schema.Array(Schema.String),
+  at: Schema.Finite,
+});
+
+export interface ShepherdHeld extends Schema.Schema.Type<typeof ShepherdHeld> {}
+
 /** A Shepherd pull request, by its ID. */
 const shepherdPr = { id: Schema.String };
 
@@ -2656,6 +2678,21 @@ export class ShepherdGroup extends HttpApiGroup.make("shepherd")
       params: shepherdPr,
       success: ShepherdPr,
       error: ShepherdPrNotFound,
+    }),
+    /**
+     * Stop every layer of a pull request's stack for a session about to
+     * work on it, until a push from that session lets go.
+     */
+    HttpApiEndpoint.post("hold", "/prs/:id/hold", {
+      params: shepherdPr,
+      payload: ShepherdHolder,
+      success: ShepherdHeld,
+      error: ShepherdPrNotFound,
+    }),
+    /** Resume everything a session holds, and nothing else. */
+    HttpApiEndpoint.post("release", "/holds/release", {
+      payload: ShepherdHolder,
+      success: Schema.Array(ShepherdPr),
     }),
     /**
      * Answer a held fix: Approve has its worker push it, Send back gives the

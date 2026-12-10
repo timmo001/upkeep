@@ -2550,6 +2550,33 @@ const ShepherdHandlers = HttpApiBuilder.group(
             queueFix().pipe(Effect.provideService(Store, store), Effect.orDie),
           ),
         ),
+      hold: Effect.fn(function* ({ params, payload }) {
+        const held = yield* shepherd
+          .hold(params.id, payload.session)
+          .pipe(Effect.catchTag("ShepherdError", Effect.die));
+
+        for (const layer of held.layers)
+          yield* logged(`held for ${payload.session}`)(layer);
+
+        return held;
+      }),
+      release: Effect.fn(function* ({ payload }) {
+        const released = yield* shepherd
+          .release(payload.session)
+          .pipe(Effect.catchTag("ShepherdError", Effect.die));
+
+        for (const pr of released)
+          yield* logged(`let go for ${payload.session}`)(pr);
+
+        // What waited while they were held is fixed now
+        if (released.length > 0)
+          yield* queueFix().pipe(
+            Effect.provideService(Store, store),
+            Effect.orDie,
+          );
+
+        return released;
+      }),
       answer: Effect.fn(function* ({ params, payload }) {
         const admin = yield* Api.CurrentAdmin;
 

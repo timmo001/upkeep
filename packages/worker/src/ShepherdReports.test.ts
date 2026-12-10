@@ -15,6 +15,8 @@ const pr = {
   hours: null,
   state: "watching",
   stopped: null,
+  heldBy: null,
+  heldAt: null,
   theirs: false,
   confirm: false,
   session: null,

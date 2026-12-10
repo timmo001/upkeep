@@ -1468,6 +1468,9 @@ export const ShepherdPr = Schema.Struct({
   state: ShepherdState,
   /** Why it stopped, while it's stopped. */
   stopped: Schema.NullOr(Schema.String),
+  /** The session holding it stopped while it works on the stack, and since when. */
+  heldBy: Schema.NullOr(Schema.String),
+  heldAt: Schema.NullOr(Schema.Finite),
   /** Someone else's pull request you pushed to. */
   theirs: Schema.Boolean,
   /** Someone else's pull request still waiting for you to pick a setting or remove it. */

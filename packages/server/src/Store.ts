@@ -1491,6 +1491,8 @@ const migrationSteps = {
   "0085_shepherd_stack_place": Shepherd.stackPlaceMigration,
   // Stops Shepherd made on its own, to ask about in the Inbox
   "0086_shepherd_stops": Shepherd.stopsMigration,
+  // Stops an agent's session holds while it works on a stack
+  "0087_shepherd_holds": Shepherd.holdsMigration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
