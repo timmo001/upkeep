@@ -3,8 +3,9 @@
  * namespace. It reads them from `upkeep agent tools --json` and runs each with
  * `upkeep agent call`, so the tools always match the binary on the PATH. It
  * also gives every session its repository's wiki page in brief, and asks the
- * agent to file what it settled once it pushes (see `wiki.ts`), and ends each
- * Inbox thread a session starts with where it is (see `inbox.ts`).
+ * agent to file what it settled once it pushes (see `wiki.ts`), ends each
+ * Inbox thread a session starts with where it is (see `inbox.ts`), and pairs
+ * each tailnet review link with its public one (see `reviews.ts`).
  * Modelled on the dotfiles cli-tools plugin.
  */
 import { Plugin } from "@opencode/plugin/effect";
@@ -15,6 +16,7 @@ import { Effect, Option, Result, Schema } from "effect";
 import { hostname } from "node:os";
 import * as Inbox from "./inbox";
 import { strictInput } from "./input";
+import * as Reviews from "./reviews";
 import { loadManifest, type ManifestTool, runUpkeep } from "./upkeep";
 import * as Wiki from "./wiki";
 
@@ -76,6 +78,30 @@ export default Plugin.define({
         ),
       );
 
+      // Without valid review link options, review links stay tailnet-only
+      const reviewLinks = Reviews.fromOptions(context.options);
+
+      // The footer that says where a session is, unless its thread's first
+      // message already links the session itself.
+      const signature = (sessionID: Session.ID, body: string) =>
+        Effect.gen(function* () {
+          if (body.includes(`upkeep://open/${encodeURIComponent(sessionID)}`))
+            return Option.none<string>();
+
+          const session = yield* context.session
+            .get({ sessionID })
+            .pipe(Effect.option);
+
+          return Option.map(session, (found) =>
+            Inbox.footer({
+              session: sessionID,
+              directory: found.location.directory,
+              title: found.title ?? "",
+              machine: hostname(),
+            }),
+          );
+        });
+
       yield* context.tool.hook("execute.before", (event) =>
         Effect.gen(function* () {
           if (event.tool !== "plannotator_inbox") return;
@@ -86,34 +112,31 @@ export default Plugin.define({
           if (
             Option.isNone(send) ||
             Option.isNone(input) ||
-            !Inbox.startsThread(send.value)
+            !Inbox.carriesBody(send.value)
           )
             return;
-
-          const session = yield* context.session
-            .get({ sessionID: event.sessionID })
-            .pipe(Effect.option);
-
-          if (Option.isNone(session)) return;
 
           const body = send.value.body ?? "";
 
-          // The agent may have linked its session itself
-          if (
-            body.includes(
-              `upkeep://open/${encodeURIComponent(event.sessionID)}`,
-            )
-          )
-            return;
+          const twins = Option.match(reviewLinks, {
+            onNone: () => [],
+            onSome: (settings) => Reviews.missingTwins(body, settings),
+          });
+
+          const footer = Inbox.startsThread(send.value)
+            ? yield* signature(event.sessionID, body)
+            : Option.none<string>();
+
+          const added = [
+            ...(twins.length > 0 ? [Reviews.publicLine(twins)] : []),
+            ...Option.toArray(footer),
+          ];
+
+          if (added.length === 0) return;
 
           event.input = {
             ...input.value,
-            body: `${body}\n\n${Inbox.footer({
-              session: event.sessionID,
-              directory: session.value.location.directory,
-              title: session.value.title ?? "",
-              machine: hostname(),
-            })}`,
+            body: [body, ...added].join("\n\n"),
           };
         }),
       );
@@ -121,6 +144,24 @@ export default Plugin.define({
       yield* context.tool.hook("execute.after", (event) =>
         Effect.gen(function* () {
           if (event.status !== "completed") return;
+
+          if (event.tool === "plannotator" && Option.isSome(reviewLinks)) {
+            const twins = Reviews.missingTwins(
+              Reviews.contentText(event.result.content),
+              reviewLinks.value,
+            );
+
+            if (twins.length > 0)
+              event.result = {
+                ...event.result,
+                content: withNote(
+                  event.result.content,
+                  `${Reviews.publicLine(twins)}\nThis is the same review for anyone off the tailnet, behind a sign-in. Give it alongside the tailnet link wherever you share the review.`,
+                ),
+              };
+
+            return;
+          }
 
           if (!Wiki.pushed(event.tool, Wiki.decodePushInput(event.input)))
             return;

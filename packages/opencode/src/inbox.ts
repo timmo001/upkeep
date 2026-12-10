@@ -15,12 +15,15 @@ const SendInput = Schema.Struct({
 /** The fields of a `plannotator_inbox` call that say whether it starts a thread. */
 export const decodeSendInput = Schema.decodeUnknownOption(SendInput);
 
-/** Whether a `plannotator_inbox` call starts a thread with a body to sign. */
-export const startsThread = (input: typeof SendInput.Type) =>
+/** Whether a `plannotator_inbox` call sends a message with a body. */
+export const carriesBody = (input: typeof SendInput.Type) =>
   (input.action === "send_message" || input.action === "submit_guide") &&
-  input.reply_to === undefined &&
   input.body !== undefined &&
   input.body.trim() !== "";
+
+/** Whether a `plannotator_inbox` call starts a thread with a body to sign. */
+export const startsThread = (input: typeof SendInput.Type) =>
+  carriesBody(input) && input.reply_to === undefined;
 
 /** A session's `upkeep://open/<session>?directory=…&title=…` link. */
 export const sessionLink = (session: {
