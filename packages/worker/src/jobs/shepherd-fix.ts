@@ -1272,7 +1272,8 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     Effect.map(Option.getOrElse(() => "timeout" as const)),
   );
 
-  const said = yield* lastWords(opencode, session, options).pipe(
+  // Whole, as the Row, Stop and Item lines come at its end
+  const said = yield* lastWords(opencode, session, options, null).pipe(
     Effect.orElseSucceed(() => null),
   );
 
@@ -1734,7 +1735,8 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     Effect.map(Option.getOrElse(() => "timeout" as const)),
   );
 
-  const said = yield* lastWords(opencode, session, options).pipe(
+  // Whole, as the Row, Stop and Item lines come at its end
+  const said = yield* lastWords(opencode, session, options, null).pipe(
     Effect.orElseSucceed(() => null),
   );
 

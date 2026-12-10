@@ -235,11 +235,16 @@ const Messages = Schema.Struct({
   ),
 });
 
-/** What the agent said last, which its prompt asks to be its summary. */
+/**
+ * What the agent said last, which its prompt asks to be its summary, cut to
+ * `limit` characters. A caller that reads lines from its end, as Shepherd
+ * does, passes null to keep it whole.
+ */
 export const lastWords = Effect.fnUntraced(function* (
   opencode: string,
   session: string,
   options: Options,
+  limit: number | null = 4000,
 ) {
   const { data } = yield* run(
     opencode,
@@ -262,5 +267,7 @@ export const lastWords = Effect.fnUntraced(function* (
 
   const text = texts.find((said) => said !== "");
 
-  return text === undefined ? null : text.slice(0, 4000);
+  if (text === undefined) return null;
+
+  return limit === null ? text : text.slice(0, limit);
 });
