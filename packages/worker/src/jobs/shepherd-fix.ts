@@ -373,16 +373,16 @@ const rebaseStackOn = Effect.fnUntraced(function* (
  * paused for the agent, and never merged into. Anything else takes a merge
  * commit: one whose only conflicts are in lockfiles is settled by installing
  * again, and any other that conflicts is undone and left for the agent.
+ * `inStack` is whether others are stacked on it or it's on another, which
+ * makes the bottom of a stack, merging into the default branch, one too.
  */
 export const updateBase = Effect.fnUntraced(function* (
   full: PullRequests.Full,
   options: Options,
+  inStack = full.defaultBranch !== null && full.base !== full.defaultBranch,
 ) {
   // gh stack works on origin's branches, so a fork's always takes a merge
-  const stacked =
-    !full.fork &&
-    full.defaultBranch !== null &&
-    full.base !== full.defaultBranch;
+  const stacked = !full.fork && inStack;
 
   if (stacked) {
     const rebased = yield* rebaseStack(full, options);
@@ -653,6 +653,29 @@ const codeRow = "Base branch merge, lockfile";
 const lockfileRow =
   "Conflict only in lockfiles, generated files or untouched lines";
 
+/**
+ * Where the pull request sits in its stack, for the agent: every layer bottom
+ * first, and what that means for where a fix goes. Nothing for one on its own.
+ */
+const stackSection = (
+  repo: string,
+  number: number,
+  stack: PullRequests.Stack,
+) =>
+  stack.layers.length < 2
+    ? []
+    : [
+        `It's one layer of a stack of ${stack.layers.length} pull requests, bottom first, each merging into the one before and the first into \`${stack.trunk}\`:`,
+        "",
+        ...stack.layers.map(
+          (layer, index) =>
+            `${index + 1}. ${repo}#${layer.number}, \`${layer.branch}\`: ${layer.title}${layer.number === number ? " (this one)" : ""}`,
+        ),
+        "",
+        "Each pull request's diff is only what its own layer adds. Keep every fix to this layer: when what's asked is about code a layer below adds, change nothing for it and say which layer it belongs in on the Stop line, so the author decides. Upkeep brings the layers above up to date once your fix is pushed, so don't repeat it in them. Never merge, rebase, check out or push other layers yourself.",
+        "",
+      ];
+
 /** What the agent is told: where it is, what came in, and the table. */
 const promptFor = (input: {
   readonly pr: Domain.ShepherdPr;
@@ -661,6 +684,7 @@ const promptFor = (input: {
   readonly directory: string;
   readonly from: "reused" | "copied" | "fresh";
   readonly base: Base;
+  readonly stack: PullRequests.Stack;
   readonly writeUp: string | null;
   /** A decision model's first read of each item's row, one input among the rest. */
   readonly suggested: ReadonlyArray<string>;
@@ -678,6 +702,7 @@ const promptFor = (input: {
       : `This session is a copy of ${pr.session ?? "the session it was pushed from"}, the session the pull request was pushed from${input.from === "reused" ? ", carried on from earlier fixes" : ""}. The person you worked with isn't here: Shepherd acts for them.`,
     `You're working in ${input.directory}, a worktree Upkeep made at the tip of \`${full.branch}\`, detached. Upkeep makes and removes it: never create, switch or remove worktrees, and stay in this one.`,
     "",
+    ...stackSection(pr.repo, full.number, input.stack),
     ...(input.writeUp === null ? [] : [input.writeUp, ""]),
     "What came in, for you to deal with:",
     "",
@@ -886,6 +911,19 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   const { directory, options, target } = yield* prepare(pr, full);
   const start = yield* headOf(options);
+
+  // Only a stack's own pull request is a layer to its agent and its rebase
+  const stack = yield* PullRequests.stackOf(pr.repo, full).pipe(
+    Effect.tapCause((cause) =>
+      RunLog.warn(`${name}: couldn't read its stack: ${pretty(cause)}`),
+    ),
+    Effect.orElseSucceed(() => PullRequests.alone(full)),
+  );
+
+  if (stack.layers.length > 1)
+    yield* RunLog.info(
+      `${name}: layer ${stack.layers.findIndex((layer) => layer.number === full.number) + 1} of ${stack.layers.length} in a stack on ${stack.trunk}`,
+    );
   const done: Array<string> = [];
   let base: Base = "current";
   let synced = false;
@@ -898,7 +936,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     ) ||
     full.mergeState === "BEHIND"
   ) {
-    const updated = yield* updateBase(full, options);
+    const updated = yield* updateBase(full, options, stack.layers.length > 1);
 
     if (updated instanceof StackStopped) {
       yield* RunLog.warn(`${name}: ${updated.why}`);
@@ -1019,6 +1057,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     directory,
     from,
     base,
+    stack,
     writeUp: from === "fresh" ? yield* writeUp(pr, full, options) : null,
     suggested: yield* Suggest.suggest(left, settings.heal?.decisions, opencode),
     notes: `${yield* Notes.prompt([pr.repo])}\n\n${Wiki.prompt([`repos/${pr.repo}`])}`,

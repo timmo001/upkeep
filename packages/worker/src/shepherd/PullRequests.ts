@@ -362,6 +362,132 @@ export const read = Effect.fnUntraced(function* (repo: string, number: number) {
   } satisfies Full;
 });
 
+/** One pull request in a stack, as the agent is told of it. */
+export interface Layer {
+  readonly number: number;
+  readonly title: string;
+  readonly branch: string;
+}
+
+/**
+ * The stack a pull request is in, bottom first, with the branch the bottom
+ * one merges into. One on its own is a stack of one.
+ */
+export interface Stack {
+  readonly trunk: string;
+  readonly layers: ReadonlyArray<Layer>;
+}
+
+const LayerNodes = Schema.Struct({
+  repository: Schema.NullOr(
+    Schema.Struct({
+      pullRequests: Schema.Struct({
+        nodes: Schema.Array(
+          Schema.Struct({
+            number: Schema.Int,
+            title: Schema.String,
+            headRefName: Schema.String,
+            baseRefName: Schema.String,
+            isCrossRepository: Schema.Boolean,
+          }),
+        ),
+      }),
+    }),
+  ),
+});
+
+const layerFields =
+  "nodes { number title headRefName baseRefName isCrossRepository }";
+
+const belowDocument = `
+query ($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(headRefName: $branch, states: OPEN, first: 5) { ${layerFields} }
+  }
+}
+`;
+
+const aboveDocument = `
+query ($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(baseRefName: $branch, states: OPEN, first: 5) { ${layerFields} }
+  }
+}
+`;
+
+/** How far a stack is followed each way. */
+const stackReach = 10;
+
+/** A pull request as a stack of one. */
+export const alone = (pull: Glance): Stack => ({
+  trunk: pull.base,
+  layers: [{ number: pull.number, title: pull.title, branch: pull.branch }],
+});
+
+/**
+ * The stack a pull request is in, followed through the open pull requests of
+ * the same repository: down through each one whose branch it merges into
+ * until the default branch, and up through each one that merges into its
+ * branch. A branch with more than one on it ends the walk that way, as the
+ * stack isn't a line there. A fork's pull request is a stack of one.
+ */
+export const stackOf = Effect.fnUntraced(function* (
+  repo: string,
+  pull: Glance,
+) {
+  if (pull.fork) return alone(pull);
+
+  const [owner = "", name = ""] = repo.split("/");
+
+  const next = (document: string, branch: string) =>
+    Graphql.query(document, { owner, name, branch }, LayerNodes).pipe(
+      Effect.map((data) => {
+        const found = (data.repository?.pullRequests.nodes ?? []).filter(
+          (node) => !node.isCrossRepository,
+        );
+
+        return found.length === 1 ? found[0] : undefined;
+      }),
+    );
+
+  const below: Array<Layer> = [];
+  let trunk = pull.base;
+
+  while (trunk !== pull.defaultBranch && below.length < stackReach) {
+    const found = yield* next(belowDocument, trunk);
+
+    if (found === undefined) break;
+
+    below.unshift({
+      number: found.number,
+      title: found.title,
+      branch: found.headRefName,
+    });
+    trunk = found.baseRefName;
+  }
+
+  const above: Array<Layer> = [];
+  let top = pull.branch;
+
+  while (above.length < stackReach) {
+    const found = yield* next(aboveDocument, top);
+
+    if (found === undefined) break;
+
+    above.push({
+      number: found.number,
+      title: found.title,
+      branch: found.headRefName,
+    });
+    top = found.headRefName;
+  }
+
+  return {
+    trunk,
+    layers: [...below, ...alone(pull).layers, ...above],
+  } satisfies Stack;
+});
+
 /** A check's state that means it failed. */
 export const failedStates: ReadonlySet<string> = new Set([
   "FAILURE",

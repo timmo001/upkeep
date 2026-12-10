@@ -1283,11 +1283,12 @@ commit, as gh stack works on the base repository's branches.
 Code does what needs no agent first, and pushes it at once:
 
 - A conflict with the base, the base moving under a stacked pull request, or
-  a branch GitHub says is behind brings it up to date. A stack syncs with
-  `gh stack sync`, falling back to `gh stack rebase`; a rebase that stops on
-  a conflict goes to the agent to finish, and is pushed through gh stack.
-  Anything else, or a stack gh stack can't work on here, takes a merge
-  commit. A merge whose only conflicts are in lockfiles (Bun, pnpm, Yarn or
+  a branch GitHub says is behind brings it up to date. A pull request in a
+  GitHub stack, the bottom one into the default branch too, is rebased with
+  `gh stack rebase` and pushed with `gh stack push`; a rebase that stops on a
+  conflict goes to the agent to finish, and one gh stack can't do here stops
+  for you, as a merge commit would keep the stack from merging. Anything
+  else takes a merge commit. A merge whose only conflicts are in lockfiles (Bun, pnpm, Yarn or
   npm) takes the base's and installs again. Open pull requests are never
   rebased or force-pushed otherwise.
 - A failed format check runs the repository's formatter, a mise `format`
@@ -1311,7 +1312,8 @@ first of `heal.agents`.
 
 The agent is
 told which session it's a copy of and which worktree, branch and pull request
-it's on, and never creates, switches or removes worktrees. It commits each
+it's on, and for a stacked one, every pull request in the stack and which
+layer it's on, so it keeps each fix to its own layer, and never creates, switches or removes worktrees. It commits each
 fix without pushing and picks the fix's row from the table. With
 `heal.decisions` set, the decision model's first read of each item's row is
 in its prompt, as one input it checks against the code rather than the
