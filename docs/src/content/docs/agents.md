@@ -74,6 +74,12 @@ After the agent pushes, through `dot git commit --push`, `dot.git_commit` with
 what the session settled or learned with `wiki_add`. A checkout with no page
 gets neither.
 
+Each Inbox thread a session starts, with the `plannotator_inbox` tool's
+`send_message` or `submit_guide` and no `reply_to`, ends with where the
+session is: an [Open the session] link that `upkeep open` handles on any
+machine, the machine's name and the folder. Replies in a thread don't repeat
+it.
+
 Its TUI part is Solid JSX, which OpenCode only compiles outside
 `node_modules`, so it loads from a built `dist/tui.js` rather than straight
 from GitHub. Run `mise run build` in a checkout, again after each pull, and add

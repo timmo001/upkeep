@@ -3,13 +3,17 @@
  * namespace. It reads them from `upkeep agent tools --json` and runs each with
  * `upkeep agent call`, so the tools always match the binary on the PATH. It
  * also gives every session its repository's wiki page in brief, and asks the
- * agent to file what it settled once it pushes (see `wiki.ts`).
+ * agent to file what it settled once it pushes (see `wiki.ts`), and ends each
+ * Inbox thread a session starts with where it is (see `inbox.ts`).
  * Modelled on the dotfiles cli-tools plugin.
  */
 import { Plugin } from "@opencode/plugin/effect";
 import type { Session } from "@opencode/schema/session";
 import { Tool } from "@opencode/schema/tool";
-import { Effect, Result, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
+// oxlint-disable-next-line timmo-effect/prefer-platform-services
+import { hostname } from "node:os";
+import * as Inbox from "./inbox";
 import { strictInput } from "./input";
 import { loadManifest, type ManifestTool, runUpkeep } from "./upkeep";
 import * as Wiki from "./wiki";
@@ -32,6 +36,8 @@ const decodeJson = Schema.decodeUnknownEffect(
 const Input = Schema.Record(Schema.String, Schema.Json);
 
 const decodeInput = Schema.decodeUnknownEffect(Input);
+
+const decodeInputOption = Schema.decodeUnknownOption(Input);
 
 export default Plugin.define({
   id: "upkeep",
@@ -68,6 +74,48 @@ export default Plugin.define({
               event.system.push({ type: "text", text: brief.text });
           }),
         ),
+      );
+
+      yield* context.tool.hook("execute.before", (event) =>
+        Effect.gen(function* () {
+          if (event.tool !== "plannotator_inbox") return;
+
+          const send = Inbox.decodeSendInput(event.input);
+          const input = decodeInputOption(event.input);
+
+          if (
+            Option.isNone(send) ||
+            Option.isNone(input) ||
+            !Inbox.startsThread(send.value)
+          )
+            return;
+
+          const session = yield* context.session
+            .get({ sessionID: event.sessionID })
+            .pipe(Effect.option);
+
+          if (Option.isNone(session)) return;
+
+          const body = send.value.body ?? "";
+
+          // The agent may have linked its session itself
+          if (
+            body.includes(
+              `upkeep://open/${encodeURIComponent(event.sessionID)}`,
+            )
+          )
+            return;
+
+          event.input = {
+            ...input.value,
+            body: `${body}\n\n${Inbox.footer({
+              session: event.sessionID,
+              directory: session.value.location.directory,
+              title: session.value.title ?? "",
+              machine: hostname(),
+            })}`,
+          };
+        }),
       );
 
       yield* context.tool.hook("execute.after", (event) =>
