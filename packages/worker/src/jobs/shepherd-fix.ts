@@ -751,6 +751,19 @@ const sessionFor = Effect.fnUntraced(function* (
 
 const PullBody = Schema.Struct({ body: Schema.NullOr(Schema.String) });
 
+/**
+ * A description without what its repository's template leaves behind: the
+ * template's comments and the boxes no one ticked.
+ */
+const withoutTemplate = (body: string) =>
+  body
+    .replaceAll(/<!--[\s\S]*?-->/g, "")
+    .split("\n")
+    .filter((line) => !/^\s*[-*] \[ \]/.test(line))
+    .join("\n")
+    .replaceAll(/\n{3,}/g, "\n\n")
+    .trim();
+
 /** A pull request as an agent with no session to start from reads it. */
 const writeUp = Effect.fnUntraced(function* (
   pr: Domain.ShepherdPr,
@@ -775,7 +788,7 @@ const writeUp = Effect.fnUntraced(function* (
     "",
     `Its description:`,
     "",
-    (body ?? "").trim() || "(none)",
+    withoutTemplate(body ?? "") || "(none)",
     "",
     `What it changes against ${full.base}:`,
     "",
