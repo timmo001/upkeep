@@ -2662,13 +2662,13 @@ export class Store extends Context.Service<
     needsThreads(
       worker: string,
     ): Effect.Effect<ReadonlyArray<Domain.NeedsThread>, StoreError>;
-    /** Record the thread an item's agent keeps, taking the item for `worker`. */
+    /** Record the thread an item was told in, taking the item for `worker`. */
     setNeedsThread(
       id: string,
       worker: string,
       thread: {
         readonly thread: string;
-        readonly session: string;
+        readonly session: string | null;
         readonly directory: string;
       },
     ): Effect.Effect<void, Api.EntryNotFound | StoreError>;
@@ -6808,7 +6808,7 @@ export class Store extends Context.Service<
       worker: string,
       thread: {
         readonly thread: string;
-        readonly session: string;
+        readonly session: string | null;
         readonly directory: string;
       },
     ) {

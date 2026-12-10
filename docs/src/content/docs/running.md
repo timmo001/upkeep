@@ -142,39 +142,33 @@ button pressed, as `notify-send --wait` does. Closed without an answer, the
 question comes back in half an hour, and one answered on another machine or
 the dashboard stops being asked. Without `ask`, `command` tells you once.
 
-### Needs you threads
+### Needs you in the Inbox
 
-Each item that needs you, such as a parked job, a job that keeps failing on
-one machine, a heal that left work for you or an agent waiting on a
-permission prompt, gets a thread of its own in the Plannotator Inbox. The
-worker with `needs` in its config file keeps them. Once a minute it reads the
-items from the server, and for a new one starts an agent of its own, briefed
-with the item, its run and job and how to settle it. The agent opens the
-thread the way the `interview` skill does: what Upkeep raised and why, what
-happened, where it stands and what you can do, then one decision at a time.
-When the agent that left the item already opened a thread on it, the new
-agent replies there instead of opening another.
+What only you can settle reaches the Plannotator Inbox as one line, with no
+question: an agent waiting on a permission prompt, a job that keeps failing on
+one machine, or a heal that left a fix or a question with no agent of its own
+asking it. The worker with `needs` in its config file posts them. Once a
+minute it reads the items from the server and posts each new one in a thread
+of its own: its title, then a link to open the agent's session, or to its page
+in Upkeep. Once the item settles, however it settled, the worker archives the
+thread, and an item that comes back gets a new line.
 
-Your reply resumes the agent, which does what you decided, such as
-`upkeep unpark`, `upkeep run` or `upkeep dismiss`, and answers in the thread.
-Once the item settles, however it settled, the worker archives the thread. An
-item that comes back resumes the same agent, which posts in the same thread.
-The status keeps counting each item until it settles.
+The rest stay on the dashboard and post nothing: a parked job runs again by
+itself (see [Heals](#heals)), a failed run is healed, and a heal
+whose agent asks you does so in its own thread. The status keeps counting each
+item until it settles.
 
 ```json
 {
   "needs": {
-    "agent": { "model": "anthropic/claude-sonnet-5-5" },
-    "project": "/path/to/a/folder",
-    "sessionMinutes": 15
+    "project": "/path/to/a/folder"
   }
 }
 ```
 
-`agent` is the first of `heal.agents` by default. `project` is where the
-agents run and the folder the Inbox files the threads under: `assist.project`
-by default, or else the folder the worker runs in. Give `needs` to one worker
-only. An agent that fails or opens no thread is tried again after an hour.
+`project` is the folder the Inbox files the lines under: `assist.project` by
+default, or else the folder the worker runs in. Give `needs` to one worker
+only. A line that couldn't be posted is tried again after an hour.
 
 ## Dashboard
 
@@ -190,7 +184,7 @@ Shepherd, Skills, Releases, Activity, Repositories, Runs and Jobs. Under the
 tiles sits **Catch up**: what changed in your repositories since you last
 caught up, hidden once you're caught up. See [Catch up](#catch-up). What
 needs you also gets a
-thread in the Plannotator Inbox (see [Needs you threads](#needs-you-threads)).
+line in the Plannotator Inbox when only you can settle it (see [Needs you in the Inbox](#needs-you-in-the-inbox)).
 
 The nav's badges count what waits on each page: Attention's items that need
 you and its review queue, Shepherd's and Skills' waits, the releases due by
@@ -775,6 +769,12 @@ queueing a parked job on its schedule or on releases, though it can still be
 run by hand, and `upkeep status` lists it among what needs you, with the job's
 page, which says why it's parked.
 `upkeep unpark <job>` lets it be queued again.
+
+A parked job also runs again by itself, as a manual run of the run that
+parked it: an hour after it was parked, then 2 hours and 4 hours after each
+try, then every 12 hours, checked every 5 minutes. A paused job waits. Any run
+of a parked job that passes, one of these or yours, unparks it and queues the
+releases it skipped.
 
 A heal reads the failed run's error and the end of its log, and a decision
 model chooses what to do:
@@ -1411,17 +1411,22 @@ has one, so each fix is a message:
 
 - **Ship** is one line, with its commit and the first line of what the agent
   said.
-- **Show** has a heading, what the agent did and checked, and its diff. A
-  diff past 300 lines is cut short, with the whole of it attached.
-- **Ask** is the same with a question: Approve, Send back or Drop. One that
-  changed nothing, such as turning a person's comment down, asks Agree,
-  change nothing or Send back.
+- **Show** is the same line, with links to its run on the dashboard and to the
+  agent's session, and its patch attached.
+- **Ask** says what's held and why, what the agent did and checked, the same
+  links and the patch attached, then asks: Approve, Send back or Drop. A held
+  fix of one pull request goes first as a guided review of its diff, with the
+  question after it in the same thread; if that can't be posted, the question
+  goes alone. One that changed nothing, such as turning a person's comment
+  down, asks Agree, change nothing or Send back.
 - **Follow-up** asks Fix it here or Leave it. Opening an issue or a pull
   request for it is yours to do for now.
 
-A stack's fix is one message, in the first of its pull requests' threads
-Shepherd can write to, with a line for each layer saying what it got and
-each layer's own commits in the diff, under its name.
+No message carries a diff of its own. A stack's fix is one message, in the
+first of its pull requests' threads Shepherd can write to, with a line for
+each layer saying what it got, and each layer's own commits in the attached
+patch, under its name. The session link opens the fix's agent session from
+any machine, as the run page's Open here does.
 
 Once a pull request Shepherd looks after merges or closes, Shepherd lets it
 go and says so in its thread, **Merged** or **Closed**, then archives the

@@ -2075,14 +2075,14 @@ export class WorkGroup extends HttpApiGroup.make("work")
       success: Schema.Array(NeedsThread),
     }),
     /**
-     * Record the Inbox thread an item's agent opened or replied in, with the
-     * agent's session and folder, taking the item for this worker.
+     * Record the Inbox thread an item was told in, with the session that
+     * keeps it, if one does, and its folder, taking the item for this worker.
      */
     HttpApiEndpoint.post("needsThread", "/needs/:id/thread", {
       params: { id: Schema.String },
       payload: Schema.Struct({
         thread: Schema.String,
-        session: Schema.String,
+        session: Schema.NullOr(Schema.String),
         directory: Schema.String,
       }),
       success: HttpApiSchema.NoContent,

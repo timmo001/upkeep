@@ -30,17 +30,20 @@ export const projectOf = (settings: Settings.Settings) =>
   settings.needs?.project ?? settings.assist?.project ?? process.cwd();
 
 /**
- * Post the message, then archive its thread. Fails when it can't be sent,
+ * Post the message, leaving its thread open. Fails when it can't be sent,
  * such as to a thread on another machine, which can't be written to from
  * here.
  */
-export const sendAndArchive = (message: Message) =>
+export const send = (message: Message) =>
   run(
     "plannotator",
     ["inbox", "call", "send_message", JSON.stringify(message)],
     { cwd: message.project_path, trusted: "" },
-  ).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Sent)),
+  ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Sent)));
+
+/** Post the message, then archive its thread. Fails as `send` does. */
+export const sendAndArchive = (message: Message) =>
+  send(message).pipe(
     Effect.tap(({ thread_id }) =>
       run(
         "plannotator",
