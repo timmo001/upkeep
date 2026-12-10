@@ -5,10 +5,11 @@
 import { BunStdio } from "@effect/platform-bun";
 import { Api, Client, Domain } from "@upkeep/api";
 import { version } from "@upkeep/server";
-import { Config, Effect, Layer, Schema } from "effect";
+import { Config, Effect, Layer, Option, Schema } from "effect";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import { adminClientFromEnv } from "./clients";
 import { Job, Jobs, JobsError } from "./jobs/Jobs";
+import * as Shepherd from "./shepherd";
 
 /** Why a tool that talks to the server failed. */
 export class UpkeepError extends Schema.TaggedError<UpkeepError>()(
@@ -425,6 +426,88 @@ const ProposalAnswer = Tool.make("proposal_answer", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false);
 
+/** A Shepherd pull request named as the CLI takes it. */
+const shepherdPrParameter = Schema.String.annotate({
+  description:
+    "A pull request Shepherd looks after: its URL, owner/name#123, owner/name:branch for a pushed branch with no pull request yet, or its Shepherd ID",
+});
+
+const ShepherdTool = Tool.make("shepherd", {
+  description:
+    "Every pull request Shepherd looks after, with its setting, state, place in its GitHub stack and what waits on it; the fixes held for the person's answer, a stack's as one row per pull request with the same run; the repositories' settings; and whether all of Shepherd is paused",
+  success: Domain.Shepherd,
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const ShepherdEvents = Tool.make("shepherd_events", {
+  description:
+    "What Shepherd noticed on one of its pull requests, newest first, each with the fix run that took it up or null while it waits, and the fixes made on it, newest first",
+  parameters: Schema.Struct({ pr: shepherdPrParameter }),
+  success: Schema.Struct({
+    pr: Domain.ShepherdPr,
+    events: Schema.Array(Domain.ShepherdEvent),
+    fixes: Schema.Array(Domain.ShepherdFix),
+  }),
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const ShepherdStop = Tool.make("shepherd_stop", {
+  description:
+    "Stop Shepherd fixing a pull request until it's resumed, keeping it in the list. Give reason, which shows with it.",
+  parameters: Schema.Struct({
+    pr: shepherdPrParameter,
+    reason: Schema.optionalKey(Schema.String),
+  }),
+  success: Domain.ShepherdPr,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
+const ShepherdResume = Tool.make("shepherd_resume", {
+  description:
+    "Have Shepherd fix a stopped pull request again, such as one stopped after three failed fixes in a row",
+  parameters: Schema.Struct({ pr: shepherdPrParameter }),
+  success: Domain.ShepherdPr,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
+const ShepherdPause = Tool.make("shepherd_pause", {
+  description:
+    "Pause all of Shepherd with paused: true, so nothing is read or fixed, or carry on with paused: false. Answers to held fixes still go through while it's paused.",
+  parameters: Schema.Struct({ paused: Schema.Boolean }),
+  success: Schema.Struct({ paused: Schema.Boolean }),
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
+const ShepherdAnswer = Tool.make("shepherd_answer", {
+  description:
+    "Answer a fix Shepherd holds, by its run as `shepherd` or `shepherd_events` gives it, only when the person has said what to do: `approve` has its worker push it (a stack's every layer at once), or agrees with one that changed nothing; `revise` sends it back to the next fix with `note`; `drop` lets it go.",
+  parameters: Schema.Struct({
+    run: Schema.String,
+    answer: Domain.ShepherdDecision,
+    note: Schema.optionalKey(Schema.String),
+  }),
+  success: Domain.ShepherdFix,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false);
+
 /** Every operation an agent can call, shared by MCP and Code Mode. */
 export const Tools = Toolkit.make(
   Status,
@@ -458,7 +541,27 @@ export const Tools = Toolkit.make(
   WikiPageTool,
   Proposals,
   ProposalAnswer,
+  ShepherdTool,
+  ShepherdEvents,
+  ShepherdStop,
+  ShepherdResume,
+  ShepherdPause,
+  ShepherdAnswer,
 );
+
+/** The Shepherd pull request a name gives, from the server's list. */
+const shepherdPrOf = Effect.fnUntraced(function* (text: string) {
+  const client = yield* Client;
+  const { prs } = yield* client.shepherd.get();
+
+  return yield* Option.match(Shepherd.find(prs, Shepherd.targetOf(text)), {
+    onNone: () =>
+      Effect.fail({
+        message: `Shepherd isn't looking after ${text}; shepherd lists the ones it is`,
+      }),
+    onSome: Effect.succeed,
+  });
+});
 
 /** A repository's path parameters from `owner/name`. */
 const repoParams = (repo: string) => {
@@ -915,6 +1018,66 @@ export const toolsLayer = Tools.toLayer(
         onServer(
           Client.use((client) =>
             client.wiki.entries().pipe(Effect.map((entries) => ({ entries }))),
+          ),
+        ),
+      shepherd: () => onServer(Client.use((client) => client.shepherd.get())),
+      shepherd_events: (input: { readonly pr: string }) =>
+        onServer(
+          Effect.gen(function* () {
+            const client = yield* Client;
+            const pr = yield* shepherdPrOf(input.pr);
+            const params = { id: pr.id };
+
+            const [events, fixes] = yield* Effect.all([
+              client.shepherd.events({ params }),
+              client.shepherd.fixes({ params }),
+            ]);
+
+            return { pr, events, fixes };
+          }),
+        ),
+      shepherd_stop: (input: {
+        readonly pr: string;
+        readonly reason?: string | undefined;
+      }) =>
+        onServer(
+          Effect.gen(function* () {
+            const pr = yield* shepherdPrOf(input.pr);
+
+            return yield* (yield* Client).shepherd.stop({
+              params: { id: pr.id },
+              payload:
+                input.reason === undefined ? {} : { reason: input.reason },
+            });
+          }),
+        ),
+      shepherd_resume: (input: { readonly pr: string }) =>
+        onServer(
+          Effect.gen(function* () {
+            const pr = yield* shepherdPrOf(input.pr);
+
+            return yield* (yield* Client).shepherd.resume({
+              params: { id: pr.id },
+            });
+          }),
+        ),
+      shepherd_pause: (input: { readonly paused: boolean }) =>
+        onServer(
+          Client.use((client) =>
+            client.shepherd.pause({ payload: { paused: input.paused } }),
+          ),
+        ),
+      shepherd_answer: ({
+        run,
+        ...payload
+      }: {
+        readonly run: string;
+        readonly answer: Domain.ShepherdDecision;
+        readonly note?: string;
+      }) =>
+        onServer(
+          Client.use((client) =>
+            client.shepherd.answer({ params: { run }, payload }),
           ),
         ),
     };

@@ -44,8 +44,14 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `wiki_page`       | Read   | Reads one wiki page in full                             |
 | `proposals`       | Read   | Lists what source reviews proposed, and your answers    |
 | `proposal_answer` | Ask    | Answers a proposal as you said                          |
+| `shepherd`        | Read   | Lists Shepherd's pull requests, held fixes and settings |
+| `shepherd_events` | Read   | Shows what Shepherd noticed on one and its fixes        |
+| `shepherd_stop`   | Write  | Stops Shepherd fixing a pull request, saying why        |
+| `shepherd_resume` | Write  | Has Shepherd fix a stopped pull request again           |
+| `shepherd_pause`  | Write  | Pauses all of Shepherd, or carries on                   |
+| `shepherd_answer` | Ask    | Answers a held fix as you said                          |
 
-`status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule`, `note`, `wiki` and `proposal` operations talk to the server in `UPKEEP_SERVER` as the admin in
+`status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule`, `note`, `wiki`, `proposal` and `shepherd` operations talk to the server in `UPKEEP_SERVER` as the admin in
 `UPKEEP_ADMIN_TOKEN`, from the environment or `~/.config/upkeep/admin.env`.
 `run` with the `assist` job also takes `url`, `ask` and optionally `agent`, to
 have an agent draft a comment that waits for your approval in the Inbox; see

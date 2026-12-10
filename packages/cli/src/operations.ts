@@ -44,6 +44,12 @@ export const access = {
   wiki_page: "read",
   proposals: "read",
   proposal_answer: "ask",
+  shepherd: "read",
+  shepherd_events: "read",
+  shepherd_stop: "write",
+  shepherd_resume: "write",
+  shepherd_pause: "write",
+  shepherd_answer: "ask",
 } satisfies { readonly [Name in ToolName]: Access };
 
 /** An operation's access class. */
