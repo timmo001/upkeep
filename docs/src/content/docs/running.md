@@ -1301,11 +1301,14 @@ A pull request in a stack, one merging into another's branch, brings every
 other Shepherd pull request in the stack into the same run, bottom first,
 with everything waiting on each, and no other fix runs on the stack until
 it ends. A stopped one comes along only to be kept in step. One agent sees
-the whole stack, fixes each thing on the layer its code is on, and carries
-each fix up with `gh stack rebase --upstack`. Upkeep then checks every layer
-holds the one below, rebasing them through gh stack when one doesn't, and
-decides the stack once, by its strictest row: it's pushed with
-`gh stack push`, or held whole for one approval. A stack that isn't a GitHub
+the whole stack and fixes each thing on the layer its code is on, bottom
+first. Upkeep then rebases each layer above onto the one below, from that
+layer's old tip so only its own commits move, and decides the stack once, by
+its strictest row: it goes up in one atomic push, each layer leased on the
+tip GitHub had, or is held whole for one approval. A push GitHub refuses, as
+a layer moved there meanwhile, pushes nothing and the next fix starts from
+what's there. Stacks never go up through `gh stack push`, which forces
+without a lease. A stack that isn't a GitHub
 stack, or is on a fork, is fixed one pull request at a time in the same run.
 The fix works in the pull request's own worktree, at its branch's tip,
 reused by each fix and cleared once the pull request is done or no fix has
@@ -1315,15 +1318,19 @@ One whose fork doesn't let maintainers push, and isn't yours, stops and says
 so, and so does one whose fork is gone. A fork's branch always takes a merge
 commit, as gh stack works on the base repository's branches.
 
-Code does what needs no agent first, and pushes it at once:
+Code does what needs no agent first, and what it did goes up once at the end
+of the fix, even when the agent's fix is held:
 
 - A conflict with the base, the base moving under a stacked pull request, or
   a branch GitHub says is behind brings it up to date. A pull request in a
   GitHub stack, the bottom one into the default branch too, is rebased with
-  `gh stack rebase` and pushed with `gh stack push`; a rebase that stops on a
-  conflict goes to the agent to finish, and one gh stack can't do here stops
-  for you, as a merge commit would keep the stack from merging. Anything
-  else takes a merge commit. A merge whose only conflicts are in lockfiles (Bun, pnpm, Yarn or
+  `gh stack rebase`, or by hand when gh stack fails, doesn't know every open
+  layer or meets a merge commit: each layer onto the one below, with merge
+  commits dropped, as GitHub merges a stack only with a straight history. A
+  rebase that stops on a conflict goes to the agent to finish, with the
+  commands left to run. A rebase is told in the fix's report, never asked
+  about; only a fix that changes what the code does is. Anything else takes a
+  merge commit. A merge whose only conflicts are in lockfiles (Bun, pnpm, Yarn or
   npm) takes the base's and installs again. Open pull requests are never
   rebased or force-pushed otherwise.
 - A failed format check runs the repository's formatter, a mise `format`
@@ -1356,13 +1363,17 @@ answer. The rules can
 only move the fix to a stricter row: 60 or more lines or 3 or more files, by
 its own commits, or a change to selectors, types, config or translation
 keys, and a row it didn't name properly counts as the strictest. Ship and
-Show push it, merging in anything pushed meanwhile rather than forcing; Ask
-and a follow-up hold it, kept by a ref under `refs/upkeep/shepherd/`.
+Show push it, merging in anything pushed meanwhile rather than forcing, or a
+stack's in its one leased push; Ask and a follow-up hold it, kept by a ref
+under `refs/upkeep/shepherd/`.
 
 The agent works by the `upkeep-shepherd-fixing` skill in this repository's
 `skills/`, which the worker builds into its prompt: triage each item against
 the code, read every reply in a thread, and the rules for turning things
-down. A repository can add its own rules for pull requests as a `steward`
+down. Copilot's findings are fixed only when they're a real bug in the pull
+request's own code; the rest are answered in a sentence and resolved. A
+session reused by later fixes is told the skill once, not on every fix. A
+repository can add its own rules for pull requests as a `steward`
 skill, at `.claude/skills/steward/SKILL.md` with a link to it from
 `.agents/skills/steward`; the agent reads it first when it's there.
 
@@ -1434,12 +1445,17 @@ You can answer in the Inbox or on the dashboard's Shepherd page, and the first
 answer stands. The worker that holds the fix acts on it within a minute and
 says what came of it in the same thread:
 
-- **Approve** merges the held commit onto the branch's tip in the pull
-  request's worktree and pushes it, once no fix is under way there. One that
-  no longer applies, or a pull request merged or closed first, pushes nothing
-  and says why. A stack's is approved once: every layer it changed goes up in
-  one atomic push, each leased on the commit the fix started from, so a layer
-  that moved on GitHub since stops all of it rather than being overwritten.
+- **Approve** puts the held commit on the branch's tip in the pull request's
+  worktree and pushes it, once no fix is under way there: merged onto it for
+  a pull request on its own, or reapplied for a stacked one, as a merge would
+  break the stack's straight history. A stack's is approved once: every layer
+  it changed goes up in one atomic push, each leased on the commit the fix
+  started from. When a layer moved on GitHub since, the fix is reapplied on
+  the stack as GitHub has it, the layers above are brought into step, and it
+  goes up with a note saying so. Reapplying never changes what the fix does:
+  when code judges it would change a file's behaviour, or it no longer
+  applies, or the pull request merged or closed first, nothing is pushed and
+  it says why.
 - **Send back** gives the next fix your note, starting from the held commit,
   so the fix is decided again with what the agent changes.
 - **Drop** lets it go, and the ref it was kept by goes too.

@@ -6,7 +6,8 @@
  * machine, which can't be written to from here. A Ship is a line, a Show a heading with what
  * it checked and its diff, and an Ask or a follow-up the same with a
  * question. Your answer, from that question or the dashboard, is acted on
- * here, where the held commit is: Approve merges it onto the branch's tip and
+ * here, where the held commit is: Approve puts it on the branch's tip,
+ * merged on its own or reapplied in a stack when the branch moved since, and
  * pushes it, Send back leaves it and your note to the next fix, and Drop lets
  * it go. Then it says what came of it in the same thread. Once a pull request
  * merges or closes, it's told in its thread, which is then archived.
@@ -26,8 +27,25 @@ import { reason } from "./Failure";
 import * as InboxTell from "./InboxTell";
 import { RunLog } from "./RunLog";
 import * as Settings from "./settings";
-import { mergeHeld, prepare, push, worktreeId } from "./jobs/shepherd-fix";
+import {
+  matchOrigin,
+  mergeHeld,
+  prepare,
+  push,
+  worktreeId,
+} from "./jobs/shepherd-fix";
 import * as PullRequests from "./shepherd/PullRequests";
+import {
+  abort,
+  carry,
+  detach,
+  judge,
+  localTips,
+  PushRefused,
+  pushStack,
+  restack,
+  Restacked,
+} from "./shepherd/Restack";
 import * as Talk from "./shepherd/Talk";
 import * as Worktrees from "./Worktrees";
 
@@ -185,7 +203,7 @@ const stackBody = (report: Api.ShepherdReport, diff: Diff | null) => {
           ? "Fix it here sends it back to the next fix to do in this stack. Leave it changes nothing."
           : fix.commit === null
             ? "Agree, change nothing posts the agent's replies on GitHub and changes nothing. Send back gives the next fix your note."
-            : "Approve pushes every layer at once, as long as none moved on GitHub since. Send back gives the next fix your note, starting from this one. Drop lets it go.",
+            : "Approve pushes every layer at once, reapplied on any that moved on GitHub since. Send back gives the next fix your note, starting from this one. Drop lets it go.",
         "",
         ...choices.map((choice) => `- [ ] ${choice}`),
         ":::",
@@ -820,23 +838,171 @@ const approveStack = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
     Effect.orElseSucceed(() => false),
   );
 
-  if (!pushed)
+  if (pushed) {
+    yield* say;
+
     return {
-      settled: "failed",
-      note: "a layer moved on GitHub since the fix, so nothing was pushed; send it back to have it redone",
+      settled: "pushed",
+      commit:
+        changed.find(({ pr: layer }) => layer.id === pr.id)?.commit ?? null,
+      talked: true,
+      layers: changed.map(({ pr: layer, commit }) => ({
+        pr: layer.id,
+        commit,
+      })),
     } as const;
+  }
+
+  // A layer moved on GitHub since: the fix goes on the stack as it is now
+  const moved = yield* reapplyStack(report, changed).pipe(
+    Effect.catchTag("NotReapplied", Effect.succeed),
+  );
+
+  if (moved instanceof NotReapplied)
+    return { settled: "failed", note: moved.note } as const;
 
   yield* say;
 
   return {
     settled: "pushed",
-    commit: changed.find(({ pr: layer }) => layer.id === pr.id)?.commit ?? null,
+    commit: moved.get(pr.branch) ?? null,
+    note: "A layer moved on GitHub since the fix, so it was reapplied on the new tips, which keeps what it does",
     talked: true,
-    layers: changed.map(({ pr: layer, commit }) => ({
+    layers: changed.map(({ pr: layer }) => ({
       pr: layer.id,
-      commit,
+      commit: moved.get(layer.branch) ?? null,
     })),
   } as const;
+});
+
+/** A held fix that couldn't go on its branch's new tip, and why. */
+class NotReapplied extends Schema.TaggedError<NotReapplied>()("NotReapplied", {
+  note: Schema.String,
+}) {}
+
+/** Why reapplying a held fix on a branch's new tip didn't go up. */
+const notReapplied = (cause: unknown) =>
+  cause instanceof NotReapplied
+    ? cause
+    : new NotReapplied({
+        note:
+          cause instanceof PushRefused
+            ? "a layer moved on GitHub again while the fix was reapplied, so nothing was pushed; approve it again or send it back"
+            : `the fix no longer applies on the new tip (${cause instanceof Error ? (cause.message.split("\n")[0] ?? "") : String(cause)}); send it back to have it redone`,
+      });
+
+/**
+ * Reapply a stack's held fix on its layers as GitHub has them now, bottom
+ * first, bring the layers above each into step, and push the stack in one
+ * go, unless reapplying it changed what a layer's fix does, judged by code.
+ * Gives each layer's new tip by branch.
+ */
+const reapplyStack = Effect.fnUntraced(function* (
+  report: Api.ShepherdReport,
+  changed: ReadonlyArray<{
+    readonly pr: Domain.ShepherdPr;
+    readonly commit: string;
+    readonly from: string | null;
+  }>,
+) {
+  const { pr } = report;
+
+  const { options } = yield* PullRequests.read(pr.repo, pr.number ?? 0).pipe(
+    Effect.flatMap((full) => prepare(pr, full)),
+    Effect.mapError(notReapplied),
+  );
+
+  const branches = report.layers.map((layer) => layer.pr.branch);
+
+  return yield* Effect.gen(function* () {
+    yield* detach(options);
+
+    for (const branch of branches) yield* matchOrigin(branch, options);
+
+    const before = yield* localTips(branches, options);
+
+    for (const { pr: layer, commit, from } of changed) {
+      const put = yield* carry(layer.branch, commit, [], options);
+
+      if (put.how === "reapplied" && from !== null) {
+        const files = yield* judge(
+          { base: from, tip: commit },
+          { base: put.onto, tip: put.made },
+          options,
+        );
+
+        if (files.length > 0)
+          return yield* new NotReapplied({
+            note: `a layer moved on GitHub since the fix, and reapplying it on ${nameOf(layer)} would change what ${files.join(", ")} do, so nothing was pushed; send it back to have it redone`,
+          });
+      }
+    }
+
+    const restacked = yield* restack(branches, null, before, options);
+
+    if (Restacked.$is("Paused")(restacked)) {
+      yield* abort(options);
+
+      return yield* new NotReapplied({
+        note: `a layer moved on GitHub since the fix, and ${restacked.branch} no longer rebases cleanly onto it, so nothing was pushed; send it back to have it redone`,
+      });
+    }
+
+    yield* pushStack(branches, options);
+
+    return yield* localTips(branches, options);
+  }).pipe(Effect.mapError(notReapplied), Effect.ensuring(detach(options)));
+});
+
+/**
+ * Put a stacked pull request's held fix on its branch as GitHub has it now,
+ * reapplied when the branch moved since, as a merge would break the stack's
+ * straight line, and push it, unless reapplying it changed what the fix
+ * does, judged by code. The layers above follow in the next fix.
+ */
+const reapplyLayer = Effect.fnUntraced(function* (
+  full: PullRequests.Full,
+  commit: string,
+  from: string | null,
+  options: { readonly cwd: string; readonly trusted: string },
+) {
+  return yield* Effect.gen(function* () {
+    yield* detach(options);
+    yield* matchOrigin(full.branch, options);
+    yield* git(
+      [
+        "fetch",
+        "--quiet",
+        "origin",
+        `+refs/heads/${full.base}:refs/remotes/origin/${full.base}`,
+      ],
+      options.cwd,
+    );
+
+    const put = yield* carry(
+      full.branch,
+      commit,
+      [`origin/${full.base}`],
+      options,
+    );
+
+    if (put.how === "reapplied" && from !== null) {
+      const files = yield* judge(
+        { base: from, tip: commit },
+        { base: put.onto, tip: put.made },
+        options,
+      );
+
+      if (files.length > 0)
+        return yield* new NotReapplied({
+          note: `the branch moved on GitHub since the fix, and reapplying it would change what ${files.join(", ")} do, so nothing was pushed; send it back to have it redone`,
+        });
+    }
+
+    yield* pushStack([full.branch], options);
+
+    return put;
+  }).pipe(Effect.mapError(notReapplied), Effect.ensuring(detach(options)));
 });
 
 /**
@@ -873,6 +1039,36 @@ const approve = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
     } as const;
 
   const { options, target } = yield* prepare(pr, full);
+
+  const stack = yield* PullRequests.stackOf(pr.repo, full).pipe(
+    Effect.orElseSucceed(() => PullRequests.alone(full)),
+  );
+
+  // A merge would break a stack's straight line, so it's reapplied instead
+  if (!full.fork && stack.layers.length > 1) {
+    const put = yield* reapplyLayer(
+      full,
+      fix.commit,
+      fix.from ?? null,
+      options,
+    ).pipe(Effect.catchTag("NotReapplied", Effect.succeed));
+
+    if (put instanceof NotReapplied)
+      return { settled: "failed", note: put.note } as const;
+
+    yield* Talk.perform(pr, events, fix.talk, evidence);
+
+    return {
+      settled: "pushed",
+      commit: put.made,
+      note:
+        put.how === "reapplied"
+          ? "The branch moved on GitHub since the fix, so it was reapplied on the new tip, which keeps what it does"
+          : null,
+      talked: true,
+    } as const;
+  }
+
   const refused = yield* mergeHeld(fix.commit, options);
 
   if (Option.isSome(refused))

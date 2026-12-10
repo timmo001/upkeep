@@ -3,14 +3,16 @@
  * waiting, one fix per pull request at a time, and fix what came in. It
  * works in the pull request's own worktree, reused by each fix, on its
  * branch's tip. Code does what needs no agent first: bringing the branch up
- * to date with its base, by a merge commit or, for a GitHub stack,
- * `gh stack rebase`, and running the formatter for a failed format check.
+ * to date with its base, by a merge commit or, for a stack, a rebase of
+ * every layer, through `gh stack rebase` or by hand when gh stack can't, and
+ * running the formatter for a failed format check.
  * What's left goes to an agent working from a copy of the session the pull
  * request was pushed from, reused by later fixes, or from a write-up of it
  * without one. The agent commits and picks the fix's row; the rules can only
  * make that row stricter, and its outcome under the pull request's setting
- * decides whether the fix is pushed or held. Nothing is force-pushed but a
- * rebased stack, through `gh stack push`'s lease.
+ * decides whether the fix is pushed or held. Each fix pushes once, at its
+ * end. Nothing is force-pushed but a rebased stack, in one atomic push leased
+ * on what GitHub had.
  */
 import { Api as GitHubApi } from "@timmo001/effect-gh";
 import { GhCommandError, Stack } from "@timmo001/effect-gh/cli";
@@ -18,6 +20,7 @@ import { type Api, Domain } from "@upkeep/api";
 import {
   Cause,
   Config,
+  Data,
   Effect,
   FileSystem,
   Option,
@@ -33,6 +36,22 @@ import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
 import * as PullRequests from "../shepherd/PullRequests";
+import {
+  abort,
+  carry,
+  contains,
+  detach,
+  judgeStack,
+  localTips,
+  movesOf,
+  originTips,
+  paused,
+  pushStack,
+  PushRefused,
+  restack,
+  Restacked,
+  tipOf,
+} from "../shepherd/Restack";
 import * as Rows from "../shepherd/Rows";
 import * as Suggest from "../shepherd/Suggest";
 import { fixingSkill } from "../shepherd/Fixing";
@@ -205,7 +224,7 @@ const stackReason = (cause: Cause.Cause<unknown>) => {
  * Shepherd worktree still on it is left detached first; one of yours checked
  * out on it can't be moved, and fails.
  */
-const matchOrigin = Effect.fnUntraced(function* (
+export const matchOrigin = Effect.fnUntraced(function* (
   branch: string,
   options: Options,
 ) {
@@ -254,79 +273,79 @@ const freeBranch = Effect.fnUntraced(function* (
   }
 });
 
-/**
- * Leave the worktree detached at its tip, as it's made, so it doesn't hold
- * its branch: gh stack moves the stack's branches from other worktrees too.
- */
-const detach = (options: Options) =>
-  git(["checkout", "--quiet", "--detach"], options).pipe(Effect.ignore);
+/** A stack rebase paused on a conflict, with what's left to do by hand. */
+type Paused = Data.TaggedEnum.Value<Restacked, "Paused">;
 
 /**
- * Bring a GitHub stack up to date with `gh stack rebase`, onto the latest
- * trunk through every branch below, and push it with `gh stack push`. gh
- * stack needs a branch checked out, so the worktree is put on the pull
- * request's, with the stack's branches matching origin first, and detached
- * again after, unless a rebase stopped on a conflict, which is left paused
- * on it for the agent. Returns none when the branch isn't in a GitHub stack,
- * and {@link StackStopped} when it is but can't be rebased here.
+ * A push GitHub refused, as a branch moved there meanwhile, as `value` and a
+ * warning rather than a failed run: the next fix starts from what's there.
  */
-const rebaseStack = (full: PullRequests.Full, options: Options) =>
-  rebaseStackOn(full, options).pipe(
+const unlessRefused =
+  <B>(name: string, value: B) =>
+  <A, E, R>(pushing: Effect.Effect<A, E, R>) =>
+    pushing.pipe(
+      Effect.catch((error) =>
+        error instanceof PushRefused
+          ? RunLog.warn(`${name}: ${error.message}`).pipe(Effect.as(value))
+          : Effect.fail(error),
+      ),
+    );
+
+/** Whether bringing a stack up to date stopped part way, on a conflict. */
+const isPaused = Restacked.$is("Paused");
+
+/** What bringing a stack up to date came to. */
+type Rebased = "synced" | "current" | "rebase-conflict" | Paused;
+
+/**
+ * Bring a stack up to date with its trunk, every open layer GitHub has
+ * included, and leave it unpushed for the fix to push once, with whatever
+ * else it does. `gh stack rebase` goes first when gh stack knows the whole
+ * stack and nothing in it is a merge; otherwise, or when it fails for
+ * anything but a conflict, each layer is rebased by hand. The worktree is
+ * left detached at the pull request's branch, unless a rebase stopped on a
+ * conflict, which is left paused for the agent. A rebase that would change
+ * what a layer does, as dropping a merge commit can, is undone and fails
+ * with {@link StackStopped}; anything else is only a notice.
+ */
+const rebaseStack = (
+  full: PullRequests.Full,
+  stack: PullRequests.Stack,
+  options: Options,
+) =>
+  rebaseStackOn(full, stack, options).pipe(
     Effect.tap((result) =>
-      Option.isSome(result) && result.value === "rebase-conflict"
+      result === "rebase-conflict" || isPaused(result)
         ? Effect.void
         : detach(options),
     ),
-    Effect.tapError(() => detach(options)),
+    Effect.tapError(() => abort(options).pipe(Effect.andThen(detach(options)))),
     // Commands fail untyped, so the stop is picked out as a value here
     Effect.catch((error) =>
       error instanceof StackStopped
-        ? Effect.succeed(
-            Option.some<
-              "synced" | "current" | "rebase-conflict" | StackStopped
-            >(error),
-          )
+        ? Effect.succeed<Rebased | StackStopped>(error)
         : Effect.fail(error),
     ),
   );
 
 const rebaseStackOn = Effect.fnUntraced(function* (
   full: PullRequests.Full,
+  stack: PullRequests.Stack,
   options: Options,
 ) {
   const cwd = { cwd: options.cwd };
+  const branches = stack.layers.map((layer) => layer.branch);
+  const trunk = `origin/${stack.trunk}`;
 
   const stopped = (what: string) => (cause: Cause.Cause<unknown>) =>
     Effect.fail(new StackStopped({ why: `${what}: ${stackReason(cause)}` }));
 
-  yield* Effect.gen(function* () {
-    yield* matchOrigin(full.branch, options);
-    yield* git(["switch", "--quiet", full.branch], options);
-  }).pipe(Effect.catchCause(stopped(`Couldn't check ${full.branch} out`)));
+  // Every layer's branch as GitHub has it, whatever was left here before
+  const matchAll = Effect.gen(function* () {
+    yield* detach(options);
 
-  const inStack = yield* Stack.checkout(full.number, cwd).pipe(
-    Effect.as(true),
-    Effect.catchTag("GhCommandError", (error) =>
-      Stack.exitReason(error) === "not-in-stack" ||
-      Stack.exitReason(error) === "stacks-unavailable"
-        ? Effect.succeed(false)
-        : Effect.fail(error),
-    ),
-    Effect.catchCause(
-      stopped(`gh stack couldn't check ${full.branch}'s stack out`),
-    ),
-  );
-
-  if (!inStack) return Option.none<"synced" | "current" | "rebase-conflict">();
-
-  const view = yield* Stack.view(cwd).pipe(
-    Effect.catchCause(stopped(`gh stack couldn't read ${full.branch}'s stack`)),
-  );
-
-  // The rebase rewrites every branch still open, bottom first
-  const layers = view.branches
-    .filter((branch) => !branch.isMerged && !branch.isQueued)
-    .map((branch) => branch.name);
+    for (const branch of branches) yield* matchOrigin(branch, options);
+  });
 
   yield* Effect.gen(function* () {
     yield* git(
@@ -334,96 +353,153 @@ const rebaseStackOn = Effect.fnUntraced(function* (
         "fetch",
         "--quiet",
         "origin",
-        `+refs/heads/${view.trunk}:refs/remotes/origin/${view.trunk}`,
+        `+refs/heads/${stack.trunk}:refs/remotes/origin/${stack.trunk}`,
       ],
       options,
     );
-
-    for (const layer of layers)
-      if (layer !== full.branch) yield* matchOrigin(layer, options);
+    yield* matchAll;
+    yield* git(["switch", "--quiet", full.branch], options);
   }).pipe(
     Effect.catchCause(stopped("Couldn't match the stack's branches to GitHub")),
   );
 
-  // A rebase drops merge commits, and with them any edits made in them, so a
-  // stack that has some is linearised by you
-  const merges = yield* Effect.forEach(layers, (layer, index) =>
+  // A rebase drops merge commits, and any edits made in them, so a stack
+  // with some is judged by its code after
+  const merges = yield* Effect.forEach(branches, (branch, index) =>
     git(
       [
         "rev-list",
         "--count",
         "--merges",
-        `origin/${layers[index - 1] ?? view.trunk}..origin/${layer}`,
+        `${index === 0 ? trunk : `origin/${branches[index - 1] ?? ""}`}..origin/${branch}`,
       ],
       options,
-    ).pipe(
-      Effect.map((out) => {
-        const count = Number(out.trim());
+    ).pipe(Effect.map((out) => Number(out.trim()) > 0)),
+  ).pipe(Effect.map((each) => each.some(Boolean)));
 
-        return count > 0 ? [`${count} on ${layer}`] : [];
-      }),
-    ),
-  ).pipe(Effect.map((each) => each.flat()));
+  // gh stack goes first when it knows every open layer GitHub has
+  const known =
+    !merges &&
+    (yield* Effect.gen(function* () {
+      yield* Stack.checkout(full.number, cwd);
 
-  if (merges.length > 0)
-    return yield* new StackStopped({
-      why: `The stack has merge commits (${merges.join(", ")}), and GitHub only merges a stack with a linear history. Rebase it with gh stack rebase, carrying over any edits made in those merges, as a rebase drops them`,
-    });
+      const view = yield* Stack.view(cwd);
 
-  const start = yield* headOf(options);
+      const open = new Set(
+        view.branches
+          .filter((branch) => !branch.isMerged && !branch.isQueued)
+          .map((branch) => branch.name),
+      );
 
-  const rebased = yield* Stack.rebase({}, cwd).pipe(
-    Effect.as("done" as const),
-    Effect.catchTag("GhCommandError", (error) =>
-      Stack.exitReason(error) === "conflict"
-        ? Effect.succeed("conflict" as const)
-        : Effect.fail(error),
-    ),
-    Effect.catchCause((cause) =>
-      Stack.abortRebase(cwd).pipe(
-        Effect.ignore,
-        Effect.andThen(
-          stopped(`gh stack couldn't rebase ${full.branch}'s stack`)(cause),
+      return branches.every((branch) => open.has(branch));
+    }).pipe(Effect.orElseSucceed(() => false)));
+
+  const byGh = !known
+    ? ("by-hand" as const)
+    : yield* Stack.rebase({}, cwd).pipe(
+        Effect.as("done" as const),
+        Effect.catchTag("GhCommandError", (error) =>
+          Stack.exitReason(error) === "conflict"
+            ? Effect.succeed("conflict" as const)
+            : Effect.fail(error),
         ),
-      ),
-    ),
-  );
+        Effect.catchCause((cause) =>
+          Stack.abortRebase(cwd).pipe(
+            Effect.ignore,
+            Effect.andThen(
+              RunLog.warn(
+                `gh stack couldn't rebase ${full.branch}'s stack (${stackReason(cause)}), so it's rebased by hand`,
+              ),
+            ),
+            Effect.andThen(matchAll),
+            Effect.as("by-hand" as const),
+          ),
+        ),
+      );
 
-  if (rebased === "conflict") return Option.some("rebase-conflict" as const);
+  if (byGh === "conflict") return "rebase-conflict" as const;
 
-  if ((yield* headOf(options)) === start)
-    return Option.some("current" as const);
+  if (byGh === "by-hand") {
+    const restacked = yield* restack(
+      branches,
+      trunk,
+      yield* originTips(branches, options),
+      options,
+    ).pipe(
+      Effect.catchCause(stopped(`Couldn't rebase ${full.branch}'s stack`)),
+    );
 
-  yield* Stack.push({}, cwd).pipe(
-    Effect.catchCause(stopped(`gh stack couldn't push ${full.branch}'s stack`)),
-  );
+    if (isPaused(restacked)) return restacked;
+  }
 
-  return Option.some("synced" as const);
+  yield* detach(options);
+
+  if ((yield* movesOf(branches, options)).length === 0)
+    return "current" as const;
+
+  const changed = yield* judgeStack(branches, trunk, options);
+
+  if (changed.length > 0) {
+    yield* matchAll;
+
+    return yield* new StackStopped({
+      why: `Rebasing the stack onto ${stack.trunk} would change what ${changed.map(({ branch, files }) => `${files.join(", ")} do on ${branch}`).join("; ")}${merges ? ", as the rebase drops its merge commits and the edits in them" : ""}. Nothing was pushed`,
+    });
+  }
+
+  yield* git(["switch", "--quiet", full.branch], options);
+
+  return "synced" as const;
 });
 
 /**
- * Bring the branch up to date with its base, by code alone. A branch in a
- * GitHub stack is rebased through gh stack, with a rebase that conflicts left
- * paused for the agent, and never merged into. Anything else takes a merge
- * commit: one whose only conflicts are in lockfiles is settled by installing
- * again, and any other that conflicts is undone and left for the agent.
- * `inStack` is whether others are stacked on it or it's on another, which
- * makes the bottom of a stack, merging into the default branch, one too.
+ * Bring a stack's layers into step with each other, by hand, after `put`
+ * moved one of them to a new tip: each layer above is rebased onto the one
+ * below from where that one was, in `old`, or the local tips before `put`. A
+ * layer that conflicts is left where it was, for the next fix. The worktree
+ * ends up detached.
+ */
+const stepUp = Effect.fnUntraced(function* (
+  branches: ReadonlyArray<string>,
+  options: Options,
+  put?: { readonly branch: string; readonly tip: string },
+  old?: ReadonlyMap<string, string>,
+) {
+  yield* detach(options);
+
+  const was = old ?? (yield* localTips(branches, options));
+
+  if (put !== undefined)
+    yield* git(["update-ref", `refs/heads/${put.branch}`, put.tip], options);
+
+  const restacked = yield* restack(branches, null, was, options);
+
+  if (isPaused(restacked)) {
+    yield* abort(options);
+    yield* RunLog.warn(
+      `${restacked.branch} conflicts with the layer below it, so it's left as it was for the next fix`,
+    );
+  }
+
+  yield* detach(options);
+});
+
+/**
+ * Bring the branch up to date with its base, by code alone, leaving it
+ * unpushed for the fix to push once. A pull request in a stack of two or
+ * more, `stack` as GitHub has it, is rebased with the rest of the stack, by
+ * {@link rebaseStack}, never merged into. Anything else takes a merge commit:
+ * one whose only conflicts are in lockfiles is settled by installing again,
+ * and any other that conflicts is undone and left for the agent.
  */
 export const updateBase = Effect.fnUntraced(function* (
   full: PullRequests.Full,
   options: Options,
-  inStack = full.defaultBranch !== null && full.base !== full.defaultBranch,
+  stack: PullRequests.Stack = PullRequests.alone(full),
 ) {
-  // gh stack works on origin's branches, so a fork's always takes a merge
-  const stacked = !full.fork && inStack;
-
-  if (stacked) {
-    const rebased = yield* rebaseStack(full, options);
-
-    if (Option.isSome(rebased)) return rebased.value;
-  }
-
+  // A fork's branch isn't on origin, so it always takes a merge
+  if (!full.fork && stack.layers.length > 1)
+    return yield* rebaseStack(full, stack, options);
   yield* git(
     [
       "fetch",
@@ -728,6 +804,43 @@ const resumedLines = (events: ReadonlyArray<Domain.ShepherdEvent>) =>
       ]
     : [];
 
+/**
+ * What the agent is told of a stack rebase that stopped on a conflict: gh
+ * stack's, finished with `gh stack rebase --continue`, or Upkeep's own by
+ * hand, finished with `git rebase --continue` and then the commands it left.
+ */
+const rebaseLines = (paused: Paused | null, what: string, when = "") =>
+  paused === null
+    ? [
+        `${what}, and \`gh stack rebase\` stopped on conflicts in this worktree. Resolve them, \`git add\` the files and run \`gh stack rebase --continue\` until it finishes${when}. Don't push: Upkeep does.`,
+        "",
+      ]
+    : [
+        `${what}, and Upkeep's rebase of \`${paused.branch}\` stopped on conflicts in this worktree. Resolve them, \`git add\` the files and run \`git rebase --continue\` until it finishes${paused.steps.length > 1 ? ", then run these in order, resolving any conflict one stops on the same way" : ""}${when}. Don't push: Upkeep does.`,
+        "",
+        ...(paused.steps.length > 1
+          ? [...paused.steps.slice(1).map((step) => `- \`${step}\``), ""]
+          : []),
+      ];
+
+/**
+ * How to work, as the upkeep-shepherd-fixing skill says, the first time a
+ * session is told; one it carries on from earlier fixes already has it.
+ */
+const howToWork = (from: "reused" | "copied" | "fresh") =>
+  from === "reused"
+    ? [
+        "Work as the upkeep-shepherd-fixing skill says, as in your earlier fixes here.",
+        "",
+      ]
+    : [
+        "How to work, as the upkeep-shepherd-fixing skill says:",
+        "",
+        fixingSkill,
+        "",
+        containers,
+      ];
+
 /** The row a fix by code alone lands in. */
 const codeRow = "Base branch merge, lockfile";
 
@@ -766,6 +879,8 @@ const promptFor = (input: {
   readonly directory: string;
   readonly from: "reused" | "copied" | "fresh";
   readonly base: Base;
+  /** Upkeep's own stack rebase, when that's what stopped. */
+  readonly paused: Paused | null;
   readonly stack: PullRequests.Stack;
   readonly writeUp: string | null;
   /** A decision model's first read of each item's row, one input among the rest. */
@@ -807,10 +922,7 @@ const promptFor = (input: {
         ]
       : []),
     ...(input.base === "rebase"
-      ? [
-          `It's stacked on \`${full.base}\`, and \`gh stack rebase\` stopped on conflicts in this worktree. Resolve them, \`git add\` the files and run \`gh stack rebase --continue\` until it finishes. Don't push: Upkeep does.`,
-          "",
-        ]
+      ? rebaseLines(input.paused, `It's stacked on \`${full.base}\``)
       : []),
     `The pull request's setting is ${pr.setting}. Each fix lands in a row of this table, and that row's outcome decides what happens to it: ship pushes it, show pushes it and marks it out for the person, ask holds it for their approval, and follow-up leaves it for an issue of its own.`,
     "",
@@ -832,11 +944,7 @@ const promptFor = (input: {
           `This repository has a steward skill at ${input.steward}, with its own rules for pull requests. Read it first; it comes before the rules below.`,
           "",
         ]),
-    "How to work, as the upkeep-shepherd-fixing skill says:",
-    "",
-    fixingSkill,
-    "",
-    containers,
+    ...howToWork(input.from),
     input.notes,
     "",
     `You have ${input.minutes} minutes. End as the skill says, with these lines after your summary:`,
@@ -865,6 +973,7 @@ const promptForStack = (input: {
   readonly directory: string;
   readonly from: "reused" | "copied" | "fresh";
   readonly base: Base;
+  readonly paused: Paused | null;
   readonly writeUp: string | null;
   readonly suggested: ReadonlyArray<string>;
   readonly notes: string;
@@ -914,16 +1023,17 @@ const promptForStack = (input: {
       : []),
     ...resumedLines(input.events),
     ...(input.base === "rebase"
-      ? [
-          "`gh stack rebase` stopped on conflicts bringing the stack up to date with its trunk, in this worktree. Resolve them, `git add` the files and run `gh stack rebase --continue` until it finishes, before anything else.",
-          "",
-        ]
+      ? rebaseLines(
+          input.paused,
+          "The stack is being brought up to date with its trunk",
+          ", before anything else",
+        )
       : []),
     "How to work on a stack:",
     "",
     "- Fix each item on the layer whose code it's about: `git switch <its branch>`, change and commit there. Something asked on one layer that's about code a layer below adds is fixed on that lower layer.",
-    "- Work from the bottom up. Once you've committed on a layer with layers above it, run `gh stack rebase --upstack --no-trunk` on that branch to carry it up, resolving any conflicts and running `gh stack rebase --continue`, before you move up.",
-    "- Never merge the trunk in, rebase onto the trunk, or push: Upkeep checks every layer is in step and pushes the whole stack with `gh stack push`.",
+    "- Work from the bottom up. Upkeep rebases the layers above a layer you committed on once you're done, and stops if one conflicts, so when you know a layer above will conflict, carry it up yourself with `git rebase --onto <layer's new tip> <layer's old tip> <branch above>`, resolving the conflicts.",
+    "- Never merge the trunk in, rebase onto the trunk, or push: Upkeep checks every layer is in step and pushes the whole stack in one go.",
     "",
     `The setting is ${lead.setting}. Each fix lands in a row of this table, and the stack's strictest row decides what happens to all of it: ship pushes it, show pushes it and marks it out for the person, ask holds the whole stack for their approval, and follow-up leaves it for an issue of its own.`,
     "",
@@ -945,11 +1055,7 @@ const promptForStack = (input: {
           `This repository has a steward skill at ${input.steward}, with its own rules for pull requests. Read it first; it comes before the rules below.`,
           "",
         ]),
-    "How to work, as the upkeep-shepherd-fixing skill says:",
-    "",
-    fixingSkill,
-    "",
-    containers,
+    ...howToWork(input.from),
     input.notes,
     "",
     `You have ${input.minutes} minutes. End as the skill says, with these lines after your summary, saying which layer each fix went on:`,
@@ -1120,10 +1226,23 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     yield* RunLog.info(
       `${name}: layer ${stack.layers.findIndex((layer) => layer.number === full.number) + 1} of ${stack.layers.length} in a stack on ${stack.trunk}`,
     );
+
   const done: Array<string> = [];
   let base: Base = "current";
   let synced = false;
+  let pausedAt: Paused | null = null;
   let row = codeRow;
+  const branches = stack.layers.map((layer) => layer.branch);
+  const stacked = !full.fork && branches.length > 1;
+
+  // Every layer as GitHub has it, as the stack goes up whole at the end
+  if (stacked) {
+    yield* detach(options);
+
+    for (const branch of branches) yield* matchOrigin(branch, options);
+
+    yield* git(["checkout", "--quiet", "--detach", full.branch], options);
+  }
 
   // Code first: the base, then the formatter for a failed format check
   if (
@@ -1132,7 +1251,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     ) ||
     full.mergeState === "BEHIND"
   ) {
-    const updated = yield* updateBase(full, options, stack.layers.length > 1);
+    const updated = yield* updateBase(full, options, stack);
 
     if (updated instanceof StackStopped) {
       yield* RunLog.warn(`${name}: ${updated.why}`);
@@ -1144,11 +1263,14 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       } satisfies Api.ShepherdFixResult;
     }
 
-    if (updated === "conflict") base = "conflict";
+    if (isPaused(updated)) {
+      base = "rebase";
+      pausedAt = updated;
+    } else if (updated === "conflict") base = "conflict";
     else if (updated === "rebase-conflict") base = "rebase";
     else if (updated === "synced") {
       synced = true;
-      done.push(`rebased the stack onto ${full.base}`);
+      done.push(`rebased the stack onto ${stack.trunk}`);
     } else if (updated === "lockfiles") {
       row = lockfileRow;
       done.push(`merged ${full.base} in, installing again for its lockfiles`);
@@ -1174,12 +1296,15 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   const afterCode = yield* headOf(options);
 
-  // What code did lands first, whatever the agent makes of the rest; a
-  // rebased stack is already up, unless the formatter added to it on top
-  if (afterCode !== start && (!synced || done.includes("formatted it"))) {
-    yield* push(target, options);
-    yield* RunLog.info(`${name}: pushed what code fixed: ${done.join(", ")}`);
+  // A stack's layers above take what code added on top of the rebase, so
+  // what goes up at the end is in step
+  if (stacked && synced) {
+    yield* stepUp(branches, options, { branch: full.branch, tip: afterCode });
+    yield* git(["checkout", "--quiet", "--detach", afterCode], options);
   }
+
+  // What code alone did, to push at the end whatever the agent's fix comes to
+  const coded = stacked && synced ? yield* localTips(branches, options) : null;
 
   const settledByCode = new Set([
     ...(base === "current" && done.length > 0
@@ -1195,21 +1320,64 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   const left = events.filter((event) => !settledByCode.has(event.id));
   const codeCommit = afterCode === start ? null : afterCode;
 
-  if (left.length === 0 && base === "current")
+  // Everything goes up once, at the end: a stack's layers in one push, a lone
+  // branch from its tip
+  const pushCode = Effect.gen(function* () {
+    if (coded !== null) return yield* pushStack(branches, options, coded);
+
+    if (codeCommit === null) return false;
+
+    yield* git(["checkout", "--quiet", "--detach", afterCode], options);
+    yield* push(target, options);
+
+    return true;
+  });
+
+  if (left.length === 0 && base === "current") {
+    const pushed = yield* pushCode.pipe(unlessRefused(name, false));
+
+    if (pushed)
+      yield* RunLog.info(`${name}: pushed what code fixed: ${done.join(", ")}`);
+
     return {
       ...nothing,
       row,
       outcome: Rows.decide(pr.setting, row, { lines: 0, files: [] }).outcome,
       summary: `Code alone: ${done.join(", ") || "nothing to change"}`,
       from: start,
-      commit: synced ? afterCode : codeCommit,
-      pushed: codeCommit !== null || synced,
+      commit: pushed ? afterCode : null,
+      pushed,
       evidence: "No agent was needed",
     } satisfies Api.ShepherdFixResult;
+  }
 
   // A held fix you sent back is what this fix starts from, unpushed, so it's
-  // decided again with what the agent changes
-  if (claim.carry !== null) {
+  // decided again with what the agent changes. On a stack it's reapplied on
+  // its layer, as a merge would break the stack's straight line
+  if (claim.carry !== null && stacked && base === "rebase")
+    yield* RunLog.warn(
+      `${name}: the fix you sent back waits until the stack's rebase is done, so the agent redoes it from your note`,
+    );
+  else if (claim.carry !== null && stacked) {
+    const held = claim.carry;
+
+    yield* detach(options);
+    yield* carry(full.branch, held, [`origin/${stack.trunk}`], options).pipe(
+      Effect.tap(({ how }) =>
+        RunLog.info(
+          how === "forward"
+            ? `${name}: starting from the fix you sent back, ${held.slice(0, 7)}`
+            : `${name}: the branch moved since the fix you sent back, so ${held.slice(0, 7)} is reapplied on it`,
+        ),
+      ),
+      Effect.catch((error) =>
+        RunLog.warn(
+          `${name}: couldn't start from the fix you sent back, so the agent redoes it from your note: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      ),
+    );
+    yield* git(["checkout", "--quiet", "--detach", full.branch], options);
+  } else if (claim.carry !== null) {
     const refused = yield* mergeHeld(claim.carry, options);
 
     yield* Option.match(refused, {
@@ -1253,6 +1421,7 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     directory,
     from,
     base,
+    paused: pausedAt,
     stack,
     writeUp: from === "fresh" ? yield* writeUp(pr, full, options) : null,
     suggested: yield* Suggest.suggest(left, settings.heal?.decisions, opencode),
@@ -1305,18 +1474,10 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   const evidence = lineOf(said, "Evidence");
 
   // A stack rebase the agent didn't finish is undone, and the fix failed
-  const rebasing =
-    base === "rebase" &&
-    (yield* git(
-      ["rev-parse", "--quiet", "--verify", "REBASE_HEAD"],
-      options,
-    ).pipe(
-      Effect.as(true),
-      Effect.orElseSucceed(() => false),
-    ));
+  const rebasing = base === "rebase" && (yield* paused(options));
 
   if (rebasing) {
-    yield* Stack.abortRebase({ cwd: directory }).pipe(Effect.ignore);
+    yield* abort(options);
     yield* detach(options);
     yield* RunLog.warn(`${name}: the agent left the stack's rebase unfinished`);
 
@@ -1352,10 +1513,30 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   const pushes =
     madeChanges && Domain.outcomeRank[decided.outcome] < Domain.outcomeRank.ask;
 
-  // A rebased stack can only go up through gh stack, which pushes each branch
-  if (pushes && base === "rebase") yield* Stack.push({}, { cwd: directory });
-  else if (pushes) yield* push(target, options);
-  else if (madeChanges) {
+  // A stack goes up whole, in one push, with every layer above in step; one
+  // GitHub refuses leaves the fix for the next, which starts from what's there
+  const went = !pushes
+    ? false
+    : yield* Effect.gen(function* () {
+        if (stacked && base === "rebase")
+          yield* stepUp(
+            branches,
+            options,
+            undefined,
+            yield* originTips(branches, options),
+          );
+        else if (stacked)
+          yield* stepUp(branches, options, { branch: full.branch, tip: head });
+        else {
+          yield* push(target, options);
+
+          return true;
+        }
+
+        return yield* pushStack(branches, options).pipe(Effect.as(true));
+      }).pipe(unlessRefused(name, false));
+
+  if (madeChanges && !pushes) {
     // Held for approval: kept by a ref, as the worktree is reset by the next fix
     yield* git(
       ["update-ref", `refs/upkeep/shepherd/${worktreeId(pr)}/${head}`, head],
@@ -1366,7 +1547,13 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     );
   }
 
-  if (base === "rebase") yield* detach(options);
+  // What code did goes up even when the agent's fix is held
+  const codePushed =
+    !pushes &&
+    base !== "rebase" &&
+    (yield* pushCode.pipe(unlessRefused(name, false)));
+
+  if (base === "rebase" || stacked) yield* detach(options);
 
   // A conflict GitHub reports that nothing here settled would otherwise go
   // quiet, as it's only raised again once the branch moves
@@ -1386,13 +1573,14 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       ? `GitHub says it conflicts with ${full.base}, but the fix found nothing to change${full.base === full.defaultBranch ? "" : ". In a stack, GitHub tests the merge against the trunk through every pull request below it"}`
       : null);
 
-  const failed = ran !== "done" && stopped === null && !madeChanges;
+  const failed =
+    (ran !== "done" && stopped === null && !madeChanges) || (pushes && !went);
 
   // What it says on GitHub goes once the fix is up; a held one waits for you
   const talk = Talk.parse(said, left);
   const reporter = yield* Reporter;
 
-  if (pushes && talk.length > 0)
+  if (went && talk.length > 0)
     yield* Talk.perform(pr, left, talk, reporter.shepherdEvidence);
 
   const closing =
@@ -1407,32 +1595,22 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     outcome: decided.outcome,
     summary: [
       ...(done.length > 0 ? [`Code alone: ${done.join(", ")}.`] : []),
+      ...(pushes && !went
+        ? ["GitHub refused the push, as the branch moved there meanwhile."]
+        : []),
       closing,
     ].join("\n\n"),
     from: madeChanges ? afterCode : start,
     commit: madeChanges ? head : codeCommit,
-    pushed: pushes || codeCommit !== null,
+    pushed: went || codePushed,
     evidence,
     agent: model,
     stop: stopped,
     fork: session,
     talk,
-    talked: pushes,
+    talked: went,
   } satisfies Api.ShepherdFixResult;
 });
-
-/** A local branch's commit. */
-const tipOf = (branch: string, options: Options) =>
-  git(["rev-parse", `refs/heads/${branch}`], options).pipe(
-    Effect.map((sha) => sha.trim()),
-  );
-
-/** Whether `ancestor` is in `of`'s history. */
-const contains = (of: string, ancestor: string, options: Options) =>
-  git(["merge-base", "--is-ancestor", ancestor, of], options).pipe(
-    Effect.as(true),
-    Effect.orElseSucceed(() => false),
-  );
 
 /** A fix's result as the server takes it, whichever way it ended. */
 const asResult = <E, R>(
@@ -1507,11 +1685,10 @@ const oneByOne = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
  * Fix a whole stack in one go, in the claimed pull request's worktree: every
  * Shepherd pull request in it, with everything that came in on each, so the
  * agent fixes each thing on the layer it belongs to. Code brings the stack up
- * to date with its trunk through gh stack first. After the agent, every layer
- * has to be in step with the one below, rebased through gh stack when it
- * isn't, and the stack is decided once, by its strictest row, then pushed
- * with `gh stack push` or held whole. One that isn't a GitHub stack, or is
- * on a fork, is fixed one pull request at a time as before.
+ * to date with its trunk first. After the agent, every layer has to be in
+ * step with the one below, rebased by hand when it isn't, and the stack is
+ * decided once, by its strictest row, then pushed in one go or held whole.
+ * One on a fork is fixed one pull request at a time.
  */
 const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   const settings = yield* Settings.load();
@@ -1551,35 +1728,21 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   // One worktree for the stack, whichever of its pull requests a fix is for
   const { directory, options } = yield* prepare(bottom.pr, bottom.full);
-  const cwd = { cwd: directory };
 
   yield* detach(options);
 
-  // Only a GitHub stack can be pushed as one; gh stack knows it from here on
-  const known = yield* Effect.gen(function* () {
-    yield* matchOrigin(bottom.full.branch, options);
-    yield* git(["switch", "--quiet", bottom.full.branch], options);
-
-    return yield* Stack.checkout(bottom.full.number, cwd).pipe(
-      Effect.as(true),
-      Effect.catchTag("GhCommandError", (error) =>
-        Stack.exitReason(error) === "not-in-stack" ||
-        Stack.exitReason(error) === "stacks-unavailable"
-          ? Effect.succeed(false)
-          : Effect.fail(error),
-      ),
-    );
-  }).pipe(Effect.ensuring(detach(options)));
-
-  if (!known) {
-    yield* RunLog.info(
-      `${name}: not a GitHub stack, so each pull request is fixed on its own`,
-    );
-
-    return yield* oneByOne(claim);
-  }
-
   for (const layer of layers) yield* matchOrigin(layer.full.branch, options);
+
+  const branches = layers.map((layer) => layer.full.branch);
+
+  const stack: PullRequests.Stack = {
+    trunk: bottom.full.base,
+    layers: layers.map(({ full }) => ({
+      number: full.number,
+      title: full.title,
+      branch: full.branch,
+    })),
+  };
 
   const tips = (of: typeof layers) =>
     Effect.forEach(of, (layer) =>
@@ -1598,6 +1761,7 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   const done: Array<string> = [];
   let base: Base = "current";
   let synced = false;
+  let pausedAt: Paused | null = null;
 
   const everything = layers.flatMap((layer) => layer.events);
 
@@ -1607,7 +1771,7 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     ) ||
     layers.some((layer) => layer.full.mergeState === "BEHIND")
   ) {
-    const updated = yield* updateBase(bottom.full, options, true);
+    const updated = yield* updateBase(bottom.full, options, stack);
 
     if (updated instanceof StackStopped) {
       yield* RunLog.warn(`${name}: ${updated.why}`);
@@ -1619,7 +1783,10 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       } satisfies Api.ShepherdFixResult;
     }
 
-    if (updated === "rebase-conflict") base = "rebase";
+    if (isPaused(updated)) {
+      base = "rebase";
+      pausedAt = updated;
+    } else if (updated === "rebase-conflict") base = "rebase";
     else if (updated === "synced") {
       synced = true;
       done.push(`rebased the stack onto ${bottom.full.base}`);
@@ -1629,28 +1796,52 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   // A paused rebase leaves the branches part way, so they count from before
   const afterCode = base === "rebase" ? start : yield* tips(layers);
 
-  // A held fix sent back is on each layer's branch, unpushed, to go on from
-  if (base === "current")
+  // What code alone did by branch, to push whatever the agent's fix comes to
+  const coded = new Map(
+    layers.flatMap((layer) => {
+      const tip = afterCode.get(layer.pr.id);
+
+      return tip === undefined ? [] : [[layer.full.branch, tip] as const];
+    }),
+  );
+
+  // A held fix sent back goes on its layer's branch, unpushed, to go on from:
+  // reapplied there when the stack moved since, with the layers above
+  // brought back into step after
+  if (base === "current") {
+    const before = yield* localTips(branches, options);
+    let carried = false;
+
     for (const layer of layers) {
       if (layer.carry === null) continue;
 
-      yield* git(["switch", "--quiet", layer.full.branch], options);
+      const held = layer.carry;
 
-      const moved = yield* git(
-        ["merge", "--ff-only", "--quiet", layer.carry],
+      const applied = yield* carry(
+        layer.full.branch,
+        held,
+        [`origin/${stack.trunk}`],
         options,
       ).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
+        Effect.catch((error) =>
+          RunLog.warn(
+            `${nameOf(layer.pr)}: couldn't start from the fix you sent back, so the agent redoes it from your note: ${error instanceof Error ? error.message : String(error)}`,
+          ).pipe(Effect.as(null)),
+        ),
       );
 
-      yield* detach(options);
+      if (applied === null) continue;
+
+      carried = true;
       yield* RunLog.info(
-        moved
-          ? `${nameOf(layer.pr)}: starting from the fix you sent back, ${layer.carry.slice(0, 7)}`
-          : `${nameOf(layer.pr)}: couldn't start from the fix you sent back, so the agent redoes it from your note`,
+        applied.how === "forward"
+          ? `${nameOf(layer.pr)}: starting from the fix you sent back, ${held.slice(0, 7)}`
+          : `${nameOf(layer.pr)}: the stack moved since the fix you sent back, so ${held.slice(0, 7)} is reapplied on it`,
       );
     }
+
+    if (carried) yield* stepUp(branches, options, undefined, before);
+  }
 
   // Settled by the rebase: bringing it up to date, and a conflict it cleared
   const left = everything.filter(
@@ -1679,6 +1870,20 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     });
 
   if (left.length === 0 && base === "current") {
+    const went = yield* pushStack(branches, options, coded).pipe(
+      unlessRefused(name, null),
+    );
+
+    if (went === null)
+      return {
+        ...nothing,
+        failed: true,
+        summary: `${name}: GitHub refused the push, as a layer moved there meanwhile`,
+      } satisfies Api.ShepherdFixResult;
+
+    if (went)
+      yield* RunLog.info(`${name}: pushed what code fixed: ${done.join(", ")}`);
+
     const out = layersOut(afterCode, false);
     const mine = out.find((layer) => layer.pr === lead.id);
 
@@ -1718,6 +1923,7 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     directory,
     from,
     base,
+    paused: pausedAt,
     writeUp:
       from === "fresh" ? yield* writeUp(lead, leading.full, options) : null,
     suggested: yield* Suggest.suggest(left, settings.heal?.decisions, opencode),
@@ -1766,16 +1972,10 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   const evidence = lineOf(said, "Evidence");
 
   // A rebase the agent didn't finish is undone, and nothing it did counts
-  const rebasing = yield* git(
-    ["rev-parse", "--quiet", "--verify", "REBASE_HEAD"],
-    options,
-  ).pipe(
-    Effect.as(true),
-    Effect.orElseSucceed(() => false),
-  );
+  const rebasing = yield* paused(options);
 
   if (rebasing) {
-    yield* Stack.abortRebase(cwd).pipe(Effect.ignore);
+    yield* abort(options);
     yield* detach(options);
     yield* RunLog.warn(`${name}: the agent left a rebase unfinished`);
 
@@ -1815,20 +2015,7 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   if (!(yield* inStep)) {
     yield* RunLog.info(`${name}: bringing the layers into step`);
-    yield* git(["switch", "--quiet", bottom.full.branch], options);
-    yield* Stack.rebase({ trunk: false }, cwd).pipe(
-      Effect.catchCause(() =>
-        Stack.abortRebase(cwd).pipe(
-          Effect.ignore,
-          Effect.andThen(
-            RunLog.warn(
-              `${name}: the layers didn't rebase onto each other cleanly`,
-            ),
-          ),
-        ),
-      ),
-    );
-    yield* detach(options);
+    yield* stepUp(branches, options, undefined, coded);
   }
 
   const stepped = yield* inStep;
@@ -1876,10 +2063,20 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     stepped &&
     Domain.outcomeRank[decided.outcome] < Domain.outcomeRank.ask;
 
-  if (pushes) {
-    yield* git(["switch", "--quiet", bottom.full.branch], options);
-    yield* Stack.push({}, cwd).pipe(Effect.ensuring(detach(options)));
-  } else if (madeChanges)
+  // Everything goes up in one push: the agent's fix with what code did, or
+  // only what code did when the fix is held. One GitHub refuses, as a layer
+  // moved there meanwhile, leaves it all for the next fix
+  const went = pushes
+    ? yield* pushStack(branches, options).pipe(
+        Effect.as(true),
+        unlessRefused(name, false),
+      )
+    : false;
+
+  if (!pushes && synced)
+    yield* pushStack(branches, options, coded).pipe(unlessRefused(name, false));
+
+  if (madeChanges && !pushes)
     // Held for approval: each layer kept by a ref, as the branches move on
     for (const layer of changed) {
       const head = heads.get(layer.pr.id) ?? "";
@@ -1904,16 +2101,17 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   const stopped =
     stop ??
     (madeChanges && !stepped
-      ? "The fix left the stack's layers out of step and gh stack couldn't rebase them; bring them into step with gh stack rebase"
+      ? "The fix left the stack's layers out of step and they didn't rebase onto each other cleanly; bring them into step by hand"
       : null);
 
-  const failed = ran !== "done" && stopped === null && !madeChanges;
+  const failed =
+    (ran !== "done" && stopped === null && !madeChanges) || (pushes && !went);
 
   // What it says on GitHub goes once the fix is up, on each pull request
   const talk = Talk.parse(said, left);
   const reporter = yield* Reporter;
 
-  if (pushes)
+  if (went)
     for (const layer of layers) {
       const mine = left.filter((event) => event.pr === layer.pr.id);
       const ids = new Set(mine.map((event) => event.id));
@@ -1929,7 +2127,7 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       ? `The agent ran out of its ${minutes} minutes`
       : "The agent stopped without a summary");
 
-  const out = layersOut(heads, pushes);
+  const out = layersOut(heads, went);
   const mine = out.find((layer) => layer.pr === lead.id);
 
   return {
@@ -1938,6 +2136,9 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     outcome: decided.outcome,
     summary: [
       ...(done.length > 0 ? [`Code alone: ${done.join(", ")}.`] : []),
+      ...(pushes && !went
+        ? ["GitHub refused the push, as a layer moved there meanwhile."]
+        : []),
       closing,
     ].join("\n\n"),
     from: mine?.from ?? null,
@@ -1948,7 +2149,7 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     stop: stopped,
     fork: session,
     talk,
-    talked: pushes,
+    talked: went,
     layers: out,
   } satisfies Api.ShepherdFixResult;
 });
