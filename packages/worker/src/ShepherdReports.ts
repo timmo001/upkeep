@@ -429,8 +429,9 @@ const diffOf = Effect.fnUntraced(function* (
 
 /**
  * A stack's fix as a diff: each layer's own commits from the fix, under its
- * name, leaving out what came from the layer below and what a rebase only
- * copied. None when no layer has a commit of its own.
+ * name, leaving out what came from the layer below or its base branch (the
+ * trunk, for the bottom one) and what a rebase only copied. None when no
+ * layer has a commit of its own.
  */
 const stackDiffOf = Effect.fnUntraced(function* (
   report: Api.ShepherdReport,
@@ -444,6 +445,18 @@ const stackDiffOf = Effect.fnUntraced(function* (
     const below = report.layers[index - 1]?.fix;
     const belowTip = below?.commit ?? below?.from ?? null;
 
+    // A rebase onto the trunk brings its new commits in, which aren't the fix
+    const base =
+      pr.base === null
+        ? null
+        : yield* git(
+            ["rev-parse", "--verify", "--quiet", `origin/${pr.base}`],
+            directory,
+          ).pipe(
+            Effect.map((sha) => sha.trim()),
+            Effect.orElseSucceed(() => null),
+          );
+
     const own = yield* git(
       [
         "log",
@@ -454,7 +467,7 @@ const stackDiffOf = Effect.fnUntraced(function* (
         "--right-only",
         "--format=%h %s",
         `${fix.from}...${fix.commit}`,
-        ...(belowTip === null ? [] : [`^${belowTip}`]),
+        ...[belowTip, base].flatMap((tip) => (tip ? [`^${tip}`] : [])),
       ],
       directory,
     );
