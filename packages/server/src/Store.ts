@@ -1485,6 +1485,8 @@ const migrationSteps = {
 
     yield* sql`ALTER TABLE wiki_entries ADD COLUMN entry_group TEXT`;
   }),
+  // One Shepherd fix per run and pull request, so a stack is fixed in one run
+  "0084_shepherd_stack_fixes": Shepherd.stackMigration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);

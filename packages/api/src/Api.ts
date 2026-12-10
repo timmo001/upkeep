@@ -153,7 +153,7 @@ export class RepoNotScopable extends Schema.TaggedError<RepoNotScopable>()(
  * leaving it stranded until the lost-run sweep. Release in the same rollout
  * as a bump: workers installed from releases can only catch up through one.
  */
-export const protocol = 10;
+export const protocol = 11;
 
 /** A worker claimed work with an older protocol than the server's. */
 export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
@@ -397,8 +397,24 @@ export interface ShepherdReported extends Schema.Schema.Type<
 > {}
 
 /**
+ * One pull request a fix took: the trusted events it takes up on it, and a
+ * held fix you sent back for it to start from.
+ */
+export const ShepherdLayer = Schema.Struct({
+  pr: ShepherdPr,
+  events: Schema.Array(ShepherdEvent),
+  carry: Schema.NullOr(Schema.String),
+});
+
+export interface ShepherdLayer extends Schema.Schema.Type<
+  typeof ShepherdLayer
+> {}
+
+/**
  * A fix a run took: the pull request, the trusted events it takes up, and
  * the latest export of the session it was pushed from, when there is one.
+ * A pull request in a stack brings the stack's other Shepherd pull requests
+ * into the same fix, in `stack`.
  */
 export const ShepherdClaim = Schema.Struct({
   pr: ShepherdPr,
@@ -406,6 +422,12 @@ export const ShepherdClaim = Schema.Struct({
   session: Schema.NullOr(SessionExport),
   /** A held fix you sent back, for this fix to start from. */
   carry: Schema.NullOr(Schema.String),
+  /**
+   * Every Shepherd pull request in its stack, bottom first, this one too;
+   * only this one when it isn't stacked. A stopped one comes with no events,
+   * as it's only there to be kept in step.
+   */
+  stack: Schema.Array(ShepherdLayer),
 });
 
 export interface ShepherdClaim extends Schema.Schema.Type<
@@ -433,6 +455,23 @@ export const ShepherdFixResult = Schema.Struct({
   /** What it says on GitHub once it lands, and whether it already has. */
   talk: Schema.optionalKey(Schema.Array(ShepherdTalk)),
   talked: Schema.optionalKey(Schema.Boolean),
+  /**
+   * For a stack, where each of its pull requests ended, by ID: what it
+   * started from, its last commit and whether that's pushed, and a stop of
+   * its own. The fields above are the claimed pull request's and the
+   * stack's as a whole.
+   */
+  layers: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        pr: Schema.String,
+        from: Schema.NullOr(Schema.String),
+        commit: Schema.NullOr(Schema.String),
+        pushed: Schema.Boolean,
+        stop: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
 }).check(
   Schema.makeFilter(({ pushed, commit }) =>
     pushed && commit === null ? "a pushed fix needs its commit" : undefined,
@@ -481,6 +520,17 @@ export const ShepherdReport = Schema.Struct({
   pr: ShepherdPr,
   /** What came in that the fix took up, which its talk is about. */
   events: Schema.Array(ShepherdEvent),
+  /**
+   * Each pull request the fix took, bottom first, the one above too: one
+   * for a pull request on its own, every Shepherd one in a stack's fix.
+   */
+  layers: Schema.Array(
+    Schema.Struct({
+      fix: ShepherdFix,
+      pr: ShepherdPr,
+      events: Schema.Array(ShepherdEvent),
+    }),
+  ),
 });
 
 export interface ShepherdReport extends Schema.Schema.Type<
@@ -495,6 +545,15 @@ export const ShepherdSettle = Schema.Struct({
   note: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Whether what it says on GitHub has been said. */
   talked: Schema.optionalKey(Schema.Boolean),
+  /** For a stack, the commit pushed to each of its pull requests, by ID. */
+  layers: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        pr: Schema.String,
+        commit: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
 });
 
 export interface ShepherdSettle extends Schema.Schema.Type<
@@ -2086,8 +2145,9 @@ export class WorkGroup extends HttpApiGroup.make("work")
     }),
     /**
      * Take the next fix, as the run `id`: the pull request waiting longest
-     * with trusted events no fix has taken up, one fix per pull request at a
-     * time. Null when nothing waits.
+     * with trusted events no fix has taken up, with every other Shepherd
+     * pull request in its stack, one fix per stack at a time. Null when
+     * nothing waits.
      */
     HttpApiEndpoint.post("shepherdClaim", "/shepherd/fixes/:id/claim", {
       params: { id: Schema.String },

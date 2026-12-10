@@ -551,21 +551,45 @@ test("an approved held fix is settled as pushed, and nothing held can't be answe
 
       const fix = yield* fixRun;
 
-      yield* shepherd.claim(fix, "station");
+      // The stack is one fix, held and answered once for both
+      const claimed = yield* shepherd.claim(fix, "station");
+
+      expect(
+        Option.getOrThrow(claimed).stack.map((layer) => layer.pr.id),
+      ).toEqual([lower.id, upper.id]);
+
       yield* shepherd.finish(fix, {
         ...nothing,
         outcome: "ask",
         commit: "held2",
+        layers: [
+          { pr: lower.id, from: "x", commit: "held2", pushed: false },
+          { pr: upper.id, from: "y", commit: "held3", pushed: false },
+        ],
       });
 
+      expect(yield* shepherd.reports("station")).toHaveLength(1);
+
       yield* shepherd.answer(fix, { answer: "approve" });
-      yield* shepherd.settle(fix, { settled: "pushed", commit: "merged2" });
+      yield* shepherd.settle(fix, {
+        settled: "pushed",
+        commit: "merged2",
+        layers: [
+          { pr: lower.id, commit: "merged2" },
+          { pr: upper.id, commit: "merged3" },
+        ],
+      });
 
       const [settled] = yield* shepherd.fixes(lower.id);
+      const [above] = yield* shepherd.fixes(upper.id);
 
       expect(settled?.pushed).toBe(true);
       expect(settled?.commit).toBe("merged2");
-      expect((yield* shepherd.events(upper.id))[0]?.key).toBe("base:merged2");
+      expect(above?.pushed).toBe(true);
+      expect(above?.commit).toBe("merged3");
+
+      // It went up with the stack, so there's nothing to bring up to date
+      expect(yield* shepherd.events(upper.id)).toHaveLength(0);
 
       const refused = yield* shepherd
         .answer(fix, { answer: "drop" })
@@ -586,15 +610,23 @@ test("three failed fixes in a row stop the pull request, and a push brings those
         branch: "lower",
       });
 
+      // Two on one branch aren't a line, so neither is in its fix
       const upper = yield* shepherd.add({
         repo: "me/app",
         number: 2,
         branch: "upper",
       });
 
+      const beside = yield* shepherd.add({
+        repo: "me/app",
+        number: 3,
+        branch: "beside",
+      });
+
       yield* shepherd.report([
         { id: lower.id, state: "open", head: "x", events: [failed("lint")] },
         { id: upper.id, state: "open", head: "y", base: "lower", events: [] },
+        { id: beside.id, state: "open", head: "z", base: "lower", events: [] },
       ]);
 
       for (const attempt of [1, 2, 3]) {
@@ -631,6 +663,107 @@ test("three failed fixes in a row stop the pull request, and a push brings those
 
       expect(moved?.kind).toBe("base");
       expect(moved?.key).toBe("base:def");
+      expect((yield* shepherd.events(beside.id))[0]?.key).toBe("base:def");
+    }),
+  ));
+
+test("a stack is fixed in one run, one at a time, with each pull request's own result", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      const bottom = yield* shepherd.add({
+        repo: "me/stack",
+        number: 10,
+        branch: "bottom",
+      });
+
+      const middle = yield* shepherd.add({
+        repo: "me/stack",
+        number: 11,
+        branch: "middle",
+      });
+
+      const top = yield* shepherd.add({
+        repo: "me/stack",
+        number: 12,
+        branch: "top",
+      });
+
+      yield* shepherd.report([
+        { id: bottom.id, state: "open", head: "a", base: "main", events: [] },
+        {
+          id: middle.id,
+          state: "open",
+          head: "b",
+          base: "bottom",
+          events: [failed("lint")],
+        },
+        {
+          id: top.id,
+          state: "open",
+          head: "c",
+          base: "middle",
+          events: [failed("test")],
+        },
+      ]);
+
+      const fix = yield* fixRun;
+      const claimed = Option.getOrThrow(yield* shepherd.claim(fix, "station"));
+
+      // Bottom first, each with its own events, whichever was claimed
+      expect(claimed.stack.map((layer) => layer.pr.id)).toEqual([
+        bottom.id,
+        middle.id,
+        top.id,
+      ]);
+      expect(claimed.stack.map((layer) => layer.events.length)).toEqual([
+        0, 1, 1,
+      ]);
+
+      // Nothing else in the stack is fixed while it runs
+      yield* shepherd.report([
+        {
+          id: bottom.id,
+          state: "open",
+          head: "a",
+          base: "main",
+          events: [failed("build")],
+        },
+      ]);
+
+      expect(
+        Option.isNone(yield* shepherd.claim(yield* fixRun, "station")),
+      ).toBe(true);
+
+      const [middleEvent] = claimed.stack[1]?.events ?? [];
+
+      yield* shepherd.finish(fix, {
+        ...nothing,
+        outcome: "ship",
+        commit: "c2",
+        pushed: true,
+        talk: [{ event: middleEvent?.id ?? "", action: "resolve", text: null }],
+        layers: [
+          { pr: bottom.id, from: "a", commit: null, pushed: false },
+          { pr: middle.id, from: "b", commit: "b2", pushed: true },
+          { pr: top.id, from: "c", commit: "c2", pushed: true },
+        ],
+      });
+
+      const [middleFix] = yield* shepherd.fixes(middle.id);
+      const [topFix] = yield* shepherd.fixes(top.id);
+
+      expect(middleFix?.commit).toBe("b2");
+      expect(middleFix?.talk).toHaveLength(1);
+      expect(topFix?.commit).toBe("c2");
+      expect(topFix?.talk).toHaveLength(0);
+
+      // Each is watched again, and the bottom's new event is next
+      expect((yield* shepherd.pr(top.id)).state).toBe("watching");
+      expect(
+        Option.isSome(yield* shepherd.claim(yield* fixRun, "station")),
+      ).toBe(true);
     }),
   ));
 
