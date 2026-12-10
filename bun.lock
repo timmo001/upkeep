@@ -100,7 +100,7 @@
         "@types/bun": "1.4.5",
         "oxlint": "1.97.0",
         "oxlint-tsgolint": "7.0.2009",
-        "svgpath": "2.7.0",
+        "svgpath": "2.7.1",
         "typescript": "7.0.2",
       },
     },
@@ -2473,7 +2473,7 @@
 
     "svgo": ["svgo@4.1.0", "", { "dependencies": { "commander": "^11.1.0", "css-select": "^6.0.0", "css-tree": "^3.0.1", "css-what": "^7.0.0", "csso": "^5.0.5", "picocolors": "^1.1.1", "sax": "1.6.1" }, "bin": { "svgo": "bin/svgo.js" } }, "sha512-bkxnTg1kSU0guhIBmibA6UUhrQmPVA1XsQLN+ylCd+UWzbnLkySOcXpyk1mrl05f+pcaCx2eHb+sp6BgMZWX+Q=="],
 
-    "svgpath": ["svgpath@2.7.0", "", {}, "sha512-4kNDjLPwc7DXRK08jFb06aMLRdUYnyNqpiO031Z0Fhne8wc84eWs1x5tGGsDu3FudVo9sImXxRqYghKfO13obg=="],
+    "svgpath": ["svgpath@2.7.1", "", {}, "sha512-YjqmJ6MwsSg1VLN157fdcqQryzJLPsmbDpoPW8ST1q4ehpI7tyDs1zZ85MjSteLaxd7ZAJxK8peHC+Fk/FBvKA=="],
 
     "tagged-tag": ["tagged-tag@1.0.0", "", {}, "sha512-yEFYrVhod+hdNyx7g5Bnkkb0G6si8HJurOoOEgC8B/O0uXLHlaey/65KRv6cuWBNhBgHKAROVpc7QyYqE5gFng=="],
 
