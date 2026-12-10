@@ -150,7 +150,8 @@ one machine, or a heal that left a fix or a question with no agent of its own
 asking it. The worker with `needs` in its config file posts them. Once a
 minute it reads the items from the server and posts each new one in a thread
 of its own: its title, then a link to open the agent's session, or to its page
-in Upkeep. Once the item settles, however it settled, the worker archives the
+in Upkeep. A permission prompt's line points to the Inbox's own prompt first,
+where you answer it. Once the item settles, however it settled, the worker archives the
 thread, and an item that comes back gets a new line.
 
 The rest stay on the dashboard and post nothing: a parked job runs again by

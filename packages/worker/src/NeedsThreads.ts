@@ -34,12 +34,14 @@ export const isYours = (item: Domain.NeedsThread) =>
 export const lineOf = (item: Domain.NeedsThread, page: string | null) => {
   const { entry } = item;
 
-  const where =
-    entry.session !== null
-      ? `[Open the session](${Domain.sessionLink(entry.session)}) on ${entry.session.worker}`
-      : page === null
-        ? null
-        : `[Open it in Upkeep](${page})`;
+  const opened =
+    entry.session === null
+      ? null
+      : `[Open the session](${Domain.sessionLink(entry.session)}) on ${entry.session.worker}`;
+
+  const where = item.key.startsWith("needs:permission:")
+    ? `Answer it with the Inbox's own prompt${opened === null ? "" : `, or ${opened}`}`
+    : (opened ?? (page === null ? null : `[Open it in Upkeep](${page})`));
 
   return `**${entry.title}**${where === null ? "" : ` · ${where}`}`;
 };
