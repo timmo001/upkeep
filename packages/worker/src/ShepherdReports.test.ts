@@ -39,33 +39,44 @@ const pr = {
 const fix = (
   outcome: Domain.ShepherdOutcome,
   commit: string | null,
-): Api.ShepherdReport => ({
-  pr,
-  fix: {
-    run: "01RUN",
-    pr: pr.id,
-    worker: "station",
-    state: "done",
-    row: "Check fix that changes behaviour",
-    outcome,
-    summary: "Fixed the failing test.\n\nThe menu now closes on Escape.",
-    from: "aaaaaaa1",
-    commit,
-    pushed: outcome === "ship" || outcome === "show",
-    evidence: "Ran the menu tests",
-    agent: "openai/gpt-5#high",
-    at: 1,
-    endedAt: 2,
-    reported: null,
-    answer: null,
-    note: null,
-    settled: null,
-    settledNote: null,
-    talk: [],
-    talked: false,
-  },
-  events: [],
-});
+): Api.ShepherdReport => {
+  const one = layer(outcome, commit);
+
+  return { ...one, layers: [one] };
+};
+
+const layer = (
+  outcome: Domain.ShepherdOutcome,
+  commit: string | null,
+  on: Domain.ShepherdPr = pr,
+) =>
+  ({
+    pr: on,
+    fix: {
+      run: "01RUN",
+      pr: on.id,
+      worker: "station",
+      state: "done",
+      row: "Check fix that changes behaviour",
+      outcome,
+      summary: "Fixed the failing test.\n\nThe menu now closes on Escape.",
+      from: "aaaaaaa1",
+      commit,
+      pushed: outcome === "ship" || outcome === "show",
+      evidence: "Ran the menu tests",
+      agent: "openai/gpt-5#high",
+      at: 1,
+      endedAt: 2,
+      reported: null,
+      answer: null,
+      note: null,
+      settled: null,
+      settledNote: null,
+      talk: [],
+      talked: false,
+    },
+    events: [],
+  }) satisfies Api.ShepherdReport["layers"][number];
 
 test("a held fix asks the question that fits what it can do", () => {
   expect(choicesOf(fix("ask", "bbbbbbb2").fix)).toEqual([
@@ -90,6 +101,30 @@ test("a held fix asks the question that fits what it can do", () => {
   expect(asked).toContain("Push this fix to me/app#7?");
   expect(asked).toContain("- [ ] Approve");
   expect(asked).toContain("````diff\n+ a\n````");
+});
+
+test("a stack's held fix is one message, with a line for each layer and one question", () => {
+  const above = { ...pr, id: "01UP", number: 8, branch: "tidy-more" };
+  const bottom = layer("ask", null);
+  const top = layer("ask", "ddddddd4", above);
+
+  const asked = bodyOf(
+    { ...bottom, layers: [bottom, top] },
+    { text: "+ c", more: 0 },
+  );
+
+  expect(asked).toContain("### Ask: me/app stack #7, #8");
+  expect(asked).toContain(
+    "- [me/app#7](https://github.com/me/app/pull/7): unchanged",
+  );
+  expect(asked).toContain(
+    "- [me/app#8](https://github.com/me/app/pull/8): held [ddddddd](https://github.com/me/app/commit/ddddddd4)",
+  );
+  expect(asked).toContain(
+    "Push this fix to every layer of me/app stack #7, #8?",
+  );
+  expect(asked).toContain("- [ ] Approve");
+  expect(asked.match(/:::question/g)).toHaveLength(1);
 });
 
 test("a ship is one line, and a show carries its diff, what it checked and its model", () => {

@@ -97,8 +97,114 @@ export const choicesOf = (fix: Domain.ShepherdFix) =>
       ? (["Agree, change nothing", "Send back"] as const)
       : (["Approve", "Send back", "Drop"] as const);
 
+/** Whether a report is a stack's fix, of more than one pull request. */
+const isStack = (report: Api.ShepherdReport) => report.layers.length > 1;
+
+/** A stack's name in a message: its repository and pull requests. */
+const stackName = (report: Api.ShepherdReport) =>
+  `${report.pr.repo} stack ${report.layers.map(({ pr }) => `#${pr.number ?? "?"}`).join(", ")}`;
+
+/** A stack's fix as one: held or pushed when any of its layers is. */
+const stackFix = (report: Api.ShepherdReport): Domain.ShepherdFix => ({
+  ...report.fix,
+  commit:
+    report.layers.find((layer) => layer.fix.commit !== null)?.fix.commit ??
+    null,
+});
+
+/** What each layer of a stack's fix got, a line each. */
+const layerLines = (report: Api.ShepherdReport, held: boolean) =>
+  report.layers.map(({ fix, pr }) =>
+    fix.commit === null
+      ? `- ${prLink(pr)}: unchanged`
+      : `- ${prLink(pr)}: ${held ? "held" : "pushed"} ${commitLink(pr, fix.commit)}`,
+  );
+
+/** What a stack's fix says: one message, with a line for each layer. */
+const stackBody = (report: Api.ShepherdReport, diff: Diff | null) => {
+  const fix = stackFix(report);
+  const { pr } = report;
+  const setting = settingName[pr.setting];
+  const row = fix.row === null ? "" : `"${fix.row}"`;
+  const name = stackName(report);
+
+  const checked = [
+    ...(fix.evidence === null ? [] : [`**Checked:** ${fix.evidence}`]),
+    ...(fix.agent === null ? [] : [`**Agent:** \`${fix.agent}\``]),
+  ].join(" · ");
+
+  const shown = diff === null ? [] : [diffBlock(diff)];
+
+  switch (fix.outcome) {
+    case "show":
+      return [
+        `### Show: ${name}`,
+        "",
+        `Pushed as ${row}, which ${setting} pushes and shows you:`,
+        "",
+        ...layerLines(report, false),
+        "",
+        summaryOf(fix),
+        "",
+        checked,
+        "",
+        ...shown,
+      ].join("\n");
+
+    case "ask":
+    case "follow-up": {
+      const choices = choicesOf(fix);
+
+      const held =
+        fix.outcome === "follow-up"
+          ? `The agent thinks part of what came in belongs outside this stack, so it's left for you to call.`
+          : fix.commit === null
+            ? `Nothing was changed: ${row} waits for you under ${setting}.`
+            : `Held, not pushed: ${row} waits for you under ${setting}, for the whole stack.`;
+
+      return [
+        `### ${fix.outcome === "ask" ? "Ask" : "Follow-up"}: ${name}`,
+        "",
+        held,
+        "",
+        ...(fix.commit === null ? [] : [...layerLines(report, true), ""]),
+        summaryOf(fix),
+        "",
+        checked,
+        "",
+        ...shown,
+        "",
+        ":::question",
+        fix.outcome === "follow-up"
+          ? `What should happen to it on ${name}?`
+          : fix.commit === null
+            ? `Leave ${name} as the agent says?`
+            : `Push this fix to every layer of ${name}?`,
+        "",
+        fix.outcome === "follow-up"
+          ? "Fix it here sends it back to the next fix to do in this stack. Leave it changes nothing."
+          : fix.commit === null
+            ? "Agree, change nothing posts the agent's replies on GitHub and changes nothing. Send back gives the next fix your note."
+            : "Approve pushes every layer at once, as long as none moved on GitHub since. Send back gives the next fix your note, starting from this one. Drop lets it go.",
+        "",
+        ...choices.map((choice) => `- [ ] ${choice}`),
+        ":::",
+      ].join("\n");
+    }
+
+    default:
+      return [
+        `**Shipped** to ${name}${fix.agent === null ? "" : ` · \`${fix.agent}\``}. ${firstLine(fix)}`.trimEnd(),
+        "",
+        ...layerLines(report, false),
+      ].join("\n");
+  }
+};
+
 /** What a fix's message says, with its diff when it changed anything. */
 export const bodyOf = (report: Api.ShepherdReport, diff: Diff | null) => {
+  if (isStack(report)) return stackBody(report, diff);
+
   const { fix, pr } = report;
   const setting = settingName[pr.setting];
   const row = fix.row === null ? "" : `"${fix.row}"`;
@@ -218,7 +324,21 @@ export const settledText = (
 
   switch (settle.settled) {
     case "pushed":
-      return `Pushed${settle.commit == null ? "" : ` ${commitLink(pr, settle.commit)}`} to ${prLink(pr)}.`;
+      return isStack(report)
+        ? [
+            `Pushed the stack:`,
+            "",
+            ...report.layers.flatMap(({ pr: layer }) => {
+              const commit = settle.layers?.find(
+                (each) => each.pr === layer.id,
+              )?.commit;
+
+              return commit == null
+                ? []
+                : [`- ${prLink(layer)}: ${commitLink(layer, commit)}`];
+            }),
+          ].join("\n")
+        : `Pushed${settle.commit == null ? "" : ` ${commitLink(pr, settle.commit)}`} to ${prLink(pr)}.`;
     case "agreed":
       return `Agreed: nothing changed on ${prLink(pr)}, and its replies went up on GitHub.`;
     case "revised":
@@ -307,6 +427,47 @@ const diffOf = Effect.fnUntraced(function* (
   );
 });
 
+/**
+ * A stack's fix as a diff: each layer's own commits from the fix, under its
+ * name, leaving out what came from the layer below and what a rebase only
+ * copied. None when no layer has a commit of its own.
+ */
+const stackDiffOf = Effect.fnUntraced(function* (
+  report: Api.ShepherdReport,
+  directory: string,
+) {
+  const parts: Array<string> = [];
+
+  for (const [index, { fix, pr }] of report.layers.entries()) {
+    if (fix.commit === null || fix.from === null) continue;
+
+    const below = report.layers[index - 1]?.fix;
+    const belowTip = below?.commit ?? below?.from ?? null;
+
+    const own = yield* git(
+      [
+        "log",
+        "--patch",
+        "--stat",
+        "--no-merges",
+        "--cherry-pick",
+        "--right-only",
+        "--format=%h %s",
+        `${fix.from}...${fix.commit}`,
+        ...(belowTip === null ? [] : [`^${belowTip}`]),
+      ],
+      directory,
+    );
+
+    if (own.trim() !== "")
+      parts.push(`# ${nameOf(pr)} (${pr.branch})\n\n${own.trimEnd()}`);
+  }
+
+  return parts.length === 0
+    ? Option.none<string>()
+    : Option.some(parts.join("\n\n"));
+});
+
 /** Post a fix's message, and keep where it went. */
 const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   const client = yield* Client;
@@ -315,9 +476,9 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   const { fix, pr } = report;
   const directory = yield* Worktrees.directoryOf(pr.repo);
 
-  const whole = yield* diffOf(fix, directory).pipe(
-    Effect.orElseSucceed(() => Option.none<string>()),
-  );
+  const whole = yield* (
+    isStack(report) ? stackDiffOf(report, directory) : diffOf(fix, directory)
+  ).pipe(Effect.orElseSucceed(() => Option.none<string>()));
 
   // Ship is one line; what it pushed is on the pull request
   const shown =
@@ -375,8 +536,18 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
     );
   });
 
+  // A stack's goes in the first of its pull requests' threads it can write to
+  const threads = new Set([
+    pr.thread,
+    pr.reportThread,
+    ...report.layers.flatMap(({ pr: layer }) => [
+      layer.thread,
+      layer.reportThread,
+    ]),
+  ]);
+
   const sendReport = Effect.gen(function* () {
-    for (const where of new Set([pr.thread, pr.reportThread]))
+    for (const where of threads)
       if (where !== null) {
         const sent = yield* reply(where);
 
@@ -458,21 +629,106 @@ const readAnswer = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
 /** Remove the ref a held fix was kept by, once it's pushed or dropped. */
 const forget = (report: Api.ShepherdReport) =>
   Effect.gen(function* () {
-    const { fix, pr } = report;
-
-    if (fix.commit === null) return;
-
+    const { pr } = report;
     const directory = yield* Worktrees.directoryOf(pr.repo);
 
-    yield* git(
-      [
-        "update-ref",
-        "-d",
-        `refs/upkeep/shepherd/${worktreeId(pr)}/${fix.commit}`,
-      ],
-      directory,
-    );
+    // A stack's layers are all kept under the pull request it was claimed for
+    for (const { fix } of report.layers)
+      if (fix.commit !== null)
+        yield* git(
+          [
+            "update-ref",
+            "-d",
+            `refs/upkeep/shepherd/${worktreeId(pr)}/${fix.commit}`,
+          ],
+          directory,
+        ).pipe(Effect.ignore);
   }).pipe(Effect.ignore);
+
+/**
+ * Approve a stack's held fix: push every layer it changed in one atomic
+ * push, each leased on the commit the fix started from, so a layer that moved
+ * on GitHub since is never overwritten and nothing goes up unless all of it
+ * does. Then say on GitHub what the fix says, on each pull request.
+ */
+const approveStack = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
+  const client = yield* Client;
+  const { fix, pr } = report;
+
+  const evidence: Talk.PostEvidence = (event, text) =>
+    client.work.shepherdEvidence({
+      params: { id: fix.run },
+      payload: { event, text },
+    });
+
+  const say = Effect.forEach(
+    report.layers,
+    (layer) => Talk.perform(layer.pr, layer.events, layer.fix.talk, evidence),
+    { discard: true },
+  );
+
+  const changed = report.layers.flatMap(({ fix: each, pr: layer }) =>
+    each.commit === null
+      ? []
+      : [{ pr: layer, commit: each.commit, from: each.from }],
+  );
+
+  if (changed.length === 0) {
+    yield* say;
+
+    return { settled: "agreed", talked: true } as const;
+  }
+
+  for (const { pr: layer } of changed) {
+    const full = yield* PullRequests.glance(layer.repo, layer.number ?? 0);
+
+    if (full.state !== "OPEN")
+      return {
+        settled: "failed",
+        note: `${nameOf(layer)} ${full.state === "MERGED" ? "merged" : "closed"} first`,
+      } as const;
+  }
+
+  const directory = yield* Worktrees.directoryOf(pr.repo);
+
+  const pushed = yield* git(
+    [
+      "push",
+      "--quiet",
+      "--atomic",
+      ...changed.map(
+        ({ pr: layer, from }) =>
+          `--force-with-lease=refs/heads/${layer.branch}${from === null ? "" : `:${from}`}`,
+      ),
+      "origin",
+      ...changed.map(
+        ({ pr: layer, commit }) => `${commit}:refs/heads/${layer.branch}`,
+      ),
+    ],
+    directory,
+  ).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+
+  if (!pushed)
+    return {
+      settled: "failed",
+      note: "a layer moved on GitHub since the fix, so nothing was pushed; send it back to have it redone",
+    } as const;
+
+  yield* say;
+
+  return {
+    settled: "pushed",
+    commit: changed.find(({ pr: layer }) => layer.id === pr.id)?.commit ?? null,
+    talked: true,
+    layers: changed.map(({ pr: layer, commit }) => ({
+      pr: layer.id,
+      commit,
+    })),
+  } as const;
+});
 
 /**
  * Approve: merge the held commit onto the branch's tip in the pull
@@ -525,6 +781,11 @@ const approve = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   return { settled: "pushed", commit: head, talked: true } as const;
 });
 
+/** What came of an approval as the server takes it, whichever way it went. */
+const settling = <E, R>(
+  approving: Effect.Effect<Api.ShepherdSettle, E, R>,
+): Effect.Effect<Api.ShepherdSettle, E, R> => approving;
+
 /** Act on your answer to a held fix, then say what came of it where it was asked. */
 const act = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   const client = yield* Client;
@@ -532,7 +793,9 @@ const act = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
 
   const settle: Api.ShepherdSettle =
     fix.answer === "approve"
-      ? yield* approve(report).pipe(
+      ? yield* settling(
+          isStack(report) ? approveStack(report) : approve(report),
+        ).pipe(
           Effect.catchCause((cause) =>
             Effect.succeed({
               settled: "failed" as const,
@@ -578,8 +841,14 @@ const handle = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
 
   // An answer from the dashboard can come before the question is posted
   if (fix.answer !== null) {
-    // Approving waits for a fix under way on the same worktree
-    if (fix.answer === "approve" && pr.state === "fixing") return;
+    // Approving waits for a fix under way on the same worktree or stack
+    if (
+      fix.answer === "approve" &&
+      [pr, ...report.layers.map((layer) => layer.pr)].some(
+        (each) => each.state === "fixing",
+      )
+    )
+      return;
 
     return yield* act(report);
   }

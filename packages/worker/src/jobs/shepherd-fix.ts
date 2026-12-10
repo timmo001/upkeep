@@ -488,11 +488,44 @@ export const sizeOf = Effect.fnUntraced(function* (
   from: string,
   options: Options,
 ) {
-  const numstat = yield* git(
-    ["log", "--no-merges", "--numstat", "--format=", `${from}..HEAD`],
-    options,
+  return sizeIn(
+    yield* git(
+      ["log", "--no-merges", "--numstat", "--format=", `${from}..HEAD`],
+      options,
+    ),
   );
+});
 
+/**
+ * How big the commits a fix made on one layer of a stack are: those on it
+ * now that weren't at `old`, as a rebase copies the layer's own, leaving out
+ * what came from the layer below.
+ */
+const layerSize = Effect.fnUntraced(function* (
+  old: string,
+  now: string,
+  below: string | null,
+  options: Options,
+) {
+  return sizeIn(
+    yield* git(
+      [
+        "log",
+        "--no-merges",
+        "--numstat",
+        "--format=",
+        "--cherry-pick",
+        "--right-only",
+        `${old}...${now}`,
+        ...(below === null ? [] : [`^${below}`]),
+      ],
+      options,
+    ),
+  );
+});
+
+/** Lines and files from `git log --numstat`. */
+const sizeIn = (numstat: string) => {
   let lines = 0;
   const files = new Set<string>();
 
@@ -506,7 +539,7 @@ export const sizeOf = Effect.fnUntraced(function* (
   }
 
   return { lines, files: [...files] } satisfies Rows.Size;
-});
+};
 
 const SessionInfo = Schema.Struct({
   data: Schema.Struct({ id: Schema.String }),
@@ -761,6 +794,118 @@ const promptFor = (input: {
     "Row: <the row the fix lands in, word for word from the table; for several fixes, the strictest>",
     "Evidence: <one line: what you checked, such as the tests you ran>",
     "Stop: <why> (only when Shepherd should stop on this pull request and ask the person, such as Copilot contradicting itself or a fix you've tried before failing again)",
+    "",
+    Talk.instructions,
+  ].join("\n");
+};
+
+/**
+ * What the agent fixing a whole stack is told: every layer, bottom first,
+ * with what came in on each, numbered in one run through the stack in the
+ * order `events` has them, and how to fix each on its own layer.
+ */
+const promptForStack = (input: {
+  readonly lead: Domain.ShepherdPr;
+  readonly layers: ReadonlyArray<{
+    readonly pr: Domain.ShepherdPr;
+    readonly full: PullRequests.Full;
+  }>;
+  readonly trunk: string;
+  readonly events: ReadonlyArray<Domain.ShepherdEvent>;
+  readonly directory: string;
+  readonly from: "reused" | "copied" | "fresh";
+  readonly base: Base;
+  readonly writeUp: string | null;
+  readonly suggested: ReadonlyArray<string>;
+  readonly notes: string;
+  readonly minutes: number;
+  readonly steward: string | null;
+}) => {
+  const { lead } = input;
+  let item = 0;
+
+  return [
+    `You're Shepherd, looking after a stack of ${input.layers.length} pull requests in ${lead.repo}, bottom first, each merging into the one before and the first into \`${input.trunk}\`:`,
+    "",
+    ...input.layers.map(
+      ({ pr, full }, index) =>
+        `${index + 1}. ${pr.repo}#${full.number}, "${full.title}" (${full.url}), on \`${full.branch}\``,
+    ),
+    "",
+    input.from === "fresh"
+      ? "This is a new session."
+      : `This session is a copy of ${lead.session ?? "the session it was pushed from"}, the session ${lead.repo}#${lead.number ?? "?"} was pushed from${input.from === "reused" ? ", carried on from earlier fixes" : ""}. The person you worked with isn't here: Shepherd acts for them.`,
+    `You're working in ${input.directory}, a worktree Upkeep made for the stack, detached. Each layer's branch is checked out nowhere else and matches GitHub. Upkeep makes and removes the worktree: never create, switch or remove worktrees, and stay in this one.`,
+    "",
+    ...(input.writeUp === null ? [] : [input.writeUp, ""]),
+    "What came in, for you to deal with, by the layer it came in on:",
+    "",
+    ...input.layers.flatMap(({ pr, full }) => {
+      const mine = input.events.filter((event) => event.pr === pr.id);
+
+      return mine.length === 0
+        ? []
+        : [
+            `On ${pr.repo}#${full.number} (\`${full.branch}\`):`,
+            "",
+            ...mine.map((event) => {
+              item += 1;
+
+              return `${item}. ${event.kind}${event.author === null ? "" : ` by ${event.author}`}: ${event.title}${event.url === null ? "" : ` (${event.url})`}`;
+            }),
+            "",
+          ];
+    }),
+    ...(input.events.some((event) => event.kind === "feedback")
+      ? [
+          "A feedback item is the person's note on your last fix, which was held for their approval and sent back. That fix is on each layer's branch here, not pushed: change it as the note says, committing on top, and it's decided again with the rest.",
+          "",
+        ]
+      : []),
+    ...(input.base === "rebase"
+      ? [
+          "`gh stack rebase` stopped on conflicts bringing the stack up to date with its trunk, in this worktree. Resolve them, `git add` the files and run `gh stack rebase --continue` until it finishes, before anything else.",
+          "",
+        ]
+      : []),
+    "How to work on a stack:",
+    "",
+    "- Fix each item on the layer whose code it's about: `git switch <its branch>`, change and commit there. Something asked on one layer that's about code a layer below adds is fixed on that lower layer.",
+    "- Work from the bottom up. Once you've committed on a layer with layers above it, run `gh stack rebase --upstack --no-trunk` on that branch to carry it up, resolving any conflicts and running `gh stack rebase --continue`, before you move up.",
+    "- Never merge the trunk in, rebase onto the trunk, or push: Upkeep checks every layer is in step and pushes the whole stack with `gh stack push`.",
+    "",
+    `The setting is ${lead.setting}. Each fix lands in a row of this table, and the stack's strictest row decides what happens to all of it: ship pushes it, show pushes it and marks it out for the person, ask holds the whole stack for their approval, and follow-up leaves it for an issue of its own.`,
+    "",
+    Rows.tableFor(lead.setting),
+    "",
+    "Picking the row: when in doubt, the stricter row wins. Sizes are what you added on every layer together. Upkeep checks the size and the files you touched, and can only move the fix to a stricter row.",
+    "",
+    ...(input.suggested.length === 0
+      ? []
+      : [
+          `A decision model's first read of each item's row, from its title alone. It's one input: check it against the code and the threads, and decide for yourself.`,
+          "",
+          ...input.suggested,
+          "",
+        ]),
+    ...(input.steward === null
+      ? []
+      : [
+          `This repository has a steward skill at ${input.steward}, with its own rules for pull requests. Read it first; it comes before the rules below.`,
+          "",
+        ]),
+    "How to work, as the upkeep-shepherd-fixing skill says:",
+    "",
+    fixingSkill,
+    "",
+    containers,
+    input.notes,
+    "",
+    `You have ${input.minutes} minutes. End as the skill says, with these lines after your summary, saying which layer each fix went on:`,
+    "",
+    "Row: <the row, word for word from the table; for several fixes, the strictest>",
+    "Evidence: <one line: what you checked, such as the tests you ran>",
+    "Stop: <why> (only when Shepherd should stop on the stack and ask the person, such as Copilot contradicting itself or a fix you've tried before failing again)",
     "",
     Talk.instructions,
   ].join("\n");
@@ -1224,6 +1369,531 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   } satisfies Api.ShepherdFixResult;
 });
 
+/** A local branch's commit. */
+const tipOf = (branch: string, options: Options) =>
+  git(["rev-parse", `refs/heads/${branch}`], options).pipe(
+    Effect.map((sha) => sha.trim()),
+  );
+
+/** Whether `ancestor` is in `of`'s history. */
+const contains = (of: string, ancestor: string, options: Options) =>
+  git(["merge-base", "--is-ancestor", ancestor, of], options).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+
+/** A fix's result as the server takes it, whichever way it ended. */
+const asResult = <E, R>(
+  fixing: Effect.Effect<Api.ShepherdFixResult, E, R>,
+): Effect.Effect<Api.ShepherdFixResult, E, R> => fixing;
+
+/**
+ * A stack that can't be pushed as one, as it isn't a GitHub stack or it's on
+ * a fork, fixed one pull request at a time in the same run: each with events,
+ * the claimed one first, so nothing it took waits on a fix that never comes.
+ */
+const oneByOne = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
+  const taken = [
+    ...claim.stack.filter((layer) => layer.pr.id === claim.pr.id),
+    ...claim.stack.filter(
+      (layer) => layer.pr.id !== claim.pr.id && layer.events.length > 0,
+    ),
+  ];
+
+  const results = yield* Effect.forEach(taken, (layer) =>
+    asResult(
+      fix({
+        pr: layer.pr,
+        events: layer.events,
+        carry: layer.carry,
+        session: layer.pr.id === claim.pr.id ? claim.session : null,
+        stack: [layer],
+      }),
+    ).pipe(Effect.map((result) => ({ layer, result }))),
+  );
+
+  const [first] = results;
+
+  if (first === undefined)
+    return {
+      failed: false,
+      row: null,
+      outcome: null,
+      summary: "Nothing to fix",
+      commit: null,
+      pushed: false,
+      evidence: null,
+    } satisfies Api.ShepherdFixResult;
+
+  const lead = first.result;
+
+  return {
+    failed: lead.failed,
+    row: lead.row,
+    outcome: lead.outcome,
+    summary: lead.summary,
+    from: lead.from ?? null,
+    commit: lead.commit,
+    pushed: lead.pushed,
+    evidence: lead.evidence,
+    agent: lead.agent ?? null,
+    stop: lead.stop ?? null,
+    fork: lead.fork ?? null,
+    talked: lead.talked ?? false,
+    talk: results.flatMap(({ result }) => result.talk ?? []),
+    layers: results.map(({ layer, result }) => ({
+      pr: layer.pr.id,
+      from: result.from ?? null,
+      commit: result.commit,
+      pushed: result.pushed,
+      stop: result.stop ?? null,
+    })),
+  } satisfies Api.ShepherdFixResult;
+});
+
+/**
+ * Fix a whole stack in one go, in the claimed pull request's worktree: every
+ * Shepherd pull request in it, with everything that came in on each, so the
+ * agent fixes each thing on the layer it belongs to. Code brings the stack up
+ * to date with its trunk through gh stack first. After the agent, every layer
+ * has to be in step with the one below, rebased through gh stack when it
+ * isn't, and the stack is decided once, by its strictest row, then pushed
+ * with `gh stack push` or held whole. One that isn't a GitHub stack, or is
+ * on a fork, is fixed one pull request at a time as before.
+ */
+const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
+  const settings = yield* Settings.load();
+  const opencode = settings.heal?.opencode ?? "opencode2";
+  const minutes = settings.heal?.sessionMinutes ?? 30;
+  const lead = claim.pr;
+  const name = `${nameOf(lead)}'s stack`;
+
+  const nothing = {
+    failed: false,
+    row: null,
+    outcome: null,
+    commit: null,
+    pushed: false,
+    evidence: null,
+  } as const;
+
+  const read = yield* Effect.forEach(claim.stack, (layer) =>
+    PullRequests.read(layer.pr.repo, layer.pr.number ?? 0).pipe(
+      Effect.map((full) => ({ ...layer, full })),
+    ),
+  );
+
+  // A merged layer is gh stack's to skip; only the open ones are fixed
+  const layers = read.filter((layer) => layer.full.state === "OPEN");
+  const leading = layers.find((layer) => layer.pr.id === lead.id);
+  const [bottom] = layers;
+
+  if (leading === undefined || bottom === undefined)
+    return {
+      ...nothing,
+      summary: `${nameOf(lead)} merged or closed before the fix`,
+    } satisfies Api.ShepherdFixResult;
+
+  if (layers.length < 2 || layers.some((layer) => layer.full.fork))
+    return yield* oneByOne(claim);
+
+  const { directory, options } = yield* prepare(lead, leading.full);
+  const cwd = { cwd: directory };
+
+  // Only a GitHub stack can be pushed as one; gh stack knows it from here on
+  const known = yield* Effect.gen(function* () {
+    yield* matchOrigin(bottom.full.branch, options);
+    yield* git(["switch", "--quiet", bottom.full.branch], options);
+
+    return yield* Stack.checkout(bottom.full.number, cwd).pipe(
+      Effect.as(true),
+      Effect.catchTag("GhCommandError", (error) =>
+        Stack.exitReason(error) === "not-in-stack" ||
+        Stack.exitReason(error) === "stacks-unavailable"
+          ? Effect.succeed(false)
+          : Effect.fail(error),
+      ),
+    );
+  }).pipe(Effect.ensuring(detach(options)));
+
+  if (!known) {
+    yield* RunLog.info(
+      `${name}: not a GitHub stack, so each pull request is fixed on its own`,
+    );
+
+    return yield* oneByOne(claim);
+  }
+
+  for (const layer of layers) yield* matchOrigin(layer.full.branch, options);
+
+  const tips = (of: typeof layers) =>
+    Effect.forEach(of, (layer) =>
+      tipOf(layer.full.branch, options).pipe(
+        Effect.map((sha) => [layer.pr.id, sha] as const),
+      ),
+    ).pipe(Effect.map((each) => new Map(each)));
+
+  const start = yield* tips(layers);
+
+  yield* RunLog.info(
+    `${name}: ${layers.length} pull requests, ${layers.reduce((count, layer) => count + layer.events.length, 0)} things to look at, at ${lead.setting}`,
+  );
+
+  // Code first: the whole stack up to date with its trunk
+  const done: Array<string> = [];
+  let base: Base = "current";
+  let synced = false;
+
+  const everything = layers.flatMap((layer) => layer.events);
+
+  if (
+    everything.some(
+      (event) => event.kind === "conflict" || event.kind === "base",
+    ) ||
+    layers.some((layer) => layer.full.mergeState === "BEHIND")
+  ) {
+    const updated = yield* updateBase(bottom.full, options, true);
+
+    if (updated instanceof StackStopped) {
+      yield* RunLog.warn(`${name}: ${updated.why}`);
+
+      return {
+        ...nothing,
+        summary: `${name}: ${updated.why}`,
+        stop: updated.why,
+      } satisfies Api.ShepherdFixResult;
+    }
+
+    if (updated === "rebase-conflict") base = "rebase";
+    else if (updated === "synced") {
+      synced = true;
+      done.push(`rebased the stack onto ${bottom.full.base}`);
+    }
+  }
+
+  // A paused rebase leaves the branches part way, so they count from before
+  const afterCode = base === "rebase" ? start : yield* tips(layers);
+
+  // A held fix sent back is on each layer's branch, unpushed, to go on from
+  if (base === "current")
+    for (const layer of layers) {
+      if (layer.carry === null) continue;
+
+      yield* git(["switch", "--quiet", layer.full.branch], options);
+
+      const moved = yield* git(
+        ["merge", "--ff-only", "--quiet", layer.carry],
+        options,
+      ).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+
+      yield* detach(options);
+      yield* RunLog.info(
+        moved
+          ? `${nameOf(layer.pr)}: starting from the fix you sent back, ${layer.carry.slice(0, 7)}`
+          : `${nameOf(layer.pr)}: couldn't start from the fix you sent back, so the agent redoes it from your note`,
+      );
+    }
+
+  // Settled by the rebase: bringing it up to date, and a conflict it cleared
+  const left = everything.filter(
+    (event) =>
+      base !== "current" ||
+      !(event.kind === "base" || (event.kind === "conflict" && synced)),
+  );
+
+  const layersOut = (
+    heads: ReadonlyMap<string, string>,
+    pushed: boolean,
+  ): NonNullable<Api.ShepherdFixResult["layers"]> =>
+    layers.map((layer) => {
+      const before = start.get(layer.pr.id) ?? null;
+      const coded = afterCode.get(layer.pr.id) ?? null;
+      const now = heads.get(layer.pr.id) ?? null;
+      const fixed = now !== null && now !== coded;
+      const byCode = synced && coded !== before;
+
+      return {
+        pr: layer.pr.id,
+        from: fixed ? coded : before,
+        commit: fixed ? now : byCode ? coded : null,
+        pushed: fixed ? pushed : byCode,
+      };
+    });
+
+  if (left.length === 0 && base === "current") {
+    const out = layersOut(afterCode, false);
+    const mine = out.find((layer) => layer.pr === lead.id);
+
+    return {
+      ...nothing,
+      row: codeRow,
+      outcome: Rows.decide(lead.setting, codeRow, { lines: 0, files: [] })
+        .outcome,
+      summary: `Code alone: ${done.join(", ") || "nothing to change"}`,
+      from: mine?.from ?? null,
+      commit: mine?.commit ?? null,
+      pushed: mine?.pushed ?? false,
+      evidence: "No agent was needed",
+      layers: out,
+    } satisfies Api.ShepherdFixResult;
+  }
+
+  // The rest goes to one agent, in a copy of the session the lead was pushed from
+  const pinned = settings.shepherd?.agent;
+  const agent = pinned ?? settings.heal?.agents?.[0];
+
+  const { session, from } = yield* sessionFor(
+    lead,
+    claim.session,
+    opencode,
+    agent,
+    options,
+  );
+
+  yield* RunLog.info(`${name}: the agent works in session ${session}`);
+
+  const prompt = promptForStack({
+    lead,
+    layers: layers.map(({ pr, full }) => ({ pr, full })),
+    trunk: bottom.full.base,
+    events: left,
+    directory,
+    from,
+    base,
+    writeUp:
+      from === "fresh" ? yield* writeUp(lead, leading.full, options) : null,
+    suggested: yield* Suggest.suggest(left, settings.heal?.decisions, opencode),
+    notes: `${yield* Notes.prompt([lead.repo])}\n\n${Wiki.prompt([`repos/${lead.repo}`])}`,
+    steward: yield* stewardOf(directory),
+    minutes,
+  });
+
+  yield* Lane.release;
+
+  const ran = yield* run(
+    opencode,
+    [
+      "run",
+      "--auto",
+      "--session",
+      session,
+      "--title",
+      `Shepherd ${name}`,
+      ...(pinned === undefined ? [] : ["--model", modelName(pinned)]),
+      prompt,
+    ],
+    options,
+  ).pipe(
+    Effect.as("done" as const),
+    Effect.catch((error) =>
+      RunLog.warn(
+        `The agent stopped: ${error instanceof Error ? error.message : String(error)}`,
+      ).pipe(Effect.as("blocked" as const)),
+    ),
+    Effect.timeoutOption(`${minutes} minutes`),
+    Effect.map(Option.getOrElse(() => "timeout" as const)),
+  );
+
+  const said = yield* lastWords(opencode, session, options).pipe(
+    Effect.orElseSucceed(() => null),
+  );
+
+  const model = yield* sessionModel(opencode, session, options);
+
+  yield* Notes.record(said, [lead.repo]);
+  yield* Wiki.record(said);
+
+  const stop = lineOf(said, "Stop");
+  const evidence = lineOf(said, "Evidence");
+
+  // A rebase the agent didn't finish is undone, and nothing it did counts
+  const rebasing = yield* git(
+    ["rev-parse", "--quiet", "--verify", "REBASE_HEAD"],
+    options,
+  ).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+
+  if (rebasing) {
+    yield* Stack.abortRebase(cwd).pipe(Effect.ignore);
+    yield* detach(options);
+    yield* RunLog.warn(`${name}: the agent left a rebase unfinished`);
+
+    return {
+      ...nothing,
+      failed: stop === null,
+      summary: said ?? "The agent left a rebase unfinished",
+      stop,
+      fork: session,
+      agent: model,
+    } satisfies Api.ShepherdFixResult;
+  }
+
+  // Every layer has to hold the one below, or the stack can't go up as one
+  const inStep = Effect.gen(function* () {
+    const heads = yield* tips(layers);
+
+    for (const [index, layer] of layers.entries()) {
+      const below = layers[index - 1];
+
+      if (
+        below !== undefined &&
+        !(yield* contains(
+          heads.get(layer.pr.id) ?? "",
+          heads.get(below.pr.id) ?? "",
+          options,
+        ))
+      )
+        return false;
+    }
+
+    return true;
+  });
+
+  if (!(yield* inStep)) {
+    yield* RunLog.info(`${name}: bringing the layers into step`);
+    yield* git(["switch", "--quiet", bottom.full.branch], options);
+    yield* Stack.rebase({ trunk: false }, cwd).pipe(
+      Effect.catchCause(() =>
+        Stack.abortRebase(cwd).pipe(
+          Effect.ignore,
+          Effect.andThen(
+            RunLog.warn(
+              `${name}: the layers didn't rebase onto each other cleanly`,
+            ),
+          ),
+        ),
+      ),
+    );
+    yield* detach(options);
+  }
+
+  const stepped = yield* inStep;
+
+  if ((yield* git(["status", "--porcelain"], options)).trim() !== "")
+    yield* RunLog.warn(
+      "The agent left changes it didn't commit, which aren't pushed",
+    );
+
+  const heads = yield* tips(layers);
+
+  const changed = layers.filter(
+    (layer) => heads.get(layer.pr.id) !== afterCode.get(layer.pr.id),
+  );
+
+  const madeChanges = changed.length > 0;
+
+  // Only the agent's own commits count, on every layer together
+  const sizes = yield* Effect.forEach(changed, (layer) => {
+    const index = layers.indexOf(layer);
+    const below = layers[index - 1];
+
+    return layerSize(
+      afterCode.get(layer.pr.id) ?? "",
+      heads.get(layer.pr.id) ?? "",
+      below === undefined ? null : (heads.get(below.pr.id) ?? null),
+      options,
+    );
+  });
+
+  const size = {
+    lines: sizes.reduce((total, each) => total + each.lines, 0),
+    files: [...new Set(sizes.flatMap((each) => each.files))],
+  };
+
+  const decided = Rows.decide(lead.setting, lineOf(said, "Row"), size);
+
+  if (decided.raised)
+    yield* RunLog.info(
+      `${name}: the rules hold the fix to "${decided.row}", stricter than the agent's pick`,
+    );
+
+  const pushes =
+    madeChanges &&
+    stepped &&
+    Domain.outcomeRank[decided.outcome] < Domain.outcomeRank.ask;
+
+  if (pushes) {
+    yield* git(["switch", "--quiet", bottom.full.branch], options);
+    yield* Stack.push({}, cwd).pipe(Effect.ensuring(detach(options)));
+  } else if (madeChanges)
+    // Held for approval: each layer kept by a ref, as the branches move on
+    for (const layer of changed) {
+      const head = heads.get(layer.pr.id) ?? "";
+
+      yield* git(
+        [
+          "update-ref",
+          `refs/upkeep/shepherd/${worktreeId(lead)}/${head}`,
+          head,
+        ],
+        options,
+      );
+    }
+
+  if (madeChanges && !pushes)
+    yield* RunLog.info(
+      stepped
+        ? `${name}: holding ${changed.length} layers, as "${decided.row}" is ${decided.outcome} under ${lead.setting}`
+        : `${name}: holding the fix, as its layers aren't in step`,
+    );
+
+  const stopped =
+    stop ??
+    (madeChanges && !stepped
+      ? "The fix left the stack's layers out of step and gh stack couldn't rebase them; bring them into step with gh stack rebase"
+      : null);
+
+  const failed = ran !== "done" && stopped === null && !madeChanges;
+
+  // What it says on GitHub goes once the fix is up, on each pull request
+  const talk = Talk.parse(said, left);
+  const reporter = yield* Reporter;
+
+  if (pushes)
+    for (const layer of layers) {
+      const mine = left.filter((event) => event.pr === layer.pr.id);
+      const ids = new Set(mine.map((event) => event.id));
+      const said = talk.filter((each) => ids.has(each.event));
+
+      if (said.length > 0)
+        yield* Talk.perform(layer.pr, mine, said, reporter.shepherdEvidence);
+    }
+
+  const closing =
+    said ??
+    (ran === "timeout"
+      ? `The agent ran out of its ${minutes} minutes`
+      : "The agent stopped without a summary");
+
+  const out = layersOut(heads, pushes);
+  const mine = out.find((layer) => layer.pr === lead.id);
+
+  return {
+    failed,
+    row: decided.row,
+    outcome: decided.outcome,
+    summary: [
+      ...(done.length > 0 ? [`Code alone: ${done.join(", ")}.`] : []),
+      closing,
+    ].join("\n\n"),
+    from: mine?.from ?? null,
+    commit: mine?.commit ?? null,
+    pushed: mine?.pushed ?? false,
+    evidence,
+    agent: model,
+    stop: stopped,
+    fork: session,
+    talk,
+    talked: pushes,
+    layers: out,
+  } satisfies Api.ShepherdFixResult;
+});
+
 export const shepherdFix = Effect.fnUntraced(function* () {
   const reporter = yield* Reporter;
   const claim = yield* reporter.shepherdClaim();
@@ -1237,7 +1907,9 @@ export const shepherdFix = Effect.fnUntraced(function* () {
     `${name}: ${claim.events.length} things to look at, at ${claim.pr.setting}`,
   );
 
-  const result = yield* fix(claim).pipe(
+  const result = yield* asResult(
+    claim.stack.length > 1 ? fixStack(claim) : fix(claim),
+  ).pipe(
     Effect.catchCause((cause) =>
       RunLog.warn(`${name}: the fix failed: ${pretty(cause)}`).pipe(
         Effect.as({

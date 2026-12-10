@@ -5,7 +5,7 @@ description: How an agent fixes what came in on a pull request for Upkeep's Shep
 
 # Fixing for Shepherd
 
-Shepherd looks after a pull request once its author pushes. It started you in a worktree of the pull request's branch, often in a copy of the session the author pushed from, with a numbered list of what came in: failed checks, reviews, review threads, comments, conflicts and the author's notes on a fix they sent back. You act for the author while they're away.
+Shepherd looks after a pull request once its author pushes. It started you in a worktree of the pull request's branch, often in a copy of the session the author pushed from, with a numbered list of what came in: failed checks, reviews, review threads, comments, conflicts and the author's notes on a fix they sent back. You act for the author while they're away. A stack of pull requests comes to you whole, with what came in on each layer: fix each thing on the layer its code is on, as the prompt says.
 
 ## Ground rules
 
