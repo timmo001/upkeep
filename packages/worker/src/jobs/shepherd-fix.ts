@@ -201,8 +201,9 @@ const stackReason = (cause: Cause.Cause<unknown>) => {
  * Point a local branch at origin's tip, fetched first, as gh stack works on
  * the local branches and pushes them over origin's. GitHub's is the one
  * Shepherd fixes, as for any pull request, so a stale local copy, such as one
- * left behind by a fix that was held, is moved rather than replayed. One
- * checked out in a worktree can't be moved, and fails.
+ * left behind by a fix that was held, is moved rather than replayed. Another
+ * Shepherd worktree still on it is left detached first; one of yours checked
+ * out on it can't be moved, and fails.
  */
 const matchOrigin = Effect.fnUntraced(function* (
   branch: string,
@@ -217,7 +218,40 @@ const matchOrigin = Effect.fnUntraced(function* (
     ],
     options,
   );
+  yield* freeBranch(branch, options);
   yield* git(["branch", "--force", branch, `origin/${branch}`], options);
+});
+
+/**
+ * Leave any other of Shepherd's worktrees that still has `branch` checked
+ * out detached at its tip, as a fix of a stack works on every layer's branch
+ * and one left on a branch would hold it from the next. Worktrees that aren't
+ * Shepherd's are left alone.
+ */
+const freeBranch = Effect.fnUntraced(function* (
+  branch: string,
+  options: Options,
+) {
+  const listed = yield* git(["worktree", "list", "--porcelain"], options);
+
+  for (const entry of listed.split("\n\n")) {
+    const where = /^worktree (.+)$/m.exec(entry)?.[1];
+    const held = /^branch refs\/heads\/(.+)$/m.exec(entry)?.[1];
+    const named = where?.split("/").at(-1) ?? "";
+
+    if (
+      where === undefined ||
+      held !== branch ||
+      where === options.cwd ||
+      !named.startsWith(`upkeep-agent-${worktreeKind}-`)
+    )
+      continue;
+
+    yield* detach({ cwd: where, trusted: options.trusted });
+    yield* RunLog.info(
+      `Left ${named} detached, as it still had ${branch} checked out`,
+    );
+  }
 });
 
 /**
@@ -793,7 +827,7 @@ const promptFor = (input: {
     "",
     "Row: <the row the fix lands in, word for word from the table; for several fixes, the strictest>",
     "Evidence: <one line: what you checked, such as the tests you ran>",
-    "Stop: <why> (only when Shepherd should stop on this pull request and ask the person, such as Copilot contradicting itself or a fix you've tried before failing again)",
+    "Stop: <why> (only when Shepherd should stop on this pull request and ask the person, such as Copilot contradicting itself or a fix you've tried before failing again; never because the fix needs approval, which its row already decides)",
     "",
     Talk.instructions,
   ].join("\n");
@@ -905,7 +939,7 @@ const promptForStack = (input: {
     "",
     "Row: <the row, word for word from the table; for several fixes, the strictest>",
     "Evidence: <one line: what you checked, such as the tests you ran>",
-    "Stop: <why> (only when Shepherd should stop on the stack and ask the person, such as Copilot contradicting itself or a fix you've tried before failing again)",
+    "Stop: <why> (only when Shepherd should stop on the stack and ask the person, such as Copilot contradicting itself or a fix you've tried before failing again; never because the fix needs approval, which its row already decides)",
     "",
     Talk.instructions,
   ].join("\n");
@@ -1497,8 +1531,11 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   if (layers.length < 2 || layers.some((layer) => layer.full.fork))
     return yield* oneByOne(claim);
 
-  const { directory, options } = yield* prepare(lead, leading.full);
+  // One worktree for the stack, whichever of its pull requests a fix is for
+  const { directory, options } = yield* prepare(bottom.pr, bottom.full);
   const cwd = { cwd: directory };
+
+  yield* detach(options);
 
   // Only a GitHub stack can be pushed as one; gh stack knows it from here on
   const known = yield* Effect.gen(function* () {
@@ -1732,6 +1769,9 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       agent: model,
     } satisfies Api.ShepherdFixResult;
   }
+
+  // The agent switches between layers, so it's left detached to hold none
+  yield* detach(options);
 
   // Every layer has to hold the one below, or the stack can't go up as one
   const inStep = Effect.gen(function* () {
