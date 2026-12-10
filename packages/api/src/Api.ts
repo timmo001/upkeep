@@ -509,8 +509,8 @@ export interface ShepherdFixResult extends Schema.Schema.Type<
 
 /**
  * A pull request Shepherd let go of as it merged or closed, still to be told
- * in the Inbox: in the thread it was pushed from, on the machine it was
- * pushed from, or Shepherd's own on the worker that fixed it.
+ * in the Inbox: in Shepherd's own thread on the worker that fixed it, and
+ * the thread it was pushed from, on the machine it was pushed from.
  */
 export const ShepherdEnded = Schema.Struct({
   id: Schema.String,

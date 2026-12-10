@@ -341,15 +341,15 @@ const workersOf = (
 ) => (AsyncResult.isSuccess(result) ? result.value : []);
 
 /**
- * The Inbox thread a fix was reported in: the one its pull request was
- * pushed from when that's on the fix's worker, else Shepherd's own.
+ * The Inbox thread a fix was reported in: Shepherd's own, or for one
+ * reported before Shepherd stopped writing in it, the thread its pull
+ * request was pushed from when that's on the fix's worker.
  */
 const reportedIn = (pr: Domain.ShepherdPr, fix: Domain.ShepherdFix) =>
   fix.reported === null
     ? null
-    : pr.thread !== null && pr.machine === fix.worker
-      ? pr.thread
-      : pr.reportThread;
+    : (pr.reportThread ??
+      (pr.thread !== null && pr.machine === fix.worker ? pr.thread : null));
 
 export class UpkeepShepherd extends LitElement {
   static override styles = [shared, styles];

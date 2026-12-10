@@ -624,11 +624,12 @@ interface About {
 }
 
 /**
- * Send a message about a pull request: in the thread it was pushed from,
- * else Shepherd's own for it. A linked machine's thread can be read from
- * here but not written to, so one that lives on another machine falls
- * through to a thread on this one. Returns the message, and the thread it
- * replied in, or null when it opened Shepherd's own.
+ * Send a message about a pull request in Shepherd's own thread for it, never
+ * the thread it was pushed from, which stays the pushing session's. A linked
+ * machine's thread can be read from here but not written to, so one that
+ * lives on another machine falls through to a new one on this machine.
+ * Returns the message, and the thread it replied in, or null when it opened
+ * one.
  */
 const sendAbout = Effect.fnUntraced(function* (
   pr: Domain.ShepherdPr,
@@ -670,14 +671,9 @@ const sendAbout = Effect.fnUntraced(function* (
       if (Option.isSome(sent)) return { sent: sent.value, where };
     }
 
-  const elsewhere =
-    pr.thread === null
-      ? ""
-      : "The thread this pull request was pushed from is on another machine, which Shepherd can't write to from here, so it reports here.\n\n";
-
   const sent = yield* send({
     project_path: directory,
-    body: `${elsewhere}${body}`,
+    body,
     idempotency_key: `${key}-here`,
     thread: `Shepherd: ${nameOf(pr)}`,
     subject: `Shepherd: ${nameOf(pr)}`,
@@ -748,14 +744,10 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
         )
       : Option.none();
 
-  // A stack's goes in the first of its pull requests' threads it can write to
+  // A stack's goes in the first of its layers' Shepherd threads it can write to
   const threads = [
-    pr.thread,
     pr.reportThread,
-    ...report.layers.flatMap(({ pr: layer }) => [
-      layer.thread,
-      layer.reportThread,
-    ]),
+    ...report.layers.map(({ pr: layer }) => layer.reportThread),
   ];
 
   const key = `upkeep-shepherd-${fix.run}-report`;
@@ -1324,7 +1316,7 @@ const handleStop = Effect.fnUntraced(function* (stop: Api.ShepherdStop) {
   if (asked === null) {
     const { sent, where } = yield* sendAbout(pr, {
       directory,
-      threads: [pr.thread, pr.reportThread],
+      threads: [pr.reportThread],
       body: stopBody(stop),
       key: `upkeep-shepherd-stop-${pr.id}-${stop.at}`,
       attachments: [],
@@ -1384,10 +1376,10 @@ export const endedText = (ended: Api.ShepherdEnded) =>
 
 /**
  * Tell one pull request Shepherd let go of in the Inbox, then archive the
- * thread: in the thread it was pushed from, or Shepherd's own, when that's
- * on this machine. Every worker tries, and the one whose thread it is takes
- * it. One no worker could tell in its own thread within 10 minutes, or with
- * none, goes in the merges thread here instead.
+ * threads: Shepherd's own and the one it was pushed from, those on this
+ * machine. Every worker tries, and the one whose threads they are takes it.
+ * One no worker could tell in its threads within 10 minutes, or with none,
+ * goes in the merges thread here instead.
  */
 const tellEnded = Effect.fnUntraced(function* (ended: Api.ShepherdEnded) {
   const client = yield* Client;
@@ -1399,27 +1391,31 @@ const tellEnded = Effect.fnUntraced(function* (ended: Api.ShepherdEnded) {
   );
 
   const body = endedText(ended);
+  let told = false;
 
-  for (const thread of [ended.thread, ended.reportThread]) {
+  for (const thread of new Set([ended.reportThread, ended.thread])) {
     if (thread === null) continue;
 
-    const told = yield* InboxTell.sendAndArchive({
-      project_path: directory,
-      reply_to: thread,
-      body,
-      idempotency_key: `upkeep-shepherd-ended-${ended.id}`,
-    }).pipe(
-      Effect.as(true),
-      Effect.orElseSucceed(() => false),
+    const key = `upkeep-shepherd-ended-${ended.id}`;
+
+    told =
+      (yield* InboxTell.sendAndArchive({
+        project_path: directory,
+        reply_to: thread,
+        body,
+        idempotency_key: thread === ended.thread ? key : `${key}-shepherd`,
+      }).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      )) || told;
+  }
+
+  if (told) {
+    yield* client.work.shepherdEndedTake({ params: { id: ended.id } });
+
+    return yield* Effect.logInfo(
+      `Shepherd: told you ${ended.repo}#${ended.number} ${ended.merged ? "merged" : "closed"}, in its threads, and archived them`,
     );
-
-    if (told) {
-      yield* client.work.shepherdEndedTake({ params: { id: ended.id } });
-
-      return yield* Effect.logInfo(
-        `Shepherd: told you ${ended.repo}#${ended.number} ${ended.merged ? "merged" : "closed"}, in its thread, and archived it`,
-      );
-    }
   }
 
   const now = yield* Clock.currentTimeMillis;

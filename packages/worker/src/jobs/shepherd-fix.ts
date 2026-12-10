@@ -909,7 +909,7 @@ const promptFor = (input: {
     `You're Shepherd, looking after ${pr.repo}#${full.number}, "${full.title}" (${full.url}), on its branch \`${full.branch}\` into \`${full.base}\`.`,
     input.from === "fresh"
       ? "This is a new session."
-      : `This session is a copy of ${pr.session ?? "the session it was pushed from"}, the session the pull request was pushed from${input.from === "reused" ? ", carried on from earlier fixes" : ""}. The person you worked with isn't here: Shepherd acts for them.`,
+      : `This session is a copy of ${pr.session ?? "the session it was pushed from"}, the session the pull request was pushed from${input.from === "reused" ? ", carried on from earlier fixes" : ""}. The person you worked with isn't here: Shepherd acts for them. Its Inbox thread is theirs, not yours: never post there or anywhere in the Inbox.`,
     `You're working in ${input.directory}, a worktree Upkeep made at the tip of \`${full.branch}\`, detached. Upkeep makes and removes it: never create, switch or remove worktrees, and stay in this one.`,
     "",
     ...stackSection(pr.repo, full.number, input.stack),
@@ -1006,7 +1006,7 @@ const promptForStack = (input: {
     "",
     input.from === "fresh"
       ? "This is a new session."
-      : `This session is a copy of ${lead.session ?? "the session it was pushed from"}, the session ${lead.repo}#${lead.number ?? "?"} was pushed from${input.from === "reused" ? ", carried on from earlier fixes" : ""}. The person you worked with isn't here: Shepherd acts for them.`,
+      : `This session is a copy of ${lead.session ?? "the session it was pushed from"}, the session ${lead.repo}#${lead.number ?? "?"} was pushed from${input.from === "reused" ? ", carried on from earlier fixes" : ""}. The person you worked with isn't here: Shepherd acts for them. Its Inbox thread is theirs, not yours: never post there or anywhere in the Inbox.`,
     `You're working in ${input.directory}, a worktree Upkeep made for the stack, detached. Each layer's branch is checked out nowhere else and matches GitHub. Upkeep makes and removes the worktree: never create, switch or remove worktrees, and stay in this one.`,
     "",
     ...(input.writeUp === null ? [] : [input.writeUp, ""]),

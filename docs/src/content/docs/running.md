@@ -1404,11 +1404,12 @@ thread told. One you stop yourself isn't asked about.
 ### How Shepherd reports
 
 The worker that made a fix reports it in the Plannotator Inbox within a
-minute: in the thread the pull request was pushed from, or else in a
-"Shepherd: owner/name#123" thread it opens and keeps for that pull request.
-A linked machine's thread can be read but not written to, so when the fix ran
-on another machine than the push, the report goes in that machine's own
-"Shepherd" thread, saying why. Plannotator's ship log can't be used, as only a Ship you start in the Inbox
+minute, in a "Shepherd: owner/name#123" thread it opens and keeps for that
+pull request. It never writes in the thread the pull request was pushed from,
+which stays the pushing session's, and the fix's agent, working in a copy of
+that session, is told not to post either. A linked machine's thread can be
+read but not written to, so when a later fix runs on another machine, it opens
+that machine's own "Shepherd" thread. Plannotator's ship log can't be used, as only a Ship you start in the Inbox
 has one, so each fix is a message:
 
 - **Ship** is one line, with its commit and the first line of what the agent
@@ -1425,15 +1426,15 @@ has one, so each fix is a message:
   request for it is yours to do for now.
 
 No message carries a diff of its own. A stack's fix is one message, in the
-first of its pull requests' threads Shepherd can write to, with a line for
+first of its pull requests' Shepherd threads it can write to, with a line for
 each layer saying what it got, and each layer's own commits in the attached
 patch, under its name. The session link opens the fix's agent session from
 any machine, as the run page's Open here does.
 
 Once a pull request Shepherd looks after merges or closes, Shepherd lets it
-go and says so in its thread, **Merged** or **Closed**, then archives the
-thread, as nothing waits on you: the thread it was pushed from, or
-Shepherd's own. Each worker tries the threads on its own machine. One that
+go and says so in its threads, **Merged** or **Closed**, then archives them,
+as nothing waits on you: Shepherd's own and the thread it was pushed from.
+Each worker tries the threads on its own machine. One that
 no worker could tell there within 10 minutes, or with no thread, goes in the
 "Upkeep: merged pull requests" thread instead, which is archived the same
 way.
