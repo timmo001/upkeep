@@ -431,6 +431,17 @@ export const Settings = Schema.Struct({
   shepherd: Schema.optionalKey(
     Schema.Struct({
       trusted: Schema.optionalKey(Schema.Array(Schema.String)),
+      /**
+       * The OpenCode model and variant every fix's agent runs on, a copy of
+       * your session too. Without it, a copy keeps whatever model it had, and
+       * a fix with no session takes the first of `heal.agents`.
+       */
+      agent: Schema.optionalKey(
+        Schema.Struct({
+          model: Schema.String,
+          variant: Schema.optionalKey(Schema.String),
+        }),
+      ),
     }),
   ),
   quietHours: Schema.optionalKey(QuietHours),

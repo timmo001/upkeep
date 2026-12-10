@@ -1296,7 +1296,20 @@ Code does what needs no agent first, and pushes it at once:
 The rest goes to an agent in a copy of the session the pull request was
 pushed from: forked on this machine, or imported from the server's export
 first, and reused by later fixes. Without a session, it starts from a
-write-up of the pull request, with the first of `heal.agents`. The agent is
+write-up of the pull request. The worker's `shepherd.agent` sets the model and
+variant every fix runs on, moving a copy of your session onto it too; without
+it, a copy keeps whatever model it had, and a fix with no session takes the
+first of `heal.agents`.
+
+```json
+{
+  "shepherd": {
+    "agent": { "model": "github-copilot/claude-opus-5.5", "variant": "high" }
+  }
+}
+```
+
+The agent is
 told which session it's a copy of and which worktree, branch and pull request
 it's on, and never creates, switches or removes worktrees. It commits each
 fix without pushing and picks the fix's row from the table. With
@@ -1361,7 +1374,8 @@ way.
 
 Each fix report names the model and variant its agent ran on, as
 `provider/model#variant`, read from the session after the fix, since a copy
-of your session keeps whatever model it had. The Shepherd page shows it too,
+of your session keeps whatever model it had unless `shepherd.agent` is set.
+The Shepherd page shows it too,
 with links to the Inbox threads: the one the pull request was pushed from,
 Shepherd's own, and each fix's. A link shows when the worker that keeps the
 thread has its Inbox published on the tailnet, which each worker reads from

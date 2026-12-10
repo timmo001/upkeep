@@ -38,7 +38,14 @@ import * as Suggest from "../shepherd/Suggest";
 import { fixingSkill } from "../shepherd/Fixing";
 import * as Talk from "../shepherd/Talk";
 import * as Worktrees from "../Worktrees";
-import { AgentFailed, createSession, lastWords, sessionModel } from "./agent";
+import {
+  AgentFailed,
+  createSession,
+  lastWords,
+  type Model,
+  modelName,
+  sessionModel,
+} from "./agent";
 import { usesMise } from "./bump";
 import { containers } from "./fix";
 
@@ -522,7 +529,7 @@ const sessionFor = Effect.fnUntraced(function* (
   pr: Domain.ShepherdPr,
   exported: Api.SessionExport | null,
   opencode: string,
-  agent: Settings.Agent | undefined,
+  agent: Model | undefined,
   options: Options,
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -590,7 +597,7 @@ const sessionFor = Effect.fnUntraced(function* (
   if (agent === undefined)
     return yield* new AgentFailed({
       message:
-        "There's no agent for a fix without a session: add one to heal.agents in the worker's settings",
+        "There's no agent for a fix without a session: set shepherd.agent or add one to heal.agents in the worker's settings",
     });
 
   return {
@@ -984,7 +991,8 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   }
 
   // The rest goes to an agent, in a copy of the session it was pushed from
-  const agent = settings.heal?.agents?.[0];
+  const pinned = settings.shepherd?.agent;
+  const agent = pinned ?? settings.heal?.agents?.[0];
 
   const { session, from } = yield* sessionFor(
     pr,
@@ -1030,6 +1038,8 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       session,
       "--title",
       `Shepherd ${name}`,
+      // Moves a copy of your session onto it too, for this and later fixes
+      ...(pinned === undefined ? [] : ["--model", modelName(pinned)]),
       prompt,
     ],
     options,
@@ -1048,7 +1058,8 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     Effect.orElseSucceed(() => null),
   );
 
-  // A copy of your session runs on whatever model it had, so it's read back
+  // A copy of your session keeps its model unless `shepherd.agent` is set, so
+  // it's read back
   const model = yield* sessionModel(opencode, session, options);
 
   yield* Notes.record(said, [pr.repo]);
