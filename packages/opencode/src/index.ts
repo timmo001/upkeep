@@ -1,16 +1,28 @@
 /**
  * The upkeep OpenCode plugin: upkeep's operations as the `upkeep` Code Mode
  * namespace. It reads them from `upkeep agent tools --json` and runs each with
- * `upkeep agent call`, so the tools always match the binary on the PATH.
+ * `upkeep agent call`, so the tools always match the binary on the PATH. It
+ * also gives every session its repository's wiki page in brief, and asks the
+ * agent to file what it settled once it pushes (see `wiki.ts`).
  * Modelled on the dotfiles cli-tools plugin.
  */
 import { Plugin } from "@opencode/plugin/effect";
+import type { Session } from "@opencode/schema/session";
 import { Tool } from "@opencode/schema/tool";
 import { Effect, Result, Schema } from "effect";
 import { strictInput } from "./input";
 import { loadManifest, type ManifestTool, runUpkeep } from "./upkeep";
+import * as Wiki from "./wiki";
 
 const namespace = "upkeep";
+
+/** A tool result's content with a note for the agent added at the end. */
+const withNote = (content: Tool.Result["content"], note: string) =>
+  Array.isArray(content)
+    ? [...content, { type: "text" as const, text: note }]
+    : Schema.is(Schema.String)(content)
+      ? `${content}\n\n${note}`
+      : note;
 
 const decodeJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Unknown),
@@ -26,6 +38,56 @@ export default Plugin.define({
   effect: (context) =>
     Effect.gen(function* () {
       if (Bun.which("upkeep") === null) return;
+
+      // Each session's brief, worked out once so its system prompt stays the
+      // same from one request to the next.
+      const briefs = new Map<string, { repo: string; text: string } | null>();
+
+      const briefOf = (sessionID: Session.ID) =>
+        Effect.gen(function* () {
+          const known = briefs.get(sessionID);
+
+          if (known !== undefined) return known;
+
+          const brief = yield* context.session.get({ sessionID }).pipe(
+            Effect.flatMap((session) =>
+              Wiki.briefFor(session.location.directory),
+            ),
+            Effect.orElseSucceed(() => null),
+          );
+
+          briefs.set(sessionID, brief);
+
+          return brief;
+        });
+
+      yield* context.session.hook("context", (event) =>
+        briefOf(event.sessionID).pipe(
+          Effect.map((brief) => {
+            if (brief !== null)
+              event.system.push({ type: "text", text: brief.text });
+          }),
+        ),
+      );
+
+      yield* context.tool.hook("execute.after", (event) =>
+        Effect.gen(function* () {
+          if (event.status !== "completed") return;
+
+          if (!Wiki.pushed(event.tool, Wiki.decodePushInput(event.input)))
+            return;
+
+          const brief = yield* briefOf(event.sessionID);
+
+          event.result = {
+            ...event.result,
+            content: withNote(
+              event.result.content,
+              Wiki.pushNote(brief?.repo ?? null),
+            ),
+          };
+        }),
+      );
 
       const manifest = yield* loadManifest.pipe(Effect.result);
 

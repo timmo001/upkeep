@@ -55,15 +55,19 @@ const spawnOptions = (options: RunOptions) => {
   return spawn;
 };
 
-/** Run `upkeep` to completion, failing on a non-zero exit, and return stdout. */
-export const runUpkeep = (args: readonly string[], options: RunOptions) =>
+/** Run a command to completion, failing on a non-zero exit, and return stdout. */
+export const runCommand = (
+  command: string,
+  args: readonly string[],
+  options: RunOptions,
+) =>
   Effect.tryPromise({
     try: async (signal) => {
       // The platform packages for OpenCode's Effect pull in a newer
       // platform-node-shared that needs a newer Effect, so this spawns through
       // Bun, which OpenCode's server runs on.
       // oxlint-disable-next-line timmo-effect/prefer-platform-services
-      const proc = Bun.spawn(["upkeep", ...args], {
+      const proc = Bun.spawn([command, ...args], {
         ...spawnOptions(options),
         stdout: "pipe",
         stderr: "pipe",
@@ -80,7 +84,7 @@ export const runUpkeep = (args: readonly string[], options: RunOptions) =>
     },
     catch: (error) =>
       new Tool.Error({
-        message: `Could not run upkeep: ${String(error)}`,
+        message: `Could not run ${command}: ${String(error)}`,
         error,
       }),
   }).pipe(
@@ -89,7 +93,7 @@ export const runUpkeep = (args: readonly string[], options: RunOptions) =>
       orElse: () =>
         Effect.fail(
           new Tool.Error({
-            message: `upkeep ${args.join(" ")} timed out after ${Duration.format(Duration.fromInputUnsafe(options.timeout))}`,
+            message: `${command} ${args.join(" ")} timed out after ${Duration.format(Duration.fromInputUnsafe(options.timeout))}`,
           }),
         ),
     }),
@@ -98,12 +102,16 @@ export const runUpkeep = (args: readonly string[], options: RunOptions) =>
         ? Effect.succeed(run.stdout)
         : Effect.fail(
             new Tool.Error({
-              message: `upkeep ${args.join(" ")} exited ${run.exitCode}\n${tail(run.stderr || run.stdout)}`,
+              message: `${command} ${args.join(" ")} exited ${run.exitCode}\n${tail(run.stderr || run.stdout)}`,
               metadata: { exitCode: run.exitCode },
             }),
           ),
     ),
   );
+
+/** Run `upkeep` to completion, failing on a non-zero exit, and return stdout. */
+export const runUpkeep = (args: readonly string[], options: RunOptions) =>
+  runCommand("upkeep", args, options);
 
 /** Read the tools from the installed binary, so they always match it. */
 export const loadManifest = runUpkeep(["agent", "tools", "--json"], {

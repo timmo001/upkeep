@@ -65,6 +65,15 @@ The plugin in `packages/opencode` reads the manifest from the `upkeep` on your
 `PATH`, so its tools always match the binary. Write tools ask first, under the
 `upkeep.write` permission.
 
+It also gives every session the wiki. When a session starts in a checkout,
+the plugin looks up the wiki page of its repository, the `upstream` remote's
+first and then `origin`'s, and adds the page's summary and decisions to what
+the agent is told, with decisions given by their headings when they run long.
+After the agent pushes, through `dot git commit --push`, `dot.git_commit` with
+`push: true` or `git push`, the push's result carries a note asking it to file
+what the session settled or learned with `wiki_add`. A checkout with no page
+gets neither.
+
 Its TUI part is Solid JSX, which OpenCode only compiles outside
 `node_modules`, so it loads from a built `dist/tui.js` rather than straight
 from GitHub. Run `mise run build` in a checkout, again after each pull, and add
