@@ -213,10 +213,13 @@ fills it, and the `watch` job adds the commits it reads. It's
 `GET /api/timeline`, a page of groups at a time.
 
 **Shepherd** lists the pull requests [Shepherd](#shepherd) looks after, with
-each one's setting, state and the last thing it noticed, and each
-repository's setting, which you can change there. **Waiting on you** at the
+each one's setting, state, place in its stack and the last thing it noticed,
+and each repository's setting, which you can change there. **Stacks** shows
+each stack as one, bottom first, with each layer's state and what waits on
+it, as a stack is fixed in one run. **Waiting on you** at the
 top holds fixes held for your answer, with Approve, Send back and Drop (see
-[How Shepherd reports](#how-shepherd-reports)), someone else's pull requests
+[How Shepherd reports](#how-shepherd-reports)), a stack's as one with a line
+for each layer, someone else's pull requests
 waiting for a setting, and stopped ones, and the menu counts them. Each pull request's page can change its
 setting, stop, resume or remove it, and merge it: **Merge** has a worker
 squash-merge it now when GitHub says it's ready, or turn on auto-merge so it
@@ -1272,6 +1275,17 @@ upkeep shepherd events owner/name#123
 Trusted events waiting on a pull request queue a `shepherd-fix` run. Each
 run takes the pull request that's waited longest, one fix per pull request
 at a time; anything that comes in while it works waits for the next fix.
+
+A pull request in a stack, one merging into another's branch, brings every
+other Shepherd pull request in the stack into the same run, bottom first,
+with everything waiting on each, and no other fix runs on the stack until
+it ends. A stopped one comes along only to be kept in step. One agent sees
+the whole stack, fixes each thing on the layer its code is on, and carries
+each fix up with `gh stack rebase --upstack`. Upkeep then checks every layer
+holds the one below, rebasing them through gh stack when one doesn't, and
+decides the stack once, by its strictest row: it's pushed with
+`gh stack push`, or held whole for one approval. A stack that isn't a GitHub
+stack, or is on a fork, is fixed one pull request at a time in the same run.
 The fix works in the pull request's own worktree, at its branch's tip,
 reused by each fix and cleared once the pull request is done or no fix has
 used it for a week. A pull request from a fork is checked out from its head
@@ -1366,6 +1380,10 @@ has one, so each fix is a message:
 - **Follow-up** asks Fix it here or Leave it. Opening an issue or a pull
   request for it is yours to do for now.
 
+A stack's fix is one message, in the first of its pull requests' threads
+Shepherd can write to, with a line for each layer saying what it got and
+each layer's own commits in the diff, under its name.
+
 Once a pull request Shepherd looks after merges or closes, Shepherd lets it
 go and says so in its thread, **Merged** or **Closed**, then archives the
 thread, as nothing waits on you: the thread it was pushed from, or
@@ -1391,7 +1409,9 @@ says what came of it in the same thread:
 - **Approve** merges the held commit onto the branch's tip in the pull
   request's worktree and pushes it, once no fix is under way there. One that
   no longer applies, or a pull request merged or closed first, pushes nothing
-  and says why.
+  and says why. A stack's is approved once: every layer it changed goes up in
+  one atomic push, each leased on the commit the fix started from, so a layer
+  that moved on GitHub since stops all of it rather than being overwritten.
 - **Send back** gives the next fix your note, starting from the held commit,
   so the fix is decided again with what the agent changes.
 - **Drop** lets it go, and the ref it was kept by goes too.
