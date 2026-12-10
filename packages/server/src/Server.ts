@@ -793,6 +793,90 @@ export const unparkResolved = Layer.effectDiscard(
   }),
 );
 
+/** How long a parked job waits before each retry: these, then `parkedRetryLast` each time. */
+const parkedRetryWaits = ["1 hour", "2 hours", "4 hours"] as const;
+const parkedRetryLast = "12 hours";
+
+/**
+ * Unpark a parked job once a run of it passes, such as one of `retryParked`'s,
+ * and queue the releases it held.
+ */
+const unparkPassed = Effect.fn("unparkPassed")(function* (run: Domain.Run) {
+  if (!RunStates.passing.includes(run.state)) return;
+
+  const store = yield* Store;
+
+  if (!(yield* store.parked()).has(run.job)) return;
+
+  if (yield* store.unpark(run.job)) {
+    yield* Effect.logInfo(`Unparked ${run.job}: a run of it passed`).pipe(
+      Effect.annotateLogs({ run: run.id }),
+    );
+    yield* queueHeld(run.job);
+  }
+});
+
+/**
+ * Run each parked job again by itself, spaced out: 1, 2 and 4 hours after
+ * its last try, then every 12 hours, counting the tries since it last
+ * passed. Each retry is the run that parked it again, as a manual run, so a
+ * parked job still runs, and one that passes unparks it. A paused job waits.
+ */
+export const retryParked = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const store = yield* Store;
+
+    yield* Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const paused = yield* store.paused();
+
+      for (const [job, parked] of yield* store.parked()) {
+        if (paused.has(job) || Option.isNone(findJob(job))) continue;
+
+        const recent = yield* store.runs({ job, limit: 50 });
+
+        const passed = recent.findIndex(({ state }) =>
+          RunStates.passing.includes(state),
+        );
+
+        // Newest first, so its failures since it last passed come first
+        const failing = passed === -1 ? recent : recent.slice(0, passed);
+
+        if (failing.some(({ finishedAt }) => finishedAt === null)) continue;
+
+        const tries = failing.filter(({ trigger }) => trigger === "manual");
+        const last = Math.max(parked.at, ...tries.map((run) => run.queuedAt));
+
+        const wait = Duration.toMillis(
+          parkedRetryWaits[tries.length] ?? parkedRetryLast,
+        );
+
+        const from = failing.find(({ trigger }) => trigger !== "heal");
+
+        if (now - last < wait || from === undefined) continue;
+
+        const queued = yield* queue({
+          job,
+          trigger: "manual",
+          release: from.release,
+          repo: from.repo ?? null,
+          command: from.command,
+        });
+
+        if (Option.isSome(queued))
+          yield* Effect.logInfo(
+            `Ran parked ${job} again, try ${tries.length + 1}`,
+          ).pipe(Effect.annotateLogs({ run: queued.value.id }));
+      }
+    }).pipe(
+      Effect.provideService(Store, store),
+      Effect.catchCause(Effect.logError),
+      Effect.repeat(Schedule.spaced(Duration.minutes(5))),
+      Effect.forkScoped,
+    );
+  }),
+);
+
 /**
  * Drop the waiting heals a finished run settles: a later run of the same job,
  * for the same released repository, that reached the consumer without it
@@ -1758,6 +1842,11 @@ const WorkHandlers = HttpApiBuilder.group(
         );
 
         yield* followMachine(ended).pipe(
+          Effect.provideService(Store, store),
+          Effect.catchCause(Effect.logError),
+        );
+
+        yield* unparkPassed(ended).pipe(
           Effect.provideService(Store, store),
           Effect.catchCause(Effect.logError),
         );
@@ -4355,6 +4444,7 @@ export const layer = (options: ServeOptions) =>
     lostRuns,
     settleRemovedJobs,
     unparkResolved,
+    retryParked,
     healWaiting,
     retryGitHubDown,
     pruneRuns,
