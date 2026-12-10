@@ -18,6 +18,16 @@ Prefer the `upkeep` Code Mode namespace, then `upkeep shepherd` on the command l
 - `upkeep shepherd add <url | owner/name#123 | owner/name:branch>` hands one over by hand; `upkeep shepherd remove <pr>` takes it away.
 - Someone else's pull request starts at Strict and waits until the author picks a setting.
 
+## Working on a stack
+
+Shepherd works on every layer of a stack, so an agent rebasing, editing or pushing any layer at the same time ends up on top of its work, or under it. Before touching a stacked pull request that Shepherd looks after:
+
+1. Hold it: `shepherd_hold` with the pull request, or `upkeep shepherd hold <pr>`. That stops Shepherd on every layer of the stack for your session, and waits for a fix it's already running to end.
+2. Fetch whatever it says Shepherd pushed meanwhile before you change anything. When it says a fix is still running, fetch again before you push.
+3. Work as usual. Your push through `dot git commit --push` lets go of your holds. After a `gh stack push` with no commit, let go with `shepherd_release` or `upkeep shepherd release`.
+
+Hold rather than `stop` or `remove`: a hold belongs to your session, keeps Shepherd's history and held fixes, and ends with your push. This is the one change to Shepherd you make without the author asking.
+
 ## Seeing what it's doing
 
 - `upkeep shepherd list` lists its pull requests with their setting and state, the repositories' settings, whether it's paused and how many fixes are held.

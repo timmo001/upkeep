@@ -1221,6 +1221,27 @@ upkeep shepherd resume owner/name#123
 upkeep shepherd remove owner/name#123
 ```
 
+### Holding a stack while you work on it
+
+Shepherd works on every layer of a GitHub stack, so a session rebasing or
+editing the same stack would work on top of it, or under it. Before it starts,
+the session holds the stack with `upkeep shepherd hold <pr>`. That stops
+Shepherd on every layer, waits for a fix Shepherd is already running to end
+(30 minutes by default, `--wait` to change it), and prints what that fix
+pushed, so the session fetches it first. It exits 124 when a fix is still
+running after the wait.
+
+A hold belongs to the session in `--session`, or `$OPENCODE_SESSION_ID`, and
+shows as the pull requests' stop reason. The session's next push through
+`dot git commit --push` lets go of its holds, and so does
+`upkeep shepherd release`, such as after a `gh stack push` with no commit. Your
+own stops, and other sessions' holds, stay as they are.
+
+```bash
+upkeep shepherd hold owner/name#123
+upkeep shepherd release
+```
+
 ### What Shepherd notices
 
 The `shepherd` job reads what happened on each pull request every 5 minutes,
