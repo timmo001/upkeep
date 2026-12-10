@@ -6,7 +6,7 @@
  * themselves are in `index.ts` with the rest of the tree.
  */
 import { PullRequest } from "@timmo001/effect-gh";
-import type { Domain } from "@upkeep/api";
+import { Client, type Domain } from "@upkeep/api";
 import { ShepherdPullRequests } from "@upkeep/worker";
 import { Clock, Console, Duration, Effect, Option, Schema } from "effect";
 
@@ -117,6 +117,91 @@ export const resolve = Effect.fnUntraced(function* (
     title: open?.title ?? null,
   };
 });
+
+/** A commit Shepherd pushed to a layer while a hold waited. */
+export interface Pushed {
+  readonly pr: string;
+  readonly commit: string;
+}
+
+/** What a hold took, what Shepherd pushed meanwhile, and whether a fix still runs. */
+export interface Hold {
+  readonly layers: ReadonlyArray<Domain.ShepherdPr>;
+  readonly pushed: ReadonlyArray<Pushed>;
+  readonly running: boolean;
+}
+
+/**
+ * Hold every layer of a pull request's stack for a session about to work on
+ * it, then wait for the fixes Shepherd still had running on them to end, so
+ * the session starts from what they pushed rather than racing them.
+ */
+export const hold = Effect.fnUntraced(function* (
+  pr: Domain.ShepherdPr,
+  session: string,
+  options: {
+    readonly wait: Duration.Duration;
+    readonly interval: Duration.Duration;
+  },
+) {
+  const client = yield* Client;
+
+  const held = yield* client.shepherd.hold({
+    params: { id: pr.id },
+    payload: { session },
+  });
+
+  const running = new Set(held.running);
+
+  const fixes = Effect.forEach(held.layers, (layer) =>
+    client.shepherd
+      .fixes({ params: { id: layer.id } })
+      .pipe(Effect.map((each) => each.map((fix) => ({ layer, fix })))),
+  ).pipe(Effect.map((each) => each.flat()));
+
+  const started = yield* Clock.currentTimeMillis;
+
+  for (;;) {
+    const all = yield* fixes;
+
+    const busy = all.some(
+      ({ fix }) => running.has(fix.run) && fix.state === "running",
+    );
+
+    const waited = (yield* Clock.currentTimeMillis) - started;
+
+    if (!busy || waited >= Duration.toMillis(options.wait))
+      return {
+        layers: held.layers,
+        pushed: all.flatMap(({ layer, fix }) =>
+          fix.pushed &&
+          fix.commit !== null &&
+          fix.endedAt !== null &&
+          fix.endedAt >= held.at
+            ? [{ pr: nameOf(layer), commit: fix.commit }]
+            : [],
+        ),
+        running: busy,
+      } satisfies Hold;
+
+    yield* Effect.sleep(options.interval);
+  }
+});
+
+/** What a hold says, a line each, for the agent that asked for it. */
+export const holdLines = (hold: Hold, session: string, wait: number) =>
+  [
+    `Shepherd holds ${hold.layers.map(nameOf).join(", ")} for session ${session}, until it pushes or runs upkeep shepherd release`,
+    ...hold.pushed.map(
+      ({ pr, commit }) =>
+        `Shepherd pushed ${commit.slice(0, 7)} to ${pr} while you waited: fetch it before you change anything`,
+    ),
+    hold.running
+      ? `A fix of Shepherd's is still running after ${wait} minutes; it pushes when it ends, so fetch before you push`
+      : hold.pushed.length === 0
+        ? "Nothing of Shepherd's was running, so there's nothing to fetch"
+        : "",
+  ].filter((line) => line !== "");
 
 /**
  * A full read as Markdown, as `dot pr reviews` printed it: the checks, the

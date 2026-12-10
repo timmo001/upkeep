@@ -48,6 +48,8 @@ export const access = {
   shepherd_events: "read",
   shepherd_stop: "write",
   shepherd_resume: "write",
+  shepherd_hold: "write",
+  shepherd_release: "write",
   shepherd_pause: "write",
   shepherd_answer: "ask",
 } satisfies { readonly [Name in ToolName]: Access };

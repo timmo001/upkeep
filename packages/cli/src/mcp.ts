@@ -5,7 +5,7 @@
 import { BunStdio } from "@effect/platform-bun";
 import { Api, Client, Domain } from "@upkeep/api";
 import { version } from "@upkeep/server";
-import { Config, Effect, Layer, Option, Schema } from "effect";
+import { Config, Duration, Effect, Layer, Option, Schema } from "effect";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import { adminClientFromEnv } from "./clients";
 import { Job, Jobs, JobsError } from "./jobs/Jobs";
@@ -480,6 +480,40 @@ const ShepherdResume = Tool.make("shepherd_resume", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
+const ShepherdHold = Tool.make("shepherd_hold", {
+  description:
+    "Before working on a stacked pull request (rebasing, editing or pushing any layer), stop Shepherd on every layer of its stack for this session, so the two don't work on top of each other. It waits up to `wait` minutes (30 by default) for a fix Shepherd is already running to end, and returns the commits it pushed meanwhile, to fetch before changing anything; `running` is true when one was still going. A push through dot git commit, or shepherd_release, lets go. session defaults to $OPENCODE_SESSION_ID.",
+  parameters: Schema.Struct({
+    pr: shepherdPrParameter,
+    session: Schema.optionalKey(Schema.String),
+    wait: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  }),
+  success: Schema.Struct({
+    layers: Schema.Array(Domain.ShepherdPr),
+    pushed: Schema.Array(
+      Schema.Struct({ pr: Schema.String, commit: Schema.String }),
+    ),
+    running: Schema.Boolean,
+  }),
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
+const ShepherdRelease = Tool.make("shepherd_release", {
+  description:
+    "Let Shepherd carry on with every pull request this session holds, and nothing else, such as after pushing a stack with gh stack push and no commit. dot git commit --push does it by itself. session defaults to $OPENCODE_SESSION_ID.",
+  parameters: Schema.Struct({ session: Schema.optionalKey(Schema.String) }),
+  success: Schema.Array(Domain.ShepherdPr),
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
 const ShepherdPause = Tool.make("shepherd_pause", {
   description:
     "Pause all of Shepherd with paused: true, so nothing is read or fixed, or carry on with paused: false. Answers to held fixes still go through while it's paused.",
@@ -545,9 +579,24 @@ export const Tools = Toolkit.make(
   ShepherdEvents,
   ShepherdStop,
   ShepherdResume,
+  ShepherdHold,
+  ShepherdRelease,
   ShepherdPause,
   ShepherdAnswer,
 );
+
+/** The session a hold is for: the one given, else this process's own. */
+const sessionFor = Effect.fnUntraced(function* (given: string | undefined) {
+  const session =
+    given ??
+    (yield* Config.String("OPENCODE_SESSION_ID").pipe(Config.withDefault("")));
+
+  return session === ""
+    ? yield* Effect.fail({
+        message: "Give session: there's no $OPENCODE_SESSION_ID here",
+      })
+    : session;
+});
 
 /** The Shepherd pull request a name gives, from the server's list. */
 const shepherdPrOf = Effect.fnUntraced(function* (text: string) {
@@ -1058,6 +1107,32 @@ export const toolsLayer = Tools.toLayer(
 
             return yield* (yield* Client).shepherd.resume({
               params: { id: pr.id },
+            });
+          }),
+        ),
+      shepherd_hold: (input: {
+        readonly pr: string;
+        readonly session?: string;
+        readonly wait?: number;
+      }) =>
+        onServer(
+          Effect.gen(function* () {
+            const session = yield* sessionFor(input.session);
+            const pr = yield* shepherdPrOf(input.pr);
+
+            return yield* Shepherd.hold(pr, session, {
+              wait: Duration.minutes(input.wait ?? 30),
+              interval: Duration.seconds(15),
+            });
+          }),
+        ),
+      shepherd_release: (input: { readonly session?: string }) =>
+        onServer(
+          Effect.gen(function* () {
+            const session = yield* sessionFor(input.session);
+
+            return yield* (yield* Client).shepherd.release({
+              payload: { session },
             });
           }),
         ),

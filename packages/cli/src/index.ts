@@ -2190,6 +2190,77 @@ const shepherdResume = Command.make(
   ),
 ).pipe(Command.withDescription("Start fixing a stopped pull request again"));
 
+/** The OpenCode session holding a stack, from `--session` or `$OPENCODE_SESSION_ID`. */
+const holder = Flag.String("session").pipe(
+  Flag.withDescription(
+    "The OpenCode session working on the stack, $OPENCODE_SESSION_ID by default",
+  ),
+  Flag.withFallbackConfig(Config.String("OPENCODE_SESSION_ID")),
+);
+
+const shepherdHold = Command.make(
+  "hold",
+  {
+    pr: shepherdTarget,
+    session: holder,
+    wait: Flag.Int("wait").pipe(
+      Flag.withDescription(
+        "Minutes to wait for a fix Shepherd is already running to end, 30 by default",
+      ),
+      Flag.withDefault(30),
+    ),
+    json,
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const pr = yield* shepherdPr(input.pr);
+
+      const held = yield* Shepherd.hold(pr, input.session, {
+        wait: Duration.minutes(input.wait),
+        interval: Duration.seconds(15),
+      });
+
+      // Out of time with a fix still running, as a watch ends
+      if (held.running) watchEnd = 124;
+
+      yield* Console.log(
+        input.json
+          ? JSON.stringify(held, null, 2)
+          : Shepherd.holdLines(held, input.session, input.wait).join("\n"),
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Before working on a stack, stop Shepherd on every layer of it for your session, wait for a fix it's already running to end, and say what it pushed so you fetch it first. A push from the session through dot git commit, or shepherd release, lets go. Exits 124 when a fix is still running after --wait.",
+  ),
+);
+
+const shepherdRelease = Command.make(
+  "release",
+  { session: holder, server },
+  Effect.fn(
+    function* (input) {
+      const released = yield* (yield* Client).shepherd.release({
+        payload: { session: input.session },
+      });
+
+      yield* Console.log(
+        released.length === 0
+          ? `Session ${input.session} holds nothing of Shepherd's`
+          : `Shepherd carries on with ${released.map(Shepherd.nameOf).join(", ")}`,
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Let Shepherd carry on with everything your session holds, such as after a gh stack push with no commit; dot git commit --push does it for you",
+  ),
+);
+
 /**
  * The repository and number a target names: a pull request as given, read
  * without the server, or one of Shepherd's, looked up on it.
@@ -2326,6 +2397,8 @@ const shepherd = Command.make("shepherd").pipe(
     shepherdHours,
     shepherdStop,
     shepherdResume,
+    shepherdHold,
+    shepherdRelease,
     shepherdPause,
     shepherdCarryOn,
     shepherdAnswerFix,
