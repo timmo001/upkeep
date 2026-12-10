@@ -25,12 +25,10 @@ export const fenced = (said: string | null, name: string) =>
  */
 export const prompt = (pages: ReadonlyArray<string> = []) =>
   [
-    'Upkeep\'s wiki keeps what\'s known about each repository, its layout, architecture, conventions, tooling and quirks under `repos/<owner>/<name>`, and what\'s been learned from the outside sources they use, such as libraries, platforms, specs, design systems, tools and devices, under `sources/`, with the decisions made on them. Before researching a repository or an outside source yourself, look there: Upkeep\'s `wiki_search` operation finds pages by words, or with `"meaning": true` by what a plain question means, and `wiki_page` reads one by its path, through the `upkeep` Code Mode namespace, or `upkeep agent call wiki_search` with `{"query": "..."}` on stdin.',
-    ...(pages.length === 0
-      ? []
-      : [
-          `Start with ${pages.map((page) => `\`${page}\``).join(", ")}, where they exist.`,
-        ]),
+    'Upkeep\'s wiki keeps what\'s known about each repository, its layout, architecture, conventions, tooling and quirks under `repos/<owner>/<name>`, and what\'s been learned from the outside sources they use, such as libraries, platforms, specs, design systems, tools and devices, under `sources/`, with the decisions made on them. Using it is part of the work, not a choice: read what it has on the repository and on everything the work touches before you change anything, and look there again before researching a repository or an outside source yourself. Upkeep\'s `wiki_search` operation finds pages by words, or with `"meaning": true` by what a plain question means, and `wiki_page` reads one by its path, through the `upkeep` Code Mode namespace, or `upkeep agent call wiki_search` with `{"query": "..."}` on stdin.',
+    pages.length === 0
+      ? "Search it for what the work is about first."
+      : `Read ${pages.map((page) => `\`${page}\``).join(", ")} first, where they exist, then search it for what the work touches.`,
     'When you learn something lasting about a repository\'s code or an outside source that the next agent would otherwise research again, answer one of a page\'s `[!TODO]` gaps, or a decision is made on one, send it for the wiki: end your summary with a fenced block tagged `wiki` holding a JSON array of entries, each `{ "about": <the source\'s name, or the repository\'s owner/name>, "text": <one finding in plain words>, "links": [<where you learned it>], "repos": [<owner/name it touches>] }`. Don\'t edit the wiki yourself. Leave out what its pages already say and anything only about this run. Never send how agents should work: that belongs in skills and AGENTS.md.',
   ].join("\n\n");
 
