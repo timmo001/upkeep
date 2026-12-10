@@ -713,6 +713,21 @@ const writeUp = Effect.fnUntraced(function* (
  */
 type Base = "current" | "conflict" | "rebase";
 
+/** Your note on a held fix you sent back, as its event's key marks it. */
+const isSentBack = (event: Domain.ShepherdEvent) =>
+  event.kind === "feedback" && event.key.startsWith("feedback:");
+
+/** What the agent is told of your note from resuming a stopped pull request. */
+const resumedLines = (events: ReadonlyArray<Domain.ShepherdEvent>) =>
+  events.some(
+    (event) => event.kind === "feedback" && event.key.startsWith("resume:"),
+  )
+    ? [
+        'A feedback item that starts "On resuming:" is the person\'s note from resuming Shepherd after it stopped. No held fix is behind it: act on it as it says.',
+        "",
+      ]
+    : [];
+
 /** The row a fix by code alone lands in. */
 const codeRow = "Base branch merge, lockfile";
 
@@ -778,12 +793,13 @@ const promptFor = (input: {
         `${index + 1}. ${event.kind}${event.author === null ? "" : ` by ${event.author}`}: ${event.title}${event.url === null ? "" : ` (${event.url})`}`,
     ),
     "",
-    ...(input.events.some((event) => event.kind === "feedback")
+    ...(input.events.some(isSentBack)
       ? [
           "A feedback item is the person's note on your last fix, which was held for their approval and sent back. That fix is merged into this worktree, not pushed: change it as the note says, committing on top, and it's decided again with the rest.",
           "",
         ]
       : []),
+    ...resumedLines(input.events),
     ...(input.base === "conflict"
       ? [
           `It conflicts with \`${full.base}\`: merge \`origin/${full.base}\` into it with a merge commit, resolving the conflicts, never rebasing.`,
@@ -890,12 +906,13 @@ const promptForStack = (input: {
             "",
           ];
     }),
-    ...(input.events.some((event) => event.kind === "feedback")
+    ...(input.events.some(isSentBack)
       ? [
           "A feedback item is the person's note on your last fix, which was held for their approval and sent back. That fix is on each layer's branch here, not pushed: change it as the note says, committing on top, and it's decided again with the rest.",
           "",
         ]
       : []),
+    ...resumedLines(input.events),
     ...(input.base === "rebase"
       ? [
           "`gh stack rebase` stopped on conflicts bringing the stack up to date with its trunk, in this worktree. Resolve them, `git add` the files and run `gh stack rebase --continue` until it finishes, before anything else.",

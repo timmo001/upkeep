@@ -507,6 +507,30 @@ export interface ShepherdEnded extends Schema.Schema.Type<
   typeof ShepherdEnded
 > {}
 
+/**
+ * A pull request Shepherd stopped on its own, by a fix's Stop line or after
+ * failed fixes, to ask you in the Inbox whether to resume it: `asked` is
+ * where it was asked, `<message>/<question>`, or null until it is.
+ */
+export const ShepherdStop = Schema.Struct({
+  pr: ShepherdPr,
+  /** When it stopped, which tells one stop from the next. */
+  at: Schema.Finite,
+  asked: Schema.NullOr(Schema.String),
+});
+
+export interface ShepherdStop extends Schema.Schema.Type<typeof ShepherdStop> {}
+
+/** Your answer to a stop: resume it, with a note for the next fix, or leave it. */
+export const ShepherdStopAnswer = Schema.Struct({
+  resume: Schema.Boolean,
+  note: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+export interface ShepherdStopAnswer extends Schema.Schema.Type<
+  typeof ShepherdStopAnswer
+> {}
+
 /** Your answer to a held fix, with a note for the next fix when it's sent back. */
 export const ShepherdFixAnswer = Schema.Struct({
   answer: ShepherdDecision,
@@ -2179,6 +2203,34 @@ export class WorkGroup extends HttpApiGroup.make("work")
      */
     HttpApiEndpoint.post("shepherdEndedTake", "/shepherd/ended/:id/take", {
       params: { id: Schema.String },
+      success: Schema.Struct({ taken: Schema.Boolean }),
+    }),
+    /**
+     * The pull requests this worker's fixes stopped, still to ask you about
+     * in the Inbox or waiting on your answer.
+     */
+    HttpApiEndpoint.get("shepherdStops", "/shepherd/stops", {
+      success: Schema.Array(ShepherdStop),
+    }),
+    /**
+     * Where a stop was asked about in the Inbox, and the thread Shepherd
+     * opened for its pull request when it had none to ask in.
+     */
+    HttpApiEndpoint.post("shepherdStopAsked", "/shepherd/stops/:id/asked", {
+      params: shepherdPr,
+      payload: Schema.Struct({
+        asked: Schema.String,
+        thread: Schema.NullOr(Schema.String),
+      }),
+      success: HttpApiSchema.NoContent,
+    }),
+    /**
+     * Your answer to a stop, as its Inbox question gave it: whether it's
+     * still stopped and waiting on it, so it was taken.
+     */
+    HttpApiEndpoint.post("shepherdStopAnswer", "/shepherd/stops/:id/answer", {
+      params: shepherdPr,
+      payload: ShepherdStopAnswer,
       success: Schema.Struct({ taken: Schema.Boolean }),
     }),
     /**

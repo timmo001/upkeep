@@ -261,6 +261,20 @@ export const stackPlaceMigration = Effect.gen(function* () {
   yield* sql`ALTER TABLE shepherd_prs ADD COLUMN stack_position INTEGER`;
 });
 
+/**
+ * A stop Shepherd made on its own, to ask you about in the Inbox:
+ * `stop_asked` is empty until it's asked, then where, and null once there's
+ * nothing to ask; `stop_worker` is the worker whose fix stopped it, and
+ * `stop_at` when.
+ */
+export const stopsMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN stop_asked TEXT`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN stop_worker TEXT`;
+  yield* sql`ALTER TABLE shepherd_prs ADD COLUMN stop_at INTEGER`;
+});
+
 /** How long a notice of a pull request let go of waits to be told. */
 const endedKeptFor = 7 * 24 * 60 * 60 * 1000;
 
@@ -332,6 +346,9 @@ const PrRow = Schema.Struct({
   fork: Schema.NullOr(Schema.String),
   forkWorker: Schema.NullOr(Schema.String),
   attempts: Schema.Int,
+  stopAsked: Schema.NullOr(Schema.String),
+  stopWorker: Schema.NullOr(Schema.String),
+  stopAt: Schema.NullOr(Schema.Finite),
   readMark: Schema.NullOr(Schema.String),
   readAt: Schema.NullOr(Schema.Finite),
   stale: Schema.Int,
@@ -427,6 +444,7 @@ interface Changed {
   readonly confirm?: number;
   readonly state?: Domain.ShepherdState;
   readonly stopped?: string | null;
+  readonly stopAsked?: string | null;
   readonly hours?: Domain.ShepherdHours | null;
 }
 
@@ -552,6 +570,28 @@ export interface ShepherdStore {
     at: string,
     thread: string | null,
   ) => Effect.Effect<void, ShepherdError>;
+  /**
+   * The pull requests the worker's fixes stopped, still to ask you about or
+   * waiting on your answer, and those resumed elsewhere since it asked.
+   */
+  readonly stops: (
+    worker: string,
+  ) => Effect.Effect<ReadonlyArray<Api.ShepherdStop>, ShepherdError>;
+  /** Keep where a stop was asked about, and Shepherd's own thread when it opened one. */
+  readonly stopAsked: (
+    id: string,
+    at: string,
+    thread: string | null,
+  ) => Effect.Effect<void, ShepherdError>;
+  /**
+   * Take your answer to a stop: resume it, leaving your note for the next
+   * fix, or leave it stopped. Either way there's nothing more to ask. Whether
+   * it was still stopped, so the answer was taken.
+   */
+  readonly stopAnswer: (
+    id: string,
+    given: Api.ShepherdStopAnswer,
+  ) => Effect.Effect<boolean, ShepherdError>;
   /**
    * Take your answer to a held fix. The first one stands. Sending it back
    * leaves your note for the next fix, which starts from the held commit.
@@ -725,6 +765,9 @@ export const make = Effect.gen(function* () {
         exported,
         stale,
         carry: _carry,
+        stopAsked: _stopAsked,
+        stopWorker: _stopWorker,
+        stopAt: _stopAt,
         stackNumber,
         stackSize,
         stackPosition,
@@ -1217,6 +1260,13 @@ export const make = Effect.gen(function* () {
   const resume = Effect.fn("Shepherd.resume")(function* (id: string) {
     const current = yield* pr(id);
 
+    // A stop not asked about yet needn't be; one asked about is told it's
+    // resumed, in its thread, by the worker that asked
+    yield* sql`
+      UPDATE shepherd_prs SET stop_asked = NULL
+      WHERE id = ${id} AND stop_asked = ''
+    `.pipe(Effect.mapError(failed));
+
     return yield* change(id, {
       state: current.number === null ? "pending" : "watching",
       stopped: null,
@@ -1408,6 +1458,92 @@ export const make = Effect.gen(function* () {
     },
     sql.withTransaction,
     Effect.mapError(failed),
+  );
+
+  const stops = Effect.fn("Shepherd.stops")(function* (worker: string) {
+    const rows = yield* select(
+      sql`stop_asked IS NOT NULL AND stop_worker = ${worker}`,
+    );
+
+    const { toPr } = yield* withSettings;
+
+    return rows.map((row): Api.ShepherdStop => ({
+      pr: toPr(row),
+      at: row.stopAt ?? row.updatedAt,
+      asked: row.stopAsked === "" ? null : row.stopAsked,
+    }));
+  }, Effect.mapError(failed));
+
+  const stopAsked = Effect.fn("Shepherd.stopAsked")(
+    function* (id: string, at: string, thread: string | null) {
+      yield* sql`
+        UPDATE shepherd_prs SET stop_asked = ${at}
+        WHERE id = ${id} AND stop_asked IS NOT NULL
+      `;
+
+      // The first message with no thread to go in opened Shepherd's own
+      if (thread !== null)
+        yield* sql`
+          UPDATE shepherd_prs SET report_thread = ${thread}
+          WHERE id = ${id} AND report_thread IS NULL
+        `;
+    },
+    sql.withTransaction,
+    Effect.mapError(failed),
+  );
+
+  const stopAnswer = Effect.fn("Shepherd.stopAnswer")(
+    function* (id: string, given: Api.ShepherdStopAnswer) {
+      const now = yield* Clock.currentTimeMillis;
+      const [current] = yield* select(sql`id = ${id}`);
+
+      if (current === undefined || current.stopAsked === null) return false;
+
+      // Resumed elsewhere first, or left stopped: nothing more to ask
+      if (current.state !== "stopped" || !given.resume) {
+        yield* sql`UPDATE shepherd_prs SET stop_asked = NULL WHERE id = ${id}`;
+
+        return current.state === "stopped";
+      }
+
+      const note = given.note?.trim() || null;
+
+      // Your note waits for the next fix, as a sent-back fix's does
+      if (note !== null)
+        yield* sql`
+          INSERT INTO shepherd_events ${sql.insert({
+            id: yield* random.ulid,
+            pr: id,
+            key: `resume:${now}`,
+            kind: "feedback",
+            title: `On resuming: ${note}`,
+            url: null,
+            author: null,
+            trusted: 1,
+            at: now,
+            run: null,
+          })}
+          ON CONFLICT (pr, key) DO NOTHING
+        `;
+
+      yield* sql`
+        UPDATE shepherd_prs SET ${sql.update({
+          state: current.number === null ? "pending" : "watching",
+          stopped: null,
+          stopAsked: null,
+          attempts: 0,
+          updatedAt: now,
+        })}
+        WHERE id = ${id}
+      `;
+
+      return true;
+    },
+    sql.withTransaction,
+    Effect.catchTags({
+      SqlError: (cause) => Effect.fail(failed(cause)),
+      SchemaError: (cause) => Effect.fail(failed(cause)),
+    }),
   );
 
   const answer = Effect.fn("Shepherd.answer")(
@@ -1832,6 +1968,14 @@ export const make = Effect.gen(function* () {
           WHERE id = ${current.id}
         `;
 
+        // A stop of its own is asked about in the Inbox, by this worker
+        if (stop !== null && current.state !== "stopped")
+          yield* sql`
+            UPDATE shepherd_prs
+            SET stop_asked = '', stop_worker = ${fix.worker}, stop_at = ${now}
+            WHERE id = ${current.id}
+          `;
+
         if (ended.pushed && ended.commit !== null)
           pushedTo.push({ pr: current, commit: ended.commit });
       }
@@ -1866,6 +2010,9 @@ export const make = Effect.gen(function* () {
     finish,
     reports,
     reported,
+    stops,
+    stopAsked,
+    stopAnswer,
     answer,
     settle,
     ended: endedList,

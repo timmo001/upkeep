@@ -1489,6 +1489,8 @@ const migrationSteps = {
   "0084_shepherd_stack_fixes": Shepherd.stackMigration,
   // Each Shepherd pull request's place in its GitHub stack
   "0085_shepherd_stack_place": Shepherd.stackPlaceMigration,
+  // Stops Shepherd made on its own, to ask about in the Inbox
+  "0086_shepherd_stops": Shepherd.stopsMigration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);

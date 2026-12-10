@@ -667,6 +667,61 @@ test("three failed fixes in a row stop the pull request, and a push brings those
     }),
   ));
 
+test("a stop of Shepherd's own waits to be asked about, and resuming from its answer takes your note", () =>
+  run(
+    Effect.gen(function* () {
+      const { shepherd } = yield* Store;
+
+      const pr = yield* shepherd.add({
+        repo: "me/app",
+        number: 1,
+        branch: "fix",
+      });
+
+      yield* shepherd.report([
+        { id: pr.id, state: "open", head: "x", events: [failed("lint")] },
+      ]);
+
+      const fix = yield* fixRun;
+
+      yield* shepherd.claim(fix, "desktop");
+      yield* shepherd.finish(fix, {
+        ...nothing,
+        stop: "Copilot contradicts itself",
+      });
+
+      // Only the worker whose fix stopped it asks
+      expect(yield* shepherd.stops("station")).toEqual([]);
+
+      const [stop] = yield* shepherd.stops("desktop");
+
+      expect(stop?.pr.stopped).toBe("Copilot contradicts itself");
+      expect(stop?.asked).toBeNull();
+
+      yield* shepherd.stopAsked(pr.id, "msg/q-1", null);
+
+      expect((yield* shepherd.stops("desktop"))[0]?.asked).toBe("msg/q-1");
+
+      expect(
+        yield* shepherd.stopAnswer(pr.id, { resume: true, note: "Try again" }),
+      ).toBe(true);
+
+      const resumed = yield* shepherd.pr(pr.id);
+
+      expect(resumed.state).toBe("watching");
+      expect(resumed.stopped).toBeNull();
+      expect(yield* shepherd.stops("desktop")).toEqual([]);
+      expect((yield* shepherd.events(pr.id))[0]?.title).toBe(
+        "On resuming: Try again",
+      );
+
+      // Stopped by you, there's nothing to ask
+      yield* shepherd.stop(pr.id, "Stopped by you");
+
+      expect(yield* shepherd.stops("desktop")).toEqual([]);
+    }),
+  ));
+
 test("a GitHub stack is taken in GitHub's order, with its place kept", () =>
   run(
     Effect.gen(function* () {

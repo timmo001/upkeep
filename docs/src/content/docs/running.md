@@ -1360,6 +1360,13 @@ Copilot contradicting itself, or after three fixes in a row fail. A push to a
 pull request that others are stacked on brings each of those up to date in
 turn. `upkeep shepherd resume` starts it again.
 
+A stop Shepherd makes on its own is asked about in the Inbox, after the fix's
+report and in the same thread: **Stopped**, with the reason, and Resume or
+Keep stopped. Resume has it take up what came in while it was stopped, and a
+note you add goes to the next fix. A note on its own, with no choice, resumes
+it too. Resumed some other way first, the question is withdrawn and the
+thread told. One you stop yourself isn't asked about.
+
 ### How Shepherd reports
 
 The worker that made a fix reports it in the Plannotator Inbox within a

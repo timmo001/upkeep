@@ -2314,6 +2314,35 @@ const WorkHandlers = HttpApiBuilder.group(
           Effect.map((taken) => ({ taken })),
           Effect.orDie,
         ),
+      shepherdStops: Effect.fn(function* () {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* store.shepherd.stops(worker.name).pipe(Effect.orDie);
+      }),
+      shepherdStopAsked: ({ params, payload }) =>
+        store.shepherd
+          .stopAsked(params.id, payload.asked, payload.thread)
+          .pipe(Effect.orDie),
+      shepherdStopAnswer: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        const taken = yield* store.shepherd
+          .stopAnswer(params.id, payload)
+          .pipe(Effect.orDie);
+
+        yield* Effect.logInfo(
+          `Shepherd: ${taken ? (payload.resume ? "resumed" : "left stopped") : "nothing to do for"} ${params.id}, from the Inbox`,
+        ).pipe(Effect.annotateLogs({ worker: worker.name }));
+
+        // What waited while it was stopped is fixed now
+        if (taken && payload.resume)
+          yield* queueFix().pipe(
+            Effect.provideService(Store, store),
+            Effect.orDie,
+          );
+
+        return { taken };
+      }),
       shepherdReported: Effect.fn(function* ({ params, payload }) {
         yield* store.shepherd
           .reported(params.id, payload.reported, payload.thread)

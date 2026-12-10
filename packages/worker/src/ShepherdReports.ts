@@ -285,15 +285,18 @@ const Answer = Schema.Struct({
   other: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
+/** Your note with an answer, and what you wrote instead of a choice. */
+const noteOf = (answer: typeof Answer.Type) =>
+  [answer.note, answer.other]
+    .flatMap((text) => (text?.trim() ? [text.trim()] : []))
+    .join("\n\n");
+
 /** Your answer to a held fix's question as the server takes it, or none. */
 export const decisionOf = (
   answer: typeof Answer.Type,
 ): Option.Option<Api.ShepherdFixAnswer> => {
   const chosen = answer.selected?.[0];
-
-  const note = [answer.note, answer.other]
-    .flatMap((text) => (text?.trim() ? [text.trim()] : []))
-    .join("\n\n");
+  const note = noteOf(answer);
 
   switch (chosen) {
     case "Approve":
@@ -313,6 +316,61 @@ export const decisionOf = (
 
   // A note of your own instead of a choice sends it back with it
   return note === "" ? Option.none() : Option.some({ answer: "revise", note });
+};
+
+/** The choices a stop's question offers. */
+export const stopChoices = ["Resume", "Keep stopped"] as const;
+
+/** What a stop's message says, with its question. */
+export const stopBody = (stop: Api.ShepherdStop) => {
+  const { pr } = stop;
+
+  return [
+    `### Stopped: ${prLink(pr)}`,
+    "",
+    `Shepherd stopped looking after it: ${pr.stopped?.trim() || "no reason given"}`,
+    "",
+    ":::question",
+    `Resume Shepherd on ${nameOf(pr)}?`,
+    "",
+    "Resume has it take up what came in while it was stopped, and the next fix gets your note. Keep stopped leaves it until you resume it.",
+    "",
+    ...stopChoices.map((choice) => `- [ ] ${choice}`),
+    ":::",
+  ].join("\n");
+};
+
+/** Your answer to a stop's question as the server takes it, or none. */
+export const stopDecisionOf = (
+  answer: typeof Answer.Type,
+): Option.Option<Api.ShepherdStopAnswer> => {
+  const note = noteOf(answer);
+
+  switch (answer.selected?.[0]) {
+    case "Resume":
+      return Option.some({ resume: true, note });
+    case "Keep stopped":
+      return Option.some({ resume: false });
+  }
+
+  // A note of your own instead of a choice resumes it with the note
+  return note === "" ? Option.none() : Option.some({ resume: true, note });
+};
+
+/** What a stop's thread is told once your answer was taken, or it resumed elsewhere. */
+export const stopSettledText = (
+  pr: Domain.ShepherdPr,
+  how: "resumed" | "kept" | "elsewhere",
+  note: boolean,
+) => {
+  switch (how) {
+    case "resumed":
+      return `Resumed: Shepherd is looking after ${prLink(pr)} again${note ? ", and its next fix gets your note" : ""}.`;
+    case "kept":
+      return `Left stopped: ${prLink(pr)} stays stopped until you resume it.`;
+    case "elsewhere":
+      return `Resumed elsewhere: Shepherd is looking after ${prLink(pr)} again.`;
+  }
 };
 
 /** What a held fix's thread is told once your answer was acted on. */
@@ -360,6 +418,8 @@ interface SendMessage {
   subject?: string;
   reply_to?: string;
   attachments?: ReadonlyArray<string>;
+  /** Questions of Shepherd's own that no longer apply, `<message>/<question>`. */
+  supersedes?: ReadonlyArray<string>;
 }
 
 /** A message, and the rest of its thread, to read with `read_thread`. */
@@ -481,6 +541,79 @@ const stackDiffOf = Effect.fnUntraced(function* (
     : Option.some(parts.join("\n\n"));
 });
 
+/** A message about a pull request, and where it may go. */
+interface About {
+  readonly directory: string;
+  /** Its threads, the first that can be written to taking it. */
+  readonly threads: ReadonlyArray<string | null>;
+  readonly body: string;
+  readonly key: string;
+  readonly attachments: ReadonlyArray<string>;
+}
+
+/**
+ * Send a message about a pull request: in the thread it was pushed from,
+ * else Shepherd's own for it. A linked machine's thread can be read from
+ * here but not written to, so one that lives on another machine falls
+ * through to a thread on this one. Returns the message, and the thread it
+ * replied in, or null when it opened Shepherd's own.
+ */
+const sendAbout = Effect.fnUntraced(function* (
+  pr: Domain.ShepherdPr,
+  about: About,
+) {
+  const { directory, body, key } = about;
+
+  const attachments =
+    about.attachments.length === 0 ? {} : { attachments: about.attachments };
+
+  const send = (input: SendMessage) =>
+    inbox("send_message", input, directory).pipe(
+      Effect.flatMap(Schema.decodeUnknownEffect(Sent)),
+    );
+
+  const reply = (where: string) =>
+    send({
+      project_path: directory,
+      body,
+      idempotency_key: key,
+      reply_to: where,
+      ...attachments,
+    }).pipe(
+      Effect.map(Option.some),
+      Effect.catch((error) =>
+        (error instanceof Error ? error.message : String(error)).includes(
+          "thread_on_other_machine",
+        )
+          ? Effect.succeed(Option.none<typeof Sent.Type>())
+          : Effect.fail(error),
+      ),
+    );
+
+  for (const where of new Set(about.threads))
+    if (where !== null) {
+      const sent = yield* reply(where);
+
+      if (Option.isSome(sent)) return { sent: sent.value, where };
+    }
+
+  const elsewhere =
+    pr.thread === null
+      ? ""
+      : "The thread this pull request was pushed from is on another machine, which Shepherd can't write to from here, so it reports here.\n\n";
+
+  const sent = yield* send({
+    project_path: directory,
+    body: `${elsewhere}${body}`,
+    idempotency_key: `${key}-here`,
+    thread: `Shepherd: ${nameOf(pr)}`,
+    subject: `Shepherd: ${nameOf(pr)}`,
+    ...attachments,
+  });
+
+  return { sent, where: null };
+});
+
 /** Post a fix's message, and keep where it went. */
 const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   const client = yield* Client;
@@ -519,72 +652,23 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   if (patch !== null && Option.isSome(shown))
     yield* fs.writeFileString(patch, shown.value);
 
-  const body = bodyOf(report, diff);
-  const attachments = patch === null ? {} : { attachments: [patch] };
-
-  const send = (input: SendMessage) =>
-    inbox("send_message", input, directory).pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(Sent)),
-    );
-
-  // In the thread it was pushed from, else Shepherd's own for it. A linked
-  // machine's thread can be read from here but not written to, so one that
-  // lives on another machine falls through to a thread on this one.
-  const reply = Effect.fnUntraced(function* (where: string) {
-    return yield* send({
-      project_path: directory,
-      body,
-      idempotency_key: `upkeep-shepherd-${fix.run}-report`,
-      reply_to: where,
-      ...attachments,
-    }).pipe(
-      Effect.map(Option.some),
-      Effect.catch((error) =>
-        (error instanceof Error ? error.message : String(error)).includes(
-          "thread_on_other_machine",
-        )
-          ? Effect.succeed(Option.none<typeof Sent.Type>())
-          : Effect.fail(error),
-      ),
-    );
-  });
-
   // A stack's goes in the first of its pull requests' threads it can write to
-  const threads = new Set([
+  const threads = [
     pr.thread,
     pr.reportThread,
     ...report.layers.flatMap(({ pr: layer }) => [
       layer.thread,
       layer.reportThread,
     ]),
-  ]);
+  ];
 
-  const sendReport = Effect.gen(function* () {
-    for (const where of threads)
-      if (where !== null) {
-        const sent = yield* reply(where);
-
-        if (Option.isSome(sent)) return { sent: sent.value, where };
-      }
-
-    const elsewhere =
-      pr.thread === null
-        ? ""
-        : "The thread this pull request was pushed from is on another machine, which Shepherd can't write to from here, so it reports here.\n\n";
-
-    const sent = yield* send({
-      project_path: directory,
-      body: `${elsewhere}${body}`,
-      idempotency_key: `upkeep-shepherd-${fix.run}-report-here`,
-      thread: `Shepherd: ${nameOf(pr)}`,
-      subject: `Shepherd: ${nameOf(pr)}`,
-      ...attachments,
-    });
-
-    return { sent, where: null };
-  });
-
-  const { sent, where } = yield* sendReport.pipe(
+  const { sent, where } = yield* sendAbout(pr, {
+    directory,
+    threads,
+    body: bodyOf(report, diff),
+    key: `upkeep-shepherd-${fix.run}-report`,
+    attachments: patch === null ? [] : [patch],
+  }).pipe(
     Effect.ensuring(
       folder === null
         ? Effect.void
@@ -610,12 +694,24 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
 });
 
 /** Your answer to a held fix's question in the Inbox, or none while it waits. */
-const readAnswer = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
-  const [message = "", key = ""] = (report.fix.reported ?? "").split("/");
+const readAnswer = (report: Api.ShepherdReport) =>
+  answerTo(report.pr, report.fix.reported).pipe(
+    Effect.map(Option.flatMap(decisionOf)),
+  );
 
-  if (message === "" || key === "") return Option.none();
+/**
+ * Your answer to one of Shepherd's questions about a pull request, asked at
+ * `<message>/<question>`, or none while it waits.
+ */
+const answerTo = Effect.fnUntraced(function* (
+  pr: Domain.ShepherdPr,
+  asked: string | null,
+) {
+  const [message = "", key = ""] = (asked ?? "").split("/");
 
-  const directory = yield* Worktrees.directoryOf(report.pr.repo);
+  if (message === "" || key === "") return Option.none<typeof Answer.Type>();
+
+  const directory = yield* Worktrees.directoryOf(pr.repo);
 
   const read = yield* inbox(
     "read_thread",
@@ -634,9 +730,9 @@ const readAnswer = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
     ?.questions?.find((asked) => asked.key === key);
 
   if (question?.state !== "sent" || question.answer == null)
-    return Option.none();
+    return Option.none<typeof Answer.Type>();
 
-  return decisionOf(question.answer);
+  return Option.some(question.answer);
 });
 
 /** Remove the ref a held fix was kept by, once it's pushed or dropped. */
@@ -881,6 +977,98 @@ const handle = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   );
 });
 
+/**
+ * One stop of this worker's fixes: ask you whether to resume it, pick up
+ * your answer, or say it was resumed elsewhere since it asked.
+ */
+const handleStop = Effect.fnUntraced(function* (stop: Api.ShepherdStop) {
+  const client = yield* Client;
+  const { pr, asked } = stop;
+  const directory = yield* Worktrees.directoryOf(pr.repo);
+  const [message = ""] = (asked ?? "").split("/");
+
+  const tell = (body: string, key: string, supersedes: ReadonlyArray<string>) =>
+    inbox(
+      "send_message",
+      {
+        project_path: directory,
+        reply_to: message,
+        body,
+        idempotency_key: `upkeep-shepherd-stop-${pr.id}-${stop.at}-${key}`,
+        supersedes,
+      },
+      directory,
+    );
+
+  if (pr.state !== "stopped") {
+    // Its question no longer applies, so it stops waiting on you
+    if (asked !== null)
+      yield* tell(stopSettledText(pr, "elsewhere", false), "elsewhere", [
+        asked,
+      ]);
+
+    yield* client.work.shepherdStopAnswer({
+      params: { id: pr.id },
+      payload: { resume: false },
+    });
+
+    return;
+  }
+
+  if (asked === null) {
+    const { sent, where } = yield* sendAbout(pr, {
+      directory,
+      threads: [pr.thread, pr.reportThread],
+      body: stopBody(stop),
+      key: `upkeep-shepherd-stop-${pr.id}-${stop.at}`,
+      attachments: [],
+    });
+
+    const question = sent.questions.at(-1);
+
+    yield* client.work.shepherdStopAsked({
+      params: { id: pr.id },
+      payload: {
+        asked:
+          question === undefined
+            ? sent.message_id
+            : `${sent.message_id}/${question.key}`,
+        thread: where === null ? sent.thread_id : null,
+      },
+    });
+
+    return yield* Effect.logInfo(
+      `Shepherd: asked you in the Inbox whether to resume ${nameOf(pr)}`,
+    );
+  }
+
+  const answer = Option.flatMap(yield* answerTo(pr, asked), stopDecisionOf);
+
+  if (Option.isNone(answer)) return;
+
+  const given = answer.value;
+
+  const { taken } = yield* client.work.shepherdStopAnswer({
+    params: { id: pr.id },
+    payload: given,
+  });
+
+  if (taken)
+    yield* tell(
+      stopSettledText(
+        pr,
+        given.resume ? "resumed" : "kept",
+        (given.note ?? "") !== "",
+      ),
+      given.resume ? "resumed" : "kept",
+      [],
+    );
+
+  yield* Effect.logInfo(
+    `Shepherd: you answered ${given.resume ? "resume" : "keep stopped"} for ${nameOf(pr)}`,
+  );
+});
+
 /** How long one let go of waits for its own thread before it's told elsewhere. */
 const ownThreadFor = 10 * 60 * 1000;
 
@@ -961,6 +1149,15 @@ export const follow = Effect.gen(function* () {
         Effect.catchCause((cause) =>
           Effect.logWarning(
             `Couldn't report or act on Shepherd's fix ${report.fix.run} on ${nameOf(report.pr)}: ${reason(cause)}`,
+          ),
+        ),
+      );
+
+    for (const stop of yield* client.work.shepherdStops())
+      yield* handleStop(stop).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `Couldn't ask about or act on Shepherd's stop on ${nameOf(stop.pr)}: ${reason(cause)}`,
           ),
         ),
       );
