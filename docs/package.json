@@ -31,7 +31,7 @@
     "alchemy": "2.0.0-beta.88",
     "astro": "7.5.0",
     "effect": "4.2.1",
-    "wrangler": "4.172.1"
+    "wrangler": "4.173.1"
   },
   "trustedDependencies": [
     "esbuild",
