@@ -78,7 +78,7 @@
         "@fontsource-variable/geist-mono": "5.3.1",
         "@fontsource-variable/mona-sans": "5.3.1",
         "@pierre/diffs": "https://github.com/backnotprop/plannotator/raw/73dc0adf973622866fde1fbc45e480481d7eaf0c/vendor/pierre-diffs/pierre-diffs-1.7.2-sem.12.tgz",
-        "@tanstack/lit-virtual": "3.15.10",
+        "@tanstack/lit-virtual": "3.15.11",
         "@timmo001/groundwork-pwa": "0.64.0",
         "@timmo001/groundwork-tokens": "0.64.0",
         "@timmo001/groundwork-ui": "0.64.0",
@@ -1103,13 +1103,13 @@
 
     "@takumi-rs/wasm": ["@takumi-rs/wasm@2.17.1", "", { "dependencies": { "@takumi-rs/helpers": "2.17.1" }, "peerDependencies": { "csstype": "*" }, "optionalPeers": ["csstype"] }, "sha512-f9gWUUO4afRBhvSRJVpRaqu4WthGYODtareygjgJJjzp6SCJnHLhFXx7AjuHh+kMjNfQyzCjCqpMeGXzIMJLjg=="],
 
-    "@tanstack/lit-virtual": ["@tanstack/lit-virtual@3.15.10", "", { "dependencies": { "@tanstack/virtual-core": "3.19.18" }, "peerDependencies": { "lit": "^3.1.0" } }, "sha512-tW56LteHAxr6hqGg6VaEnV5M3KABGIhSlXmTBRjFELc5eOlkgB17Ja4WsXGn438wmHdAwLMN4fBKjKibBRr29g=="],
+    "@tanstack/lit-virtual": ["@tanstack/lit-virtual@3.15.11", "", { "dependencies": { "@tanstack/virtual-core": "3.20.0" }, "peerDependencies": { "lit": "^3.1.0" } }, "sha512-L1DuHHCVN0D24lXIx4RS227l+CxmQCdDchC/P+wX1DETqLIAfSdtb6XMlLuEiiuvbM/oW3Zez0pCaTr4qo3eLg=="],
 
     "@tanstack/store": ["@tanstack/store@0.11.3", "", {}, "sha512-/Mt3h2Qe67HmRMc5SJ+8jM2Fp7O4fBbwOlS0ujUvx34KgAvkvdLSHrJatv0PJG5fbvlDsACTawMMY4ptCpVI8w=="],
 
     "@tanstack/table-core": ["@tanstack/table-core@9.3.1", "", { "dependencies": { "@tanstack/store": "^0.11.2" } }, "sha512-zQvlxSNi2qGM3L4jh85Z6hqMfdIR5qOfD9KHOU32nuKFJGN0RlJ7UvV1lsPb1fPVhpFYI0VP3jJGxLdLDpTKjQ=="],
 
-    "@tanstack/virtual-core": ["@tanstack/virtual-core@3.19.18", "", {}, "sha512-eCo0yRicea950qwaMAfBczxudYqCh0JSoBsbB0/B/U0mJVd57L2unCsynRSTB5nuiBI6gXCT79YO3tnE7hsasQ=="],
+    "@tanstack/virtual-core": ["@tanstack/virtual-core@3.20.0", "", {}, "sha512-rCoZM0eKlBOwhpZu9Ai/RRyGV4E8z4IrPRYB4wikodOAm70Ty322FEILocX/ZFC8x4AwUBbD7nC4DSDO0gZ93A=="],
 
     "@timmo001/docs-kit": ["@timmo001/docs-kit@0.64.0", "", { "dependencies": { "@timmo001/groundwork-tokens": "0.64.0", "@timmo001/groundwork-ui": "0.64.0", "sharp": "0.35.6" }, "peerDependencies": { "blume": "^2.2.6" } }, "sha512-obqrwqGj2S9FzHo0cryt35o3tfhBQ0bAQv6wOfS5kGgCmbqH4CkR67DwVq+5Wy/1tJdxn3IgY2RtJ/SzhStm7g=="],
 
