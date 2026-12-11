@@ -16,7 +16,7 @@
     "brand": "bun scripts/brand-images.ts"
   },
   "dependencies": {
-    "@astrojs/cloudflare": "14.4.10",
+    "@astrojs/cloudflare": "14.4.11",
     "@fontsource-variable/geist-mono": "5.3.1",
     "@fontsource-variable/mona-sans": "5.3.1",
     "@timmo001/docs-kit": "0.64.0",
@@ -29,7 +29,7 @@
     "@alchemy.run/github": "2.0.0-beta.88",
     "@effect/platform-bun": "4.2.1",
     "alchemy": "2.0.0-beta.88",
-    "astro": "7.4.14",
+    "astro": "7.5.0",
     "effect": "4.2.1",
     "wrangler": "4.172.1"
   },
