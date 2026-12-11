@@ -1,6 +1,6 @@
 ---
 name: docs-kit
-description: Use @timmo001/docs-kit to set up or change a timmo001 documentation site. Apply when creating a Blume docs site, editing its blume.config.ts, components.ts or theme.css, deploying it with Alchemy, changing the home banner or header GitHub link, or generating share cards, social previews, logo PNGs or Apple touch icons from a site's SVG logo.
+description: Use @timmo001/docs-kit to set up or change a timmo001 documentation site. Apply when creating a Blume docs site, editing its blume.config.ts, components.ts or theme.css, deploying it with Alchemy, changing the home banner, header GitHub link or changelog, or generating share cards, social previews, logo PNGs or Apple touch icons from a site's SVG logo.
 compatibility: Requires Bun or Node with @timmo001/docs-kit. The blume entry point requires the Blume version in the package's peerDependencies; brand images use sharp.
 ---
 
@@ -25,7 +25,12 @@ on `main`, follow the installed release.
    other options where the site differs from the defaults the README lists.
    The site publishes the repository's `skills/` at
    `/.well-known/agent-skills/` by default; set `agents.skills` only when the
-   skills live somewhere else.
+   skills live somewhere else. It also reads the repository's GitHub releases
+   into a `/changelog` timeline with a Changelog link in the sidebar; pass
+   `releases` options to tune it, or `releases: false` for a repository that
+   doesn't cut releases, which writes `type: changelog` pages in
+   `src/content/docs/changelog/` instead. Either way the notes follow the
+   [release notes format](https://groundwork.timmo.dev/conventions/release-notes).
 3. Import the components directly in `components.ts`. Blume reads that file
    without running it, so re-exports or helper functions there won't work.
 4. Start `theme.css` with `@import "@timmo001/docs-kit/blume/theme.css";`, then
@@ -55,6 +60,8 @@ on `main`, follow the installed release.
    `blumeWorker` from `@timmo001/docs-kit/blume/worker` into a
    `Cloudflare.Worker` with the site's name and domain, as the README shows.
    Ask before each deploy, and adopt an existing Worker once with `--adopt`.
+   The deploy workflow also runs on `release: published`, so each release
+   reaches the changelog.
 
 ## Change the package
 
@@ -70,4 +77,5 @@ Astro's style compilation.
 
 Run the site's own checks and a strict build. When the banner, header or theme
 changed, check the built home page has the banner and header link, and that
-the theme rules are in the CSS.
+the theme rules are in the CSS. When the changelog changed, check the build
+wrote `/changelog` and a page per release under `dist/client/changelog/`.

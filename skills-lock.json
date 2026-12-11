@@ -17,10 +17,10 @@
       "sourceType": "github"
     },
     "docs-kit": {
-      "commit": "b36b4711e5c9ff0fecbafbbefd5097396024186b",
-      "computedHash": "853f37ec1dc091b94284fd4b8ab916017e2a00c5eb90f1419bb87f0522755035",
+      "commit": "3522c4a316f76cb672a4d7dcb82402935a03eacd",
+      "computedHash": "59ea0ab8cda489f12581e23b6e21e335830830a10a014ecaa3f890fd3f9ea14c",
       "installMode": "copy",
-      "ref": "b36b4711e5c9ff0fecbafbbefd5097396024186b",
+      "ref": "3522c4a316f76cb672a4d7dcb82402935a03eacd",
       "skillPath": "skills/docs-kit/SKILL.md",
       "source": "timmo001/groundwork",
       "sourceType": "github"
