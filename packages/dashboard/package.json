@@ -41,7 +41,7 @@
     "@types/bun": "1.4.5",
     "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
-    "svgpath": "2.7.1",
+    "svgpath": "2.7.2",
     "typescript": "7.0.2"
   }
 }
