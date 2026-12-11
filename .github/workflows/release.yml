@@ -49,7 +49,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: timmo001/workflows/.github/workflows/build-container-image.yml@95b27068f7fb522e9cf6055f2edb0a21e74b918c # 20261211.0
+    uses: timmo001/workflows/.github/workflows/build-container-image.yml@2be6b43084f8272f7f4e63eb46b0378c1ddbb598 # 20261211.1
     with:
       image: ghcr.io/timmo001/upkeep-app
       version: ${{ github.event.release.tag_name }}
@@ -143,7 +143,7 @@ jobs:
   home-assistant-apps:
     name: Home Assistant apps repository
     needs: image
-    uses: timmo001/workflows/.github/workflows/home-assistant-app-dispatch.yml@95b27068f7fb522e9cf6055f2edb0a21e74b918c # 20261211.0
+    uses: timmo001/workflows/.github/workflows/home-assistant-app-dispatch.yml@2be6b43084f8272f7f4e63eb46b0378c1ddbb598 # 20261211.1
     with:
       repository: timmo001/home-assistant-apps
     secrets:
