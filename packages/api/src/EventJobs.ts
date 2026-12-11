@@ -32,7 +32,7 @@ export const renovateConfigFiles: ReadonlyArray<string> = [
  * upkeep-git`, and the event carries that name rather than the workflow's,
  * so it's matched by prefix; no other workflow there starts with it.
  */
-export const packageRepository = "arch-repo";
+export const packageRepository = "packages";
 
 export const packageRunPrefix = "Publish ";
 

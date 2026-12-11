@@ -83,7 +83,7 @@ test("a workflow run reads CI only once it completes on the default branch", () 
 test("a successful package publish upgrades every worker's first-party packages", () => {
   const publish = (name: string, conclusion: string) =>
     jobs(
-      push("timmo001/arch-repo", [], {
+      push("timmo001/packages", [], {
         event: "workflow_run",
         action: "completed",
         ref: null,
@@ -93,18 +93,18 @@ test("a successful package publish upgrades every worker's first-party packages"
 
   // The event carries the run's name, which names the package
   expect(publish("Publish system-bridge-git", "success")).toEqual([
-    "ci:timmo001/arch-repo",
+    "ci:timmo001/packages",
     "first-party:all",
   ]);
   expect(publish("Publish package", "success")).toEqual([
-    "ci:timmo001/arch-repo",
+    "ci:timmo001/packages",
     "first-party:all",
   ]);
   expect(publish("Publish upkeep-git", "failure")).toEqual([
-    "ci:timmo001/arch-repo",
+    "ci:timmo001/packages",
   ]);
-  expect(publish("Lint", "success")).toEqual(["ci:timmo001/arch-repo"]);
+  expect(publish("Lint", "success")).toEqual(["ci:timmo001/packages"]);
   expect(publish("Purge package cache", "success")).toEqual([
-    "ci:timmo001/arch-repo",
+    "ci:timmo001/packages",
   ]);
 });
