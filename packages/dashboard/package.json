@@ -34,7 +34,7 @@
     "xss": "1.0.17"
   },
   "devDependencies": {
-    "@effect/tsgo": "0.76.2",
+    "@effect/tsgo": "0.77.1",
     "@oxlint/plugins": "1.97.0",
     "@phosphor-icons/core": "2.1.1",
     "@timmo001/oxlint-rules": "0.7.1",
