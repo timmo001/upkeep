@@ -3559,6 +3559,61 @@ export class Store extends Context.Service<
      * covers, or of a skill change, those about the same skills. One a heal
      * was involved in is `healed`, any other `recovered`.
      */
+    /**
+     * Drop the heals that haven't started once every failure they're for has
+     * been settled: nothing is left for them to fix. As with one cancelled
+     * before it started, such a heal was never one, so it's unlinked and a
+     * failure it leaves with no heals was `recovered`, not `healed`. One
+     * already running is left to finish.
+     */
+    const dropSettledHeals = Effect.gen(function* () {
+      const settled = sql`('healed', 'recovered')`;
+
+      const dropped = yield* sql<{ readonly id: string }>`
+        DELETE FROM runs
+        WHERE heal_of IS NOT NULL AND state = 'queued'
+          AND EXISTS (
+            SELECT 1 FROM runs AS failed
+            WHERE failed.id = runs.heal_of AND failed.state IN ${settled}
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM runs AS failed
+            WHERE EXISTS (
+                SELECT 1 FROM json_each(failed.heals) WHERE value = runs.id
+              )
+              AND failed.state NOT IN ${settled}
+          )
+        RETURNING id
+      `;
+
+      if (dropped.length === 0) return;
+
+      const ids = dropped.map(({ id }) => id);
+
+      const unlinked = yield* sql<{ readonly id: string }>`
+        UPDATE runs
+        SET heals = (
+          SELECT json_group_array(value) FROM json_each(runs.heals)
+          WHERE NOT ${sql.in("value", ids)}
+        )
+        WHERE EXISTS (
+          SELECT 1 FROM json_each(runs.heals) WHERE ${sql.in("value", ids)}
+        )
+        RETURNING id
+      `;
+
+      if (unlinked.length === 0) return;
+
+      yield* sql`
+        UPDATE runs SET state = 'recovered'
+        WHERE state = 'healed' AND heals = '[]'
+          AND ${sql.in(
+            "id",
+            unlinked.map(({ id }) => id),
+          )}
+      `;
+    });
+
     const settleBy = (passed: Domain.Run) =>
       Effect.gen(function* () {
         const [self] = yield* sql`
@@ -3597,6 +3652,7 @@ export class Store extends Context.Service<
           WHERE ${sql.in("id", ids)}
         `;
         yield* settleHealRuns(sql);
+        yield* dropSettledHeals;
         yield* clearAttention(sql, sql.in("id", ids));
       }).pipe(Effect.catchTag("SchemaError", Effect.die));
 
@@ -3624,6 +3680,7 @@ export class Store extends Context.Service<
           AND ${sql.in("state", Domain.openStates)}
       `;
       yield* settleHealRuns(sql);
+      yield* dropSettledHeals;
 
       // A run that left something for you no longer needs you once settled
       yield* clearAttention(sql, sql`settled_by = ${by}`);
