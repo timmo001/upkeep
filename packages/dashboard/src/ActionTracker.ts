@@ -7,7 +7,7 @@
  * and only the button pressed shows it's busy.
  */
 import { Domain } from "@upkeep/api";
-import { Schema } from "effect";
+import { Cause, Schema } from "effect";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import {
   html,
@@ -74,9 +74,12 @@ const going = (state: Domain.RunState) =>
 
 const isRun = Schema.is(Domain.Run);
 
-/** Why a request failed, in a few words. */
+/**
+ * Why a request failed, in a few words: the server's error, or the defect a
+ * request that couldn't be made or understood became.
+ */
 const why = (result: AsyncResult.Failure<unknown, unknown>) => {
-  const error = AsyncResult.error(result);
+  const error = Cause.squash(result.cause);
 
   return error instanceof Error && error.message !== ""
     ? error.message
