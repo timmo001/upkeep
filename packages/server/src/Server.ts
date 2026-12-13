@@ -1024,50 +1024,70 @@ const settleDriftHeals = Effect.fn("settleDriftHeals")(function* (
 });
 
 /**
- * Queue each waiting heal once its consumer's heals in the last 24 hours drop
- * under the limit, once a minute. One whose failed run has been pruned is
- * dropped.
+ * Follow a run that ended on the heals around it: drop the waiting heals and
+ * settle the heals it shows are no longer needed, then heal it or its batch.
+ * Each step that breaks is logged and the rest still run.
  */
+export const followEnded = Effect.fn("followEnded")(function* (
+  ended: Domain.Run,
+  consumers: ReadonlyArray<string>,
+) {
+  yield* settleWaiting(ended, consumers).pipe(
+    Effect.catchCause(Effect.logError),
+  );
+  yield* settleHeals(ended, consumers).pipe(Effect.catchCause(Effect.logError));
+  yield* settleDriftHeals(ended).pipe(Effect.catchCause(Effect.logError));
+  yield* healEnded(ended, consumers).pipe(Effect.catchCause(Effect.logError));
+});
+
+/**
+ * Queue each waiting heal whose consumer's heals in the last 24 hours have
+ * dropped under the limit. One whose failed run has been pruned is dropped.
+ */
+export const healWaitingOnce = Effect.fn("healWaitingOnce")(function* () {
+  const store = yield* Store;
+  const limit = yield* healsPerDay;
+  const now = yield* Clock.currentTimeMillis;
+  const since = now - Duration.toMillis("1 day");
+
+  for (const waiting of yield* store.waiting()) {
+    const target: Domain.Target = { kind: "consumer", repo: waiting.repo };
+
+    if ((yield* store.healsSince(waiting.job, target, since)) >= limit)
+      continue;
+
+    const held = yield* store
+      .run(waiting.run)
+      .pipe(Effect.catchTag("RunNotFound", () => Effect.succeed(null)));
+
+    if (held === null) {
+      yield* store.stopWaiting(waiting.job, waiting.repo);
+      yield* Effect.logInfo(
+        `Dropped a waiting heal of ${waiting.job} for ${waiting.repo}: its run is gone`,
+      );
+
+      continue;
+    }
+
+    const queued = yield* queue({
+      job: Catalogue.heal.id,
+      trigger: "heal",
+      release: held.release,
+      heal: { of: held.id, job: waiting.job, target, issue: waiting.issue },
+    });
+
+    // A paused or parked heal stays waiting until it's let go.
+    if (Option.isSome(queued))
+      yield* store.stopWaiting(waiting.job, waiting.repo);
+  }
+});
+
+/** Queue the waiting heals whose heals free up, once a minute. */
 export const healWaiting = Layer.effectDiscard(
   Effect.gen(function* () {
     const store = yield* Store;
 
-    yield* Effect.gen(function* () {
-      const limit = yield* healsPerDay;
-      const now = yield* Clock.currentTimeMillis;
-      const since = now - Duration.toMillis("1 day");
-
-      for (const waiting of yield* store.waiting()) {
-        const target: Domain.Target = { kind: "consumer", repo: waiting.repo };
-
-        if ((yield* store.healsSince(waiting.job, target, since)) >= limit)
-          continue;
-
-        const held = yield* store
-          .run(waiting.run)
-          .pipe(Effect.catchTag("RunNotFound", () => Effect.succeed(null)));
-
-        if (held === null) {
-          yield* store.stopWaiting(waiting.job, waiting.repo);
-          yield* Effect.logInfo(
-            `Dropped a waiting heal of ${waiting.job} for ${waiting.repo}: its run is gone`,
-          );
-
-          continue;
-        }
-
-        const queued = yield* queue({
-          job: Catalogue.heal.id,
-          trigger: "heal",
-          release: held.release,
-          heal: { of: held.id, job: waiting.job, target, issue: waiting.issue },
-        });
-
-        // A paused or parked heal stays waiting until it's let go.
-        if (Option.isSome(queued))
-          yield* store.stopWaiting(waiting.job, waiting.repo);
-      }
-    }).pipe(
+    yield* healWaitingOnce().pipe(
       Effect.provideService(Store, store),
       Effect.catchCause(Effect.logError),
       Effect.repeat(Schedule.spaced(Duration.minutes(1))),
@@ -1819,25 +1839,9 @@ const WorkHandlers = HttpApiBuilder.group(
           Effect.annotateLogs({ run: params.id, worker: worker.name }),
         );
 
-        yield* settleWaiting(ended, payload.consumers ?? []).pipe(
-          Effect.provideService(Store, store),
-          Effect.catchCause(Effect.logError),
-        );
-
-        yield* settleHeals(ended, payload.consumers ?? []).pipe(
-          Effect.provideService(Store, store),
-          Effect.catchCause(Effect.logError),
-        );
-
-        yield* settleDriftHeals(ended).pipe(
-          Effect.provideService(Store, store),
-          Effect.catchCause(Effect.logError),
-        );
-
-        yield* healEnded(ended, payload.consumers ?? []).pipe(
+        yield* followEnded(ended, payload.consumers ?? []).pipe(
           Effect.provideService(Store, store),
           Effect.provideService(Triage, triage),
-          Effect.catchCause(Effect.logError),
         );
 
         yield* followMachine(ended).pipe(
