@@ -943,6 +943,39 @@ test("the scheduled catch-up waits for its first worker, and anyone takes one as
     }),
   ));
 
+test("a worker asking for work again with the same setup changes nothing a reader shows", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const setup = (inbox: string | null) => ({
+        decisions: null,
+        agents: [],
+        launch: false,
+        resume: false,
+        review: false,
+        catchUp: null,
+        inbox,
+      });
+
+      const machine = { stages: ["packages"], only: false };
+
+      expect(
+        (yield* store.setAgents("desktop", setup(null), machine)).changed,
+      ).toBe(true);
+      expect(
+        (yield* store.setAgents("desktop", setup(null), machine)).changed,
+      ).toBe(false);
+      expect(
+        (yield* store.setAgents("desktop", setup("https://inbox/"), machine))
+          .changed,
+      ).toBe(true);
+      expect(
+        (yield* store.setAgents("desktop", setup("https://inbox/"))).changed,
+      ).toBe(true);
+    }),
+  ));
+
 test("the Catch up page reads failures, Upkeep's changes and the rules it was sent", () =>
   run(
     Effect.gen(function* () {

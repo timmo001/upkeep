@@ -23,6 +23,7 @@ import {
   type Scope,
   Stream,
   String,
+  Struct,
 } from "effect";
 import { SecureRandom } from "effect/crypto";
 import { SqlClient, type Statement } from "effect/sql";
@@ -2296,6 +2297,9 @@ const toFound = ({
 /** Within this long of the last look, a look is the same visit. */
 const visitMs = 30 * 60_000;
 
+/** How long a worker counts as live after it last asked for work. */
+export const workerLiveMs = 30 * 60_000;
+
 /** How long what moved on attention items is kept. */
 const attentionChangeDays = 30;
 
@@ -2579,13 +2583,18 @@ export class Store extends Context.Service<
     /**
      * Keep the agents and machine stages a worker said it's set up with,
      * replacing its last, and drop its queued runs of stages it stopped
-     * running. Returns how many runs were dropped.
+     * running. Returns how many runs were dropped, and whether anything a
+     * reader shows moved: its setup, or the worker coming back after it
+     * stopped counting as live.
      */
     setAgents(
       worker: string,
       setup: Domain.AgentSetup,
       machine?: Domain.WorkerMachine,
-    ): Effect.Effect<number, StoreError>;
+    ): Effect.Effect<
+      { readonly changed: boolean; readonly dropped: number },
+      StoreError
+    >;
     /** Each worker's agents, by worker name. */
     agents(): Effect.Effect<ReadonlyArray<Domain.WorkerAgents>, StoreError>;
     /**
@@ -4395,25 +4404,28 @@ export class Store extends Context.Service<
         setup: Domain.AgentSetup,
         machine?: Domain.WorkerMachine,
       ) {
-        const stored = machine === undefined ? null : JSON.stringify(machine);
+        const now = yield* Clock.currentTimeMillis;
 
-        const [before] = yield* sql<{ machine: string | null }>`
-          SELECT machine FROM worker_agents WHERE worker = ${worker}
+        // The setup as it's stored, to tell whether it moved
+        const stored = {
+          decisions: setup.decisions,
+          agents: JSON.stringify(setup.agents),
+          launch: setup.launch ? 1 : 0,
+          resume: setup.resume ? 1 : 0,
+          review: setup.review ? 1 : 0,
+          catchUp: setup.catchUp,
+          inbox: setup.inbox,
+          machine: machine === undefined ? null : JSON.stringify(machine),
+        };
+
+        const [before] = yield* sql<typeof stored & { readonly at: number }>`
+          SELECT decisions, agents, launch, resume, review, catch_up, inbox,
+            machine, at
+          FROM worker_agents WHERE worker = ${worker}
         `;
 
         yield* sql`
-          INSERT INTO worker_agents ${sql.insert({
-            worker,
-            decisions: setup.decisions,
-            agents: JSON.stringify(setup.agents),
-            launch: setup.launch ? 1 : 0,
-            resume: setup.resume ? 1 : 0,
-            review: setup.review ? 1 : 0,
-            catchUp: setup.catchUp,
-            inbox: setup.inbox,
-            machine: stored,
-            at: yield* Clock.currentTimeMillis,
-          })}
+          INSERT INTO worker_agents ${sql.insert({ worker, ...stored, at: now })}
           ON CONFLICT (worker) DO UPDATE
           SET decisions = excluded.decisions, agents = excluded.agents,
             launch = excluded.launch, resume = excluded.resume,
@@ -4422,13 +4434,22 @@ export class Store extends Context.Service<
             machine = excluded.machine, at = excluded.at
         `;
 
-        if (machine === undefined || before?.machine === stored) return 0;
+        // Each of a worker's lanes asks every half minute or so, which on its
+        // own only moves when it last asked. Saying so each time had every
+        // open dashboard fetch the workers again a few times a second.
+        const changed =
+          before === undefined ||
+          now - before.at >= workerLiveMs ||
+          Struct.keys(stored).some((key) => before[key] !== stored[key]);
+
+        if (machine === undefined || before?.machine === stored.machine)
+          return { changed, dropped: 0 };
 
         const stopped = Catalogue.machineJobs
           .filter((job) => !Catalogue.runsOn(job, machine))
           .map((job) => job.id);
 
-        if (stopped.length === 0) return 0;
+        if (stopped.length === 0) return { changed, dropped: 0 };
 
         const dropped = yield* sql<{ id: string }>`
           DELETE FROM runs
@@ -4450,7 +4471,7 @@ export class Store extends Context.Service<
           `;
         }
 
-        return dropped.length;
+        return { changed, dropped: dropped.length };
       },
       sql.withTransaction,
       Effect.mapError(storeError),
@@ -7753,10 +7774,10 @@ export class Store extends Context.Service<
       hold,
       takeHeld,
       setAgents: announce(
-        ({ result }) =>
-          result > 0
-            ? [{ topic: "workers" }, { topic: "runs" }]
-            : [{ topic: "workers" }],
+        ({ result: { changed, dropped } }) => [
+          ...(changed ? [{ topic: "workers" as const }] : []),
+          ...(dropped > 0 ? [{ topic: "runs" as const }] : []),
+        ],
         setAgents,
       ),
       agents,

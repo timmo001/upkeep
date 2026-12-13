@@ -46,7 +46,7 @@ import { Events } from "./Events";
 import { GitHubApp } from "./GitHubApp";
 import { Restart } from "./Restart";
 import * as RunStates from "./RunStates";
-import { Store, type NewRun } from "./Store";
+import { Store, type NewRun, workerLiveMs } from "./Store";
 import { Tokens } from "./Tokens";
 import { Qmd } from "./Qmd";
 import { Triage } from "./Triage";
@@ -343,8 +343,7 @@ const queueReleases = Effect.fn("queueReleases")(function* (
 const liveWorkers = Effect.fn("liveWorkers")(function* () {
   const store = yield* Store;
 
-  const since =
-    (yield* Clock.currentTimeMillis) - Duration.toMillis("30 minutes");
+  const since = (yield* Clock.currentTimeMillis) - workerLiveMs;
 
   return (yield* store.agents()).filter((worker) => worker.at >= since);
 });
