@@ -3298,11 +3298,16 @@ export class Store extends Context.Service<
             trigger === "manual" ||
             scoped.some((each) => each.trigger === "manual");
 
-          if (rest.length > 0)
-            yield* sql`DELETE FROM runs WHERE ${sql.in(
-              "id",
-              rest.map((each) => each.id),
-            )}`;
+          if (rest.length > 0) {
+            const gone = rest.map((each) => each.id);
+
+            // What was retrying a run that goes is retrying the one kept
+            yield* sql`
+              UPDATE runs SET retry = ${oldest.id}
+              WHERE ${sql.in("retry", gone)}
+            `;
+            yield* sql`DELETE FROM runs WHERE ${sql.in("id", gone)}`;
+          }
 
           const [widened] = yield* selectRuns(sql`
               UPDATE runs
