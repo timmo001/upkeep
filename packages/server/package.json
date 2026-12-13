@@ -9,6 +9,7 @@
   },
   "scripts": {
     "test": "bun test --pass-with-no-tests",
+    "test:tear": "tear test --runs 300",
     "lint": "oxlint .",
     "typecheck": "tsc"
   },
@@ -23,6 +24,7 @@
     "effect": "4.2.1"
   },
   "devDependencies": {
+    "@anomaly/tear": "0.3.1",
     "@effect/tsgo": "0.78.0",
     "@oxlint/plugins": "1.97.0",
     "@timmo001/oxlint-rules": "0.7.1",

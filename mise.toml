@@ -159,6 +159,11 @@ description = "Run every package's tests"
 depends = ["install"]
 run = "bun run --filter './packages/*' test"
 
+[tasks."test:tear"]
+description = "Run the Tear models of the run lifecycle and action tracker; slower than test, so not in CI"
+depends = ["install"]
+run = "bun run --filter './packages/*' test:tear"
+
 [tasks.lint]
 description = "Lint every package with the shared Oxlint rules"
 depends = ["install"]

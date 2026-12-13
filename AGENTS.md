@@ -42,6 +42,10 @@ waits for it.
   hk pre-push hook runs the shared Markdown, YAML, Actions and shell lints;
   run them by hand with `hk check --all`. Oxlint runs per package through
   `mise run lint`.
+- Tear models (`*.tear.ts`) drive the store's run lifecycle, heals and the
+  dashboard's action tracker through seeded, overlapping actions. They run
+  with `mise run test:tear`, not in CI: run them after changing how runs,
+  heals or retries move between states, or how the tracker follows a request.
 
 ## Rollout
 
