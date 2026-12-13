@@ -3785,7 +3785,8 @@ export class Store extends Context.Service<
               AND (${sql.in("job", parallelJobs)} OR NOT EXISTS (
                 SELECT 1 FROM runs AS going
                 WHERE going.state = 'running' AND going.job = runs.job
-                  AND going.scope_repo IS runs.scope_repo
+                  -- Ignoring case, as queueing matches repositories
+                  AND lower(going.scope_repo) IS lower(runs.scope_repo)
                   AND going.release_repo IS runs.release_repo
                   AND going.release_tag IS runs.release_tag
                   -- Two surveys of one repository are the same work, whatever
