@@ -3353,6 +3353,40 @@ export class Store extends Context.Service<
     const linked = (heal: string) =>
       sql`EXISTS (SELECT 1 FROM json_each(runs.heals) WHERE value = ${heal})`;
 
+    /** Whether a run's heal, other than `except`, is queued or running. */
+    const healGoing = (except: string | null, agent = false) => sql`
+      EXISTS (
+        SELECT 1 FROM json_each(runs.heals) AS other
+        JOIN runs AS going ON going.id = other.value
+        WHERE going.id IS NOT ${except}
+          AND ${
+            agent
+              ? sql`going.state = 'running' AND going.heal_session IS NOT NULL`
+              : sql`going.state IN ('queued', 'running')`
+          }
+      )
+    `;
+
+    /**
+     * Where a failure stands once something working on it stops: still
+     * retrying while its retry is queued or running, still being healed while
+     * another heal is, and `fallback` once nothing is. A retry and a heal share
+     * the run's one state, so neither ending may forget the other.
+     */
+    const stands = (fallback: Domain.RunState, except: string | null = null) =>
+      sql`
+        CASE
+          WHEN EXISTS (
+            SELECT 1 FROM runs AS again
+            WHERE again.id = runs.retry
+              AND again.state IN ('queued', 'running')
+          ) THEN 'retrying'
+          WHEN ${healGoing(except, true)} THEN 'with-agent'
+          WHEN ${healGoing(except)} THEN 'healing'
+          ELSE ${fallback}
+        END
+      `;
+
     /**
      * Link a heal to the run it heals, which starts being healed if nothing
      * was healing it yet.
@@ -3482,15 +3516,13 @@ export class Store extends Context.Service<
      */
     const leaveHeal = (heal: string, state: Domain.RunState) =>
       sql`
-        UPDATE runs SET state = ${state}
+        UPDATE runs
+        -- A heal that retried leaves the failure retrying only while the
+        -- retry still is: one that already failed left it failed
+        SET state = ${stands(state === "retrying" ? "failed" : state, heal)}
         WHERE state IN ('healing', 'with-agent', 'retrying')
           AND ${linked(heal)}
-          AND NOT EXISTS (
-            SELECT 1 FROM json_each(runs.heals) AS other
-            JOIN runs AS going ON going.id = other.value
-            WHERE going.id != ${heal}
-              AND going.state IN ('queued', 'running')
-          )
+          AND NOT ${healGoing(heal)}
       `.pipe(Effect.asVoid);
 
     /** Where the runs a heal was healing stand now it's ended. */
@@ -3516,7 +3548,7 @@ export class Store extends Context.Service<
       // Every failure it was retrying, as one retry can be several's
       return sql`
         UPDATE runs
-        SET state = ${done.state === "github-down" ? "github-down" : "failed"}
+        SET state = ${stands(done.state === "github-down" ? "github-down" : "failed")}
         WHERE retry = ${done.id} AND state = 'retrying' AND heal_of IS NULL
       `.pipe(Effect.asVoid);
     };
@@ -4469,7 +4501,10 @@ export class Store extends Context.Service<
           yield* sql`
             UPDATE runs
             SET retry = NULL,
-              state = CASE WHEN state = 'retrying' THEN 'failed' ELSE state END
+              state = CASE
+                WHEN state = 'retrying' THEN ${stands("failed")}
+                ELSE state
+              END
             WHERE ${sql.in(
               "retry",
               dropped.map(({ id }) => id),
@@ -6154,7 +6189,10 @@ export class Store extends Context.Service<
           yield* sql`
             UPDATE runs
             SET retry = NULL,
-              state = CASE WHEN state = 'retrying' THEN 'failed' ELSE state END
+              state = CASE
+                WHEN state = 'retrying' THEN ${stands("failed")}
+                ELSE state
+              END
             WHERE retry = ${id}
           `.pipe(Effect.mapError(storeError));
 
@@ -6222,7 +6260,10 @@ export class Store extends Context.Service<
           yield* sql`
             UPDATE runs
             SET retry = NULL,
-              state = CASE WHEN state = 'retrying' THEN 'failed' ELSE state END
+              state = CASE
+                WHEN state = 'retrying' THEN ${stands("failed")}
+                ELSE state
+              END
             WHERE ${sql.in(
               "retry",
               dropped.map(({ id }) => id),
