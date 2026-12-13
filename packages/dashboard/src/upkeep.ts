@@ -445,41 +445,53 @@ export const requestChange = UpkeepApi.runtime.fn(
     ),
 );
 
+/*
+ * The requests below that a button's `ActionTracker` follows are families,
+ * one atom for each row the tracker keys them by. Setting a request atom
+ * again interrupts the request it was making, and the tracker reads its
+ * answer from the atom, so rows sharing one would cancel each other's
+ * requests and take each other's answers.
+ */
+
 /**
  * Open an agent's OpenCode session on the worker given: in the directory it
  * worked in, or one the worker imports it into.
  */
-export const openSession = UpkeepApi.runtime.fn(
-  (payload: {
-    readonly worker: string;
-    readonly session: string;
-    readonly directory: string;
-    readonly title: string;
-  }) =>
-    UpkeepApi.use((client) =>
-      client.attention.command({
-        payload: { kind: "open-session", ...payload },
-      }),
-    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
+export const openSession = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn(
+    (payload: {
+      readonly worker: string;
+      readonly session: string;
+      readonly directory: string;
+      readonly title: string;
+    }) =>
+      UpkeepApi.use((client) =>
+        client.attention.command({
+          payload: { kind: "open-session", ...payload },
+        }),
+      ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
+  ),
 );
 
 /**
  * Have an agent's session that left work for you ask you what it needs in
  * the Plannotator Inbox, resumed in the background on the worker given.
  */
-export const askInbox = UpkeepApi.runtime.fn(
-  (payload: {
-    readonly worker: string;
-    readonly session: string;
-    readonly directory: string;
-    readonly title: string;
-    readonly run: string;
-  }) =>
-    UpkeepApi.use((client) =>
-      client.attention.command({
-        payload: { kind: "ask-inbox", ...payload },
-      }),
-    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
+export const askInbox = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn(
+    (payload: {
+      readonly worker: string;
+      readonly session: string;
+      readonly directory: string;
+      readonly title: string;
+      readonly run: string;
+    }) =>
+      UpkeepApi.use((client) =>
+        client.attention.command({
+          payload: { kind: "ask-inbox", ...payload },
+        }),
+      ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
+  ),
 );
 
 /** Tell the context agent something about an item. */
@@ -931,36 +943,42 @@ export const resumeJob = UpkeepApi.runtime.fn((job: string) =>
   ),
 );
 
-export const cancelRun = UpkeepApi.runtime.fn((id: string) =>
-  UpkeepApi.use((client) => client.runs.cancel({ params: { id } })).pipe(
-    asDefects,
-    Effect.ensuring(Reactivity.invalidate(runsKey)),
+export const cancelRun = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn((id: string) =>
+    UpkeepApi.use((client) => client.runs.cancel({ params: { id } })).pipe(
+      asDefects,
+      Effect.ensuring(Reactivity.invalidate(runsKey)),
+    ),
   ),
 );
 
 /** Run a finished run again, then show the new run. */
-export const retryRun = UpkeepApi.runtime.fn((id: string) =>
-  UpkeepApi.use((client) => client.runs.retry({ params: { id } })).pipe(
-    asDefects,
-    Effect.tap((queued) =>
-      Effect.sync(() => {
-        history.pushState(
-          null,
-          "",
-          new URL(runHref(queued.id), document.baseURI).href,
-        );
-        window.dispatchEvent(new PopStateEvent("popstate"));
-      }),
+export const retryRun = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn((id: string) =>
+    UpkeepApi.use((client) => client.runs.retry({ params: { id } })).pipe(
+      asDefects,
+      Effect.tap((queued) =>
+        Effect.sync(() => {
+          history.pushState(
+            null,
+            "",
+            new URL(runHref(queued.id), document.baseURI).href,
+          );
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        }),
+      ),
+      Effect.ensuring(Reactivity.invalidate([...runsKey, ...inboxKey])),
     ),
-    Effect.ensuring(Reactivity.invalidate([...runsKey, ...inboxKey])),
   ),
 );
 
 /** Clear what a run left for a person, and its inbox entry. */
-export const dismissRun = UpkeepApi.runtime.fn((id: string) =>
-  UpkeepApi.use((client) => client.runs.dismiss({ params: { id } })).pipe(
-    asDefects,
-    Effect.ensuring(Reactivity.invalidate([...runsKey, ...inboxKey])),
+export const dismissRun = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn((id: string) =>
+    UpkeepApi.use((client) => client.runs.dismiss({ params: { id } })).pipe(
+      asDefects,
+      Effect.ensuring(Reactivity.invalidate([...runsKey, ...inboxKey])),
+    ),
   ),
 );
 
@@ -974,10 +992,12 @@ const afterSkills = Effect.ensuring(
 );
 
 /** Push a held skill change. */
-export const approveSkillChange = UpkeepApi.runtime.fn((id: string) =>
-  UpkeepApi.use((client) => client.skills.approve({ params: { id } })).pipe(
-    asDefects,
-    afterSkills,
+export const approveSkillChange = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn((id: string) =>
+    UpkeepApi.use((client) => client.skills.approve({ params: { id } })).pipe(
+      asDefects,
+      afterSkills,
+    ),
   ),
 );
 
@@ -1001,18 +1021,22 @@ export const reviseSkillChange = UpkeepApi.runtime.fn(
 );
 
 /** Drop a held change without pushing it. */
-export const dropSkillChange = UpkeepApi.runtime.fn((id: string) =>
-  UpkeepApi.use((client) => client.skills.drop({ params: { id } })).pipe(
-    asDefects,
-    afterSkills,
+export const dropSkillChange = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn((id: string) =>
+    UpkeepApi.use((client) => client.skills.drop({ params: { id } })).pipe(
+      asDefects,
+      afterSkills,
+    ),
   ),
 );
 
 /** Open an agent on a held change, on the worker that holds it. */
-export const openSkillChange = UpkeepApi.runtime.fn((id: string) =>
-  UpkeepApi.use((client) => client.skills.open({ params: { id } })).pipe(
-    asDefects,
-    afterSkills,
+export const openSkillChange = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn((id: string) =>
+    UpkeepApi.use((client) => client.skills.open({ params: { id } })).pipe(
+      asDefects,
+      afterSkills,
+    ),
   ),
 );
 
@@ -1173,25 +1197,29 @@ export const reviewRelease = UpkeepApi.runtime.fn(
 );
 
 /** Compare a repository with its last release again, now. */
-export const refreshRelease = UpkeepApi.runtime.fn((repo: string) =>
-  UpkeepApi.use((client) =>
-    client.releases.refresh({ params: repoParams(repo) }),
-  ).pipe(asDefects, afterReleases),
+export const refreshRelease = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn((repo: string) =>
+    UpkeepApi.use((client) =>
+      client.releases.refresh({ params: repoParams(repo) }),
+    ).pipe(asDefects, afterReleases),
+  ),
 );
 
 /** Open an agent to prepare and publish the release, on the worker given. */
-export const releaseAgent = UpkeepApi.runtime.fn(
-  ({
-    repo,
-    ...payload
-  }: {
-    readonly repo: string;
-    readonly snapshot: string;
-    readonly worker: string;
-  }) =>
-    UpkeepApi.use((client) =>
-      client.releases.agent({ params: repoParams(repo), payload }),
-    ).pipe(asDefects, afterReleases),
+export const releaseAgent = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn(
+    ({
+      repo,
+      ...payload
+    }: {
+      readonly repo: string;
+      readonly snapshot: string;
+      readonly worker: string;
+    }) =>
+      UpkeepApi.use((client) =>
+        client.releases.agent({ params: repoParams(repo), payload }),
+      ).pipe(asDefects, afterReleases),
+  ),
 );
 
 /** Every pull request Shepherd looks after, and the repositories' settings. */
@@ -1251,13 +1279,15 @@ export const levelShepherdPr = UpkeepApi.runtime.fn(
  * Merge one of Shepherd's pull requests through a worker: a squash now when
  * it's ready, else auto-merge, so it merges once it is.
  */
-export const mergeShepherdPr = UpkeepApi.runtime.fn(
-  (pull: { readonly repo: string; readonly number: number }) =>
-    UpkeepApi.use((client) =>
-      client.attention.command({
-        payload: { kind: "shepherd-merge", ...pull },
-      }),
-    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
+export const mergeShepherdPr = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn(
+    (pull: { readonly repo: string; readonly number: number }) =>
+      UpkeepApi.use((client) =>
+        client.attention.command({
+          payload: { kind: "shepherd-merge", ...pull },
+        }),
+      ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
+  ),
 );
 
 /**

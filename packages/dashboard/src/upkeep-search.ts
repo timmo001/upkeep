@@ -238,7 +238,7 @@ export class UpkeepSearch extends LitElement {
         registry.set(resumeJob, argument);
         break;
       case "retry":
-        registry.set(retryRun, argument);
+        registry.set(retryRun("palette"), argument);
         break;
       case "theme":
         page.setTheme(argument);

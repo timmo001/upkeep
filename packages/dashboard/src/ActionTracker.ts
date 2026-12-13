@@ -133,19 +133,22 @@ export class ActionTracker implements ReactiveController {
   }
 
   /**
-   * Ask the server for something through `atom`, with `payload`, as `button`
-   * was pressed, and follow it under `key`: the run it answers with, when
-   * it's a run, or the answer alone when it isn't, such as a dismissal.
+   * Ask the server for something through `request`'s atom for `key`, with
+   * `payload`, as `button` was pressed, and follow it under `key`: the run it
+   * answers with, when it's a run, or the answer alone when it isn't, such as
+   * a dismissal. Each key has its own atom, as one key's request on a shared
+   * atom would interrupt another's and hand it its answer.
    */
   track<R, W>(
     key: string,
     button: string,
     words: Words,
-    atom: Atom.Writable<R, W>,
+    request: (key: string) => Atom.Writable<R, W>,
     payload: W,
   ) {
     this.#start(key, words, button, { kind: "sending" });
 
+    const atom = request(key);
     const before = registry.get(atom);
 
     // Subscribed before it's set, so it's mounted while the request runs
