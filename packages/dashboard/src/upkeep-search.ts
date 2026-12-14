@@ -12,12 +12,13 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-command-button.ts";
 import "@timmo001/groundwork-ui/define/gw-command-menu.ts";
 import { Domain } from "@upkeep/api";
-import { Option, Schema } from "effect";
+import { Option, Predicate, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
 import { AtomController, registry } from "./AtomController.ts";
 import {
   attentionHref,
+  chatHref,
   jobsHref,
   proposalsHref,
   releasesHref,
@@ -44,6 +45,7 @@ import { page, themeList } from "./theme.ts";
 import { chosen } from "./ui.ts";
 import {
   attention,
+  issuesSheetRequest,
   jobs,
   notes,
   pauseJob,
@@ -227,6 +229,19 @@ export class UpkeepSearch extends LitElement {
     const argument = args.join(":");
 
     switch (action) {
+      case "issues": {
+        registry.set(issuesSheetRequest, true);
+        const current = this.#route.value;
+
+        if (
+          !Predicate.isTagged(current, "Chat") &&
+          !Predicate.isTagged(current, "Task")
+        )
+          go(chatHref);
+
+        break;
+      }
+
       case "run":
         registry.set(runJob, argument);
         break;

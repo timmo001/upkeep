@@ -6,7 +6,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   chatMessages,
+  formatProviderName,
   projectLabelOf,
+  rankChatModels,
   standardSessionTitle,
   toolSummary,
 } from "./Chat.ts";
@@ -30,6 +32,108 @@ describe("session titles", () => {
     expect(standardSessionTitle("upkeep", [], "coordinator")).toBe(
       "Coordinator · upkeep",
     );
+  });
+});
+
+describe("rankChatModels", () => {
+  test("resolves provider names from API map with clean slug fallbacks", () => {
+    const names = new Map([["custom-ai", "Custom AI"]]);
+
+    expect(formatProviderName("custom-ai", names)).toBe("Custom AI");
+    expect(formatProviderName("github-copilot", names)).toBe("GitHub Copilot");
+    expect(formatProviderName("claude-agent", names)).toBe("Claude Agent");
+    expect(formatProviderName("opencode", names)).toBe("OpenCode");
+    expect(formatProviderName("my-provider", names)).toBe("My Provider");
+  });
+
+  test("orders favorites, then recents, then provider groups alphabetically with preferred variants", () => {
+    const providerNames = new Map([
+      ["github-copilot", "GitHub Copilot"],
+      ["claude-agent", "Claude Agent"],
+      ["opencode", "OpenCode"],
+    ]);
+
+    const ranked = rankChatModels(
+      [
+        {
+          id: "zebra",
+          providerID: "opencode",
+          name: "Zebra",
+          variants: [{ id: "low" }, { id: "high" }],
+        },
+        {
+          id: "opus",
+          providerID: "claude-agent",
+          name: "Opus",
+          variants: [{ id: "medium" }, { id: "high" }],
+        },
+        {
+          id: "gemini-4-neon",
+          providerID: "github-copilot",
+          name: "Gemini 4 Neon",
+          variants: [{ id: "low" }, { id: "high" }],
+        },
+        {
+          id: "alpha",
+          providerID: "opencode",
+          name: "Alpha",
+          variants: [{ id: "low" }],
+        },
+        {
+          id: "gpt-6.3",
+          providerID: "github-copilot",
+          name: "GPT 6.3",
+          variants: [],
+        },
+        {
+          id: "deprecated-one",
+          providerID: "opencode",
+          name: "Old",
+          status: "deprecated",
+        },
+      ],
+      providerNames,
+      {
+        favorite: [
+          { providerID: "claude-agent", modelID: "opus" },
+          { providerID: "github-copilot", modelID: "gemini-4-neon" },
+        ],
+        recent: [
+          { providerID: "github-copilot", modelID: "gemini-4-neon" },
+          { providerID: "opencode", modelID: "zebra" },
+        ],
+        variant: {
+          "claude-agent/opus": "high",
+          "opencode/alpha": "nonexistent",
+        },
+      },
+    );
+
+    expect(ranked.map((m) => `${m.providerID}/${m.id}`)).toEqual([
+      "claude-agent/opus",
+      "github-copilot/gemini-4-neon",
+      "opencode/zebra",
+      "github-copilot/gpt-6.3",
+      "opencode/alpha",
+    ]);
+
+    expect(ranked[0]).toMatchObject({
+      providerName: "Claude Agent",
+      favorite: true,
+      recent: false,
+      preferredVariant: "high",
+    });
+    expect(ranked[1]).toMatchObject({
+      providerName: "GitHub Copilot",
+      favorite: true,
+      recent: true,
+      preferredVariant: null,
+    });
+    expect(ranked[2]).toMatchObject({
+      favorite: false,
+      recent: true,
+    });
+    expect(ranked[4]?.preferredVariant).toBeNull();
   });
 });
 

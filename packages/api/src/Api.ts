@@ -226,6 +226,16 @@ export class ChatUnavailable extends Schema.TaggedError<ChatUnavailable>()(
   { httpApiStatus: 503 },
 ) {}
 
+/**
+ * Open issues couldn't be read from GitHub: no GitHub token is configured on
+ * the server, or GitHub's GraphQL API didn't answer.
+ */
+export class IssuesUnavailable extends Schema.TaggedError<IssuesUnavailable>()(
+  "IssuesUnavailable",
+  { message: Schema.String },
+  { httpApiStatus: 503 },
+) {}
+
 export class InboxPairingNotFound extends Schema.TaggedError<InboxPairingNotFound>()(
   "InboxPairingNotFound",
   { id: Schema.String },
@@ -2728,12 +2738,16 @@ export const ChatModelRef = Schema.Struct({
 
 export interface ChatModelRef extends Schema.Schema.Type<typeof ChatModelRef> {}
 
-/** An available chat model from OpenCode's service, with its variants. */
+/** An available chat model from OpenCode's service, with its variants and OpenCode picker state. */
 export const ChatModelInfo = Schema.Struct({
   providerID: Schema.String,
+  providerName: Schema.String,
   id: Schema.String,
   name: Schema.String,
   variants: Schema.Array(Schema.String),
+  favorite: Schema.Boolean,
+  recent: Schema.Boolean,
+  preferredVariant: Schema.NullOr(Schema.String),
 });
 
 export interface ChatModelInfo extends Schema.Schema.Type<
@@ -2844,9 +2858,10 @@ export const ChatProject = Schema.Struct({
 
 export interface ChatProject extends Schema.Schema.Type<typeof ChatProject> {}
 
-/** One top-level OpenCode session (active or former), for the session switcher. */
+/** One OpenCode session (top-level or child subagent, active or former), for the session tree switcher. */
 export const ChatSessionSummary = Schema.Struct({
   id: Schema.String,
+  parentID: Schema.NullOr(Schema.String),
   title: Schema.String,
   agent: Schema.NullOr(Schema.String),
   directory: Schema.NullOr(Schema.String),
@@ -3068,6 +3083,94 @@ export class ChatGroup extends HttpApiGroup.make("chat")
       title: "Chat",
       description:
         "Talk to the general agent, an OpenCode session on the server's machine",
+    }),
+  ) {}
+
+/** A GitHub label on a tracked repository's issue. */
+export const TrackedIssueLabel = Schema.Struct({
+  name: Schema.String,
+  /** Six-character hex colour without `#`, as GitHub's GraphQL API returns it. */
+  color: Schema.String,
+});
+
+export interface TrackedIssueLabel extends Schema.Schema.Type<
+  typeof TrackedIssueLabel
+> {}
+
+/** An open coordinator task already linked to an issue. */
+export const TrackedIssueTask = Schema.Struct({
+  id: Schema.String,
+  state: TaskState,
+  title: Schema.String,
+});
+
+export interface TrackedIssueTask extends Schema.Schema.Type<
+  typeof TrackedIssueTask
+> {}
+
+/** An open GitHub issue in a tracked repository, cross-referenced against open coordinator tasks. */
+export const TrackedIssue = Schema.Struct({
+  repo: RepoName,
+  number: Schema.Int,
+  title: Schema.String,
+  url: Schema.String,
+  author: Schema.NullOr(Schema.String),
+  labels: Schema.Array(TrackedIssueLabel),
+  /** Last updated timestamp in milliseconds. */
+  updatedAt: Schema.Finite,
+  task: Schema.NullOr(TrackedIssueTask),
+});
+
+export interface TrackedIssue extends Schema.Schema.Type<typeof TrackedIssue> {}
+
+/** Request to hand an open GitHub issue to the general agent. */
+export const IssueLaunchInput = Schema.Struct({
+  repo: RepoName,
+  number: Schema.Int.check(Schema.isGreaterThan(0)),
+  title: Schema.NonEmptyString,
+  url: Schema.NonEmptyString,
+  ask: Schema.optionalKey(Schema.String),
+});
+
+export interface IssueLaunchInput extends Schema.Schema.Type<
+  typeof IssueLaunchInput
+> {}
+
+/** The task created for a launched issue and the coordinator session that received the prompt. */
+export const IssueLaunched = Schema.Struct({
+  task: Task,
+  sessionId: Schema.NullOr(Schema.String),
+});
+
+export interface IssueLaunched extends Schema.Schema.Type<
+  typeof IssueLaunched
+> {}
+
+export class IssuesGroup extends HttpApiGroup.make("issues")
+  .add(
+    /** Open GitHub issues across tracked repositories, or narrowed to `repo`, cached briefly unless `refresh=true`. */
+    HttpApiEndpoint.get("list", "/", {
+      query: {
+        repo: Schema.optional(Schema.String),
+        refresh: Schema.optional(Schema.Literals(["true", "false"])),
+      },
+      success: Schema.Array(TrackedIssue),
+      error: IssuesUnavailable,
+    }),
+    /** Create a task for an issue and prompt the general agent to work on it. */
+    HttpApiEndpoint.post("launch", "/launch", {
+      payload: IssueLaunchInput,
+      success: IssueLaunched,
+      error: ChatUnavailable,
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/issues")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Issues",
+      description:
+        "Open GitHub issues across tracked repositories, and handing one to the general agent",
     }),
   ) {}
 
@@ -3606,6 +3709,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(NotesGroup)
   .add(TasksGroup)
   .add(ChatGroup)
+  .add(IssuesGroup)
   .add(InboxGroup)
   .add(WikiGroup)
   .add(ProposalsGroup)

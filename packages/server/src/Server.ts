@@ -46,6 +46,7 @@ import { Chat } from "./Chat";
 import { Events } from "./Events";
 import { GitHubApp } from "./GitHubApp";
 import { Inbox } from "./Inbox";
+import { Issues } from "./Issues";
 import { Restart } from "./Restart";
 import * as RunStates from "./RunStates";
 import { Store, type NewRun, workerLiveMs } from "./Store";
@@ -3433,11 +3434,29 @@ const ChatHandlers = HttpApiBuilder.group(
         chat.renameSession(params.id, payload.title),
       archiveSession: ({ params }) => chat.archiveSession(params.id),
       models: () => chat.models,
-      send: ({ payload }) => chat.send(payload),
+      send: ({ payload }) => chat.send(payload).pipe(Effect.asVoid),
       setModel: ({ payload }) => chat.setModel(payload.model, payload.session),
       compact: ({ payload }) => chat.compact(payload.session),
       stop: ({ payload }) => chat.stop(payload.session),
       events: ({ query }) => Effect.succeed(chat.events(query.session)),
+    });
+  }),
+);
+
+/** Open GitHub issues across tracked repositories, and launching one in the general agent. */
+const IssuesHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "issues",
+  Effect.fn(function* (handlers) {
+    const issues = yield* Issues;
+
+    return handlers.handleAll({
+      list: ({ query }) =>
+        issues.list({
+          ...(query.repo !== undefined && { repo: query.repo }),
+          ...(query.refresh === "true" && { refresh: true }),
+        }),
+      launch: ({ payload }) => issues.launch(payload),
     });
   }),
 );
@@ -3847,6 +3866,7 @@ const apiRoutes = (
       NotesHandlers,
       TasksHandlers,
       ChatHandlers,
+      IssuesHandlers,
       InboxHandlers,
       WikiHandlers,
       ProposalsHandlers,
@@ -4543,6 +4563,7 @@ export const layer = (options: ServeOptions) =>
     pruneRuns,
     pullEvents,
   ).pipe(
+    Layer.provide(Issues.layer),
     Layer.provide([
       Tokens.layer,
       Triage.layer,

@@ -95,6 +95,8 @@ const tasksKey = ["tasks"];
 
 const chatKey = ["chat"];
 
+const issuesKey = ["issues"];
+
 const inboxPairingsKey = ["inbox-pairings"];
 
 const inboxThreadsKey = ["inbox-threads"];
@@ -1106,6 +1108,43 @@ export const stopChat = UpkeepApi.runtime.fn((session?: string) =>
     }),
   ).pipe(asDefects),
 );
+
+/** Open GitHub issues across tracked repositories, or narrowed to one repository. */
+export const trackedIssues = Atom.family((repo: string) =>
+  UpkeepApi.query("issues", "list", {
+    query: repo === "" ? {} : { repo },
+    reactivityKeys: [...issuesKey, ...tasksKey],
+  }),
+);
+
+/** Force a fresh read of open GitHub issues from GitHub, bypassing the 2-minute server cache. */
+export const refreshTrackedIssues = UpkeepApi.runtime.fn((repo: string) =>
+  UpkeepApi.use((client) =>
+    client.issues.list({
+      query:
+        repo === ""
+          ? { refresh: "true" as const }
+          : { repo, refresh: "true" as const },
+    }),
+  ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(issuesKey))),
+);
+
+/** Hand an open GitHub issue to the general agent: creates a task and prompts the coordinator. */
+export const launchIssue = UpkeepApi.runtime.fn(
+  (payload: Api.IssueLaunchInput) =>
+    UpkeepApi.use((client) => client.issues.launch({ payload })).pipe(
+      asDefects,
+      Effect.ensuring(
+        Reactivity.invalidate([...tasksKey, ...chatKey, ...issuesKey]),
+      ),
+    ),
+);
+
+/**
+ * Set to true when a command outside `upkeep-chat` (such as the quick search
+ * menu) asks to open the Issues picker sheet on the one-page app.
+ */
+export const issuesSheetRequest = Atom.make(false);
 
 /** Connected Plannotator Inboxes and their live connection states. */
 export const inboxPairings = UpkeepApi.query("inbox", "pairings", {

@@ -780,6 +780,20 @@ const actions = (
       : `https://github.com/${context.repo}`);
 
   return [
+    entry(
+      "actions",
+      {
+        value: "act:issues",
+        label: "Launch an issue",
+        icon: phWarningCircle,
+        description:
+          "Pick an open issue across tracked repositories for the general agent",
+        keywords: [
+          "issues, open issues, pick an issue, launch issue, work on issue, coordinator",
+        ],
+      },
+      kindWeight.actions * (context.page === chatHref ? aboutWeight : 1.2),
+    ),
     ...data.jobs.flatMap((job) => {
       const weight = weigh("jobs", { job: job.id }) * actionWeight;
 

@@ -11,6 +11,11 @@ import { fillWindow } from "@timmo001/groundwork-ui/fill.ts";
 import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import { GwDialog } from "@timmo001/groundwork-ui/gw-dialog.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
+import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
+import {
+  GwOptionList,
+  type OptionItem,
+} from "@timmo001/groundwork-ui/gw-option-list.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
@@ -35,29 +40,29 @@ import {
   phArrowsInLineVertical,
   phArrowSquareOut,
   phArrowUp,
-  phBell,
   phBrain,
   phCaretDown,
   phCaretRight,
   phCheck,
   phCheckCircle,
   phCopy,
+  phDotsThreeVertical,
   phFile,
   phFolder,
   phPaperclip,
   phPencilSimple,
   phPlus,
-  phRobot,
   phSidebar,
+  phStar,
   phStop,
-  phTray,
+  phWarningCircle,
   phWrench,
   phX,
   phXCircle,
 } from "./icons.ts";
 import { sessionLink } from "./sessions.ts";
 import { attentionCounts, failuresWaiting } from "./summary.ts";
-import { icon, shared, time, view, written } from "./ui.ts";
+import { ago, chosen, icon, shared, time, view, written } from "./ui.ts";
 import {
   agents,
   archiveChatSession,
@@ -72,6 +77,7 @@ import {
   compactChat,
   createChatSession,
   inboxPairings,
+  issuesSheetRequest,
   navigate,
   renameChatSession,
   repos,
@@ -82,7 +88,7 @@ import {
   taskHref,
   tasks,
 } from "./upkeep.ts";
-import type { RailSection } from "./upkeep-rail.ts";
+import { UpkeepIssues } from "./upkeep-issues.ts";
 import { inboxFor } from "./upkeep-tasks.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-badge.ts";
@@ -92,11 +98,14 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-dialog.ts";
 import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
+import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
+import "@timmo001/groundwork-ui/define/gw-option-list.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-sheet.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "./upkeep-catch-up.ts";
+import "./upkeep-issues.ts";
 import "./upkeep-rail.ts";
 import "./upkeep-tasks.ts";
 
@@ -415,10 +424,102 @@ const decodeIdDetail = Schema.decodeUnknownOption(
   Schema.Struct({ id: Schema.String }),
 );
 
+const decodeIssueLaunchedDetail = Schema.decodeUnknownOption(
+  Schema.Struct({
+    taskId: Schema.String,
+    sessionId: Schema.NullOr(Schema.String),
+  }),
+);
+
 const eventId = (event: Event) =>
   event instanceof CustomEvent
     ? Option.map(decodeIdDetail(event.detail), ({ id }) => id)
     : Option.none<string>();
+
+/**
+ * Build nested Groundwork `OptionItem` trees from flat session summaries,
+ * attaching child subagents recursively under their `parentID`. Coordinator
+ * roots appear under `"Coordinator"` first, then other roots under `"Sessions"`.
+ * Orphaned child sessions whose parent isn't in `sessions` appear cleanly at root.
+ */
+export const buildSessionTreeOptions = (
+  sessions: ReadonlyArray<Api.ChatSessionSummary>,
+): ReadonlyArray<OptionItem> => {
+  const byId = new Map(sessions.map((item) => [item.id, item]));
+  const childrenByParent = new Map<string, Array<Api.ChatSessionSummary>>();
+  const roots: Array<Api.ChatSessionSummary> = [];
+
+  for (const item of sessions) {
+    if (
+      item.parentID !== null &&
+      item.parentID !== item.id &&
+      byId.has(item.parentID)
+    ) {
+      const siblings = childrenByParent.get(item.parentID);
+
+      if (siblings === undefined) childrenByParent.set(item.parentID, [item]);
+      else siblings.push(item);
+    } else {
+      roots.push(item);
+    }
+  }
+
+  const orderedRoots = roots.toSorted(
+    (a, b) =>
+      Number(b.isCoordinator && !b.archived) -
+        Number(a.isCoordinator && !a.archived) || b.updatedAt - a.updatedAt,
+  );
+
+  const visited = new Set<string>();
+
+  const toOption = (
+    item: Api.ChatSessionSummary,
+    isRoot: boolean,
+  ): OptionItem => {
+    visited.add(item.id);
+
+    const role = item.isCoordinator ? "Coordinator" : item.agent;
+
+    const description = [
+      ...(role !== null && role !== "" ? [role] : []),
+      ...(item.project !== null && item.project !== "" ? [item.project] : []),
+      ...(item.updatedAt > 0 ? [ago(item.updatedAt)] : []),
+    ].join(" · ");
+
+    const rawChildren = (childrenByParent.get(item.id) ?? [])
+      .filter((child) => !visited.has(child.id))
+      .toSorted((a, b) => b.updatedAt - a.updatedAt);
+
+    const children = rawChildren.map((child) => toOption(child, false));
+
+    const chip = item.working
+      ? { chip: "working", chipTone: "info" as const }
+      : item.archived
+        ? { chip: "archived", chipTone: "neutral" as const }
+        : {};
+
+    return {
+      value: item.id,
+      label: item.title,
+      ...(description !== "" && { description }),
+      ...(isRoot && { group: item.isCoordinator ? "Coordinator" : "Sessions" }),
+      keywords: [
+        item.id,
+        ...(item.agent !== null ? [item.agent] : []),
+        ...(item.project !== null ? [item.project] : []),
+        ...(item.directory !== null ? [item.directory] : []),
+      ],
+      ...chip,
+      ...(children.length > 0 && { children }),
+    };
+  };
+
+  return orderedRoots
+    .values()
+    .filter((root) => !visited.has(root.id))
+    .map((root) => toOption(root, true))
+    .toArray();
+};
 
 const readFileAsDataUrl = (file: File) =>
   new Promise<string>((resolve, reject) => {
@@ -433,15 +534,6 @@ const readFileAsDataUrl = (file: File) =>
     );
     reader.readAsDataURL(file);
   });
-
-const phoneSections: ReadonlyArray<{
-  readonly value: Exclude<RailSection, "all">;
-  readonly label: string;
-}> = [
-  { value: "status", label: "Upkeep" },
-  { value: "tasks", label: "Tasks" },
-  { value: "inbox", label: "Inbox" },
-];
 
 export class UpkeepChat extends LitElement {
   static override properties = {
@@ -472,33 +564,9 @@ export class UpkeepChat extends LitElement {
         display: none;
       }
 
-      .rail-toggle {
-        display: none;
-      }
-
-      .phone-pills {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.25rem;
-      }
-
-      .phone-overview-btn {
-        display: none;
-      }
-
-      /* Phone upright: keep the session title readable with compact icon/overview actions */
+      /* Phone upright: tighten bar padding while keeping every action reachable */
       @media (max-width: 44rem) {
-        .phone-pills {
-          display: none;
-        }
-
-        .phone-overview-btn {
-          display: inline-flex;
-        }
-
-        .open-external-btn,
-        .session-project-chip,
-        .rename-btn {
+        .session-project-chip {
           display: none;
         }
 
@@ -526,14 +594,6 @@ export class UpkeepChat extends LitElement {
             --gw-color-surface-lower,
             var(--gw-color-surface-default)
           );
-        }
-
-        .rail-toggle {
-          display: inline-flex;
-        }
-
-        .phone-pills {
-          display: none;
         }
       }
 
@@ -602,82 +662,35 @@ export class UpkeepChat extends LitElement {
         color: var(--gw-color-text-secondary);
       }
 
-      /* Session switcher & new-session popovers */
+      /* Session switcher, model picker & new-session popovers */
       gw-popover.wide-popover {
-        --gw-popover-width: min(26rem, 92vw);
+        --gw-popover-width: min(29rem, 92vw);
       }
 
-      .session-popover {
+      .picker-list {
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-control);
+        background: var(--gw-color-surface-default);
+        overflow: hidden;
+      }
+
+      .picker-list gw-option-list {
+        --gw-option-list-height: min(21rem, 52dvh);
+      }
+
+      .session-filters {
         display: flex;
         flex-direction: column;
         gap: var(--gw-space-2);
-        inline-size: 100%;
-        min-inline-size: 0;
+        padding: var(--gw-space-2) var(--gw-space-3);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
       .project-chips {
         display: flex;
         flex-wrap: wrap;
         gap: var(--gw-space-1);
-      }
-
-      .session-list {
-        display: flex;
-        flex-direction: column;
-        gap: var(--gw-space-0-5);
-        max-block-size: 20rem;
-        overflow-y: auto;
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-
-      .session-row {
-        display: grid;
-        grid-template-columns: auto minmax(0, 1fr) auto;
-        align-items: center;
-        gap: var(--gw-space-2);
-        padding: var(--gw-space-1) var(--gw-space-2);
-        border-radius: var(--gw-radius-control);
-        transition: background var(--gw-motion-instant) var(--gw-motion-easing);
-      }
-
-      .session-row:hover,
-      .session-row.current {
-        background: var(--gw-color-fill-neutral-resting);
-      }
-
-      .session-row-btn {
-        display: flex;
-        flex-direction: column;
-        gap: 0.125rem;
-        min-inline-size: 0;
-        padding: 0;
-        border: 0;
-        background: transparent;
-        color: inherit;
-        font: inherit;
-        text-align: start;
-        cursor: pointer;
-      }
-
-      .session-row-name {
-        font-size: var(--gw-font-size-s);
-        font-weight: var(--gw-font-weight-strong);
-        color: var(--gw-color-text-strong);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .session-row-meta {
-        display: flex;
-        align-items: center;
-        gap: 0.35rem;
-        font-size: var(--gw-font-size-xs);
-        color: var(--gw-color-text-secondary);
-        overflow: hidden;
-        white-space: nowrap;
       }
 
       .new-session-form {
@@ -1332,56 +1345,21 @@ export class UpkeepChat extends LitElement {
       .model-picker {
         display: flex;
         flex-direction: column;
-        gap: var(--gw-space-2);
+        gap: var(--gw-space-3);
         inline-size: 100%;
         min-inline-size: 0;
       }
 
-      .model-list {
+      .variant-section {
         display: flex;
         flex-direction: column;
-        gap: var(--gw-space-0-5);
-        max-block-size: 16rem;
-        overflow-y: auto;
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-
-      .model-option {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--gw-space-2);
-        inline-size: 100%;
-        padding: var(--gw-space-1) var(--gw-space-2);
-        border: 0;
-        border-radius: var(--gw-radius-control);
-        background: transparent;
-        color: var(--gw-color-text-primary);
-        font: inherit;
-        font-size: var(--gw-font-size-s);
-        cursor: pointer;
-        text-align: start;
-      }
-
-      .model-option:hover,
-      .model-option.selected {
-        background: var(--gw-color-fill-neutral-resting);
-      }
-
-      .model-option .provider {
-        font-size: var(--gw-font-size-xs);
-        color: var(--gw-color-text-secondary);
-      }
-
-      .variant-row {
-        display: flex;
-        flex-wrap: wrap;
         gap: var(--gw-space-1);
-        padding-block-start: var(--gw-space-2);
-        border-block-start: var(--gw-border-width) solid
-          var(--gw-color-border-quiet);
+      }
+
+      .variant-label {
+        font-size: var(--gw-font-size-xs);
+        font-weight: var(--gw-font-weight-strong);
+        color: var(--gw-color-text-secondary);
       }
 
       .hidden-file-input {
@@ -1393,16 +1371,16 @@ export class UpkeepChat extends LitElement {
         --gw-sheet-width: min(38rem, 100vw);
       }
 
+      gw-sheet.issues {
+        --gw-sheet-width: min(44rem, 100vw);
+      }
+
       gw-sheet.catch-up {
         --gw-sheet-width: min(52rem, 100vw);
       }
 
-      gw-sheet.phone-rail {
-        --gw-sheet-width: min(26rem, 100vw);
-      }
-
-      .phone-sheet-tabs {
-        margin-block-end: var(--gw-space-3);
+      gw-sheet.rail-drawer {
+        --gw-sheet-width: min(23rem, 92vw);
       }
 
       gw-dialog.lightbox {
@@ -1465,8 +1443,6 @@ export class UpkeepChat extends LitElement {
   /** Filters inside the session switcher popover. */
   #sessionProject = "";
 
-  #sessionSearch = "";
-
   #showArchived = false;
 
   /** New session popover state. */
@@ -1493,16 +1469,14 @@ export class UpkeepChat extends LitElement {
     this,
     () =>
       chatSessions(
-        chatSessionsKey(
-          this.#sessionProject,
-          this.#showArchived,
-          this.#sessionSearch,
-        ),
+        chatSessionsKey(this.#sessionProject, this.#showArchived, ""),
       ),
     always,
   );
 
   readonly #models = new AtomController(this, () => chatModels, always);
+
+  readonly #issuesSheetReq = new AtomController(this, () => issuesSheetRequest);
 
   readonly #repos = new AtomController(this, () => repos, always);
 
@@ -1557,8 +1531,10 @@ export class UpkeepChat extends LitElement {
   /** Desktop rail collapsed state, remembered in localStorage. */
   #railCollapsed = localStorage.getItem(railKey) === "1";
 
-  /** Active tab inside the phone rail sheet. */
-  #phoneTab: Exclude<RailSection, "all"> = "status";
+  /** Tracks whether the viewport shows the inline right rail (>= 68rem) or the side drawer. */
+  readonly #wideQuery = window.matchMedia("(min-width: 68rem)");
+
+  #isWide = this.#wideQuery.matches;
 
   /** Pending user message while waiting for server confirmation. */
   #pending: PendingMessage | null = null;
@@ -1577,9 +1553,6 @@ export class UpkeepChat extends LitElement {
 
   readonly #expandedUser = new Set<string>();
 
-  /** Model filter string inside the model picker popover. */
-  #modelSearch = "";
-
   /** Currently displayed task ID in the task sheet. */
   #openTask = "";
 
@@ -1596,13 +1569,21 @@ export class UpkeepChat extends LitElement {
 
   #taskSheet: GwSheet | undefined;
 
+  #issuesSheet: GwSheet | undefined;
+
+  #issuesPanel: UpkeepIssues | undefined;
+
   #catchUpSheet: GwSheet | undefined;
 
-  #phoneRailSheet: GwSheet | undefined;
+  #railDrawer: GwSheet | undefined;
 
   #modelPopover: GwPopover | undefined;
 
+  #modelList: GwOptionList | undefined;
+
   #sessionsPopover: GwPopover | undefined;
+
+  #sessionsList: GwOptionList | undefined;
 
   #newSessionPopover: GwPopover | undefined;
 
@@ -1632,8 +1613,18 @@ export class UpkeepChat extends LitElement {
     el.style.height = `${Math.min(el.scrollHeight, 224)}px`;
   }
 
+  readonly #onWideChange = (event: MediaQueryListEvent) => {
+    this.#isWide = event.matches;
+
+    if (this.#isWide) this.#railDrawer?.close();
+
+    this.requestUpdate();
+  };
+
   override connectedCallback() {
     super.connectedCallback();
+    this.#isWide = this.#wideQuery.matches;
+    this.#wideQuery.addEventListener("change", this.#onWideChange);
     this.#stopFilling = fillWindow(this);
     this.#ticker = window.setInterval(() => {
       if (
@@ -1646,6 +1637,7 @@ export class UpkeepChat extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.#wideQuery.removeEventListener("change", this.#onWideChange);
     this.#stopFilling?.();
     this.#grown.disconnect();
     this.#observed = undefined;
@@ -1662,6 +1654,40 @@ export class UpkeepChat extends LitElement {
     this.#openTask = id;
     this.requestUpdate();
     void this.updateComplete.then(() => this.#taskSheet?.show());
+  }
+
+  #openIssuesSheet() {
+    this.#railDrawer?.close();
+    this.#issuesSheet?.show();
+    void this.updateComplete.then(() => {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          this.#issuesPanel?.reset();
+        });
+      });
+    });
+  }
+
+  /**
+   * Open a popover holding a `gw-option-list`, then call `reset()` after the
+   * popover's async toggle focus and layout settle so the active option is
+   * focused, highlighted, ticked and scrolled into view.
+   */
+  #openListPopover(
+    popover: GwPopover | undefined,
+    anchor: EventTarget | null,
+    getList: () => GwOptionList | undefined,
+  ) {
+    if (popover === undefined) return;
+
+    popover.show(anchor instanceof Element ? anchor : undefined);
+    void this.updateComplete.then(() => {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          getList()?.reset();
+        });
+      });
+    });
   }
 
   #keepPinned() {
@@ -1710,17 +1736,59 @@ export class UpkeepChat extends LitElement {
     this.requestUpdate();
   }
 
-  #toggleRail() {
-    this.#railCollapsed = !this.#railCollapsed;
-    localStorage.setItem(railKey, this.#railCollapsed ? "1" : "0");
-    this.requestUpdate();
+  #toggleRailOrDrawer() {
+    if (this.#isWide) {
+      this.#railCollapsed = !this.#railCollapsed;
+      localStorage.setItem(railKey, this.#railCollapsed ? "1" : "0");
+      this.requestUpdate();
+    } else {
+      this.#railDrawer?.toggle();
+    }
   }
 
-  #openPhoneSheet(tab: Exclude<RailSection, "all">) {
-    this.#phoneTab = tab;
-    this.requestUpdate();
-    void this.updateComplete.then(() => this.#phoneRailSheet?.show());
+  #drawerBadgeCount() {
+    const needsCount =
+      (AsyncResult.isSuccess(this.#attention.value)
+        ? attentionCounts(this.#attention.value.value).needsYou
+        : 0) +
+      (AsyncResult.isSuccess(this.#status.value)
+        ? failuresWaiting(this.#status.value.value)
+        : 0);
+
+    const openTaskCount = AsyncResult.isSuccess(this.#openTasks.value)
+      ? this.#openTasks.value.value.length
+      : 0;
+
+    return needsCount + openTaskCount;
   }
+
+  #handleRailOpenTask = (event: Event) => {
+    const id = eventId(event);
+
+    if (Option.isSome(id)) {
+      this.#railDrawer?.close();
+      this.#openTaskSheet(id.value);
+    }
+  };
+
+  #handleRailSelectSession = (event: Event) => {
+    const id = eventId(event);
+
+    if (Option.isSome(id)) {
+      this.#taskSheet?.close();
+      this.#railDrawer?.close();
+      this.#selectSession(id.value);
+    }
+  };
+
+  #handleRailOpenCatchUp = () => {
+    this.#railDrawer?.close();
+    this.#catchUpSheet?.show();
+  };
+
+  #handleRailOpenIssues = () => {
+    this.#openIssuesSheet();
+  };
 
   /** Where a task or thread ID mentioned in a reply leads. */
   #linker(): Linker {
@@ -2068,6 +2136,11 @@ export class UpkeepChat extends LitElement {
     if (changed.has("taskId") && this.taskId !== "") {
       this.#openTask = this.taskId;
       void this.updateComplete.then(() => this.#taskSheet?.show());
+    }
+
+    if (this.#issuesSheetReq.value) {
+      registry.set(issuesSheetRequest, false);
+      void this.updateComplete.then(() => this.#openIssuesSheet());
     }
 
     if (
@@ -2439,6 +2512,15 @@ export class UpkeepChat extends LitElement {
             files, or pick a prompt below.
           </p>
           <div class="starters">
+            <gw-button
+              size="small"
+              appearance="outlined"
+              variant="brand"
+              icon=${phWarningCircle}
+              @click=${() => this.#openIssuesSheet()}
+            >
+              Launch an issue…
+            </gw-button>
             ${starterPrompts.map(
               (starter) =>
                 html`<gw-button
@@ -2545,19 +2627,36 @@ export class UpkeepChat extends LitElement {
   #renderModelPopover(state: ChatView) {
     const active = state.chat?.session?.model;
 
+    const activeKey =
+      active === undefined ? "" : `${active.providerID}/${active.id}`;
+
     const list = AsyncResult.isSuccess(this.#models.value)
       ? this.#models.value.value
       : [];
 
-    const query = this.#modelSearch.trim().toLowerCase();
+    const options: ReadonlyArray<OptionItem> = list.map((model) => {
+      const group = model.favorite
+        ? "Favorites"
+        : model.recent
+          ? "Recent"
+          : model.providerName;
 
-    const filtered = list.filter(
-      (model) =>
-        query === "" ||
-        model.name.toLowerCase().includes(query) ||
-        model.id.toLowerCase().includes(query) ||
-        model.providerID.toLowerCase().includes(query),
-    );
+      const description =
+        model.favorite || model.recent ? model.providerName : model.id;
+
+      return {
+        value: `${model.providerID}/${model.id}`,
+        label: model.name,
+        description,
+        group,
+        keywords: [model.id, model.providerID, model.providerName],
+        ...(model.favorite && { icon: phStar }),
+        ...(model.preferredVariant !== null && {
+          chip: model.preferredVariant,
+          chipTone: "neutral" as const,
+        }),
+      };
+    });
 
     const currentInfo =
       active === undefined
@@ -2576,98 +2675,92 @@ export class UpkeepChat extends LitElement {
       })}
     >
       <div class="model-picker">
-        <gw-input
-          label="Search models"
-          label-hidden
-          placeholder="Filter models…"
-          .value=${this.#modelSearch}
-          @input=${(event: Event) => {
-            const target = event.currentTarget;
+        <div class="picker-list">
+          <gw-option-list
+            search
+            label="Models"
+            placeholder="Search models…"
+            no-match-label="No matching models"
+            .value=${activeKey}
+            .options=${options}
+            ${ref((element) => {
+              this.#modelList =
+                element instanceof GwOptionList ? element : undefined;
+            })}
+            @pick=${(event: Event) => {
+              if (AsyncResult.isWaiting(this.#switchingModel.value)) return;
 
-            this.#modelSearch = target instanceof GwInput ? target.value : "";
-            this.requestUpdate();
-          }}
-        ></gw-input>
-        ${
-          filtered.length === 0
-            ? html`<p class="muted">No models available.</p>`
-            : html`<ul class="model-list">
-                ${filtered.map((model) => {
-                  const isCurrent =
-                    active?.providerID === model.providerID &&
-                    active.id === model.id;
+              const picked = chosen(event);
 
-                  return html`<li>
-                    <button
-                      type="button"
-                      class="model-option ${isCurrent ? "selected" : ""}"
-                      ?disabled=${AsyncResult.isWaiting(
-                        this.#switchingModel.value,
-                      )}
-                      @click=${() => {
-                        const nextVariant =
-                          active?.variant !== undefined &&
-                          model.variants.includes(active.variant)
-                            ? active.variant
-                            : model.variants[0];
+              const model = list.find(
+                (entry) => `${entry.providerID}/${entry.id}` === picked,
+              );
 
-                        const targetSession = this.#activeSessionId(state);
+              if (model === undefined) return;
 
-                        registry.set(setChatModel, {
-                          ...(targetSession !== undefined && {
-                            session: targetSession,
-                          }),
-                          model: {
-                            providerID: model.providerID,
-                            id: model.id,
-                            ...(nextVariant !== undefined && {
-                              variant: nextVariant,
-                            }),
-                          },
-                        });
+              const nextVariant =
+                model.preferredVariant !== null &&
+                model.variants.includes(model.preferredVariant)
+                  ? model.preferredVariant
+                  : active?.variant !== undefined &&
+                      model.variants.includes(active.variant)
+                    ? active.variant
+                    : model.variants[0];
 
-                        if (model.variants.length === 0)
-                          this.#modelPopover?.close();
-                      }}
-                    >
-                      <span>${model.name}</span>
-                      <span class="provider">${model.providerID}</span>
-                    </button>
-                  </li>`;
-                })}
-              </ul>`
-        }
+              const targetSession = this.#activeSessionId(state);
+
+              registry.set(setChatModel, {
+                ...(targetSession !== undefined && {
+                  session: targetSession,
+                }),
+                model: {
+                  providerID: model.providerID,
+                  id: model.id,
+                  ...(nextVariant !== undefined && { variant: nextVariant }),
+                },
+              });
+
+              if (model.variants.length === 0) this.#modelPopover?.close();
+            }}
+          ></gw-option-list>
+        </div>
         ${
           active !== undefined && variants.length > 0
-            ? html`<div class="variant-row" aria-label="Reasoning variant">
-                ${variants.map((variant) => {
-                  const selected = active.variant === variant;
+            ? html`<div class="variant-section">
+                <span class="variant-label">Reasoning</span>
+                <gw-segmented
+                  size="small"
+                  label="Reasoning variant"
+                  overflow
+                  .options=${variants.map((variant) => ({
+                    value: variant,
+                    label: variant,
+                  }))}
+                  .value=${active.variant ?? variants[0] ?? ""}
+                  @change=${(event: Event) => {
+                    const target = event.currentTarget;
 
-                  return html`<gw-button
-                    size="xs"
-                    appearance=${selected ? "accent" : "outlined"}
-                    variant=${selected ? "brand" : "neutral"}
-                    toggle
-                    ?pressed=${selected}
-                    @click=${() => {
-                      const targetSession = this.#activeSessionId(state);
+                    if (
+                      !(target instanceof GwSegmented) ||
+                      !variants.includes(target.value)
+                    )
+                      return;
 
-                      registry.set(setChatModel, {
-                        ...(targetSession !== undefined && {
-                          session: targetSession,
-                        }),
-                        model: {
-                          providerID: active.providerID,
-                          id: active.id,
-                          variant,
-                        },
-                      });
-                      this.#modelPopover?.close();
-                    }}
-                  >
-                    ${variant}
-                  </gw-button>`;
-                })}
+                    const targetSession = this.#activeSessionId(state);
+
+                    registry.set(setChatModel, {
+                      ...(targetSession !== undefined && {
+                        session: targetSession,
+                      }),
+                      model: {
+                        providerID: active.providerID,
+                        id: active.id,
+                        variant: target.value,
+                      },
+                    });
+                    this.#modelPopover?.close();
+                  }}
+                ></gw-segmented>
               </div>`
             : nothing
         }
@@ -2833,10 +2926,10 @@ export class UpkeepChat extends LitElement {
             ?disabled=${unavailable}
             title="Switch model or reasoning variant"
             @click=${(event: Event) =>
-              this.#modelPopover?.show(
-                event.currentTarget instanceof Element
-                  ? event.currentTarget
-                  : undefined,
+              this.#openListPopover(
+                this.#modelPopover,
+                event.currentTarget,
+                () => this.#modelList,
               )}
           >
             <span class="model-label">${this.#activeModelLabel(state)}</span>
@@ -2933,196 +3026,160 @@ export class UpkeepChat extends LitElement {
     </div>`;
   }
 
-  #phoneBadgeCounts() {
-    const needsCount =
-      (AsyncResult.isSuccess(this.#attention.value)
-        ? attentionCounts(this.#attention.value.value).needsYou
-        : 0) +
-      (AsyncResult.isSuccess(this.#status.value)
-        ? failuresWaiting(this.#status.value.value)
-        : 0);
+  #sessionMenuItems(
+    session: NonNullable<Api.Chat["session"]>,
+  ): ReadonlyArray<MenuItem> {
+    return [
+      {
+        value: "rename",
+        label: "Rename session",
+        description: "Change this session's display title",
+        icon: phPencilSimple,
+      },
+      {
+        value: "open",
+        label: "Open in OpenCode",
+        description: "Open the session in OpenCode / Herdr",
+        icon: phArrowSquareOut,
+      },
+      ...(session.archived
+        ? []
+        : [
+            {
+              value: "archive",
+              label: "Archive session",
+              description: "Move out of the active session list",
+              icon: phArchive,
+              separator: true,
+            },
+          ]),
+    ];
+  }
 
-    const openTaskCount = AsyncResult.isSuccess(this.#openTasks.value)
-      ? this.#openTasks.value.value.length
-      : 0;
+  #archiveSession(id: string) {
+    registry.set(archiveChatSession, id);
 
-    const pairingCount = AsyncResult.isSuccess(this.#pairings.value)
-      ? this.#pairings.value.value.filter((p) => p.state === "online").length
-      : 0;
-
-    return { needsCount, openTaskCount, pairingCount };
+    if (id === this.#sessionId) {
+      this.#sessionId = "";
+      localStorage.removeItem(sessionKey);
+    }
   }
 
   #renderSessionsPopover(state: ChatView) {
-    const activeId = state.chat?.session?.id ?? "";
+    const session = state.chat?.session ?? null;
+    const activeId = session?.id ?? "";
     const projects = state.chat?.projects ?? [];
 
-    const hasFilters =
-      this.#sessionProject !== "" ||
-      this.#showArchived ||
-      this.#sessionSearch.trim() !== "";
+    const hasFilters = this.#sessionProject !== "" || this.#showArchived;
 
     const list =
       hasFilters && AsyncResult.isSuccess(this.#filteredSessions.value)
         ? this.#filteredSessions.value.value
         : (state.chat?.sessions ?? []);
 
+    const options = buildSessionTreeOptions(list);
+
     return html`<gw-popover
       class="wide-popover"
-      heading="Sessions"
+      heading="Sessions & subagents"
       ${ref((element) => {
         this.#sessionsPopover =
           element instanceof GwPopover ? element : undefined;
       })}
     >
-      <div class="session-popover">
-        <gw-input
-          label="Search sessions"
-          label-hidden
-          placeholder="Search sessions by title…"
-          .value=${this.#sessionSearch}
-          @input=${(event: Event) => {
-            const target = event.currentTarget;
+      <div class="picker-list">
+        <gw-option-list
+          search
+          label="Sessions and subagents"
+          placeholder="Search sessions & subagents…"
+          no-match-label="No matching sessions"
+          .value=${activeId}
+          .options=${options}
+          ${ref((element) => {
+            this.#sessionsList =
+              element instanceof GwOptionList ? element : undefined;
+          })}
+          @pick=${(event: Event) => {
+            const id = chosen(event);
 
-            this.#sessionSearch = target instanceof GwInput ? target.value : "";
-            this.requestUpdate();
+            if (id !== "") this.#selectSession(id);
           }}
-        ></gw-input>
-        ${
-          projects.length === 0
-            ? nothing
-            : html`<div class="project-chips" aria-label="Filter by project">
-                <gw-button
-                  size="xs"
-                  appearance=${this.#sessionProject === "" ? "accent" : "outlined"}
-                  variant=${this.#sessionProject === "" ? "brand" : "neutral"}
-                  toggle
-                  ?pressed=${this.#sessionProject === ""}
-                  @click=${() => {
-                    this.#sessionProject = "";
-                    this.requestUpdate();
-                  }}
-                >
-                  All
-                </gw-button>
-                ${projects.slice(0, 8).map((project) => {
-                  const selected = this.#sessionProject === project.id;
-
-                  return html`<gw-button
-                    size="xs"
-                    appearance=${selected ? "accent" : "outlined"}
-                    variant=${selected ? "brand" : "neutral"}
-                    toggle
-                    ?pressed=${selected}
-                    title=${project.directory}
-                    @click=${() => {
-                      this.#sessionProject = selected ? "" : project.id;
-                      this.requestUpdate();
-                    }}
+        >
+          <div slot="filters" class="session-filters">
+            ${
+              projects.length === 0
+                ? nothing
+                : html`<div
+                    class="project-chips"
+                    aria-label="Filter by project"
                   >
-                    ${project.name}
-                  </gw-button>`;
-                })}
-              </div>`
-        }
-        <gw-checkbox
-          label="Include archived / former sessions"
-          ?checked=${this.#showArchived}
-          @change=${(event: Event) => {
-            const target = event.currentTarget;
-
-            this.#showArchived =
-              target instanceof GwCheckbox ? target.checked : false;
-            this.requestUpdate();
-          }}
-        ></gw-checkbox>
-        ${
-          list.length === 0
-            ? html`<p class="muted">No matching sessions.</p>`
-            : html`<ul class="session-list">
-                ${list.map(
-                  (item) =>
-                    html`<li
-                      class="session-row ${item.id === activeId ? "current" : ""}"
-                    >
-                      <span>
-                        ${
-                          item.working
-                            ? html`<gw-spinner
-                                size="xs"
-                                label="Working"
-                              ></gw-spinner>`
-                            : item.isCoordinator
-                              ? html`<gw-dot
-                                  tone="accent"
-                                  label="Coordinator"
-                                ></gw-dot>`
-                              : html`<gw-dot
-                                  tone="neutral"
-                                  label="Session"
-                                ></gw-dot>`
-                        }
-                      </span>
-                      <button
-                        type="button"
-                        class="session-row-btn"
-                        @click=${() => this.#selectSession(item.id)}
-                      >
-                        <span class="session-row-name" title=${item.title}
-                          >${item.title}</span
-                        >
-                        <span class="session-row-meta">
-                          ${
-                            item.isCoordinator
-                              ? html`<span>Coordinator</span>`
-                              : item.agent === null
-                                ? nothing
-                                : html`<span>${item.agent}</span>`
-                          }
-                          ${
-                            item.project === null
-                              ? nothing
-                              : html`<span>·</span><span>${item.project}</span>`
-                          }
-                          ${
-                            item.archived
-                              ? html`<span>·</span><span>Archived</span>`
-                              : nothing
-                          }
-                          ${
-                            item.updatedAt > 0
-                              ? html`<span>·</span>${time(item.updatedAt)}`
-                              : nothing
-                          }
-                        </span>
-                      </button>
-                      ${
-                        item.archived
-                          ? nothing
-                          : html`<gw-button
-                              size="xs"
-                              appearance="plain"
-                              variant="neutral"
-                              labels="hide"
-                              label="Archive session"
-                              icon=${phArchive}
-                              title="Archive session"
-                              @click=${() => {
-                                registry.set(archiveChatSession, item.id);
-
-                                if (item.id === this.#sessionId) {
-                                  this.#sessionId = "";
-                                  localStorage.removeItem(sessionKey);
-                                }
-                              }}
-                              >Archive</gw-button
-                            >`
+                    <gw-button
+                      size="xs"
+                      appearance=${
+                        this.#sessionProject === "" ? "accent" : "outlined"
                       }
-                    </li>`,
-                )}
-              </ul>`
-        }
+                      variant=${
+                        this.#sessionProject === "" ? "brand" : "neutral"
+                      }
+                      toggle
+                      ?pressed=${this.#sessionProject === ""}
+                      @click=${() => {
+                        this.#sessionProject = "";
+                        this.requestUpdate();
+                      }}
+                    >
+                      All
+                    </gw-button>
+                    ${projects.slice(0, 8).map((project) => {
+                      const selected = this.#sessionProject === project.id;
+
+                      return html`<gw-button
+                        size="xs"
+                        appearance=${selected ? "accent" : "outlined"}
+                        variant=${selected ? "brand" : "neutral"}
+                        toggle
+                        ?pressed=${selected}
+                        title=${project.directory}
+                        @click=${() => {
+                          this.#sessionProject = selected ? "" : project.id;
+                          this.requestUpdate();
+                        }}
+                      >
+                        ${project.name}
+                      </gw-button>`;
+                    })}
+                  </div>`
+            }
+            <gw-checkbox
+              label="Include archived / former sessions"
+              ?checked=${this.#showArchived}
+              @change=${(event: Event) => {
+                const target = event.currentTarget;
+
+                this.#showArchived =
+                  target instanceof GwCheckbox ? target.checked : false;
+                this.requestUpdate();
+              }}
+            ></gw-checkbox>
+          </div>
+        </gw-option-list>
       </div>
+      ${
+        session !== null && !session.archived
+          ? html`<gw-button
+              slot="actions"
+              size="small"
+              appearance="plain"
+              variant="neutral"
+              icon=${phArchive}
+              @click=${() => {
+                this.#archiveSession(session.id);
+                this.#sessionsPopover?.close();
+              }}
+              >Archive current</gw-button
+            >`
+          : nothing
+      }
     </gw-popover>`;
   }
 
@@ -3361,33 +3418,22 @@ export class UpkeepChat extends LitElement {
   #render(state: ChatView) {
     const session = state.chat?.session ?? null;
     const sendFailed = this.#sending.value;
+    const drawerCount = this.#drawerBadgeCount();
 
-    const { needsCount, openTaskCount, pairingCount } =
-      this.#phoneBadgeCounts();
+    const drawerLabel = this.#isWide
+      ? this.#railCollapsed
+        ? "Show side panel"
+        : "Hide side panel"
+      : drawerCount > 0
+        ? `Open side panel (${drawerCount})`
+        : "Open side panel";
 
     return html`<div
         class="shell ${this.#railCollapsed ? "" : "rail-open"}"
-        @open-task=${(event: Event) => {
-          const id = eventId(event);
-
-          if (Option.isSome(id)) {
-            this.#phoneRailSheet?.close();
-            this.#openTaskSheet(id.value);
-          }
-        }}
-        @select-session=${(event: Event) => {
-          const id = eventId(event);
-
-          if (Option.isSome(id)) {
-            this.#taskSheet?.close();
-            this.#phoneRailSheet?.close();
-            this.#selectSession(id.value);
-          }
-        }}
-        @open-catch-up=${() => {
-          this.#phoneRailSheet?.close();
-          this.#catchUpSheet?.show();
-        }}
+        @open-task=${this.#handleRailOpenTask}
+        @select-session=${this.#handleRailSelectSession}
+        @open-catch-up=${this.#handleRailOpenCatchUp}
+        @open-issues=${this.#handleRailOpenIssues}
       >
         <section class="conversation" @click=${this.#onConversationClick}>
           <header class="chat-bar">
@@ -3395,12 +3441,12 @@ export class UpkeepChat extends LitElement {
               <button
                 type="button"
                 class="session-switcher"
-                title="Switch session or browse project history"
+                title="Switch session or subagent, or browse project history"
                 @click=${(event: Event) =>
-                  this.#sessionsPopover?.show(
-                    event.currentTarget instanceof Element
-                      ? event.currentTarget
-                      : undefined,
+                  this.#openListPopover(
+                    this.#sessionsPopover,
+                    event.currentTarget,
+                    () => this.#sessionsList,
                   )}
               >
                 <span class="session-switcher-title"
@@ -3425,36 +3471,27 @@ export class UpkeepChat extends LitElement {
                 }
                 ${icon(phCaretDown)}
               </button>
-              ${
-                session === null
-                  ? nothing
-                  : html`<gw-button
-                      class="rename-btn"
-                      size="xs"
-                      appearance="plain"
-                      variant="neutral"
-                      labels="hide"
-                      label="Rename session"
-                      icon=${phPencilSimple}
-                      title="Rename this session"
-                      @click=${(event: Event) => {
-                        this.#renameDraft = session.title;
-                        this.requestUpdate();
-                        this.#renamePopover?.show(
-                          event.currentTarget instanceof Element
-                            ? event.currentTarget
-                            : undefined,
-                        );
-                      }}
-                      >Rename</gw-button
-                    >`
-              }
             </div>
             <div class="bar-actions">
               <gw-button
                 size="small"
                 appearance="plain"
                 variant="neutral"
+                labels="auto"
+                labels-below="44rem"
+                label="Issues"
+                icon=${phWarningCircle}
+                title="Pick an open issue across tracked repositories for the general agent"
+                @click=${() => this.#openIssuesSheet()}
+                >Issues</gw-button
+              >
+              <gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                labels="auto"
+                labels-below="44rem"
+                label="New session"
                 icon=${phPlus}
                 title="Start a new project or coordinator session"
                 @click=${(event: Event) => {
@@ -3469,86 +3506,59 @@ export class UpkeepChat extends LitElement {
                 }}
                 >New</gw-button
               >
-              <gw-button
-                class="phone-overview-btn"
-                size="small"
-                appearance="plain"
-                variant="neutral"
-                icon=${phSidebar}
-                @click=${() => this.#openPhoneSheet("status")}
-                >Overview${
-                  needsCount + openTaskCount > 0
-                    ? ` (${needsCount + openTaskCount})`
-                    : ""
-                }</gw-button
-              >
-              <div class="phone-pills">
-                <gw-button
-                  size="small"
-                  appearance="plain"
-                  variant="neutral"
-                  icon=${phBell}
-                  @click=${() => this.#openPhoneSheet("status")}
-                  >Status${needsCount > 0 ? ` (${needsCount})` : ""}</gw-button
-                >
-                <gw-button
-                  size="small"
-                  appearance="plain"
-                  variant="neutral"
-                  icon=${phRobot}
-                  @click=${() => this.#openPhoneSheet("tasks")}
-                  >Tasks${
-                    openTaskCount > 0 ? ` (${openTaskCount})` : ""
-                  }</gw-button
-                >
-                <gw-button
-                  size="small"
-                  appearance="plain"
-                  variant="neutral"
-                  icon=${phTray}
-                  @click=${() => this.#openPhoneSheet("inbox")}
-                  >Inbox${
-                    pairingCount > 0 ? ` (${pairingCount})` : ""
-                  }</gw-button
-                >
-              </div>
               ${
                 session === null
                   ? nothing
-                  : html`<gw-button
-                      class="open-external-btn"
+                  : html`<gw-menu-button
                       size="small"
                       appearance="plain"
-                      variant="neutral"
                       labels="hide"
-                      label="Open in OpenCode"
-                      icon=${phArrowSquareOut}
-                      href=${sessionLink({
-                        session: session.id,
-                        directory: session.directory ?? "",
-                        title: session.title,
-                      })}
-                      title="Open the session in OpenCode / Herdr"
-                      >Open in OpenCode</gw-button
-                    >`
+                      label="Session actions"
+                      heading="Session"
+                      icon=${phDotsThreeVertical}
+                      title="Rename, open in OpenCode or archive this session"
+                      .items=${this.#sessionMenuItems(session)}
+                      @select=${(event: Event) => {
+                        const action = chosen(event);
+
+                        if (action === "rename") {
+                          this.#renameDraft = session.title;
+                          this.requestUpdate();
+                          this.#renamePopover?.show(
+                            event.currentTarget instanceof Element
+                              ? event.currentTarget
+                              : undefined,
+                          );
+                        } else if (action === "open") {
+                          window.location.href = sessionLink({
+                            session: session.id,
+                            directory: session.directory ?? "",
+                            title: session.title,
+                          });
+                        } else if (action === "archive") {
+                          this.#archiveSession(session.id);
+                        }
+                      }}
+                    ></gw-menu-button>`
               }
               <gw-button
                 class="rail-toggle"
                 size="small"
                 appearance="plain"
                 variant="neutral"
-                labels="hide"
-                label=${
-                  this.#railCollapsed ? "Show side panel" : "Hide side panel"
-                }
+                labels=${this.#isWide ? "hide" : "auto"}
+                labels-below="44rem"
+                label=${drawerLabel}
                 icon=${phSidebar}
-                title=${
-                  this.#railCollapsed
-                    ? "Show Upkeep, tasks and Inbox panel"
-                    : "Hide side panel"
-                }
-                @click=${() => this.#toggleRail()}
-                >Panel</gw-button
+                title=${drawerLabel}
+                @click=${() => this.#toggleRailOrDrawer()}
+                >${
+                  this.#isWide
+                    ? "Panel"
+                    : drawerCount > 0
+                      ? `Panel (${drawerCount})`
+                      : "Panel"
+                }</gw-button
               >
             </div>
           </header>
@@ -3604,36 +3614,19 @@ export class UpkeepChat extends LitElement {
       ${this.#renderNewSessionPopover(state)} ${this.#renderModelPopover(state)}
 
       <gw-sheet
-        class="phone-rail"
+        class="rail-drawer"
         heading="Overview"
-        wide-side="end"
+        side="end"
         live
         ${ref((element) => {
-          this.#phoneRailSheet =
-            element instanceof GwSheet ? element : undefined;
+          this.#railDrawer = element instanceof GwSheet ? element : undefined;
         })}
+        @open-task=${this.#handleRailOpenTask}
+        @select-session=${this.#handleRailSelectSession}
+        @open-catch-up=${this.#handleRailOpenCatchUp}
+        @open-issues=${this.#handleRailOpenIssues}
       >
-        <div class="phone-sheet-tabs">
-          <gw-segmented
-            label="Section"
-            .options=${phoneSections}
-            .value=${this.#phoneTab}
-            @change=${(event: Event) => {
-              const target = event.currentTarget;
-
-              if (
-                target instanceof GwSegmented &&
-                (target.value === "status" ||
-                  target.value === "tasks" ||
-                  target.value === "inbox")
-              ) {
-                this.#phoneTab = target.value;
-                this.requestUpdate();
-              }
-            }}
-          ></gw-segmented>
-        </div>
-        <upkeep-rail .section=${this.#phoneTab}></upkeep-rail>
+        <upkeep-rail></upkeep-rail>
       </gw-sheet>
 
       <gw-sheet
@@ -3661,6 +3654,42 @@ export class UpkeepChat extends LitElement {
             ? nothing
             : html`<upkeep-task .taskId=${this.#openTask}></upkeep-task>`
         }
+      </gw-sheet>
+
+      <gw-sheet
+        class="issues"
+        heading="Issues"
+        wide-side="end"
+        live
+        ${ref((element) => {
+          this.#issuesSheet = element instanceof GwSheet ? element : undefined;
+        })}
+        @open-task=${(event: Event) => {
+          const id = eventId(event);
+
+          if (Option.isSome(id)) {
+            this.#issuesSheet?.close();
+            this.#openTaskSheet(id.value);
+          }
+        }}
+        @issue-launched=${(event: Event) => {
+          const detail =
+            event instanceof CustomEvent
+              ? decodeIssueLaunchedDetail(event.detail)
+              : Option.none();
+
+          this.#issuesSheet?.close();
+          this.#selectSession(
+            Option.isSome(detail) ? (detail.value.sessionId ?? "") : "",
+          );
+        }}
+      >
+        <upkeep-issues
+          ${ref((element) => {
+            this.#issuesPanel =
+              element instanceof UpkeepIssues ? element : undefined;
+          })}
+        ></upkeep-issues>
       </gw-sheet>
 
       <gw-sheet

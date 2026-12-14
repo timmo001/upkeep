@@ -185,12 +185,13 @@ page or repository.
 
 The panel brings together **Upkeep** (server status, live worker count, counts
 for Attention, Shepherd, Skills, Proposals, Releases, failed or active Runs and
-parked Jobs, each linking to its detail page, plus **Catch up** in a sheet),
-**Tasks & workers** (open coordinator tasks with live running worker counts,
-each opening in a sheet over the chat), and **Inbox** (connected Plannotator
-Inboxes with **Connect** and **Unlink**, and their threads). On a phone, the
-chat fills the screen and the panel opens in a sheet from the bar. What needs
-you also gets a line in the Plannotator Inbox when only you can settle it (see
+parked Jobs, each linking to its detail page, plus **Issues** and **Catch up**
+in sheets), **Tasks & workers** (open coordinator tasks with live running worker
+counts, each opening in a sheet over the chat), and **Inbox** (connected
+Plannotator Inboxes with **Connect** and **Unlink**, and their threads). On
+narrower desktop windows and phones, the chat takes the full width and one
+button in the bar opens the whole panel in a right-edge drawer. What needs you
+also gets a line in the Plannotator Inbox when only you can settle it (see
 [Needs you in the Inbox](#needs-you-in-the-inbox)).
 
 The quick search counts what waits on each page: Attention's items that need
@@ -1229,35 +1230,53 @@ that aren't committed or commits that aren't pushed, and says so.
 
 ### Chat
 
-The dashboard's main view is a chat with the coordinator and any top-level
-OpenCode session on OpenCode's background service, so it needs that service
-running on the server's machine; the server finds it from
+The dashboard's main view is a chat with the coordinator and any OpenCode
+session (or child subagent) on OpenCode's background service, so it needs that
+service running on the server's machine; the server finds it from
 `$XDG_STATE_HOME/opencode/service.json`. Without it the page says OpenCode's
 service isn't running here, and comes back by itself once it is.
 
 By default the chat opens on the session `UPKEEP_COORDINATOR_SESSION` names, or
 else the most recently updated unarchived top-level `coordinator` session (with
 none, your first message starts one named `Coordinator`). The session switcher
-in the header lists all open top-level sessions with the coordinator pinned
-first, filterable by OpenCode project and search text, with a toggle to include
-archived and former sessions so any past session in a project can be read and
-continued. **New** starts a new self-contained project session or coordinator
-session with a standard title, and the rename button renames the active session.
+in the header opens a searchable tree of open sessions and their child subagents
+with the coordinator pinned first, project filter chips, and a toggle to include
+archived and former sessions so any past session can be read and continued.
+**New** starts a new self-contained project session or coordinator session with
+a standard title, and the rename button renames the active session.
 
 Assistant turns stream live with collapsible reasoning rows and grouped tool
 calls (expandable to each tool's input, output and errors). The composer
 supports pasting, dropping and picking images and files up to 20 MB, switching
-the session's model and reasoning variant, compacting history, and steering
-(`Enter`) or queueing (`Alt+Enter`) follow-ups while the agent works; `Esc`
-stops the active turn. A task or Inbox thread a reply names is a link: a task
-opens in a sheet over the chat with resolved worker titles, live status and
-one-click attach into the chat, and a thread opens in the published Inbox.
+the session's model and reasoning variant (grouped by OpenCode's saved
+**Favorites** and **Recent** lists from `$XDG_STATE_HOME/opencode/model.json`,
+then by provider name, with saved preferred variants and the active model
+focused on open), compacting history, and steering (`Enter`) or queueing
+(`Alt+Enter`) follow-ups while the agent works; `Esc` stops the active turn. A
+task or Inbox thread a reply names is a link: a task opens in a sheet over the
+chat with resolved worker titles, live status and one-click attach into the
+chat, and a thread opens in the published Inbox.
 
-The API is `GET /api/chat` (with optional `?session=`), `GET /api/chat/sessions`,
+**Issues** in the chat bar (and **Launch an issue** in the quick search menu and
+empty-state starters) opens a sheet listing open GitHub issues across all
+tracked repositories, filterable by repository and searchable by title, number,
+repository or label. Issues already linked to an open coordinator task show its
+status with a shortcut to that task's sheet. Picking an issue lets you add
+optional guidance and press **Launch in coordinator**, which creates a working
+task linked to the issue, prompts the general agent to take it on and decide how
+many workers it needs, links the coordinator's session to the task and switches
+the chat straight to it. Issues on the Attention page launch through the general
+agent the same way.
+
+The server reads open issues from GitHub's GraphQL search API with the GitHub
+App's token (falling back to `gh auth token` when no App is configured) and
+caches results in memory for 2 minutes unless refreshed. The API is
+`GET /api/chat` (with optional `?session=`), `GET /api/chat/sessions`,
 `POST /api/chat/sessions`, `PATCH` and `DELETE /api/chat/sessions/{id}`,
 `GET /api/chat/models`, `POST /api/chat/messages`, `POST /api/chat/model`,
-`POST /api/chat/compact`, `POST /api/chat/stop`, `GET /api/chat/events`, and
-`GET /api/tasks/sessions` for resolved task workers.
+`POST /api/chat/compact`, `POST /api/chat/stop`, `GET /api/chat/events`,
+`GET /api/tasks/sessions` for resolved task workers, and `GET /api/issues`
+(with optional `?repo=` and `?refresh=true`) plus `POST /api/issues/launch`.
 
 ### Connecting an Inbox
 

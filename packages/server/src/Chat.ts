@@ -143,11 +143,170 @@ const ModelEntry = Schema.Struct({
   ),
 });
 
+interface ModelEntry extends Schema.Schema.Type<typeof ModelEntry> {}
+
 const ModelList = Schema.Struct({
   data: Schema.Array(Schema.Unknown),
 });
 
 const decodeModelEntry = Schema.decodeUnknownOption(ModelEntry);
+
+const ProviderEntry = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+});
+
+const ProviderList = Schema.Struct({
+  data: Schema.Array(Schema.Unknown),
+});
+
+const decodeProviderEntry = Schema.decodeUnknownOption(ProviderEntry);
+
+const ModelStateEntry = Schema.Struct({
+  providerID: Schema.String,
+  modelID: Schema.String,
+});
+
+/** OpenCode's saved model picker state from `$XDG_STATE_HOME/opencode/model.json`. */
+export const OpenCodeModelState = Schema.Struct({
+  recent: Schema.optionalKey(Schema.Array(ModelStateEntry)),
+  favorite: Schema.optionalKey(Schema.Array(ModelStateEntry)),
+  variant: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
+
+export interface OpenCodeModelState extends Schema.Schema.Type<
+  typeof OpenCodeModelState
+> {}
+
+const decodeModelState = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(OpenCodeModelState),
+);
+
+const emptyModelState: OpenCodeModelState = {};
+
+const knownProviders = new Map<string, string>([
+  ["github-copilot", "GitHub Copilot"],
+  ["claude-agent", "Claude Agent"],
+  ["opencode", "OpenCode"],
+  ["anthropic", "Anthropic"],
+  ["openai", "OpenAI"],
+  ["google", "Google"],
+  ["xai", "xAI"],
+  ["mistral", "Mistral"],
+  ["groq", "Groq"],
+  ["openrouter", "OpenRouter"],
+]);
+
+/** Resolve a clean human-readable provider name from OpenCode's provider list or slug fallbacks. */
+export const formatProviderName = (
+  providerID: string,
+  providerNames: ReadonlyMap<string, string>,
+): string => {
+  const fromApi = providerNames.get(providerID)?.trim();
+
+  if (fromApi !== undefined && fromApi !== "") return fromApi;
+
+  const known = knownProviders.get(providerID.toLowerCase());
+
+  if (known !== undefined) return known;
+
+  return providerID
+    .split(/[-_]+/)
+    .values()
+    .filter((word) => word !== "")
+    .map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`)
+    .toArray()
+    .join(" ");
+};
+
+const modelKey = (providerID: string, modelID: string) =>
+  `${providerID}/${modelID}`;
+
+/**
+ * Enrich and order available chat models using OpenCode's provider names and
+ * saved picker state: Favorites first (in saved order), then Recent (excluding
+ * favorites, in saved order), then remaining models grouped by `providerName`
+ * and sorted alphabetically by `name`.
+ */
+export const rankChatModels = (
+  entries: ReadonlyArray<ModelEntry>,
+  providerNames: ReadonlyMap<string, string>,
+  state: OpenCodeModelState,
+): ReadonlyArray<Api.ChatModelInfo> => {
+  const favoriteOrder = new Map<string, number>();
+
+  for (const [index, entry] of (state.favorite ?? []).entries()) {
+    const key = modelKey(entry.providerID, entry.modelID);
+
+    if (!favoriteOrder.has(key)) favoriteOrder.set(key, index);
+  }
+
+  const recentOrder = new Map<string, number>();
+
+  for (const [index, entry] of (state.recent ?? []).entries()) {
+    const key = modelKey(entry.providerID, entry.modelID);
+
+    if (!recentOrder.has(key)) recentOrder.set(key, index);
+  }
+
+  const savedVariants = state.variant ?? {};
+
+  const enriched = entries
+    .values()
+    .filter((entry) => entry.enabled !== false && entry.status !== "deprecated")
+    .map((entry) => {
+      const key = modelKey(entry.providerID, entry.id);
+      const variants = (entry.variants ?? []).map((variant) => variant.id);
+      const saved = savedVariants[key];
+
+      const preferredVariant =
+        saved !== undefined && saved.trim() !== "" && variants.includes(saved)
+          ? saved
+          : null;
+
+      const favIndex = favoriteOrder.get(key);
+      const recIndex = recentOrder.get(key);
+
+      const info: Api.ChatModelInfo = {
+        providerID: entry.providerID,
+        providerName: formatProviderName(entry.providerID, providerNames),
+        id: entry.id,
+        name: entry.name,
+        variants,
+        favorite: favIndex !== undefined,
+        recent: recIndex !== undefined,
+        preferredVariant,
+      };
+
+      const bucket =
+        favIndex !== undefined ? 0 : recIndex !== undefined ? 1 : 2;
+
+      const rank =
+        favIndex !== undefined
+          ? favIndex
+          : recIndex !== undefined
+            ? recIndex
+            : 0;
+
+      return { info, bucket, rank };
+    })
+    .toArray();
+
+  return enriched
+    .toSorted(
+      (a, b) =>
+        a.bucket - b.bucket ||
+        (a.bucket < 2
+          ? a.rank - b.rank
+          : a.info.providerName.localeCompare(b.info.providerName, undefined, {
+              sensitivity: "base",
+            }) ||
+            a.info.name.localeCompare(b.info.name, undefined, {
+              sensitivity: "base",
+            })),
+    )
+    .map(({ info }) => info);
+};
 
 /** A page of messages, each read on its own so an unknown kind is skipped. */
 const MessagePage = Schema.Struct({ data: Schema.Array(Schema.Unknown) });
@@ -817,6 +976,7 @@ const sessionSummaryOf = (
 
   return {
     id: info.id,
+    parentID: info.parentID ?? null,
     title: sessionDisplayTitle(info, home),
     agent: info.agent ?? null,
     directory,
@@ -882,7 +1042,7 @@ export class Chat extends Context.Service<
     readonly get: (
       session?: string,
     ) => Effect.Effect<Api.Chat, Api.ChatUnavailable>;
-    /** List top-level sessions filtered by project, search text, or including archived ones. */
+    /** List sessions (top-level and child subagents) filtered by project, search text, or including archived ones. */
     readonly listSessions: (filter: {
       readonly project?: string;
       readonly includeArchived?: boolean;
@@ -909,10 +1069,10 @@ export class Chat extends Context.Service<
       ReadonlyArray<Api.ChatModelInfo>,
       Api.ChatUnavailable
     >;
-    /** Send the agent a message (with optional files and delivery), starting its session when there's none. */
+    /** Send the agent a message (with optional files and delivery), starting its session when there's none; returns the session ID. */
     readonly send: (
       input: Api.ChatSendInput,
-    ) => Effect.Effect<void, Api.ChatUnavailable>;
+    ) => Effect.Effect<string, Api.ChatUnavailable>;
     /** Switch the model and optional variant a session uses. */
     readonly setModel: (
       model: Api.ChatModelRef,
@@ -957,6 +1117,8 @@ export class Chat extends Context.Service<
       );
 
       const registrationFile = path.join(stateHome, "opencode", "service.json");
+
+      const modelStateFile = path.join(stateHome, "opencode", "model.json");
 
       /** The session last found, which the event stream follows. */
       const current = yield* Ref.make(Option.none<string>());
@@ -1077,8 +1239,8 @@ export class Chat extends Context.Service<
           .toSorted((a, b) => (b.time?.active ?? 0) - (a.time?.active ?? 0));
       });
 
-      /** Top-level sessions (active, or also archived when `includeArchived` is true). */
-      const listTopSessions = Effect.fnUntraced(function* (
+      /** Top-level and child subagent sessions (active, or also archived when `includeArchived` is true). */
+      const listAllSessions = Effect.fnUntraced(function* (
         client: HttpClient.HttpClient,
         filter: {
           readonly project?: string;
@@ -1087,9 +1249,8 @@ export class Chat extends Context.Service<
         } = {},
       ) {
         const params: Array<readonly [string, string]> = [
-          ["limit", "60"],
+          ["limit", "100"],
           ["order", "desc"],
-          ["parentID", "null"],
         ];
 
         if (filter.includeArchived !== true) params.push(["archived", "false"]);
@@ -1107,16 +1268,16 @@ export class Chat extends Context.Service<
           params,
         );
 
-        return found.data
-          .filter(
-            (item) => item.parentID === undefined || item.parentID === null,
-          )
-          .toSorted(
-            (a, b) =>
-              Number(b.agent === agent && b.time?.archived === undefined) -
-                Number(a.agent === agent && a.time?.archived === undefined) ||
-              (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
-          );
+        const isRootCoordinator = (item: SessionInfo) =>
+          item.agent === agent &&
+          (item.parentID === undefined || item.parentID === null) &&
+          item.time?.archived === undefined;
+
+        return found.data.toSorted(
+          (a, b) =>
+            Number(isRootCoordinator(b)) - Number(isRootCoordinator(a)) ||
+            (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
+        );
       });
 
       /** Find the newest unarchived top-level coordinator session across pages. */
@@ -1124,7 +1285,12 @@ export class Chat extends Context.Service<
         client: HttpClient.HttpClient,
         firstPage?: ReadonlyArray<SessionInfo>,
       ) {
-        const fromFirst = firstPage?.find((item) => item.agent === agent);
+        const fromFirst = firstPage?.find(
+          (item) =>
+            item.agent === agent &&
+            (item.parentID === undefined || item.parentID === null) &&
+            item.time?.archived === undefined,
+        );
 
         if (fromFirst !== undefined) return Option.some(fromFirst);
 
@@ -1333,7 +1499,7 @@ export class Chat extends Context.Service<
 
         const [listed, active, rawProjects] = yield* Effect.all(
           [
-            listTopSessions(client),
+            listAllSessions(client),
             getJson(client, Active, "/api/session/active"),
             listProjects(client),
           ],
@@ -1399,7 +1565,7 @@ export class Chat extends Context.Service<
 
         const [listed, active] = yield* Effect.all(
           [
-            listTopSessions(client, filter),
+            listAllSessions(client, filter),
             getJson(client, Active, "/api/session/active"),
           ],
           { concurrency: 2 },
@@ -1414,7 +1580,7 @@ export class Chat extends Context.Service<
         const client = yield* service;
 
         const [existing, directory] = yield* Effect.all(
-          [listTopSessions(client), resolveDirectory(client, input)],
+          [listAllSessions(client), resolveDirectory(client, input)],
           { concurrency: 2 },
         );
 
@@ -1440,7 +1606,12 @@ export class Chat extends Context.Service<
             ? customTitle
             : standardSessionTitle(
                 project,
-                existing.map((item) => sessionDisplayTitle(item, home)),
+                existing
+                  .filter(
+                    (item) =>
+                      item.parentID === undefined || item.parentID === null,
+                  )
+                  .map((item) => sessionDisplayTitle(item, home)),
                 sessionAgent,
               );
 
@@ -1476,21 +1647,36 @@ export class Chat extends Context.Service<
         });
       });
 
+      const readModelState = fs.readFileString(modelStateFile).pipe(
+        Effect.flatMap(decodeModelState),
+        Effect.orElseSucceed(() => emptyModelState),
+      );
+
       const models = Effect.gen(function* () {
         const client = yield* service;
-        const list = yield* getJson(client, ModelList, "/api/model");
 
-        return list.data
-          .flatMap((raw) => Option.toArray(decodeModelEntry(raw)))
-          .filter(
-            (entry) => entry.enabled !== false && entry.status !== "deprecated",
-          )
-          .map((entry): Api.ChatModelInfo => ({
-            providerID: entry.providerID,
-            id: entry.id,
-            name: entry.name,
-            variants: (entry.variants ?? []).map((variant) => variant.id),
-          }));
+        const [list, providers, state] = yield* Effect.all(
+          [
+            getJson(client, ModelList, "/api/model"),
+            getJson(client, ProviderList, "/api/provider").pipe(
+              Effect.orElseSucceed(() => ({ data: [] })),
+            ),
+            readModelState,
+          ],
+          { concurrency: 3 },
+        );
+
+        const providerNames = new Map(
+          providers.data
+            .flatMap((raw) => Option.toArray(decodeProviderEntry(raw)))
+            .map((entry) => [entry.id, entry.name] as const),
+        );
+
+        return rankChatModels(
+          list.data.flatMap((raw) => Option.toArray(decodeModelEntry(raw))),
+          providerNames,
+          state,
+        );
       }).pipe(Effect.withSpan("Chat.models"));
 
       const send = Effect.fn("Chat.send")(function* (input: Api.ChatSendInput) {
@@ -1516,6 +1702,8 @@ export class Chat extends Context.Service<
             ...(input.delivery !== undefined && { delivery: input.delivery }),
           },
         );
+
+        return id;
       });
 
       const setModel = Effect.fn("Chat.setModel")(function* (

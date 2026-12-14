@@ -71,11 +71,14 @@ import {
   agents,
   attention,
   attentionItemHref,
+  chatHref,
   commentAttention,
   here,
   hideAttention,
   jobs,
+  launchIssue,
   markNotificationRead,
+  navigate,
   openAttention,
   releaseHref,
   releasesHref,
@@ -803,7 +806,46 @@ export class UpkeepAttention extends LitElement {
    * the worker used last here, with the others offered under the places.
    * The row's menu opens it too, which is how a phone reaches it.
    */
-  #startPicker(url: string) {
+  #launchIssue(event: Event, item: Domain.AttentionItem) {
+    const number = item.number;
+
+    if (number === null) return;
+
+    this.#ask(
+      event,
+      `Launch ${item.repo}#${number} in coordinator`,
+      "Optional guidance for the general agent, or leave empty",
+      "",
+      (text) => {
+        const ask = text.trim();
+
+        registry.set(launchIssue, {
+          repo: item.repo,
+          number,
+          title: item.title,
+          url: item.url,
+          ...(ask !== "" && { ask }),
+        });
+        navigate(chatHref);
+      },
+    );
+    this.#optional = true;
+  }
+
+  #startPicker(item: Domain.AttentionItem) {
+    if (item.kind === "issue" && item.number !== null) {
+      return html`<gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        icon=${phRocketLaunch}
+        title="Hand this issue to the general agent"
+        @click=${(event: Event) => this.#launchIssue(event, item)}
+        >Launch</gw-button
+      >`;
+    }
+
+    const { url } = item;
     const { workers, worker } = this.#launchers();
 
     if (worker === undefined) return nothing;
@@ -1197,17 +1239,26 @@ export class UpkeepAttention extends LitElement {
               description: "Hide it until anything about it changes",
               icon: phEyeSlash,
             },
-        ...(canStart
+        ...(item.kind === "issue" && item.number !== null
           ? [
               {
-                value: "agent",
-                label: "Start agent",
-                description:
-                  "Open a coding agent with where it stands, in a repository you pick",
+                value: "launch-issue",
+                label: "Launch in coordinator",
+                description: "Hand this issue to the general agent to work on",
                 icon: phRocketLaunch,
               },
             ]
-          : []),
+          : canStart
+            ? [
+                {
+                  value: "agent",
+                  label: "Start agent",
+                  description:
+                    "Open a coding agent with where it stands, in a repository you pick",
+                  icon: phRocketLaunch,
+                },
+              ]
+            : []),
         {
           value: "comment",
           label: "Tell the agent",
@@ -1225,6 +1276,8 @@ export class UpkeepAttention extends LitElement {
           registry.set(markNotificationRead, item.notification.id);
         } else if (value === "hide") {
           registry.set(hideAttention, { url: item.url, hidden: !item.hidden });
+        } else if (value === "launch-issue") {
+          this.#launchIssue(event, item);
         } else if (value === "agent") {
           // The row's own picker, which a phone keeps out of sight
           const picker =
@@ -1521,7 +1574,7 @@ export class UpkeepAttention extends LitElement {
               >GitHub</a
             ></gw-button
           >
-          ${this.#menu(item)} ${this.#startPicker(item.url)}
+          ${this.#menu(item)} ${this.#startPicker(item)}
         </div>
       </div>
       <div class="line second">

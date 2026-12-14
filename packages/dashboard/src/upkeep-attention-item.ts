@@ -52,6 +52,7 @@ import {
   phGithubLogo,
   phNotePencil,
   phRobot,
+  phRocketLaunch,
   phWarningCircle,
   phX,
 } from "./icons.ts";
@@ -73,10 +74,13 @@ import {
   attentionDetail,
   attentionHref,
   attentionItemHref,
+  chatHref,
   commentAttention,
   here,
   hideAttention,
+  launchIssue,
   markNotificationRead,
+  navigate,
   plannotatorReview,
   repos,
   runHref,
@@ -1453,6 +1457,39 @@ export class UpkeepAttentionItem extends LitElement {
    * look at where it stands.
    */
   #startPicker(item: Domain.AttentionItem) {
+    if (item.kind === "issue" && item.number !== null) {
+      const number = item.number;
+
+      return html`<gw-button
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        icon=${phRocketLaunch}
+        title="Hand this issue to the general agent"
+        @click=${(event: Event) => {
+          this.#ask(
+            event,
+            `Launch ${item.repo}#${number} in coordinator`,
+            "Optional guidance for the general agent, or leave empty",
+            true,
+            (text) => {
+              const ask = text.trim();
+
+              registry.set(launchIssue, {
+                repo: item.repo,
+                number,
+                title: item.title,
+                url: item.url,
+                ...(ask !== "" && { ask }),
+              });
+              navigate(chatHref);
+            },
+          );
+        }}
+        >Launch in coordinator</gw-button
+      >`;
+    }
+
     const result = this.#agents.value;
 
     const workers = AsyncResult.isSuccess(result)

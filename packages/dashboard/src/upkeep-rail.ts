@@ -1,8 +1,9 @@
 /**
- * `upkeep-rail`: the at-a-glance panel for the one-page dashboard, rendered
- * as a collapsible right column on wide screens and inside a `gw-sheet` on
- * phones. Holds three focused sections: Upkeep status (what needs you, live
- * workers, running/queued runs, Catch up trigger and quick links), Tasks &
+ * `upkeep-rail`: the at-a-glance side panel for the one-page dashboard,
+ * rendered as a collapsible right column on wide screens and whole inside a
+ * right-edge drawer (`gw-sheet`) on narrower desktop and phone screens. Holds
+ * three focused sections: Upkeep status (what needs you, live workers,
+ * running/queued runs, Issues and Catch up triggers and quick links), Tasks &
  * workers (open coordinator tasks with live running worker counts), and
  * Plannotator Inbox (connected Inboxes with Connect/Unlink controls and
  * threads grouped by waiting/unread first).
@@ -34,6 +35,7 @@ import {
   phPuzzlePiece,
   phRocketLaunch,
   phTray,
+  phWarningCircle,
 } from "./icons.ts";
 import { downWorkers, waitsOffline } from "./machines.ts";
 import {
@@ -85,9 +87,6 @@ import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
-
-/** Which section(s) of the rail to display (all on desktop, one tab in the phone sheet). */
-export type RailSection = "all" | "status" | "tasks" | "inbox";
 
 interface StatusRow {
   readonly label: string;
@@ -291,10 +290,6 @@ class UpkeepInboxThreads extends LitElement {
 customElements.define("upkeep-inbox-threads", UpkeepInboxThreads);
 
 export class UpkeepRail extends LitElement {
-  static override properties = {
-    section: {},
-  };
-
   static override styles = [
     shared,
     css`
@@ -316,6 +311,12 @@ export class UpkeepRail extends LitElement {
         align-items: center;
         justify-content: space-between;
         gap: var(--gw-space-2);
+      }
+
+      .head-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--gw-space-1);
       }
 
       .block-head h2 {
@@ -528,13 +529,6 @@ export class UpkeepRail extends LitElement {
     `,
   ];
 
-  declare section: RailSection;
-
-  constructor() {
-    super();
-    this.section = "all";
-  }
-
   readonly #status = new AtomController(this, () => status, always);
 
   readonly #attention = new AtomController(this, () => attention, always);
@@ -726,19 +720,35 @@ export class UpkeepRail extends LitElement {
     return html`<section class="block" aria-label="Upkeep status">
       <div class="block-head">
         <h2>Upkeep</h2>
-        <gw-button
-          size="xs"
-          appearance="plain"
-          variant="neutral"
-          @click=${() =>
-            this.dispatchEvent(
-              new CustomEvent("open-catch-up", {
-                bubbles: true,
-                composed: true,
-              }),
-            )}
-          >Catch up</gw-button
-        >
+        <div class="head-actions">
+          <gw-button
+            size="xs"
+            appearance="plain"
+            variant="neutral"
+            icon=${phWarningCircle}
+            @click=${() =>
+              this.dispatchEvent(
+                new CustomEvent("open-issues", {
+                  bubbles: true,
+                  composed: true,
+                }),
+              )}
+            >Issues</gw-button
+          >
+          <gw-button
+            size="xs"
+            appearance="plain"
+            variant="neutral"
+            @click=${() =>
+              this.dispatchEvent(
+                new CustomEvent("open-catch-up", {
+                  bubbles: true,
+                  composed: true,
+                }),
+              )}
+            >Catch up</gw-button
+          >
+        </div>
       </div>
       <div class="status-summary" title=${summaryText}>
         <gw-dot
@@ -1132,12 +1142,6 @@ export class UpkeepRail extends LitElement {
   }
 
   override render() {
-    if (this.section === "status") return this.#renderStatus();
-
-    if (this.section === "tasks") return this.#renderTasks();
-
-    if (this.section === "inbox") return this.#renderInbox();
-
     return html`
       ${this.#renderStatus()}
       <gw-divider></gw-divider>
