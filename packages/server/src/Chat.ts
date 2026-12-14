@@ -121,7 +121,7 @@ const decodeProjectEntry = Schema.decodeUnknownOption(ProjectEntry);
 const SessionPage = Schema.Struct({
   data: Schema.Array(SessionInfo),
   cursor: Schema.optionalKey(
-    Schema.Struct({ next: Schema.optionalKey(Schema.String) }),
+    Schema.Struct({ next: Schema.optionalKey(Schema.NullOr(Schema.String)) }),
   ),
 });
 
@@ -1434,7 +1434,7 @@ export class Chat extends Context.Service<
 
           if (ours !== undefined) return Option.some(ours);
 
-          cursor = found.cursor?.next;
+          cursor = found.cursor?.next ?? undefined;
 
           if (cursor === undefined || found.data.length === 0) break;
         }
