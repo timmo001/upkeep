@@ -1217,7 +1217,7 @@ upkeep tasks unlink <task> pane w1:p2
 upkeep tasks delete <task>
 ```
 
-### Workers
+### Agent workers
 
 A worker is an agent session the coordinator starts for part of a task, through
 the `worker_*` tools. These are a different thing from Upkeep's own worker,
