@@ -30,7 +30,7 @@ on `main`, follow the installed release.
    `releases` options to tune it, or `releases: false` for a repository that
    doesn't cut releases, which writes `type: changelog` pages in
    `src/content/docs/changelog/` instead. Either way the notes follow the
-   [release notes format](https://groundwork.timmo.dev/conventions/release-notes).
+   [release notes format](https://groundwork.timmo.dev/workflow/conventions/release-notes).
 3. Import the components directly in `components.ts`. Blume reads that file
    without running it, so re-exports or helper functions there won't work.
 4. Start `theme.css` with `@import "@timmo001/docs-kit/blume/theme.css";`, then
@@ -59,7 +59,8 @@ on `main`, follow the installed release.
 6. Deploy the built site from an Alchemy stack in `alchemy.run.ts`, spreading
    `blumeWorker` from `@timmo001/docs-kit/blume/worker` into a
    `Cloudflare.Worker` with the site's name and domain, as the README shows.
-   Ask before each deploy, and adopt an existing Worker once with `--adopt`.
+   Ask before each deploy. Adopt an existing Worker by piping its resource
+   through `Alchemy.AdoptPolicy.adopt(true)`, as `docs/alchemy.run.ts` does.
    The deploy workflow also runs on `release: published`, so each release
    reaches the changelog.
 
