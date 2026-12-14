@@ -1621,6 +1621,300 @@ const notes = Command.make("notes").pipe(
   ]),
 );
 
+const taskId = Argument.String("task").pipe(
+  Argument.withDescription("The task's ID, from upkeep tasks list"),
+);
+
+const taskState = Flag.Literals("state", Domain.TaskState.literals).pipe(
+  Flag.withDescription("Where it stands: working, needs-you, done or failed"),
+  Flag.optional,
+);
+
+const taskSummary = Flag.String("summary").pipe(
+  Flag.withDescription("One line on where it stands"),
+  Flag.optional,
+);
+
+const taskLinkKind = Argument.Literals(
+  "kind",
+  Domain.TaskLinkKind.literals,
+).pipe(
+  Argument.withDescription(
+    "What it links: thread, session, pane, issue, pull or run",
+  ),
+);
+
+const taskLinkRef = Argument.String("ref").pipe(
+  Argument.withDescription(
+    "Its ID, or for an issue or pull request owner/repo#123 or its URL",
+  ),
+);
+
+/** A task as one line: its state, ID, title and summary. */
+const taskLine = (task: Domain.Task) =>
+  `${task.state.padEnd(9)}  ${task.id}  ${task.title}${task.summary === null ? "" : `  ${task.summary}`}`;
+
+const taskLinkLine = (link: Domain.TaskLink) =>
+  `  ${link.kind.padEnd(7)}  ${link.ref}${link.machine === null ? "" : `  on ${link.machine}`}`;
+
+/** A link given to `upkeep tasks add --link` as kind=ref. */
+const taskLinkOf = (given: string) => {
+  const at = given.indexOf("=");
+  const kind = given.slice(0, at);
+  const ref = given.slice(at + 1);
+
+  return at > 0 && ref !== "" && Schema.is(Domain.TaskLinkKind)(kind)
+    ? Effect.succeed({ kind, ref })
+    : Effect.fail(
+        new UsageError({
+          message: `Give --link as kind=ref, with kind one of ${Domain.TaskLinkKind.literals.join(", ")}`,
+        }),
+      );
+};
+
+/** What `upkeep tasks edit` changes: only what it was given. */
+interface TaskChange {
+  title?: string;
+  state?: Domain.TaskState;
+  summary?: string | null;
+}
+
+const tasksList = Command.make(
+  "list",
+  {
+    all: Flag.Boolean("all").pipe(
+      Flag.withDescription("Include the done and failed tasks"),
+      Flag.withDefault(false),
+    ),
+    json,
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+
+      const listed = yield* client.tasks.list({
+        query: { all: input.all ? "true" : undefined },
+      });
+
+      if (input.json)
+        return yield* Console.log(JSON.stringify(listed, null, 2));
+
+      if (listed.length === 0) return yield* Console.log("No tasks.");
+
+      for (const task of listed) yield* Console.log(taskLine(task));
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "List the coordinator's open tasks, newest updated first, with their state and summary",
+  ),
+);
+
+const tasksShow = Command.make(
+  "show",
+  { task: taskId, json, server },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+      const task = yield* client.tasks.get({ params: { id: input.task } });
+
+      if (input.json) return yield* Console.log(JSON.stringify(task, null, 2));
+
+      yield* Console.log(taskLine(task));
+
+      for (const link of task.links) yield* Console.log(taskLinkLine(link));
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(Command.withDescription("Show a task and what's linked to it"));
+
+const tasksAdd = Command.make(
+  "add",
+  {
+    title: Argument.String("title").pipe(
+      Argument.withDescription("A short name for the work"),
+    ),
+    state: taskState,
+    summary: taskSummary,
+    link: Flag.String("link").pipe(
+      Flag.withDescription(
+        "Something that belongs to it as kind=ref, such as pull=owner/repo#123, repeatable",
+      ),
+      Flag.atLeast(0),
+    ),
+    json,
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+      const links = yield* Effect.forEach(input.link, taskLinkOf);
+
+      const task = yield* client.tasks.add({
+        payload: {
+          title: input.title,
+          ...(Option.isSome(input.state) && { state: input.state.value }),
+          summary: Option.getOrNull(input.summary),
+          links,
+        },
+      });
+
+      if (input.json) return yield* Console.log(JSON.stringify(task, null, 2));
+
+      yield* Console.log(`Started task ${task.id}`);
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(Command.withDescription("Start a task for the coordinator"));
+
+const tasksEdit = Command.make(
+  "edit",
+  {
+    task: taskId,
+    title: Flag.String("title").pipe(
+      Flag.withDescription("The task's new title"),
+      Flag.optional,
+    ),
+    state: taskState,
+    summary: taskSummary,
+    clearSummary: Flag.Boolean("clear-summary").pipe(
+      Flag.withDescription("Clear its summary"),
+      Flag.withDefault(false),
+    ),
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+      const payload: TaskChange = {};
+
+      if (Option.isSome(input.summary) && input.clearSummary) {
+        return yield* new UsageError({
+          message: "Give --summary or --clear-summary, not both",
+        });
+      }
+
+      if (Option.isSome(input.title)) payload.title = input.title.value;
+
+      if (Option.isSome(input.state)) payload.state = input.state.value;
+
+      if (Option.isSome(input.summary)) payload.summary = input.summary.value;
+
+      if (input.clearSummary) payload.summary = null;
+
+      if (Object.keys(payload).length === 0) {
+        return yield* new UsageError({
+          message: "Give --title, --state, --summary or --clear-summary",
+        });
+      }
+
+      const task = yield* client.tasks.edit({
+        params: { id: input.task },
+        payload,
+      });
+
+      yield* Console.log(taskLine(task));
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Change a task's title, state or summary; done or failed marks when it ended",
+  ),
+);
+
+const tasksLink = Command.make(
+  "link",
+  {
+    task: taskId,
+    kind: taskLinkKind,
+    ref: taskLinkRef,
+    machine: Flag.String("machine").pipe(
+      Flag.withDescription(
+        "The Herdr machine label a session or pane is on, when it isn't this one",
+      ),
+      Flag.optional,
+    ),
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+
+      yield* client.tasks.link({
+        params: { id: input.task },
+        payload: {
+          kind: input.kind,
+          ref: input.ref,
+          ...(Option.isSome(input.machine) && {
+            machine: input.machine.value,
+          }),
+        },
+      });
+
+      yield* Console.log(
+        `Linked ${input.kind} ${input.ref} to task ${input.task}`,
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Link something to a task; linking it again only changes its machine",
+  ),
+);
+
+const tasksUnlink = Command.make(
+  "unlink",
+  { task: taskId, kind: taskLinkKind, ref: taskLinkRef, server },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+
+      yield* client.tasks.unlink({
+        params: { id: input.task },
+        payload: { kind: input.kind, ref: input.ref },
+      });
+
+      yield* Console.log(
+        `Unlinked ${input.kind} ${input.ref} from task ${input.task}`,
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(Command.withDescription("Take a link off a task"));
+
+const tasksDelete = Command.make(
+  "delete",
+  { task: taskId, server },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+
+      yield* client.tasks.remove({ params: { id: input.task } });
+      yield* Console.log(`Deleted task ${input.task}`);
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(Command.withDescription("Delete a task and its links"));
+
+const tasks = Command.make("tasks").pipe(
+  Command.withDescription(
+    "The work handed to the coordinator agent, where each stands and what belongs to it",
+  ),
+  Command.withSubcommands([
+    tasksList,
+    tasksShow,
+    tasksAdd,
+    tasksEdit,
+    tasksLink,
+    tasksUnlink,
+    tasksDelete,
+  ]),
+);
+
 const scheduleRun = Argument.String("run").pipe(
   Argument.withDescription("The ID of the run whose agent session it's on"),
 );
@@ -2523,6 +2817,7 @@ const upkeep = Command.make("upkeep").pipe(
     resume,
     repos,
     notes,
+    tasks,
     schedules,
     shepherd,
     open,

@@ -350,6 +350,90 @@ const NoteKeep = Tool.make("note_keep", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
+const taskLinks =
+  "Each link has a `kind` and a `ref`: `thread` a Plannotator Inbox thread id, `session` an OpenCode session id, `pane` a Herdr pane id, `issue` or `pull` an issue or pull request as owner/repo#123 or its URL, and `run` an Upkeep run id. `machine` is the Herdr machine label a session or pane is on, left out for this machine.";
+
+const Tasks = Tool.make("tasks", {
+  description: `The coordinator's tasks: each piece of work handed to the coordinator agent, its \`state\` (working, needs-you, done or failed), a one-line \`summary\` of where it stands and its \`links\` to what belongs to it. Only the open ones, newest updated first, unless \`all\`. ${taskLinks}`,
+  parameters: Schema.Struct({ all: Schema.optionalKey(Schema.Boolean) }),
+  success: Schema.Struct({ tasks: Schema.Array(Domain.Task) }),
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const TaskTool = Tool.make("task", {
+  description: "One of the coordinator's tasks by its id, with its links",
+  parameters: Schema.Struct({ task: Schema.String }),
+  success: Domain.Task,
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const TaskAdd = Tool.make("task_add", {
+  description: `Start a task for a piece of work handed to the coordinator, so the person can follow it: a short \`title\`, its \`state\` (working unless given), an optional one-line \`summary\` and any \`links\` it already has. ${taskLinks}`,
+  parameters: Api.TaskAdd,
+  success: Domain.Task,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false);
+
+const TaskEdit = Tool.make("task_edit", {
+  description:
+    "Change a task's title, state or one-line summary as the work moves: `needs-you` when it waits on the person, `done` or `failed` when it ends, which marks when it ended, and back to `working` when it starts again. A null summary clears it.",
+  parameters: Schema.Struct({ task: Schema.String, ...Api.TaskEdit.fields }),
+  success: Domain.Task,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
+const TaskLink = Tool.make("task_link", {
+  description: `Link something that belongs to a task, such as the Inbox thread it's discussed in, the session or pane working on it, or the pull request it opened. Linking the same kind and ref again only changes its machine. ${taskLinks}`,
+  parameters: Schema.Struct({
+    task: Schema.String,
+    ...Api.TaskLinkInput.fields,
+  }),
+  success: Domain.Task,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
+const TaskUnlink = Tool.make("task_unlink", {
+  description:
+    "Take a link off a task by its kind and ref, such as a pane that's closed",
+  parameters: Schema.Struct({
+    task: Schema.String,
+    kind: Domain.TaskLinkKind,
+    ref: Schema.String,
+  }),
+  success: Domain.Task,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
+const TaskDelete = Tool.make("task_delete", {
+  description:
+    "Delete a task and its links. A finished task is kept as done or failed instead; delete only one started by mistake.",
+  parameters: Schema.Struct({ task: Schema.String }),
+  success: Schema.Struct({ task: Schema.String }),
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false);
+
 const WikiAdd = Tool.make("wiki_add", {
   description:
     "Send what lasting you learned about a repository's code or an outside source, such as a library, platform, spec, design system, tool or device, a change in one, a quirk, the answer to a page's [!TODO] gap, or a decision made on one, for Upkeep's wiki job to file into the wiki. Send everything from one piece of work in one call, one finding per entry: entries sent together are filed together by one run, which sees them side by side. Each entry is in plain words, with the links you learned it from and the repositories (owner/name) it touches. `about` names the source, such as `WCAG 2.2`, or the repository, such as `timmo001/upkeep`. `instructions` optionally gives the filing agent a head start, such as where in the code to look; it still gathers the related details around it. The filing agent reads the code of the tracked repositories they name. Facts and decisions only: never how agents should work, which belongs in skills and AGENTS.md.",
@@ -569,6 +653,13 @@ export const Tools = Toolkit.make(
   NoteDelete,
   NoteStale,
   NoteKeep,
+  Tasks,
+  TaskTool,
+  TaskAdd,
+  TaskEdit,
+  TaskLink,
+  TaskUnlink,
+  TaskDelete,
   WikiAdd,
   WikiEntries,
   WikiSearch,
@@ -949,6 +1040,61 @@ export const toolsLayer = Tools.toLayer(
         onServer(
           Client.use((client) =>
             client.notes.keep({ params: { id: input.note } }),
+          ),
+        ),
+      tasks: (input: { readonly all?: boolean | undefined }) =>
+        onServer(
+          Client.use((client) =>
+            client.tasks
+              .list({ query: { all: input.all === true ? "true" : undefined } })
+              .pipe(Effect.map((tasks) => ({ tasks }))),
+          ),
+        ),
+      task: (input: { readonly task: string }) =>
+        onServer(
+          Client.use((client) =>
+            client.tasks.get({ params: { id: input.task } }),
+          ),
+        ),
+      task_add: (payload: Api.TaskAdd) =>
+        onServer(Client.use((client) => client.tasks.add({ payload }))),
+      task_edit: ({
+        task,
+        ...payload
+      }: Api.TaskEdit & { readonly task: string }) =>
+        onServer(
+          Client.use((client) =>
+            client.tasks.edit({ params: { id: task }, payload }),
+          ),
+        ),
+      task_link: ({
+        task,
+        ...payload
+      }: Api.TaskLinkInput & { readonly task: string }) =>
+        onServer(
+          Client.use((client) =>
+            client.tasks.link({ params: { id: task }, payload }),
+          ),
+        ),
+      task_unlink: ({
+        task,
+        ...payload
+      }: {
+        readonly task: string;
+        readonly kind: Domain.TaskLinkKind;
+        readonly ref: string;
+      }) =>
+        onServer(
+          Client.use((client) =>
+            client.tasks.unlink({ params: { id: task }, payload }),
+          ),
+        ),
+      task_delete: (input: { readonly task: string }) =>
+        onServer(
+          Client.use((client) =>
+            client.tasks
+              .remove({ params: { id: input.task } })
+              .pipe(Effect.as(input)),
           ),
         ),
       wiki_add: (input: {

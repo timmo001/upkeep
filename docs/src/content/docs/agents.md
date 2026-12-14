@@ -38,6 +38,13 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `note_delete`     | Ask    | Deletes a note                                          |
 | `note_stale`      | Write  | Flags a note as out of date, asking you about it        |
 | `note_keep`       | Write  | Keeps a flagged note, clearing the flag                 |
+| `tasks`           | Read   | Lists the coordinator's open tasks, or all with `all`   |
+| `task`            | Read   | Reads one task with its links                           |
+| `task_add`        | Write  | Starts a task, with any links it already has            |
+| `task_edit`       | Write  | Changes a task's title, state or summary                |
+| `task_link`       | Write  | Links a thread, session, pane, issue, pull or run       |
+| `task_unlink`     | Write  | Takes a link off a task                                 |
+| `task_delete`     | Ask    | Deletes a task                                          |
 | `wiki_add`        | Write  | Sends a piece of work's findings for the wiki at once   |
 | `wiki_entries`    | Read   | Lists the entries sent for the wiki and how each went   |
 | `wiki_search`     | Read   | Finds the wiki's pages matching every word              |
@@ -51,7 +58,7 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `shepherd_pause`  | Write  | Pauses all of Shepherd, or carries on                   |
 | `shepherd_answer` | Ask    | Answers a held fix as you said                          |
 
-`status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule`, `note`, `wiki`, `proposal` and `shepherd` operations talk to the server in `UPKEEP_SERVER` as the admin in
+`status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule`, `note`, `task`, `wiki`, `proposal` and `shepherd` operations talk to the server in `UPKEEP_SERVER` as the admin in
 `UPKEEP_ADMIN_TOKEN`, from the environment or `~/.config/upkeep/admin.env`.
 `run` with the `assist` job also takes `url`, `ask` and optionally `agent`, to
 have an agent draft a comment that waits for your approval in the Inbox; see

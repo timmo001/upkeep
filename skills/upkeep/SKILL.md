@@ -19,6 +19,7 @@ Prefer the `upkeep` Code Mode namespace, then the MCP server (`upkeep mcp`); fal
 - `upkeep unpark <job>` lets a parked job be queued again (write). With triage set up, resolving the job's triage issue unparks it too.
 - `upkeep repos list --json` lists the repositories Upkeep works on and the jobs each is opted into (read). `upkeep repos add <owner/name>`, with `--job` to opt into only some jobs, and `upkeep repos remove <owner/name>` change them (write).
 - `upkeep schedules list <run> --json` lists the OpenCode schedules on the agent's session a run worked in, such as a heal's (read). `upkeep schedules pause|resume|delete <run> <schedule>` changes one and `upkeep schedules add <run> "every 30 minutes" <prompt>` adds one, on the session's worker (write).
+- `upkeep tasks list --json` lists the coordinator agent's open tasks, each with its state, summary and links to Inbox threads, sessions, panes, issues, pull requests and runs (read; `--all` adds the done and failed ones). `upkeep tasks add|edit|link|unlink` start and keep them up to date (write), as the `task_*` tools do; deleting one (`upkeep tasks delete`, `task_delete`) is the person's call.
 - `upkeep agent tools --json` prints every operation with its input schema and how an agent may use it; `upkeep agent call <tool>` runs one with JSON input on stdin.
 
 ## Offering change jobs

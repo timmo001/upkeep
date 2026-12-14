@@ -1185,6 +1185,38 @@ upkeep notes delete <note>
 upkeep notes keep <note>
 ```
 
+## Tasks
+
+A task is a piece of work handed to the coordinator agent. The coordinator
+starts one when it takes the work on, keeps its state as it goes (`working`,
+`needs-you`, `done` or `failed`) with a line on where it stands, and links
+what belongs to it:
+
+| Kind      | Ref                                            |
+| --------- | ---------------------------------------------- |
+| `thread`  | A Plannotator Inbox thread's ID                |
+| `session` | An OpenCode session's ID                       |
+| `pane`    | A Herdr pane's ID                              |
+| `issue`   | An issue, as `owner/name#123` or its URL       |
+| `pull`    | A pull request, as `owner/name#123` or its URL |
+| `run`     | An Upkeep run's ID                             |
+
+A session or pane link can say which machine it's on, by its Herdr machine
+label. Linking the same kind and ref again only changes that. A task that
+moves to done or failed keeps when it ended, and `list` leaves it out unless
+you give `--all`.
+
+```bash
+upkeep tasks list [--all]
+upkeep tasks show <task>
+upkeep tasks add "Fix the flaky sync" --summary "Reading the logs" --link pull=timmo001/kestrel#12
+upkeep tasks edit <task> --state needs-you --summary "Waiting on which fix to take"
+upkeep tasks edit <task> --clear-summary
+upkeep tasks link <task> pane w1:p2 --machine <label>
+upkeep tasks unlink <task> pane w1:p2
+upkeep tasks delete <task>
+```
+
 ## Shepherd
 
 Shepherd looks after the pull requests you hand it: CI, checks, reviews and
