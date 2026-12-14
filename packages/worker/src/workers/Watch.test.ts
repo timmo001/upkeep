@@ -557,5 +557,5 @@ test("classifies headless states and builds prompts and notices cleanly", () => 
   });
 
   expect(notice).toContain("Worker didn't wake:");
-  expect(notice).toContain("upkeep://open/ses_9");
+  expect(notice).toContain("session `ses_9`");
 });

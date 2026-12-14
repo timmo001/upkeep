@@ -7,7 +7,7 @@
  * when a nudge doesn't take, and wakes the coordinator over OpenCode's API
  * when a worker moves to blocked, done, failed or gone.
  */
-import { Domain } from "@upkeep/api";
+import type { Domain } from "@upkeep/api";
 import {
   Config,
   Effect,
@@ -405,13 +405,9 @@ export const failedNudgeMessage = (failed: FailedNudge): string => {
   const taskPart =
     failed.task === null ? "" : ` on task "${failed.task.title}"`;
 
-  const openLink =
+  const sessionPart =
     failed.session !== null && failed.directory !== null
-      ? ` · [Open the session](${Domain.sessionLink({
-          session: failed.session,
-          directory: failed.directory,
-          title: failed.label,
-        })})`
+      ? ` · session \`${failed.session}\` in \`${failed.directory}\``
       : "";
 
   const subject =
@@ -419,7 +415,7 @@ export const failedNudgeMessage = (failed: FailedNudge): string => {
       ? "Coordinator didn't wake"
       : "Worker didn't wake";
 
-  return `**${subject}:** ${failed.label}${taskPart} didn't resume after an in-place nudge (${failed.reason}).${openLink}`;
+  return `**${subject}:** ${failed.label}${taskPart} didn't resume after an in-place nudge (${failed.reason}).${sessionPart}`;
 };
 
 const wakesCoordinator = (state: ObservedState) =>
