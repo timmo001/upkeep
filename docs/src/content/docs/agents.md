@@ -104,6 +104,25 @@ task's id, Inbox thread, workers and anything waiting on you. When the agent
 marks a task done or failed, the plugin queues a compaction to run once its
 turn ends, so the session stays small as work finishes.
 
+Upkeep's worker also watches the coordinator's session and the workers it
+started (headless on this machine's OpenCode service, or in Herdr panes here
+and on other machines):
+
+- When a worker goes idle without finishing its task, the worker nudges that
+  same session in place (`herdr agent prompt` for a pane, or
+  `POST /api/session/:id/prompt` on OpenCode's service for a headless one),
+  never starting a new session. If the nudge doesn't take, it tells you in the
+  Plannotator Inbox.
+- It keeps its own persisted list of working OpenCode sessions outside
+  OpenCode (`$XDG_STATE_HOME/upkeep/watcher-state.json`), so when OpenCode
+  restarts for an update, reload or crash, it nudges every previously working
+  session back in place once the service returns, including the coordinator's
+  own session.
+- When a worker's state changes to `blocked`, `done`, `failed` or `gone`, or
+  when you reply to the coordinator in the Plannotator Inbox, the worker
+  prompts the running coordinator session over OpenCode's API, and does nothing
+  in between.
+
 Its TUI part is Solid JSX, which OpenCode only compiles outside
 `node_modules`, so it loads from a built `dist/tui.js` rather than straight
 from GitHub. Run `mise run build` in a checkout, again after each pull, and add
