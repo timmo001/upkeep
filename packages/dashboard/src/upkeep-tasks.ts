@@ -195,7 +195,7 @@ const focusCommand = (pane: string, machine: string | null) =>
  * A published Inbox to open a thread in: the one on the link's machine, or
  * any, since linked Inboxes show every machine's threads.
  */
-const inboxFor = (
+export const inboxFor = (
   workers: ReadonlyArray<Domain.WorkerAgents>,
   machine: string | null,
 ) =>

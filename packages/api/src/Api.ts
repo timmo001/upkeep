@@ -216,6 +216,16 @@ export class TaskNotFound extends Schema.TaggedError<TaskNotFound>()(
   }
 }
 
+/**
+ * The chat can't reach the general agent: OpenCode's service isn't running on
+ * the server's machine, or didn't answer.
+ */
+export class ChatUnavailable extends Schema.TaggedError<ChatUnavailable>()(
+  "ChatUnavailable",
+  { message: Schema.String },
+  { httpApiStatus: 503 },
+) {}
+
 export class EntryNotFound extends Schema.TaggedError<EntryNotFound>()(
   "EntryNotFound",
   { id: Schema.String },
@@ -2635,6 +2645,114 @@ export class TasksGroup extends HttpApiGroup.make("tasks")
     }),
   ) {}
 
+/**
+ * One message in the chat with the general agent. An assistant message is a
+ * whole turn: its text parts joined, with the tools it used as short lines.
+ */
+export const ChatMessage = Schema.Struct({
+  id: Schema.String,
+  role: Schema.Literals(["user", "assistant"]),
+  text: Schema.String,
+  /** When it was sent, in milliseconds. */
+  time: Schema.Number,
+});
+
+export interface ChatMessage extends Schema.Schema.Type<typeof ChatMessage> {}
+
+/**
+ * The chat with the general agent: its OpenCode session, or null before the
+ * first message starts one, whether it's working, and the latest messages,
+ * oldest first.
+ */
+export const Chat = Schema.Struct({
+  session: Schema.NullOr(
+    Schema.Struct({ id: Schema.String, title: Schema.String }),
+  ),
+  working: Schema.Boolean,
+  messages: Schema.Array(ChatMessage),
+});
+
+export interface Chat extends Schema.Schema.Type<typeof Chat> {}
+
+export const ChatDelta = Schema.TaggedStruct("Delta", {
+  message: Schema.String,
+  part: Schema.Number,
+  text: Schema.String,
+});
+
+export const ChatEnded = Schema.TaggedStruct("Ended", {
+  message: Schema.String,
+  part: Schema.Number,
+});
+
+export const ChatTool = Schema.TaggedStruct("Tool", { name: Schema.String });
+
+export const ChatWorking = Schema.TaggedStruct("Working", {
+  working: Schema.Boolean,
+});
+
+export const ChatChanged = Schema.TaggedStruct("Changed", {});
+
+/**
+ * What happens in the chat as it happens. `Delta` is more of a reply's text
+ * part, `Ended` says a part is finished and in the messages, `Tool` names a
+ * tool the agent started on, `Working` says it started or stopped, and
+ * `Changed` asks for the chat again, such as once a message is delivered or
+ * the stream connects.
+ */
+export const ChatEvent = Schema.Union([
+  ChatDelta,
+  ChatEnded,
+  ChatTool,
+  ChatWorking,
+  ChatChanged,
+]);
+
+export type ChatEvent = Schema.Schema.Type<typeof ChatEvent>;
+
+export class ChatGroup extends HttpApiGroup.make("chat")
+  .add(
+    /** The general agent's session, whether it's working and its latest messages. */
+    HttpApiEndpoint.get("get", "/", {
+      success: Chat,
+      error: ChatUnavailable,
+    }),
+    /**
+     * Send the general agent a message. It returns once the message is
+     * queued; the reply comes through `events`. The first message starts
+     * the agent's session when there's none.
+     */
+    HttpApiEndpoint.post("send", "/messages", {
+      payload: Schema.Struct({ text: Schema.NonEmptyString }),
+      success: HttpApiSchema.NoContent,
+      error: ChatUnavailable,
+    }),
+    /** Stop what the general agent is doing. */
+    HttpApiEndpoint.post("stop", "/stop", {
+      success: HttpApiSchema.NoContent,
+      error: ChatUnavailable,
+    }),
+    /**
+     * The chat's events as server-sent events, as they happen, until the
+     * page goes. It reconnects to OpenCode by itself.
+     */
+    HttpApiEndpoint.get("events", "/events", {
+      success: HttpApiSchema.StreamSse({
+        data: ChatEvent,
+        keepAlive: "25 seconds",
+      }),
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/chat")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Chat",
+      description:
+        "Talk to the general agent, an OpenCode session on the server's machine",
+    }),
+  ) {}
+
 export class SourcesGroup extends HttpApiGroup.make("sources")
   .add(
     /** What the `sources` job last saw of every source, by repository. */
@@ -3006,6 +3124,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(ShepherdGroup)
   .add(NotesGroup)
   .add(TasksGroup)
+  .add(ChatGroup)
   .add(WikiGroup)
   .add(ProposalsGroup)
   .add(SourcesGroup)

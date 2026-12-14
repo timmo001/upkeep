@@ -10,7 +10,9 @@ import {
   Duration,
   Effect,
   Layer,
+  Match,
   Option,
+  Predicate,
   Schedule,
   Schema,
   Stream,
@@ -735,6 +737,147 @@ export const removeTask = UpkeepApi.runtime.fn((id: string) =>
   ),
 );
 
+/** The chat with the general agent as the page shows it. */
+export interface ChatView {
+  /** The chat as last read, or null while the agent can't be reached. */
+  readonly chat: Api.Chat | null;
+  /** Why the agent can't be reached, such as OpenCode not running. */
+  readonly unavailable: string | null;
+  /** Reply text still arriving, by `message:part`, in the order it began. */
+  readonly streaming: ReadonlyArray<{
+    readonly key: string;
+    readonly text: string;
+  }>;
+  readonly working: boolean;
+  /** The tool the agent last started on while it works. */
+  readonly tool: string | null;
+}
+
+/** What reading the chat fails with, other than the agent being out of reach. */
+type ChatLoadError =
+  Api.Unauthorized | HttpClientError.HttpClientError | Schema.SchemaError;
+
+/**
+ * The chat, kept up as it happens: read once its events are connected, then
+ * each reply's text added as it arrives and the chat read again as each part
+ * ends, a message is delivered or the agent stops. A dropped connection is
+ * tried again every few seconds, starting afresh.
+ */
+export const chat = UpkeepApi.runtime.atom(
+  Stream.unwrap(
+    UpkeepApi.use((client) =>
+      Effect.gen(function* () {
+        const load = (before: ChatView | null) =>
+          client.chat.get().pipe(
+            Effect.map((read): ChatView => ({
+              chat: read,
+              unavailable: null,
+              streaming: before?.streaming ?? [],
+              working: read.working,
+              tool: read.working ? (before?.tool ?? null) : null,
+            })),
+            Effect.catchTag("ChatUnavailable", (error) =>
+              Effect.succeed<ChatView>({
+                chat: null,
+                unavailable: error.message,
+                streaming: [],
+                working: false,
+                tool: null,
+              }),
+            ),
+          );
+
+        // Connected before the first read, so nothing said between is missed
+        const events = yield* client.chat.events();
+        const first = yield* load(null);
+
+        return events.pipe(
+          Stream.scanEffect(
+            () => first,
+            (view, event): Effect.Effect<ChatView, ChatLoadError> =>
+              Match.value(event).pipe(
+                Match.tagsExhaustive({
+                  Delta: ({ message, part, text }) => {
+                    const key = `${message}:${part}`;
+
+                    const known = view.streaming.some(
+                      (each) => each.key === key,
+                    );
+
+                    return Effect.succeed<ChatView>({
+                      ...view,
+                      working: true,
+                      streaming: known
+                        ? view.streaming.map((each) =>
+                            each.key === key
+                              ? { key, text: each.text + text }
+                              : each,
+                          )
+                        : [...view.streaming, { key, text }],
+                    });
+                  },
+                  Ended: ({ message, part }) => {
+                    const key = `${message}:${part}`;
+
+                    return load(view).pipe(
+                      Effect.map((read): ChatView => ({
+                        ...read,
+                        working: true,
+                        streaming: read.streaming.filter(
+                          (each) => each.key !== key,
+                        ),
+                      })),
+                    );
+                  },
+                  Tool: ({ name }) =>
+                    Effect.succeed<ChatView>({
+                      ...view,
+                      working: true,
+                      tool: name,
+                    }),
+                  Working: ({ working }) =>
+                    working
+                      ? Effect.succeed<ChatView>({ ...view, working: true })
+                      : load(view).pipe(
+                          Effect.map((read): ChatView => ({
+                            ...read,
+                            streaming: [],
+                            tool: null,
+                          })),
+                        ),
+                  Changed: () => load(view),
+                }),
+              ),
+          ),
+        );
+      }),
+    ),
+  ).pipe(
+    // Anything but a refusal ends this connection, to be tried again
+    Stream.catchIf(
+      (error): error is Exclude<typeof error, Api.Unauthorized> =>
+        !Predicate.isTagged(error, "Unauthorized"),
+      () => Stream.empty,
+    ),
+    Stream.concat(
+      Stream.fromEffect(Effect.sleep("3 seconds")).pipe(Stream.drain),
+    ),
+    Stream.repeat(Schedule.forever),
+  ),
+);
+
+/** Send the general agent a message; its reply comes through `chat`. */
+export const sendChat = UpkeepApi.runtime.fn((text: string) =>
+  UpkeepApi.use((client) => client.chat.send({ payload: { text } })).pipe(
+    asDefects,
+  ),
+);
+
+/** Stop what the general agent is doing. */
+export const stopChat = UpkeepApi.runtime.fn(() =>
+  UpkeepApi.use((client) => client.chat.stop()).pipe(asDefects),
+);
+
 export const run = Atom.family((id: string) =>
   UpkeepApi.query("runs", "get", {
     params: { id },
@@ -1433,6 +1576,7 @@ export const setShepherdRepo = UpkeepApi.runtime.fn(
 export type WikiTab = "pages" | "gaps" | "log" | "sent";
 
 export type Route = Data.TaggedEnum<{
+  Chat: {};
   Tasks: {};
   Task: { readonly id: string };
   Shepherd: {};
@@ -1476,6 +1620,8 @@ const attentionItemPattern = new URLPattern({
 });
 
 const catchUpPattern = new URLPattern({ pathname: "/catch-up{/}?" });
+
+const homePattern = new URLPattern({ pathname: "/home{/}?" });
 
 const activityPattern = new URLPattern({ pathname: "/activity{/}?" });
 
@@ -1547,6 +1693,8 @@ const parseRoute = (): Route => {
 
   // Catch up lives on Home now; its old path still lands there
   if (catchUpPattern.test({ pathname: path })) return Route.Home();
+
+  if (homePattern.test({ pathname: path })) return Route.Home();
 
   if (activityPattern.test({ pathname: path })) return Route.Activity();
 
@@ -1624,8 +1772,9 @@ const parseRoute = (): Route => {
 
   const id = runPattern.exec({ pathname: path })?.pathname.groups["id"];
 
+  // The chat with the general agent is where the app opens
   return id === undefined
-    ? Route.Home()
+    ? Route.Chat()
     : Route.Run({ id: decodeURIComponent(id) });
 };
 

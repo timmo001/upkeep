@@ -42,6 +42,7 @@ import { HttpApiBuilder, HttpApiSchema } from "effect/http-api";
 import { Addresses } from "./Addresses";
 import * as Backups from "./Backups";
 import { Bot } from "./Bot";
+import { Chat } from "./Chat";
 import { Events } from "./Events";
 import { GitHubApp } from "./GitHubApp";
 import { Restart } from "./Restart";
@@ -3397,6 +3398,22 @@ const TasksHandlers = HttpApiBuilder.group(
   }),
 );
 
+/** The chat with the general agent, which OpenCode's service on this machine runs. */
+const ChatHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "chat",
+  Effect.fn(function* (handlers) {
+    const chat = yield* Chat;
+
+    return handlers.handleAll({
+      get: () => chat.get,
+      send: ({ payload }) => chat.send(payload.text),
+      stop: () => chat.stop,
+      events: () => Effect.succeed(chat.events),
+    });
+  }),
+);
+
 /** A proposal's text cut to fit a wiki entry beside the rest. */
 const clipped = (text: string, length: number) =>
   text.length <= length ? text : `${text.slice(0, length - 1)}…`;
@@ -3731,7 +3748,7 @@ const SystemHandlers = HttpApiBuilder.group(Api.Api, "system", (handlers) =>
   ),
 );
 
-/** The API's routes with `adminAuthorization`, needing a `Store`, `Tokens` and `Backups`. */
+/** The API's routes with `adminAuthorization`, needing a `Store`, `Tokens`, `Backups` and `Chat`. */
 const apiRoutes = (
   adminAuthorization: Layer.Layer<Api.AdminAuthorization, never, Tokens>,
 ) =>
@@ -3754,6 +3771,7 @@ const apiRoutes = (
       ShepherdHandlers,
       NotesHandlers,
       TasksHandlers,
+      ChatHandlers,
       WikiHandlers,
       ProposalsHandlers,
       SourcesHandlers,
@@ -4456,6 +4474,7 @@ export const layer = (options: ServeOptions) =>
       Events.layer,
       GitHubApp.layer,
       Bot.layer,
+      Chat.layer,
       Backups.Backups.layer,
     ]),
     Layer.provideMerge(Store.layer),

@@ -15,6 +15,7 @@ import {
   activityHref,
   attentionHref,
   attentionItemHref,
+  chatHref,
   homeHref,
   jobHref,
   jobsHref,
@@ -40,6 +41,7 @@ import {
   phBinoculars,
   phBooks,
   phBriefcase,
+  phChatCircle,
   phClockCounterClockwise,
   phFolder,
   phGitMerge,
@@ -200,6 +202,7 @@ const repoOfUrl = (url: string) =>
 const contextOf = (route: Route, data: SearchData): Context =>
   Match.value(route).pipe(
     Match.tagsExhaustive({
+      Chat: (): Context => ({ page: chatHref }),
       Home: (): Context => ({ page: homeHref }),
       Tasks: (): Context => ({ page: tasksHref }),
       Task: (): Context => ({ page: tasksHref }),
@@ -308,14 +311,21 @@ const homePage: SearchPage = {
   label: "Home",
   icon: phSquaresFour,
   description: "What needs doing and what's going on, at a glance",
-  about: [
-    "overview of what needs doing, catch up, summary",
-    "start page, dashboard tiles",
-  ],
+  about: ["overview of what needs doing, catch up, summary", "dashboard tiles"],
 };
 
 /** What each page is for, in the words you'd search with. */
 const pages: ReadonlyArray<SearchPage> = [
+  {
+    href: chatHref,
+    label: "Chat",
+    icon: phChatCircle,
+    description: "Talk to the general agent and hand it work",
+    about: [
+      "chat with the general agent, coordinator, assistant",
+      "start page, send a message, ask, hand over a task, replies",
+    ],
+  },
   homePage,
   {
     href: tasksHref,

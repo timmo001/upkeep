@@ -1,6 +1,8 @@
 /**
  * `upkeep-app`: the dashboard's frame, groundwork's app bar with the brand,
- * the quick search that takes you to every page and what's in it, the theme
+ * which leads to the chat with the general agent where the app opens, a
+ * button to Home, the
+ * quick search that takes you to every page and what's in it, the theme
  * picker and sign out, and the page the route picks. In the Home Assistant
  * sidebar it takes the whole screen, with Home Assistant's sidebar a button
  * away in the bar.
@@ -15,10 +17,11 @@ import { css, html, LitElement, nothing } from "lit";
 import { ref } from "lit/directives/ref.js";
 import logo from "../favicon.svg";
 import { AtomController, registry } from "./AtomController.ts";
-import { phSidebar, phSignOut } from "./icons.ts";
+import { phHouse, phSidebar, phSignOut } from "./icons.ts";
 import { bindTheme, offerDesktopTheme } from "./theme.ts";
 import { shared } from "./ui.ts";
 import {
+  chatHref,
   desktopTheme,
   homeAssistantKiosk,
   homeHref,
@@ -34,6 +37,7 @@ import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-activity.ts";
 import "./upkeep-attention.ts";
 import "./upkeep-attention-item.ts";
+import "./upkeep-chat.ts";
 import "./upkeep-home.ts";
 import "./upkeep-job.ts";
 import "./upkeep-overview.ts";
@@ -126,7 +130,7 @@ export class UpkeepApp extends LitElement {
     return html`
       <upkeep-notices></upkeep-notices>
       <gw-app-bar size="wide">
-        <a slot="brand" class="brand" href=${homeHref}
+        <a slot="brand" class="brand" href=${chatHref}
           ><img src=${logo} alt="" width="24" height="24" />Upkeep${
             AsyncResult.isSuccess(this.#version.value)
               ? html`<span class="muted"
@@ -157,6 +161,16 @@ export class UpkeepApp extends LitElement {
               >`
             : nothing
         }
+        <gw-button
+          slot="actions"
+          appearance="plain"
+          variant="neutral"
+          labels="hide"
+          label="Home"
+          icon=${phHouse}
+          href=${homeHref}
+          >Home</gw-button
+        >
         <upkeep-search slot="actions"></upkeep-search>
         <upkeep-install slot="actions"></upkeep-install>
         <gw-theme-picker
@@ -215,6 +229,7 @@ export class UpkeepApp extends LitElement {
       <main>
         <gw-page size="wide">
           ${Route.$match(current, {
+            Chat: () => html`<upkeep-chat></upkeep-chat>`,
             Tasks: () => html`<upkeep-tasks></upkeep-tasks>`,
             Task: ({ id }) => html`<upkeep-task .taskId=${id}></upkeep-task>`,
             Activity: () => html`<upkeep-activity></upkeep-activity>`,

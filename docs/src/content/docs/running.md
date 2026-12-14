@@ -178,8 +178,12 @@ The server serves the dashboard at its root, such as
 `http://127.0.0.1:7272/`. It asks for an admin token the first time and keeps
 it in the browser.
 
-It opens on **Home**, at its root and at `/catch-up`. Its header says
-Upkeep's one status, as `upkeep status` and the bar do, and how many workers
+It opens on **Chat**, at its root: a chat with the general agent, the
+coordinator that takes tasks in plain words (see [Chat](#chat)). The brand in
+the app bar leads back to it, and the house button beside the search to Home.
+
+**Home**, at `/home` and at `/catch-up`, says Upkeep's one status in its
+header, as `upkeep status` and the bar do, and how many workers
 are live. Under it a tile for each of the other pages says what's waiting
 there, with the same counts as the nav's badges, and links to it: Attention,
 Shepherd, Skills, Releases, Activity, Repositories, Runs and Jobs. Under the
@@ -1234,6 +1238,28 @@ ID or agent name, with its machine label when it's elsewhere, which is what to
 link to its task. Stopping one archives its session or closes its workspace.
 Asked to remove its worktree too, Upkeep keeps the worktree when it has changes
 that aren't committed or commits that aren't pushed, and says so.
+
+### Chat
+
+The dashboard's **Chat** page is where you talk to the coordinator. It's an
+OpenCode session whose agent is `coordinator`, on OpenCode's background
+service, so the chat needs that service running on the server's machine; the
+server finds it from the service's registration in
+`$XDG_STATE_HOME/opencode/service.json`. Without it the page says OpenCode's
+service isn't running here, and comes back by itself once it is.
+
+The chat talks to the session `UPKEEP_COORDINATOR_SESSION` names, when it's set
+for the server. Otherwise it takes the most recently updated top-level session
+with the `coordinator` agent that isn't archived, and with none, your first
+message starts one in your home directory.
+
+Replies show as they arrive, as markdown, with the tools each turn used as a
+short line. Enter sends and Shift+Enter starts a new line; **Stop** shows while
+the agent works. A task or Inbox thread a reply names is a link: a task opens
+over the chat, and a thread in the published Inbox. On a wide screen the open
+tasks sit beside the chat, and on a narrower one behind **Tasks**. It's
+`GET /api/chat`, `POST /api/chat/messages`, `POST /api/chat/stop` and the
+`GET /api/chat/events` stream.
 
 ## Shepherd
 

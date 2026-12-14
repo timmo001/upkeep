@@ -461,6 +461,7 @@ type ApiError =
   | Api.RunFinished
   | Api.ShepherdPrNotFound
   | Api.TaskNotFound
+  | Api.ChatUnavailable
   | Api.MeaningUnavailable
   | Cause.NoSuchElementError;
 

@@ -1,5 +1,6 @@
 /**
- * `upkeep-home`: the Home page, where the dashboard opens. Its header says
+ * `upkeep-home`: the Home page, at `home`, for what needs doing at a glance;
+ * the app opens on the chat. Its header says
  * Upkeep's one status, as the bar and `upkeep status` do, with Change to ask
  * for a change; under it the other pages are tiles in sections: what needs
  * you, the repositories, what's going on, and what's known from outside
