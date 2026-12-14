@@ -37,6 +37,7 @@ import { always, AtomController, registry } from "./AtomController.ts";
 import {
   phArchive,
   phArrowDown,
+  phArrowSquareOut,
   phArrowsInLineVertical,
   phArrowUp,
   phBrain,
@@ -90,6 +91,7 @@ import {
   stopChat,
   taskHref,
   tasks,
+  threadHref,
 } from "./upkeep.ts";
 import { UpkeepIssues } from "./upkeep-issues.ts";
 import { inboxFor } from "./upkeep-tasks.ts";
@@ -108,6 +110,7 @@ import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-sheet.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "./upkeep-catch-up.ts";
+import "./upkeep-inbox-thread.ts";
 import "./upkeep-issues.ts";
 import "./upkeep-rail.ts";
 import "./upkeep-tasks.ts";
@@ -186,6 +189,23 @@ const taskOfLink = (anchor: HTMLAnchorElement) => {
   );
 
   return match?.[1];
+};
+
+/** The Inbox thread ID a link in a reply leads to, if it leads to one. */
+const threadOfLink = (anchor: HTMLAnchorElement) => {
+  const base = new URL(document.baseURI);
+
+  if (
+    anchor.origin !== base.origin ||
+    !anchor.pathname.startsWith(base.pathname)
+  )
+    return undefined;
+
+  const match = /^threads\/([^/?#]+)$/.exec(
+    anchor.pathname.slice(base.pathname.length),
+  );
+
+  return match?.[1] === undefined ? undefined : decodeURIComponent(match[1]);
 };
 
 /** How near the bottom counts as reading the newest, in pixels. */
@@ -434,6 +454,23 @@ const decodeIssueLaunchedDetail = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeOpenThreadDetail = Schema.decodeUnknownOption(
+  Schema.Struct({
+    threadId: Schema.String,
+    pairingId: Schema.optionalKey(Schema.String),
+    machine: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    title: Schema.optionalKey(Schema.String),
+  }),
+);
+
+const decodeThreadLoadedDetail = Schema.decodeUnknownOption(
+  Schema.Struct({
+    title: Schema.String,
+    externalUrl: Schema.NullOr(Schema.String),
+    pairingId: Schema.String,
+  }),
+);
+
 const eventId = (event: Event) =>
   event instanceof CustomEvent
     ? Option.map(decodeIdDetail(event.detail), ({ id }) => id)
@@ -456,6 +493,7 @@ const readFileAsDataUrl = (file: File) =>
 export class UpkeepChat extends LitElement {
   static override properties = {
     taskId: { attribute: false },
+    threadId: { attribute: false },
   };
 
   static override styles = [
@@ -1289,6 +1327,10 @@ export class UpkeepChat extends LitElement {
         --gw-sheet-width: min(38rem, 100vw);
       }
 
+      gw-sheet.thread {
+        --gw-sheet-width: min(46rem, 100vw);
+      }
+
       gw-sheet.issues {
         --gw-sheet-width: min(44rem, 100vw);
       }
@@ -1350,9 +1392,12 @@ export class UpkeepChat extends LitElement {
   /** Optional task ID from `/tasks/<id>` route, opened in a sheet over the chat. */
   declare taskId: string;
 
+  declare threadId: string;
+
   constructor() {
     super();
     this.taskId = "";
+    this.threadId = "";
   }
 
   /** Selected OpenCode session ID, persisted in localStorage (empty = default Coordinator). */
@@ -1476,6 +1521,17 @@ export class UpkeepChat extends LitElement {
   /** Currently displayed task ID in the task sheet. */
   #openTask = "";
 
+  /** Currently displayed Inbox thread in the thread sheet. */
+  #openThread: {
+    readonly threadId: string;
+    readonly pairingId: string;
+    readonly machine: string | null;
+  } | null = null;
+
+  #threadHeading = "Inbox thread";
+
+  #threadExternalUrl: string | null = null;
+
   /** Image currently shown in the full-size lightbox dialog. */
   #lightbox: { readonly src: string; readonly name: string } | null = null;
 
@@ -1488,6 +1544,8 @@ export class UpkeepChat extends LitElement {
   #fileInput: HTMLInputElement | undefined;
 
   #taskSheet: GwSheet | undefined;
+
+  #threadSheet: GwSheet | undefined;
 
   #issuesSheet: GwSheet | undefined;
 
@@ -1574,6 +1632,48 @@ export class UpkeepChat extends LitElement {
     this.#openTask = id;
     this.requestUpdate();
     void this.updateComplete.then(() => this.#taskSheet?.show());
+  }
+
+  #openThreadSheet(target: {
+    readonly threadId: string;
+    readonly pairingId?: string;
+    readonly machine?: string | null;
+    readonly title?: string;
+  }) {
+    if (target.threadId === "") return;
+
+    const pairings = AsyncResult.isSuccess(this.#pairings.value)
+      ? this.#pairings.value.value
+      : [];
+
+    const workers = AsyncResult.isSuccess(this.#workers.value)
+      ? this.#workers.value.value
+      : [];
+
+    const matchedPairing =
+      target.pairingId !== undefined && target.pairingId !== ""
+        ? pairings.find((each) => each.id === target.pairingId)
+        : undefined;
+
+    const baseWindow =
+      matchedPairing?.window ??
+      inboxFor(workers, target.machine ?? null, pairings);
+
+    this.#openThread = {
+      threadId: target.threadId,
+      pairingId: target.pairingId ?? "",
+      machine: target.machine ?? null,
+    };
+    this.#threadHeading =
+      target.title !== undefined && target.title !== ""
+        ? target.title
+        : "Inbox thread";
+    this.#threadExternalUrl =
+      baseWindow === null
+        ? null
+        : Domain.inboxThreadUrl(baseWindow, target.threadId);
+    this.requestUpdate();
+    void this.updateComplete.then(() => this.#threadSheet?.show());
   }
 
   #openIssuesSheet() {
@@ -1691,6 +1791,19 @@ export class UpkeepChat extends LitElement {
     }
   };
 
+  #handleOpenThread = (event: Event) => {
+    const detail =
+      event instanceof CustomEvent
+        ? decodeOpenThreadDetail(event.detail)
+        : Option.none();
+
+    if (Option.isSome(detail)) {
+      this.#railDrawer?.close();
+      this.#taskSheet?.close();
+      this.#openThreadSheet(detail.value);
+    }
+  };
+
   #handleRailSelectSession = (event: Event) => {
     const id = eventId(event);
 
@@ -1718,19 +1831,26 @@ export class UpkeepChat extends LitElement {
         : [],
     );
 
+    const pairings = AsyncResult.isSuccess(this.#pairings.value)
+      ? this.#pairings.value.value
+      : [];
+
+    const hasPairing = pairings.some((each) => each.state !== "revoked");
+
     const inbox = inboxFor(
       AsyncResult.isSuccess(this.#workers.value)
         ? this.#workers.value.value
         : [],
       null,
-      AsyncResult.isSuccess(this.#pairings.value)
-        ? this.#pairings.value.value
-        : [],
+      pairings,
     );
 
     return (id) => {
-      if (id.startsWith("msg_"))
+      if (id.startsWith("msg_")) {
+        if (hasPairing) return threadHref(id);
+
         return inbox === null ? undefined : Domain.inboxThreadUrl(inbox, id);
+      }
 
       const taskId = id.replace(/^tasks\//, "");
 
@@ -1740,7 +1860,7 @@ export class UpkeepChat extends LitElement {
     };
   }
 
-  /** Intercept task links inside replies to open the task sheet over the chat. */
+  /** Intercept task and Inbox thread links inside replies to open sheets over the chat. */
   readonly #onConversationClick = (event: MouseEvent) => {
     if (
       event.defaultPrevented ||
@@ -1760,10 +1880,19 @@ export class UpkeepChat extends LitElement {
 
     const taskId = taskOfLink(anchor);
 
-    if (taskId === undefined) return;
+    if (taskId !== undefined) {
+      event.preventDefault();
+      this.#openTaskSheet(taskId);
 
-    event.preventDefault();
-    this.#openTaskSheet(taskId);
+      return;
+    }
+
+    const threadId = threadOfLink(anchor);
+
+    if (threadId !== undefined) {
+      event.preventDefault();
+      this.#openThreadSheet({ threadId });
+    }
   };
 
   async #addFiles(incoming: ReadonlyArray<File>) {
@@ -2056,6 +2185,10 @@ export class UpkeepChat extends LitElement {
     if (changed.has("taskId") && this.taskId !== "") {
       this.#openTask = this.taskId;
       void this.updateComplete.then(() => this.#taskSheet?.show());
+    }
+
+    if (changed.has("threadId") && this.threadId !== "") {
+      this.#openThreadSheet({ threadId: this.threadId });
     }
 
     if (this.#issuesSheetReq.value) {
@@ -3351,6 +3484,7 @@ export class UpkeepChat extends LitElement {
     return html`<div
         class="shell ${this.#railCollapsed ? "" : "rail-open"}"
         @open-task=${this.#handleRailOpenTask}
+        @open-thread=${this.#handleOpenThread}
         @select-session=${this.#handleRailSelectSession}
         @open-catch-up=${this.#handleRailOpenCatchUp}
         @open-issues=${this.#handleRailOpenIssues}
@@ -3556,6 +3690,7 @@ export class UpkeepChat extends LitElement {
           this.#railDrawer = element instanceof GwSheet ? element : undefined;
         })}
         @open-task=${this.#handleRailOpenTask}
+        @open-thread=${this.#handleOpenThread}
         @select-session=${this.#handleRailSelectSession}
         @open-catch-up=${this.#handleRailOpenCatchUp}
         @open-issues=${this.#handleRailOpenIssues}
@@ -3572,6 +3707,7 @@ export class UpkeepChat extends LitElement {
           this.#taskSheet = element instanceof GwSheet ? element : undefined;
         })}
         @select-session=${this.#handleRailSelectSession}
+        @open-thread=${this.#handleOpenThread}
         @close=${() => {
           const wasRouteTask = this.taskId !== "";
 
@@ -3588,6 +3724,63 @@ export class UpkeepChat extends LitElement {
           this.#openTask === ""
             ? nothing
             : html`<upkeep-task .taskId=${this.#openTask}></upkeep-task>`
+        }
+      </gw-sheet>
+
+      <gw-sheet
+        class="thread"
+        heading=${this.#threadHeading}
+        wide-side="end"
+        live
+        ${ref((element) => {
+          this.#threadSheet = element instanceof GwSheet ? element : undefined;
+        })}
+        @thread-loaded=${(event: Event) => {
+          const detail =
+            event instanceof CustomEvent
+              ? decodeThreadLoadedDetail(event.detail)
+              : Option.none();
+
+          if (Option.isSome(detail)) {
+            this.#threadHeading = detail.value.title;
+            this.#threadExternalUrl = detail.value.externalUrl;
+            this.requestUpdate();
+          }
+        }}
+        @close=${() => {
+          const wasRouteThread = this.threadId !== "";
+
+          this.#openThread = null;
+          this.#threadHeading = "Inbox thread";
+          this.#threadExternalUrl = null;
+          this.requestUpdate();
+
+          if (wasRouteThread) navigate(chatHref);
+        }}
+      >
+        ${
+          this.#threadExternalUrl === null
+            ? nothing
+            : html`<gw-button
+                slot="actions"
+                size="small"
+                variant="neutral"
+                appearance="outlined"
+                icon=${phArrowSquareOut}
+                href=${this.#threadExternalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                >Open in Plannotator</gw-button
+              >`
+        }
+        ${
+          this.#openThread === null
+            ? nothing
+            : html`<upkeep-inbox-thread
+                .threadId=${this.#openThread.threadId}
+                .pairingId=${this.#openThread.pairingId}
+                .machine=${this.#openThread.machine}
+              ></upkeep-inbox-thread>`
         }
       </gw-sheet>
 

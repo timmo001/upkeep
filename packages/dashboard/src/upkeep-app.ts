@@ -130,7 +130,8 @@ export class UpkeepApp extends LitElement {
 
     const isOnePage =
       Predicate.isTagged(current, "Chat") ||
-      Predicate.isTagged(current, "Task");
+      Predicate.isTagged(current, "Task") ||
+      Predicate.isTagged(current, "Thread");
 
     return html`
       <upkeep-notices></upkeep-notices>
@@ -228,6 +229,8 @@ export class UpkeepApp extends LitElement {
                 Chat: () => html`<upkeep-chat></upkeep-chat>`,
                 Task: ({ id }) =>
                   html`<upkeep-chat .taskId=${id}></upkeep-chat>`,
+                Thread: ({ id }) =>
+                  html`<upkeep-chat .threadId=${id}></upkeep-chat>`,
                 Activity: () => nothing,
                 Attention: () => nothing,
                 AttentionItem: () => nothing,
@@ -251,6 +254,7 @@ export class UpkeepApp extends LitElement {
                 ${Route.$match(current, {
                   Chat: () => nothing,
                   Task: () => nothing,
+                  Thread: () => nothing,
                   Activity: () => html`<upkeep-activity></upkeep-activity>`,
                   Attention: () => html`<upkeep-attention></upkeep-attention>`,
                   AttentionItem: ({ url }) =>

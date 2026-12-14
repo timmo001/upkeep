@@ -52,6 +52,7 @@ import {
   runHref,
   task,
   taskSessions,
+  threadHref,
 } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-badge.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -815,14 +816,45 @@ export class UpkeepTask extends LitElement {
         "Discussion",
         threads,
         (link) => {
+          const hasPairing = pairings.some((each) => each.state !== "revoked");
           const inbox = inboxFor(workers, link.machine, pairings);
 
-          return inbox === null
-            ? html`<code>${link.ref}</code>`
-            : externalLink(
-                Domain.inboxThreadUrl(inbox, link.ref),
-                "Open in Plannotator Inbox",
+          if (!hasPairing && inbox !== null) {
+            return externalLink(
+              Domain.inboxThreadUrl(inbox, link.ref),
+              "Open in Plannotator Inbox",
+            );
+          }
+
+          return html`<a
+            href=${threadHref(link.ref)}
+            @click=${(event: MouseEvent) => {
+              if (
+                event.defaultPrevented ||
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              )
+                return;
+
+              event.preventDefault();
+              this.dispatchEvent(
+                new CustomEvent("open-thread", {
+                  detail: {
+                    threadId: link.ref,
+                    pairingId: "",
+                    machine: link.machine,
+                    title: "",
+                  },
+                  bubbles: true,
+                  composed: true,
+                }),
               );
+            }}
+            >Open thread <span class="muted">(${link.ref})</span></a
+          >`;
         },
         phChatCircle,
       )}

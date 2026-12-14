@@ -235,7 +235,8 @@ export class UpkeepSearch extends LitElement {
 
         if (
           !Predicate.isTagged(current, "Chat") &&
-          !Predicate.isTagged(current, "Task")
+          !Predicate.isTagged(current, "Task") &&
+          !Predicate.isTagged(current, "Thread")
         )
           go(chatHref);
 

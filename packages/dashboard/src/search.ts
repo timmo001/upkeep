@@ -201,6 +201,7 @@ const contextOf = (route: Route, data: SearchData): Context =>
     Match.tagsExhaustive({
       Chat: (): Context => ({ page: chatHref }),
       Task: (): Context => ({ page: chatHref }),
+      Thread: (): Context => ({ page: chatHref }),
       Activity: (): Context => ({ page: activityHref }),
       Attention: (): Context => ({ page: attentionHref, kind: "attention" }),
       AttentionItem: ({ url }): Context => {

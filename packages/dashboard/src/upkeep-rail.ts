@@ -10,7 +10,7 @@
  */
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
-import { type Api, Domain } from "@upkeep/api";
+import type { Api } from "@upkeep/api";
 import { Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
@@ -18,7 +18,6 @@ import { ref } from "lit/directives/ref.js";
 import { always, AtomController, registry } from "./AtomController.ts";
 import { plural } from "./entries.ts";
 import {
-  phArrowSquareOut,
   phBell,
   phBinoculars,
   phBooks,
@@ -74,6 +73,7 @@ import {
   taskHref,
   tasks,
   taskSessions,
+  threadHref,
   unpairInbox,
   wikiHref,
 } from "./upkeep.ts";
@@ -227,60 +227,69 @@ class UpkeepInboxThreads extends LitElement {
       )
       .slice(0, 12);
 
-    const baseWindow = this.pairing.window;
-
     return html`<ul class="threads">
       ${sorted.map((item) => {
-        const href =
-          baseWindow === null
-            ? undefined
-            : Domain.inboxThreadUrl(baseWindow, item.id);
-
         const attention = item.waitingOnYou || item.unread;
 
-        const inner = html`
-          <div class="thread-top">
-            ${
-              item.waitingOnYou
-                ? html`<gw-dot tone="warning" label="Waiting on you"></gw-dot>`
-                : item.unread
-                  ? html`<gw-dot tone="accent" label="Unread"></gw-dot>`
-                  : nothing
-            }
-            <span class="thread-subject" title=${item.subject}
-              >${item.subject}</span
-            >
-            ${href === undefined ? nothing : icon(phArrowSquareOut)}
-          </div>
-          <div class="thread-meta">
-            ${
-              item.project === null
-                ? nothing
-                : html`<span>${item.project}</span><span>·</span>`
-            }
-            ${
-              item.preview === null
-                ? nothing
-                : html`<span class="thread-preview">${item.preview}</span>`
-            }
-            ${item.lastAt > 0 ? time(item.lastAt) : nothing}
-          </div>
-        `;
-
         return html`<li>
-          ${
-            href === undefined
-              ? html`<div class="thread-row ${attention ? "attention" : ""}">
-                  ${inner}
-                </div>`
-              : html`<a
-                  class="thread-row ${attention ? "attention" : ""}"
-                  href=${href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  >${inner}</a
-                >`
-          }
+          <a
+            class="thread-row ${attention ? "attention" : ""}"
+            href=${threadHref(item.id)}
+            @click=${(event: MouseEvent) => {
+              if (
+                event.defaultPrevented ||
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              )
+                return;
+
+              event.preventDefault();
+              this.dispatchEvent(
+                new CustomEvent("open-thread", {
+                  detail: {
+                    threadId: item.id,
+                    pairingId: this.pairing.id,
+                    machine: this.pairing.name,
+                    title: item.subject,
+                  },
+                  bubbles: true,
+                  composed: true,
+                }),
+              );
+            }}
+          >
+            <div class="thread-top">
+              ${
+                item.waitingOnYou
+                  ? html`<gw-dot
+                      tone="warning"
+                      label="Waiting on you"
+                    ></gw-dot>`
+                  : item.unread
+                    ? html`<gw-dot tone="accent" label="Unread"></gw-dot>`
+                    : nothing
+              }
+              <span class="thread-subject" title=${item.subject}
+                >${item.subject}</span
+              >
+            </div>
+            <div class="thread-meta">
+              ${
+                item.project === null
+                  ? nothing
+                  : html`<span>${item.project}</span><span>·</span>`
+              }
+              ${
+                item.preview === null
+                  ? nothing
+                  : html`<span class="thread-preview">${item.preview}</span>`
+              }
+              ${item.lastAt > 0 ? time(item.lastAt) : nothing}
+            </div>
+          </a>
         </li>`;
       })}
     </ul>`;
