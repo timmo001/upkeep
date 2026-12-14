@@ -91,9 +91,8 @@ gets neither.
 
 Each Inbox thread a session starts, with the `plannotator_inbox` tool's
 `send_message` or `submit_guide` and no `reply_to`, ends with where the
-session is: an [Open the session] link that `upkeep open` handles on any
-machine, the machine's name and the folder. Replies in a thread don't repeat
-it.
+session is: its ID, the machine's name and the folder. Replies in a thread
+don't repeat it.
 
 Sessions of the `coordinator` agent are also told where their own records
 stand: their open tasks, with each one's state, summary and links, and their

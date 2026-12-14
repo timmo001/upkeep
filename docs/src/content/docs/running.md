@@ -820,13 +820,15 @@ of left for you.
 
 The page of any run with an agent's session shows it as the
 `opencode2 --session` command that resumes it, with a button to copy it, the
-worker and folder to run it in, and **Resume in Herdr**, which
-opens it in the checkout the agent worked in, through a worker's
-`attention.resume` (see [Attention](#attention)). When a heal ends with a
+worker and folder to run it in, and **Bring to front**, which opens a Herdr
+pane attached to `opencode --session <id>` and focuses it on the machine
+you're at (or focuses the pane already running it). When a heal ends with a
 session that needs you, the worker shares it with the server
-(`opencode session export`), so every worker with `attention.resume` gets a
-button too; one that doesn't have the session imports it first. A session
-that couldn't be shared, or a change's, only opens on the worker that ran it.
+(`opencode session export`), so another worker imports it before opening it.
+A session that wasn't shared opens through `herdr --machine` on the machine
+that has it, and a worker running in a Herdr pane (such as on a task page)
+uses the same button to run `herdr agent focus`, through `herdr --machine`
+when it's on another machine.
 
 When the heal left something for you, the page also has **Ask me in the
 Inbox**. It resumes the session in the background on the worker that ran it,
@@ -854,27 +856,6 @@ changes, branch drift, Needs you threads, and sessions resumed for your
 replies or **Ask me in the Inbox**) is told to end each Inbox message with
 an `Agent:` line naming the model and variant its session runs on, as
 OpenCode has it then. Assist drafts carry the same in their last line.
-
-Every session the dashboard shows, a heal's or a skill change's, also has **Open here**, an `upkeep://open/<session>` link that opens
-it on the machine the browser is on. The `upkeep-git` package registers the
-link with `upkeep open`, which opens the session through that machine's
-`attention.resume` as a worker would, importing it from the server (as the
-admin in `admin.env`) when it ran elsewhere. A session whose own directory is
-gone, such as a removed worktree, opens in its project's checkout.
-
-A session its worker didn't share with the server, or one still running on
-another machine, such as one waiting on a permission prompt, can't be
-imported. Instead `upkeep open` asks every machine in Herdr's saved list
-(`herdr machine list`) over SSH, at once, to run `upkeep open --here
-<session>`. The machine that has it opens it in its own Herdr through its own
-`attention.resume`, and this machine's Herdr shows it under that machine once
-the machine is enabled there. `--here` keeps the far side from asking any
-further. SSH runs in batch mode with a 5-second connection timeout, so a
-machine that's off, or would prompt for a password, counts as not having it.
-The dashboard's Resume in Herdr does the same. When a link can't open its
-session anywhere, `upkeep open` says why through the machine's `notify`
-command, pointing at the Attention page, and it says which machine opened it
-when another one did. Run it by hand with `upkeep open <session>`.
 
 Each worker also watches its own machine's OpenCode for any session, Upkeep's
 or yours, waiting on a permission prompt. Every 15 seconds it reads the
@@ -969,7 +950,7 @@ one for hard work, headless over them all with your prompt, with
 `sessionMinutes` for each repository, up to four. The agent runs each
 repository's checks and pushes each to its default branch on its own, never
 opening a pull request. What it said last is the run's summary, with
-its session to open with `upkeep open`. One that stopped, ran out of time or
+its session on the run page to bring to the front. One that stopped, ran out of time or
 asked for you is marked as needing you, and your answer in the Inbox resumes
 it. A failed change is never healed.
 
@@ -1574,8 +1555,8 @@ has one, so each fix is a message:
 No message carries a diff of its own. A stack's fix is one message, in the
 first of its pull requests' Shepherd threads it can write to, with a line for
 each layer saying what it got, and each layer's own commits in the attached
-patch, under its name. The session link opens the fix's agent session from
-any machine, as the run page's Open here does.
+patch, under its name. The run link opens the fix's run page in Upkeep, where
+you can bring its session to the front.
 
 Once a pull request Shepherd looks after merges or closes, Shepherd lets it
 go and says so in its threads, **Merged** or **Closed**, then archives them,
@@ -2386,9 +2367,6 @@ page), `{repo}`, `{number}` and `{name}` filled in, and is left running:
       "command": ["open-agent", "--prompt-file", "{brief}", "{directory}"],
       "directory": "~/repos/{name}"
     },
-    "resume": {
-      "command": ["open-pane", "{directory}", "opencode2 --session {session}"]
-    },
     "review": {
       "command": ["open-pane", "~", "plannotator review {url}"]
     }
@@ -2833,7 +2811,7 @@ lands one, Request changes resumes its agent with your comment (Resume) or
 starts again on any worker (Start again), Drop leaves it, and Open in Herdr
 opens an agent in its checkout through the worker's `attention.launch`, when
 that worker is up and has one. A change made by an agent shows its session
-too, to copy or Resume in Herdr as a heal's is. Below them is every skill: where it comes from,
+too, to copy or bring to the front as a heal's is. Below them is every skill: where it comes from,
 how it stands against its upstream and the tools it covers, which
 repositories keep a copy and its last commits, with Ask for a change to start
 an agent on it. `skill-updates` sends what it read of the shared repository

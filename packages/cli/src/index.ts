@@ -6,13 +6,10 @@ import {
   ghLayer,
   handlers,
   Lookups,
-  openSession,
   Outages,
   RunLog,
   selfUpdate,
   ShepherdPullRequests,
-  tell,
-  tellFailure,
   Worker,
   workersLayer,
 } from "@upkeep/worker";
@@ -2703,101 +2700,6 @@ const shepherd = Command.make("shepherd").pipe(
   ]),
 );
 
-/** A session from `upkeep://open/<session>?directory=…&title=…`, or its bare ID. */
-const sessionOf = (target: string) => {
-  if (!target.startsWith("upkeep:")) return { session: target, directory: "" };
-
-  const url = new URL(target);
-  const [, kind = "", session = ""] = `/${url.host}${url.pathname}`.split("/");
-
-  if (kind !== "open" || session === "") return null;
-
-  return {
-    session: decodeURIComponent(session),
-    directory: url.searchParams.get("directory") ?? "",
-    title: url.searchParams.get("title") ?? undefined,
-  };
-};
-
-const open = Command.make(
-  "open",
-  {
-    target: Argument.String("session").pipe(
-      Argument.withDescription(
-        "The session's ID, or an upkeep://open/<session> link from the dashboard",
-      ),
-    ),
-    server: Flag.optional(server),
-    here: Flag.Boolean("here").pipe(
-      Flag.withDescription(
-        "Only open it if this machine has it, without asking the machines in Herdr's list",
-      ),
-      Flag.withDefault(false),
-    ),
-  },
-  Effect.fn("open")(
-    function* (input) {
-      const session = sessionOf(input.target);
-
-      if (session === null) {
-        return yield* new UsageError({
-          message: `${input.target} isn't an upkeep://open/<session> link`,
-        });
-      }
-
-      const lookup = (id: string) =>
-        Option.match(input.server, {
-          onNone: () => Effect.succeed(null),
-          onSome: (url) =>
-            Effect.gen(function* () {
-              const client = yield* Client;
-
-              return yield* client.sessions
-                .get({ params: { id } })
-                .pipe(
-                  Effect.catchTag("SessionNotFound", () =>
-                    Effect.succeed(null),
-                  ),
-                );
-            }).pipe(Effect.provide(adminClient(url))),
-        });
-
-      const opened = yield* openSession(session, lookup, {
-        here: input.here,
-      }).pipe(Effect.provide(RunLog.RunLog.console));
-
-      if (!("machine" in opened))
-        return yield* Console.log(
-          `Opened session ${session.session} in ${opened.directory}`,
-        );
-
-      yield* Console.log(
-        `${opened.machine} opened session ${session.session} in its Herdr`,
-      );
-
-      // Nothing shows here when Herdr here doesn't show that machine
-      if (input.target.startsWith("upkeep:"))
-        yield* tell(
-          `${opened.machine} opened the session in its Herdr`,
-          "attention",
-        );
-    },
-    // A link runs it with no terminal to show a failure in, so it's told instead
-    (effect, input) =>
-      input.target.startsWith("upkeep:")
-        ? effect.pipe(
-            Effect.tapCause((cause) =>
-              tellFailure("Couldn't open the session", cause, "attention"),
-            ),
-          )
-        : effect,
-  ),
-).pipe(
-  Command.withDescription(
-    "Open an agent's OpenCode session here through attention.resume, importing it from the server when it ran elsewhere, or else on the machine in Herdr's list that has it",
-  ),
-);
-
 const upkeep = Command.make("upkeep").pipe(
   Command.withDescription("Keep repositories and their consumers up to date"),
   Command.withSubcommands([
@@ -2821,7 +2723,6 @@ const upkeep = Command.make("upkeep").pipe(
     tasks,
     schedules,
     shepherd,
-    open,
     serve,
     worker,
     selfUpdateCommand,
