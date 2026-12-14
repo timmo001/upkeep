@@ -164,6 +164,12 @@ description = "Run the Tear models of the run lifecycle and action tracker; slow
 depends = ["install"]
 run = "bun run --filter './packages/*' test:tear"
 
+[tasks."test:real"]
+description = "Run real-world browser tests against the built server, sandboxed OpenCode and throwaway Inbox"
+depends = ["build"]
+dir = "packages/e2e"
+run = "bun run test:real"
+
 [tasks.lint]
 description = "Lint every package with the shared Oxlint rules"
 depends = ["install"]

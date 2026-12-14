@@ -264,6 +264,17 @@ Desktop as Omarchy with the theme's name. It's never the default; while it's
 picked, the dashboard follows each switch on the desktop. The server keeps the
 latest one sent, at `GET /api/theme`. A worker without Omarchy sends nothing.
 
+### Real-world tests
+
+`mise run test:real` runs the end-to-end browser suite in `packages/e2e/` against
+the compiled `dist/upkeep` binary, a throwaway SQLite database and data
+directories, a sandboxed `opencode2 serve` backed by a local stub model, and a
+throwaway Plannotator Inbox where the Inbox is involved. It drives the dashboard
+in headless Chromium at desktop and phone sizes without touching real sessions,
+tasks, threads or GitHub. It stays local rather than in CI because it needs
+`opencode2`, Chromium and optionally `plannotator`. Any change to what the
+dashboard, server or worker does should add or update a scenario there.
+
 ## Tokens
 
 Admins read runs, start jobs and manage tokens; workers take runs. Each token

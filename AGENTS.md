@@ -65,6 +65,13 @@ is how it gathers debt, so:
   dashboard's action tracker through seeded, overlapping actions. They run
   with `mise run test:tear`, not in CI: run them after changing how runs,
   heals or retries move between states, or how the tracker follows a request.
+- Real-world tests (`packages/e2e/src/*.real.ts`) run with `mise run test:real`
+  (local, not in CI, because they need `opencode2`, Chromium and optionally
+  `plannotator`): they start the built `dist/upkeep` server against a throwaway
+  database, a sandboxed `opencode2 serve` backed by a local stub model, and a
+  throwaway Plannotator Inbox, then drive the dashboard in headless Chromium at
+  desktop and phone sizes. Any change to what the dashboard, server or worker
+  does adds or updates a scenario here.
 
 ## Rollout
 

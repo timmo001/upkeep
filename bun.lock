@@ -106,6 +106,25 @@
         "typescript": "7.0.2",
       },
     },
+    "packages/e2e": {
+      "name": "@upkeep/e2e",
+      "version": "0.0.0",
+      "dependencies": {
+        "@effect/platform-bun": "4.2.1",
+        "@upkeep/api": "workspace:*",
+        "effect": "4.2.1",
+      },
+      "devDependencies": {
+        "@effect/tsgo": "0.78.0",
+        "@oxlint/plugins": "1.97.0",
+        "@timmo001/oxlint-rules": "0.7.1",
+        "@types/bun": "1.4.5",
+        "oxlint": "1.97.0",
+        "oxlint-tsgolint": "7.0.2009",
+        "playwright-core": "1.66.0",
+        "typescript": "7.0.2",
+      },
+    },
     "packages/events": {
       "name": "@upkeep/events",
       "version": "0.0.0",
@@ -1313,6 +1332,8 @@
 
     "@upkeep/dashboard": ["@upkeep/dashboard@workspace:packages/dashboard"],
 
+    "@upkeep/e2e": ["@upkeep/e2e@workspace:packages/e2e"],
+
     "@upkeep/events": ["@upkeep/events@workspace:packages/events"],
 
     "@upkeep/extension": ["@upkeep/extension@workspace:packages/extension"],
@@ -2342,6 +2363,8 @@
     "pirates": ["pirates@4.0.7", "", {}, "sha512-TfySrs/5nm8fQJDcBDuUng3VOUKsd7S+zqvbOTiGXHfxX4wK31ard+hoNuvkicM/2YFzlpDgABOevKSsB4G/FA=="],
 
     "pkce-challenge": ["pkce-challenge@5.0.2", "", {}, "sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA=="],
+
+    "playwright-core": ["playwright-core@1.66.0", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA=="],
 
     "points-on-curve": ["points-on-curve@0.2.0", "", {}, "sha512-0mYKnYYe9ZcqMCWhUjItv/oHjvgEsfKvnUTg8sAtnHr3GVy7rGkXCb6d5cSyqrWqL4k81b9CPg3urd+T7aop3A=="],
 
