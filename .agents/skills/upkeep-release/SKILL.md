@@ -21,14 +21,17 @@ workers.
 ## After a push
 
 `publish-arch-git.yml` builds `upkeep-git` on each push to `main` that changes
-the binary. A successful build queues `first-party` on every worker, which
-upgrades the package; its install script restarts `upkeep-server.service` and
-drains the worker onto the new binary. Check it landed for every change the
-server or dashboard serves, such as a job added to `packages/api`'s catalogue
-or anything in the server or dashboard:
+the binary, then dispatches it to timmo001/packages, whose Publish upkeep-git
+run puts it in the package repository. That run succeeding is what queues
+`first-party` on every worker, which upgrades the package; its install script
+restarts `upkeep-server.service` and drains the worker onto the new binary.
+Check it landed for every change the server or dashboard serves, such as a job
+added to `packages/api`'s catalogue or anything in the server or dashboard:
 
 1. Watch the Publish Arch git package run for the pushed commit in a
-   background shell with `gh run watch <id> --exit-status`.
+   background shell with `gh run watch <id> --exit-status`. Once it has
+   dispatched, watch the newest Publish upkeep-git run in timmo001/packages
+   the same way; `first-party` isn't queued until that one ends.
 2. Read `upkeep.runs` with `job: "first-party"`. The server machine's worker's
    latest run should say it upgraded `upkeep-git` to a version with
    `.g<short sha>` of the pushed commit or a later one in it, such as
