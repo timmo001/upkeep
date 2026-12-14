@@ -122,13 +122,13 @@ class UpkeepInboxThreads extends LitElement {
       .thread-row {
         display: flex;
         flex-direction: column;
-        gap: 0.125rem;
+        gap: var(--gw-space-0-5);
         padding: var(--gw-space-2);
         color: inherit;
         text-decoration: none;
         border-radius: var(--gw-radius-control);
         border: var(--gw-border-width) solid transparent;
-        transition: background var(--gw-motion-instant, 100ms) ease;
+        transition: background var(--gw-motion-instant) var(--gw-motion-easing);
       }
 
       .thread-row:hover {
@@ -355,12 +355,12 @@ export class UpkeepRail extends LitElement {
         display: flex;
         align-items: center;
         gap: var(--gw-space-2);
-        padding: 0.375rem var(--gw-space-2);
+        padding: var(--gw-space-1) var(--gw-space-2);
         border-radius: var(--gw-radius-control);
         color: var(--gw-color-text-primary);
         text-decoration: none;
         font-size: var(--gw-font-size-s);
-        transition: background var(--gw-motion-instant, 100ms) ease;
+        transition: background var(--gw-motion-instant) var(--gw-motion-easing);
       }
 
       .status-row:hover {
@@ -412,13 +412,13 @@ export class UpkeepRail extends LitElement {
       .task-item a {
         display: flex;
         flex-direction: column;
-        gap: 0.25rem;
+        gap: var(--gw-space-1);
         padding: var(--gw-space-2);
         color: inherit;
         text-decoration: none;
         border: var(--gw-border-width) solid var(--gw-color-border-quiet);
         border-radius: var(--gw-radius-control);
-        transition: background var(--gw-motion-instant, 100ms) ease;
+        transition: background var(--gw-motion-instant) var(--gw-motion-easing);
       }
 
       .task-item a:hover {

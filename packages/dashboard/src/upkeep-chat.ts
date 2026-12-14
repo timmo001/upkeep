@@ -571,8 +571,8 @@ export class UpkeepChat extends LitElement {
         gap: var(--gw-space-1);
         min-inline-size: 0;
         max-inline-size: 100%;
-        min-block-size: 2rem;
-        padding: 0.125rem var(--gw-space-2);
+        min-block-size: var(--gw-space-8);
+        padding: var(--gw-space-0-5) var(--gw-space-2);
         border: 0;
         border-radius: var(--gw-radius-control);
         background: transparent;
@@ -582,7 +582,7 @@ export class UpkeepChat extends LitElement {
         font-weight: var(--gw-font-weight-strong);
         cursor: pointer;
         text-align: start;
-        transition: background var(--gw-motion-instant, 100ms) ease;
+        transition: background var(--gw-motion-instant) var(--gw-motion-easing);
       }
 
       .session-switcher:hover {
@@ -618,35 +618,13 @@ export class UpkeepChat extends LitElement {
       .project-chips {
         display: flex;
         flex-wrap: wrap;
-        gap: 0.25rem;
-      }
-
-      .filter-pill {
-        padding: 0.175rem var(--gw-space-2);
-        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
-        border-radius: 9999px;
-        background: transparent;
-        color: var(--gw-color-text-secondary);
-        font: inherit;
-        font-size: var(--gw-font-size-xs);
-        cursor: pointer;
-      }
-
-      .filter-pill:hover {
-        background: var(--gw-color-fill-neutral-resting);
-        color: var(--gw-color-text-primary);
-      }
-
-      .filter-pill.selected {
-        border-color: var(--gw-color-accent);
-        background: var(--gw-color-accent);
-        color: var(--gw-color-on-accent, white);
+        gap: var(--gw-space-1);
       }
 
       .session-list {
         display: flex;
         flex-direction: column;
-        gap: 0.125rem;
+        gap: var(--gw-space-0-5);
         max-block-size: 20rem;
         overflow-y: auto;
         margin: 0;
@@ -661,7 +639,7 @@ export class UpkeepChat extends LitElement {
         gap: var(--gw-space-2);
         padding: var(--gw-space-1) var(--gw-space-2);
         border-radius: var(--gw-radius-control);
-        transition: background var(--gw-motion-instant, 100ms) ease;
+        transition: background var(--gw-motion-instant) var(--gw-motion-easing);
       }
 
       .session-row:hover,
@@ -829,28 +807,6 @@ export class UpkeepChat extends LitElement {
         max-inline-size: 38rem;
       }
 
-      .starter-pill {
-        display: inline-flex;
-        align-items: center;
-        min-block-size: var(--gw-target-min, 2.25rem);
-        padding: var(--gw-space-1) var(--gw-space-3);
-        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
-        border-radius: 9999px;
-        background: var(--gw-color-surface-default);
-        color: var(--gw-color-text-primary);
-        font: inherit;
-        font-size: var(--gw-font-size-s);
-        cursor: pointer;
-        transition:
-          background var(--gw-motion-instant, 100ms) ease,
-          border-color var(--gw-motion-instant, 100ms) ease;
-      }
-
-      .starter-pill:hover {
-        background: var(--gw-color-fill-neutral-resting);
-        border-color: var(--gw-color-border-normal);
-      }
-
       /* Tiered turn spacing */
       .message {
         display: flex;
@@ -865,11 +821,11 @@ export class UpkeepChat extends LitElement {
       }
 
       .message + .message.user {
-        margin-block-start: 1.75rem;
+        margin-block-start: var(--gw-space-7);
       }
 
       .message + .message.assistant {
-        margin-block-start: 1rem;
+        margin-block-start: var(--gw-space-4);
       }
 
       .message.assistant {
@@ -972,12 +928,12 @@ export class UpkeepChat extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: var(--gw-space-1);
-        margin-block-start: 0.25rem;
-        min-block-size: 1.5rem;
+        margin-block-start: var(--gw-space-1);
+        min-block-size: var(--gw-space-6);
         font-size: var(--gw-font-size-xs);
         color: var(--gw-color-text-secondary);
         opacity: 0;
-        transition: opacity var(--gw-motion-instant, 100ms) ease;
+        transition: opacity var(--gw-motion-instant) var(--gw-motion-easing);
       }
 
       .message:hover .msg-meta,
@@ -998,23 +954,24 @@ export class UpkeepChat extends LitElement {
       }
 
       .block-work + .block-work {
-        margin-block-start: 0.5rem;
+        margin-block-start: var(--gw-space-2);
       }
 
       .block-work + .block-prose,
       .block-prose + .block-work,
       .block-prose + .block-prose {
-        margin-block-start: 1rem;
+        margin-block-start: var(--gw-space-4);
       }
 
-      /* Compact ~28px collapsible work rows (reasoning & tool groups) */
+      /* Compact collapsible work rows (reasoning & tool groups) */
       .work-toggle {
         display: inline-flex;
         align-items: center;
         gap: var(--gw-space-1);
-        min-block-size: 1.75rem;
+        min-block-size: var(--gw-space-7);
         max-inline-size: 100%;
-        padding: 0.125rem var(--gw-space-2) 0.125rem 0.25rem;
+        padding: var(--gw-space-0-5) var(--gw-space-2) var(--gw-space-0-5)
+          var(--gw-space-1);
         border: 0;
         border-radius: var(--gw-radius-control);
         background: transparent;
@@ -1024,8 +981,8 @@ export class UpkeepChat extends LitElement {
         cursor: pointer;
         text-align: start;
         transition:
-          background var(--gw-motion-instant, 100ms) ease,
-          color var(--gw-motion-instant, 100ms) ease;
+          background var(--gw-motion-instant) var(--gw-motion-easing),
+          color var(--gw-motion-instant) var(--gw-motion-easing);
       }
 
       .work-toggle:hover {
@@ -1042,12 +999,12 @@ export class UpkeepChat extends LitElement {
 
       .work-toggle .icon {
         flex: none;
-        inline-size: 1rem;
-        block-size: 1rem;
+        inline-size: var(--gw-space-4);
+        block-size: var(--gw-space-4);
       }
 
       .shimmer {
-        animation: pulse-text 1.6s ease-in-out infinite;
+        animation: pulse-text 1.6s var(--gw-motion-easing) infinite;
       }
 
       @keyframes pulse-text {
@@ -1067,15 +1024,16 @@ export class UpkeepChat extends LitElement {
         }
       }
 
-      /* 1px left rail for expanded reasoning and tool rows */
+      /* Hairline left rail for expanded reasoning and tool rows */
       .work-rail {
-        margin-inline-start: 0.65rem;
-        margin-block-start: 0.25rem;
+        margin-inline-start: var(--gw-space-3);
+        margin-block-start: var(--gw-space-1);
         padding-inline-start: var(--gw-space-3);
-        border-inline-start: 1px solid var(--gw-color-border-quiet);
+        border-inline-start: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
         display: flex;
         flex-direction: column;
-        gap: 0.25rem;
+        gap: var(--gw-space-1);
       }
 
       .reasoning-body {
@@ -1207,36 +1165,29 @@ export class UpkeepChat extends LitElement {
         font-variant-numeric: tabular-nums;
       }
 
-      /* Integrated rounded composer card */
+      /* Integrated Groundwork composer panel */
       .composer-card {
         display: flex;
         flex-direction: column;
         border: var(--gw-border-width) solid var(--gw-color-border-normal);
         border-radius: var(--gw-radius-panel);
-        background: var(
-          --gw-color-surface-raised,
-          var(--gw-color-surface-default)
-        );
-        box-shadow: var(--gw-shadow-s, none);
+        background: var(--gw-color-surface-raised);
+        box-shadow: var(--gw-shadow-s);
         transition:
-          border-color var(--gw-motion-instant, 100ms) ease,
-          box-shadow var(--gw-motion-instant, 100ms) ease;
+          border-color var(--gw-motion-instant) var(--gw-motion-easing),
+          box-shadow var(--gw-motion-instant) var(--gw-motion-easing);
         position: relative;
       }
 
       .composer-card:focus-within {
-        border-color: var(--gw-color-accent);
-        box-shadow: 0 0 0 1px var(--gw-color-accent);
+        border-color: var(--gw-color-focus);
+        box-shadow: 0 0 0 var(--gw-border-width) var(--gw-color-focus);
       }
 
       .composer-card.dragging {
         border-style: dashed;
-        border-color: var(--gw-color-accent);
-        background: color-mix(
-          in srgb,
-          var(--gw-color-accent) 6%,
-          var(--gw-color-surface-default)
-        );
+        border-color: var(--gw-color-border-accent);
+        background: var(--gw-color-fill-accent-quiet);
       }
 
       .drop-banner {
@@ -1255,8 +1206,8 @@ export class UpkeepChat extends LitElement {
 
       .draft-thumb {
         position: relative;
-        inline-size: 3.75rem;
-        block-size: 3.75rem;
+        inline-size: var(--gw-space-15);
+        block-size: var(--gw-space-15);
         border-radius: var(--gw-radius-control);
         border: var(--gw-border-width) solid var(--gw-color-border-quiet);
         overflow: hidden;
@@ -1275,7 +1226,7 @@ export class UpkeepChat extends LitElement {
         align-items: center;
         gap: var(--gw-space-1);
         max-inline-size: 15rem;
-        padding: 0.25rem var(--gw-space-2);
+        padding: var(--gw-space-1) var(--gw-space-2);
         border-radius: var(--gw-radius-control);
         border: var(--gw-border-width) solid var(--gw-color-border-quiet);
         background: var(--gw-color-fill-neutral-resting);
@@ -1295,55 +1246,14 @@ export class UpkeepChat extends LitElement {
         font-variant-numeric: tabular-nums;
       }
 
-      .remove-attach {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        border: 0;
-        border-radius: 9999px;
-        background: color-mix(
-          in srgb,
-          var(--gw-color-surface-default) 85%,
-          black
-        );
-        color: var(--gw-color-text-primary);
-        cursor: pointer;
-        padding: 0.125rem;
-        inline-size: 1.25rem;
-        block-size: 1.25rem;
-      }
-
       .draft-thumb .remove-attach {
         position: absolute;
-        inset-block-start: 0.125rem;
-        inset-inline-end: 0.125rem;
-      }
-
-      .draft-file .remove-attach {
-        background: transparent;
-      }
-
-      .remove-attach:hover {
-        background: var(--gw-color-danger);
-        color: white;
-      }
-
-      .remove-attach .icon {
-        inline-size: 0.75rem;
-        block-size: 0.75rem;
+        inset-block-start: var(--gw-space-0-5);
+        inset-inline-end: var(--gw-space-0-5);
       }
 
       .attach-error {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--gw-space-2);
         margin: var(--gw-space-2) var(--gw-space-3) 0;
-        padding: var(--gw-space-1) var(--gw-space-2);
-        border-radius: var(--gw-radius-control);
-        background: var(--gw-color-fill-danger-quiet, rgb(220 38 38 / 12%));
-        color: var(--gw-color-danger);
-        font-size: var(--gw-font-size-xs);
       }
 
       .composer-input {
@@ -1359,7 +1269,7 @@ export class UpkeepChat extends LitElement {
         line-height: 1.5;
         resize: none;
         outline: none;
-        min-block-size: 3.25rem;
+        min-block-size: var(--gw-space-13);
         max-block-size: 14rem;
         overflow-y: auto;
       }
@@ -1387,9 +1297,9 @@ export class UpkeepChat extends LitElement {
       .model-btn {
         display: inline-flex;
         align-items: center;
-        gap: 0.25rem;
+        gap: var(--gw-space-1);
         max-inline-size: 16rem;
-        min-block-size: 2rem;
+        min-block-size: var(--gw-space-8);
         padding: 0 var(--gw-space-2);
         border: 0;
         border-radius: var(--gw-radius-control);
@@ -1398,7 +1308,7 @@ export class UpkeepChat extends LitElement {
         font: inherit;
         font-size: var(--gw-font-size-xs);
         cursor: pointer;
-        transition: background var(--gw-motion-instant, 100ms) ease;
+        transition: background var(--gw-motion-instant) var(--gw-motion-easing);
       }
 
       .model-btn:hover {
@@ -1418,62 +1328,6 @@ export class UpkeepChat extends LitElement {
         block-size: 0.85rem;
       }
 
-      .delivery-pill {
-        display: inline-flex;
-        align-items: center;
-        min-block-size: 1.75rem;
-        padding: 0 var(--gw-space-2);
-        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
-        border-radius: 9999px;
-        background: transparent;
-        color: var(--gw-color-text-secondary);
-        font: inherit;
-        font-size: var(--gw-font-size-xs);
-        cursor: pointer;
-      }
-
-      .delivery-pill:hover {
-        background: var(--gw-color-fill-neutral-resting);
-        color: var(--gw-color-text-primary);
-      }
-
-      /* Circular primary Send / Stop button */
-      .circle-action {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        inline-size: 2.25rem;
-        block-size: 2.25rem;
-        border: 0;
-        border-radius: 9999px;
-        background: var(--gw-color-accent);
-        color: var(--gw-color-on-accent, white);
-        cursor: pointer;
-        flex: none;
-        transition:
-          opacity var(--gw-motion-instant, 100ms) ease,
-          transform var(--gw-motion-instant, 100ms) ease;
-      }
-
-      .circle-action.stop {
-        background: var(--gw-color-danger);
-        color: white;
-      }
-
-      .circle-action:disabled {
-        opacity: 0.35;
-        cursor: not-allowed;
-      }
-
-      .circle-action:not(:disabled):active {
-        transform: scale(0.95);
-      }
-
-      .circle-action .icon {
-        inline-size: 1.15rem;
-        block-size: 1.15rem;
-      }
-
       /* Model picker popover */
       .model-picker {
         display: flex;
@@ -1486,7 +1340,7 @@ export class UpkeepChat extends LitElement {
       .model-list {
         display: flex;
         flex-direction: column;
-        gap: 0.125rem;
+        gap: var(--gw-space-0-5);
         max-block-size: 16rem;
         overflow-y: auto;
         margin: 0;
@@ -1524,27 +1378,10 @@ export class UpkeepChat extends LitElement {
       .variant-row {
         display: flex;
         flex-wrap: wrap;
-        gap: 0.25rem;
-        padding-block-start: var(--gw-space-1);
+        gap: var(--gw-space-1);
+        padding-block-start: var(--gw-space-2);
         border-block-start: var(--gw-border-width) solid
           var(--gw-color-border-quiet);
-      }
-
-      .variant-chip {
-        padding: 0.2rem var(--gw-space-2);
-        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
-        border-radius: 9999px;
-        background: transparent;
-        color: var(--gw-color-text-secondary);
-        font: inherit;
-        font-size: var(--gw-font-size-xs);
-        cursor: pointer;
-      }
-
-      .variant-chip.selected {
-        border-color: var(--gw-color-accent);
-        background: var(--gw-color-accent);
-        color: var(--gw-color-on-accent, white);
       }
 
       .hidden-file-input {
@@ -1609,11 +1446,6 @@ export class UpkeepChat extends LitElement {
         .toolbar-left,
         .toolbar-right {
           gap: var(--gw-space-2);
-        }
-
-        .circle-action {
-          inline-size: var(--gw-target-min, 2.75rem);
-          block-size: var(--gw-target-min, 2.75rem);
         }
       }
     `,
@@ -2609,9 +2441,10 @@ export class UpkeepChat extends LitElement {
           <div class="starters">
             ${starterPrompts.map(
               (starter) =>
-                html`<button
-                  type="button"
-                  class="starter-pill"
+                html`<gw-button
+                  size="small"
+                  appearance="outlined"
+                  variant="neutral"
                   @click=${() => {
                     this.#setDraft(starter.text);
                     this.requestUpdate();
@@ -2625,7 +2458,7 @@ export class UpkeepChat extends LitElement {
                   }}
                 >
                   ${starter.label}
-                </button>`,
+                </gw-button>`,
             )}
           </div>
         </div>
@@ -2807,30 +2640,34 @@ export class UpkeepChat extends LitElement {
         ${
           active !== undefined && variants.length > 0
             ? html`<div class="variant-row" aria-label="Reasoning variant">
-                ${variants.map(
-                  (variant) =>
-                    html`<button
-                      type="button"
-                      class="variant-chip ${active.variant === variant ? "selected" : ""}"
-                      @click=${() => {
-                        const targetSession = this.#activeSessionId(state);
+                ${variants.map((variant) => {
+                  const selected = active.variant === variant;
 
-                        registry.set(setChatModel, {
-                          ...(targetSession !== undefined && {
-                            session: targetSession,
-                          }),
-                          model: {
-                            providerID: active.providerID,
-                            id: active.id,
-                            variant,
-                          },
-                        });
-                        this.#modelPopover?.close();
-                      }}
-                    >
-                      ${variant}
-                    </button>`,
-                )}
+                  return html`<gw-button
+                    size="xs"
+                    appearance=${selected ? "accent" : "outlined"}
+                    variant=${selected ? "brand" : "neutral"}
+                    toggle
+                    ?pressed=${selected}
+                    @click=${() => {
+                      const targetSession = this.#activeSessionId(state);
+
+                      registry.set(setChatModel, {
+                        ...(targetSession !== undefined && {
+                          session: targetSession,
+                        }),
+                        model: {
+                          providerID: active.providerID,
+                          id: active.id,
+                          variant,
+                        },
+                      });
+                      this.#modelPopover?.close();
+                    }}
+                  >
+                    ${variant}
+                  </gw-button>`;
+                })}
               </div>`
             : nothing
         }
@@ -2867,19 +2704,22 @@ export class UpkeepChat extends LitElement {
                 file.mime.startsWith("image/")
                   ? html`<div class="draft-thumb" title=${file.name}>
                       <img src=${file.dataUrl} alt=${file.name} />
-                      <button
-                        type="button"
+                      <gw-button
                         class="remove-attach"
-                        aria-label=${`Remove ${file.name}`}
+                        size="xs"
+                        appearance="filled"
+                        variant="neutral"
+                        labels="hide"
+                        label=${`Remove ${file.name}`}
+                        icon=${phX}
                         @click=${() => {
                           this.#files = this.#files.filter(
                             (each) => each.id !== file.id,
                           );
                           this.requestUpdate();
                         }}
+                        >Remove</gw-button
                       >
-                        ${icon(phX)}
-                      </button>
                     </div>`
                   : html`<div class="draft-file" title=${file.name}>
                       ${icon(phFile)}
@@ -2887,19 +2727,22 @@ export class UpkeepChat extends LitElement {
                       <span class="draft-file-size"
                         >${formatBytes(file.size)}</span
                       >
-                      <button
-                        type="button"
+                      <gw-button
                         class="remove-attach"
-                        aria-label=${`Remove ${file.name}`}
+                        size="xs"
+                        appearance="plain"
+                        variant="neutral"
+                        labels="hide"
+                        label=${`Remove ${file.name}`}
+                        icon=${phX}
                         @click=${() => {
                           this.#files = this.#files.filter(
                             (each) => each.id !== file.id,
                           );
                           this.requestUpdate();
                         }}
+                        >Remove</gw-button
                       >
-                        ${icon(phX)}
-                      </button>
                     </div>`,
               )}
             </div>`
@@ -2907,9 +2750,10 @@ export class UpkeepChat extends LitElement {
       ${
         this.#attachError === null
           ? nothing
-          : html`<div class="attach-error" role="alert">
-              <span>${this.#attachError}</span>
+          : html`<gw-alert class="attach-error" tone="danger">
+              ${this.#attachError}
               <gw-button
+                slot="actions"
                 size="xs"
                 appearance="plain"
                 variant="neutral"
@@ -2922,7 +2766,7 @@ export class UpkeepChat extends LitElement {
                 }}
                 >Dismiss</gw-button
               >
-            </div>`
+            </gw-alert>`
       }
       <textarea
         class="composer-input"
@@ -3020,9 +2864,10 @@ export class UpkeepChat extends LitElement {
         <div class="toolbar-right">
           ${
             state.working && hasContent
-              ? html`<button
-                    type="button"
-                    class="delivery-pill"
+              ? html`<gw-button
+                    size="xs"
+                    appearance="outlined"
+                    variant="neutral"
                     title="Click to switch between Steer (before next model call) and Queue (after current work). Alt+Enter always queues."
                     @click=${() => {
                       this.#delivery =
@@ -3031,7 +2876,7 @@ export class UpkeepChat extends LitElement {
                     }}
                   >
                     ${this.#delivery === "steer" ? "Steer" : "Queue"}
-                  </button>
+                  </gw-button>
                   <gw-button
                     size="small"
                     appearance="plain"
@@ -3047,43 +2892,41 @@ export class UpkeepChat extends LitElement {
           }
           ${
             showStopPrimary
-              ? html`<button
-                  type="button"
-                  class="circle-action stop"
-                  aria-label="Stop agent"
+              ? html`<gw-button
+                  size="small"
+                  appearance="accent"
+                  variant="danger"
+                  labels="hide"
+                  label="Stop agent"
+                  icon=${phStop}
                   title="Stop (Esc)"
-                  ?disabled=${stopping}
+                  ?loading=${stopping}
                   @click=${() => this.#stop()}
-                >
-                  ${icon(phStop)}
-                </button>`
-              : html`<button
-                  type="button"
-                  class="circle-action"
-                  aria-label=${
+                  >Stop</gw-button
+                >`
+              : html`<gw-button
+                  size="small"
+                  appearance="accent"
+                  variant="brand"
+                  labels="hide"
+                  label=${
                     state.working
                       ? this.#delivery === "steer"
                         ? "Steer agent"
                         : "Queue message"
                       : "Send message"
                   }
+                  icon=${phArrowUp}
                   title=${
                     state.working
                       ? `${this.#delivery === "steer" ? "Steer" : "Queue"} (Enter · Alt+Enter queues)`
                       : "Send (Enter)"
                   }
-                  ?disabled=${unavailable || sending || !hasContent}
+                  ?loading=${sending}
+                  ?disabled=${unavailable || !hasContent}
                   @click=${() => this.#send()}
-                >
-                  ${
-                    sending
-                      ? html`<gw-spinner
-                          size="xs"
-                          label="Sending"
-                        ></gw-spinner>`
-                      : icon(phArrowUp)
-                  }
-                </button>`
+                  >Send</gw-button
+                >`
           }
         </div>
       </div>
@@ -3149,31 +2992,37 @@ export class UpkeepChat extends LitElement {
           projects.length === 0
             ? nothing
             : html`<div class="project-chips" aria-label="Filter by project">
-                <button
-                  type="button"
-                  class="filter-pill ${this.#sessionProject === "" ? "selected" : ""}"
+                <gw-button
+                  size="xs"
+                  appearance=${this.#sessionProject === "" ? "accent" : "outlined"}
+                  variant=${this.#sessionProject === "" ? "brand" : "neutral"}
+                  toggle
+                  ?pressed=${this.#sessionProject === ""}
                   @click=${() => {
                     this.#sessionProject = "";
                     this.requestUpdate();
                   }}
                 >
                   All
-                </button>
-                ${projects.slice(0, 8).map(
-                  (project) =>
-                    html`<button
-                      type="button"
-                      class="filter-pill ${this.#sessionProject === project.id ? "selected" : ""}"
-                      title=${project.directory}
-                      @click=${() => {
-                        this.#sessionProject =
-                          this.#sessionProject === project.id ? "" : project.id;
-                        this.requestUpdate();
-                      }}
-                    >
-                      ${project.name}
-                    </button>`,
-                )}
+                </gw-button>
+                ${projects.slice(0, 8).map((project) => {
+                  const selected = this.#sessionProject === project.id;
+
+                  return html`<gw-button
+                    size="xs"
+                    appearance=${selected ? "accent" : "outlined"}
+                    variant=${selected ? "brand" : "neutral"}
+                    toggle
+                    ?pressed=${selected}
+                    title=${project.directory}
+                    @click=${() => {
+                      this.#sessionProject = selected ? "" : project.id;
+                      this.requestUpdate();
+                    }}
+                  >
+                    ${project.name}
+                  </gw-button>`;
+                })}
               </div>`
         }
         <gw-checkbox

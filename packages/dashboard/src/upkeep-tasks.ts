@@ -299,7 +299,7 @@ export class UpkeepTask extends LitElement {
         padding: var(--gw-space-2);
         border: var(--gw-border-width) solid var(--gw-color-border-quiet);
         border-radius: var(--gw-radius-control);
-        transition: background var(--gw-motion-instant, 100ms) ease;
+        transition: background var(--gw-motion-instant) var(--gw-motion-easing);
       }
 
       .worker-row:hover,
@@ -387,9 +387,9 @@ export class UpkeepTask extends LitElement {
       .worker-actions {
         display: inline-flex;
         align-items: center;
-        gap: 0.125rem;
+        gap: var(--gw-space-0-5);
         opacity: 0;
-        transition: opacity var(--gw-motion-instant, 100ms) ease;
+        transition: opacity var(--gw-motion-instant) var(--gw-motion-easing);
       }
 
       .worker-row:hover .worker-actions,
