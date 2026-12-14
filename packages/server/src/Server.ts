@@ -2229,7 +2229,6 @@ const WorkHandlers = HttpApiBuilder.group(
       attention: ({ payload }) =>
         store.recordAttention(payload).pipe(Effect.orDie),
       attentionPage: () => store.attention().pipe(Effect.orDie),
-      tasks: () => store.tasks().pipe(Effect.orDie),
       attentionContext: ({ payload }) =>
         store.recordContext(payload).pipe(Effect.orDie),
       attentionDetail: ({ payload }) =>

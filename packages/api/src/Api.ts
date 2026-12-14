@@ -2357,10 +2357,6 @@ export class WorkGroup extends HttpApiGroup.make("work")
       payload: ShepherdSettle,
       success: HttpApiSchema.NoContent,
     }),
-    /** The coordinator's open tasks, for notifications when one needs you. */
-    HttpApiEndpoint.get("tasks", "/tasks", {
-      success: Schema.Array(Task),
-    }),
   )
   .middleware(WorkerAuthorization)
   .prefix("/api/work")
