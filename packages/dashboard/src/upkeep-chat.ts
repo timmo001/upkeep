@@ -14,6 +14,7 @@ import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import { Domain, type Api } from "@upkeep/api";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
+import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { always, AtomController, registry } from "./AtomController.ts";
@@ -588,7 +589,11 @@ export class UpkeepChat extends LitElement {
         rows="2"
         placeholder="Message the general agent"
         ?disabled=${state.unavailable !== null}
-        .value=${this.#draft}
+        .value=${
+          // Typing doesn't render, so compare with what's in the field:
+          // otherwise clearing it after sending looks like no change
+          live(this.#draft)
+        }
         @input=${(event: Event) => {
           const target = event.currentTarget;
 
