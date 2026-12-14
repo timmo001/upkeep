@@ -16,7 +16,6 @@ import {
   attentionHref,
   attentionItemHref,
   chatHref,
-  homeHref,
   jobHref,
   jobsHref,
   releaseHref,
@@ -30,7 +29,6 @@ import {
   shepherdPrHref,
   skillsHref,
   sourcesHref,
-  tasksHref,
   wikiHref,
   wikiPageHref,
 } from "./hrefs.ts";
@@ -53,7 +51,6 @@ import {
   phPlay,
   phPlayCircle,
   phPuzzlePiece,
-  phRobot,
   phRocketLaunch,
   phSquaresFour,
   phWarningCircle,
@@ -203,9 +200,7 @@ const contextOf = (route: Route, data: SearchData): Context =>
   Match.value(route).pipe(
     Match.tagsExhaustive({
       Chat: (): Context => ({ page: chatHref }),
-      Home: (): Context => ({ page: homeHref }),
-      Tasks: (): Context => ({ page: tasksHref }),
-      Task: (): Context => ({ page: tasksHref }),
+      Task: (): Context => ({ page: chatHref }),
       Activity: (): Context => ({ page: activityHref }),
       Attention: (): Context => ({ page: attentionHref, kind: "attention" }),
       AttentionItem: ({ url }): Context => {
@@ -301,42 +296,26 @@ export interface SearchPage {
   readonly href: string;
   readonly label: string;
   readonly icon: string;
-  /** What the page is, in a line, for the menu and Home's tiles. */
+  /** What the page is, in a line, for the menu. */
   readonly description: string;
   readonly about: ReadonlyArray<string>;
 }
 
-const homePage: SearchPage = {
-  href: homeHref,
-  label: "Home",
-  icon: phSquaresFour,
-  description: "What needs doing and what's going on, at a glance",
-  about: ["overview of what needs doing, catch up, summary", "dashboard tiles"],
+const chatPage: SearchPage = {
+  href: chatHref,
+  label: "Chat",
+  icon: phChatCircle,
+  description: "Talk to the general agent, with status, tasks and Inbox",
+  about: [
+    "chat with the general agent, coordinator, assistant",
+    "home, overview, dashboard, tasks, workers, inbox, catch up",
+    "start page, send a message, ask, hand over a task, change across repos",
+  ],
 };
 
 /** What each page is for, in the words you'd search with. */
 const pages: ReadonlyArray<SearchPage> = [
-  {
-    href: chatHref,
-    label: "Chat",
-    icon: phChatCircle,
-    description: "Talk to the general agent and hand it work",
-    about: [
-      "chat with the general agent, coordinator, assistant",
-      "start page, send a message, ask, hand over a task, replies",
-    ],
-  },
-  homePage,
-  {
-    href: tasksHref,
-    label: "Tasks",
-    icon: phRobot,
-    description: "Work handed to the general agent, and where each stands",
-    about: [
-      "coordinator tasks, general agent, what it's working on",
-      "needs you, working, done, failed, workers, sessions, threads",
-    ],
-  },
+  chatPage,
   {
     href: activityHref,
     label: "Activity",
@@ -464,15 +443,11 @@ const noData: SearchData = {
   themes: [],
 };
 
-/** What a page is, in a line, by its link, as the menu describes it. */
-export const pageDescription = (href: string) =>
-  pages.find((page) => page.href === href)?.description ?? "";
-
 /** The nav page the route belongs to, for the jump button and the menu's mark. */
 export const currentPage = (route: Route): SearchPage => {
   const href = contextOf(route, noData).page;
 
-  return pages.find((page) => page.href === href) ?? homePage;
+  return pages.find((page) => page.href === href) ?? chatPage;
 };
 
 /** A run state's name, such as `Handed off`. */
@@ -809,8 +784,8 @@ const actions = (
       const weight = weigh("jobs", { job: job.id }) * actionWeight;
 
       return [
-        // A run of the change job without what to change does nothing; the
-        // Change button asks for it
+        // A run of the change job without what to change does nothing; changes
+        // are asked for in the chat
         ...(job.id === Catalogue.change.id
           ? []
           : [

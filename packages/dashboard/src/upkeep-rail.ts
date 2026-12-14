@@ -1,0 +1,1158 @@
+/**
+ * `upkeep-rail`: the at-a-glance panel for the one-page dashboard, rendered
+ * as a collapsible right column on wide screens and inside a `gw-sheet` on
+ * phones. Holds three focused sections: Upkeep status (what needs you, live
+ * workers, running/queued runs, Catch up trigger and quick links), Tasks &
+ * workers (open coordinator tasks with live running worker counts), and
+ * Plannotator Inbox (connected Inboxes with Connect/Unlink controls and
+ * threads grouped by waiting/unread first).
+ */
+import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
+import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
+import { type Api, Domain } from "@upkeep/api";
+import { Option } from "effect";
+import { AsyncResult } from "effect/reactivity";
+import { css, html, LitElement, nothing } from "lit";
+import { ref } from "lit/directives/ref.js";
+import { always, AtomController, registry } from "./AtomController.ts";
+import { plural } from "./entries.ts";
+import {
+  phArrowSquareOut,
+  phBell,
+  phBinoculars,
+  phBooks,
+  phBriefcase,
+  phCheck,
+  phClockCounterClockwise,
+  phCopy,
+  phFolder,
+  phGitMerge,
+  phLightbulb,
+  phLink,
+  phLinkBreak,
+  phPlayCircle,
+  phPuzzlePiece,
+  phRocketLaunch,
+  phTray,
+} from "./icons.ts";
+import { downWorkers, waitsOffline } from "./machines.ts";
+import {
+  attentionCounts,
+  failuresWaiting,
+  jobsHeld,
+  releasesDue,
+  shepherdWaiting,
+  skillsWaiting,
+} from "./summary.ts";
+import { icon, shared, time } from "./ui.ts";
+import {
+  activityHref,
+  agents,
+  attention,
+  attentionHref,
+  inboxLive,
+  inboxPairings,
+  inboxThreads,
+  jobs,
+  jobsHref,
+  pairInbox,
+  proposalsHref,
+  proposalsPage,
+  releasesHref,
+  releasesPage,
+  reposHref,
+  runsHref,
+  runsIn,
+  shepherdHref,
+  shepherdPage,
+  skillsHref,
+  skillsPage,
+  sourcesHref,
+  status,
+  taskHref,
+  tasks,
+  taskSessions,
+  unpairInbox,
+  wikiHref,
+} from "./upkeep.ts";
+import { byTaskState, taskBadge } from "./upkeep-tasks.ts";
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-badge.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-divider.ts";
+import "@timmo001/groundwork-ui/define/gw-dot.ts";
+import "@timmo001/groundwork-ui/define/gw-input.ts";
+import "@timmo001/groundwork-ui/define/gw-popover.ts";
+import "@timmo001/groundwork-ui/define/gw-spinner.ts";
+
+/** Which section(s) of the rail to display (all on desktop, one tab in the phone sheet). */
+export type RailSection = "all" | "status" | "tasks" | "inbox";
+
+interface StatusRow {
+  readonly label: string;
+  readonly href: string;
+  readonly icon: string;
+  readonly count: number;
+  readonly tone:
+    "neutral" | "accent" | "info" | "success" | "warning" | "danger";
+  readonly detail?: string;
+}
+
+const linkCommand = "plannotator inbox link --offer --tailscale";
+
+/** Compact sub-element that reads one connected Inbox's threads via its own atom. */
+class UpkeepInboxThreads extends LitElement {
+  static override properties = {
+    pairing: { attribute: false },
+  };
+
+  static override styles = [
+    shared,
+    css`
+      .threads {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .thread-row {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+        padding: var(--gw-space-2);
+        color: inherit;
+        text-decoration: none;
+        border-radius: var(--gw-radius-control);
+        border: var(--gw-border-width) solid transparent;
+        transition: background var(--gw-motion-instant, 100ms) ease;
+      }
+
+      .thread-row:hover {
+        background: var(--gw-color-fill-neutral-resting);
+        border-color: var(--gw-color-border-quiet);
+      }
+
+      .thread-top {
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        min-inline-size: 0;
+      }
+
+      .thread-subject {
+        flex: 1;
+        min-inline-size: 0;
+        font-size: var(--gw-font-size-s);
+        color: var(--gw-color-text-primary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .thread-row.attention .thread-subject {
+        font-weight: var(--gw-font-weight-strong);
+        color: var(--gw-color-text-strong);
+      }
+
+      .thread-meta {
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        min-inline-size: 0;
+      }
+
+      .thread-preview {
+        flex: 1;
+        min-inline-size: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .empty-note {
+        margin: 0;
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+      }
+    `,
+  ];
+
+  declare pairing: Api.InboxPairing;
+
+  readonly #threads = new AtomController(
+    this,
+    () => inboxThreads(this.pairing.id),
+    always,
+  );
+
+  override render() {
+    if (this.pairing.state === "offline" || this.pairing.state === "revoked") {
+      return html`<p class="empty-note">
+        ${
+          this.pairing.state === "revoked"
+            ? "Unlinked on that machine."
+            : "Inbox is offline."
+        }
+      </p>`;
+    }
+
+    const result = this.#threads.value;
+
+    if (AsyncResult.isFailure(result)) {
+      return html`<p class="empty-note">Couldn't read threads.</p>`;
+    }
+
+    if (!AsyncResult.isSuccess(result)) {
+      return html`<p class="empty-note">Loading threads…</p>`;
+    }
+
+    const all = result.value.sections.flatMap((section) => section.threads);
+
+    if (all.length === 0) {
+      return html`<p class="empty-note">No open threads.</p>`;
+    }
+
+    // Waiting on you first, then unread, then newest
+    const sorted = all
+      .toSorted(
+        (a, b) =>
+          Number(b.waitingOnYou) - Number(a.waitingOnYou) ||
+          Number(b.unread) - Number(a.unread) ||
+          b.lastAt - a.lastAt,
+      )
+      .slice(0, 12);
+
+    const baseWindow = this.pairing.window;
+
+    return html`<ul class="threads">
+      ${sorted.map((item) => {
+        const href =
+          baseWindow === null
+            ? undefined
+            : Domain.inboxThreadUrl(baseWindow, item.id);
+
+        const attention = item.waitingOnYou || item.unread;
+
+        const inner = html`
+          <div class="thread-top">
+            ${
+              item.waitingOnYou
+                ? html`<gw-dot tone="warning" label="Waiting on you"></gw-dot>`
+                : item.unread
+                  ? html`<gw-dot tone="accent" label="Unread"></gw-dot>`
+                  : nothing
+            }
+            <span class="thread-subject" title=${item.subject}
+              >${item.subject}</span
+            >
+            ${href === undefined ? nothing : icon(phArrowSquareOut)}
+          </div>
+          <div class="thread-meta">
+            ${
+              item.project === null
+                ? nothing
+                : html`<span>${item.project}</span><span>·</span>`
+            }
+            ${
+              item.preview === null
+                ? nothing
+                : html`<span class="thread-preview">${item.preview}</span>`
+            }
+            ${item.lastAt > 0 ? time(item.lastAt) : nothing}
+          </div>
+        `;
+
+        return html`<li>
+          ${
+            href === undefined
+              ? html`<div class="thread-row ${attention ? "attention" : ""}">
+                  ${inner}
+                </div>`
+              : html`<a
+                  class="thread-row ${attention ? "attention" : ""}"
+                  href=${href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >${inner}</a
+                >`
+          }
+        </li>`;
+      })}
+    </ul>`;
+  }
+}
+
+customElements.define("upkeep-inbox-threads", UpkeepInboxThreads);
+
+export class UpkeepRail extends LitElement {
+  static override properties = {
+    section: {},
+  };
+
+  static override styles = [
+    shared,
+    css`
+      :host {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-4);
+        min-inline-size: 0;
+      }
+
+      .block {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-2);
+      }
+
+      .block-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--gw-space-2);
+      }
+
+      .block-head h2 {
+        margin: 0;
+        font-size: var(--gw-font-size-xs);
+        font-weight: var(--gw-font-weight-strong);
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        color: var(--gw-color-text-secondary);
+      }
+
+      .status-summary {
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-2);
+        font-size: var(--gw-font-size-s);
+        color: var(--gw-color-text-primary);
+      }
+
+      .status-summary span {
+        min-inline-size: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .status-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .status-row {
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-2);
+        padding: 0.375rem var(--gw-space-2);
+        border-radius: var(--gw-radius-control);
+        color: var(--gw-color-text-primary);
+        text-decoration: none;
+        font-size: var(--gw-font-size-s);
+        transition: background var(--gw-motion-instant, 100ms) ease;
+      }
+
+      .status-row:hover {
+        background: var(--gw-color-fill-neutral-resting);
+      }
+
+      .status-row > .icon {
+        flex: none;
+        color: var(--gw-color-text-secondary);
+      }
+
+      .status-row .label {
+        flex: 1;
+        min-inline-size: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .quick-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem var(--gw-space-3);
+        padding-inline: var(--gw-space-2);
+        font-size: var(--gw-font-size-xs);
+      }
+
+      .quick-links a {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        color: var(--gw-color-text-secondary);
+        text-decoration: none;
+      }
+
+      .quick-links a:hover {
+        color: var(--gw-color-text-primary);
+      }
+
+      .task-list {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-1);
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .task-item a {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        padding: var(--gw-space-2);
+        color: inherit;
+        text-decoration: none;
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-control);
+        transition: background var(--gw-motion-instant, 100ms) ease;
+      }
+
+      .task-item a:hover {
+        background: var(--gw-color-fill-neutral-resting);
+      }
+
+      .task-title {
+        font-size: var(--gw-font-size-s);
+        font-weight: var(--gw-font-weight-strong);
+        color: var(--gw-color-text-strong);
+        line-height: 1.3;
+      }
+
+      .task-meta {
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        flex-wrap: wrap;
+      }
+
+      .task-summary {
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+
+      .worker-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-info, var(--gw-color-accent));
+        font-variant-numeric: tabular-nums;
+      }
+
+      .pairing-card {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-1);
+        padding: var(--gw-space-2);
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-control);
+      }
+
+      .pairing-head {
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        min-inline-size: 0;
+      }
+
+      .pairing-name {
+        flex: 1;
+        min-inline-size: 0;
+        font-size: var(--gw-font-size-s);
+        font-weight: var(--gw-font-weight-strong);
+        color: var(--gw-color-text-strong);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .pairing-state {
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+      }
+
+      .offer-cmd {
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        padding: var(--gw-space-1) var(--gw-space-2);
+        background: var(--gw-color-fill-neutral-resting);
+        border-radius: var(--gw-radius-control);
+        font-size: var(--gw-font-size-xs);
+      }
+
+      .offer-cmd code {
+        flex: 1;
+        min-inline-size: 0;
+        overflow-x: auto;
+        white-space: nowrap;
+      }
+
+      .connect-form {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-2);
+      }
+
+      .connect-hint {
+        margin: 0;
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        line-height: 1.45;
+      }
+
+      .empty-muted {
+        margin: 0;
+        padding-inline: var(--gw-space-1);
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+      }
+    `,
+  ];
+
+  declare section: RailSection;
+
+  constructor() {
+    super();
+    this.section = "all";
+  }
+
+  readonly #status = new AtomController(this, () => status, always);
+
+  readonly #attention = new AtomController(this, () => attention, always);
+
+  readonly #shepherd = new AtomController(this, () => shepherdPage, always);
+
+  readonly #skills = new AtomController(this, () => skillsPage, always);
+
+  readonly #proposals = new AtomController(this, () => proposalsPage, always);
+
+  readonly #releases = new AtomController(this, () => releasesPage, always);
+
+  readonly #running = new AtomController(this, () => runsIn("running"), always);
+
+  readonly #queued = new AtomController(this, () => runsIn("queued"), always);
+
+  readonly #jobs = new AtomController(this, () => jobs, always);
+
+  readonly #workers = new AtomController(this, () => agents, always);
+
+  readonly #openTasks = new AtomController(this, () => tasks(false), always);
+
+  readonly #allTasks = new AtomController(this, () => tasks(true), always);
+
+  readonly #sessions = new AtomController(this, () => taskSessions, always);
+
+  readonly #pairings = new AtomController(this, () => inboxPairings, always);
+
+  readonly #pairing = new AtomController(this, () => pairInbox);
+
+  // Keeps the Inbox SSE stream live while the rail is mounted
+  readonly #inboxLive = new AtomController(this, () => inboxLive);
+
+  #showDoneTasks = false;
+
+  #connectPopover: GwPopover | undefined;
+
+  #linkInput: GwInput | undefined;
+
+  #linkDraft = "";
+
+  #unlinkTarget: Api.InboxPairing | null = null;
+
+  #unlinkPopover: GwPopover | undefined;
+
+  #statusRows(): ReadonlyArray<StatusRow> {
+    const att = AsyncResult.isSuccess(this.#attention.value)
+      ? attentionCounts(this.#attention.value.value)
+      : null;
+
+    const attentionTotal =
+      att === null
+        ? 0
+        : att.needsYou + att.approve + att.decide + att.review + att.blocked;
+
+    const shepherdCount = AsyncResult.isSuccess(this.#shepherd.value)
+      ? shepherdWaiting(this.#shepherd.value.value)
+      : 0;
+
+    const shepherdFixing = AsyncResult.isSuccess(this.#shepherd.value)
+      ? this.#shepherd.value.value.prs.filter((pr) => pr.state === "fixing")
+          .length
+      : 0;
+
+    const skillsCount = AsyncResult.isSuccess(this.#skills.value)
+      ? skillsWaiting(this.#skills.value.value)
+      : 0;
+
+    const proposalsCount = AsyncResult.isSuccess(this.#proposals.value)
+      ? this.#proposals.value.value.filter((p) => p.state === "waiting").length
+      : 0;
+
+    const releasesList = AsyncResult.isSuccess(this.#releases.value)
+      ? releasesDue(this.#releases.value.value)
+      : [];
+
+    const releasesCount = releasesList.reduce((sum, b) => sum + b.count, 0);
+
+    const failedRuns = AsyncResult.isSuccess(this.#status.value)
+      ? failuresWaiting(this.#status.value.value)
+      : 0;
+
+    const runningCount = AsyncResult.isSuccess(this.#running.value)
+      ? this.#running.value.value.length
+      : 0;
+
+    const queuedList = AsyncResult.isSuccess(this.#queued.value)
+      ? this.#queued.value.value
+      : [];
+
+    const down = downWorkers(
+      AsyncResult.isSuccess(this.#workers.value)
+        ? this.#workers.value.value
+        : [],
+    );
+
+    const waitingQueue = queuedList.filter(
+      (run) => !waitsOffline(run, down),
+    ).length;
+
+    const held = AsyncResult.isSuccess(this.#jobs.value)
+      ? jobsHeld(this.#jobs.value.value)
+      : { parked: 0, paused: 0 };
+
+    return [
+      {
+        label: "Attention",
+        href: attentionHref,
+        icon: phBell,
+        count: attentionTotal,
+        tone: (att?.needsYou ?? 0) > 0 ? "danger" : "accent",
+        ...(att !== null &&
+          att.needsYou > 0 && { detail: `${att.needsYou} need you` }),
+      },
+      {
+        label: "Shepherd",
+        href: shepherdHref,
+        icon: phGitMerge,
+        count: shepherdCount > 0 ? shepherdCount : shepherdFixing,
+        tone: shepherdCount > 0 ? "accent" : "info",
+        ...(shepherdCount > 0
+          ? { detail: "waiting" }
+          : shepherdFixing > 0
+            ? { detail: "fixing" }
+            : {}),
+      },
+      {
+        label: "Skills",
+        href: skillsHref,
+        icon: phPuzzlePiece,
+        count: skillsCount,
+        tone: "accent",
+      },
+      {
+        label: "Proposals",
+        href: proposalsHref,
+        icon: phLightbulb,
+        count: proposalsCount,
+        tone: "accent",
+      },
+      {
+        label: "Releases",
+        href: releasesHref,
+        icon: phRocketLaunch,
+        count: releasesCount,
+        tone: releasesList.some((b) => b.tone === "danger")
+          ? "danger"
+          : "warning",
+      },
+      {
+        label: "Runs",
+        href: failedRuns > 0 ? runsHref : `${runsHref}?state=running`,
+        icon: phPlayCircle,
+        count: failedRuns > 0 ? failedRuns : runningCount + waitingQueue,
+        tone: failedRuns > 0 ? "danger" : runningCount > 0 ? "info" : "neutral",
+        ...(failedRuns > 0
+          ? { detail: "failed" }
+          : runningCount > 0
+            ? { detail: "running" }
+            : waitingQueue > 0
+              ? { detail: "queued" }
+              : {}),
+      },
+      {
+        label: "Jobs",
+        href: jobsHref,
+        icon: phBriefcase,
+        count: held.parked,
+        tone: "warning",
+        ...(held.parked > 0 && { detail: "parked" }),
+      },
+    ];
+  }
+
+  #renderStatus() {
+    const statusResult = this.#status.value;
+    const rows = this.#statusRows();
+    const activeRows = rows.filter((row) => row.count > 0);
+    const shownRows = activeRows.length > 0 ? activeRows : rows.slice(0, 4);
+
+    const summaryText = AsyncResult.isSuccess(statusResult)
+      ? `${statusResult.value.summary} · ${plural(statusResult.value.workers.length, "worker")}`
+      : "Checking status…";
+
+    const liveWorkers = AsyncResult.isSuccess(statusResult)
+      ? statusResult.value.workers.length
+      : 0;
+
+    return html`<section class="block" aria-label="Upkeep status">
+      <div class="block-head">
+        <h2>Upkeep</h2>
+        <gw-button
+          size="xs"
+          appearance="plain"
+          variant="neutral"
+          @click=${() =>
+            this.dispatchEvent(
+              new CustomEvent("open-catch-up", {
+                bubbles: true,
+                composed: true,
+              }),
+            )}
+          >Catch up</gw-button
+        >
+      </div>
+      <div class="status-summary" title=${summaryText}>
+        <gw-dot
+          tone=${liveWorkers > 0 ? "success" : "warning"}
+          label=${liveWorkers > 0 ? "Workers live" : "No workers live"}
+        ></gw-dot>
+        <span>${summaryText}</span>
+      </div>
+      <ul class="status-list">
+        ${shownRows.map(
+          (row) =>
+            html`<li>
+              <a class="status-row" href=${row.href}>
+                ${icon(row.icon)}
+                <span class="label">${row.label}</span>
+                ${
+                  row.count > 0
+                    ? html`<gw-chip size="xs" tone=${row.tone}
+                        >${row.count}${
+                          row.detail === undefined ? "" : ` ${row.detail}`
+                        }</gw-chip
+                      >`
+                    : html`<span class="muted">0</span>`
+                }
+              </a>
+            </li>`,
+        )}
+      </ul>
+      <div class="quick-links">
+        <a href=${reposHref}>${icon(phFolder)}Repos</a>
+        <a href=${wikiHref}>${icon(phBooks)}Wiki</a>
+        <a href=${activityHref}>${icon(phClockCounterClockwise)}Activity</a>
+        <a href=${jobsHref}>${icon(phBriefcase)}Jobs</a>
+        <a href=${sourcesHref}>${icon(phBinoculars)}Sources</a>
+      </div>
+    </section>`;
+  }
+
+  #renderTasks() {
+    const open = AsyncResult.isSuccess(this.#openTasks.value)
+      ? this.#openTasks.value.value
+      : [];
+
+    const all = AsyncResult.isSuccess(this.#allTasks.value)
+      ? this.#allTasks.value.value
+      : open;
+
+    const doneCount = Math.max(0, all.length - open.length);
+
+    const sessions = new Map(
+      (AsyncResult.isSuccess(this.#sessions.value)
+        ? this.#sessions.value.value
+        : []
+      ).map((each) => [each.id, each]),
+    );
+
+    const shown = (this.#showDoneTasks ? all : open).toSorted(byTaskState);
+
+    return html`<section class="block" aria-label="Tasks and workers">
+      <div class="block-head">
+        <h2>Tasks & workers</h2>
+        ${
+          doneCount > 0
+            ? html`<gw-button
+                size="xs"
+                appearance="plain"
+                variant="neutral"
+                @click=${() => {
+                  this.#showDoneTasks = !this.#showDoneTasks;
+                  this.requestUpdate();
+                }}
+                >${
+                  this.#showDoneTasks ? "Open only" : `All (${all.length})`
+                }</gw-button
+              >`
+            : nothing
+        }
+      </div>
+      ${
+        shown.length === 0
+          ? html`<p class="empty-muted">No open tasks.</p>`
+          : html`<ul class="task-list">
+              ${shown.map((item) => {
+                const runningWorkers = item.links.filter(
+                  (link) =>
+                    link.kind === "session" &&
+                    sessions.get(link.ref)?.state === "running",
+                ).length;
+
+                return html`<li class="task-item">
+                  <a
+                    href=${taskHref(item.id)}
+                    @click=${(event: MouseEvent) => {
+                      if (
+                        event.button !== 0 ||
+                        event.metaKey ||
+                        event.ctrlKey ||
+                        event.shiftKey ||
+                        event.altKey
+                      )
+                        return;
+
+                      event.preventDefault();
+                      this.dispatchEvent(
+                        new CustomEvent<{ readonly id: string }>("open-task", {
+                          detail: { id: item.id },
+                          bubbles: true,
+                          composed: true,
+                        }),
+                      );
+                    }}
+                  >
+                    <span class="task-title">${item.title}</span>
+                    <div class="task-meta">
+                      ${taskBadge(item.state)}
+                      ${
+                        runningWorkers > 0
+                          ? html`<span class="worker-pill"
+                              ><gw-spinner
+                                size="xs"
+                                label="Workers running"
+                              ></gw-spinner
+                              >${plural(runningWorkers, "worker")}</span
+                            >`
+                          : nothing
+                      }
+                    </div>
+                    ${
+                      item.summary === null
+                        ? nothing
+                        : html`<span class="task-summary"
+                            >${item.summary}</span
+                          >`
+                    }
+                  </a>
+                </li>`;
+              })}
+            </ul>`
+      }
+    </section>`;
+  }
+
+  #pairingTone(state: Api.InboxPairing["state"]) {
+    switch (state) {
+      case "online":
+        return "success";
+      case "connecting":
+        return "info";
+      case "offline":
+        return "warning";
+      case "revoked":
+        return "danger";
+    }
+  }
+
+  #submitPair() {
+    const link = this.#linkDraft.trim();
+
+    if (link === "") return;
+
+    registry.set(pairInbox, link);
+  }
+
+  override willUpdate() {
+    if (
+      this.#linkDraft !== "" &&
+      AsyncResult.isSuccess(this.#pairing.value) &&
+      !AsyncResult.isWaiting(this.#pairing.value)
+    ) {
+      this.#linkDraft = "";
+
+      if (this.#linkInput !== undefined) this.#linkInput.value = "";
+
+      this.#connectPopover?.close();
+    }
+  }
+
+  #renderInbox() {
+    const pairingsResult = this.#pairings.value;
+
+    const pairings = AsyncResult.isSuccess(pairingsResult)
+      ? pairingsResult.value
+      : [];
+
+    const pairError = AsyncResult.isFailure(this.#pairing.value)
+      ? Option.match(AsyncResult.error(this.#pairing.value), {
+          onNone: () => "Couldn't connect to that Inbox.",
+          onSome: (err) => err.message,
+        })
+      : null;
+
+    const liveDisconnected =
+      AsyncResult.isSuccess(this.#inboxLive.value) &&
+      !this.#inboxLive.value.value;
+
+    return html`<section class="block" aria-label="Plannotator Inbox">
+      <div class="block-head">
+        <h2>
+          Inbox${
+            liveDisconnected
+              ? html` <span class="muted">(reconnecting)</span>`
+              : nothing
+          }
+        </h2>
+        <gw-button
+          size="xs"
+          appearance="plain"
+          variant="neutral"
+          icon=${phLink}
+          @click=${(event: Event) =>
+            this.#connectPopover?.show(
+              event.currentTarget instanceof Element
+                ? event.currentTarget
+                : undefined,
+            )}
+          >Connect</gw-button
+        >
+      </div>
+      ${
+        pairings.length === 0
+          ? html`<p class="empty-muted">
+              No Inbox connected. Connect one to see threads here.
+            </p>`
+          : pairings.map(
+              (pairing) =>
+                html`<div class="pairing-card">
+                  <div class="pairing-head">
+                    <gw-dot
+                      tone=${this.#pairingTone(pairing.state)}
+                      label=${pairing.state}
+                    ></gw-dot>
+                    <span class="pairing-name" title=${pairing.name}
+                      >${pairing.name}</span
+                    >
+                    <span class="pairing-state">${pairing.state}</span>
+                    <gw-button
+                      size="xs"
+                      appearance="plain"
+                      variant="neutral"
+                      labels="hide"
+                      label="Unlink Inbox"
+                      icon=${phLinkBreak}
+                      title="Unlink this Inbox"
+                      @click=${(event: Event) => {
+                        this.#unlinkTarget = pairing;
+                        this.requestUpdate();
+                        this.#unlinkPopover?.show(
+                          event.currentTarget instanceof Element
+                            ? event.currentTarget
+                            : undefined,
+                        );
+                      }}
+                      >Unlink</gw-button
+                    >
+                  </div>
+                  <upkeep-inbox-threads
+                    .pairing=${pairing}
+                  ></upkeep-inbox-threads>
+                </div>`,
+            )
+      }
+
+      <gw-popover
+        heading="Connect an Inbox"
+        ${ref((element) => {
+          this.#connectPopover =
+            element instanceof GwPopover ? element : undefined;
+        })}
+      >
+        <div class="connect-form">
+          <p class="connect-hint">
+            Run this on the machine whose Plannotator Inbox you want to connect,
+            then paste the link it prints:
+          </p>
+          <div class="offer-cmd">
+            <code>${linkCommand}</code>
+            <gw-button
+              size="xs"
+              appearance="plain"
+              variant="neutral"
+              labels="hide"
+              label="Copy command"
+              icon=${phCopy}
+              @click=${(event: Event) => {
+                const button = event.currentTarget;
+
+                void navigator.clipboard.writeText(linkCommand).then(() => {
+                  if (button instanceof HTMLElement) {
+                    button.setAttribute("icon", phCheck);
+                    window.setTimeout(
+                      () => button.setAttribute("icon", phCopy),
+                      1400,
+                    );
+                  }
+                });
+              }}
+              >Copy</gw-button
+            >
+          </div>
+          <gw-input
+            label="Inbox link"
+            placeholder="plannotator://link?v=1&…"
+            .value=${this.#linkDraft}
+            ${ref((element) => {
+              this.#linkInput =
+                element instanceof GwInput ? element : undefined;
+            })}
+            @input=${(event: Event) => {
+              const target = event.currentTarget;
+
+              this.#linkDraft = target instanceof GwInput ? target.value : "";
+              this.requestUpdate();
+            }}
+            @keydown=${(event: KeyboardEvent) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                this.#submitPair();
+              }
+            }}
+          ></gw-input>
+          ${
+            pairError === null
+              ? nothing
+              : html`<gw-alert tone="danger">${pairError}</gw-alert>`
+          }
+        </div>
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          value="cancel"
+          >Cancel</gw-button
+        >
+        <gw-button
+          slot="actions"
+          size="small"
+          variant="accent"
+          icon=${phTray}
+          ?loading=${AsyncResult.isWaiting(this.#pairing.value)}
+          ?disabled=${this.#linkDraft.trim() === ""}
+          @click=${() => this.#submitPair()}
+          >Connect</gw-button
+        >
+      </gw-popover>
+
+      <gw-popover
+        heading=${
+          this.#unlinkTarget === null
+            ? "Unlink Inbox?"
+            : `Unlink ${this.#unlinkTarget.name}?`
+        }
+        confirm
+        ${ref((element) => {
+          this.#unlinkPopover =
+            element instanceof GwPopover ? element : undefined;
+        })}
+        @close=${() => {
+          if (
+            this.#unlinkPopover?.returnValue === "unlink" &&
+            this.#unlinkTarget !== null
+          ) {
+            registry.set(unpairInbox, this.#unlinkTarget.id);
+          }
+
+          this.#unlinkTarget = null;
+        }}
+      >
+        <p>
+          Upkeep will ask that Inbox to forget it and remove the connection
+          here.
+        </p>
+        <gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          value="cancel"
+          >Cancel</gw-button
+        >
+        <gw-button
+          slot="actions"
+          size="small"
+          variant="danger"
+          value="unlink"
+          icon=${phLinkBreak}
+          >Unlink</gw-button
+        >
+      </gw-popover>
+    </section>`;
+  }
+
+  override render() {
+    if (this.section === "status") return this.#renderStatus();
+
+    if (this.section === "tasks") return this.#renderTasks();
+
+    if (this.section === "inbox") return this.#renderInbox();
+
+    return html`
+      ${this.#renderStatus()}
+      <gw-divider></gw-divider>
+      ${this.#renderTasks()}
+      <gw-divider></gw-divider>
+      ${this.#renderInbox()}
+    `;
+  }
+}
+
+customElements.define("upkeep-rail", UpkeepRail);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "upkeep-rail": UpkeepRail;
+    "upkeep-inbox-threads": UpkeepInboxThreads;
+  }
+}

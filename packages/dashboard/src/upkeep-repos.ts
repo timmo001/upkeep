@@ -1,7 +1,6 @@
 /**
  * `upkeep-repos`: every tracked repository by its title, searchable, with
- * the jobs it's opted into. Each card opens the repository's own page, and
- * Change asks for a change across the ones you pick.
+ * the jobs it's opted into. Each card opens the repository's own page.
  */
 import type { Domain } from "@upkeep/api";
 import { css, html, LitElement } from "lit";
@@ -16,7 +15,6 @@ import "@timmo001/groundwork-ui/define/gw-input.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
-import "./upkeep-change.ts";
 
 export class UpkeepRepos extends LitElement {
   static override styles = [
@@ -57,9 +55,7 @@ export class UpkeepRepos extends LitElement {
         <gw-page-header
           heading="Repositories"
           description=${`${plural(tracked.length, "repository", "repositories")} Upkeep looks after`}
-        >
-          <upkeep-change slot="actions"></upkeep-change>
-        </gw-page-header>
+        ></gw-page-header>
         <gw-input
           label="Search repositories"
           label-hidden

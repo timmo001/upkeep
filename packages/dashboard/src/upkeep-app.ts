@@ -1,30 +1,28 @@
 /**
  * `upkeep-app`: the dashboard's frame, groundwork's app bar with the brand,
- * which leads to the chat with the general agent where the app opens, a
- * button to Home, the
- * quick search that takes you to every page and what's in it, the theme
- * picker and sign out, and the page the route picks. In the Home Assistant
- * sidebar it takes the whole screen, with Home Assistant's sidebar a button
- * away in the bar.
+ * which leads to the one-page app where Upkeep opens, the quick search that
+ * takes you to every page and what's in it, the theme picker and sign out,
+ * and the page the route picks. In the Home Assistant sidebar it takes the
+ * whole screen, with Home Assistant's sidebar a button away in the bar.
  */
 import "@timmo001/groundwork-ui/define/gw-app-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-theme-picker.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
+import { Predicate } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
 import { ref } from "lit/directives/ref.js";
 import logo from "../favicon.svg";
 import { AtomController, registry } from "./AtomController.ts";
-import { phHouse, phSidebar, phSignOut } from "./icons.ts";
+import { phSidebar, phSignOut } from "./icons.ts";
 import { bindTheme, offerDesktopTheme } from "./theme.ts";
 import { shared } from "./ui.ts";
 import {
   chatHref,
   desktopTheme,
   homeAssistantKiosk,
-  homeHref,
   live,
   Route,
   route,
@@ -38,7 +36,6 @@ import "./upkeep-activity.ts";
 import "./upkeep-attention.ts";
 import "./upkeep-attention-item.ts";
 import "./upkeep-chat.ts";
-import "./upkeep-home.ts";
 import "./upkeep-job.ts";
 import "./upkeep-overview.ts";
 import "./upkeep-pwa.ts";
@@ -51,7 +48,6 @@ import "./upkeep-search.ts";
 import "./upkeep-shepherd.ts";
 import "./upkeep-skills.ts";
 import "./upkeep-sources.ts";
-import "./upkeep-tasks.ts";
 import "./upkeep-proposals.ts";
 import "./upkeep-wiki.ts";
 
@@ -102,6 +98,11 @@ export class UpkeepApp extends LitElement {
       main {
         padding: var(--gw-space-6) 0 var(--gw-space-3);
       }
+
+      /* The one-page chat app fills the window right under the app bar */
+      main.one-page {
+        padding: 0;
+      }
     `,
   ];
 
@@ -126,6 +127,10 @@ export class UpkeepApp extends LitElement {
 
   override render() {
     const current = this.#route.value;
+
+    const isOnePage =
+      Predicate.isTagged(current, "Chat") ||
+      Predicate.isTagged(current, "Task");
 
     return html`
       <upkeep-notices></upkeep-notices>
@@ -161,16 +166,6 @@ export class UpkeepApp extends LitElement {
               >`
             : nothing
         }
-        <gw-button
-          slot="actions"
-          appearance="plain"
-          variant="neutral"
-          labels="hide"
-          label="Home"
-          icon=${phHouse}
-          href=${homeHref}
-          >Home</gw-button
-        >
         <upkeep-search slot="actions"></upkeep-search>
         <upkeep-install slot="actions"></upkeep-install>
         <gw-theme-picker
@@ -226,46 +221,73 @@ export class UpkeepApp extends LitElement {
           >Sign out</gw-button
         >
       </gw-popover>
-      <main>
-        <gw-page size="wide">
-          ${Route.$match(current, {
-            Chat: () => html`<upkeep-chat></upkeep-chat>`,
-            Tasks: () => html`<upkeep-tasks></upkeep-tasks>`,
-            Task: ({ id }) => html`<upkeep-task .taskId=${id}></upkeep-task>`,
-            Activity: () => html`<upkeep-activity></upkeep-activity>`,
-            Home: () => html`<upkeep-home></upkeep-home>`,
-            Attention: () => html`<upkeep-attention></upkeep-attention>`,
-            AttentionItem: ({ url }) =>
-              html`<upkeep-attention-item .url=${url}></upkeep-attention-item>`,
-            Shepherd: () => html`<upkeep-shepherd></upkeep-shepherd>`,
-            ShepherdPr: ({ id }) =>
-              html`<upkeep-shepherd-pr .prId=${id}></upkeep-shepherd-pr>`,
-            Skills: () => html`<upkeep-skills></upkeep-skills>`,
-            Releases: () => html`<upkeep-releases></upkeep-releases>`,
-            Sources: () => html`<upkeep-sources></upkeep-sources>`,
-            Proposals: () => html`<upkeep-proposals></upkeep-proposals>`,
-            Wiki: ({ tab, group }) =>
-              html`<upkeep-wiki
-                .tab=${tab}
-                .group=${group}
-                .path=${""}
-              ></upkeep-wiki>`,
-            WikiPage: ({ path }) =>
-              html`<upkeep-wiki
-                .tab=${"pages"}
-                .group=${""}
-                .path=${path}
-              ></upkeep-wiki>`,
-            Release: ({ repo }) =>
-              html`<upkeep-releases .repo=${repo}></upkeep-releases>`,
-            Repos: () => html`<upkeep-repos></upkeep-repos>`,
-            Repo: ({ repo }) => html`<upkeep-repo .repo=${repo}></upkeep-repo>`,
-            Jobs: () => html`<upkeep-overview></upkeep-overview>`,
-            Job: ({ id }) => html`<upkeep-job .jobId=${id}></upkeep-job>`,
-            Runs: () => html`<upkeep-runs-page></upkeep-runs-page>`,
-            Run: ({ id }) => html`<upkeep-run .runId=${id}></upkeep-run>`,
-          })}
-        </gw-page>
+      <main class=${isOnePage ? "one-page" : ""}>
+        ${
+          isOnePage
+            ? Route.$match(current, {
+                Chat: () => html`<upkeep-chat></upkeep-chat>`,
+                Task: ({ id }) =>
+                  html`<upkeep-chat .taskId=${id}></upkeep-chat>`,
+                Activity: () => nothing,
+                Attention: () => nothing,
+                AttentionItem: () => nothing,
+                Shepherd: () => nothing,
+                ShepherdPr: () => nothing,
+                Skills: () => nothing,
+                Releases: () => nothing,
+                Sources: () => nothing,
+                Proposals: () => nothing,
+                Wiki: () => nothing,
+                WikiPage: () => nothing,
+                Release: () => nothing,
+                Repos: () => nothing,
+                Repo: () => nothing,
+                Jobs: () => nothing,
+                Job: () => nothing,
+                Runs: () => nothing,
+                Run: () => nothing,
+              })
+            : html`<gw-page size="wide">
+                ${Route.$match(current, {
+                  Chat: () => nothing,
+                  Task: () => nothing,
+                  Activity: () => html`<upkeep-activity></upkeep-activity>`,
+                  Attention: () => html`<upkeep-attention></upkeep-attention>`,
+                  AttentionItem: ({ url }) =>
+                    html`<upkeep-attention-item
+                      .url=${url}
+                    ></upkeep-attention-item>`,
+                  Shepherd: () => html`<upkeep-shepherd></upkeep-shepherd>`,
+                  ShepherdPr: ({ id }) =>
+                    html`<upkeep-shepherd-pr .prId=${id}></upkeep-shepherd-pr>`,
+                  Skills: () => html`<upkeep-skills></upkeep-skills>`,
+                  Releases: () => html`<upkeep-releases></upkeep-releases>`,
+                  Sources: () => html`<upkeep-sources></upkeep-sources>`,
+                  Proposals: () => html`<upkeep-proposals></upkeep-proposals>`,
+                  Wiki: ({ tab, group }) =>
+                    html`<upkeep-wiki
+                      .tab=${tab}
+                      .group=${group}
+                      .path=${""}
+                    ></upkeep-wiki>`,
+                  WikiPage: ({ path }) =>
+                    html`<upkeep-wiki
+                      .tab=${"pages"}
+                      .group=${""}
+                      .path=${path}
+                    ></upkeep-wiki>`,
+                  Release: ({ repo }) =>
+                    html`<upkeep-releases .repo=${repo}></upkeep-releases>`,
+                  Repos: () => html`<upkeep-repos></upkeep-repos>`,
+                  Repo: ({ repo }) =>
+                    html`<upkeep-repo .repo=${repo}></upkeep-repo>`,
+                  Jobs: () => html`<upkeep-overview></upkeep-overview>`,
+                  Job: ({ id }) => html`<upkeep-job .jobId=${id}></upkeep-job>`,
+                  Runs: () => html`<upkeep-runs-page></upkeep-runs-page>`,
+                  Run: ({ id }) => html`<upkeep-run .runId=${id}></upkeep-run>`,
+                })}
+              </gw-page>`
+        }
       </main>
     `;
   }

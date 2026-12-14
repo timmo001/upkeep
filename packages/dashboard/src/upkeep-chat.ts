@@ -1,49 +1,103 @@
 /**
- * `upkeep-chat`: the chat with the general agent, where the app opens. The
- * conversation takes most of the room with the box to write in under it:
- * Enter sends, Shift+Enter starts a new line, and Stop shows while the agent
- * works. Replies are drawn as markdown as they arrive, and the view keeps to
- * the newest unless you scrolled up. Tasks the agent names open in a sheet
- * over the chat, and Inbox threads in the published Inbox, so neither leaves
- * it. On a wide screen the open tasks sit in a column beside it; on a
- * narrower one they're a button away.
+ * `upkeep-chat`: Upkeep's one-page dashboard at `/`. Centres the chat with
+ * the general agent in a 46rem reading column with a full-featured composer
+ * card (paste/drop/pick image and file attachments up to 20 MB, model and
+ * variant picker, compaction, steer/queue delivery while working, and prompt
+ * history), surrounded by a collapsible at-a-glance rail for Upkeep status,
+ * open tasks with resolved live workers, and connected Plannotator Inboxes.
+ * Tasks and Catch up open in sheets over the chat so nothing interrupts it.
  */
 import { fillWindow } from "@timmo001/groundwork-ui/fill.ts";
+import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
+import { GwDialog } from "@timmo001/groundwork-ui/gw-dialog.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
+import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
+import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
-import { Domain, type Api } from "@upkeep/api";
+import { type Api, Domain } from "@upkeep/api";
+import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { css, html, LitElement, nothing } from "lit";
+import {
+  css,
+  html,
+  LitElement,
+  nothing,
+  type PropertyValues,
+  type TemplateResult,
+} from "lit";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { always, AtomController, registry } from "./AtomController.ts";
 import {
+  phArchive,
+  phArrowDown,
+  phArrowsInLineVertical,
   phArrowSquareOut,
+  phArrowUp,
+  phBell,
+  phBrain,
   phCaretDown,
-  phChatCircle,
-  phPaperPlaneRight,
-  phProhibit,
+  phCaretRight,
+  phCheck,
+  phCheckCircle,
+  phCopy,
+  phFile,
+  phFolder,
+  phPaperclip,
+  phPencilSimple,
+  phPlus,
   phRobot,
+  phSidebar,
+  phStop,
+  phTray,
+  phWrench,
+  phX,
+  phXCircle,
 } from "./icons.ts";
 import { sessionLink } from "./sessions.ts";
-import { empty, shared, time, view, written } from "./ui.ts";
+import { attentionCounts, failuresWaiting } from "./summary.ts";
+import { icon, shared, time, view, written } from "./ui.ts";
 import {
   agents,
+  archiveChatSession,
+  attention,
   chat,
+  chatHref,
+  type ChatLivePart,
+  chatModels,
+  chatSessions,
+  chatSessionsKey,
   type ChatView,
+  compactChat,
+  createChatSession,
+  inboxPairings,
+  navigate,
+  renameChatSession,
+  repos,
   sendChat,
+  setChatModel,
+  status,
   stopChat,
   taskHref,
   tasks,
-  tasksHref,
 } from "./upkeep.ts";
-import { inboxFor, taskBadge } from "./upkeep-tasks.ts";
+import type { RailSection } from "./upkeep-rail.ts";
+import { inboxFor } from "./upkeep-tasks.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-badge.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
+import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
+import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-dialog.ts";
+import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
+import "@timmo001/groundwork-ui/define/gw-popover.ts";
+import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-sheet.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
+import "./upkeep-catch-up.ts";
+import "./upkeep-rail.ts";
 import "./upkeep-tasks.ts";
 
 /** A task's ID, a ULID, as the agent prints it. */
@@ -125,49 +179,360 @@ const taskOfLink = (anchor: HTMLAnchorElement) => {
 /** How near the bottom counts as reading the newest, in pixels. */
 const nearBottom = 48;
 
-/** Where the message being typed is kept in the browser until it's sent. */
+/** Maximum attachment size accepted by OpenCode's prompt endpoint (20 MB). */
+const maxFileBytes = 20 * 1024 * 1024;
+
+/** Post-stop cooldown in milliseconds so Stop can't accidentally trigger Send. */
+const stopGuardMs = 500;
+
+/** LocalStorage keys for unsent draft, selected session and rail collapse state. */
 const draftKey = "upkeep.chat.draft";
 
+const sessionKey = "upkeep.chat.session";
+
+const railKey = "upkeep.chat.railCollapsed";
+
+/** A file staged in the composer, ready to send as a data URL. */
+interface DraftFile {
+  readonly id: string;
+  readonly name: string;
+  readonly mime: string;
+  readonly size: number;
+  readonly dataUrl: string;
+}
+
+/** A user message queued locally while waiting for server confirmation. */
+interface PendingMessage {
+  readonly text: string;
+  readonly files: ReadonlyArray<Api.ChatAttachment>;
+  readonly before: number;
+}
+
+/** Display block inside an assistant turn: prose, reasoning, or a group of tools. */
+type TurnBlock =
+  | { readonly kind: "text"; readonly id: string; readonly text: string }
+  | {
+      readonly kind: "reasoning";
+      readonly id: string;
+      readonly text: string;
+      readonly startedAt?: number;
+      readonly completedAt?: number;
+      readonly streaming: boolean;
+    }
+  | {
+      readonly kind: "tools";
+      readonly id: string;
+      readonly tools: ReadonlyArray<Api.ChatToolPart>;
+    };
+
+const starterPrompts: ReadonlyArray<{
+  readonly label: string;
+  readonly text: string;
+}> = [
+  {
+    label: "Make a change across repos…",
+    text: "Make a change across ",
+  },
+  {
+    label: "What needs my attention right now?",
+    text: "What needs my attention right now?",
+  },
+  {
+    label: "Summarise open tasks and running workers",
+    text: "Summarise open tasks and running workers.",
+  },
+  {
+    label: "Check recent CI failures and parked jobs",
+    text: "Check recent CI failures and parked jobs.",
+  },
+];
+
+const formatBytes = (bytes: number) => {
+  if (bytes < 1024) return `${bytes} B`;
+
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+const formatDurationMs = (ms: number) => {
+  const safe = Math.max(0, ms);
+
+  if (safe < 1000) return `${Math.round(safe)}ms`;
+
+  const seconds = Math.round(safe / 1000);
+
+  if (seconds < 60) return `${seconds}s`;
+
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+};
+
+/** Group consecutive tool parts into work groups while keeping text & reasoning in order. */
+const buildBlocks = (
+  parts: ReadonlyArray<Api.ChatPart>,
+  liveParts: ReadonlyArray<ChatLivePart>,
+): ReadonlyArray<TurnBlock> => {
+  const seenToolIds = new Set<string>();
+  const combined: Array<Api.ChatPart & { readonly streaming?: boolean }> = [];
+
+  for (const part of parts) {
+    if (part.kind === "tool") seenToolIds.add(part.id);
+
+    combined.push(part);
+  }
+
+  for (const livePart of liveParts) {
+    if (livePart.kind === "text") {
+      if (livePart.text.trim() !== "") {
+        combined.push({
+          kind: "text",
+          id: livePart.key,
+          text: livePart.text,
+        });
+      }
+    } else if (livePart.kind === "reasoning") {
+      combined.push({
+        kind: "reasoning",
+        id: livePart.key,
+        text: livePart.text,
+        startedAt: livePart.startedAt,
+        streaming: true,
+      });
+    } else if (!seenToolIds.has(livePart.id)) {
+      seenToolIds.add(livePart.id);
+      combined.push({
+        kind: "tool",
+        id: livePart.id,
+        name: livePart.name,
+        status: livePart.status,
+        summary: livePart.summary,
+        ...(livePart.input !== undefined && { input: livePart.input }),
+        ...(livePart.output !== undefined && { output: livePart.output }),
+        ...(livePart.error !== undefined && { error: livePart.error }),
+        startedAt: livePart.startedAt,
+        ...(livePart.completedAt !== undefined && {
+          completedAt: livePart.completedAt,
+        }),
+      });
+    }
+  }
+
+  const blocks: Array<TurnBlock> = [];
+
+  for (const part of combined) {
+    if (part.kind === "text") {
+      blocks.push({ kind: "text", id: part.id, text: part.text });
+      continue;
+    }
+
+    if (part.kind === "reasoning") {
+      blocks.push({
+        kind: "reasoning",
+        id: part.id,
+        text: part.text,
+        ...(part.startedAt !== undefined && { startedAt: part.startedAt }),
+        ...(part.completedAt !== undefined && {
+          completedAt: part.completedAt,
+        }),
+        streaming: part.streaming === true || part.completedAt === undefined,
+      });
+      continue;
+    }
+
+    const prev = blocks.at(-1);
+
+    if (prev?.kind === "tools") {
+      blocks[blocks.length - 1] = {
+        ...prev,
+        tools: [...prev.tools, part],
+      };
+    } else {
+      blocks.push({ kind: "tools", id: part.id, tools: [part] });
+    }
+  }
+
+  return blocks;
+};
+
+/** One-line label for a folded group of tool calls, e.g. `Used 3 tools · 4s`. */
+const toolGroupSummary = (tools: ReadonlyArray<Api.ChatToolPart>) => {
+  const running = tools.findLast(
+    (tool) => tool.status === "streaming" || tool.status === "running",
+  );
+
+  if (running !== undefined) {
+    const detail = running.summary === null ? "" : ` · ${running.summary}`;
+
+    return `Using ${running.name}${detail}…`;
+  }
+
+  const firstStart = Math.min(...tools.map((t) => t.startedAt));
+  const lastEnd = Math.max(...tools.map((t) => t.completedAt ?? t.startedAt));
+
+  const elapsed =
+    lastEnd > firstStart ? formatDurationMs(lastEnd - firstStart) : "";
+
+  const hasError = tools.some((t) => t.status === "error");
+
+  if (tools.length === 1) {
+    const only = tools[0];
+
+    if (only === undefined) return "Used 1 tool";
+
+    const parts = [
+      only.name,
+      ...(only.summary === null ? [] : [only.summary]),
+      ...(elapsed === "" ? [] : [elapsed]),
+      ...(hasError ? ["failed"] : []),
+    ];
+
+    return parts.join(" · ");
+  }
+
+  const uniqueNames = [...new Set(tools.map((t) => t.name))];
+
+  const names =
+    uniqueNames.length <= 3 ? uniqueNames.join(", ") : `${tools.length} tools`;
+
+  return [
+    `Used ${tools.length} tools (${names})`,
+    ...(elapsed === "" ? [] : [elapsed]),
+    ...(hasError ? ["with errors"] : []),
+  ].join(" · ");
+};
+
+const plainTextOfMessage = (message: Api.ChatMessage) =>
+  message.parts
+    .flatMap((part) => (part.kind === "text" ? [part.text] : []))
+    .join("\n\n");
+
+const isLongUserMessage = (text: string) =>
+  text.length > 420 || text.split("\n").length > 8;
+
+const isString = Schema.is(Schema.String);
+
+const decodeIdDetail = Schema.decodeUnknownOption(
+  Schema.Struct({ id: Schema.String }),
+);
+
+const eventId = (event: Event) =>
+  event instanceof CustomEvent
+    ? Option.map(decodeIdDetail(event.detail), ({ id }) => id)
+    : Option.none<string>();
+
+const readFileAsDataUrl = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+
+    reader.addEventListener("load", () => {
+      if (isString(reader.result)) resolve(reader.result);
+      else reject(new Error("Couldn't read file"));
+    });
+    reader.addEventListener("error", () =>
+      reject(new Error(`Couldn't read ${file.name}`)),
+    );
+    reader.readAsDataURL(file);
+  });
+
+const phoneSections: ReadonlyArray<{
+  readonly value: Exclude<RailSection, "all">;
+  readonly label: string;
+}> = [
+  { value: "status", label: "Upkeep" },
+  { value: "tasks", label: "Tasks" },
+  { value: "inbox", label: "Inbox" },
+];
+
 export class UpkeepChat extends LitElement {
+  static override properties = {
+    taskId: { attribute: false },
+  };
+
   static override styles = [
     shared,
     css`
       :host {
-        /* The window's height under the app bar, less main's bottom gap */
-        block-size: calc(100dvh - var(--gw-fill-top, 0px) - var(--gw-space-3));
-        min-block-size: 20rem;
+        display: block;
+        block-size: calc(100dvh - var(--gw-fill-top, 0px));
+        min-block-size: 18rem;
+        max-inline-size: 100%;
+        overflow-x: clip;
       }
 
-      .layout {
+      .shell {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
-        gap: var(--gw-space-5);
         block-size: 100%;
+        min-block-size: 0;
+        max-inline-size: 100%;
+        overflow-x: clip;
       }
 
-      .tasks-column {
+      .rail-column {
         display: none;
       }
 
-      .tasks-button {
-        display: inline-flex;
+      .rail-toggle {
+        display: none;
       }
 
-      /* Wide enough for the conversation and the tasks side by side */
-      @media (min-width: 64rem) {
-        .layout {
-          grid-template-columns: minmax(0, 1fr) 18rem;
+      .phone-pills {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+      }
+
+      .phone-overview-btn {
+        display: none;
+      }
+
+      /* Phone upright: keep the session title readable with compact icon/overview actions */
+      @media (max-width: 44rem) {
+        .phone-pills {
+          display: none;
         }
 
-        .tasks-column {
-          display: flex;
-          flex-direction: column;
-          gap: var(--gw-space-2);
+        .phone-overview-btn {
+          display: inline-flex;
+        }
+
+        .open-external-btn,
+        .session-project-chip,
+        .rename-btn {
+          display: none;
+        }
+
+        .chat-bar {
+          padding-inline: var(--gw-space-2);
+          gap: var(--gw-space-1);
+        }
+      }
+
+      /* Desktop wide: chat + collapsible right rail */
+      @media (min-width: 68rem) {
+        .shell.rail-open {
+          grid-template-columns: minmax(0, 1fr) 21rem;
+        }
+
+        .shell.rail-open .rail-column {
+          display: block;
           min-block-size: 0;
           overflow-y: auto;
+          overscroll-behavior: contain;
+          padding: var(--gw-space-4);
+          border-inline-start: var(--gw-border-width) solid
+            var(--gw-color-border-quiet);
+          background: var(
+            --gw-color-surface-lower,
+            var(--gw-color-surface-default)
+          );
         }
 
-        .tasks-button {
+        .rail-toggle {
+          display: inline-flex;
+        }
+
+        .phone-pills {
           display: none;
         }
       }
@@ -175,29 +540,233 @@ export class UpkeepChat extends LitElement {
       .conversation {
         display: flex;
         flex-direction: column;
-        gap: var(--gw-space-3);
         min-block-size: 0;
+        min-inline-size: 0;
       }
 
-      .head {
+      /* Slim top bar inside the chat column */
+      .chat-bar {
         display: flex;
         align-items: center;
         gap: var(--gw-space-2);
+        padding: var(--gw-space-2) var(--gw-space-4);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+        min-block-size: 2.75rem;
+        box-sizing: border-box;
       }
 
-      .head h1 {
-        margin: 0;
-        font-size: var(--gw-font-size-xl);
-      }
-
-      .head .title {
+      .chat-title {
         flex: 1;
-        min-width: 0;
+        min-inline-size: 0;
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        overflow: hidden;
+      }
+
+      .session-switcher {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        min-inline-size: 0;
+        max-inline-size: 100%;
+        min-block-size: 2rem;
+        padding: 0.125rem var(--gw-space-2);
+        border: 0;
+        border-radius: var(--gw-radius-control);
+        background: transparent;
+        color: var(--gw-color-text-strong);
+        font: inherit;
+        font-size: var(--gw-font-size-m);
+        font-weight: var(--gw-font-weight-strong);
+        cursor: pointer;
+        text-align: start;
+        transition: background var(--gw-motion-instant, 100ms) ease;
+      }
+
+      .session-switcher:hover {
+        background: var(--gw-color-fill-neutral-resting);
+      }
+
+      .session-switcher-title {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
 
+      .session-switcher .icon {
+        flex: none;
+        inline-size: 0.9rem;
+        block-size: 0.9rem;
+        color: var(--gw-color-text-secondary);
+      }
+
+      /* Session switcher & new-session popovers */
+      gw-popover.wide-popover {
+        --gw-popover-width: min(26rem, 92vw);
+      }
+
+      .session-popover {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-2);
+        inline-size: 100%;
+        min-inline-size: 0;
+      }
+
+      .project-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem;
+      }
+
+      .filter-pill {
+        padding: 0.175rem var(--gw-space-2);
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: 9999px;
+        background: transparent;
+        color: var(--gw-color-text-secondary);
+        font: inherit;
+        font-size: var(--gw-font-size-xs);
+        cursor: pointer;
+      }
+
+      .filter-pill:hover {
+        background: var(--gw-color-fill-neutral-resting);
+        color: var(--gw-color-text-primary);
+      }
+
+      .filter-pill.selected {
+        border-color: var(--gw-color-accent);
+        background: var(--gw-color-accent);
+        color: var(--gw-color-on-accent, white);
+      }
+
+      .session-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+        max-block-size: 20rem;
+        overflow-y: auto;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .session-row {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        align-items: center;
+        gap: var(--gw-space-2);
+        padding: var(--gw-space-1) var(--gw-space-2);
+        border-radius: var(--gw-radius-control);
+        transition: background var(--gw-motion-instant, 100ms) ease;
+      }
+
+      .session-row:hover,
+      .session-row.current {
+        background: var(--gw-color-fill-neutral-resting);
+      }
+
+      .session-row-btn {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+        min-inline-size: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-align: start;
+        cursor: pointer;
+      }
+
+      .session-row-name {
+        font-size: var(--gw-font-size-s);
+        font-weight: var(--gw-font-weight-strong);
+        color: var(--gw-color-text-strong);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .session-row-meta {
+        display: flex;
+        align-items: center;
+        gap: 0.35rem;
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        overflow: hidden;
+        white-space: nowrap;
+      }
+
+      .new-session-form {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-3);
+        inline-size: 100%;
+        min-inline-size: 0;
+      }
+
+      .project-pick-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+        max-block-size: 11rem;
+        overflow-y: auto;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .project-pick-btn {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--gw-space-2);
+        inline-size: 100%;
+        padding: var(--gw-space-1) var(--gw-space-2);
+        border: 0;
+        border-radius: var(--gw-radius-control);
+        background: transparent;
+        color: var(--gw-color-text-primary);
+        font: inherit;
+        font-size: var(--gw-font-size-s);
+        cursor: pointer;
+        text-align: start;
+      }
+
+      .project-pick-btn:hover,
+      .project-pick-btn.selected {
+        background: var(--gw-color-fill-neutral-resting);
+      }
+
+      .project-pick-btn .sub {
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .bar-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        flex: none;
+      }
+
+      .unavailable-wrap {
+        max-inline-size: 46rem;
+        inline-size: 100%;
+        margin: var(--gw-space-3) auto 0;
+        padding-inline: var(--gw-space-4);
+        box-sizing: border-box;
+      }
+
+      /* Scrollable message timeline */
       .log-frame {
         position: relative;
         flex: 1;
@@ -208,128 +777,1012 @@ export class UpkeepChat extends LitElement {
         block-size: 100%;
         overflow-y: auto;
         overscroll-behavior: contain;
+        padding-block: var(--gw-space-5) var(--gw-space-4);
+        box-sizing: border-box;
+      }
+
+      /* Shared 46rem reading column for messages AND composer */
+      .column {
+        max-inline-size: 46rem;
+        inline-size: 100%;
+        margin-inline: auto;
+        padding-inline: max(var(--gw-space-4), env(safe-area-inset-left));
+        padding-inline-end: max(var(--gw-space-4), env(safe-area-inset-right));
+        box-sizing: border-box;
       }
 
       .messages {
         display: flex;
         flex-direction: column;
-        gap: var(--gw-space-4);
-        padding-block-end: var(--gw-space-2);
       }
 
+      /* Empty state with starter prompts */
+      .welcome {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        gap: var(--gw-space-4);
+        padding-block: min(14vh, 5rem) var(--gw-space-4);
+      }
+
+      .welcome-heading {
+        margin: 0;
+        font-size: var(--gw-font-size-xl);
+        font-weight: var(--gw-font-weight-strong);
+        color: var(--gw-color-text-strong);
+      }
+
+      .welcome-sub {
+        margin: 0;
+        max-inline-size: 30rem;
+        font-size: var(--gw-font-size-s);
+        color: var(--gw-color-text-secondary);
+        line-height: 1.5;
+      }
+
+      .starters {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: var(--gw-space-2);
+        max-inline-size: 38rem;
+      }
+
+      .starter-pill {
+        display: inline-flex;
+        align-items: center;
+        min-block-size: var(--gw-target-min, 2.25rem);
+        padding: var(--gw-space-1) var(--gw-space-3);
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: 9999px;
+        background: var(--gw-color-surface-default);
+        color: var(--gw-color-text-primary);
+        font: inherit;
+        font-size: var(--gw-font-size-s);
+        cursor: pointer;
+        transition:
+          background var(--gw-motion-instant, 100ms) ease,
+          border-color var(--gw-motion-instant, 100ms) ease;
+      }
+
+      .starter-pill:hover {
+        background: var(--gw-color-fill-neutral-resting);
+        border-color: var(--gw-color-border-normal);
+      }
+
+      /* Tiered turn spacing */
       .message {
         display: flex;
         flex-direction: column;
-        gap: var(--gw-space-1);
-        max-inline-size: min(48rem, 100%);
+        position: relative;
       }
 
       .message.user {
         align-self: flex-end;
-        max-inline-size: min(36rem, 90%);
+        align-items: flex-end;
+        max-inline-size: min(36rem, 88%);
       }
 
-      .message.user .bubble {
-        padding: var(--gw-space-2) var(--gw-space-3);
-        background: var(--gw-color-fill-neutral-resting);
-        border-radius: var(--gw-radius-panel);
+      .message + .message.user {
+        margin-block-start: 1.75rem;
+      }
+
+      .message + .message.assistant {
+        margin-block-start: 1rem;
+      }
+
+      .message.assistant {
+        inline-size: 100%;
       }
 
       .message.pending {
-        opacity: 0.6;
+        opacity: 0.65;
       }
 
-      .message .when {
+      .bubble {
+        padding: var(--gw-space-2) var(--gw-space-3);
+        background: var(--gw-color-fill-neutral-resting);
+        border-radius: var(--gw-radius-panel);
+        max-inline-size: 100%;
+        box-sizing: border-box;
+      }
+
+      .bubble-text.clamped {
+        position: relative;
+        max-block-size: 9.5rem;
+        overflow: hidden;
+      }
+
+      .bubble-text.clamped::after {
+        content: "";
+        position: absolute;
+        inset-inline: 0;
+        inset-block-end: 0;
+        block-size: 2.5rem;
+        background: linear-gradient(
+          to bottom,
+          transparent,
+          var(--gw-color-fill-neutral-resting)
+        );
+        pointer-events: none;
+      }
+
+      .fold-btn {
+        margin-block-start: var(--gw-space-1);
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--gw-color-link);
+        font: inherit;
+        font-size: var(--gw-font-size-xs);
+        cursor: pointer;
+      }
+
+      /* User message attachments */
+      .msg-attachments {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        margin-block-end: var(--gw-space-2);
+      }
+
+      .msg-attachments:last-child {
+        margin-block-end: 0;
+      }
+
+      .msg-thumb-btn {
+        padding: 0;
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-control);
+        background: none;
+        overflow: hidden;
+        cursor: zoom-in;
+        display: block;
+      }
+
+      .msg-thumb-btn img {
+        display: block;
+        max-inline-size: 14rem;
+        max-block-size: 10rem;
+        object-fit: cover;
+      }
+
+      .msg-file-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        padding: 0.25rem var(--gw-space-2);
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-control);
+        background: var(--gw-color-surface-default);
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-primary);
+        max-inline-size: 16rem;
+      }
+
+      .msg-file-chip span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* Quiet hover/focus metadata bar (timestamp + copy) */
+      .msg-meta {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        margin-block-start: 0.25rem;
+        min-block-size: 1.5rem;
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        opacity: 0;
+        transition: opacity var(--gw-motion-instant, 100ms) ease;
+      }
+
+      .message:hover .msg-meta,
+      .message:focus-within .msg-meta {
+        opacity: 1;
+      }
+
+      @media (hover: none) and (pointer: coarse) {
+        .msg-meta {
+          opacity: 0.75;
+        }
+      }
+
+      /* Assistant structured blocks & tiered spacing */
+      .blocks {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .block-work + .block-work {
+        margin-block-start: 0.5rem;
+      }
+
+      .block-work + .block-prose,
+      .block-prose + .block-work,
+      .block-prose + .block-prose {
+        margin-block-start: 1rem;
+      }
+
+      /* Compact ~28px collapsible work rows (reasoning & tool groups) */
+      .work-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        min-block-size: 1.75rem;
+        max-inline-size: 100%;
+        padding: 0.125rem var(--gw-space-2) 0.125rem 0.25rem;
+        border: 0;
+        border-radius: var(--gw-radius-control);
+        background: transparent;
+        color: var(--gw-color-text-secondary);
+        font: inherit;
+        font-size: var(--gw-font-size-s);
+        cursor: pointer;
+        text-align: start;
+        transition:
+          background var(--gw-motion-instant, 100ms) ease,
+          color var(--gw-motion-instant, 100ms) ease;
+      }
+
+      .work-toggle:hover {
+        background: var(--gw-color-fill-neutral-resting);
+        color: var(--gw-color-text-primary);
+      }
+
+      .work-toggle .work-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .work-toggle .icon {
+        flex: none;
+        inline-size: 1rem;
+        block-size: 1rem;
+      }
+
+      .shimmer {
+        animation: pulse-text 1.6s ease-in-out infinite;
+      }
+
+      @keyframes pulse-text {
+        0%,
+        100% {
+          opacity: 0.55;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .shimmer {
+          animation: none;
+          opacity: 1;
+        }
+      }
+
+      /* 1px left rail for expanded reasoning and tool rows */
+      .work-rail {
+        margin-inline-start: 0.65rem;
+        margin-block-start: 0.25rem;
+        padding-inline-start: var(--gw-space-3);
+        border-inline-start: 1px solid var(--gw-color-border-quiet);
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+      }
+
+      .reasoning-body {
         font-size: var(--gw-font-size-s);
         color: var(--gw-color-text-secondary);
+        white-space: pre-wrap;
+        line-height: 1.5;
+        max-block-size: 18rem;
+        overflow-y: auto;
       }
 
-      .message.user .when {
-        align-self: flex-end;
+      .tool-item {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
       }
 
-      .newest {
+      .tool-row {
+        display: grid;
+        grid-template-columns: auto auto minmax(0, 1fr) auto;
+        align-items: center;
+        gap: var(--gw-space-2);
+        min-block-size: 1.75rem;
+        padding: 0.125rem var(--gw-space-2);
+        border: 0;
+        border-radius: var(--gw-radius-control);
+        background: transparent;
+        color: var(--gw-color-text-primary);
+        font: inherit;
+        font-size: var(--gw-font-size-xs);
+        cursor: pointer;
+        text-align: start;
+      }
+
+      .tool-row:hover {
+        background: var(--gw-color-fill-neutral-resting);
+      }
+
+      .tool-status {
+        display: inline-flex;
+        align-items: center;
+      }
+
+      .tool-status.completed {
+        color: var(--gw-color-success);
+      }
+
+      .tool-status.error {
+        color: var(--gw-color-danger);
+      }
+
+      .tool-name {
+        font-family: var(--gw-font-mono);
+        color: var(--gw-color-text-secondary);
+        white-space: nowrap;
+      }
+
+      .tool-summary {
+        color: var(--gw-color-text-primary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .tool-duration {
+        color: var(--gw-color-text-secondary);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+      }
+
+      .tool-detail {
+        margin-inline-start: var(--gw-space-4);
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-2);
+      }
+
+      .tool-detail-label {
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        margin: 0 0 0.25rem;
+      }
+
+      .tool-detail pre {
+        margin: 0;
+        padding: var(--gw-space-2);
+        max-block-size: 14rem;
+        overflow: auto;
+        font-size: var(--gw-font-size-xs);
+        line-height: 1.45;
+        background: var(
+          --gw-color-surface-lower,
+          var(--gw-color-fill-neutral-resting)
+        );
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-control);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      .tool-detail pre.error {
+        border-color: var(--gw-color-danger);
+        color: var(--gw-color-danger);
+      }
+
+      /* Dock at the bottom of the conversation */
+      .dock {
+        position: relative;
+        padding-block: 0 max(var(--gw-space-3), env(safe-area-inset-bottom));
+      }
+
+      .jump-pill {
         position: absolute;
-        inset-block-end: var(--gw-space-2);
+        inset-block-start: -2.5rem;
         inset-inline-start: 50%;
         translate: -50% 0;
+        z-index: 2;
       }
 
-      .status {
+      /* Reserved-height live status lane */
+      .status-lane {
         display: flex;
         align-items: center;
         gap: var(--gw-space-2);
         min-block-size: 1.5rem;
-        font-size: var(--gw-font-size-s);
+        margin-block-end: var(--gw-space-1);
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Integrated rounded composer card */
+      .composer-card {
+        display: flex;
+        flex-direction: column;
+        border: var(--gw-border-width) solid var(--gw-color-border-normal);
+        border-radius: var(--gw-radius-panel);
+        background: var(
+          --gw-color-surface-raised,
+          var(--gw-color-surface-default)
+        );
+        box-shadow: var(--gw-shadow-s, none);
+        transition:
+          border-color var(--gw-motion-instant, 100ms) ease,
+          box-shadow var(--gw-motion-instant, 100ms) ease;
+        position: relative;
+      }
+
+      .composer-card:focus-within {
+        border-color: var(--gw-color-accent);
+        box-shadow: 0 0 0 1px var(--gw-color-accent);
+      }
+
+      .composer-card.dragging {
+        border-style: dashed;
+        border-color: var(--gw-color-accent);
+        background: color-mix(
+          in srgb,
+          var(--gw-color-accent) 6%,
+          var(--gw-color-surface-default)
+        );
+      }
+
+      .drop-banner {
+        padding: var(--gw-space-2) var(--gw-space-3);
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-accent);
+        font-weight: var(--gw-font-weight-strong);
+      }
+
+      .draft-attachments {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        padding: var(--gw-space-3) var(--gw-space-3) 0;
+      }
+
+      .draft-thumb {
+        position: relative;
+        inline-size: 3.75rem;
+        block-size: 3.75rem;
+        border-radius: var(--gw-radius-control);
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        overflow: hidden;
+        background: var(--gw-color-fill-neutral-resting);
+      }
+
+      .draft-thumb img {
+        inline-size: 100%;
+        block-size: 100%;
+        object-fit: cover;
+        display: block;
+      }
+
+      .draft-file {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        max-inline-size: 15rem;
+        padding: 0.25rem var(--gw-space-2);
+        border-radius: var(--gw-radius-control);
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        background: var(--gw-color-fill-neutral-resting);
+        font-size: var(--gw-font-size-xs);
+      }
+
+      .draft-file-name {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--gw-color-text-primary);
+      }
+
+      .draft-file-size {
+        flex: none;
+        color: var(--gw-color-text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .remove-attach {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        border: 0;
+        border-radius: 9999px;
+        background: color-mix(
+          in srgb,
+          var(--gw-color-surface-default) 85%,
+          black
+        );
+        color: var(--gw-color-text-primary);
+        cursor: pointer;
+        padding: 0.125rem;
+        inline-size: 1.25rem;
+        block-size: 1.25rem;
+      }
+
+      .draft-thumb .remove-attach {
+        position: absolute;
+        inset-block-start: 0.125rem;
+        inset-inline-end: 0.125rem;
+      }
+
+      .draft-file .remove-attach {
+        background: transparent;
+      }
+
+      .remove-attach:hover {
+        background: var(--gw-color-danger);
+        color: white;
+      }
+
+      .remove-attach .icon {
+        inline-size: 0.75rem;
+        block-size: 0.75rem;
+      }
+
+      .attach-error {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--gw-space-2);
+        margin: var(--gw-space-2) var(--gw-space-3) 0;
+        padding: var(--gw-space-1) var(--gw-space-2);
+        border-radius: var(--gw-radius-control);
+        background: var(--gw-color-fill-danger-quiet, rgb(220 38 38 / 12%));
+        color: var(--gw-color-danger);
+        font-size: var(--gw-font-size-xs);
+      }
+
+      .composer-input {
+        display: block;
+        inline-size: 100%;
+        box-sizing: border-box;
+        padding: var(--gw-space-3) var(--gw-space-3) var(--gw-space-2);
+        border: 0;
+        background: transparent;
+        color: var(--gw-color-text-primary);
+        font: inherit;
+        font-size: var(--gw-font-size-m);
+        line-height: 1.5;
+        resize: none;
+        outline: none;
+        min-block-size: 3.25rem;
+        max-block-size: 14rem;
+        overflow-y: auto;
+      }
+
+      .composer-input::placeholder {
         color: var(--gw-color-text-secondary);
       }
 
-      .composer {
+      .composer-toolbar {
         display: flex;
-        align-items: end;
+        align-items: center;
+        justify-content: space-between;
         gap: var(--gw-space-2);
+        padding: 0 var(--gw-space-2) var(--gw-space-2);
       }
 
-      .composer gw-input {
-        flex: 1;
+      .toolbar-left,
+      .toolbar-right {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        min-inline-size: 0;
       }
 
-      .task-list {
-        display: grid;
+      .model-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        max-inline-size: 16rem;
+        min-block-size: 2rem;
+        padding: 0 var(--gw-space-2);
+        border: 0;
+        border-radius: var(--gw-radius-control);
+        background: transparent;
+        color: var(--gw-color-text-secondary);
+        font: inherit;
+        font-size: var(--gw-font-size-xs);
+        cursor: pointer;
+        transition: background var(--gw-motion-instant, 100ms) ease;
+      }
+
+      .model-btn:hover {
+        background: var(--gw-color-fill-neutral-resting);
+        color: var(--gw-color-text-primary);
+      }
+
+      .model-btn .model-label {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .model-btn .icon {
+        flex: none;
+        inline-size: 0.85rem;
+        block-size: 0.85rem;
+      }
+
+      .delivery-pill {
+        display: inline-flex;
+        align-items: center;
+        min-block-size: 1.75rem;
+        padding: 0 var(--gw-space-2);
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: 9999px;
+        background: transparent;
+        color: var(--gw-color-text-secondary);
+        font: inherit;
+        font-size: var(--gw-font-size-xs);
+        cursor: pointer;
+      }
+
+      .delivery-pill:hover {
+        background: var(--gw-color-fill-neutral-resting);
+        color: var(--gw-color-text-primary);
+      }
+
+      /* Circular primary Send / Stop button */
+      .circle-action {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        inline-size: 2.25rem;
+        block-size: 2.25rem;
+        border: 0;
+        border-radius: 9999px;
+        background: var(--gw-color-accent);
+        color: var(--gw-color-on-accent, white);
+        cursor: pointer;
+        flex: none;
+        transition:
+          opacity var(--gw-motion-instant, 100ms) ease,
+          transform var(--gw-motion-instant, 100ms) ease;
+      }
+
+      .circle-action.stop {
+        background: var(--gw-color-danger);
+        color: white;
+      }
+
+      .circle-action:disabled {
+        opacity: 0.35;
+        cursor: not-allowed;
+      }
+
+      .circle-action:not(:disabled):active {
+        transform: scale(0.95);
+      }
+
+      .circle-action .icon {
+        inline-size: 1.15rem;
+        block-size: 1.15rem;
+      }
+
+      /* Model picker popover */
+      .model-picker {
+        display: flex;
+        flex-direction: column;
         gap: var(--gw-space-2);
+        inline-size: 100%;
+        min-inline-size: 0;
+      }
+
+      .model-list {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+        max-block-size: 16rem;
+        overflow-y: auto;
         margin: 0;
         padding: 0;
         list-style: none;
       }
 
-      .task-list a {
-        display: grid;
-        gap: var(--gw-space-1);
-        padding: var(--gw-space-2) var(--gw-space-3);
-        color: inherit;
-        text-decoration: none;
-        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+      .model-option {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--gw-space-2);
+        inline-size: 100%;
+        padding: var(--gw-space-1) var(--gw-space-2);
+        border: 0;
         border-radius: var(--gw-radius-control);
+        background: transparent;
+        color: var(--gw-color-text-primary);
+        font: inherit;
+        font-size: var(--gw-font-size-s);
+        cursor: pointer;
+        text-align: start;
       }
 
-      .task-list a:hover {
+      .model-option:hover,
+      .model-option.selected {
         background: var(--gw-color-fill-neutral-resting);
       }
 
-      .task-list .summary {
-        font-size: var(--gw-font-size-s);
+      .model-option .provider {
+        font-size: var(--gw-font-size-xs);
         color: var(--gw-color-text-secondary);
       }
 
-      .tasks-column h2 {
-        margin: 0;
-        font-size: var(--gw-font-size-m);
+      .variant-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.25rem;
+        padding-block-start: var(--gw-space-1);
+        border-block-start: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
+      .variant-chip {
+        padding: 0.2rem var(--gw-space-2);
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: 9999px;
+        background: transparent;
+        color: var(--gw-color-text-secondary);
+        font: inherit;
+        font-size: var(--gw-font-size-xs);
+        cursor: pointer;
+      }
+
+      .variant-chip.selected {
+        border-color: var(--gw-color-accent);
+        background: var(--gw-color-accent);
+        color: var(--gw-color-on-accent, white);
+      }
+
+      .hidden-file-input {
+        display: none;
+      }
+
+      /* Sheets & lightbox */
       gw-sheet.task {
-        --gw-sheet-width: min(40rem, 100vw);
+        --gw-sheet-width: min(38rem, 100vw);
+      }
+
+      gw-sheet.catch-up {
+        --gw-sheet-width: min(52rem, 100vw);
+      }
+
+      gw-sheet.phone-rail {
+        --gw-sheet-width: min(26rem, 100vw);
+      }
+
+      .phone-sheet-tabs {
+        margin-block-end: var(--gw-space-3);
+      }
+
+      gw-dialog.lightbox {
+        --gw-dialog-width: min(92vw, 60rem);
+      }
+
+      .lightbox-img {
+        display: block;
+        max-inline-size: 100%;
+        max-block-size: 75dvh;
+        margin-inline: auto;
+        object-fit: contain;
+        border-radius: var(--gw-radius-control);
+      }
+
+      /* Phone sideways: tighten vertical chrome so conversation keeps room */
+      @media (max-height: 30rem) {
+        .chat-bar {
+          min-block-size: 2.25rem;
+          padding-block: var(--gw-space-1);
+        }
+
+        .log {
+          padding-block: var(--gw-space-2);
+        }
+
+        .composer-input {
+          min-block-size: 2.25rem;
+          max-block-size: 6rem;
+          padding-block: var(--gw-space-2) var(--gw-space-1);
+        }
+
+        .welcome {
+          padding-block: var(--gw-space-2);
+          gap: var(--gw-space-2);
+        }
+      }
+
+      /* Touch target clearance on coarse pointers */
+      @media (pointer: coarse) {
+        .toolbar-left,
+        .toolbar-right {
+          gap: var(--gw-space-2);
+        }
+
+        .circle-action {
+          inline-size: var(--gw-target-min, 2.75rem);
+          block-size: var(--gw-target-min, 2.75rem);
+        }
       }
     `,
   ];
 
-  readonly #chat = new AtomController(this, () => chat);
+  /** Optional task ID from `/tasks/<id>` route, opened in a sheet over the chat. */
+  declare taskId: string;
 
-  readonly #tasks = new AtomController(this, () => tasks(false), always);
+  constructor() {
+    super();
+    this.taskId = "";
+  }
 
-  /** Every task, so a reply only links IDs that are tasks. */
+  /** Selected OpenCode session ID, persisted in localStorage (empty = default Coordinator). */
+  #sessionId = localStorage.getItem(sessionKey) ?? "";
+
+  /** Filters inside the session switcher popover. */
+  #sessionProject = "";
+
+  #sessionSearch = "";
+
+  #showArchived = false;
+
+  /** New session popover state. */
+  #newMode: "project" | "coordinator" = "project";
+
+  #newProjectDir = "";
+
+  #newRepo = "";
+
+  #newProjectLabel = "";
+
+  #newProjectSearch = "";
+
+  #newTitle = "";
+
+  #awaitingNewSession = false;
+
+  /** Rename session popover state. */
+  #renameDraft = "";
+
+  readonly #chat = new AtomController(this, () => chat(this.#sessionId));
+
+  readonly #filteredSessions = new AtomController(
+    this,
+    () =>
+      chatSessions(
+        chatSessionsKey(
+          this.#sessionProject,
+          this.#showArchived,
+          this.#sessionSearch,
+        ),
+      ),
+    always,
+  );
+
+  readonly #models = new AtomController(this, () => chatModels, always);
+
+  readonly #repos = new AtomController(this, () => repos, always);
+
   readonly #allTasks = new AtomController(this, () => tasks(true), always);
 
+  readonly #openTasks = new AtomController(this, () => tasks(false), always);
+
   readonly #workers = new AtomController(this, () => agents, always);
+
+  readonly #pairings = new AtomController(this, () => inboxPairings, always);
+
+  readonly #attention = new AtomController(this, () => attention, always);
+
+  readonly #status = new AtomController(this, () => status, always);
 
   readonly #sending = new AtomController(this, () => sendChat);
 
   readonly #stopping = new AtomController(this, () => stopChat);
 
-  /**
-   * What's typed and not sent yet, kept in the browser as it's typed, so a
-   * reload onto a new release or a trip to another page doesn't lose it.
-   */
+  readonly #compacting = new AtomController(this, () => compactChat);
+
+  readonly #switchingModel = new AtomController(this, () => setChatModel);
+
+  readonly #creatingSession = new AtomController(this, () => createChatSession);
+
+  readonly #renamingSession = new AtomController(this, () => renameChatSession);
+
+  /** Unsent draft text, kept in localStorage across reloads and page visits. */
   #draft = localStorage.getItem(draftKey) ?? "";
+
+  /** Staged file attachments in the composer card. */
+  #files: ReadonlyArray<DraftFile> = [];
+
+  /** Attachment validation error shown inline inside the composer card. */
+  #attachError: string | null = null;
+
+  /** Drag counter for reliable drag-and-drop highlight on nested elements. */
+  #dragDepth = 0;
+
+  /** Delivery mode used while the agent is working. */
+  #delivery: Api.ChatDelivery = "steer";
+
+  /** Timestamp when Stop was last pressed, for the 500ms post-stop guard. */
+  #stoppedAt = 0;
+
+  /** Prompt history browsing index (-1 = not browsing, 0 = newest sent message). */
+  #historyIndex = -1;
+
+  /** Draft saved before pressing ArrowUp into prompt history. */
+  #savedBeforeHistory = "";
+
+  /** Desktop rail collapsed state, remembered in localStorage. */
+  #railCollapsed = localStorage.getItem(railKey) === "1";
+
+  /** Active tab inside the phone rail sheet. */
+  #phoneTab: Exclude<RailSection, "all"> = "status";
+
+  /** Pending user message while waiting for server confirmation. */
+  #pending: PendingMessage | null = null;
+
+  /** Stick-to-bottom state machine: detaches immediately on upward scroll. */
+  #pinned = true;
+
+  #lastScrollTop = 0;
+
+  /** Expanded disclosure IDs for work groups, tools, reasoning, and long user bubbles. */
+  readonly #expandedGroups = new Set<string>();
+
+  readonly #expandedTools = new Set<string>();
+
+  readonly #expandedReasoning = new Set<string>();
+
+  readonly #expandedUser = new Set<string>();
+
+  /** Model filter string inside the model picker popover. */
+  #modelSearch = "";
+
+  /** Currently displayed task ID in the task sheet. */
+  #openTask = "";
+
+  /** Image currently shown in the full-size lightbox dialog. */
+  #lightbox: { readonly src: string; readonly name: string } | null = null;
+
+  #log: HTMLElement | undefined;
+
+  #observed: Element | undefined;
+
+  #textarea: HTMLTextAreaElement | undefined;
+
+  #fileInput: HTMLInputElement | undefined;
+
+  #taskSheet: GwSheet | undefined;
+
+  #catchUpSheet: GwSheet | undefined;
+
+  #phoneRailSheet: GwSheet | undefined;
+
+  #modelPopover: GwPopover | undefined;
+
+  #sessionsPopover: GwPopover | undefined;
+
+  #newSessionPopover: GwPopover | undefined;
+
+  #renamePopover: GwPopover | undefined;
+
+  #lightboxDialog: GwDialog | undefined;
+
+  #stopFilling: (() => void) | undefined;
+
+  #ticker: number | undefined;
+
+  readonly #grown = new ResizeObserver(() => this.#keepPinned());
 
   #setDraft(text: string) {
     this.#draft = text;
@@ -338,30 +1791,25 @@ export class UpkeepChat extends LitElement {
     else localStorage.setItem(draftKey, text);
   }
 
-  /** A message sent but not yet in the chat, and how many of yours were. */
-  #pending: { readonly text: string; readonly before: number } | null = null;
+  #autoSizeTextarea() {
+    const el = this.#textarea;
 
-  /** Whether the view keeps to the newest message. */
-  #pinned = true;
+    if (el === undefined) return;
 
-  #log: HTMLElement | undefined;
-
-  #observed: Element | undefined;
-
-  #stopFilling: (() => void) | undefined;
-
-  readonly #grown = new ResizeObserver(() => this.#keepPinned());
-
-  /** The task the sheet shows, opened from a link in a reply. */
-  #openTask = "";
-
-  #taskSheet: GwSheet | undefined;
-
-  #tasksSheet: GwSheet | undefined;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 224)}px`;
+  }
 
   override connectedCallback() {
     super.connectedCallback();
     this.#stopFilling = fillWindow(this);
+    this.#ticker = window.setInterval(() => {
+      if (
+        AsyncResult.isSuccess(this.#chat.value) &&
+        this.#chat.value.value.working
+      )
+        this.requestUpdate();
+    }, 1000);
   }
 
   override disconnectedCallback() {
@@ -369,11 +1817,26 @@ export class UpkeepChat extends LitElement {
     this.#stopFilling?.();
     this.#grown.disconnect();
     this.#observed = undefined;
+
+    if (this.#ticker !== undefined) {
+      window.clearInterval(this.#ticker);
+      this.#ticker = undefined;
+    }
+  }
+
+  #openTaskSheet(id: string) {
+    if (id === "") return;
+
+    this.#openTask = id;
+    this.requestUpdate();
+    void this.updateComplete.then(() => this.#taskSheet?.show());
   }
 
   #keepPinned() {
-    if (this.#pinned && this.#log !== undefined)
+    if (this.#pinned && this.#log !== undefined) {
       this.#log.scrollTop = this.#log.scrollHeight;
+      this.#lastScrollTop = this.#log.scrollTop;
+    }
   }
 
   readonly #onScroll = () => {
@@ -381,11 +1844,17 @@ export class UpkeepChat extends LitElement {
 
     if (log === undefined) return;
 
-    const pinned =
-      log.scrollTop + log.clientHeight >= log.scrollHeight - nearBottom;
+    const top = log.scrollTop;
 
-    if (pinned !== this.#pinned) {
-      this.#pinned = pinned;
+    const atBottom = top + log.clientHeight >= log.scrollHeight - nearBottom;
+
+    // Detach immediately when scrolling upward; re-attach only near bottom
+    const nextPinned = top < this.#lastScrollTop - 2 ? false : atBottom;
+
+    this.#lastScrollTop = top;
+
+    if (nextPinned !== this.#pinned) {
+      this.#pinned = nextPinned;
       this.requestUpdate();
     }
   };
@@ -394,10 +1863,31 @@ export class UpkeepChat extends LitElement {
     this.#log = element instanceof HTMLElement ? element : undefined;
   };
 
+  readonly #bindMessages = (element: Element | undefined) => {
+    if (element === this.#observed) return;
+
+    this.#grown.disconnect();
+    this.#observed = element;
+
+    if (element !== undefined) this.#grown.observe(element);
+  };
+
   #jumpToNewest() {
     this.#pinned = true;
     this.#keepPinned();
     this.requestUpdate();
+  }
+
+  #toggleRail() {
+    this.#railCollapsed = !this.#railCollapsed;
+    localStorage.setItem(railKey, this.#railCollapsed ? "1" : "0");
+    this.requestUpdate();
+  }
+
+  #openPhoneSheet(tab: Exclude<RailSection, "all">) {
+    this.#phoneTab = tab;
+    this.requestUpdate();
+    void this.updateComplete.then(() => this.#phoneRailSheet?.show());
   }
 
   /** Where a task or thread ID mentioned in a reply leads. */
@@ -413,22 +1903,25 @@ export class UpkeepChat extends LitElement {
         ? this.#workers.value.value
         : [],
       null,
+      AsyncResult.isSuccess(this.#pairings.value)
+        ? this.#pairings.value.value
+        : [],
     );
 
     return (id) => {
       if (id.startsWith("msg_"))
         return inbox === null ? undefined : Domain.inboxThreadUrl(inbox, id);
 
-      const task = id.replace(/^tasks\//, "");
+      const taskId = id.replace(/^tasks\//, "");
 
-      return id.startsWith("tasks/") || known.has(task)
-        ? taskHref(task)
+      return id.startsWith("tasks/") || known.has(taskId)
+        ? taskHref(taskId)
         : undefined;
     };
   }
 
-  /** A task link in a reply opens the task in the sheet, over the chat. */
-  readonly #onClick = (event: MouseEvent) => {
+  /** Intercept task links inside replies to open the task sheet over the chat. */
+  readonly #onConversationClick = (event: MouseEvent) => {
     if (
       event.defaultPrevented ||
       event.button !== 0 ||
@@ -443,53 +1936,328 @@ export class UpkeepChat extends LitElement {
       .composedPath()
       .find((target) => target instanceof HTMLAnchorElement);
 
-    if (anchor === undefined || anchor.closest(".task-list") !== null) return;
+    if (anchor === undefined) return;
 
-    const task = taskOfLink(anchor);
+    const taskId = taskOfLink(anchor);
 
-    if (task === undefined) return;
+    if (taskId === undefined) return;
 
     event.preventDefault();
-    this.#openTask = task;
-    this.requestUpdate();
-    void this.updateComplete.then(() => this.#taskSheet?.show());
+    this.#openTaskSheet(taskId);
   };
 
-  #send() {
-    const text = this.#draft.trim();
+  async #addFiles(incoming: ReadonlyArray<File>) {
+    if (incoming.length === 0) return;
 
-    if (text === "" || AsyncResult.isWaiting(this.#sending.value)) return;
+    const errors: Array<string> = [];
+    const added: Array<DraftFile> = [];
 
-    const current = this.#chat.value;
+    for (const file of incoming) {
+      if (file.size > maxFileBytes) {
+        errors.push(
+          `${file.name || "File"} is ${formatBytes(file.size)} (OpenCode accepts up to 20 MB).`,
+        );
+        continue;
+      }
 
-    const before = AsyncResult.isSuccess(current)
-      ? (current.value.chat?.messages.filter((each) => each.role === "user")
-          .length ?? 0)
-      : 0;
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
 
-    this.#pending = { text, before };
-    this.#setDraft("");
-    this.#pinned = true;
-    registry.set(sendChat, text);
+        const mime =
+          file.type !== ""
+            ? file.type
+            : (/^data:([^;,]+)/.exec(dataUrl)?.[1] ??
+              "application/octet-stream");
+
+        added.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          name:
+            file.name !== ""
+              ? file.name
+              : mime.startsWith("image/")
+                ? `pasted-image.${mime.split("/")[1] ?? "png"}`
+                : "attachment",
+          mime,
+          size: file.size,
+          dataUrl,
+        });
+      } catch {
+        errors.push(`Couldn't read ${file.name || "attachment"}.`);
+      }
+    }
+
+    if (added.length > 0) this.#files = [...this.#files, ...added];
+
+    this.#attachError = errors.length > 0 ? errors.join(" ") : null;
     this.requestUpdate();
   }
 
-  readonly #onKeydown = (event: KeyboardEvent) => {
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+  readonly #onPaste = (event: ClipboardEvent) => {
+    const data = event.clipboardData;
 
-    event.preventDefault();
-    this.#send();
+    if (data === null) return;
+
+    const files: Array<File> = [];
+
+    for (const item of data.items) {
+      if (item.kind === "file") {
+        const file = item.getAsFile();
+
+        if (file !== null) files.push(file);
+      }
+    }
+
+    if (files.length === 0 && data.files.length > 0) {
+      files.push(...data.files);
+    }
+
+    if (files.length === 0) return;
+
+    // Prevent browser default only when pasting files with no plain text
+    if (data.getData("text/plain") === "") event.preventDefault();
+
+    void this.#addFiles(files);
   };
 
-  override willUpdate() {
+  readonly #onDragEnter = (event: DragEvent) => {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+
+    event.preventDefault();
+    this.#dragDepth += 1;
+    this.requestUpdate();
+  };
+
+  readonly #onDragOver = (event: DragEvent) => {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+
+    event.preventDefault();
+
+    if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "copy";
+  };
+
+  readonly #onDragLeave = () => {
+    if (this.#dragDepth > 0) {
+      this.#dragDepth -= 1;
+      this.requestUpdate();
+    }
+  };
+
+  readonly #onDrop = (event: DragEvent) => {
+    event.preventDefault();
+    this.#dragDepth = 0;
+    const dropped = event.dataTransfer?.files;
+
+    if (dropped !== undefined && dropped.length > 0) {
+      void this.#addFiles([...dropped]);
+    } else {
+      this.requestUpdate();
+    }
+  };
+
+  #selectSession(id: string) {
+    this.#sessionId = id;
+
+    if (id === "") localStorage.removeItem(sessionKey);
+    else localStorage.setItem(sessionKey, id);
+
+    this.#pending = null;
+    this.#pinned = true;
+    this.#historyIndex = -1;
+    this.#sessionsPopover?.close();
+    this.requestUpdate();
+    void this.updateComplete.then(() => {
+      this.#keepPinned();
+      this.#textarea?.focus();
+    });
+  }
+
+  #activeSessionId(state: ChatView | null) {
+    return (
+      state?.chat?.session?.id ??
+      (this.#sessionId === "" ? undefined : this.#sessionId)
+    );
+  }
+
+  #stop() {
+    this.#stoppedAt = Date.now();
+
+    const current = AsyncResult.isSuccess(this.#chat.value)
+      ? this.#chat.value.value
+      : null;
+
+    registry.set(stopChat, this.#activeSessionId(current));
+    this.requestUpdate();
+  }
+
+  #send(overrideDelivery?: Api.ChatDelivery) {
+    if (Date.now() - this.#stoppedAt < stopGuardMs) return;
+
+    const text = this.#draft.trim();
+    const files = this.#files;
+
+    if (
+      (text === "" && files.length === 0) ||
+      AsyncResult.isWaiting(this.#sending.value)
+    )
+      return;
+
+    const current = this.#chat.value;
+    const state = AsyncResult.isSuccess(current) ? current.value : null;
+
+    const before =
+      state?.chat?.messages.filter((each) => each.role === "user").length ?? 0;
+
+    const delivery =
+      state?.working === true
+        ? (overrideDelivery ?? this.#delivery)
+        : undefined;
+
+    const targetSession = this.#activeSessionId(state);
+
+    this.#pending = {
+      text,
+      files: files.map((file) => ({
+        name: file.name,
+        mime: file.mime,
+        dataUrl: file.dataUrl,
+      })),
+      before,
+    };
+
+    this.#setDraft("");
+    this.#files = [];
+    this.#attachError = null;
+    this.#historyIndex = -1;
+    this.#savedBeforeHistory = "";
+    this.#pinned = true;
+
+    registry.set(sendChat, {
+      ...(targetSession !== undefined && { session: targetSession }),
+      text,
+      ...(files.length > 0 && {
+        files: files.map((file) => ({
+          uri: file.dataUrl,
+          name: file.name,
+        })),
+      }),
+      ...(delivery !== undefined && { delivery }),
+    });
+
+    this.requestUpdate();
+    void this.updateComplete.then(() => {
+      this.#autoSizeTextarea();
+      this.#textarea?.focus();
+    });
+  }
+
+  /** Sent user message texts, newest first, for ArrowUp/ArrowDown recall. */
+  #userHistory(): ReadonlyArray<string> {
+    if (!AsyncResult.isSuccess(this.#chat.value)) return [];
+
+    const messages = this.#chat.value.value.chat?.messages ?? [];
+
+    return messages
+      .flatMap((each) => {
+        if (each.role !== "user") return [];
+
+        const text = plainTextOfMessage(each);
+
+        return text.trim() === "" ? [] : [text];
+      })
+      .toReversed();
+  }
+
+  readonly #onKeydown = (event: KeyboardEvent) => {
+    if (event.isComposing) return;
+
+    const state = AsyncResult.isSuccess(this.#chat.value)
+      ? this.#chat.value.value
+      : null;
+
+    if (event.key === "Escape" && state?.working === true) {
+      event.preventDefault();
+      this.#stop();
+
+      return;
+    }
+
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      this.#send(event.altKey ? "queue" : undefined);
+
+      return;
+    }
+
+    if (
+      event.key === "ArrowUp" &&
+      (this.#draft === "" || this.#historyIndex >= 0) &&
+      (this.#textarea?.selectionStart ?? 0) === 0
+    ) {
+      const history = this.#userHistory();
+
+      if (history.length === 0) return;
+
+      event.preventDefault();
+
+      if (this.#historyIndex === -1) this.#savedBeforeHistory = this.#draft;
+
+      const next = Math.min(this.#historyIndex + 1, history.length - 1);
+      const recalled = history[next];
+
+      if (recalled !== undefined) {
+        this.#historyIndex = next;
+        this.#setDraft(recalled);
+        this.requestUpdate();
+        void this.updateComplete.then(() => this.#autoSizeTextarea());
+      }
+
+      return;
+    }
+
+    if (event.key === "ArrowDown" && this.#historyIndex >= 0) {
+      const history = this.#userHistory();
+
+      event.preventDefault();
+
+      if (this.#historyIndex === 0) {
+        this.#historyIndex = -1;
+        this.#setDraft(this.#savedBeforeHistory);
+      } else {
+        this.#historyIndex -= 1;
+        this.#setDraft(history[this.#historyIndex] ?? "");
+      }
+
+      this.requestUpdate();
+      void this.updateComplete.then(() => this.#autoSizeTextarea());
+    }
+  };
+
+  override willUpdate(changed: PropertyValues<this>) {
+    if (changed.has("taskId") && this.taskId !== "") {
+      this.#openTask = this.taskId;
+      void this.updateComplete.then(() => this.#taskSheet?.show());
+    }
+
+    if (
+      this.#awaitingNewSession &&
+      AsyncResult.isSuccess(this.#creatingSession.value) &&
+      !AsyncResult.isWaiting(this.#creatingSession.value)
+    ) {
+      this.#awaitingNewSession = false;
+      this.#newTitle = "";
+      this.#newSessionPopover?.close();
+      this.#selectSession(this.#creatingSession.value.value.id);
+    }
+
     const result = this.#chat.value;
     const pending = this.#pending;
 
     if (pending === null) return;
 
-    // Sent once the chat has another of yours, or dropped if sending failed
     if (AsyncResult.isFailure(this.#sending.value)) {
-      if (this.#draft === "") this.#setDraft(pending.text);
+      if (this.#draft === "" && pending.text !== "")
+        this.#setDraft(pending.text);
+
       this.#pending = null;
 
       return;
@@ -505,258 +2273,1520 @@ export class UpkeepChat extends LitElement {
 
   override updated() {
     this.#keepPinned();
+    this.#autoSizeTextarea();
   }
 
-  /**
-   * Replies grow after they're drawn, as markdown renders, so the view
-   * follows the messages' size rather than each update.
-   */
-  readonly #bindMessages = (element: Element | undefined) => {
-    if (element === this.#observed) return;
+  #copyMessage(event: Event, text: string) {
+    const button = event.currentTarget;
 
-    this.#grown.disconnect();
-    this.#observed = element;
-
-    if (element !== undefined) this.#grown.observe(element);
-  };
-
-  #message(message: Api.ChatMessage, link: Linker, extra = "") {
-    return html`<article class="message ${message.role}">
-      ${
-        message.role === "user"
-          ? html`<div class="bubble">${written(message.text)}</div>`
-          : written(linkMentions(message.text + extra, link))
+    void navigator.clipboard.writeText(text).then(() => {
+      if (button instanceof HTMLElement) {
+        button.setAttribute("icon", phCheck);
+        window.setTimeout(() => button.setAttribute("icon", phCopy), 1400);
       }
-      <span class="when">${time(message.time)}</span>
+    });
+  }
+
+  #openLightbox(src: string, name: string) {
+    this.#lightbox = { src, name };
+    this.requestUpdate();
+    void this.updateComplete.then(() => this.#lightboxDialog?.show());
+  }
+
+  #renderAttachments(files: ReadonlyArray<Api.ChatAttachment> | undefined) {
+    if (files === undefined || files.length === 0) return nothing;
+
+    return html`<div class="msg-attachments">
+      ${files.map((file) => {
+        const label = file.name ?? file.mime;
+
+        if (file.mime.startsWith("image/") && file.dataUrl !== undefined) {
+          return html`<button
+            type="button"
+            class="msg-thumb-btn"
+            title=${`View ${label}`}
+            @click=${() => this.#openLightbox(file.dataUrl ?? "", label)}
+          >
+            <img src=${file.dataUrl} alt=${label} loading="lazy" />
+          </button>`;
+        }
+
+        return html`<span class="msg-file-chip" title=${label}
+          >${icon(phFile)}<span>${label}</span></span
+        >`;
+      })}
+    </div>`;
+  }
+
+  #renderReasoning(block: Extract<TurnBlock, { readonly kind: "reasoning" }>) {
+    const open = this.#expandedReasoning.has(block.id);
+
+    const seconds =
+      block.startedAt !== undefined && block.completedAt !== undefined
+        ? Math.max(1, Math.round((block.completedAt - block.startedAt) / 1000))
+        : null;
+
+    const label = block.streaming
+      ? "Thinking…"
+      : seconds === null
+        ? "Thought"
+        : `Thought ${seconds}s`;
+
+    return html`<div class="block-work">
+      <button
+        type="button"
+        class="work-toggle"
+        aria-expanded=${String(open)}
+        @click=${() => {
+          if (open) this.#expandedReasoning.delete(block.id);
+          else this.#expandedReasoning.add(block.id);
+
+          this.requestUpdate();
+        }}
+      >
+        ${icon(open ? phCaretDown : phCaretRight)} ${icon(phBrain)}
+        <span class="work-label ${block.streaming ? "shimmer" : ""}"
+          >${label}</span
+        >
+      </button>
+      ${
+        open && block.text.trim() !== ""
+          ? html`<div class="work-rail">
+              <div class="reasoning-body">${block.text}</div>
+            </div>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  #renderToolRow(tool: Api.ChatToolPart) {
+    const open = this.#expandedTools.has(tool.id);
+
+    const running = tool.status === "streaming" || tool.status === "running";
+
+    const elapsed =
+      tool.completedAt !== undefined
+        ? formatDurationMs(tool.completedAt - tool.startedAt)
+        : running
+          ? formatDurationMs(Date.now() - tool.startedAt)
+          : "";
+
+    const hasDetails =
+      tool.input !== undefined ||
+      tool.output !== undefined ||
+      tool.error !== undefined;
+
+    return html`<div class="tool-item">
+      <button
+        type="button"
+        class="tool-row"
+        aria-expanded=${String(open)}
+        ?disabled=${!hasDetails}
+        @click=${() => {
+          if (!hasDetails) return;
+
+          if (open) this.#expandedTools.delete(tool.id);
+          else this.#expandedTools.add(tool.id);
+
+          this.requestUpdate();
+        }}
+      >
+        <span class="tool-status ${tool.status}">
+          ${
+            running
+              ? html`<gw-spinner size="xs" label="Running"></gw-spinner>`
+              : icon(tool.status === "error" ? phXCircle : phCheckCircle)
+          }
+        </span>
+        <span class="tool-name">${tool.name}</span>
+        <span class="tool-summary" title=${tool.summary ?? ""}
+          >${tool.summary ?? ""}</span
+        >
+        <span class="tool-duration">${elapsed}</span>
+      </button>
+      ${
+        open && hasDetails
+          ? html`<div class="tool-detail">
+              ${
+                tool.input === undefined
+                  ? nothing
+                  : html`<div>
+                      <p class="tool-detail-label">Input</p>
+                      <pre>${tool.input}</pre>
+                    </div>`
+              }
+              ${
+                tool.error === undefined
+                  ? nothing
+                  : html`<div>
+                      <p class="tool-detail-label">Error</p>
+                      <pre class="error">${tool.error}</pre>
+                    </div>`
+              }
+              ${
+                tool.output === undefined
+                  ? nothing
+                  : html`<div>
+                      <p class="tool-detail-label">Output</p>
+                      <pre>${tool.output}</pre>
+                    </div>`
+              }
+            </div>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  #renderToolGroup(block: Extract<TurnBlock, { readonly kind: "tools" }>) {
+    const open = this.#expandedGroups.has(block.id);
+
+    const active = block.tools.some(
+      (tool) => tool.status === "streaming" || tool.status === "running",
+    );
+
+    return html`<div class="block-work">
+      <button
+        type="button"
+        class="work-toggle"
+        aria-expanded=${String(open)}
+        @click=${() => {
+          if (open) this.#expandedGroups.delete(block.id);
+          else this.#expandedGroups.add(block.id);
+
+          this.requestUpdate();
+        }}
+      >
+        ${icon(open ? phCaretDown : phCaretRight)}
+        ${
+          active
+            ? html`<gw-spinner size="xs" label="Running tool"></gw-spinner>`
+            : icon(phWrench)
+        }
+        <span class="work-label ${active ? "shimmer" : ""}"
+          >${toolGroupSummary(block.tools)}</span
+        >
+      </button>
+      ${
+        open
+          ? html`<div class="work-rail">
+              ${block.tools.map((tool) => this.#renderToolRow(tool))}
+            </div>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  #renderTurnBlocks(
+    blocks: ReadonlyArray<TurnBlock>,
+    link: Linker,
+  ): TemplateResult {
+    return html`<div class="blocks">
+      ${blocks.map((block) => {
+        switch (block.kind) {
+          case "text":
+            return html`<div class="block-prose">
+              ${written(linkMentions(block.text, link))}
+            </div>`;
+          case "reasoning":
+            return this.#renderReasoning(block);
+          case "tools":
+            return this.#renderToolGroup(block);
+        }
+      })}
+    </div>`;
+  }
+
+  #renderMessage(
+    message: Api.ChatMessage,
+    link: Linker,
+    extraLive: ReadonlyArray<ChatLivePart> = [],
+  ) {
+    const copyText = plainTextOfMessage(message);
+
+    if (message.role === "user") {
+      const long = isLongUserMessage(copyText);
+      const expanded = this.#expandedUser.has(message.id);
+
+      return html`<article class="message user">
+        <div class="bubble">
+          ${this.#renderAttachments(message.files)}
+          ${
+            copyText === ""
+              ? nothing
+              : html`<div
+                    class="bubble-text ${long && !expanded ? "clamped" : ""}"
+                  >
+                    ${written(copyText)}
+                  </div>
+                  ${
+                    long
+                      ? html`<button
+                          type="button"
+                          class="fold-btn"
+                          @click=${() => {
+                            if (expanded) this.#expandedUser.delete(message.id);
+                            else this.#expandedUser.add(message.id);
+
+                            this.requestUpdate();
+                          }}
+                        >
+                          ${expanded ? "Show less" : "Show more"}
+                        </button>`
+                      : nothing
+                  }`
+          }
+        </div>
+        <div class="msg-meta">
+          ${time(message.time)}
+          ${
+            copyText === ""
+              ? nothing
+              : html`<gw-button
+                  size="xs"
+                  appearance="plain"
+                  variant="neutral"
+                  labels="hide"
+                  label="Copy message"
+                  icon=${phCopy}
+                  @click=${(event: Event) => this.#copyMessage(event, copyText)}
+                  >Copy</gw-button
+                >`
+          }
+        </div>
+      </article>`;
+    }
+
+    const blocks = buildBlocks(message.parts, extraLive);
+
+    const liveText = extraLive
+      .flatMap((part) => (part.kind === "text" ? [part.text] : []))
+      .join("\n\n");
+
+    const fullCopy = [copyText, liveText].filter((s) => s !== "").join("\n\n");
+
+    return html`<article class="message assistant">
+      ${this.#renderTurnBlocks(blocks, link)}
+      <div class="msg-meta">
+        ${time(message.time)}
+        ${
+          fullCopy === ""
+            ? nothing
+            : html`<gw-button
+                size="xs"
+                appearance="plain"
+                variant="neutral"
+                labels="hide"
+                label="Copy reply"
+                icon=${phCopy}
+                @click=${(event: Event) => this.#copyMessage(event, fullCopy)}
+                >Copy</gw-button
+              >`
+        }
+      </div>
     </article>`;
   }
 
-  #messages(state: ChatView) {
+  #renderMessages(state: ChatView) {
     const link = this.#linker();
     const messages = state.chat?.messages ?? [];
-    const streaming = state.streaming.map((each) => each.text).join("\n\n");
     const last = messages.at(-1);
+    const hasLive = state.liveParts.length > 0;
 
-    // Text still arriving belongs to the agent's turn under way
-    const joinsLast = streaming !== "" && last?.role === "assistant";
-
+    // Live parts belong to the agent's turn under way when the last turn is assistant
+    const joinsLast = hasLive && last?.role === "assistant";
     const shown = joinsLast ? messages.slice(0, -1) : messages;
 
-    return html`<div class="messages" ${ref(this.#bindMessages)}>
-      ${
-        messages.length === 0 && this.#pending === null && streaming === ""
-          ? empty(
-              phChatCircle,
-              "Nothing said yet. Hand the general agent a task in plain words below.",
-            )
-          : nothing
-      }
+    const isEmpty = messages.length === 0 && this.#pending === null && !hasLive;
+
+    if (isEmpty) {
+      return html`<div class="column" ${ref(this.#bindMessages)}>
+        <div class="welcome">
+          <h2 class="welcome-heading">What should we work on?</h2>
+          <p class="welcome-sub">
+            Talk to the general agent in plain words, paste screenshots or drop
+            files, or pick a prompt below.
+          </p>
+          <div class="starters">
+            ${starterPrompts.map(
+              (starter) =>
+                html`<button
+                  type="button"
+                  class="starter-pill"
+                  @click=${() => {
+                    this.#setDraft(starter.text);
+                    this.requestUpdate();
+                    void this.updateComplete.then(() => {
+                      this.#autoSizeTextarea();
+                      this.#textarea?.focus();
+                      const end = this.#textarea?.value.length ?? 0;
+
+                      this.#textarea?.setSelectionRange(end, end);
+                    });
+                  }}
+                >
+                  ${starter.label}
+                </button>`,
+            )}
+          </div>
+        </div>
+      </div>`;
+    }
+
+    return html`<div class="column messages" ${ref(this.#bindMessages)}>
       ${repeat(
         shown,
         (message) => message.id,
-        (message) => this.#message(message, link),
+        (message) => this.#renderMessage(message, link),
       )}
       ${
         joinsLast && last !== undefined
-          ? this.#message(last, link, `\n\n${streaming}`)
+          ? this.#renderMessage(last, link, state.liveParts)
           : nothing
       }
       ${
         this.#pending === null
           ? nothing
           : html`<article class="message user pending" aria-busy="true">
-              <div class="bubble">${written(this.#pending.text)}</div>
-              <span class="when">Sending…</span>
+              <div class="bubble">
+                ${this.#renderAttachments(this.#pending.files)}
+                ${
+                  this.#pending.text === ""
+                    ? nothing
+                    : written(this.#pending.text)
+                }
+              </div>
+              <div class="msg-meta" style="opacity: 1">Sending…</div>
             </article>`
       }
       ${
-        streaming !== "" && !joinsLast
+        hasLive && !joinsLast
           ? html`<article class="message assistant">
-              ${written(linkMentions(streaming, link))}
+              ${this.#renderTurnBlocks(buildBlocks([], state.liveParts), link)}
             </article>`
           : nothing
       }
     </div>`;
   }
 
-  #status(state: ChatView) {
-    if (!state.working) return html`<div class="status"></div>`;
+  #renderStatusLane(state: ChatView) {
+    const streamingText = state.liveParts.some(
+      (part) => part.kind === "text" && part.text.trim() !== "",
+    );
 
-    return html`<div class="status" role="status">
-      <gw-spinner label="Working"></gw-spinner>
-      <span
-        >${
-          state.tool === null ? "Working…" : `Working, using ${state.tool}…`
-        }</span
-      >
+    if (!state.working || streamingText)
+      return html`<div class="status-lane" aria-hidden="true"></div>`;
+
+    const elapsed =
+      state.workingSince === null
+        ? ""
+        : formatDurationMs(Date.now() - state.workingSince);
+
+    const verb =
+      state.activeTool === null ? "Thinking…" : `Using ${state.activeTool}…`;
+
+    return html`<div class="status-lane" role="status">
+      <gw-spinner size="xs" label="Working"></gw-spinner>
+      <span class="shimmer">${verb}</span>
+      ${elapsed === "" ? nothing : html`<span>· ${elapsed}</span>`}
     </div>`;
   }
 
-  #composer(state: ChatView) {
-    const sending = AsyncResult.isWaiting(this.#sending.value);
+  #activeModelLabel(state: ChatView) {
+    const active = state.chat?.session?.model;
 
-    return html`<div class="composer">
-      <gw-input
-        label="Message"
-        label-hidden
-        multiline
-        rows="2"
-        placeholder="Message the general agent"
-        ?disabled=${state.unavailable !== null}
-        .value=${
-          // Typing doesn't render, so compare with what's in the field:
-          // otherwise clearing it after sending looks like no change
-          live(this.#draft)
+    if (active === undefined) return "Model";
+
+    const list = AsyncResult.isSuccess(this.#models.value)
+      ? this.#models.value.value
+      : [];
+
+    const found = list.find(
+      (m) => m.providerID === active.providerID && m.id === active.id,
+    );
+
+    const name = found?.name ?? active.id;
+
+    return active.variant === undefined ? name : `${name} · ${active.variant}`;
+  }
+
+  #renderModelPopover(state: ChatView) {
+    const active = state.chat?.session?.model;
+
+    const list = AsyncResult.isSuccess(this.#models.value)
+      ? this.#models.value.value
+      : [];
+
+    const query = this.#modelSearch.trim().toLowerCase();
+
+    const filtered = list.filter(
+      (model) =>
+        query === "" ||
+        model.name.toLowerCase().includes(query) ||
+        model.id.toLowerCase().includes(query) ||
+        model.providerID.toLowerCase().includes(query),
+    );
+
+    const currentInfo =
+      active === undefined
+        ? undefined
+        : list.find(
+            (m) => m.providerID === active.providerID && m.id === active.id,
+          );
+
+    const variants = currentInfo?.variants ?? [];
+
+    return html`<gw-popover
+      class="wide-popover"
+      heading="Model"
+      ${ref((element) => {
+        this.#modelPopover = element instanceof GwPopover ? element : undefined;
+      })}
+    >
+      <div class="model-picker">
+        <gw-input
+          label="Search models"
+          label-hidden
+          placeholder="Filter models…"
+          .value=${this.#modelSearch}
+          @input=${(event: Event) => {
+            const target = event.currentTarget;
+
+            this.#modelSearch = target instanceof GwInput ? target.value : "";
+            this.requestUpdate();
+          }}
+        ></gw-input>
+        ${
+          filtered.length === 0
+            ? html`<p class="muted">No models available.</p>`
+            : html`<ul class="model-list">
+                ${filtered.map((model) => {
+                  const isCurrent =
+                    active?.providerID === model.providerID &&
+                    active.id === model.id;
+
+                  return html`<li>
+                    <button
+                      type="button"
+                      class="model-option ${isCurrent ? "selected" : ""}"
+                      ?disabled=${AsyncResult.isWaiting(
+                        this.#switchingModel.value,
+                      )}
+                      @click=${() => {
+                        const nextVariant =
+                          active?.variant !== undefined &&
+                          model.variants.includes(active.variant)
+                            ? active.variant
+                            : model.variants[0];
+
+                        const targetSession = this.#activeSessionId(state);
+
+                        registry.set(setChatModel, {
+                          ...(targetSession !== undefined && {
+                            session: targetSession,
+                          }),
+                          model: {
+                            providerID: model.providerID,
+                            id: model.id,
+                            ...(nextVariant !== undefined && {
+                              variant: nextVariant,
+                            }),
+                          },
+                        });
+
+                        if (model.variants.length === 0)
+                          this.#modelPopover?.close();
+                      }}
+                    >
+                      <span>${model.name}</span>
+                      <span class="provider">${model.providerID}</span>
+                    </button>
+                  </li>`;
+                })}
+              </ul>`
         }
+        ${
+          active !== undefined && variants.length > 0
+            ? html`<div class="variant-row" aria-label="Reasoning variant">
+                ${variants.map(
+                  (variant) =>
+                    html`<button
+                      type="button"
+                      class="variant-chip ${active.variant === variant ? "selected" : ""}"
+                      @click=${() => {
+                        const targetSession = this.#activeSessionId(state);
+
+                        registry.set(setChatModel, {
+                          ...(targetSession !== undefined && {
+                            session: targetSession,
+                          }),
+                          model: {
+                            providerID: active.providerID,
+                            id: active.id,
+                            variant,
+                          },
+                        });
+                        this.#modelPopover?.close();
+                      }}
+                    >
+                      ${variant}
+                    </button>`,
+                )}
+              </div>`
+            : nothing
+        }
+      </div>
+    </gw-popover>`;
+  }
+
+  #renderComposer(state: ChatView) {
+    const unavailable = state.unavailable !== null;
+    const sending = AsyncResult.isWaiting(this.#sending.value);
+    const stopping = AsyncResult.isWaiting(this.#stopping.value);
+    const compacting = AsyncResult.isWaiting(this.#compacting.value);
+    const hasContent = this.#draft.trim() !== "" || this.#files.length > 0;
+    const hasSession = state.chat?.session !== null;
+    const showStopPrimary = state.working && !hasContent;
+
+    return html`<div
+      class="composer-card ${this.#dragDepth > 0 ? "dragging" : ""}"
+      @dragenter=${this.#onDragEnter}
+      @dragover=${this.#onDragOver}
+      @dragleave=${this.#onDragLeave}
+      @drop=${this.#onDrop}
+    >
+      ${
+        this.#dragDepth > 0
+          ? html`<div class="drop-banner">Drop images or files to attach</div>`
+          : nothing
+      }
+      ${
+        this.#files.length === 0
+          ? nothing
+          : html`<div class="draft-attachments">
+              ${this.#files.map((file) =>
+                file.mime.startsWith("image/")
+                  ? html`<div class="draft-thumb" title=${file.name}>
+                      <img src=${file.dataUrl} alt=${file.name} />
+                      <button
+                        type="button"
+                        class="remove-attach"
+                        aria-label=${`Remove ${file.name}`}
+                        @click=${() => {
+                          this.#files = this.#files.filter(
+                            (each) => each.id !== file.id,
+                          );
+                          this.requestUpdate();
+                        }}
+                      >
+                        ${icon(phX)}
+                      </button>
+                    </div>`
+                  : html`<div class="draft-file" title=${file.name}>
+                      ${icon(phFile)}
+                      <span class="draft-file-name">${file.name}</span>
+                      <span class="draft-file-size"
+                        >${formatBytes(file.size)}</span
+                      >
+                      <button
+                        type="button"
+                        class="remove-attach"
+                        aria-label=${`Remove ${file.name}`}
+                        @click=${() => {
+                          this.#files = this.#files.filter(
+                            (each) => each.id !== file.id,
+                          );
+                          this.requestUpdate();
+                        }}
+                      >
+                        ${icon(phX)}
+                      </button>
+                    </div>`,
+              )}
+            </div>`
+      }
+      ${
+        this.#attachError === null
+          ? nothing
+          : html`<div class="attach-error" role="alert">
+              <span>${this.#attachError}</span>
+              <gw-button
+                size="xs"
+                appearance="plain"
+                variant="neutral"
+                labels="hide"
+                label="Dismiss error"
+                icon=${phX}
+                @click=${() => {
+                  this.#attachError = null;
+                  this.requestUpdate();
+                }}
+                >Dismiss</gw-button
+              >
+            </div>`
+      }
+      <textarea
+        class="composer-input"
+        rows="1"
+        aria-label="Message the agent"
+        placeholder=${
+          state.working ? "Steer or queue a follow-up…" : "Message the agent…"
+        }
+        ?disabled=${unavailable}
+        .value=${live(this.#draft)}
+        ${ref((element) => {
+          this.#textarea =
+            element instanceof HTMLTextAreaElement ? element : undefined;
+        })}
         @input=${(event: Event) => {
           const target = event.currentTarget;
 
-          this.#setDraft(target instanceof GwInput ? target.value : "");
+          this.#historyIndex = -1;
+          this.#setDraft(
+            target instanceof HTMLTextAreaElement ? target.value : "",
+          );
+          this.#autoSizeTextarea();
+          this.requestUpdate();
         }}
         @keydown=${this.#onKeydown}
-      ></gw-input>
-      ${
-        state.working
-          ? html`<gw-button
-              appearance="outlined"
-              variant="danger"
-              icon=${phProhibit}
-              ?loading=${AsyncResult.isWaiting(this.#stopping.value)}
-              @click=${() => registry.set(stopChat, undefined)}
-              >Stop</gw-button
-            >`
-          : nothing
-      }
-      <gw-button
-        variant="accent"
-        icon=${phPaperPlaneRight}
-        ?loading=${sending}
-        ?disabled=${state.unavailable !== null}
-        @click=${() => this.#send()}
-        >Send</gw-button
-      >
+        @paste=${this.#onPaste}
+      ></textarea>
+      <input
+        class="hidden-file-input"
+        type="file"
+        multiple
+        accept="image/*,application/pdf,text/*,.md,.json,.ts,.tsx,.js,.jsx,.css,.html,.yaml,.yml,.toml,.sh,.py,.rs,.go,.sql,.xml,.csv,.log"
+        ${ref((element) => {
+          this.#fileInput =
+            element instanceof HTMLInputElement ? element : undefined;
+        })}
+        @change=${() => {
+          const input = this.#fileInput;
+          const picked = input?.files;
+
+          if (input !== undefined && picked != null && picked.length > 0) {
+            void this.#addFiles([...picked]);
+            input.value = "";
+          }
+        }}
+      />
+      <div class="composer-toolbar">
+        <div class="toolbar-left">
+          <gw-button
+            size="small"
+            appearance="plain"
+            variant="neutral"
+            labels="hide"
+            label="Attach files"
+            icon=${phPaperclip}
+            ?disabled=${unavailable}
+            title="Attach images, PDFs or code files (up to 20 MB)"
+            @click=${() => this.#fileInput?.click()}
+            >Attach</gw-button
+          >
+          <button
+            type="button"
+            class="model-btn"
+            ?disabled=${unavailable}
+            title="Switch model or reasoning variant"
+            @click=${(event: Event) =>
+              this.#modelPopover?.show(
+                event.currentTarget instanceof Element
+                  ? event.currentTarget
+                  : undefined,
+              )}
+          >
+            <span class="model-label">${this.#activeModelLabel(state)}</span>
+            ${icon(phCaretDown)}
+          </button>
+          ${
+            hasSession
+              ? html`<gw-button
+                  size="small"
+                  appearance="plain"
+                  variant="neutral"
+                  labels="hide"
+                  label="Compact session"
+                  icon=${phArrowsInLineVertical}
+                  ?loading=${compacting}
+                  ?disabled=${unavailable}
+                  title="Summarise earlier history to free context"
+                  @click=${() =>
+                    registry.set(compactChat, this.#activeSessionId(state))}
+                  >Compact</gw-button
+                >`
+              : nothing
+          }
+        </div>
+        <div class="toolbar-right">
+          ${
+            state.working && hasContent
+              ? html`<button
+                    type="button"
+                    class="delivery-pill"
+                    title="Click to switch between Steer (before next model call) and Queue (after current work). Alt+Enter always queues."
+                    @click=${() => {
+                      this.#delivery =
+                        this.#delivery === "steer" ? "queue" : "steer";
+                      this.requestUpdate();
+                    }}
+                  >
+                    ${this.#delivery === "steer" ? "Steer" : "Queue"}
+                  </button>
+                  <gw-button
+                    size="small"
+                    appearance="plain"
+                    variant="danger"
+                    labels="hide"
+                    label="Stop agent"
+                    icon=${phStop}
+                    ?loading=${stopping}
+                    @click=${() => this.#stop()}
+                    >Stop</gw-button
+                  >`
+              : nothing
+          }
+          ${
+            showStopPrimary
+              ? html`<button
+                  type="button"
+                  class="circle-action stop"
+                  aria-label="Stop agent"
+                  title="Stop (Esc)"
+                  ?disabled=${stopping}
+                  @click=${() => this.#stop()}
+                >
+                  ${icon(phStop)}
+                </button>`
+              : html`<button
+                  type="button"
+                  class="circle-action"
+                  aria-label=${
+                    state.working
+                      ? this.#delivery === "steer"
+                        ? "Steer agent"
+                        : "Queue message"
+                      : "Send message"
+                  }
+                  title=${
+                    state.working
+                      ? `${this.#delivery === "steer" ? "Steer" : "Queue"} (Enter · Alt+Enter queues)`
+                      : "Send (Enter)"
+                  }
+                  ?disabled=${unavailable || sending || !hasContent}
+                  @click=${() => this.#send()}
+                >
+                  ${
+                    sending
+                      ? html`<gw-spinner
+                          size="xs"
+                          label="Sending"
+                        ></gw-spinner>`
+                      : icon(phArrowUp)
+                  }
+                </button>`
+          }
+        </div>
+      </div>
     </div>`;
   }
 
-  #taskList() {
-    return view(this.#tasks.value, (items) =>
-      items.length === 0
-        ? html`<p class="muted">No open tasks.</p>`
-        : html`<ul class="task-list">
-            ${items.map(
-              (item) =>
-                html`<li>
-                  <a href=${taskHref(item.id)}>
-                    <span>${item.title}</span>
-                    ${taskBadge(item.state)}
-                    ${
-                      item.summary === null
-                        ? nothing
-                        : html`<span class="summary">${item.summary}</span>`
-                    }
-                  </a>
-                </li>`,
-            )}
-          </ul>`,
+  #phoneBadgeCounts() {
+    const needsCount =
+      (AsyncResult.isSuccess(this.#attention.value)
+        ? attentionCounts(this.#attention.value.value).needsYou
+        : 0) +
+      (AsyncResult.isSuccess(this.#status.value)
+        ? failuresWaiting(this.#status.value.value)
+        : 0);
+
+    const openTaskCount = AsyncResult.isSuccess(this.#openTasks.value)
+      ? this.#openTasks.value.value.length
+      : 0;
+
+    const pairingCount = AsyncResult.isSuccess(this.#pairings.value)
+      ? this.#pairings.value.value.filter((p) => p.state === "online").length
+      : 0;
+
+    return { needsCount, openTaskCount, pairingCount };
+  }
+
+  #renderSessionsPopover(state: ChatView) {
+    const activeId = state.chat?.session?.id ?? "";
+    const projects = state.chat?.projects ?? [];
+
+    const hasFilters =
+      this.#sessionProject !== "" ||
+      this.#showArchived ||
+      this.#sessionSearch.trim() !== "";
+
+    const list =
+      hasFilters && AsyncResult.isSuccess(this.#filteredSessions.value)
+        ? this.#filteredSessions.value.value
+        : (state.chat?.sessions ?? []);
+
+    return html`<gw-popover
+      class="wide-popover"
+      heading="Sessions"
+      ${ref((element) => {
+        this.#sessionsPopover =
+          element instanceof GwPopover ? element : undefined;
+      })}
+    >
+      <div class="session-popover">
+        <gw-input
+          label="Search sessions"
+          label-hidden
+          placeholder="Search sessions by title…"
+          .value=${this.#sessionSearch}
+          @input=${(event: Event) => {
+            const target = event.currentTarget;
+
+            this.#sessionSearch = target instanceof GwInput ? target.value : "";
+            this.requestUpdate();
+          }}
+        ></gw-input>
+        ${
+          projects.length === 0
+            ? nothing
+            : html`<div class="project-chips" aria-label="Filter by project">
+                <button
+                  type="button"
+                  class="filter-pill ${this.#sessionProject === "" ? "selected" : ""}"
+                  @click=${() => {
+                    this.#sessionProject = "";
+                    this.requestUpdate();
+                  }}
+                >
+                  All
+                </button>
+                ${projects.slice(0, 8).map(
+                  (project) =>
+                    html`<button
+                      type="button"
+                      class="filter-pill ${this.#sessionProject === project.id ? "selected" : ""}"
+                      title=${project.directory}
+                      @click=${() => {
+                        this.#sessionProject =
+                          this.#sessionProject === project.id ? "" : project.id;
+                        this.requestUpdate();
+                      }}
+                    >
+                      ${project.name}
+                    </button>`,
+                )}
+              </div>`
+        }
+        <gw-checkbox
+          label="Include archived / former sessions"
+          ?checked=${this.#showArchived}
+          @change=${(event: Event) => {
+            const target = event.currentTarget;
+
+            this.#showArchived =
+              target instanceof GwCheckbox ? target.checked : false;
+            this.requestUpdate();
+          }}
+        ></gw-checkbox>
+        ${
+          list.length === 0
+            ? html`<p class="muted">No matching sessions.</p>`
+            : html`<ul class="session-list">
+                ${list.map(
+                  (item) =>
+                    html`<li
+                      class="session-row ${item.id === activeId ? "current" : ""}"
+                    >
+                      <span>
+                        ${
+                          item.working
+                            ? html`<gw-spinner
+                                size="xs"
+                                label="Working"
+                              ></gw-spinner>`
+                            : item.isCoordinator
+                              ? html`<gw-dot
+                                  tone="accent"
+                                  label="Coordinator"
+                                ></gw-dot>`
+                              : html`<gw-dot
+                                  tone="neutral"
+                                  label="Session"
+                                ></gw-dot>`
+                        }
+                      </span>
+                      <button
+                        type="button"
+                        class="session-row-btn"
+                        @click=${() => this.#selectSession(item.id)}
+                      >
+                        <span class="session-row-name" title=${item.title}
+                          >${item.title}</span
+                        >
+                        <span class="session-row-meta">
+                          ${
+                            item.isCoordinator
+                              ? html`<span>Coordinator</span>`
+                              : item.agent === null
+                                ? nothing
+                                : html`<span>${item.agent}</span>`
+                          }
+                          ${
+                            item.project === null
+                              ? nothing
+                              : html`<span>·</span><span>${item.project}</span>`
+                          }
+                          ${
+                            item.archived
+                              ? html`<span>·</span><span>Archived</span>`
+                              : nothing
+                          }
+                          ${
+                            item.updatedAt > 0
+                              ? html`<span>·</span>${time(item.updatedAt)}`
+                              : nothing
+                          }
+                        </span>
+                      </button>
+                      ${
+                        item.archived
+                          ? nothing
+                          : html`<gw-button
+                              size="xs"
+                              appearance="plain"
+                              variant="neutral"
+                              labels="hide"
+                              label="Archive session"
+                              icon=${phArchive}
+                              title="Archive session"
+                              @click=${() => {
+                                registry.set(archiveChatSession, item.id);
+
+                                if (item.id === this.#sessionId) {
+                                  this.#sessionId = "";
+                                  localStorage.removeItem(sessionKey);
+                                }
+                              }}
+                              >Archive</gw-button
+                            >`
+                      }
+                    </li>`,
+                )}
+              </ul>`
+        }
+      </div>
+    </gw-popover>`;
+  }
+
+  #renderRenamePopover(state: ChatView) {
+    const session = state.chat?.session ?? null;
+
+    return html`<gw-popover
+      heading="Rename session"
+      ${ref((element) => {
+        this.#renamePopover =
+          element instanceof GwPopover ? element : undefined;
+      })}
+    >
+      <div class="new-session-form">
+        <gw-input
+          label="Title"
+          placeholder="Coordinator"
+          .value=${this.#renameDraft}
+          @input=${(event: Event) => {
+            const target = event.currentTarget;
+
+            this.#renameDraft = target instanceof GwInput ? target.value : "";
+            this.requestUpdate();
+          }}
+          @keydown=${(event: KeyboardEvent) => {
+            if (event.key === "Enter" && session !== null) {
+              event.preventDefault();
+              this.#submitRename(session.id);
+            }
+          }}
+        ></gw-input>
+      </div>
+      <gw-button
+        slot="actions"
+        size="small"
+        appearance="plain"
+        variant="neutral"
+        value="cancel"
+        >Cancel</gw-button
+      >
+      <gw-button
+        slot="actions"
+        size="small"
+        variant="accent"
+        icon=${phCheck}
+        ?loading=${AsyncResult.isWaiting(this.#renamingSession.value)}
+        ?disabled=${session === null || this.#renameDraft.trim() === ""}
+        @click=${() => {
+          if (session !== null) this.#submitRename(session.id);
+        }}
+        >Save</gw-button
+      >
+    </gw-popover>`;
+  }
+
+  #submitRename(id: string) {
+    const title = this.#renameDraft.trim();
+
+    if (title === "") return;
+
+    registry.set(renameChatSession, { id, title });
+    this.#renamePopover?.close();
+  }
+
+  #renderNewSessionPopover(state: ChatView) {
+    const projects = state.chat?.projects ?? [];
+
+    const trackedRepos = AsyncResult.isSuccess(this.#repos.value)
+      ? this.#repos.value.value
+      : [];
+
+    const query = this.#newProjectSearch.trim().toLowerCase();
+
+    // Combine known OpenCode projects with tracked repos not already listed
+    const knownNames = new Set(projects.map((p) => p.name.toLowerCase()));
+
+    const candidates: ReadonlyArray<{
+      readonly key: string;
+      readonly label: string;
+      readonly sub: string;
+      readonly directory?: string;
+      readonly repo?: string;
+    }> = [
+      ...projects.map((p) => ({
+        key: `dir:${p.directory}`,
+        label: p.name,
+        sub: p.directory,
+        directory: p.directory,
+      })),
+      ...trackedRepos
+        .filter((r) => {
+          const short = (r.repo.split("/")[1] ?? r.repo).toLowerCase();
+
+          return !knownNames.has(short);
+        })
+        .map((r) => ({
+          key: `repo:${r.repo}`,
+          label: r.name ?? r.title ?? r.repo.split("/")[1] ?? r.repo,
+          sub: r.repo,
+          repo: r.repo,
+        })),
+    ].filter(
+      (item) =>
+        query === "" ||
+        item.label.toLowerCase().includes(query) ||
+        item.sub.toLowerCase().includes(query),
     );
+
+    const defaultPlaceholder =
+      this.#newMode === "coordinator"
+        ? this.#newProjectLabel === ""
+          ? "Coordinator"
+          : `Coordinator · ${this.#newProjectLabel}`
+        : this.#newProjectLabel === ""
+          ? "Session"
+          : this.#newProjectLabel;
+
+    const start = () => {
+      this.#awaitingNewSession = true;
+      registry.set(createChatSession, {
+        agent: this.#newMode === "coordinator" ? "coordinator" : "build",
+        ...(this.#newTitle.trim() !== "" && { title: this.#newTitle.trim() }),
+        ...(this.#newProjectDir !== "" && { directory: this.#newProjectDir }),
+        ...(this.#newRepo !== "" && { repo: this.#newRepo }),
+      });
+    };
+
+    return html`<gw-popover
+      class="wide-popover"
+      heading="New session"
+      ${ref((element) => {
+        this.#newSessionPopover =
+          element instanceof GwPopover ? element : undefined;
+      })}
+    >
+      <div class="new-session-form">
+        <gw-segmented
+          label="Session kind"
+          .options=${[
+            { value: "project", label: "Project session" },
+            { value: "coordinator", label: "Coordinator" },
+          ]}
+          .value=${this.#newMode}
+          @change=${(event: Event) => {
+            const target = event.currentTarget;
+
+            if (
+              target instanceof GwSegmented &&
+              (target.value === "project" || target.value === "coordinator")
+            ) {
+              this.#newMode = target.value;
+              this.requestUpdate();
+            }
+          }}
+        ></gw-segmented>
+
+        ${
+          this.#newMode === "project"
+            ? html`<gw-input
+                  label="Project or repository"
+                  placeholder="Filter projects…"
+                  .value=${this.#newProjectSearch}
+                  @input=${(event: Event) => {
+                    const target = event.currentTarget;
+
+                    this.#newProjectSearch =
+                      target instanceof GwInput ? target.value : "";
+                    this.requestUpdate();
+                  }}
+                ></gw-input>
+                <ul class="project-pick-list">
+                  ${candidates.map((item) => {
+                    const selected =
+                      (item.directory !== undefined &&
+                        item.directory === this.#newProjectDir) ||
+                      (item.repo !== undefined && item.repo === this.#newRepo);
+
+                    return html`<li>
+                      <button
+                        type="button"
+                        class="project-pick-btn ${selected ? "selected" : ""}"
+                        @click=${() => {
+                          this.#newProjectDir = item.directory ?? "";
+                          this.#newRepo = item.repo ?? "";
+                          this.#newProjectLabel = item.label;
+                          this.requestUpdate();
+                        }}
+                      >
+                        <span>${icon(phFolder)} ${item.label}</span>
+                        <span class="sub">${item.sub}</span>
+                      </button>
+                    </li>`;
+                  })}
+                </ul>`
+            : nothing
+        }
+
+        <gw-input
+          label="Title (optional)"
+          placeholder=${defaultPlaceholder}
+          .value=${this.#newTitle}
+          @input=${(event: Event) => {
+            const target = event.currentTarget;
+
+            this.#newTitle = target instanceof GwInput ? target.value : "";
+            this.requestUpdate();
+          }}
+          @keydown=${(event: KeyboardEvent) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              start();
+            }
+          }}
+        ></gw-input>
+      </div>
+      <gw-button
+        slot="actions"
+        size="small"
+        appearance="plain"
+        variant="neutral"
+        value="cancel"
+        >Cancel</gw-button
+      >
+      <gw-button
+        slot="actions"
+        size="small"
+        variant="accent"
+        icon=${phPlus}
+        ?loading=${AsyncResult.isWaiting(this.#creatingSession.value)}
+        @click=${start}
+        >Start session</gw-button
+      >
+    </gw-popover>`;
   }
 
   #render(state: ChatView) {
     const session = state.chat?.session ?? null;
     const sendFailed = this.#sending.value;
 
-    return html`<div class="layout">
-        <section class="conversation" @click=${this.#onClick}>
-          <div class="head">
-            <h1>Chat</h1>
-            <span class="title muted"
-              >${session === null ? "" : session.title}</span
-            >
-            ${
-              session === null
-                ? nothing
-                : html`<gw-button
-                    size="small"
-                    appearance="plain"
-                    variant="neutral"
-                    labels="hide"
-                    icon=${phArrowSquareOut}
-                    href=${sessionLink({
-                      session: session.id,
-                      directory: "",
-                      title: session.title,
-                    })}
-                    title="Opens the agent's session in OpenCode on the machine this browser is on, through Upkeep"
-                    >Open in OpenCode</gw-button
-                  >`
-            }
-            <gw-button
-              class="tasks-button"
-              size="small"
-              appearance="plain"
-              variant="neutral"
-              icon=${phRobot}
-              @click=${() => this.#tasksSheet?.toggle()}
-              >Tasks</gw-button
-            >
-          </div>
+    const { needsCount, openTaskCount, pairingCount } =
+      this.#phoneBadgeCounts();
+
+    return html`<div
+        class="shell ${this.#railCollapsed ? "" : "rail-open"}"
+        @open-task=${(event: Event) => {
+          const id = eventId(event);
+
+          if (Option.isSome(id)) {
+            this.#phoneRailSheet?.close();
+            this.#openTaskSheet(id.value);
+          }
+        }}
+        @select-session=${(event: Event) => {
+          const id = eventId(event);
+
+          if (Option.isSome(id)) {
+            this.#taskSheet?.close();
+            this.#phoneRailSheet?.close();
+            this.#selectSession(id.value);
+          }
+        }}
+        @open-catch-up=${() => {
+          this.#phoneRailSheet?.close();
+          this.#catchUpSheet?.show();
+        }}
+      >
+        <section class="conversation" @click=${this.#onConversationClick}>
+          <header class="chat-bar">
+            <div class="chat-title">
+              <button
+                type="button"
+                class="session-switcher"
+                title="Switch session or browse project history"
+                @click=${(event: Event) =>
+                  this.#sessionsPopover?.show(
+                    event.currentTarget instanceof Element
+                      ? event.currentTarget
+                      : undefined,
+                  )}
+              >
+                <span class="session-switcher-title"
+                  >${session === null ? "Coordinator" : session.title}</span
+                >
+                ${
+                  session?.project != null
+                    ? html`<gw-chip
+                        class="session-project-chip"
+                        size="xs"
+                        tone="neutral"
+                        >${session.project}</gw-chip
+                      >`
+                    : nothing
+                }
+                ${
+                  session?.archived === true
+                    ? html`<gw-badge size="small" tone="warning"
+                        >Archived</gw-badge
+                      >`
+                    : nothing
+                }
+                ${icon(phCaretDown)}
+              </button>
+              ${
+                session === null
+                  ? nothing
+                  : html`<gw-button
+                      class="rename-btn"
+                      size="xs"
+                      appearance="plain"
+                      variant="neutral"
+                      labels="hide"
+                      label="Rename session"
+                      icon=${phPencilSimple}
+                      title="Rename this session"
+                      @click=${(event: Event) => {
+                        this.#renameDraft = session.title;
+                        this.requestUpdate();
+                        this.#renamePopover?.show(
+                          event.currentTarget instanceof Element
+                            ? event.currentTarget
+                            : undefined,
+                        );
+                      }}
+                      >Rename</gw-button
+                    >`
+              }
+            </div>
+            <div class="bar-actions">
+              <gw-button
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                icon=${phPlus}
+                title="Start a new project or coordinator session"
+                @click=${(event: Event) => {
+                  this.#newTitle = "";
+                  this.#newProjectSearch = "";
+                  this.requestUpdate();
+                  this.#newSessionPopover?.show(
+                    event.currentTarget instanceof Element
+                      ? event.currentTarget
+                      : undefined,
+                  );
+                }}
+                >New</gw-button
+              >
+              <gw-button
+                class="phone-overview-btn"
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                icon=${phSidebar}
+                @click=${() => this.#openPhoneSheet("status")}
+                >Overview${
+                  needsCount + openTaskCount > 0
+                    ? ` (${needsCount + openTaskCount})`
+                    : ""
+                }</gw-button
+              >
+              <div class="phone-pills">
+                <gw-button
+                  size="small"
+                  appearance="plain"
+                  variant="neutral"
+                  icon=${phBell}
+                  @click=${() => this.#openPhoneSheet("status")}
+                  >Status${needsCount > 0 ? ` (${needsCount})` : ""}</gw-button
+                >
+                <gw-button
+                  size="small"
+                  appearance="plain"
+                  variant="neutral"
+                  icon=${phRobot}
+                  @click=${() => this.#openPhoneSheet("tasks")}
+                  >Tasks${
+                    openTaskCount > 0 ? ` (${openTaskCount})` : ""
+                  }</gw-button
+                >
+                <gw-button
+                  size="small"
+                  appearance="plain"
+                  variant="neutral"
+                  icon=${phTray}
+                  @click=${() => this.#openPhoneSheet("inbox")}
+                  >Inbox${
+                    pairingCount > 0 ? ` (${pairingCount})` : ""
+                  }</gw-button
+                >
+              </div>
+              ${
+                session === null
+                  ? nothing
+                  : html`<gw-button
+                      class="open-external-btn"
+                      size="small"
+                      appearance="plain"
+                      variant="neutral"
+                      labels="hide"
+                      label="Open in OpenCode"
+                      icon=${phArrowSquareOut}
+                      href=${sessionLink({
+                        session: session.id,
+                        directory: session.directory ?? "",
+                        title: session.title,
+                      })}
+                      title="Open the session in OpenCode / Herdr"
+                      >Open in OpenCode</gw-button
+                    >`
+              }
+              <gw-button
+                class="rail-toggle"
+                size="small"
+                appearance="plain"
+                variant="neutral"
+                labels="hide"
+                label=${
+                  this.#railCollapsed ? "Show side panel" : "Hide side panel"
+                }
+                icon=${phSidebar}
+                title=${
+                  this.#railCollapsed
+                    ? "Show Upkeep, tasks and Inbox panel"
+                    : "Hide side panel"
+                }
+                @click=${() => this.#toggleRail()}
+                >Panel</gw-button
+              >
+            </div>
+          </header>
+
           ${
             state.unavailable === null
               ? nothing
-              : html`<gw-alert tone="warning"
-                  >${state.unavailable}. The chat comes back by itself once it's
-                  running.</gw-alert
-                >`
+              : html`<div class="unavailable-wrap">
+                  <gw-alert tone="warning"
+                    >${state.unavailable}. The chat comes back by itself once
+                    it's running.</gw-alert
+                  >
+                </div>`
           }
+
           <div class="log-frame">
             <div class="log" ${ref(this.#bindLog)} @scroll=${this.#onScroll}>
-              ${this.#messages(state)}
+              ${this.#renderMessages(state)}
             </div>
-            ${
-              this.#pinned
-                ? nothing
-                : html`<gw-button
-                    class="newest"
-                    size="small"
-                    appearance="filled"
-                    variant="neutral"
-                    icon=${phCaretDown}
-                    @click=${() => this.#jumpToNewest()}
-                    >Newest</gw-button
-                  >`
-            }
           </div>
-          ${
-            AsyncResult.isFailure(sendFailed)
-              ? view(sendFailed, () => html``)
-              : nothing
-          }
-          ${this.#status(state)} ${this.#composer(state)}
+
+          <div class="dock">
+            <div class="column">
+              ${
+                this.#pinned
+                  ? nothing
+                  : html`<gw-button
+                      class="jump-pill"
+                      size="small"
+                      appearance="filled"
+                      variant="neutral"
+                      icon=${phArrowDown}
+                      @click=${() => this.#jumpToNewest()}
+                      >Jump to latest</gw-button
+                    >`
+              }
+              ${
+                AsyncResult.isFailure(sendFailed)
+                  ? view(sendFailed, () => html``)
+                  : nothing
+              }
+              ${this.#renderStatusLane(state)} ${this.#renderComposer(state)}
+            </div>
+          </div>
         </section>
-        <aside class="tasks-column" aria-label="Open tasks">
-          <div class="head">
-            <h2 class="title">Open tasks</h2>
-            <gw-button
-              size="small"
-              appearance="plain"
-              variant="neutral"
-              href=${tasksHref}
-              >All</gw-button
-            >
-          </div>
-          ${this.#taskList()}
+
+        <aside class="rail-column" aria-label="Upkeep, tasks and Inbox">
+          <upkeep-rail></upkeep-rail>
         </aside>
       </div>
+
+      ${this.#renderSessionsPopover(state)} ${this.#renderRenamePopover(state)}
+      ${this.#renderNewSessionPopover(state)} ${this.#renderModelPopover(state)}
+
       <gw-sheet
-        heading="Open tasks"
+        class="phone-rail"
+        heading="Overview"
         wide-side="end"
         live
         ${ref((element) => {
-          this.#tasksSheet = element instanceof GwSheet ? element : undefined;
+          this.#phoneRailSheet =
+            element instanceof GwSheet ? element : undefined;
         })}
       >
-        ${this.#taskList()}
+        <div class="phone-sheet-tabs">
+          <gw-segmented
+            label="Section"
+            .options=${phoneSections}
+            .value=${this.#phoneTab}
+            @change=${(event: Event) => {
+              const target = event.currentTarget;
+
+              if (
+                target instanceof GwSegmented &&
+                (target.value === "status" ||
+                  target.value === "tasks" ||
+                  target.value === "inbox")
+              ) {
+                this.#phoneTab = target.value;
+                this.requestUpdate();
+              }
+            }}
+          ></gw-segmented>
+        </div>
+        <upkeep-rail .section=${this.#phoneTab}></upkeep-rail>
       </gw-sheet>
+
       <gw-sheet
         class="task"
         heading="Task"
@@ -766,8 +3796,15 @@ export class UpkeepChat extends LitElement {
           this.#taskSheet = element instanceof GwSheet ? element : undefined;
         })}
         @close=${() => {
+          const wasRouteTask = this.taskId !== "";
+
           this.#openTask = "";
           this.requestUpdate();
+
+          if (wasRouteTask) navigate(chatHref);
+        }}
+        @deleted=${() => {
+          this.#taskSheet?.close();
         }}
       >
         ${
@@ -775,7 +3812,42 @@ export class UpkeepChat extends LitElement {
             ? nothing
             : html`<upkeep-task .taskId=${this.#openTask}></upkeep-task>`
         }
-      </gw-sheet>`;
+      </gw-sheet>
+
+      <gw-sheet
+        class="catch-up"
+        heading="Catch up"
+        wide-side="end"
+        live
+        ${ref((element) => {
+          this.#catchUpSheet = element instanceof GwSheet ? element : undefined;
+        })}
+      >
+        <upkeep-catch-up></upkeep-catch-up>
+      </gw-sheet>
+
+      <gw-dialog
+        class="lightbox"
+        heading=${this.#lightbox?.name ?? "Image"}
+        ${ref((element) => {
+          this.#lightboxDialog =
+            element instanceof GwDialog ? element : undefined;
+        })}
+        @close=${() => {
+          this.#lightbox = null;
+          this.requestUpdate();
+        }}
+      >
+        ${
+          this.#lightbox === null
+            ? nothing
+            : html`<img
+                class="lightbox-img"
+                src=${this.#lightbox.src}
+                alt=${this.#lightbox.name}
+              />`
+        }
+      </gw-dialog>`;
   }
 
   override render() {

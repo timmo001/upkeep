@@ -178,25 +178,25 @@ The server serves the dashboard at its root, such as
 `http://127.0.0.1:7272/`. It asks for an admin token the first time and keeps
 it in the browser.
 
-It opens on **Chat**, at its root: a chat with the general agent, the
-coordinator that takes tasks in plain words (see [Chat](#chat)). The brand in
-the app bar leads back to it, and the house button beside the search to Home.
+It opens on one page at its root: a centred **Chat** column beside a
+collapsible at-a-glance panel (see [Chat](#chat)). The brand in the app bar
+leads back to it, and the quick search (`Ctrl+K` / `Cmd+K`) opens any detail
+page or repository.
 
-**Home**, at `/home` and at `/catch-up`, says Upkeep's one status in its
-header, as `upkeep status` and the bar do, and how many workers
-are live. Under it a tile for each of the other pages says what's waiting
-there, with the same counts as the nav's badges, and links to it: Attention,
-Shepherd, Skills, Releases, Activity, Repositories, Runs and Jobs. Under the
-tiles sits **Catch up**: what changed in your repositories since you last
-caught up, hidden once you're caught up. See [Catch up](#catch-up). What
-needs you also gets a
-line in the Plannotator Inbox when only you can settle it (see [Needs you in the Inbox](#needs-you-in-the-inbox)).
+The panel brings together **Upkeep** (server status, live worker count, counts
+for Attention, Shepherd, Skills, Proposals, Releases, failed or active Runs and
+parked Jobs, each linking to its detail page, plus **Catch up** in a sheet),
+**Tasks & workers** (open coordinator tasks with live running worker counts,
+each opening in a sheet over the chat), and **Inbox** (connected Plannotator
+Inboxes with **Connect** and **Unlink**, and their threads). On a phone, the
+chat fills the screen and the panel opens in a sheet from the bar. What needs
+you also gets a line in the Plannotator Inbox when only you can settle it (see
+[Needs you in the Inbox](#needs-you-in-the-inbox)).
 
-The nav's badges count what waits on each page: Attention's items that need
+The quick search counts what waits on each page: Attention's items that need
 you and its review queue, Shepherd's and Skills' waits, the releases due by
-how big, Runs' failures waiting on you and Jobs' parked jobs. Repositories
-isn't in the nav: its Home tile opens the list, and a tracked repository's
-name on the other pages links to its own page.
+how big, Runs' failures waiting on you and Jobs' parked jobs. A tracked
+repository's name on the detail pages links to its own page.
 
 **Attention** is what needs you on GitHub, by section, with a Work, Personal
 or All filter. See [Attention](#attention).
@@ -997,21 +997,9 @@ agents on your own machines the same.
 
 The same change can be asked for through the API, as the `change` command:
 `POST /api/attention/commands` with `{ "kind": "change", "repos": [...],
-"prompt": "...", "script": "..." }`, where `script` is optional. The Change dialog on the dashboard does not take a script yet.
-
-On the dashboard, Change sits in the header of Home, Repositories and each
-repository's page, and on the Change job in place of its Run button. It asks
-for the repositories, from a searchable picker that takes several, with a
-repository's own page picked already, and the prompt. Its menu says where
-the change is made: On any worker runs the `change` job as above, and In
-Herdr on a machine, offered for each worker that's up with
-`attention.launch`, the one the dashboard is open on first, opens an agent
-there for you to steer instead. That's the `change-agent` command,
-`{ "kind": "change-agent", "worker": "...", "repos": [...], "prompt": "..." }`:
-the worker opens its `attention.launch` in its checkout of the first
-repository, found or cloned as for an agent from the Attention page, with a
-brief of your prompt and where each of the others is checked out there.
-Either way, the dashboard then shows the run.
+"prompt": "...", "script": "..." }`, where `script` is optional. On the
+dashboard, ask for a change across repositories directly in the chat; the
+general agent queues the `change` job itself.
 
 ## Assist
 
@@ -1241,25 +1229,35 @@ that aren't committed or commits that aren't pushed, and says so.
 
 ### Chat
 
-The dashboard's **Chat** page is where you talk to the coordinator. It's an
-OpenCode session whose agent is `coordinator`, on OpenCode's background
-service, so the chat needs that service running on the server's machine; the
-server finds it from the service's registration in
+The dashboard's main view is a chat with the coordinator and any top-level
+OpenCode session on OpenCode's background service, so it needs that service
+running on the server's machine; the server finds it from
 `$XDG_STATE_HOME/opencode/service.json`. Without it the page says OpenCode's
 service isn't running here, and comes back by itself once it is.
 
-The chat talks to the session `UPKEEP_COORDINATOR_SESSION` names, when it's set
-for the server. Otherwise it takes the most recently updated top-level session
-with the `coordinator` agent that isn't archived, and with none, your first
-message starts one in your home directory.
+By default the chat opens on the session `UPKEEP_COORDINATOR_SESSION` names, or
+else the most recently updated unarchived top-level `coordinator` session (with
+none, your first message starts one named `Coordinator`). The session switcher
+in the header lists all open top-level sessions with the coordinator pinned
+first, filterable by OpenCode project and search text, with a toggle to include
+archived and former sessions so any past session in a project can be read and
+continued. **New** starts a new self-contained project session or coordinator
+session with a standard title, and the rename button renames the active session.
 
-Replies show as they arrive, as markdown, with the tools each turn used as a
-short line. Enter sends and Shift+Enter starts a new line; **Stop** shows while
-the agent works. A task or Inbox thread a reply names is a link: a task opens
-over the chat, and a thread in the published Inbox. On a wide screen the open
-tasks sit beside the chat, and on a narrower one behind **Tasks**. It's
-`GET /api/chat`, `POST /api/chat/messages`, `POST /api/chat/stop` and the
-`GET /api/chat/events` stream.
+Assistant turns stream live with collapsible reasoning rows and grouped tool
+calls (expandable to each tool's input, output and errors). The composer
+supports pasting, dropping and picking images and files up to 20 MB, switching
+the session's model and reasoning variant, compacting history, and steering
+(`Enter`) or queueing (`Alt+Enter`) follow-ups while the agent works; `Esc`
+stops the active turn. A task or Inbox thread a reply names is a link: a task
+opens in a sheet over the chat with resolved worker titles, live status and
+one-click attach into the chat, and a thread opens in the published Inbox.
+
+The API is `GET /api/chat` (with optional `?session=`), `GET /api/chat/sessions`,
+`POST /api/chat/sessions`, `PATCH` and `DELETE /api/chat/sessions/{id}`,
+`GET /api/chat/models`, `POST /api/chat/messages`, `POST /api/chat/model`,
+`POST /api/chat/compact`, `POST /api/chat/stop`, `GET /api/chat/events`, and
+`GET /api/tasks/sessions` for resolved task workers.
 
 ### Connecting an Inbox
 

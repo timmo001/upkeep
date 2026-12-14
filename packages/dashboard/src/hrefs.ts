@@ -5,11 +5,8 @@
  * test.
  */
 
-/** The chat with the general agent, where the app opens. */
+/** The one-page dashboard: chat with the general agent, status, tasks and Inbox. */
 export const chatHref = "./";
-
-/** Home: what needs doing and what's going on, as tiles. */
-export const homeHref = "home";
 
 export const jobsHref = "jobs";
 
@@ -87,9 +84,7 @@ export const repoHref = (repo: string) =>
 
 export const jobHref = (id: string) => `jobs/${encodeURIComponent(id)}`;
 
-export const tasksHref = "tasks";
-
-/** One coordinator task's page, by its ID. */
+/** One coordinator task's sheet over the one page, by its ID. */
 export const taskHref = (id: string) => `tasks/${encodeURIComponent(id)}`;
 
 export const runHref = (id: string) => `runs/${encodeURIComponent(id)}`;

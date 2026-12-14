@@ -1,12 +1,14 @@
 /**
- * The chat with the general agent, the dashboard's main view. The agent is an
- * OpenCode session whose agent is `coordinator`, on OpenCode's background
- * service on the server's machine, found from the service's registration
- * file. The session is the one `$UPKEEP_COORDINATOR_SESSION` names, else the
- * most recently updated unarchived top-level one with that agent; with none,
- * the first message starts one in the home directory. Messages are sent as
- * prompts, and the service's event stream is followed for that session, so
- * replies show as they arrive.
+ * The chat with the general agent, the dashboard's main view, plus resolving
+ * linked OpenCode sessions for tasks. The general agent is an OpenCode
+ * session whose agent is `coordinator`, on OpenCode's background service on
+ * the server's machine, found from the service's registration file. The
+ * session is the one `$UPKEEP_COORDINATOR_SESSION` names, else the most
+ * recently updated unarchived top-level one with that agent; with none, the
+ * first message starts one in the home directory. Messages carry structured
+ * text, reasoning and tool parts plus user file attachments, and the
+ * service's event stream is followed so replies, thinking and tool calls
+ * stream as they arrive.
  */
 import { Api } from "@upkeep/api";
 import {
@@ -46,6 +48,28 @@ const userPage = 60;
 /** How many pages of sessions are looked through for the agent's. */
 const sessionPages = 5;
 
+/** Cap tool input, output and error payloads so chat loads stay fast. */
+const maxToolText = 4096;
+
+/** Max length of a single-line tool input summary. */
+const maxSummary = 120;
+
+/** Max inline base64 length carried back to the dashboard for images / other files. */
+const maxImageBase64 = 8 * 1024 * 1024;
+
+const maxFileBase64 = 256 * 1024;
+
+/** Ordered keys inspected on a tool's input object for its one-line summary. */
+const summaryKeys: ReadonlyArray<string> = [
+  "description",
+  "query",
+  "url",
+  "path",
+  "pattern",
+  "name",
+  "command",
+];
+
 /** OpenCode's registration of its background service. */
 const Registration = Schema.fromJsonString(
   Schema.Struct({
@@ -57,14 +81,41 @@ const Registration = Schema.fromJsonString(
 const SessionInfo = Schema.Struct({
   id: Schema.String,
   parentID: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  projectID: Schema.optionalKey(Schema.NullOr(Schema.String)),
   agent: Schema.optionalKey(Schema.String),
   title: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(Api.ChatModelRef),
+  outcome: Schema.optionalKey(
+    Schema.Literals(["succeeded", "failed", "interrupted"]),
+  ),
+  location: Schema.optionalKey(
+    Schema.Struct({ directory: Schema.optionalKey(Schema.String) }),
+  ),
   time: Schema.optionalKey(
-    Schema.Struct({ updated: Schema.optionalKey(Schema.Number) }),
+    Schema.Struct({
+      created: Schema.optionalKey(Schema.Number),
+      updated: Schema.optionalKey(Schema.Number),
+      busy: Schema.optionalKey(Schema.Number),
+      idle: Schema.optionalKey(Schema.Number),
+      archived: Schema.optionalKey(Schema.Number),
+    }),
   ),
 });
 
 interface SessionInfo extends Schema.Schema.Type<typeof SessionInfo> {}
+
+const ProjectEntry = Schema.Struct({
+  id: Schema.String,
+  canonical: Schema.String,
+  vcs: Schema.optionalKey(Schema.String),
+  time: Schema.optionalKey(
+    Schema.Struct({ active: Schema.optionalKey(Schema.Number) }),
+  ),
+});
+
+const ProjectList = Schema.Array(Schema.Unknown);
+
+const decodeProjectEntry = Schema.decodeUnknownOption(ProjectEntry);
 
 const SessionPage = Schema.Struct({
   data: Schema.Array(SessionInfo),
@@ -76,18 +127,46 @@ const SessionPage = Schema.Struct({
 const OneSession = Schema.Struct({ data: SessionInfo });
 
 const Active = Schema.Struct({
-  data: Schema.Record(Schema.String, Schema.Unknown),
+  data: Schema.Record(Schema.String, Schema.Json),
 });
+
+type ActiveMap = Schema.Schema.Type<typeof Active>["data"];
+
+const ModelEntry = Schema.Struct({
+  id: Schema.String,
+  providerID: Schema.String,
+  name: Schema.String,
+  enabled: Schema.optionalKey(Schema.Boolean),
+  status: Schema.optionalKey(Schema.String),
+  variants: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ id: Schema.String })),
+  ),
+});
+
+const ModelList = Schema.Struct({
+  data: Schema.Array(Schema.Unknown),
+});
+
+const decodeModelEntry = Schema.decodeUnknownOption(ModelEntry);
 
 /** A page of messages, each read on its own so an unknown kind is skipped. */
 const MessagePage = Schema.Struct({ data: Schema.Array(Schema.Unknown) });
 
 const Time = Schema.Struct({ created: Schema.Number });
 
+const UserFile = Schema.Struct({
+  data: Schema.String,
+  mime: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+});
+
+const decodeUserFile = Schema.decodeUnknownOption(UserFile);
+
 const UserMessage = Schema.Struct({
   type: Schema.Literal("user"),
   id: Schema.String,
   text: Schema.String,
+  files: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   time: Time,
 });
 
@@ -104,23 +183,88 @@ type Message = Schema.Schema.Type<typeof Message>;
 
 const decodeMessage = Schema.decodeUnknownOption(Message);
 
+const ToolContentItem = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("file"),
+    uri: Schema.String,
+    mime: Schema.String,
+    name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }),
+]);
+
+type ToolContentItem = Schema.Schema.Type<typeof ToolContentItem>;
+
+const ToolMetadata = Schema.Struct({
+  toolCalls: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ tool: Schema.String })),
+  ),
+});
+
+type ToolMetadata = Schema.Schema.Type<typeof ToolMetadata>;
+
+const ToolInput = Schema.Union([Schema.String, Schema.JsonObject]);
+
+type ToolInput = Schema.Schema.Type<typeof ToolInput>;
+
+const isString = Schema.is(Schema.String);
+
+const isJsonObject = Schema.is(Schema.JsonObject);
+
+const ToolError = Schema.Struct({
+  message: Schema.String,
+});
+
+const ToolState = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("streaming"),
+    input: Schema.optionalKey(ToolInput),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("running"),
+    input: Schema.optionalKey(ToolInput),
+    metadata: Schema.optionalKey(ToolMetadata),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("completed"),
+    input: Schema.optionalKey(ToolInput),
+    content: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+    metadata: Schema.optionalKey(ToolMetadata),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("error"),
+    input: Schema.optionalKey(ToolInput),
+    error: ToolError,
+    content: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+    metadata: Schema.optionalKey(ToolMetadata),
+  }),
+]);
+
+const decodeToolContentItem = Schema.decodeUnknownOption(ToolContentItem);
+
 /** A reply's part, of the kinds the chat shows. */
 const Part = Schema.Union([
   Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
   Schema.Struct({
-    type: Schema.Literal("tool"),
-    name: Schema.String,
-    state: Schema.optionalKey(
+    type: Schema.Literal("reasoning"),
+    text: Schema.String,
+    time: Schema.optionalKey(
       Schema.Struct({
-        metadata: Schema.optionalKey(
-          Schema.Struct({
-            toolCalls: Schema.optionalKey(
-              Schema.Array(Schema.Struct({ tool: Schema.String })),
-            ),
-          }),
-        ),
+        created: Schema.Number,
+        completed: Schema.optionalKey(Schema.Number),
       }),
     ),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("tool"),
+    id: Schema.String,
+    name: Schema.String,
+    state: ToolState,
+    time: Schema.Struct({
+      created: Schema.Number,
+      ran: Schema.optionalKey(Schema.Number),
+      completed: Schema.optionalKey(Schema.Number),
+    }),
   }),
 ]);
 
@@ -138,6 +282,7 @@ const Incoming = Schema.Union([
   Schema.Struct({ type: Schema.Literal("server.connected") }),
   Schema.Struct({
     type: Schema.Literal("session.text.delta"),
+    created: Schema.optionalKey(Schema.Number),
     data: Schema.Struct({
       ...MessageRef.fields,
       ordinal: Schema.Number,
@@ -146,11 +291,61 @@ const Incoming = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("session.text.ended"),
+    created: Schema.optionalKey(Schema.Number),
+    data: Schema.Struct({ ...MessageRef.fields, ordinal: Schema.Number }),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.reasoning.delta"),
+    created: Schema.optionalKey(Schema.Number),
+    data: Schema.Struct({
+      ...MessageRef.fields,
+      ordinal: Schema.Number,
+      delta: Schema.String,
+    }),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.reasoning.ended"),
+    created: Schema.optionalKey(Schema.Number),
     data: Schema.Struct({ ...MessageRef.fields, ordinal: Schema.Number }),
   }),
   Schema.Struct({
     type: Schema.Literal("session.tool.input.started"),
-    data: Schema.Struct({ ...MessageRef.fields, name: Schema.String }),
+    created: Schema.optionalKey(Schema.Number),
+    data: Schema.Struct({
+      ...MessageRef.fields,
+      id: Schema.String,
+      name: Schema.String,
+    }),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.tool.called"),
+    created: Schema.optionalKey(Schema.Number),
+    data: Schema.Struct({
+      ...MessageRef.fields,
+      id: Schema.String,
+      input: Schema.optionalKey(ToolInput),
+    }),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.tool.success"),
+    created: Schema.optionalKey(Schema.Number),
+    data: Schema.Struct({
+      ...MessageRef.fields,
+      id: Schema.String,
+      content: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+      metadata: Schema.optionalKey(ToolMetadata),
+    }),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("session.tool.failed"),
+    created: Schema.optionalKey(Schema.Number),
+    data: Schema.Struct({
+      ...MessageRef.fields,
+      id: Schema.String,
+      error: ToolError,
+      content: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+      metadata: Schema.optionalKey(ToolMetadata),
+    }),
   }),
   Schema.Struct({
     type: Schema.Literals([
@@ -160,6 +355,7 @@ const Incoming = Schema.Union([
       "session.execution.interrupted",
       "session.inbox.delivered",
     ]),
+    created: Schema.optionalKey(Schema.Number),
     data: SessionRef,
   }),
 ]);
@@ -173,7 +369,12 @@ const decodeIncoming = Schema.decodeUnknownOption(
 const followed: ReadonlyArray<string> = [
   "session.text.delta",
   "session.text.ended",
+  "session.reasoning.delta",
+  "session.reasoning.ended",
   "session.tool.input.started",
+  "session.tool.called",
+  "session.tool.success",
+  "session.tool.failed",
   "session.execution.started",
   "session.execution.succeeded",
   "session.execution.failed",
@@ -181,42 +382,136 @@ const followed: ReadonlyArray<string> = [
   "session.inbox.delivered",
 ];
 
-/** The tools a tool part used: an `execute`'s own calls, or its name. */
-const toolNames = (
-  part: Extract<Schema.Schema.Type<typeof Part>, { readonly type: "tool" }>,
-) => {
-  const calls = part.state?.metadata?.toolCalls ?? [];
+/** Clip a string to `max` characters, noting truncation cleanly. */
+const clip = (text: string, max: number) =>
+  text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 
-  return calls.length === 0 ? [part.name] : calls.map((call) => call.tool);
-};
+const singleLine = (text: string) =>
+  clip(text.replace(/\s+/g, " ").trim(), maxSummary);
 
-/** A run of tool uses as one short line, such as `*Used tasks, shell ×2*`. */
-const toolLine = (names: ReadonlyArray<string>) => {
+/** Summarize Code Mode `execute` metadata toolCalls, e.g. `git.status, git.log ×2`. */
+const calledToolsSummary = (
+  metadata: ToolMetadata | undefined,
+): string | null => {
+  const calls = metadata?.toolCalls ?? [];
+
+  if (calls.length === 0) return null;
+
   const counts = new Map<string, number>();
 
-  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+  for (const call of calls)
+    counts.set(call.tool, (counts.get(call.tool) ?? 0) + 1);
 
-  return `*Used ${[...counts]
-    .map(([name, count]) => (count === 1 ? name : `${name} ×${count}`))
-    .join(", ")}*`;
+  return singleLine(
+    [...counts]
+      .map(([name, count]) => (count === 1 ? name : `${name} ×${count}`))
+      .join(", "),
+  );
 };
 
-/** A turn of the agent's as it's built: its text parts and runs of tools. */
-type Piece =
-  | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "tools"; readonly names: Array<string> };
+/** Extract a concise one-line summary from a tool's input and/or metadata. */
+export const toolSummary = (
+  name: string | undefined,
+  input: ToolInput | undefined,
+  metadata?: ToolMetadata,
+): string | null => {
+  const fromCalls = calledToolsSummary(metadata);
+
+  if (fromCalls !== null) return fromCalls;
+
+  if (isJsonObject(input)) {
+    for (const key of summaryKeys) {
+      const value = input[key];
+
+      if (isString(value) && value.trim() !== "") return singleLine(value);
+    }
+
+    const code = input["code"];
+
+    if (name === "execute" && isString(code)) {
+      const firstLine = code
+        .split("\n")
+        .map((line) => line.trim())
+        .find((line) => line !== "");
+
+      if (firstLine !== undefined) return singleLine(firstLine);
+    }
+  }
+
+  return null;
+};
+
+/** Format a tool's input payload for expandable inspection, capped. */
+const formatToolInput = (input: ToolInput | undefined): string | undefined => {
+  if (input === undefined) return undefined;
+
+  if (isString(input))
+    return input.trim() === "" ? undefined : clip(input, maxToolText);
+
+  if (Object.keys(input).length === 0) return undefined;
+
+  try {
+    return clip(JSON.stringify(input, null, 2), maxToolText);
+  } catch {
+    return undefined;
+  }
+};
+
+/** Extract readable text from a tool's content items, capped. */
+const formatToolOutput = (
+  content: ReadonlyArray<unknown> | undefined,
+): string | undefined => {
+  if (content === undefined || content.length === 0) return undefined;
+
+  const parts = content
+    .flatMap((raw) => Option.toArray(decodeToolContentItem(raw)))
+    .map((item: ToolContentItem) =>
+      item.type === "text" ? item.text : `[file: ${item.name ?? item.mime}]`,
+    )
+    .filter((text) => text.trim() !== "");
+
+  if (parts.length === 0) return undefined;
+
+  return clip(parts.join("\n"), maxToolText);
+};
+
+/** Decode user message file attachments into dashboard-ready shapes. */
+const decodeAttachments = (
+  files: ReadonlyArray<unknown> | undefined,
+): ReadonlyArray<Api.ChatAttachment> => {
+  if (files === undefined || files.length === 0) return [];
+
+  return files.flatMap((raw) => {
+    const decoded = decodeUserFile(raw);
+
+    if (Option.isNone(decoded)) return [];
+
+    const { data, mime, name } = decoded.value;
+    const limit = mime.startsWith("image/") ? maxImageBase64 : maxFileBase64;
+    const includeData = data.length > 0 && data.length <= limit;
+
+    return [
+      {
+        mime,
+        ...(name !== undefined && { name }),
+        ...(includeData && { dataUrl: `data:${mime};base64,${data}` }),
+      },
+    ];
+  });
+};
 
 interface Turn {
   readonly id: string;
   readonly role: "user" | "assistant";
   readonly time: number;
-  readonly pieces: Array<Piece>;
+  readonly parts: Array<Api.ChatPart>;
+  readonly files?: ReadonlyArray<Api.ChatAttachment>;
 }
 
 /**
  * The chat's messages from the session's, oldest first: each of the
- * person's, and each turn of the agent's steps joined into one, its text
- * parts with its tools as short lines between them.
+ * person's (with any attachments), and each turn of the agent's steps joined
+ * into one with structured text, reasoning and tool parts in order.
  */
 export const chatMessages = (
   messages: ReadonlyArray<Message>,
@@ -227,11 +522,17 @@ export const chatMessages = (
     (a, b) => a.time.created - b.time.created,
   )) {
     if (message.type === "user") {
+      const files = decodeAttachments(message.files);
+
       turns.push({
         id: message.id,
         role: "user",
         time: message.time.created,
-        pieces: [{ kind: "text", text: message.text }],
+        parts:
+          message.text.trim() === ""
+            ? []
+            : [{ kind: "text", id: `${message.id}:text`, text: message.text }],
+        ...(files.length > 0 && { files }),
       });
 
       continue;
@@ -239,50 +540,98 @@ export const chatMessages = (
 
     const last = turns.at(-1);
 
-    const turn =
+    const turn: Turn =
       last?.role === "assistant"
         ? last
         : {
             id: message.id,
-            role: "assistant" as const,
+            role: "assistant",
             time: message.time.created,
-            pieces: [],
+            parts: [],
           };
 
     if (turn !== last) turns.push(turn);
 
-    for (const raw of message.content) {
-      const part = decodePart(raw);
+    message.content.forEach((raw, index) => {
+      const decoded = decodePart(raw);
 
-      if (Option.isNone(part)) continue;
+      if (Option.isNone(decoded)) return;
 
-      if (part.value.type === "text") {
-        if (part.value.text.trim() !== "")
-          turn.pieces.push({ kind: "text", text: part.value.text });
+      const part = decoded.value;
 
-        continue;
+      if (part.type === "text") {
+        if (part.text.trim() !== "") {
+          turn.parts.push({
+            kind: "text",
+            id: `${message.id}:text:${index}`,
+            text: part.text,
+          });
+        }
+
+        return;
       }
 
-      const previous = turn.pieces.at(-1);
+      if (part.type === "reasoning") {
+        if (part.text.trim() === "" && part.time?.completed !== undefined)
+          return;
 
-      if (previous?.kind === "tools")
-        previous.names.push(...toolNames(part.value));
-      else turn.pieces.push({ kind: "tools", names: toolNames(part.value) });
-    }
+        turn.parts.push({
+          kind: "reasoning",
+          id: `${message.id}:reasoning:${index}`,
+          text: part.text,
+          ...(part.time?.created !== undefined && {
+            startedAt: part.time.created,
+          }),
+          ...(part.time?.completed !== undefined && {
+            completedAt: part.time.completed,
+          }),
+        });
+
+        return;
+      }
+
+      const metadata =
+        "metadata" in part.state ? part.state.metadata : undefined;
+
+      const output =
+        "content" in part.state
+          ? formatToolOutput(part.state.content)
+          : undefined;
+
+      const error =
+        part.state.status === "error"
+          ? clip(part.state.error.message, maxToolText)
+          : undefined;
+
+      const input = formatToolInput(part.state.input);
+
+      turn.parts.push({
+        kind: "tool",
+        id: part.id,
+        name: part.name,
+        status: part.state.status,
+        summary: toolSummary(part.name, part.state.input, metadata),
+        ...(input !== undefined && { input }),
+        ...(output !== undefined && { output }),
+        ...(error !== undefined && { error }),
+        startedAt: part.time.ran ?? part.time.created,
+        ...(part.time.completed !== undefined && {
+          completedAt: part.time.completed,
+        }),
+      });
+    });
   }
 
   return turns
-    .filter((turn) => turn.pieces.length > 0)
+    .filter((turn) => turn.parts.length > 0 || (turn.files?.length ?? 0) > 0)
     .slice(-shown)
     .map((turn) => ({
       id: turn.id,
       role: turn.role,
       time: turn.time,
-      text: turn.pieces
-        .map((piece) =>
-          piece.kind === "text" ? piece.text : toolLine(piece.names),
-        )
-        .join("\n\n"),
+      parts: turn.parts,
+      ...(turn.files !== undefined &&
+        turn.files.length > 0 && { files: turn.files }),
     }));
 };
 
@@ -296,6 +645,8 @@ const frameOf = (
 
   if (Option.isNone(session) || event.data.sessionID !== session.value)
     return Option.none();
+
+  const at = event.created ?? Date.now();
 
   switch (event.type) {
     case "session.text.delta":
@@ -313,8 +664,78 @@ const frameOf = (
           part: event.data.ordinal,
         }),
       );
+    case "session.reasoning.delta":
+      return Option.some(
+        Api.ChatReasoningDelta.make({
+          message: event.data.assistantMessageID,
+          part: event.data.ordinal,
+          text: event.data.delta,
+        }),
+      );
+    case "session.reasoning.ended":
+      return Option.some(
+        Api.ChatReasoningEnded.make({
+          message: event.data.assistantMessageID,
+          part: event.data.ordinal,
+        }),
+      );
     case "session.tool.input.started":
-      return Option.some(Api.ChatTool.make({ name: event.data.name }));
+      return Option.some(
+        Api.ChatToolUpdate.make({
+          message: event.data.assistantMessageID,
+          id: event.data.id,
+          name: event.data.name,
+          status: "streaming",
+          at,
+        }),
+      );
+    case "session.tool.called": {
+      const summary = toolSummary(undefined, event.data.input);
+      const input = formatToolInput(event.data.input);
+
+      return Option.some(
+        Api.ChatToolUpdate.make({
+          message: event.data.assistantMessageID,
+          id: event.data.id,
+          status: "running",
+          summary,
+          ...(input !== undefined && { input }),
+          at,
+        }),
+      );
+    }
+
+    case "session.tool.success": {
+      const summary = calledToolsSummary(event.data.metadata);
+      const output = formatToolOutput(event.data.content);
+
+      return Option.some(
+        Api.ChatToolUpdate.make({
+          message: event.data.assistantMessageID,
+          id: event.data.id,
+          status: "completed",
+          ...(summary !== null && { summary }),
+          ...(output !== undefined && { output }),
+          at,
+        }),
+      );
+    }
+
+    case "session.tool.failed": {
+      const output = formatToolOutput(event.data.content);
+
+      return Option.some(
+        Api.ChatToolUpdate.make({
+          message: event.data.assistantMessageID,
+          id: event.data.id,
+          status: "error",
+          error: clip(event.data.error.message, maxToolText),
+          ...(output !== undefined && { output }),
+          at,
+        }),
+      );
+    }
+
     case "session.execution.started":
       return Option.some(Api.ChatWorking.make({ working: true }));
     case "session.inbox.delivered":
@@ -324,10 +745,131 @@ const frameOf = (
   }
 };
 
-/** A request body sent to the service: a session to start, a prompt, or none. */
-type RequestBody = Readonly<
-  Record<string, string | Readonly<Record<string, string>>>
->;
+/** Derive a short project label from a directory, or null for the home directory. */
+export const projectLabelOf = (
+  directory: string | null | undefined,
+  home: string,
+): string | null => {
+  if (directory === undefined || directory === null) return null;
+
+  const clean = directory.replace(/\/+$/, "");
+  const cleanHome = home.replace(/\/+$/, "");
+
+  if (clean === "" || (cleanHome !== "" && clean === cleanHome)) return null;
+
+  const last = clean.split("/").at(-1)?.trim() ?? "";
+
+  return last === "" ? null : last;
+};
+
+/**
+ * Pick a standard, easily known session title (`Coordinator` for general
+ * coordinator, `Coordinator · <project>` for a project coordinator, or
+ * `<project>` for a self-contained project session), avoiding duplicates
+ * among open sessions with a `(2)`, `(3)` suffix.
+ */
+export const standardSessionTitle = (
+  project: string | null,
+  existingTitles: ReadonlyArray<string>,
+  sessionAgent = agent,
+): string => {
+  const base =
+    sessionAgent === agent
+      ? project === null
+        ? "Coordinator"
+        : `Coordinator · ${project}`
+      : (project ?? "Session");
+
+  const taken = new Set(
+    existingTitles.map((title) => title.trim().toLowerCase()),
+  );
+
+  if (!taken.has(base.toLowerCase())) return base;
+
+  for (let n = 2; n < 100; n++) {
+    const candidate = `${base} (${n})`;
+
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+
+  return base;
+};
+
+const sessionDisplayTitle = (info: SessionInfo, home: string) => {
+  const raw = info.title?.trim() ?? "";
+
+  if (raw !== "") return raw;
+
+  const project = projectLabelOf(info.location?.directory, home);
+
+  if (info.agent === agent)
+    return project === null ? "Coordinator" : `Coordinator · ${project}`;
+
+  return project ?? "Session";
+};
+
+const sessionSummaryOf = (
+  info: SessionInfo,
+  active: ActiveMap,
+  home: string,
+): Api.ChatSessionSummary => {
+  const directory = info.location?.directory ?? null;
+
+  return {
+    id: info.id,
+    title: sessionDisplayTitle(info, home),
+    agent: info.agent ?? null,
+    directory,
+    projectID: info.projectID ?? null,
+    project: projectLabelOf(directory, home),
+    working: Object.hasOwn(active, info.id),
+    archived: info.time?.archived !== undefined,
+    isCoordinator: info.agent === agent,
+    updatedAt: info.time?.updated ?? info.time?.created ?? 0,
+  };
+};
+
+/** Resolve an OpenCode session record into the dashboard's worker shape. */
+const resolvedSession = (
+  info: SessionInfo,
+  active: ActiveMap,
+): Api.TaskSession => {
+  const isRunning = Object.hasOwn(active, info.id);
+
+  const state: Api.TaskSessionState = isRunning
+    ? "running"
+    : info.time?.archived !== undefined
+      ? "archived"
+      : (info.outcome ?? "idle");
+
+  const startedAt = info.time?.busy ?? info.time?.created ?? 0;
+  const updatedAt = info.time?.updated ?? startedAt;
+
+  const endedAt = isRunning
+    ? null
+    : (info.time?.idle ?? info.time?.archived ?? info.time?.updated ?? null);
+
+  const model =
+    info.model === undefined
+      ? null
+      : info.model.variant === undefined
+        ? info.model.id
+        : `${info.model.id} (${info.model.variant})`;
+
+  const title = info.title?.trim() ?? "";
+
+  return {
+    id: info.id,
+    title: title === "" ? "Worker session" : title,
+    agent: info.agent ?? null,
+    model,
+    parentID: info.parentID ?? null,
+    state,
+    startedAt,
+    endedAt,
+    updatedAt,
+  };
+};
 
 /** A failure to reach the service, as the chat says it. */
 const unreachable = (what: string) => (cause: { readonly message: string }) =>
@@ -336,17 +878,66 @@ const unreachable = (what: string) => (cause: { readonly message: string }) =>
 export class Chat extends Context.Service<
   Chat,
   {
-    /** The session, whether it's working, and its latest messages. */
-    readonly get: Effect.Effect<Api.Chat, Api.ChatUnavailable>;
-    /** Send the agent a message, starting its session when there's none. */
-    readonly send: (text: string) => Effect.Effect<void, Api.ChatUnavailable>;
-    /** Stop what the agent is doing. */
-    readonly stop: Effect.Effect<void, Api.ChatUnavailable>;
+    /** The active session, whether it's working, its latest messages, open sessions and projects. */
+    readonly get: (
+      session?: string,
+    ) => Effect.Effect<Api.Chat, Api.ChatUnavailable>;
+    /** List top-level sessions filtered by project, search text, or including archived ones. */
+    readonly listSessions: (filter: {
+      readonly project?: string;
+      readonly includeArchived?: boolean;
+      readonly search?: string;
+    }) => Effect.Effect<
+      ReadonlyArray<Api.ChatSessionSummary>,
+      Api.ChatUnavailable
+    >;
+    /** Start a new general or project-scoped session with a standard title. */
+    readonly createSession: (
+      input: Api.ChatSessionCreate,
+    ) => Effect.Effect<Api.ChatSessionSummary, Api.ChatUnavailable>;
+    /** Rename a coordinator session. */
+    readonly renameSession: (
+      id: string,
+      title: string,
+    ) => Effect.Effect<void, Api.ChatUnavailable>;
+    /** Archive a coordinator session. */
+    readonly archiveSession: (
+      id: string,
+    ) => Effect.Effect<void, Api.ChatUnavailable>;
+    /** The chat models OpenCode's service offers. */
+    readonly models: Effect.Effect<
+      ReadonlyArray<Api.ChatModelInfo>,
+      Api.ChatUnavailable
+    >;
+    /** Send the agent a message (with optional files and delivery), starting its session when there's none. */
+    readonly send: (
+      input: Api.ChatSendInput,
+    ) => Effect.Effect<void, Api.ChatUnavailable>;
+    /** Switch the model and optional variant a session uses. */
+    readonly setModel: (
+      model: Api.ChatModelRef,
+      session?: string,
+    ) => Effect.Effect<void, Api.ChatUnavailable>;
+    /** Queue a compaction summary of the session's history. */
+    readonly compact: (
+      session?: string,
+    ) => Effect.Effect<void, Api.ChatUnavailable>;
+    /** Stop what the agent is doing in the session. */
+    readonly stop: (
+      session?: string,
+    ) => Effect.Effect<void, Api.ChatUnavailable>;
+    /**
+     * Resolve linked task sessions against OpenCode's service. Returns an
+     * empty list when OpenCode isn't running or reachable.
+     */
+    readonly resolveSessions: (
+      ids: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<Api.TaskSession>>;
     /**
      * What happens in the session, until it's interrupted. It reconnects
      * by itself, so it never fails.
      */
-    readonly events: Stream.Stream<Api.ChatEvent>;
+    readonly events: (session?: string) => Stream.Stream<Api.ChatEvent>;
   }
 >()("@upkeep/server/Chat") {
   static readonly layer = Layer.effect(
@@ -431,7 +1022,7 @@ export class Chat extends Context.Service<
         client: HttpClient.HttpClient,
         schema: S,
         url: string,
-        body: RequestBody,
+        body: Schema.JsonObject,
       ) =>
         HttpClientRequest.post(url).pipe(
           HttpClientRequest.bodyJsonUnsafe(body),
@@ -440,10 +1031,103 @@ export class Chat extends Context.Service<
           Effect.mapError(unreachable("OpenCode's service didn't answer")),
         );
 
-      /** The newest top-level session with the agent, looked for page by page. */
-      const newest = Effect.fnUntraced(function* (
+      const postEmpty = (
+        client: HttpClient.HttpClient,
+        url: string,
+        body: Schema.JsonObject,
+      ) =>
+        HttpClientRequest.post(url).pipe(
+          HttpClientRequest.bodyJsonUnsafe(body),
+          client.execute,
+          Effect.asVoid,
+          Effect.mapError(unreachable("OpenCode's service didn't answer")),
+        );
+
+      const patchEmpty = (
+        client: HttpClient.HttpClient,
+        url: string,
+        body: Schema.JsonObject,
+      ) =>
+        HttpClientRequest.patch(url).pipe(
+          HttpClientRequest.bodyJsonUnsafe(body),
+          client.execute,
+          Effect.asVoid,
+          Effect.mapError(unreachable("OpenCode's service didn't answer")),
+        );
+
+      /** Known OpenCode projects on this machine, excluding temporary folders and worktrees. */
+      const listProjects = Effect.fnUntraced(function* (
         client: HttpClient.HttpClient,
       ) {
+        const raw = yield* getJson(client, ProjectList, "/api/project").pipe(
+          Effect.orElseSucceed(() => []),
+        );
+
+        const cleanHome = home.replace(/\/+$/, "");
+
+        return raw
+          .flatMap((item) => Option.toArray(decodeProjectEntry(item)))
+          .filter(
+            (entry) =>
+              !entry.canonical.includes("/.herdr/worktrees/") &&
+              entry.canonical !== "/tmp" &&
+              !entry.canonical.startsWith("/tmp/") &&
+              entry.canonical.replace(/\/+$/, "") !== cleanHome,
+          )
+          .toSorted((a, b) => (b.time?.active ?? 0) - (a.time?.active ?? 0));
+      });
+
+      /** Top-level sessions (active, or also archived when `includeArchived` is true). */
+      const listTopSessions = Effect.fnUntraced(function* (
+        client: HttpClient.HttpClient,
+        filter: {
+          readonly project?: string;
+          readonly includeArchived?: boolean;
+          readonly search?: string;
+        } = {},
+      ) {
+        const params: Array<readonly [string, string]> = [
+          ["limit", "60"],
+          ["order", "desc"],
+          ["parentID", "null"],
+        ];
+
+        if (filter.includeArchived !== true) params.push(["archived", "false"]);
+
+        if (filter.project !== undefined && filter.project.trim() !== "")
+          params.push(["project", filter.project.trim()]);
+
+        if (filter.search !== undefined && filter.search.trim() !== "")
+          params.push(["search", filter.search.trim()]);
+
+        const found: Schema.Schema.Type<typeof SessionPage> = yield* getJson(
+          client,
+          SessionPage,
+          "/api/session",
+          params,
+        );
+
+        return found.data
+          .filter(
+            (item) => item.parentID === undefined || item.parentID === null,
+          )
+          .toSorted(
+            (a, b) =>
+              Number(b.agent === agent && b.time?.archived === undefined) -
+                Number(a.agent === agent && a.time?.archived === undefined) ||
+              (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
+          );
+      });
+
+      /** Find the newest unarchived top-level coordinator session across pages. */
+      const findCoordinator = Effect.fnUntraced(function* (
+        client: HttpClient.HttpClient,
+        firstPage?: ReadonlyArray<SessionInfo>,
+      ) {
+        const fromFirst = firstPage?.find((item) => item.agent === agent);
+
+        if (fromFirst !== undefined) return Option.some(fromFirst);
+
         let cursor: string | undefined;
 
         for (let page = 0; page < sessionPages; page++) {
@@ -463,9 +1147,10 @@ export class Chat extends Context.Service<
 
           const ours = found.data
             .filter(
-              (session) =>
-                session.agent === agent &&
-                (session.parentID === undefined || session.parentID === null),
+              (item) =>
+                item.agent === agent &&
+                (item.parentID === undefined || item.parentID === null) &&
+                item.time?.archived === undefined,
             )
             .toSorted(
               (a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
@@ -481,26 +1166,125 @@ export class Chat extends Context.Service<
         return Option.none<SessionInfo>();
       });
 
-      /** The agent's session, the named one or the newest, as it is now. */
-      const session = Effect.fnUntraced(function* (
+      /** Resolve a requested session ID, env-named session, or the default coordinator session. */
+      const resolveTarget = Effect.fnUntraced(function* (
         client: HttpClient.HttpClient,
+        requested: string | undefined,
+        existing?: ReadonlyArray<SessionInfo>,
       ) {
-        const found = Option.isSome(named)
-          ? Option.some(
-              (yield* getJson(
-                client,
-                OneSession,
-                `/api/session/${encodeURIComponent(named.value)}`,
-              )).data,
-            )
-          : yield* newest(client);
+        const explicit =
+          requested !== undefined && requested.trim() !== ""
+            ? requested.trim()
+            : Option.getOrUndefined(named);
+
+        if (explicit !== undefined) {
+          const fromList = existing?.find((item) => item.id === explicit);
+
+          if (fromList !== undefined) {
+            yield* Ref.set(current, Option.some(fromList.id));
+
+            return Option.some(fromList);
+          }
+
+          const fetched = yield* getJson(
+            client,
+            OneSession,
+            `/api/session/${encodeURIComponent(explicit)}`,
+          ).pipe(
+            Effect.map(({ data }) => Option.some(data)),
+            Effect.orElseSucceed(() => Option.none<SessionInfo>()),
+          );
+
+          if (Option.isSome(fetched)) {
+            yield* Ref.set(current, Option.some(fetched.value.id));
+
+            return fetched;
+          }
+        }
+
+        const coordinator = yield* findCoordinator(client, existing);
 
         yield* Ref.set(
           current,
-          Option.map(found, (each) => each.id),
+          Option.map(coordinator, (each) => each.id),
         );
 
-        return found;
+        return coordinator;
+      });
+
+      /** Match a repository slug (`owner/name`) to a known OpenCode project checkout directory. */
+      const resolveDirectory = Effect.fnUntraced(function* (
+        client: HttpClient.HttpClient,
+        input: Api.ChatSessionCreate,
+      ) {
+        const explicit = input.directory?.trim() ?? "";
+
+        if (explicit !== "") return explicit;
+
+        const repo = input.repo?.trim() ?? "";
+
+        if (repo !== "") {
+          const shortName = (repo.split("/")[1] ?? repo).toLowerCase();
+          const fullSuffix = `/${repo.toLowerCase()}`;
+          const shortSuffix = `/${shortName}`;
+
+          const projects = yield* getJson(
+            client,
+            ProjectList,
+            "/api/project",
+          ).pipe(
+            Effect.map((items) =>
+              items
+                .flatMap((raw) => Option.toArray(decodeProjectEntry(raw)))
+                .filter(
+                  (entry) =>
+                    !entry.canonical.includes("/.herdr/worktrees/") &&
+                    !entry.canonical.startsWith("/tmp/"),
+                )
+                .toSorted(
+                  (a, b) => (b.time?.active ?? 0) - (a.time?.active ?? 0),
+                ),
+            ),
+            Effect.orElseSucceed(() => []),
+          );
+
+          const matched =
+            projects.find((entry) =>
+              entry.canonical.toLowerCase().endsWith(fullSuffix),
+            ) ??
+            projects.find(
+              (entry) =>
+                entry.vcs === "git" &&
+                entry.canonical.toLowerCase().endsWith(shortSuffix),
+            ) ??
+            projects.find((entry) =>
+              entry.canonical.toLowerCase().endsWith(shortSuffix),
+            );
+
+          if (matched !== undefined) return matched.canonical;
+        }
+
+        return home;
+      });
+
+      /** Find or create a coordinator session, returning its ID. */
+      const ensureSession = Effect.fnUntraced(function* (
+        client: HttpClient.HttpClient,
+        requested: string | undefined,
+      ) {
+        const found = yield* resolveTarget(client, requested);
+
+        if (Option.isSome(found)) return found.value.id;
+
+        const created = (yield* postJson(client, OneSession, "/api/session", {
+          title: "Coordinator",
+          agent,
+          ...(home !== "" && { location: { directory: home } }),
+        })).data;
+
+        yield* Ref.set(current, Option.some(created.id));
+
+        return created.id;
       });
 
       const messages = Effect.fnUntraced(function* (
@@ -544,115 +1328,345 @@ export class Chat extends Context.Service<
         );
       });
 
-      const get = Effect.gen(function* () {
+      const get = Effect.fn("Chat.get")(function* (requested?: string) {
         const client = yield* service;
-        const found = yield* session(client);
+
+        const [listed, active, rawProjects] = yield* Effect.all(
+          [
+            listTopSessions(client),
+            getJson(client, Active, "/api/session/active"),
+            listProjects(client),
+          ],
+          { concurrency: 3 },
+        );
+
+        const projects: ReadonlyArray<Api.ChatProject> = rawProjects.map(
+          (entry) => ({
+            id: entry.id,
+            name: projectLabelOf(entry.canonical, home) ?? entry.canonical,
+            directory: entry.canonical,
+          }),
+        );
+
+        const found = yield* resolveTarget(client, requested, listed);
+
+        const summaries = listed.map((item) =>
+          sessionSummaryOf(item, active.data, home),
+        );
 
         if (Option.isNone(found))
-          return { session: null, working: false, messages: [] };
+          return {
+            session: null,
+            working: false,
+            messages: [],
+            sessions: summaries,
+            projects,
+          };
 
-        const { id, title } = found.value;
+        const info = found.value;
+        const latest = yield* messages(client, info.id);
+        const directory = info.location?.directory ?? null;
 
-        const [active, latest] = yield* Effect.all(
+        const sessions = summaries.some((each) => each.id === info.id)
+          ? summaries
+          : [sessionSummaryOf(info, active.data, home), ...summaries];
+
+        return {
+          session: {
+            id: info.id,
+            title: sessionDisplayTitle(info, home),
+            agent: info.agent ?? null,
+            directory,
+            projectID: info.projectID ?? null,
+            project: projectLabelOf(directory, home),
+            archived: info.time?.archived !== undefined,
+            isCoordinator: info.agent === agent,
+            ...(info.model !== undefined && { model: info.model }),
+          },
+          working: Object.hasOwn(active.data, info.id),
+          messages: latest,
+          sessions,
+          projects,
+        };
+      });
+
+      const listSessions = Effect.fn("Chat.listSessions")(function* (filter: {
+        readonly project?: string;
+        readonly includeArchived?: boolean;
+        readonly search?: string;
+      }) {
+        const client = yield* service;
+
+        const [listed, active] = yield* Effect.all(
           [
+            listTopSessions(client, filter),
             getJson(client, Active, "/api/session/active"),
-            messages(client, id),
           ],
           { concurrency: 2 },
         );
 
-        return {
-          session: { id, title: title ?? "General agent" },
-          working: Object.hasOwn(active.data, id),
-          messages: latest,
-        };
-      }).pipe(Effect.withSpan("Chat.get"));
+        return listed.map((item) => sessionSummaryOf(item, active.data, home));
+      });
 
-      const send = Effect.fn("Chat.send")(function* (text: string) {
+      const createSession = Effect.fn("Chat.createSession")(function* (
+        input: Api.ChatSessionCreate,
+      ) {
         const client = yield* service;
-        const found = yield* session(client);
 
-        const id = Option.isSome(found)
-          ? found.value.id
-          : (yield* postJson(client, OneSession, "/api/session", {
-              title: "General agent",
-              agent,
-              ...(home !== "" && { location: { directory: home } }),
-            })).data.id;
+        const [existing, directory] = yield* Effect.all(
+          [listTopSessions(client), resolveDirectory(client, input)],
+          { concurrency: 2 },
+        );
 
-        yield* Ref.set(current, Option.some(id));
+        const repoShort =
+          input.repo !== undefined && input.repo.trim() !== ""
+            ? (input.repo.trim().split("/")[1] ?? input.repo.trim())
+            : null;
+
+        const project = repoShort ?? projectLabelOf(directory, home);
+        const explicitAgent = input.agent?.trim() ?? "";
+
+        const sessionAgent =
+          explicitAgent !== ""
+            ? explicitAgent
+            : project !== null
+              ? "build"
+              : agent;
+
+        const customTitle = input.title?.trim() ?? "";
+
+        const title =
+          customTitle !== ""
+            ? customTitle
+            : standardSessionTitle(
+                project,
+                existing.map((item) => sessionDisplayTitle(item, home)),
+                sessionAgent,
+              );
+
+        const created = (yield* postJson(client, OneSession, "/api/session", {
+          title,
+          agent: sessionAgent,
+          ...(directory !== "" && { location: { directory } }),
+        })).data;
+
+        yield* Ref.set(current, Option.some(created.id));
+
+        return sessionSummaryOf(created, {}, home);
+      });
+
+      const renameSession = Effect.fn("Chat.renameSession")(function* (
+        id: string,
+        title: string,
+      ) {
+        const client = yield* service;
+
+        yield* patchEmpty(client, `/api/session/${encodeURIComponent(id)}`, {
+          title: title.trim(),
+        });
+      });
+
+      const archiveSession = Effect.fn("Chat.archiveSession")(function* (
+        id: string,
+      ) {
+        const client = yield* service;
+
+        yield* patchEmpty(client, `/api/session/${encodeURIComponent(id)}`, {
+          archived: true,
+        });
+      });
+
+      const models = Effect.gen(function* () {
+        const client = yield* service;
+        const list = yield* getJson(client, ModelList, "/api/model");
+
+        return list.data
+          .flatMap((raw) => Option.toArray(decodeModelEntry(raw)))
+          .filter(
+            (entry) => entry.enabled !== false && entry.status !== "deprecated",
+          )
+          .map((entry): Api.ChatModelInfo => ({
+            providerID: entry.providerID,
+            id: entry.id,
+            name: entry.name,
+            variants: (entry.variants ?? []).map((variant) => variant.id),
+          }));
+      }).pipe(Effect.withSpan("Chat.models"));
+
+      const send = Effect.fn("Chat.send")(function* (input: Api.ChatSendInput) {
+        const client = yield* service;
+        const id = yield* ensureSession(client, input.session);
+
+        const files = input.files?.map((file) => ({
+          uri: file.uri,
+          source: { type: "inline" as const },
+          ...(file.name !== undefined && { name: file.name }),
+          ...(file.description !== undefined && {
+            description: file.description,
+          }),
+        }));
 
         yield* postJson(
           client,
           Schema.Unknown,
           `/api/session/${encodeURIComponent(id)}/prompt`,
-          { text },
+          {
+            text: input.text,
+            ...(files !== undefined && files.length > 0 && { files }),
+            ...(input.delivery !== undefined && { delivery: input.delivery }),
+          },
         );
       });
 
-      const stop = Effect.gen(function* () {
+      const setModel = Effect.fn("Chat.setModel")(function* (
+        model: Api.ChatModelRef,
+        requested?: string,
+      ) {
         const client = yield* service;
-        const found = yield* session(client);
+        const id = yield* ensureSession(client, requested);
+
+        yield* postEmpty(
+          client,
+          `/api/session/${encodeURIComponent(id)}/model`,
+          { model },
+        );
+      });
+
+      const compact = Effect.fn("Chat.compact")(function* (requested?: string) {
+        const client = yield* service;
+        const found = yield* resolveTarget(client, requested);
 
         if (Option.isNone(found)) return;
 
-        yield* postJson(
+        yield* postEmpty(
           client,
-          Schema.Unknown,
+          `/api/session/${encodeURIComponent(found.value.id)}/compact`,
+          {},
+        );
+      });
+
+      const stop = Effect.fn("Chat.stop")(function* (requested?: string) {
+        const client = yield* service;
+        const found = yield* resolveTarget(client, requested);
+
+        if (Option.isNone(found)) return;
+
+        yield* postEmpty(
+          client,
           `/api/session/${encodeURIComponent(found.value.id)}/interrupt`,
           {},
         );
-      }).pipe(Effect.withSpan("Chat.stop"));
+      });
 
-      /** One connection to the service's events, ending when it drops. */
-      const connection = Stream.unwrap(
-        Effect.gen(function* () {
+      const resolveSessions = Effect.fn("Chat.resolveSessions")(function* (
+        ids: ReadonlyArray<string>,
+      ) {
+        const unique = [...new Set(ids.filter((id) => id.trim() !== ""))];
+
+        if (unique.length === 0) return [];
+
+        return yield* Effect.gen(function* () {
           const client = yield* service;
 
-          if (Option.isNone(yield* Ref.get(current))) yield* session(client);
+          const active = yield* getJson(
+            client,
+            Active,
+            "/api/session/active",
+          ).pipe(Effect.orElseSucceed(() => ({ data: {} })));
 
-          const response = yield* client
-            .get("/api/event", {
-              urlParams: followed.map((type) => ["types", type] as const),
-            })
-            .pipe(Effect.mapError(unreachable("OpenCode's events stopped")));
+          const fetched = yield* Effect.forEach(
+            unique,
+            (id) =>
+              getJson(
+                client,
+                OneSession,
+                `/api/session/${encodeURIComponent(id)}`,
+              ).pipe(
+                Effect.map(({ data }) =>
+                  Option.some(resolvedSession(data, active.data)),
+                ),
+                Effect.orElseSucceed(() => Option.none<Api.TaskSession>()),
+              ),
+            { concurrency: 8 },
+          );
 
-          return response.stream.pipe(
-            Stream.decodeText(),
-            Stream.pipeThroughChannel(Sse.decode()),
-            Stream.filterMapEffect((event) =>
-              Ref.get(current).pipe(
-                Effect.map((session) =>
-                  Option.match(
-                    Option.flatMap(decodeIncoming(event.data), (incoming) =>
-                      frameOf(incoming, session),
+          return fetched.flatMap(Option.toArray);
+        }).pipe(Effect.orElseSucceed((): ReadonlyArray<Api.TaskSession> => []));
+      });
+
+      /** One connection to the service's events for `requested` (or the current session). */
+      const connectionFor = (requested: string | undefined) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const client = yield* service;
+
+            const pinned =
+              requested !== undefined && requested.trim() !== ""
+                ? Option.some(requested.trim())
+                : Option.none<string>();
+
+            if (Option.isNone(pinned) && Option.isNone(yield* Ref.get(current)))
+              yield* resolveTarget(client, undefined);
+
+            const response = yield* client
+              .get("/api/event", {
+                urlParams: followed.map((type) => ["types", type] as const),
+              })
+              .pipe(Effect.mapError(unreachable("OpenCode's events stopped")));
+
+            return response.stream.pipe(
+              Stream.decodeText(),
+              Stream.pipeThroughChannel(Sse.decode()),
+              Stream.filterMapEffect((event) =>
+                (Option.isSome(pinned)
+                  ? Effect.succeed(pinned)
+                  : Ref.get(current)
+                ).pipe(
+                  Effect.map((session) =>
+                    Option.match(
+                      Option.flatMap(decodeIncoming(event.data), (incoming) =>
+                        frameOf(incoming, session),
+                      ),
+                      {
+                        onNone: () => Result.failVoid,
+                        onSome: Result.succeed,
+                      },
                     ),
-                    {
-                      onNone: () => Result.failVoid,
-                      onSome: Result.succeed,
-                    },
                   ),
                 ),
               ),
-            ),
-          );
-        }),
-      ).pipe(
-        Stream.catchCause((cause) =>
-          Stream.fromEffect(
-            Effect.logDebug("The chat's events from OpenCode stopped", cause),
-          ).pipe(Stream.drain),
-        ),
-      );
+            );
+          }),
+        ).pipe(
+          Stream.catchCause((cause) =>
+            Stream.fromEffect(
+              Effect.logDebug("The chat's events from OpenCode stopped", cause),
+            ).pipe(Stream.drain),
+          ),
+        );
 
-      const events = connection.pipe(
-        Stream.concat(
-          Stream.fromEffect(Effect.sleep("3 seconds")).pipe(Stream.drain),
-        ),
-        Stream.repeat(Schedule.forever),
-      );
+      const events = (requested?: string) =>
+        connectionFor(requested).pipe(
+          Stream.concat(
+            Stream.fromEffect(Effect.sleep("3 seconds")).pipe(Stream.drain),
+          ),
+          Stream.repeat(Schedule.forever),
+        );
 
-      return Chat.of({ get, send, stop, events });
+      return Chat.of({
+        get,
+        listSessions,
+        createSession,
+        renameSession,
+        archiveSession,
+        models,
+        send,
+        setModel,
+        compact,
+        stop,
+        resolveSessions,
+        events,
+      });
     }),
   ).pipe(Layer.provide(FetchHttpClient.layer));
 }

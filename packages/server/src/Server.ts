@@ -3373,9 +3373,23 @@ const TasksHandlers = HttpApiBuilder.group(
   "tasks",
   Effect.fn(function* (handlers) {
     const store = yield* Store;
+    const chat = yield* Chat;
 
     return handlers.handleAll({
       list: ({ query }) => store.tasks(query.all === "true").pipe(Effect.orDie),
+      sessions: () =>
+        store.tasks(true).pipe(
+          Effect.orDie,
+          Effect.flatMap((list) =>
+            chat.resolveSessions(
+              list.flatMap((task) =>
+                task.links
+                  .filter((link) => link.kind === "session")
+                  .map((link) => link.ref),
+              ),
+            ),
+          ),
+        ),
       get: ({ params }) =>
         store.task(params.id).pipe(Effect.catchTag("StoreError", Effect.die)),
       add: ({ payload }) => store.addTask(payload).pipe(Effect.orDie),
@@ -3407,10 +3421,23 @@ const ChatHandlers = HttpApiBuilder.group(
     const chat = yield* Chat;
 
     return handlers.handleAll({
-      get: () => chat.get,
-      send: ({ payload }) => chat.send(payload.text),
-      stop: () => chat.stop,
-      events: () => Effect.succeed(chat.events),
+      get: ({ query }) => chat.get(query.session),
+      sessions: ({ query }) =>
+        chat.listSessions({
+          ...(query.project !== undefined && { project: query.project }),
+          ...(query.archived === "true" && { includeArchived: true }),
+          ...(query.search !== undefined && { search: query.search }),
+        }),
+      createSession: ({ payload }) => chat.createSession(payload),
+      renameSession: ({ params, payload }) =>
+        chat.renameSession(params.id, payload.title),
+      archiveSession: ({ params }) => chat.archiveSession(params.id),
+      models: () => chat.models,
+      send: ({ payload }) => chat.send(payload),
+      setModel: ({ payload }) => chat.setModel(payload.model, payload.session),
+      compact: ({ payload }) => chat.compact(payload.session),
+      stop: ({ payload }) => chat.stop(payload.session),
+      events: ({ query }) => Effect.succeed(chat.events(query.session)),
     });
   }),
 );

@@ -2616,6 +2616,36 @@ export const TaskEdit = Schema.Struct({
 
 export interface TaskEdit extends Schema.Schema.Type<typeof TaskEdit> {}
 
+export const TaskSessionState = Schema.Literals([
+  "running",
+  "succeeded",
+  "failed",
+  "interrupted",
+  "idle",
+  "archived",
+]);
+
+export type TaskSessionState = Schema.Schema.Type<typeof TaskSessionState>;
+
+/**
+ * A linked OpenCode session resolved from OpenCode's background service on
+ * the server's machine, so tasks show each worker's title, model and live
+ * state instead of a bare `ses_` ID.
+ */
+export const TaskSession = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  agent: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  parentID: Schema.NullOr(Schema.String),
+  state: TaskSessionState,
+  startedAt: Schema.Number,
+  endedAt: Schema.NullOr(Schema.Number),
+  updatedAt: Schema.Number,
+});
+
+export interface TaskSession extends Schema.Schema.Type<typeof TaskSession> {}
+
 export class TasksGroup extends HttpApiGroup.make("tasks")
   .add(
     /**
@@ -2625,6 +2655,13 @@ export class TasksGroup extends HttpApiGroup.make("tasks")
     HttpApiEndpoint.get("list", "/", {
       query: { all: Schema.optional(Schema.Literals(["true", "false"])) },
       success: Schema.Array(Task),
+    }),
+    /**
+     * Every OpenCode session linked to a task, resolved from OpenCode's
+     * service on the server's machine. Empty when OpenCode isn't running here.
+     */
+    HttpApiEndpoint.get("sessions", "/sessions", {
+      success: Schema.Array(TaskSession),
     }),
     HttpApiEndpoint.get("get", "/:id", {
       params: { id: Schema.String },
@@ -2682,31 +2719,185 @@ export class TasksGroup extends HttpApiGroup.make("tasks")
     }),
   ) {}
 
+/** A model and optional reasoning variant selected on the chat session. */
+export const ChatModelRef = Schema.Struct({
+  providerID: Schema.String,
+  id: Schema.String,
+  variant: Schema.optionalKey(Schema.String),
+});
+
+export interface ChatModelRef extends Schema.Schema.Type<typeof ChatModelRef> {}
+
+/** An available chat model from OpenCode's service, with its variants. */
+export const ChatModelInfo = Schema.Struct({
+  providerID: Schema.String,
+  id: Schema.String,
+  name: Schema.String,
+  variants: Schema.Array(Schema.String),
+});
+
+export interface ChatModelInfo extends Schema.Schema.Type<
+  typeof ChatModelInfo
+> {}
+
+/** A file attached to a user message, with an inline data URL for images and small files. */
+export const ChatAttachment = Schema.Struct({
+  name: Schema.optionalKey(Schema.String),
+  mime: Schema.String,
+  dataUrl: Schema.optionalKey(Schema.String),
+});
+
+export interface ChatAttachment extends Schema.Schema.Type<
+  typeof ChatAttachment
+> {}
+
+/** A file sent with a chat message: a `data:` URL (or `file:`/`media:` URI), up to 20 MB. */
+export const ChatAttachmentInput = Schema.Struct({
+  uri: Schema.String.check(Schema.isMinLength(1)),
+  name: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+});
+
+export interface ChatAttachmentInput extends Schema.Schema.Type<
+  typeof ChatAttachmentInput
+> {}
+
+/** Whether a message sent while working steers the next model call or queues behind it. */
+export const ChatDelivery = Schema.Literals(["steer", "queue"]);
+
+export type ChatDelivery = Schema.Schema.Type<typeof ChatDelivery>;
+
+export const ChatTextPart = Schema.Struct({
+  kind: Schema.Literal("text"),
+  id: Schema.String,
+  text: Schema.String,
+});
+
+export interface ChatTextPart extends Schema.Schema.Type<typeof ChatTextPart> {}
+
+export const ChatReasoningPart = Schema.Struct({
+  kind: Schema.Literal("reasoning"),
+  id: Schema.String,
+  text: Schema.String,
+  startedAt: Schema.optionalKey(Schema.Number),
+  completedAt: Schema.optionalKey(Schema.Number),
+});
+
+export interface ChatReasoningPart extends Schema.Schema.Type<
+  typeof ChatReasoningPart
+> {}
+
+export const ChatToolStatus = Schema.Literals([
+  "streaming",
+  "running",
+  "completed",
+  "error",
+]);
+
+export type ChatToolStatus = Schema.Schema.Type<typeof ChatToolStatus>;
+
+export const ChatToolPart = Schema.Struct({
+  kind: Schema.Literal("tool"),
+  id: Schema.String,
+  name: Schema.String,
+  status: ChatToolStatus,
+  summary: Schema.NullOr(Schema.String),
+  input: Schema.optionalKey(Schema.String),
+  output: Schema.optionalKey(Schema.String),
+  error: Schema.optionalKey(Schema.String),
+  startedAt: Schema.Number,
+  completedAt: Schema.optionalKey(Schema.Number),
+});
+
+export interface ChatToolPart extends Schema.Schema.Type<typeof ChatToolPart> {}
+
+export const ChatPart = Schema.Union([
+  ChatTextPart,
+  ChatReasoningPart,
+  ChatToolPart,
+]);
+
+export type ChatPart = Schema.Schema.Type<typeof ChatPart>;
+
 /**
- * One message in the chat with the general agent. An assistant message is a
- * whole turn: its text parts joined, with the tools it used as short lines.
+ * One turn in the chat with the general agent. A user turn holds its text
+ * part and any attached files; an assistant turn holds structured text,
+ * reasoning and tool parts in order.
  */
 export const ChatMessage = Schema.Struct({
   id: Schema.String,
   role: Schema.Literals(["user", "assistant"]),
-  text: Schema.String,
+  parts: Schema.Array(ChatPart),
+  files: Schema.optionalKey(Schema.Array(ChatAttachment)),
   /** When it was sent, in milliseconds. */
   time: Schema.Number,
 });
 
 export interface ChatMessage extends Schema.Schema.Type<typeof ChatMessage> {}
 
+/** A known OpenCode project on the server's machine, for session filtering and launching. */
+export const ChatProject = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  directory: Schema.String,
+});
+
+export interface ChatProject extends Schema.Schema.Type<typeof ChatProject> {}
+
+/** One top-level OpenCode session (active or former), for the session switcher. */
+export const ChatSessionSummary = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  agent: Schema.NullOr(Schema.String),
+  directory: Schema.NullOr(Schema.String),
+  projectID: Schema.NullOr(Schema.String),
+  /** Short project or folder label, or null for a general session in home. */
+  project: Schema.NullOr(Schema.String),
+  working: Schema.Boolean,
+  archived: Schema.Boolean,
+  isCoordinator: Schema.Boolean,
+  updatedAt: Schema.Number,
+});
+
+export interface ChatSessionSummary extends Schema.Schema.Type<
+  typeof ChatSessionSummary
+> {}
+
+/** Parameters for starting a new self-contained project session or coordinator session. */
+export const ChatSessionCreate = Schema.Struct({
+  title: Schema.optionalKey(Schema.String),
+  directory: Schema.optionalKey(Schema.String),
+  repo: Schema.optionalKey(Schema.String),
+  agent: Schema.optionalKey(Schema.String),
+});
+
+export interface ChatSessionCreate extends Schema.Schema.Type<
+  typeof ChatSessionCreate
+> {}
+
 /**
- * The chat with the general agent: its OpenCode session, or null before the
- * first message starts one, whether it's working, and the latest messages,
- * oldest first.
+ * The chat view: the active OpenCode session, or null before the first
+ * message starts one, whether it's working, the latest messages oldest first,
+ * open top-level sessions and known OpenCode projects on this machine.
  */
 export const Chat = Schema.Struct({
   session: Schema.NullOr(
-    Schema.Struct({ id: Schema.String, title: Schema.String }),
+    Schema.Struct({
+      id: Schema.String,
+      title: Schema.String,
+      agent: Schema.NullOr(Schema.String),
+      directory: Schema.NullOr(Schema.String),
+      projectID: Schema.NullOr(Schema.String),
+      project: Schema.NullOr(Schema.String),
+      archived: Schema.Boolean,
+      isCoordinator: Schema.Boolean,
+      model: Schema.optionalKey(ChatModelRef),
+    }),
   ),
   working: Schema.Boolean,
   messages: Schema.Array(ChatMessage),
+  sessions: Schema.Array(ChatSessionSummary),
+  projects: Schema.Array(ChatProject),
 });
 
 export interface Chat extends Schema.Schema.Type<typeof Chat> {}
@@ -2722,7 +2913,28 @@ export const ChatEnded = Schema.TaggedStruct("Ended", {
   part: Schema.Number,
 });
 
-export const ChatTool = Schema.TaggedStruct("Tool", { name: Schema.String });
+export const ChatReasoningDelta = Schema.TaggedStruct("ReasoningDelta", {
+  message: Schema.String,
+  part: Schema.Number,
+  text: Schema.String,
+});
+
+export const ChatReasoningEnded = Schema.TaggedStruct("ReasoningEnded", {
+  message: Schema.String,
+  part: Schema.Number,
+});
+
+export const ChatToolUpdate = Schema.TaggedStruct("ToolUpdate", {
+  message: Schema.String,
+  id: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  status: ChatToolStatus,
+  summary: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  input: Schema.optionalKey(Schema.String),
+  output: Schema.optionalKey(Schema.String),
+  error: Schema.optionalKey(Schema.String),
+  at: Schema.Number,
+});
 
 export const ChatWorking = Schema.TaggedStruct("Working", {
   working: Schema.Boolean,
@@ -2731,41 +2943,109 @@ export const ChatWorking = Schema.TaggedStruct("Working", {
 export const ChatChanged = Schema.TaggedStruct("Changed", {});
 
 /**
- * What happens in the chat as it happens. `Delta` is more of a reply's text
- * part, `Ended` says a part is finished and in the messages, `Tool` names a
- * tool the agent started on, `Working` says it started or stopped, and
- * `Changed` asks for the chat again, such as once a message is delivered or
- * the stream connects.
+ * What happens in the chat as it happens: text deltas and endings, reasoning
+ * deltas and endings, live tool state transitions, working state, and
+ * full-refresh notices when a message is delivered or the stream connects.
  */
 export const ChatEvent = Schema.Union([
   ChatDelta,
   ChatEnded,
-  ChatTool,
+  ChatReasoningDelta,
+  ChatReasoningEnded,
+  ChatToolUpdate,
   ChatWorking,
   ChatChanged,
 ]);
 
 export type ChatEvent = Schema.Schema.Type<typeof ChatEvent>;
 
+export const ChatSendInput = Schema.Struct({
+  session: Schema.optionalKey(Schema.String),
+  text: Schema.String,
+  files: Schema.optionalKey(Schema.Array(ChatAttachmentInput)),
+  delivery: Schema.optionalKey(ChatDelivery),
+}).check(
+  Schema.makeFilter(({ text, files }) =>
+    text.trim().length > 0 || (files !== undefined && files.length > 0)
+      ? undefined
+      : "A message needs text or an attachment",
+  ),
+);
+
+export interface ChatSendInput extends Schema.Schema.Type<
+  typeof ChatSendInput
+> {}
+
 export class ChatGroup extends HttpApiGroup.make("chat")
   .add(
-    /** The general agent's session, whether it's working and its latest messages. */
+    /** The active session, its latest messages, open sessions, and known projects. */
     HttpApiEndpoint.get("get", "/", {
+      query: { session: Schema.optional(Schema.String) },
       success: Chat,
       error: ChatUnavailable,
     }),
-    /**
-     * Send the general agent a message. It returns once the message is
-     * queued; the reply comes through `events`. The first message starts
-     * the agent's session when there's none.
-     */
-    HttpApiEndpoint.post("send", "/messages", {
-      payload: Schema.Struct({ text: Schema.NonEmptyString }),
+    /** List top-level sessions, optionally filtered by project, search text, or including archived ones. */
+    HttpApiEndpoint.get("sessions", "/sessions", {
+      query: {
+        project: Schema.optional(Schema.String),
+        archived: Schema.optional(Schema.Literals(["true", "false"])),
+        search: Schema.optional(Schema.String),
+      },
+      success: Schema.Array(ChatSessionSummary),
+      error: ChatUnavailable,
+    }),
+    /** Start a new general or project-scoped session with a standard title. */
+    HttpApiEndpoint.post("createSession", "/sessions", {
+      payload: ChatSessionCreate,
+      success: ChatSessionSummary,
+      error: ChatUnavailable,
+    }),
+    /** Rename a coordinator session to a standard title. */
+    HttpApiEndpoint.patch("renameSession", "/sessions/:id", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({ title: Schema.NonEmptyString }),
       success: HttpApiSchema.NoContent,
       error: ChatUnavailable,
     }),
-    /** Stop what the general agent is doing. */
+    /** Archive a coordinator session so it leaves the active switcher. */
+    HttpApiEndpoint.delete("archiveSession", "/sessions/:id", {
+      params: { id: Schema.String },
+      success: HttpApiSchema.NoContent,
+      error: ChatUnavailable,
+    }),
+    /** The chat models OpenCode's service offers, with their variants. */
+    HttpApiEndpoint.get("models", "/models", {
+      success: Schema.Array(ChatModelInfo),
+      error: ChatUnavailable,
+    }),
+    /**
+     * Send the general agent a message (with optional file attachments and
+     * steer/queue delivery). Returns once queued; the reply streams through
+     * `events`. The first message starts a session when there's none.
+     */
+    HttpApiEndpoint.post("send", "/messages", {
+      payload: ChatSendInput,
+      success: HttpApiSchema.NoContent,
+      error: ChatUnavailable,
+    }),
+    /** Switch the model and variant the session uses from its next call on. */
+    HttpApiEndpoint.post("setModel", "/model", {
+      payload: Schema.Struct({
+        session: Schema.optionalKey(Schema.String),
+        model: ChatModelRef,
+      }),
+      success: HttpApiSchema.NoContent,
+      error: ChatUnavailable,
+    }),
+    /** Queue a compaction summary of the session's history. */
+    HttpApiEndpoint.post("compact", "/compact", {
+      payload: Schema.Struct({ session: Schema.optionalKey(Schema.String) }),
+      success: HttpApiSchema.NoContent,
+      error: ChatUnavailable,
+    }),
+    /** Stop what the agent is doing in the session. */
     HttpApiEndpoint.post("stop", "/stop", {
+      payload: Schema.Struct({ session: Schema.optionalKey(Schema.String) }),
       success: HttpApiSchema.NoContent,
       error: ChatUnavailable,
     }),
@@ -2774,6 +3054,7 @@ export class ChatGroup extends HttpApiGroup.make("chat")
      * page goes. It reconnects to OpenCode by itself.
      */
     HttpApiEndpoint.get("events", "/events", {
+      query: { session: Schema.optional(Schema.String) },
       success: HttpApiSchema.StreamSse({
         data: ChatEvent,
         keepAlive: "25 seconds",

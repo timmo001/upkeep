@@ -13,6 +13,7 @@ import {
   Match,
   Option,
   Predicate,
+  Queue,
   Schedule,
   Schema,
   Stream,
@@ -91,6 +92,12 @@ const schedulesKey = ["schedules"];
 const shepherdKey = ["shepherd"];
 
 const tasksKey = ["tasks"];
+
+const chatKey = ["chat"];
+
+const inboxPairingsKey = ["inbox-pairings"];
+
+const inboxThreadsKey = ["inbox-threads"];
 
 /** Requests that couldn't be made or understood are defects, as in queries. */
 const asDefects = <A, E, R>(
@@ -409,46 +416,6 @@ export const startAgent = UpkeepApi.runtime.fn(
     ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(runsKey))),
 );
 
-/** Show a run's page, as the app's own links do. */
-const showRun = (run: Domain.Run) =>
-  Effect.sync(() => {
-    history.pushState(
-      null,
-      "",
-      new URL(runHref(run.id), document.baseURI).href,
-    );
-    window.dispatchEvent(new PopStateEvent("popstate"));
-  });
-
-/**
- * Ask for a change across the repositories given: with a worker, an agent
- * you steer opens there in Herdr; without, the change job's agent makes it
- * on any worker. Then show its run.
- */
-export const requestChange = UpkeepApi.runtime.fn(
-  ({
-    worker,
-    repos,
-    prompt,
-  }: {
-    readonly worker: string | null;
-    readonly repos: ReadonlyArray<string>;
-    readonly prompt: string;
-  }) =>
-    UpkeepApi.use((client) =>
-      client.attention.command({
-        payload:
-          worker === null
-            ? { kind: "change", repos, prompt }
-            : { kind: "change-agent", worker, repos, prompt },
-      }),
-    ).pipe(
-      asDefects,
-      Effect.tap(showRun),
-      Effect.ensuring(Reactivity.invalidate(runsKey)),
-    ),
-);
-
 /*
  * The requests below that a button's `ActionTracker` follows are families,
  * one atom for each row the tracker keys them by. Setting a request atom
@@ -713,6 +680,11 @@ export const tasks = Atom.family((all: boolean) =>
   }),
 );
 
+/** Resolved OpenCode sessions linked across tasks, for worker titles and live states. */
+export const taskSessions = UpkeepApi.query("tasks", "sessions", {
+  reactivityKeys: tasksKey,
+});
+
 /** One coordinator task, by its ID, with every link attached to it. */
 export const task = Atom.family((id: string) =>
   UpkeepApi.query("tasks", "get", {
@@ -737,20 +709,45 @@ export const removeTask = UpkeepApi.runtime.fn((id: string) =>
   ),
 );
 
+/** A part still streaming in the current assistant turn before the authoritative reload. */
+export type ChatLivePart =
+  | {
+      readonly kind: "text";
+      readonly key: string;
+      readonly text: string;
+    }
+  | {
+      readonly kind: "reasoning";
+      readonly key: string;
+      readonly text: string;
+      readonly startedAt: number;
+    }
+  | {
+      readonly kind: "tool";
+      readonly id: string;
+      readonly name: string;
+      readonly status: Api.ChatToolStatus;
+      readonly summary: string | null;
+      readonly input?: string;
+      readonly output?: string;
+      readonly error?: string;
+      readonly startedAt: number;
+      readonly completedAt?: number;
+    };
+
 /** The chat with the general agent as the page shows it. */
 export interface ChatView {
   /** The chat as last read, or null while the agent can't be reached. */
   readonly chat: Api.Chat | null;
   /** Why the agent can't be reached, such as OpenCode not running. */
   readonly unavailable: string | null;
-  /** Reply text still arriving, by `message:part`, in the order it began. */
-  readonly streaming: ReadonlyArray<{
-    readonly key: string;
-    readonly text: string;
-  }>;
+  /** Live parts streaming into the active turn before the server history catches up. */
+  readonly liveParts: ReadonlyArray<ChatLivePart>;
   readonly working: boolean;
-  /** The tool the agent last started on while it works. */
-  readonly tool: string | null;
+  /** When the current working stretch began, in milliseconds, for the ticking elapsed timer. */
+  readonly workingSince: number | null;
+  /** The tool currently running or streaming, for the status lane. */
+  readonly activeTool: string | null;
 }
 
 /** What reading the chat fails with, other than the agent being out of reach. */
@@ -758,124 +755,422 @@ type ChatLoadError =
   Api.Unauthorized | HttpClientError.HttpClientError | Schema.SchemaError;
 
 /**
- * The chat, kept up as it happens: read once its events are connected, then
- * each reply's text added as it arrives and the chat read again as each part
- * ends, a message is delivered or the agent stops. A dropped connection is
- * tried again every few seconds, starting afresh.
+ * One session's chat view, keyed by session ID (empty string = default
+ * coordinator session), kept up as it happens: text, reasoning and tool parts
+ * stream live, and any mutation invalidating `chatKey` reloads immediately.
  */
-export const chat = UpkeepApi.runtime.atom(
-  Stream.unwrap(
-    UpkeepApi.use((client) =>
-      Effect.gen(function* () {
-        const load = (before: ChatView | null) =>
-          client.chat.get().pipe(
-            Effect.map((read): ChatView => ({
-              chat: read,
-              unavailable: null,
-              streaming: before?.streaming ?? [],
-              working: read.working,
-              tool: read.working ? (before?.tool ?? null) : null,
-            })),
-            Effect.catchTag("ChatUnavailable", (error) =>
-              Effect.succeed<ChatView>({
-                chat: null,
-                unavailable: error.message,
-                streaming: [],
-                working: false,
-                tool: null,
-              }),
+export const chat = Atom.family((sessionId: string) =>
+  UpkeepApi.runtime.atom(
+    Stream.unwrap(
+      UpkeepApi.use((client) =>
+        Effect.gen(function* () {
+          const reactivity = yield* Reactivity.Reactivity;
+          const query = sessionId === "" ? {} : { session: sessionId };
+
+          const load = (before: ChatView | null) =>
+            client.chat.get({ query }).pipe(
+              Effect.map((read): ChatView => ({
+                chat: read,
+                unavailable: null,
+                liveParts: before?.liveParts ?? [],
+                working: read.working,
+                workingSince: read.working
+                  ? (before?.workingSince ?? Date.now())
+                  : null,
+                activeTool: read.working ? (before?.activeTool ?? null) : null,
+              })),
+              Effect.catchTag("ChatUnavailable", (error) =>
+                Effect.succeed<ChatView>({
+                  chat: null,
+                  unavailable: error.message,
+                  liveParts: [],
+                  working: false,
+                  workingSince: null,
+                  activeTool: null,
+                }),
+              ),
+            );
+
+          // Connected before the first read, so nothing said between is missed
+          const events = yield* client.chat.events({ query });
+          const first = yield* load(null);
+
+          // Local mutations (rename, archive, model switch, new session) trigger an immediate reload
+          const refreshes = Stream.callback<Api.ChatEvent>((queue) =>
+            Effect.acquireRelease(
+              Effect.sync(() =>
+                reactivity.registerUnsafe(chatKey, () => {
+                  Queue.offerUnsafe(queue, Api.ChatChanged.make({}));
+                }),
+              ),
+              (cancel) => Effect.sync(cancel),
             ),
           );
 
-        // Connected before the first read, so nothing said between is missed
-        const events = yield* client.chat.events();
-        const first = yield* load(null);
+          const upsertText = (
+            parts: ReadonlyArray<ChatLivePart>,
+            key: string,
+            delta: string,
+          ): ReadonlyArray<ChatLivePart> => {
+            const found = parts.some(
+              (part) => part.kind === "text" && part.key === key,
+            );
 
-        return events.pipe(
-          Stream.scanEffect(
-            () => first,
-            (view, event): Effect.Effect<ChatView, ChatLoadError> =>
-              Match.value(event).pipe(
-                Match.tagsExhaustive({
-                  Delta: ({ message, part, text }) => {
-                    const key = `${message}:${part}`;
+            return found
+              ? parts.map((part) =>
+                  part.kind === "text" && part.key === key
+                    ? { ...part, text: part.text + delta }
+                    : part,
+                )
+              : [...parts, { kind: "text", key, text: delta }];
+          };
 
-                    const known = view.streaming.some(
-                      (each) => each.key === key,
-                    );
+          const upsertReasoning = (
+            parts: ReadonlyArray<ChatLivePart>,
+            key: string,
+            delta: string,
+          ): ReadonlyArray<ChatLivePart> => {
+            const found = parts.some(
+              (part) => part.kind === "reasoning" && part.key === key,
+            );
 
-                    return Effect.succeed<ChatView>({
-                      ...view,
-                      working: true,
-                      streaming: known
-                        ? view.streaming.map((each) =>
-                            each.key === key
-                              ? { key, text: each.text + text }
-                              : each,
-                          )
-                        : [...view.streaming, { key, text }],
-                    });
+            return found
+              ? parts.map((part) =>
+                  part.kind === "reasoning" && part.key === key
+                    ? { ...part, text: part.text + delta }
+                    : part,
+                )
+              : [
+                  ...parts,
+                  {
+                    kind: "reasoning",
+                    key,
+                    text: delta,
+                    startedAt: Date.now(),
                   },
-                  Ended: ({ message, part }) => {
-                    const key = `${message}:${part}`;
+                ];
+          };
 
-                    return load(view).pipe(
-                      Effect.map((read): ChatView => ({
-                        ...read,
+          const upsertTool = (
+            parts: ReadonlyArray<ChatLivePart>,
+            update: typeof Api.ChatToolUpdate.Type,
+          ): ReadonlyArray<ChatLivePart> => {
+            const existing = parts.find(
+              (part) => part.kind === "tool" && part.id === update.id,
+            );
+
+            const finished =
+              update.status === "completed" || update.status === "error";
+
+            if (existing?.kind === "tool") {
+              const nextInput = update.input ?? existing.input;
+              const nextOutput = update.output ?? existing.output;
+              const nextError = update.error ?? existing.error;
+
+              const nextCompleted = finished ? update.at : existing.completedAt;
+
+              return parts.map((part) =>
+                part.kind === "tool" && part.id === update.id
+                  ? {
+                      kind: "tool",
+                      id: part.id,
+                      name: update.name ?? part.name,
+                      status: update.status,
+                      summary:
+                        update.summary !== undefined
+                          ? update.summary
+                          : part.summary,
+                      ...(nextInput !== undefined && { input: nextInput }),
+                      ...(nextOutput !== undefined && { output: nextOutput }),
+                      ...(nextError !== undefined && { error: nextError }),
+                      startedAt: part.startedAt,
+                      ...(nextCompleted !== undefined && {
+                        completedAt: nextCompleted,
+                      }),
+                    }
+                  : part,
+              );
+            }
+
+            return [
+              ...parts,
+              {
+                kind: "tool",
+                id: update.id,
+                name: update.name ?? "tool",
+                status: update.status,
+                summary: update.summary ?? null,
+                ...(update.input !== undefined && { input: update.input }),
+                ...(update.output !== undefined && { output: update.output }),
+                ...(update.error !== undefined && { error: update.error }),
+                startedAt: update.at,
+                ...(finished && { completedAt: update.at }),
+              },
+            ];
+          };
+
+          return Stream.merge(events, refreshes).pipe(
+            Stream.scanEffect(
+              () => first,
+              (view, event): Effect.Effect<ChatView, ChatLoadError> =>
+                Match.value(event).pipe(
+                  Match.tagsExhaustive({
+                    Delta: ({ message, part, text }) =>
+                      Effect.succeed<ChatView>({
+                        ...view,
                         working: true,
-                        streaming: read.streaming.filter(
-                          (each) => each.key !== key,
+                        workingSince: view.workingSince ?? Date.now(),
+                        liveParts: upsertText(
+                          view.liveParts,
+                          `${message}:text:${part}`,
+                          text,
                         ),
-                      })),
-                    );
-                  },
-                  Tool: ({ name }) =>
-                    Effect.succeed<ChatView>({
-                      ...view,
-                      working: true,
-                      tool: name,
-                    }),
-                  Working: ({ working }) =>
-                    working
-                      ? Effect.succeed<ChatView>({ ...view, working: true })
-                      : load(view).pipe(
-                          Effect.map((read): ChatView => ({
-                            ...read,
-                            streaming: [],
-                            tool: null,
-                          })),
+                      }),
+                    Ended: ({ message, part }) => {
+                      const key = `${message}:text:${part}`;
+
+                      return load(view).pipe(
+                        Effect.map((read): ChatView => ({
+                          ...read,
+                          working: true,
+                          liveParts: read.liveParts.filter(
+                            (each) =>
+                              !(each.kind === "text" && each.key === key),
+                          ),
+                        })),
+                      );
+                    },
+                    ReasoningDelta: ({ message, part, text }) =>
+                      Effect.succeed<ChatView>({
+                        ...view,
+                        working: true,
+                        workingSince: view.workingSince ?? Date.now(),
+                        liveParts: upsertReasoning(
+                          view.liveParts,
+                          `${message}:reasoning:${part}`,
+                          text,
                         ),
-                  Changed: () => load(view),
-                }),
-              ),
-          ),
-        );
-      }),
+                      }),
+                    ReasoningEnded: ({ message, part }) => {
+                      const key = `${message}:reasoning:${part}`;
+
+                      return load(view).pipe(
+                        Effect.map((read): ChatView => ({
+                          ...read,
+                          working: true,
+                          liveParts: read.liveParts.filter(
+                            (each) =>
+                              !(each.kind === "reasoning" && each.key === key),
+                          ),
+                        })),
+                      );
+                    },
+                    ToolUpdate: (update) => {
+                      const nextParts = upsertTool(view.liveParts, update);
+
+                      const runningTool = nextParts.findLast(
+                        (each) =>
+                          each.kind === "tool" &&
+                          (each.status === "streaming" ||
+                            each.status === "running"),
+                      );
+
+                      return Effect.succeed<ChatView>({
+                        ...view,
+                        working: true,
+                        workingSince: view.workingSince ?? Date.now(),
+                        liveParts: nextParts,
+                        activeTool:
+                          runningTool?.kind === "tool"
+                            ? runningTool.name
+                            : null,
+                      });
+                    },
+                    Working: ({ working }) =>
+                      working
+                        ? Effect.succeed<ChatView>({
+                            ...view,
+                            working: true,
+                            workingSince: view.workingSince ?? Date.now(),
+                          })
+                        : load(view).pipe(
+                            Effect.map((read): ChatView => ({
+                              ...read,
+                              working: false,
+                              workingSince: null,
+                              liveParts: [],
+                              activeTool: null,
+                            })),
+                          ),
+                    Changed: () => load(view),
+                  }),
+                ),
+            ),
+          );
+        }),
+      ),
+    ).pipe(
+      // Anything but a refusal ends this connection, to be tried again
+      Stream.catchIf(
+        (error): error is Exclude<typeof error, Api.Unauthorized> =>
+          !Predicate.isTagged(error, "Unauthorized"),
+        () => Stream.empty,
+      ),
+      Stream.concat(
+        Stream.fromEffect(Effect.sleep("3 seconds")).pipe(Stream.drain),
+      ),
+      Stream.repeat(Schedule.forever),
     ),
-  ).pipe(
-    // Anything but a refusal ends this connection, to be tried again
-    Stream.catchIf(
-      (error): error is Exclude<typeof error, Api.Unauthorized> =>
-        !Predicate.isTagged(error, "Unauthorized"),
-      () => Stream.empty,
-    ),
-    Stream.concat(
-      Stream.fromEffect(Effect.sleep("3 seconds")).pipe(Stream.drain),
-    ),
-    Stream.repeat(Schedule.forever),
   ),
 );
 
-/** Send the general agent a message; its reply comes through `chat`. */
-export const sendChat = UpkeepApi.runtime.fn((text: string) =>
-  UpkeepApi.use((client) => client.chat.send({ payload: { text } })).pipe(
+/** Available chat models and their variants from OpenCode's service. */
+export const chatModels = UpkeepApi.query("chat", "models", {});
+
+/**
+ * Top-level OpenCode sessions filtered by project ID, search text, and
+ * whether archived/former sessions are included, keyed as
+ * `project\narchived\nsearch`.
+ */
+export const chatSessions = Atom.family((key: string) => {
+  const [project = "", archived = "", search = ""] = key.split("\n");
+
+  return UpkeepApi.query("chat", "sessions", {
+    query: {
+      ...(project !== "" && { project }),
+      ...(archived === "true" && { archived: "true" as const }),
+      ...(search !== "" && { search }),
+    },
+    reactivityKeys: chatKey,
+  });
+});
+
+export const chatSessionsKey = (
+  project: string,
+  includeArchived: boolean,
+  search: string,
+) => `${project}\n${includeArchived ? "true" : ""}\n${search}`;
+
+/** Start a new self-contained project session or coordinator session. */
+export const createChatSession = UpkeepApi.runtime.fn(
+  (payload: Api.ChatSessionCreate) =>
+    UpkeepApi.use((client) => client.chat.createSession({ payload })).pipe(
+      asDefects,
+      Effect.ensuring(Reactivity.invalidate(chatKey)),
+    ),
+);
+
+/** Rename an OpenCode session. */
+export const renameChatSession = UpkeepApi.runtime.fn(
+  ({ id, title }: { readonly id: string; readonly title: string }) =>
+    UpkeepApi.use((client) =>
+      client.chat.renameSession({ params: { id }, payload: { title } }),
+    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(chatKey))),
+);
+
+/** Archive an OpenCode session. */
+export const archiveChatSession = UpkeepApi.runtime.fn((id: string) =>
+  UpkeepApi.use((client) =>
+    client.chat.archiveSession({ params: { id } }),
+  ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(chatKey))),
+);
+
+/** Send a message (with optional session, files and delivery). */
+export const sendChat = UpkeepApi.runtime.fn((payload: Api.ChatSendInput) =>
+  UpkeepApi.use((client) => client.chat.send({ payload })).pipe(asDefects),
+);
+
+/** Switch the model and optional variant used by a session. */
+export const setChatModel = UpkeepApi.runtime.fn(
+  (payload: { readonly session?: string; readonly model: Api.ChatModelRef }) =>
+    UpkeepApi.use((client) => client.chat.setModel({ payload })).pipe(
+      asDefects,
+      Effect.ensuring(Reactivity.invalidate(chatKey)),
+    ),
+);
+
+/** Queue a compaction summary of a session's history. */
+export const compactChat = UpkeepApi.runtime.fn((session?: string) =>
+  UpkeepApi.use((client) =>
+    client.chat.compact({
+      payload: session === undefined ? {} : { session },
+    }),
+  ).pipe(asDefects),
+);
+
+/** Stop what the agent is doing in a session. */
+export const stopChat = UpkeepApi.runtime.fn((session?: string) =>
+  UpkeepApi.use((client) =>
+    client.chat.stop({
+      payload: session === undefined ? {} : { session },
+    }),
+  ).pipe(asDefects),
+);
+
+/** Connected Plannotator Inboxes and their live connection states. */
+export const inboxPairings = UpkeepApi.query("inbox", "pairings", {
+  reactivityKeys: inboxPairingsKey,
+});
+
+/** Threads in one connected Plannotator Inbox, by section. */
+export const inboxThreads = Atom.family((id: string) =>
+  UpkeepApi.query("inbox", "threads", {
+    params: { id },
+    reactivityKeys: [...inboxThreadsKey, ...inboxPairingsKey],
+  }),
+);
+
+/** Connect Upkeep to a Plannotator Inbox from its pasted link offer. */
+export const pairInbox = UpkeepApi.runtime.fn((link: string) =>
+  UpkeepApi.use((client) => client.inbox.pair({ payload: { link } })).pipe(
     asDefects,
+    Effect.ensuring(
+      Reactivity.invalidate([...inboxPairingsKey, ...inboxThreadsKey]),
+    ),
   ),
 );
 
-/** Stop what the general agent is doing. */
-export const stopChat = UpkeepApi.runtime.fn(() =>
-  UpkeepApi.use((client) => client.chat.stop()).pipe(asDefects),
+/** Unlink Upkeep from a connected Plannotator Inbox. */
+export const unpairInbox = UpkeepApi.runtime.fn((id: string) =>
+  UpkeepApi.use((client) => client.inbox.unpair({ params: { id } })).pipe(
+    asDefects,
+    Effect.ensuring(
+      Reactivity.invalidate([...inboxPairingsKey, ...inboxThreadsKey]),
+    ),
+  ),
+);
+
+/**
+ * Live changes from connected Plannotator Inboxes: invalidates pairings and
+ * thread lists whenever a connected Inbox changes or reconnects.
+ */
+export const inboxLive = UpkeepApi.runtime.atom(
+  Stream.suspend(() =>
+    Stream.unwrap(
+      UpkeepApi.use((client) =>
+        client.inbox.events().pipe(
+          Effect.map((changes) =>
+            changes.pipe(
+              Stream.tap((change) =>
+                Reactivity.invalidate(
+                  change.pairing === null
+                    ? [...inboxPairingsKey, ...inboxThreadsKey]
+                    : [...inboxThreadsKey, ...inboxPairingsKey],
+                ),
+              ),
+              Stream.as(true),
+            ),
+          ),
+        ),
+      ),
+    ).pipe(
+      Stream.catchCause(() => Stream.make(false)),
+      Stream.concat(
+        Stream.fromEffect(Effect.sleep("5 seconds")).pipe(Stream.drain),
+      ),
+      Stream.repeat(Schedule.forever),
+    ),
+  ),
 );
 
 export const run = Atom.family((id: string) =>
@@ -1577,12 +1872,10 @@ export type WikiTab = "pages" | "gaps" | "log" | "sent";
 
 export type Route = Data.TaggedEnum<{
   Chat: {};
-  Tasks: {};
   Task: { readonly id: string };
   Shepherd: {};
   ShepherdPr: { readonly id: string };
   Activity: {};
-  Home: {};
   Attention: {};
   AttentionItem: { readonly url: string };
   Skills: {};
@@ -1619,10 +1912,6 @@ const attentionItemPattern = new URLPattern({
   pathname: "/attention/:owner/:name/:kind(pull|issues)/:number(\\d+)",
 });
 
-const catchUpPattern = new URLPattern({ pathname: "/catch-up{/}?" });
-
-const homePattern = new URLPattern({ pathname: "/home{/}?" });
-
 const activityPattern = new URLPattern({ pathname: "/activity{/}?" });
 
 const skillsPattern = new URLPattern({ pathname: "/skills{/}?" });
@@ -1654,8 +1943,6 @@ const releasePattern = new URLPattern({
 });
 
 const jobPattern = new URLPattern({ pathname: "/jobs/:id" });
-
-const tasksPattern = new URLPattern({ pathname: "/tasks{/}?" });
 
 const taskPattern = new URLPattern({ pathname: "/tasks/:id" });
 
@@ -1690,11 +1977,6 @@ const parseRoute = (): Route => {
       url: `https://github.com/${decodeURIComponent(item["owner"])}/${decodeURIComponent(item["name"])}/${item["kind"]}/${item["number"]}`,
     });
   }
-
-  // Catch up lives on Home now; its old path still lands there
-  if (catchUpPattern.test({ pathname: path })) return Route.Home();
-
-  if (homePattern.test({ pathname: path })) return Route.Home();
 
   if (activityPattern.test({ pathname: path })) return Route.Activity();
 
@@ -1734,8 +2016,6 @@ const parseRoute = (): Route => {
   }
 
   if (releasesPattern.test({ pathname: path })) return Route.Releases();
-
-  if (tasksPattern.test({ pathname: path })) return Route.Tasks();
 
   const taskId = taskPattern.exec({ pathname: path })?.pathname.groups["id"];
 

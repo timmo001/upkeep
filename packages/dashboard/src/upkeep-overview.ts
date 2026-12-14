@@ -1,8 +1,8 @@
 /**
  * `upkeep-overview`: the Jobs page. Every job, grouped by the lane it runs
  * in, with its latest run (and latest batch, for a job that fans out), a
- * button to run it (unless it runs on releases,
- * which need one given; Change asks what to change and where) and, for a parked job, why and
+ * button to run it (unless it runs on releases or on change requests, which
+ * are asked for in the chat) and, for a parked job, why and
  * a button to unpark it, and a switch to pause one that starts by itself,
  * asking why, or resume it; then each
  * worker's agents, with their roles, models and what they're for, the notes
@@ -44,7 +44,6 @@ import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/gw-section.ts";
 import "@timmo001/groundwork-ui/define/gw-table.ts";
 import "./upkeep-backups.ts";
-import "./upkeep-change.ts";
 import "./upkeep-notes.ts";
 import "./upkeep-pause.ts";
 
@@ -100,19 +99,16 @@ export const batchSummary = (batch: Domain.BatchProgress) => {
 
 export const jobActions = (job: Domain.JobStatus) => html`
   ${
-    // A job that runs on releases needs one, which the button can't give, and
-    // a change needs what to change and where, which Change asks for
-    job.onRelease
+    // A job that runs on releases needs one, and changes are asked for in the chat
+    job.onRelease || job.id === Catalogue.change.id
       ? null
-      : job.id === Catalogue.change.id
-        ? html`<upkeep-change size="small"></upkeep-change>`
-        : html`<gw-button
-            size="small"
-            appearance="filled"
-            icon=${phPlay}
-            @click=${() => registry.set(runJob, job.id)}
-            >Run</gw-button
-          >`
+      : html`<gw-button
+          size="small"
+          appearance="filled"
+          icon=${phPlay}
+          @click=${() => registry.set(runJob, job.id)}
+          >Run</gw-button
+        >`
   }
   ${
     job.parked === null
