@@ -77,6 +77,135 @@ export const StartInput = Schema.Struct({
 
 export interface StartInput extends Schema.Schema.Type<typeof StartInput> {}
 
+/** One part of a split swarm: its own title, prompt and optionally model, always in a worktree of its own. */
+export const SwarmPart = Schema.Struct({
+  title: Schema.String.check(Schema.isMinLength(1)),
+  prompt: Schema.String.check(Schema.isMinLength(1)),
+  repo: Schema.String,
+  kind: Schema.optionalKey(WorkerKind),
+  pane: Schema.optionalKey(Schema.Boolean),
+  model: Schema.optionalKey(Schema.String),
+  variant: Schema.optionalKey(Schema.String),
+});
+
+export interface SwarmPart extends Schema.Schema.Type<typeof SwarmPart> {}
+
+/**
+ * A swarm: `parts` to split a task into independent pieces that run in
+ * parallel, or one `prompt` run `runs` times in parallel to compare the
+ * results, each run on its own `models` entry when given.
+ */
+export const SwarmInput = Schema.Struct({
+  parts: Schema.optionalKey(Schema.Array(SwarmPart)),
+  prompt: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+  repo: Schema.optionalKey(Schema.String),
+  title: Schema.optionalKey(Schema.String),
+  runs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 5 })),
+  ),
+  models: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        model: Schema.String,
+        variant: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
+});
+
+export interface SwarmInput extends Schema.Schema.Type<typeof SwarmInput> {}
+
+const splitNote =
+  "You are one of several workers, each given a separate part of a larger task in a worktree of its own. Do only this part, leave what the other parts cover alone, and don't try to reach the other workers.";
+
+const compareNote = (runs: number) =>
+  `You are one of ${runs} workers given this same task in separate worktrees, so the results can be compared. Don't push, open a pull request or merge. Commit your work on this branch and end with a short summary of what you changed and why; the coordinator picks one run.`;
+
+/** The workers a swarm starts: one per part, or the same prompt once per run. */
+export const swarmStarts = (
+  input: SwarmInput,
+): ReadonlyArray<StartInput> | WorkerFailed => {
+  if ((input.parts === undefined) === (input.prompt === undefined))
+    return new WorkerFailed({
+      message:
+        "Give one of parts, to split the task into independent pieces, or prompt with runs and repo, to run the same task to compare",
+    });
+
+  if (input.parts !== undefined) {
+    if (input.parts.length < 2)
+      return new WorkerFailed({
+        message:
+          "A split swarm needs at least two parts; use worker_start for one",
+      });
+
+    return input.parts.map((part) => ({
+      kind: part.kind ?? "opencode",
+      prompt: `${part.prompt}\n\n${splitNote}`,
+      repo: part.repo,
+      title: part.title,
+      ...(part.pane !== undefined && { pane: part.pane }),
+      ...(part.model !== undefined && { model: part.model }),
+      ...(part.variant !== undefined && { variant: part.variant }),
+    }));
+  }
+
+  const models = input.models ?? [];
+  const runs = input.runs ?? models.length;
+
+  if (runs < 2 || runs > 5)
+    return new WorkerFailed({
+      message: "A compare swarm takes runs, from 2 to 5, or two or more models",
+    });
+
+  if (models.length > 0 && models.length !== runs)
+    return new WorkerFailed({
+      message: `Give a model for each of the ${runs} runs, or none`,
+    });
+
+  if (input.repo === undefined)
+    return new WorkerFailed({
+      message: "A compare swarm needs repo, so each run gets a worktree",
+    });
+
+  const prompt = `${input.prompt ?? ""}\n\n${compareNote(runs)}`;
+  const title = input.title?.trim() || "Upkeep swarm";
+
+  return Array.from({ length: runs }, (_, index) => {
+    const model = models[index];
+
+    return {
+      kind: "opencode" as const,
+      prompt,
+      repo: input.repo ?? "",
+      title: `${title} (run ${index + 1} of ${runs})`,
+      ...(model !== undefined && {
+        model: model.model,
+        ...(model.variant !== undefined && { variant: model.variant }),
+      }),
+    };
+  });
+};
+
+/** One swarm worker next to the others: its state and last words, and what it did in its worktree. */
+export const Inspection = Schema.Struct({
+  worker: Worker,
+  /** Whether it works in a worktree Upkeep made for a worker, the only kind a swarm stops and removes. */
+  ours: Schema.Boolean,
+  text: Schema.String,
+  branch: Schema.NullOr(Schema.String),
+  /** Uncommitted changes, as `git status --porcelain` lines. */
+  changes: Schema.Array(Schema.String),
+  /** Its commits no remote has, newest first, one line each. */
+  commits: Schema.Array(Schema.String),
+  /** `git diff --stat` of everything it changed since it branched. */
+  diff: Schema.String,
+});
+
+export interface Inspection extends Schema.Schema.Type<typeof Inspection> {}
+
+const splitLines = (text: string) =>
+  text.split("\n").filter((line) => line.trim() !== "");
+
 /** One worker: a headless one by its session, or one in a pane by its id or agent name. */
 export type Target =
   | { readonly session: string }
@@ -275,6 +404,14 @@ export class Workers extends Context.Service<
       text: string,
     ) => Effect.Effect<Worker, WorkerFailed>;
     /**
+     * Look at a worker as a swarm compares it: its state and last words, and
+     * its branch, uncommitted changes, unpushed commits and diff stat when
+     * it works in a worktree Upkeep made here.
+     */
+    readonly inspect: (
+      target: Target,
+    ) => Effect.Effect<Inspection, WorkerFailed>;
+    /**
      * Bring a worker to the front in Herdr: a pane worker is focused directly,
      * and a headless worker gets a pane attached to its session and focused.
      */
@@ -282,11 +419,15 @@ export class Workers extends Context.Service<
     /**
      * Stop it: a headless one is interrupted and archived, a pane one has its
      * pane and workspace closed. With `removeWorktree` its worktree goes too,
-     * unless it has work in it that isn't committed and pushed.
+     * unless it has work in it that isn't committed and pushed, which only
+     * `discard` removes as well.
      */
     readonly stop: (
       target: Target,
-      options?: { readonly removeWorktree?: boolean | undefined },
+      options?: {
+        readonly removeWorktree?: boolean | undefined;
+        readonly discard?: boolean | undefined;
+      },
     ) => Effect.Effect<StopResult, WorkerFailed>;
     /**
      * Restart the OpenCode service once no session but the caller's own is
@@ -377,11 +518,16 @@ export class Workers extends Context.Service<
        * Why a worktree must stay, or null when it can go: one Upkeep didn't
        * make for a worker, or with work in it that isn't committed and pushed.
        */
-      const mustKeep = Effect.fnUntraced(function* (directory: string) {
+      const mustKeep = Effect.fnUntraced(function* (
+        directory: string,
+        discard: boolean,
+      ) {
         const path = yield* Path.Path;
 
         if (!path.basename(directory).startsWith(worktreeName))
           return "it isn't one Upkeep made for a worker";
+
+        if (discard) return null;
 
         const options = { cwd: directory, trusted: "" };
 
@@ -519,9 +665,13 @@ export class Workers extends Context.Service<
 
       const stop = Effect.fn("Workers.stop")(function* (
         target: Target,
-        options?: { readonly removeWorktree?: boolean | undefined },
+        options?: {
+          readonly removeWorktree?: boolean | undefined;
+          readonly discard?: boolean | undefined;
+        },
       ) {
         const remove = options?.removeWorktree === true;
+        const discarding = options?.discard === true;
 
         if ("session" in target) {
           const worker = yield* headless.get(target.session);
@@ -541,7 +691,7 @@ export class Workers extends Context.Service<
               note: null,
             };
 
-          const why = yield* mustKeep(directory);
+          const why = yield* mustKeep(directory, discarding);
 
           if (why === null) yield* Worktrees.discard(directory);
 
@@ -564,7 +714,7 @@ export class Workers extends Context.Service<
             ? null
             : pane.machine !== null
               ? "it's on another machine"
-              : yield* mustKeep(worker.worktree);
+              : yield* mustKeep(worker.worktree, discarding);
 
         const removing = remove && worker.worktree !== null && why === null;
 
@@ -586,6 +736,76 @@ export class Workers extends Context.Service<
 
       return Workers.of({
         start,
+        inspect: Effect.fn("Workers.inspect")(function* (target) {
+          const worker = yield* get(target);
+
+          const text =
+            worker.state === "gone"
+              ? ""
+              : "session" in target
+                ? yield* headless.read(target.session, readLines)
+                : yield* panes.read(paneTarget(target), readLines);
+
+          const directory = worker.directory;
+
+          const ours =
+            worker.machine === null &&
+            directory !== null &&
+            directory.includes(`/${worktreeName}`) &&
+            (yield* usable(directory));
+
+          if (!ours || directory === null)
+            return {
+              worker,
+              ours: false,
+              text,
+              branch: null,
+              changes: [],
+              commits: [],
+              diff: "",
+            };
+
+          const options = { cwd: directory, trusted: "" };
+
+          const git = (args: ReadonlyArray<string>) =>
+            run("git", args, options).pipe(
+              Effect.catch(() => Effect.succeed("")),
+            );
+
+          const [branch, changes, unpushed] = yield* Effect.all([
+            git(["rev-parse", "--abbrev-ref", "HEAD"]),
+            git(["status", "--porcelain"]),
+            git(["log", "--format=%h %s", "HEAD", "--not", "--remotes"]),
+          ]);
+
+          // Its commits are the ones no remote has, so the diff starts at the parent of the oldest
+          const oldest = yield* git([
+            "log",
+            "--reverse",
+            "--format=%H",
+            "HEAD",
+            "--not",
+            "--remotes",
+          ]);
+
+          const first = splitLines(oldest)[0];
+
+          const diff = yield* git([
+            "diff",
+            "--stat",
+            first ? `${first}^` : "HEAD",
+          ]);
+
+          return {
+            worker,
+            ours: true,
+            text,
+            branch: branch.trim() || null,
+            changes: splitLines(changes),
+            commits: splitLines(unpushed),
+            diff: diff.trim(),
+          };
+        }, Effect.provideContext(context)),
         list: Effect.fn("Workers.list")(function* (input) {
           const machines = [null, ...new Set(input.machines ?? [])];
 

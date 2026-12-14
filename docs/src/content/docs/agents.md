@@ -51,6 +51,9 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `worker_read`     | Read   | Reads a worker's last reply or the end of its pane      |
 | `worker_send`     | Write  | Sends a worker another prompt                           |
 | `worker_stop`     | Write  | Stops a worker, keeping a worktree with work in it      |
+| `swarm_start`     | Write  | Starts several workers for a task, to split or compare  |
+| `swarm`           | Read   | Compares a task's swarm: state, commits and diff stat   |
+| `swarm_stop`      | Write  | Stops a swarm's workers except the ones kept            |
 | `wiki_add`        | Write  | Sends a piece of work's findings for the wiki at once   |
 | `wiki_entries`    | Read   | Lists the entries sent for the wiki and how each went   |
 | `wiki_search`     | Read   | Finds the wiki's pages matching every word              |
@@ -75,6 +78,27 @@ have an agent draft a comment that waits for your approval in the Inbox; see
 [Assist](/running#assist).
 Managing tokens stays a CLI command for people, since it
 hands out secrets.
+
+## Swarms
+
+A task can have several workers at once, started in one call and linked to it:
+no agent talks to another, and the coordinator reads their results and
+decides.
+
+- **Split:** `swarm_start` with `parts`, two or more independent pieces, each
+  with its own `title`, `prompt` and `repo`, and optionally `model` and
+  `variant`. Each gets a worktree of its own and is told to do only its part.
+- **Compare:** `swarm_start` with `prompt`, `repo` and `runs` (2 to 5, so "x3"
+  is `runs: 3`) runs the same task in parallel worktrees, each on its entry of
+  `models` when given. Each run commits to its branch and is told not to push
+  or merge.
+
+`swarm` reads the swarm back side by side: each worker's state and last reply,
+its branch, uncommitted changes, unpushed commits and diff stat. Once one is
+chosen, `swarm_stop` with it in `keep` stops the others and removes their
+worktrees; a worktree with work that isn't committed and pushed is kept, with
+a note, unless `discard` says to drop it. A part that can't start is reported
+in `failed` while the rest run.
 
 ## OpenCode plugin
 

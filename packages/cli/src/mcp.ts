@@ -550,6 +550,54 @@ const OpencodeRestart = Tool.make("opencode_restart", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false);
 
+const swarmAbout =
+  "A swarm is the workers started for a task together, found by the session and pane links on the task that work in a worktree Upkeep made for a worker. It runs several workers, never agents talking to each other: you compare or merge what they did.";
+
+const SwarmStart = Tool.make("swarm_start", {
+  description: `Start several workers for a task at once, each in a worktree of its own, and link them to it. Either split it: \`parts\`, two or more independent pieces, each with its \`title\`, \`prompt\`, \`repo\` and optionally \`model\`, \`variant\`, \`kind\` and \`pane\`. Or run the same task to compare: \`prompt\` and \`repo\` run \`runs\` times (2 to 5; "x3" is 3), each on its entry of \`models\` (provider/model and optional variant) when given, otherwise on the default model. Compare runs are told not to push or merge, so you can read them with \`swarm\` and choose. A part that fails to start is in \`failed\`; the others still run. ${swarmAbout}`,
+  parameters: Schema.Struct({
+    task: Schema.String,
+    ...Workers.SwarmInput.fields,
+  }),
+  success: Schema.Struct({
+    workers: Schema.Array(Workers.Worker),
+    failed: Schema.Array(
+      Schema.Struct({ title: Schema.String, message: Schema.String }),
+    ),
+  }),
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false);
+
+const SwarmTool = Tool.make("swarm", {
+  description: `Compare a task's swarm: for each worker its state, last reply, branch, uncommitted changes, unpushed commits and diff stat. ${swarmAbout}`,
+  parameters: Schema.Struct({ task: Schema.String }),
+  success: Schema.Struct({ workers: Schema.Array(Workers.Inspection) }),
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const SwarmStop = Tool.make("swarm_stop", {
+  description: `Clean up a task's swarm: stop every worker in it except those in \`keep\` (their \`session\` or \`pane\`, such as the winner of a compare), and remove their worktrees, unless one has changes that aren't committed or commits that aren't pushed: then it's kept and its \`note\` says why. Compare runs commit without pushing, so once you've chosen, \`discard\` removes the losers' worktrees with that work in them. ${swarmAbout}`,
+  parameters: Schema.Struct({
+    task: Schema.String,
+    keep: Schema.optionalKey(Schema.Array(Schema.String)),
+    discard: Schema.optionalKey(Schema.Boolean),
+  }),
+  success: Schema.Struct({
+    stopped: Schema.Array(Workers.StopResult),
+    kept: Schema.Array(Workers.Worker),
+  }),
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true);
+
 const WikiAdd = Tool.make("wiki_add", {
   description:
     "Send what lasting you learned about a repository's code or an outside source, such as a library, platform, spec, design system, tool or device, a change in one, a quirk, the answer to a page's [!TODO] gap, or a decision made on one, for Upkeep's wiki job to file into the wiki. Send everything from one piece of work in one call, one finding per entry: entries sent together are filed together by one run, which sees them side by side. Each entry is in plain words, with the links you learned it from and the repositories (owner/name) it touches. `about` names the source, such as `WCAG 2.2`, or the repository, such as `timmo001/upkeep`. `instructions` optionally gives the filing agent a head start, such as where in the code to look; it still gathers the related details around it. The filing agent reads the code of the tracked repositories they name. Facts and decisions only: never how agents should work, which belongs in skills and AGENTS.md.",
@@ -784,6 +832,9 @@ export const Tools = Toolkit.make(
   WorkerFocus,
   WorkerStop,
   OpencodeRestart,
+  SwarmStart,
+  SwarmTool,
+  SwarmStop,
   WikiAdd,
   WikiEntries,
   WikiSearch,
@@ -869,6 +920,36 @@ export const toolsLayer = Tools.toLayer(
   Effect.gen(function* () {
     const jobs = yield* Jobs;
     const workers = yield* Workers.Workers;
+
+    /** A task's swarm: its linked workers that work in a worktree Upkeep made for one. */
+    const swarmOf = Effect.fnUntraced(function* (task: string) {
+      const found = yield* Client.use((client) =>
+        client.tasks.get({ params: { id: task } }),
+      );
+
+      const targets = found.links.flatMap(
+        (link): ReadonlyArray<Workers.Target> => {
+          if (link.kind === "session") return [{ session: link.ref }];
+
+          if (link.kind === "pane")
+            return [{ pane: link.ref, machine: link.machine }];
+
+          return [];
+        },
+      );
+
+      const inspected = yield* Effect.forEach(targets, (target) =>
+        workers.inspect(target).pipe(
+          Effect.map((inspection) => ({ target, inspection })),
+          // A link to a worker that's gone from OpenCode or Herdr isn't in the swarm
+          Effect.catch(() => Effect.succeed(null)),
+        ),
+      );
+
+      return inspected.flatMap((one) =>
+        one !== null && one.inspection.ours ? [one] : [],
+      );
+    });
 
     return {
       status: () => onServer(Client.use((client) => client.status.get())),
@@ -1297,6 +1378,100 @@ export const toolsLayer = Tools.toLayer(
               timeoutSeconds: input.timeoutSeconds ?? 600,
               pollSeconds: input.pollSeconds ?? 5,
             });
+          }),
+        ),
+      swarm_start: ({
+        task,
+        ...input
+      }: Workers.SwarmInput & { readonly task: string }) =>
+        onServer(
+          Effect.gen(function* () {
+            yield* Client.use((client) =>
+              client.tasks.get({ params: { id: task } }),
+            );
+
+            const starts = Workers.swarmStarts(input);
+
+            if (starts instanceof Workers.WorkerFailed) return yield* starts;
+
+            // One at a time: each makes a worktree in the same checkout
+            const results = yield* Effect.forEach(starts, (start) =>
+              workers.start(start).pipe(
+                Effect.map((worker) => ({ worker, failed: null })),
+                Effect.catch((error) =>
+                  Effect.succeed({
+                    worker: null,
+                    failed: {
+                      title: start.title ?? "",
+                      message: error.message,
+                    },
+                  }),
+                ),
+              ),
+            );
+
+            const started = results.flatMap(({ worker }) =>
+              worker === null ? [] : [worker],
+            );
+
+            yield* Effect.forEach(started, (worker) =>
+              Client.use((client) =>
+                client.tasks.link({
+                  params: { id: task },
+                  payload:
+                    worker.session !== null && worker.mode === "headless"
+                      ? { kind: "session", ref: worker.session }
+                      : { kind: "pane", ref: worker.pane ?? "" },
+                }),
+              ),
+            );
+
+            return {
+              workers: started,
+              failed: results.flatMap(({ failed }) =>
+                failed === null ? [] : [failed],
+              ),
+            };
+          }),
+        ),
+      swarm: (input: { readonly task: string }) =>
+        onServer(
+          Effect.map(swarmOf(input.task), (found) => ({
+            workers: found.map(({ inspection }) => inspection),
+          })),
+        ),
+      swarm_stop: ({
+        task,
+        keep,
+        discard,
+      }: {
+        readonly task: string;
+        readonly keep?: ReadonlyArray<string> | undefined;
+        readonly discard?: boolean | undefined;
+      }) =>
+        onServer(
+          Effect.gen(function* () {
+            const found = yield* swarmOf(task);
+            const refs = new Set(keep ?? []);
+
+            const [kept, rest] = [
+              found.filter(({ target }) =>
+                refs.has("session" in target ? target.session : target.pane),
+              ),
+              found.filter(
+                ({ target }) =>
+                  !refs.has("session" in target ? target.session : target.pane),
+              ),
+            ];
+
+            const stopped = yield* Effect.forEach(rest, ({ target }) =>
+              workers.stop(target, { removeWorktree: true, discard }),
+            );
+
+            return {
+              stopped,
+              kept: kept.map(({ inspection }) => inspection.worker),
+            };
           }),
         ),
       wiki_add: (input: {

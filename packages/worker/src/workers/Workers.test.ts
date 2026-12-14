@@ -3,7 +3,43 @@ import { expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 import { stateOf } from "./Headless";
 import { Panes, type PaneTarget, type PaneWorker } from "./Panes";
-import { keepReason, restartWhenIdle, targetOf, WorkerFailed } from "./Workers";
+import {
+  keepReason,
+  restartWhenIdle,
+  swarmStarts,
+  targetOf,
+  WorkerFailed,
+} from "./Workers";
+
+test("a split swarm starts one worker per part, a compare swarm one per run", () => {
+  const split = swarmStarts({
+    parts: [
+      { title: "API", prompt: "Do the API", repo: "o/r" },
+      { title: "UI", prompt: "Do the UI", repo: "o/r", model: "p/m" },
+    ],
+  });
+
+  expect(split).toHaveLength(2);
+  expect(split).not.toBeInstanceOf(WorkerFailed);
+
+  const compare = swarmStarts({
+    prompt: "Fix it",
+    repo: "o/r",
+    models: [{ model: "a/b" }, { model: "c/d", variant: "high" }],
+  });
+
+  expect(compare).toMatchObject([
+    { repo: "o/r", model: "a/b", title: "Upkeep swarm (run 1 of 2)" },
+    { repo: "o/r", model: "c/d", variant: "high" },
+  ]);
+
+  expect(swarmStarts({ prompt: "x", repo: "o/r", runs: 3 })).toHaveLength(3);
+  expect(swarmStarts({ prompt: "x", runs: 3 })).toBeInstanceOf(WorkerFailed);
+  expect(swarmStarts({ prompt: "x", repo: "o/r" })).toBeInstanceOf(
+    WorkerFailed,
+  );
+  expect(swarmStarts({})).toBeInstanceOf(WorkerFailed);
+});
 
 test("a worktree with anything not committed and pushed is kept", () => {
   expect(keepReason("", "")).toBeNull();
