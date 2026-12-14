@@ -226,6 +226,43 @@ export class ChatUnavailable extends Schema.TaggedError<ChatUnavailable>()(
   { httpApiStatus: 503 },
 ) {}
 
+export class InboxPairingNotFound extends Schema.TaggedError<InboxPairingNotFound>()(
+  "InboxPairingNotFound",
+  { id: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message() {
+    return `There's no connected Inbox ${this.id}`;
+  }
+}
+
+/** A pasted link that isn't a Plannotator Inbox link code, or has run out. */
+export class InboxLinkInvalid extends Schema.TaggedError<InboxLinkInvalid>()(
+  "InboxLinkInvalid",
+  { message: Schema.String },
+  { httpApiStatus: 400 },
+) {}
+
+/**
+ * An Inbox can't be reached: `plannotator` isn't on the server's PATH, its
+ * Inbox isn't running, or a connected Inbox's door didn't answer.
+ */
+export class InboxUnavailable extends Schema.TaggedError<InboxUnavailable>()(
+  "InboxUnavailable",
+  { message: Schema.String },
+  { httpApiStatus: 503 },
+) {}
+
+/**
+ * An Inbox answered and turned the request down, with its own code and
+ * words, such as `validation_error` or `device_revoked`.
+ */
+export class InboxRefused extends Schema.TaggedError<InboxRefused>()(
+  "InboxRefused",
+  { code: Schema.String, message: Schema.String },
+  { httpApiStatus: 422 },
+) {}
+
 export class EntryNotFound extends Schema.TaggedError<EntryNotFound>()(
   "EntryNotFound",
   { id: Schema.String },
@@ -2753,6 +2790,169 @@ export class ChatGroup extends HttpApiGroup.make("chat")
     }),
   ) {}
 
+/**
+ * A Plannotator Inbox Upkeep is connected to as a linked machine, so it can
+ * answer threads there for you. Its token stays on the server. `state` is how
+ * its live line stands: `connecting`, `online`, `offline` while its door
+ * can't be reached, or `revoked` once that Inbox forgot Upkeep.
+ */
+export const InboxPairing = Schema.Struct({
+  /** The Inbox's own id, `ibx_…`. */
+  id: Schema.String,
+  /** The computer's name, as that Inbox gives it. */
+  name: Schema.String,
+  /** Its door's address on the tailnet, or null when it's reached on this machine. */
+  door: Schema.NullOr(Schema.String),
+  /** Whether it's the Inbox on the server's own machine, reached on loopback. */
+  local: Schema.Boolean,
+  /** The device id that Inbox gave Upkeep. */
+  device: Schema.String,
+  createdAt: Schema.Number,
+  state: Schema.Literals(["connecting", "online", "offline", "revoked"]),
+  /** Where its window is published, for links to its threads, when known. */
+  window: Schema.NullOr(Schema.String),
+});
+
+export interface InboxPairing extends Schema.Schema.Type<typeof InboxPairing> {}
+
+/** One thread in a connected Inbox's list, as Upkeep reads it. */
+export const InboxThread = Schema.Struct({
+  id: Schema.String,
+  subject: Schema.String,
+  project: Schema.NullOr(Schema.String),
+  /** The list section it's in, such as `waiting` or `quiet`. */
+  section: Schema.String,
+  unread: Schema.Boolean,
+  waitingOnYou: Schema.Boolean,
+  preview: Schema.NullOr(Schema.String),
+  /** When its last message came, in milliseconds. */
+  lastAt: Schema.Number,
+});
+
+export interface InboxThread extends Schema.Schema.Type<typeof InboxThread> {}
+
+/** A connected Inbox's threads, by the sections its own list has. */
+export const InboxThreads = Schema.Struct({
+  sections: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      label: Schema.String,
+      threads: Schema.Array(InboxThread),
+    }),
+  ),
+});
+
+export interface InboxThreads extends Schema.Schema.Type<typeof InboxThreads> {}
+
+/**
+ * Something changed in a connected Inbox (`pairing` names it), or in the
+ * connected Inboxes themselves (`pairing` is null), for the page to read again.
+ */
+export const InboxChange = Schema.Struct({
+  pairing: Schema.NullOr(Schema.String),
+});
+
+export interface InboxChange extends Schema.Schema.Type<typeof InboxChange> {}
+
+/** What the general agent can do in the Inbox through `plannotator inbox call`. */
+export const InboxAgentAction = Schema.Literals([
+  "read_thread",
+  "search",
+  "send_message",
+]);
+
+const inboxPairingParams = { id: Schema.String };
+
+/** A write through a connected Inbox's door, passed on as it is. */
+const inboxWrite = <const Name extends string, const Path extends `/${string}`>(
+  name: Name,
+  path: Path,
+) =>
+  HttpApiEndpoint.post(name, path, {
+    params: { id: Schema.String, target: Schema.String },
+    payload: Schema.JsonObject,
+    success: Schema.Json,
+    error: [InboxPairingNotFound, InboxUnavailable, InboxRefused],
+  });
+
+export class InboxGroup extends HttpApiGroup.make("inbox")
+  .add(
+    /** The Inboxes Upkeep is connected to. */
+    HttpApiEndpoint.get("pairings", "/pairings", {
+      success: Schema.Array(InboxPairing),
+    }),
+    /**
+     * Connect to an Inbox with the link `plannotator inbox link --offer`
+     * prints on its machine. Connecting to one already connected replaces it.
+     */
+    HttpApiEndpoint.post("pair", "/pairings", {
+      payload: Schema.Struct({ link: Schema.NonEmptyString }),
+      success: InboxPairing,
+      error: [InboxLinkInvalid, InboxUnavailable, InboxRefused],
+    }),
+    /**
+     * Unlink from an Inbox: it's told to forget Upkeep, then Upkeep forgets
+     * it. `told` is false when its door couldn't be reached; it's forgotten
+     * here all the same.
+     */
+    HttpApiEndpoint.delete("unpair", "/pairings/:id", {
+      params: inboxPairingParams,
+      success: Schema.Struct({ told: Schema.Boolean }),
+      error: InboxPairingNotFound,
+    }),
+    /** A connected Inbox's threads, as its own list has them. */
+    HttpApiEndpoint.get("threads", "/pairings/:id/threads", {
+      params: inboxPairingParams,
+      success: InboxThreads,
+      error: [InboxPairingNotFound, InboxUnavailable, InboxRefused],
+    }),
+    /** One thread of a connected Inbox, as its door answers it. */
+    HttpApiEndpoint.get("thread", "/pairings/:id/threads/:target", {
+      params: { id: Schema.String, target: Schema.String },
+      success: Schema.Json,
+      error: [InboxPairingNotFound, InboxUnavailable, InboxRefused],
+    }),
+    /**
+     * Mark a thread seen, pick answers on a message's questions, reply to a
+     * message or archive its thread, as you. Bodies are the door's own; an
+     * `idempotency_key` is added when there's none.
+     */
+    inboxWrite("seen", "/pairings/:id/threads/:target/seen"),
+    inboxWrite("picks", "/pairings/:id/messages/:target/picks"),
+    inboxWrite("reply", "/pairings/:id/messages/:target/reply"),
+    inboxWrite("resolve", "/pairings/:id/messages/:target/resolve"),
+    /**
+     * Run one of the Inbox's agent tools on the server's machine as the
+     * general agent: read threads, search every project and linked machine
+     * (`all_projects` is on unless it's given), or send a message.
+     */
+    HttpApiEndpoint.post("agent", "/agent/:action", {
+      params: { action: InboxAgentAction },
+      payload: Schema.JsonObject,
+      success: Schema.Json,
+      error: [InboxUnavailable, InboxRefused],
+    }),
+    /**
+     * Changes in the connected Inboxes as server-sent events, one when the
+     * stream connects and then as they happen, until the page goes.
+     */
+    HttpApiEndpoint.get("events", "/events", {
+      success: HttpApiSchema.StreamSse({
+        data: InboxChange,
+        keepAlive: "25 seconds",
+      }),
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/inbox")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Inbox",
+      description:
+        "Plannotator Inboxes Upkeep is connected to, and the general agent's Inbox tools on the server's machine",
+    }),
+  ) {}
+
 export class SourcesGroup extends HttpApiGroup.make("sources")
   .add(
     /** What the `sources` job last saw of every source, by repository. */
@@ -3125,6 +3325,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(NotesGroup)
   .add(TasksGroup)
   .add(ChatGroup)
+  .add(InboxGroup)
   .add(WikiGroup)
   .add(ProposalsGroup)
   .add(SourcesGroup)

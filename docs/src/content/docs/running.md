@@ -1261,6 +1261,55 @@ tasks sit beside the chat, and on a narrower one behind **Tasks**. It's
 `GET /api/chat`, `POST /api/chat/messages`, `POST /api/chat/stop` and the
 `GET /api/chat/events` stream.
 
+### Connecting an Inbox
+
+Upkeep reaches the Plannotator Inbox two ways, because Plannotator lets no
+agent answer for you.
+
+As the general agent, the server runs `plannotator inbox call` on its own
+machine, so `plannotator` has to be on the server's `PATH`.
+`POST /api/inbox/agent/read_thread`, `/search` and `/send_message` take the
+tool's arguments as their body and answer what the tool answers. A search looks
+in every project unless `all_projects` says otherwise, which also covers the
+machines that Inbox is linked to. Without `plannotator` they answer
+`InboxUnavailable`, and a refusal comes back as `InboxRefused` with the tool's
+own code.
+
+To answer threads as you, Upkeep connects to an Inbox as a linked machine. On
+that machine run
+
+```sh
+plannotator inbox link --offer --tailscale
+```
+
+and send the `plannotator://link?…` line it prints within 10 minutes:
+
+```sh
+curl -X POST "$UPKEEP_SERVER/api/inbox/pairings" \
+  -H "Authorization: Bearer $UPKEEP_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"link": "plannotator://link?v=1&id=…&secret=…"}'
+```
+
+For the Inbox on the server's own machine `--tailscale` can be left out: it's
+reached on loopback. A link's tailnet address is used only when it's a
+`*.ts.net` name. The token that Inbox gives is kept in the server's store and
+never leaves it. Connecting the same Inbox again replaces the old connection.
+Nothing in the Inbox's own settings changes.
+
+`GET /api/inbox/pairings` lists the connected Inboxes and how each one's line
+stands. `GET /api/inbox/pairings/{id}/threads` gives its threads by section, and
+`GET …/threads/{thread}` gives one thread as its door has it.
+`POST …/threads/{thread}/seen` and `POST …/messages/{message}/picks`,
+`/reply` and `/resolve` pass their bodies on as you, with an
+`idempotency_key` added when there's none. `DELETE /api/inbox/pairings/{id}`
+unlinks: that Inbox is told to forget Upkeep, and Upkeep forgets it either
+way, saying `told: false` when it couldn't be reached. The server follows each
+connected Inbox's events, and `GET /api/inbox/events` says when one changed.
+
+A door serves only its own machine's threads, so answering a thread kept on
+another machine needs a connection to that machine's Inbox too.
+
 ## Shepherd
 
 Shepherd looks after the pull requests you hand it: CI, checks, reviews and

@@ -1512,6 +1512,22 @@ const migrationSteps = {
     `;
     yield* sql`CREATE INDEX tasks_state ON tasks (state, updated_at)`;
   }),
+  // Plannotator Inboxes Upkeep is connected to as a linked machine
+  "0089_inbox_pairings": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE inbox_pairings (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        door TEXT,
+        local INTEGER NOT NULL,
+        device TEXT NOT NULL,
+        token TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -2291,6 +2307,34 @@ const decodeTasks = Schema.decodeUnknownEffect(
   ),
 );
 
+/**
+ * A Plannotator Inbox Upkeep is connected to, as the store keeps it: with the
+ * token its door gave, which never leaves the server.
+ */
+export interface InboxPairingRow {
+  readonly id: string;
+  readonly name: string;
+  readonly door: string | null;
+  readonly local: boolean;
+  readonly device: string;
+  readonly token: string;
+  readonly createdAt: number;
+}
+
+const decodeInboxPairings = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.String,
+      door: Schema.NullOr(Schema.String),
+      local: Schema.Number,
+      device: Schema.String,
+      token: Schema.String,
+      createdAt: Schema.Number,
+    }),
+  ),
+);
+
 const sameTaskLink =
   (link: { readonly kind: Domain.TaskLinkKind; readonly ref: string }) =>
   (had: Domain.TaskLink) =>
@@ -2882,6 +2926,12 @@ export class Store extends Context.Service<
       link: { readonly kind: Domain.TaskLinkKind; readonly ref: string },
     ): Effect.Effect<Domain.Task, Api.TaskNotFound | StoreError>;
     removeTask(id: string): Effect.Effect<void, Api.TaskNotFound | StoreError>;
+    /** The Inboxes Upkeep is connected to, oldest first, with their tokens. */
+    inboxPairings(): Effect.Effect<ReadonlyArray<InboxPairingRow>, StoreError>;
+    /** Keep a connection to an Inbox, replacing one to the same Inbox. */
+    saveInboxPairing(pairing: InboxPairingRow): Effect.Effect<void, StoreError>;
+    /** Forget the connection to an Inbox; one not kept changes nothing. */
+    removeInboxPairing(id: string): Effect.Effect<void, StoreError>;
     /** Keep an entry for the wiki, queued for a `wiki` run to file. */
     addWikiEntry(
       entry: Api.WikiEntryInput & { readonly run?: string | null },
@@ -5916,6 +5966,34 @@ export class Store extends Context.Service<
       Effect.catchTag("SchemaError", (cause) => Effect.fail(storeError(cause))),
     );
 
+    const inboxPairings = Effect.fn("Store.inboxPairings")(function* () {
+      const rows = yield* sql`
+        SELECT * FROM inbox_pairings ORDER BY created_at, id
+      `.pipe(Effect.flatMap(decodeInboxPairings));
+
+      return rows.map((row): InboxPairingRow => ({
+        ...row,
+        local: row.local !== 0,
+      }));
+    }, Effect.mapError(storeError));
+
+    const saveInboxPairing = Effect.fn("Store.saveInboxPairing")(function* (
+      pairing: InboxPairingRow,
+    ) {
+      yield* sql`
+        INSERT OR REPLACE INTO inbox_pairings ${sql.insert({
+          ...pairing,
+          local: pairing.local ? 1 : 0,
+        })}
+      `;
+    }, Effect.mapError(storeError));
+
+    const removeInboxPairing = Effect.fn("Store.removeInboxPairing")(function* (
+      id: string,
+    ) {
+      yield* sql`DELETE FROM inbox_pairings WHERE id = ${id}`;
+    }, Effect.mapError(storeError));
+
     const selectWikiEntries = (
       condition: Statement.Fragment,
       newest: boolean,
@@ -8161,6 +8239,9 @@ export class Store extends Context.Service<
       linkTask: announce(touches("tasks"), linkTask),
       unlinkTask: announce(touches("tasks"), unlinkTask),
       removeTask: announce(touches("tasks"), removeTask),
+      inboxPairings,
+      saveInboxPairing,
+      removeInboxPairing,
       addWikiEntry,
       addWikiEntries,
       wikiEntries,

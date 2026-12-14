@@ -462,6 +462,10 @@ type ApiError =
   | Api.ShepherdPrNotFound
   | Api.TaskNotFound
   | Api.ChatUnavailable
+  | Api.InboxPairingNotFound
+  | Api.InboxLinkInvalid
+  | Api.InboxUnavailable
+  | Api.InboxRefused
   | Api.MeaningUnavailable
   | Cause.NoSuchElementError;
 

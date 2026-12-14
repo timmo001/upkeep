@@ -45,6 +45,7 @@ import { Bot } from "./Bot";
 import { Chat } from "./Chat";
 import { Events } from "./Events";
 import { GitHubApp } from "./GitHubApp";
+import { Inbox } from "./Inbox";
 import { Restart } from "./Restart";
 import * as RunStates from "./RunStates";
 import { Store, type NewRun, workerLiveMs } from "./Store";
@@ -3414,6 +3415,53 @@ const ChatHandlers = HttpApiBuilder.group(
   }),
 );
 
+/** The Inboxes Upkeep is connected to, and the general agent's Inbox tools. */
+const InboxHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "inbox",
+  Effect.fn(function* (handlers) {
+    const inbox = yield* Inbox;
+
+    const path = (kind: "threads" | "messages", target: string, end = "") =>
+      `/${kind}/${encodeURIComponent(target)}${end}`;
+
+    return handlers.handleAll({
+      pairings: () => inbox.pairings,
+      pair: ({ payload }) => inbox.pair(payload.link),
+      unpair: ({ params }) => inbox.unpair(params.id),
+      threads: ({ params }) => inbox.threads(params.id),
+      thread: ({ params }) =>
+        inbox.read(params.id, path("threads", params.target)),
+      seen: ({ params, payload }) =>
+        inbox.write(
+          params.id,
+          path("threads", params.target, "/seen"),
+          payload,
+        ),
+      picks: ({ params, payload }) =>
+        inbox.write(
+          params.id,
+          path("messages", params.target, "/picks"),
+          payload,
+        ),
+      reply: ({ params, payload }) =>
+        inbox.write(
+          params.id,
+          path("messages", params.target, "/reply"),
+          payload,
+        ),
+      resolve: ({ params, payload }) =>
+        inbox.write(
+          params.id,
+          path("messages", params.target, "/resolve"),
+          payload,
+        ),
+      agent: ({ params, payload }) => inbox.agent(params.action, payload),
+      events: () => Effect.succeed(inbox.events),
+    });
+  }),
+);
+
 /** A proposal's text cut to fit a wiki entry beside the rest. */
 const clipped = (text: string, length: number) =>
   text.length <= length ? text : `${text.slice(0, length - 1)}…`;
@@ -3748,7 +3796,7 @@ const SystemHandlers = HttpApiBuilder.group(Api.Api, "system", (handlers) =>
   ),
 );
 
-/** The API's routes with `adminAuthorization`, needing a `Store`, `Tokens`, `Backups` and `Chat`. */
+/** The API's routes with `adminAuthorization`, needing a `Store`, `Tokens`, `Backups`, `Chat` and `Inbox`. */
 const apiRoutes = (
   adminAuthorization: Layer.Layer<Api.AdminAuthorization, never, Tokens>,
 ) =>
@@ -3772,6 +3820,7 @@ const apiRoutes = (
       NotesHandlers,
       TasksHandlers,
       ChatHandlers,
+      InboxHandlers,
       WikiHandlers,
       ProposalsHandlers,
       SourcesHandlers,
@@ -4475,6 +4524,7 @@ export const layer = (options: ServeOptions) =>
       GitHubApp.layer,
       Bot.layer,
       Chat.layer,
+      Inbox.layer,
       Backups.Backups.layer,
     ]),
     Layer.provideMerge(Store.layer),
