@@ -16,6 +16,7 @@ import { Option, Predicate, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
 import { AtomController, registry } from "./AtomController.ts";
+import { openLink } from "./link-tabs.ts";
 import {
   attentionHref,
   chatHref,
@@ -220,7 +221,7 @@ export class UpkeepSearch extends LitElement {
     }
 
     if (kind === "ext") {
-      window.open(target, "_blank", "noopener");
+      openLink(target);
 
       return;
     }

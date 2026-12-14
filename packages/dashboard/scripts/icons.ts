@@ -24,6 +24,7 @@ const names = [
   "binoculars",
   "book-bookmark",
   "books",
+  "browsers",
   "brain",
   "briefcase",
   "caret-down",

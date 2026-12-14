@@ -409,6 +409,61 @@ describe("Upkeep real-world dashboard", () => {
     }
   }, 30_000);
 
+  test("links from the page open as tabs inside the app and close again", async () => {
+    const h = requireHarness();
+    const desktop = await h.openPage({ viewport: "desktop" });
+
+    try {
+      const origin = new URL(desktop.page.url()).origin;
+
+      await desktop.page.evaluate((base) => {
+        for (const [id, href] of [
+          ["framed", `${base}/api/health`],
+          ["github", "https://github.com/timmo001/upkeep/issues/122"],
+        ] as const) {
+          const link = document.createElement("a");
+
+          link.id = id;
+          link.href = href;
+          link.target = "_blank";
+          link.textContent = id;
+          document.body.append(link);
+        }
+      }, origin);
+
+      const opened = desktop.page.context().pages().length;
+
+      await desktop.page.locator("a#framed").dispatchEvent("click");
+      await desktop.page.locator("a#github").dispatchEvent("click");
+
+      const tabs = desktop.page.locator("gw-sheet.links upkeep-link-tabs");
+
+      await tabs
+        .locator('[role="tab"]')
+        .nth(1)
+        .waitFor({ state: "visible", timeout: 10_000 });
+      await tabs
+        .getByText("timmo001/upkeep#122", { exact: false })
+        .first()
+        .waitFor({ state: "visible", timeout: 10_000 });
+
+      expect(desktop.page.context().pages().length).toBe(opened);
+
+      await tabs
+        .locator('gw-button[label="Close timmo001/upkeep#122"]')
+        .click();
+
+      await waitForCondition(
+        "closed tab to go",
+        async () => (await tabs.locator('[role="tab"]').count()) === 1,
+      );
+
+      expect(desktop.pageErrors).toEqual([]);
+    } finally {
+      await desktop.close();
+    }
+  }, 30_000);
+
   test("opening the Issues launcher works on desktop and phone", async () => {
     const h = requireHarness();
     const desktop = await h.openPage({ viewport: "desktop" });

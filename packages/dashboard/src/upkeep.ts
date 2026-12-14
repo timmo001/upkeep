@@ -292,6 +292,14 @@ export const attentionDetail = Atom.family((url: string) =>
 );
 
 /**
+ * Whether a page can be framed in a link tab, asked of the server once per
+ * address since the browser can't read another site's headers.
+ */
+export const linkFraming = Atom.family((url: string) =>
+  UpkeepApi.query("links", "framing", { query: { url } }),
+);
+
+/**
  * The Catch up page from `from` (milliseconds, as a string), or from each
  * context's mark with an empty key. What it reads moves with the timeline,
  * the Attention page and runs, so their changes refresh it too.

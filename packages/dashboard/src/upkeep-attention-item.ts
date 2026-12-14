@@ -223,7 +223,10 @@ const typing = (event: KeyboardEvent) =>
     );
 
 export class UpkeepAttentionItem extends LitElement {
-  static override properties = { url: { attribute: false } };
+  static override properties = {
+    url: { attribute: false },
+    embedded: { attribute: false },
+  };
 
   static override styles = [
     shared,
@@ -521,6 +524,9 @@ export class UpkeepAttentionItem extends LitElement {
   ];
 
   declare url: string;
+
+  /** Inside a link tab: no way back to the Attention page. */
+  declare embedded: boolean;
 
   readonly #attention = new AtomController(this, () => attention, always);
 
@@ -1967,7 +1973,7 @@ export class UpkeepAttentionItem extends LitElement {
     const detail = state?.detail ?? null;
 
     return html`<gw-stack gap="l">
-        ${this.#back(page, item)}
+        ${this.embedded ? nothing : this.#back(page, item)}
         ${this.#header(item, detail, state?.refreshing ?? true)}
         ${this.#read(item)} ${this.#body(item, detail)}
         ${

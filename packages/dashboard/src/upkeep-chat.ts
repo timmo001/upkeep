@@ -34,6 +34,7 @@ import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { always, AtomController, registry } from "./AtomController.ts";
+import { hostLinkTabs, linkSheetRequest, linkTabCount } from "./link-tabs.ts";
 import {
   phArchive,
   phArrowDown,
@@ -41,6 +42,7 @@ import {
   phArrowsInLineVertical,
   phArrowUp,
   phBrain,
+  phBrowsers,
   phCaretDown,
   phCaretRight,
   phCheck,
@@ -112,6 +114,7 @@ import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "./upkeep-catch-up.ts";
 import "./upkeep-inbox-thread.ts";
 import "./upkeep-issues.ts";
+import "./upkeep-link-tabs.ts";
 import "./upkeep-rail.ts";
 import "./upkeep-tasks.ts";
 
@@ -1331,6 +1334,10 @@ export class UpkeepChat extends LitElement {
         --gw-sheet-width: min(46rem, 100vw);
       }
 
+      gw-sheet.links {
+        --gw-sheet-width: min(52rem, 100vw);
+      }
+
       gw-sheet.issues {
         --gw-sheet-width: min(44rem, 100vw);
       }
@@ -1440,6 +1447,16 @@ export class UpkeepChat extends LitElement {
   readonly #models = new AtomController(this, () => chatModels, always);
 
   readonly #issuesSheetReq = new AtomController(this, () => issuesSheetRequest);
+
+  readonly #linkReq = new AtomController(this, () => linkSheetRequest);
+
+  readonly #linkCount = new AtomController(this, () => linkTabCount);
+
+  #linkReqSeen = 0;
+
+  #stopLinks: (() => void) | undefined;
+
+  #linksSheet: GwSheet | undefined;
 
   readonly #repos = new AtomController(this, () => repos, always);
 
@@ -1604,6 +1621,7 @@ export class UpkeepChat extends LitElement {
     this.#isWide = this.#wideQuery.matches;
     this.#wideQuery.addEventListener("change", this.#onWideChange);
     this.#stopFilling = fillWindow(this);
+    this.#stopLinks = hostLinkTabs();
     this.#ticker = window.setInterval(() => {
       if (
         AsyncResult.isSuccess(this.#chat.value) &&
@@ -1617,6 +1635,7 @@ export class UpkeepChat extends LitElement {
     super.disconnectedCallback();
     this.#wideQuery.removeEventListener("change", this.#onWideChange);
     this.#stopFilling?.();
+    this.#stopLinks?.();
     this.#grown.disconnect();
     this.#observed = undefined;
 
@@ -2194,6 +2213,11 @@ export class UpkeepChat extends LitElement {
     if (this.#issuesSheetReq.value) {
       registry.set(issuesSheetRequest, false);
       void this.updateComplete.then(() => this.#openIssuesSheet());
+    }
+
+    if (this.#linkReq.value !== this.#linkReqSeen) {
+      this.#linkReqSeen = this.#linkReq.value;
+      void this.updateComplete.then(() => this.#linksSheet?.show());
     }
 
     if (
@@ -3527,6 +3551,22 @@ export class UpkeepChat extends LitElement {
               </button>
             </div>
             <div class="bar-actions">
+              ${
+                this.#linkCount.value === 0
+                  ? nothing
+                  : html`<gw-button
+                      size="small"
+                      appearance="plain"
+                      variant="neutral"
+                      labels="auto"
+                      labels-below="44rem"
+                      label="Links"
+                      icon=${phBrowsers}
+                      title="Links opened inside Upkeep"
+                      @click=${() => this.#linksSheet?.show()}
+                      >Links (${this.#linkCount.value})</gw-button
+                    >`
+              }
               <gw-button
                 size="small"
                 appearance="plain"
@@ -3782,6 +3822,18 @@ export class UpkeepChat extends LitElement {
                 .machine=${this.#openThread.machine}
               ></upkeep-inbox-thread>`
         }
+      </gw-sheet>
+
+      <gw-sheet
+        class="links"
+        heading="Links"
+        wide-side="end"
+        live
+        ${ref((element) => {
+          this.#linksSheet = element instanceof GwSheet ? element : undefined;
+        })}
+      >
+        <upkeep-link-tabs></upkeep-link-tabs>
       </gw-sheet>
 
       <gw-sheet
