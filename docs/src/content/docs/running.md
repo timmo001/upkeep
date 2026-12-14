@@ -1187,12 +1187,13 @@ upkeep notes keep <note>
 
 ## Shepherd
 
-Shepherd looks after your pull requests once you push: CI, checks, reviews and
+Shepherd looks after the pull requests you hand it: CI, checks, reviews and
 conflicts, fixed in a worktree of its own from a copy of the session you
 pushed from. It never merges by itself. The design and what's built so far are
 tracked in [timmo001/upkeep#113](https://github.com/timmo001/upkeep/issues/113).
 
-A pull request joins with `upkeep shepherd add`, given its URL,
+Shepherd is opt in: a pull request joins only when you hand it over, never by
+itself. It joins with `upkeep shepherd add`, given its URL,
 `owner/name#123`, or `owner/name:branch` for a pushed branch with no pull
 request yet, which joins once one opens for it. `--session` and `--export`
 hand over the OpenCode session it was pushed from and its export, which the

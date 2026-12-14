@@ -1,6 +1,6 @@
 ---
 name: upkeep-shepherd
-description: Drive Upkeep's Shepherd, which looks after pull requests once they're pushed, fixing CI, checks, reviews and conflicts. Use when a pull request is pushed and you'd otherwise watch its CI or reviews, when asked what Shepherd is doing on one, to hand it a pull request or take one away, to change how much it does without asking or when, to pause it, or to answer a fix it holds.
+description: Drive Upkeep's Shepherd, which looks after the pull requests it's handed, fixing CI, checks, reviews and conflicts. Use when a pull request is pushed and you'd otherwise watch its CI or reviews, to ask whether to hand it over, when asked what Shepherd is doing on one, to hand it a pull request or take one away, to change how much it does without asking or when, to pause it, or to answer a fix it holds.
 ---
 
 # Shepherd
@@ -13,9 +13,11 @@ Prefer the `upkeep` Code Mode namespace, then `upkeep shepherd` on the command l
 
 ## Pull requests it looks after
 
-- `dot git commit --push` hands the pushed branch's pull request to Shepherd, or the branch until its pull request opens, with this session. `--no-shepherd` skips it. So after a push, don't start watching the pull request's CI or reviews yourself, and don't fix what comes in: Shepherd does.
+- Shepherd is opt in: a pull request joins only when the author adds it, or says yes when you ask. Never hand one over unasked. You may ask after a push whether to hand it over.
+- On a yes, `dot git commit --push --shepherd` or, after the push, `dot git shepherd` hands the branch's pull request to Shepherd, or the branch until its pull request opens, with this session. Later pushes to one it already looks after send it the latest session by themselves.
+- Once Shepherd looks after a pull request, don't start watching its CI or reviews yourself, and don't fix what comes in: Shepherd does.
 - So the remote branch can move under you. When a push is rejected because it has new commits, fetch it and keep them: put your unpushed commits on top of the remote branch and push again, never force-pushing over it.
-- `upkeep shepherd add <url | owner/name#123 | owner/name:branch>` hands one over by hand; `upkeep shepherd remove <pr>` takes it away.
+- `upkeep shepherd add <url | owner/name#123 | owner/name:branch>` hands one over without a session, also only when asked; `upkeep shepherd remove <pr>` takes it away.
 - Someone else's pull request starts at Strict and waits until the author picks a setting.
 
 ## Working on a stack
