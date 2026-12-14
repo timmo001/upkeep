@@ -1326,7 +1326,7 @@ export const shepherdRows: ReadonlyArray<ShepherdRow> = [
   },
   {
     row: "Conflict that needed choices in real code",
-    outcomes: outcomes("ask", "ask", "show", "ship"),
+    outcomes: outcomes("ask", "show", "show", "ship"),
   },
   {
     row: "New state or timing logic, or 60+ lines or 3+ files",
