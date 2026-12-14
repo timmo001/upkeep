@@ -83,4 +83,9 @@ export const repoHref = (repo: string) =>
 
 export const jobHref = (id: string) => `jobs/${encodeURIComponent(id)}`;
 
+export const tasksHref = "tasks";
+
+/** One coordinator task's page, by its ID. */
+export const taskHref = (id: string) => `tasks/${encodeURIComponent(id)}`;
+
 export const runHref = (id: string) => `runs/${encodeURIComponent(id)}`;

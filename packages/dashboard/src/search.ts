@@ -29,6 +29,7 @@ import {
   shepherdPrHref,
   skillsHref,
   sourcesHref,
+  tasksHref,
   wikiHref,
   wikiPageHref,
 } from "./hrefs.ts";
@@ -50,6 +51,7 @@ import {
   phPlay,
   phPlayCircle,
   phPuzzlePiece,
+  phRobot,
   phRocketLaunch,
   phSquaresFour,
   phWarningCircle,
@@ -199,6 +201,8 @@ const contextOf = (route: Route, data: SearchData): Context =>
   Match.value(route).pipe(
     Match.tagsExhaustive({
       Home: (): Context => ({ page: homeHref }),
+      Tasks: (): Context => ({ page: tasksHref }),
+      Task: (): Context => ({ page: tasksHref }),
       Activity: (): Context => ({ page: activityHref }),
       Attention: (): Context => ({ page: attentionHref, kind: "attention" }),
       AttentionItem: ({ url }): Context => {
@@ -313,6 +317,16 @@ const homePage: SearchPage = {
 /** What each page is for, in the words you'd search with. */
 const pages: ReadonlyArray<SearchPage> = [
   homePage,
+  {
+    href: tasksHref,
+    label: "Tasks",
+    icon: phRobot,
+    description: "Work handed to the general agent, and where each stands",
+    about: [
+      "coordinator tasks, general agent, what it's working on",
+      "needs you, working, done, failed, workers, sessions, threads",
+    ],
+  },
   {
     href: activityHref,
     label: "Activity",

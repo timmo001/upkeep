@@ -460,6 +460,7 @@ type ApiError =
   | Api.RunNotClaimed
   | Api.RunFinished
   | Api.ShepherdPrNotFound
+  | Api.TaskNotFound
   | Api.MeaningUnavailable
   | Cause.NoSuchElementError;
 

@@ -703,6 +703,38 @@ export const serverBack = async () => {
   }
 };
 
+/** Coordinator tasks: open only by default, or every task with `all`. */
+export const tasks = Atom.family((all: boolean) =>
+  UpkeepApi.query("tasks", "list", {
+    query: all ? { all: "true" } : {},
+    reactivityKeys: tasksKey,
+  }),
+);
+
+/** One coordinator task, by its ID, with every link attached to it. */
+export const task = Atom.family((id: string) =>
+  UpkeepApi.query("tasks", "get", {
+    params: { id },
+    reactivityKeys: tasksKey,
+  }),
+);
+
+/** Change a coordinator task's title, state or one-line summary. */
+export const editTask = UpkeepApi.runtime.fn(
+  ({ id, ...payload }: Api.TaskEdit & { readonly id: string }) =>
+    UpkeepApi.use((client) =>
+      client.tasks.edit({ params: { id }, payload }),
+    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(tasksKey))),
+);
+
+/** Delete a coordinator task for good; what's linked to it stays. */
+export const removeTask = UpkeepApi.runtime.fn((id: string) =>
+  UpkeepApi.use((client) => client.tasks.remove({ params: { id } })).pipe(
+    asDefects,
+    Effect.ensuring(Reactivity.invalidate(tasksKey)),
+  ),
+);
+
 export const run = Atom.family((id: string) =>
   UpkeepApi.query("runs", "get", {
     params: { id },
@@ -1401,6 +1433,8 @@ export const setShepherdRepo = UpkeepApi.runtime.fn(
 export type WikiTab = "pages" | "gaps" | "log" | "sent";
 
 export type Route = Data.TaggedEnum<{
+  Tasks: {};
+  Task: { readonly id: string };
   Shepherd: {};
   ShepherdPr: { readonly id: string };
   Activity: {};
@@ -1474,6 +1508,10 @@ const releasePattern = new URLPattern({
 });
 
 const jobPattern = new URLPattern({ pathname: "/jobs/:id" });
+
+const tasksPattern = new URLPattern({ pathname: "/tasks{/}?" });
+
+const taskPattern = new URLPattern({ pathname: "/tasks/:id" });
 
 const shepherdPattern = new URLPattern({ pathname: "/shepherd{/}?" });
 
@@ -1549,6 +1587,13 @@ const parseRoute = (): Route => {
 
   if (releasesPattern.test({ pathname: path })) return Route.Releases();
 
+  if (tasksPattern.test({ pathname: path })) return Route.Tasks();
+
+  const taskId = taskPattern.exec({ pathname: path })?.pathname.groups["id"];
+
+  if (taskId !== undefined)
+    return Route.Task({ id: decodeURIComponent(taskId) });
+
   if (shepherdPattern.test({ pathname: path })) return Route.Shepherd();
 
   const shepherdPr = shepherdPrPattern.exec({ pathname: path })?.pathname
@@ -1612,6 +1657,17 @@ const appLink = (event: MouseEvent) => {
   }
 
   return link;
+};
+
+/** Show another page of the dashboard without a full reload. */
+export const navigate = (href: string) => {
+  const next = new URL(href, document.baseURI).href;
+
+  if (next !== location.href) {
+    history.pushState(null, "", next);
+    window.scrollTo(0, 0);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }
 };
 
 /**

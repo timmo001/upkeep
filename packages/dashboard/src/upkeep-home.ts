@@ -26,6 +26,7 @@ import {
   phLightbulb,
   phPlayCircle,
   phPuzzlePiece,
+  phRobot,
   phRocketLaunch,
   phSquaresFour,
 } from "./icons.ts";
@@ -58,6 +59,8 @@ import {
   runsIn,
   runsPage,
   shepherdHref,
+  tasks,
+  tasksHref,
   shepherdPage,
   skillsHref,
   skillsPage,
@@ -147,6 +150,8 @@ export class UpkeepHome extends LitElement {
 
   readonly #status = new AtomController(this, () => status, always);
 
+  readonly #tasks = new AtomController(this, () => tasks(false), always);
+
   readonly #attention = new AtomController(this, () => attention, always);
 
   readonly #shepherd = new AtomController(this, () => shepherdPage, always);
@@ -225,6 +230,27 @@ export class UpkeepHome extends LitElement {
     const queued = this.#queuedSplit();
 
     return [
+      {
+        section: "you",
+        heading: "Tasks",
+        href: tasksHref,
+        icon: phRobot,
+        result: this.#tasks.value,
+        empty: "No open tasks",
+        chips: () =>
+          reads(this.#tasks.value, (items) => [
+            {
+              count: items.filter((item) => item.state === "needs-you").length,
+              tone: "warning",
+              label: "needs you",
+            },
+            {
+              count: items.filter((item) => item.state === "working").length,
+              tone: "info",
+              label: "working",
+            },
+          ]),
+      },
       {
         section: "you",
         heading: "Attention",

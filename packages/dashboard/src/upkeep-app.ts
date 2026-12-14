@@ -47,6 +47,7 @@ import "./upkeep-search.ts";
 import "./upkeep-shepherd.ts";
 import "./upkeep-skills.ts";
 import "./upkeep-sources.ts";
+import "./upkeep-tasks.ts";
 import "./upkeep-proposals.ts";
 import "./upkeep-wiki.ts";
 
@@ -214,6 +215,8 @@ export class UpkeepApp extends LitElement {
       <main>
         <gw-page size="wide">
           ${Route.$match(current, {
+            Tasks: () => html`<upkeep-tasks></upkeep-tasks>`,
+            Task: ({ id }) => html`<upkeep-task .taskId=${id}></upkeep-task>`,
             Activity: () => html`<upkeep-activity></upkeep-activity>`,
             Home: () => html`<upkeep-home></upkeep-home>`,
             Attention: () => html`<upkeep-attention></upkeep-attention>`,
