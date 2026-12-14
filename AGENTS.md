@@ -33,6 +33,25 @@ waits for it.
   the imports in TypeScript, the file's own comment syntax elsewhere. Skip
   generated files, data files and one-line configs.
 
+## Replace, don't add beside
+
+Upkeep keeps one way to do each thing. Leaving the old one next to the new
+is how it gathers debt, so:
+
+- Before building, find what already does part of it (a page, element, atom,
+  endpoint, command or job) and change or fold that in, rather than adding a
+  second one beside it.
+- A change that supersedes something removes it in the same change: its page,
+  route, element, atom, endpoint, command, docs and tests. Never keep the old
+  one under a new path, behind a link or "for now".
+- The dashboard is one app around the chat with the general agent: Upkeep's
+  status, tasks, workers and Inbox threads sit in that one page. A new view
+  goes into it, not onto a page of its own, unless its issue asks for one.
+- Leave nothing unused behind: no dead routes, redirects for old paths, unused
+  exports or compatibility code, unless the `protocol` rule below needs it.
+- When an issue's words and what was built differ, follow the issue, or ask
+  in its thread; don't ship the difference and close it.
+
 ## Development
 
 - Start dev processes only through the `serve:*` tasks, never in the
