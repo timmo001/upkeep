@@ -881,18 +881,11 @@ const forget = (report: Api.ShepherdReport) =>
  * does. Then say on GitHub what the fix says, on each pull request.
  */
 const approveStack = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
-  const client = yield* Client;
-  const { fix, pr } = report;
-
-  const evidence: Talk.PostEvidence = (event, text) =>
-    client.work.shepherdEvidence({
-      params: { id: fix.run },
-      payload: { event, text },
-    });
+  const { pr } = report;
 
   const say = Effect.forEach(
     report.layers,
-    (layer) => Talk.perform(layer.pr, layer.events, layer.fix.talk, evidence),
+    (layer) => Talk.perform(layer.pr, layer.events, layer.fix.talk),
     { discard: true },
   );
 
@@ -1114,20 +1107,13 @@ const reapplyLayer = Effect.fnUntraced(function* (
  * Returns what came of it.
  */
 const approve = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
-  const client = yield* Client;
   const { fix, pr, events } = report;
-
-  const evidence: Talk.PostEvidence = (event, text) =>
-    client.work.shepherdEvidence({
-      params: { id: fix.run },
-      payload: { event, text },
-    });
 
   if (pr.number === null)
     return { settled: "failed", note: "it has no pull request" } as const;
 
   if (fix.commit === null) {
-    yield* Talk.perform(pr, events, fix.talk, evidence);
+    yield* Talk.perform(pr, events, fix.talk);
 
     return { settled: "agreed", talked: true } as const;
   }
@@ -1158,7 +1144,7 @@ const approve = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
     if (put instanceof NotReapplied)
       return { settled: "failed", note: put.note } as const;
 
-    yield* Talk.perform(pr, events, fix.talk, evidence);
+    yield* Talk.perform(pr, events, fix.talk);
 
     return {
       settled: "pushed",
@@ -1183,7 +1169,7 @@ const approve = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
 
   const head = (yield* run("git", ["rev-parse", "HEAD"], options)).trim();
 
-  yield* Talk.perform(pr, events, fix.talk, evidence);
+  yield* Talk.perform(pr, events, fix.talk);
 
   return { settled: "pushed", commit: head, talked: true } as const;
 });

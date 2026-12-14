@@ -23,6 +23,7 @@ const events = [
   event("c", "comment"),
 ];
 
+// An evidence line is test results, which CI shows, so nothing is posted
 test("each item line maps to the event of its number, in the order given", () => {
   const said = [
     "Fixed the test and kept the name.",
@@ -39,11 +40,6 @@ test("each item line maps to the event of its number, in the order given", () =>
       event: "c",
       action: "reply",
       text: "We keep the old name, as the docs link to it.",
-    },
-    {
-      event: "c",
-      action: "evidence",
-      text: "bun test src/menu: 12 pass, 0 fail",
     },
   ]);
 });

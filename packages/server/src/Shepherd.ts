@@ -665,21 +665,6 @@ export interface ShepherdStore {
   readonly takeEnded: (id: string) => Effect.Effect<boolean, ShepherdError>;
   /** Pause all of Shepherd, or carry on: while paused, nothing is read or fixed. */
   readonly pause: (paused: boolean) => Effect.Effect<boolean, ShepherdError>;
-  /**
-   * The pull request and event a fix's evidence is about, only for an event
-   * that fix took up.
-   */
-  readonly evidenceFor: (
-    run: string,
-    event: string,
-  ) => Effect.Effect<
-    {
-      readonly repo: string;
-      readonly number: number;
-      readonly event: Domain.ShepherdEvent;
-    },
-    Api.ShepherdFixNotFound | ShepherdError
-  >;
 }
 
 export const make = Effect.gen(function* () {
@@ -1510,31 +1495,6 @@ export const make = Effect.gen(function* () {
     return reports;
   }, Effect.mapError(failed));
 
-  const evidenceFor = Effect.fn("Shepherd.evidenceFor")(
-    function* (run: string, event: string) {
-      // In a stack's fix, the event says which pull request it's on
-      const [row] = yield* sql`
-        SELECT * FROM shepherd_events WHERE id = ${event} AND run = ${run}
-      `.pipe(Effect.flatMap(decodeEvents));
-
-      const [current] =
-        row === undefined ? [] : yield* select(sql`id = ${row.pr}`);
-
-      if (row === undefined || current === undefined || current.number === null)
-        return yield* new Api.ShepherdFixNotFound({ run });
-
-      return {
-        repo: current.repo,
-        number: current.number,
-        event: toEvent(row),
-      };
-    },
-    Effect.catchTags({
-      SqlError: (cause) => Effect.fail(failed(cause)),
-      SchemaError: (cause) => Effect.fail(failed(cause)),
-    }),
-  );
-
   const reported = Effect.fn("Shepherd.reported")(
     function* (run: string, at: string, thread: string | null) {
       const fix = yield* fixOf(run);
@@ -2113,7 +2073,6 @@ export const make = Effect.gen(function* () {
     settle,
     ended: endedList,
     takeEnded,
-    evidenceFor,
     hours,
     setRepoHours,
     pause,

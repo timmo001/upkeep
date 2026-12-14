@@ -853,7 +853,8 @@ export interface SkillChange extends Schema.Schema.Type<typeof SkillChange> {}
 /**
  * Where an entry for the wiki stands: `queued` until a `wiki` run claims it,
  * `filing` while that run's agent works it into the pages, then `filed` in a
- * commit or `failed` with why.
+ * commit or `failed` with why. Only the agent failing it fails it: when git,
+ * GitHub or the server fails the run around it, it's `queued` again.
  */
 export const WikiEntryState = Schema.Literals([
   "queued",
@@ -1389,7 +1390,8 @@ export type ShepherdSettled = typeof ShepherdSettled.Type;
  * What a fix says on GitHub about one thing that came in, once it lands:
  * `resolve` its review thread, as the fix did what was asked, with no reply;
  * `reply` briefly as you, to turn it down, explain a different fix or answer
- * a question; or `evidence`, test results and the like, as the bot.
+ * a question. `evidence` is test results an older worker's fix kept, which
+ * are never posted: CI shows them.
  */
 export const ShepherdTalk = Schema.Struct({
   /** The event it's about, by its ID. */

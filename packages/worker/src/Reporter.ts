@@ -255,7 +255,7 @@ export class Reporter extends Context.Service<
     /** Say how this run's wiki entries went. */
     readonly settleWiki: (settled: {
       readonly ids: ReadonlyArray<string>;
-      readonly state: "filed" | "failed";
+      readonly state: "filed" | "failed" | "queued";
       readonly commit: string | null;
       readonly note: string | null;
     }) => Effect.Effect<void, unknown>;
@@ -279,14 +279,6 @@ export class Reporter extends Context.Service<
     readonly shepherdFinish: (
       result: Api.ShepherdFixResult,
     ) => Effect.Effect<void, unknown>;
-    /**
-     * Post this run's fix's evidence about one of its events as the bot,
-     * returning the comment's URL, or null when the server has no bot token.
-     */
-    readonly shepherdEvidence: (
-      event: string,
-      text: string,
-    ) => Effect.Effect<string | null, unknown>;
   }
 >()("@upkeep/worker/Reporter") {
   /**
@@ -490,8 +482,6 @@ export class Reporter extends Context.Service<
           shepherdClaim: () => client.work.shepherdClaim({ params }),
           shepherdFinish: (result) =>
             client.work.shepherdFinish({ params, payload: result }),
-          shepherdEvidence: (event, text) =>
-            client.work.shepherdEvidence({ params, payload: { event, text } }),
         });
       }),
     );
@@ -660,8 +650,6 @@ export class Reporter extends Context.Service<
         shepherdClaim: () =>
           Effect.fail("A Shepherd fix only runs on a worker"),
         shepherdFinish: () =>
-          Effect.fail("A Shepherd fix only runs on a worker"),
-        shepherdEvidence: () =>
           Effect.fail("A Shepherd fix only runs on a worker"),
       }),
     );

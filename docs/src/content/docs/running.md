@@ -1479,10 +1479,9 @@ worker says it on GitHub:
   resolved.
 - A short reply goes as you, only to turn something down, to explain a fix
   that differs from what was suggested, or to answer a question.
-- Evidence, such as the tests it ran, goes as timmo001-bot with a one-line
-  footnote naming the run. Only the server holds the bot's token, and it
-  posts only about something the fix took up; without the token, evidence
-  isn't posted.
+- Test results never go on GitHub, even when a comment asks for them: CI
+  shows them. What the agent checked stays on the run and in the fix's
+  Inbox report.
 
 A held fix that changed nothing, such as turning a comment down, says its
 replies once you choose Agree, change nothing. Sent back, what it took up

@@ -1,11 +1,11 @@
 /**
  * What a Shepherd fix says on GitHub once it lands. The agent ends with a
  * line for each numbered item it took up that a person or Copilot wrote:
- * resolve a thread the fix did what it asked, reply briefly to turn
- * something down, explain a different fix or answer a question, or give
- * evidence such as test results. Replies and resolving go as you, with the
- * worker's own GitHub access; evidence goes as the bot, through the server,
- * which alone holds its token. A fix that does what was asked gets no reply.
+ * resolve a thread the fix did what it asked, or reply briefly to turn
+ * something down, explain a different fix or answer a question. Both go as
+ * you, with the worker's own GitHub access. A fix that does what was asked
+ * gets no reply, and test results never go on GitHub: CI shows them, and
+ * the fix's own Evidence line keeps them on the run and in the Inbox.
  */
 import { PullRequest, Review } from "@timmo001/effect-gh";
 import type { Domain } from "@upkeep/api";
@@ -19,14 +19,13 @@ export const instructions = [
   "",
   "Item <n>: resolve (the fix does what it asked; nothing is said, and its thread is resolved)",
   "Item <n>: reply <a sentence or two> (only to turn it down, to explain a fix that differs from what was suggested, or to answer a question; plain words, posted as the person)",
-  "Item <n>: evidence <what you ran and what it showed> (test results or other proof behind a reply, posted by timmo001-bot)",
   "",
+  "Never reply with test results or what you ran, even when the item asks for them: CI shows them, and your Evidence line keeps them for the person.",
   "Fix a Copilot finding only when it's a real bug in this pull request's own code. Turn the rest down with a reply line and a resolve line for the same item, so its thread closes.",
 ].join("\n");
 
 // Each part stays on its own line, so a bare "resolve" never takes the next
-const lineOf =
-  /^Item[ \t]+(\d+)[ \t]*:[ \t]*(resolve|reply|evidence)\b[ \t:-]*(.*)$/gim;
+const lineOf = /^Item[ \t]+(\d+)[ \t]*:[ \t]*(resolve|reply)\b[ \t:-]*(.*)$/gim;
 
 /** The talk in what the agent said last, for the events it was given in order. */
 export const parse = (
@@ -44,7 +43,7 @@ export const parse = (
       if (action === "resolve")
         return [{ event: event.id, action: "resolve", text: null }];
 
-      if ((action === "reply" || action === "evidence") && text !== "")
+      if (action === "reply" && text !== "")
         return [{ event: event.id, action, text }];
 
       return [];
@@ -55,18 +54,11 @@ export const parse = (
 const threadOf = (event: Domain.ShepherdEvent) =>
   event.kind === "thread" ? (event.key.split(":")[1] ?? null) : null;
 
-/** Posts a fix's evidence about one of its events as the bot, through the server. */
-export type PostEvidence = (
-  event: string,
-  text: string,
-) => Effect.Effect<string | null, unknown>;
-
 /** Say on GitHub what a fix's talk says, each item on its own, so one failing leaves the rest. */
 export const perform = Effect.fnUntraced(function* (
   pr: Domain.ShepherdPr,
   events: ReadonlyArray<Domain.ShepherdEvent>,
   talk: ReadonlyArray<Domain.ShepherdTalk>,
-  evidence: PostEvidence,
 ) {
   const byId = new Map(events.map((event) => [event.id, event]));
 
@@ -103,17 +95,9 @@ export const perform = Effect.fnUntraced(function* (
           return;
         }
 
-        case "evidence": {
-          const url = yield* evidence(event.id, item.text ?? "");
-
-          yield* RunLog.info(
-            url === null
-              ? "The server has no bot token, so the evidence wasn't posted"
-              : `Posted the evidence as the bot: ${url}`,
-          );
-
+        // Only an older worker's fix kept these, and they're never posted
+        case "evidence":
           return;
-        }
       }
     });
 

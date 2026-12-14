@@ -1787,12 +1787,15 @@ export class WorkGroup extends HttpApiGroup.make("work")
       success: HttpApiSchema.NoContent,
       error: [RunNotFound, RunNotClaimed],
     }),
-    /** Say how the run's entries went: filed in a commit, or failed and why. */
+    /**
+     * Say how the run's entries went: filed in a commit, failed and why, or
+     * back in the queue when the run failed around its agent.
+     */
     HttpApiEndpoint.post("settleWiki", "/runs/:id/wiki", {
       params: { id: Schema.String },
       payload: Schema.Struct({
         ids: Schema.Array(Schema.String),
-        state: Schema.Literals(["filed", "failed"]),
+        state: Schema.Literals(["filed", "failed", "queued"]),
         commit: Schema.NullOr(Schema.String),
         note: Schema.NullOr(Schema.String),
       }),
@@ -2279,21 +2282,6 @@ export class WorkGroup extends HttpApiGroup.make("work")
       params: { id: Schema.String },
       payload: ShepherdSettle,
       success: HttpApiSchema.NoContent,
-    }),
-    /**
-     * Post a fix's evidence, such as test results, as timmo001-bot: in reply
-     * to the review thread an event came from, else on its pull request. Only
-     * for an event the fix took up. Returns the comment's URL, or null when
-     * the server has no bot token.
-     */
-    HttpApiEndpoint.post("shepherdEvidence", "/shepherd/fixes/:id/evidence", {
-      params: { id: Schema.String },
-      payload: Schema.Struct({
-        event: Schema.String,
-        text: Schema.String.check(Schema.isMinLength(1)),
-      }),
-      success: Schema.NullOr(Schema.String),
-      error: ShepherdFixNotFound,
     }),
   )
   .middleware(WorkerAuthorization)

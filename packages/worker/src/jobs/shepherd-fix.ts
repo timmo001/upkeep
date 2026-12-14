@@ -1663,10 +1663,8 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   // What it says on GitHub goes once the fix is up; a held one waits for you
   const talk = Talk.parse(said, left);
-  const reporter = yield* Reporter;
 
-  if (went && talk.length > 0)
-    yield* Talk.perform(pr, left, talk, reporter.shepherdEvidence);
+  if (went && talk.length > 0) yield* Talk.perform(pr, left, talk);
 
   const closing =
     said ??
@@ -2221,7 +2219,6 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   // What it says on GitHub goes once the fix is up, on each pull request
   const talk = Talk.parse(said, left);
-  const reporter = yield* Reporter;
 
   if (went)
     for (const layer of layers) {
@@ -2229,8 +2226,7 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
       const ids = new Set(mine.map((event) => event.id));
       const said = talk.filter((each) => ids.has(each.event));
 
-      if (said.length > 0)
-        yield* Talk.perform(layer.pr, mine, said, reporter.shepherdEvidence);
+      if (said.length > 0) yield* Talk.perform(layer.pr, mine, said);
     }
 
   const closing =
