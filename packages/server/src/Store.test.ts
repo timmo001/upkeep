@@ -1749,6 +1749,49 @@ test("a wiki entry is filed by one run, and one a lost run held comes back", () 
     }),
   ));
 
+test("a wiki entry queued again by a failed run is filed by the next", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const claimed = Effect.fnUntraced(function* () {
+        yield* store.queueRun({
+          job: "wiki",
+          trigger: "manual",
+          release: null,
+          command: null,
+        });
+
+        return Option.getOrThrow(yield* store.claim(["wiki"], "desktop")).id;
+      });
+
+      yield* store.addWikiEntry({ about: "WCAG 2.2", text: "Target size" });
+
+      const first = yield* claimed();
+      const entries = yield* store.claimWikiEntries(first);
+
+      // Git failed around the agent, so the entry waits again, the run's
+      // failure not carried on it
+      yield* store.settleWikiEntries(first, {
+        ids: entries.map((entry) => entry.id),
+        state: "queued",
+        commit: null,
+        note: "git fetch failed",
+      });
+      yield* store.finish(first, "desktop", "failed", "git fetch failed");
+
+      expect(
+        (yield* store.wikiEntries()).map((entry) => [entry.state, entry.note]),
+      ).toEqual([["queued", null]]);
+
+      const second = yield* claimed();
+
+      expect(
+        (yield* store.claimWikiEntries(second)).map((entry) => entry.about),
+      ).toEqual(["WCAG 2.2"]);
+    }),
+  ));
+
 test("a source is pending on first sight and when it moves, until reviewed", () =>
   run(
     Effect.gen(function* () {

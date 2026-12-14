@@ -2819,12 +2819,15 @@ export class Store extends Context.Service<
     ): Effect.Effect<ReadonlyArray<Domain.WikiEntry>, StoreError>;
     /** How many entries wait to be filed, including those a lost run held. */
     wikiEntriesWaiting(): Effect.Effect<number, StoreError>;
-    /** Settle the run's entries as filed in a commit, or failed and why. */
+    /**
+     * Settle the run's entries as filed in a commit, failed and why, or
+     * queued again for the next run.
+     */
     settleWikiEntries(
       run: string,
       settled: {
         readonly ids: ReadonlyArray<string>;
-        readonly state: "filed" | "failed";
+        readonly state: "filed" | "failed" | "queued";
         readonly commit: string | null;
         readonly note: string | null;
       },
@@ -5859,18 +5862,22 @@ export class Store extends Context.Service<
       run: string,
       settled: {
         readonly ids: ReadonlyArray<string>;
-        readonly state: "filed" | "failed";
+        readonly state: "filed" | "failed" | "queued";
         readonly commit: string | null;
         readonly note: string | null;
       },
     ) {
       if (settled.ids.length === 0) return;
 
+      // Queued again, it waits as it did before any run claimed it
+      const queued = settled.state === "queued";
+
       yield* sql`
         UPDATE wiki_entries SET
           state = ${settled.state},
-          commit_sha = ${settled.commit},
-          note = ${settled.note}
+          filing_run = ${queued ? null : run},
+          commit_sha = ${queued ? null : settled.commit},
+          note = ${queued ? null : settled.note}
         WHERE filing_run = ${run} AND state = 'filing'
           AND ${sql.in("id", settled.ids)}
       `;

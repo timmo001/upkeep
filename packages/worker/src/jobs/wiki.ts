@@ -9,7 +9,7 @@
  * LLM Wiki: https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f
  */
 import type { Domain } from "@upkeep/api";
-import { Effect, Exit, FileSystem, Path } from "effect";
+import { Cause, Effect, Exit, FileSystem, Path, Schema } from "effect";
 import { reason } from "../Failure";
 import { session as keepSession, pushed, Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
@@ -28,6 +28,23 @@ import {
 } from "./worktree-agent";
 
 export type WikiSettings = NonNullable<Settings.Settings["wiki"]>;
+
+/**
+ * The agent didn't file the entries: it stopped without changing the pages,
+ * left conflicts, or left pages that fail their checks. Only this fails
+ * them; when git, GitHub or the server fails the run around the agent,
+ * they go back in the queue for the next run.
+ */
+export class FilingFailed extends Schema.TaggedError<FilingFailed>()(
+  "FilingFailed",
+  { message: Schema.String },
+) {}
+
+/** Whether a failed filing was the agent's doing, rather than the setup's. */
+export const agentsFault = (cause: Cause.Cause<unknown>) =>
+  cause.reasons.some(
+    (each) => Cause.isFailReason(each) && each.error instanceof FilingFailed,
+  );
 
 /** The model a wiki run's agent works with, and for how long. */
 export const agentSettings = Effect.fnUntraced(function* (wiki: WikiSettings) {
@@ -285,7 +302,7 @@ export const land = Effect.fnUntraced(function* <E, R>(
       if (left.length > 0) {
         yield* git(["rebase", "--abort"]).pipe(Effect.ignore);
 
-        return yield* new AgentFailed({
+        return yield* new FilingFailed({
           message: `The agent left conflicts in ${left.join(", ")}`,
         });
       }
@@ -306,7 +323,7 @@ export const land = Effect.fnUntraced(function* <E, R>(
       const still = yield* checks;
 
       if (still !== null)
-        return yield* new AgentFailed({
+        return yield* new FilingFailed({
           message: `The pages still fail their checks after the rebase: ${still.split("\n")[0] ?? still}`,
         });
 
@@ -482,7 +499,14 @@ export const wiki = Effect.fnUntraced(function* () {
 
       // The repository's own checks, the wiki's format among them
       yield* run("mise", ["install", "--quiet"], notes.options);
-      yield* run("mise", ["run", "check"], notes.options);
+      yield* run("mise", ["run", "check"], notes.options).pipe(
+        Effect.mapError(
+          (error) =>
+            new FilingFailed({
+              message: `The pages fail their checks: ${error instanceof Error ? error.message : String(error)}`,
+            }),
+        ),
+      );
 
       const subject = `wiki: file ${titled(entries)}`;
       const made = yield* commitWiki(base, folder, subject, notes.options);
@@ -490,7 +514,7 @@ export const wiki = Effect.fnUntraced(function* () {
       // An agent that stopped, such as one that never started, and changed
       // nothing didn't file them, whatever the pages already said
       if (made === null && stopped !== null)
-        return yield* new AgentFailed({
+        return yield* new FilingFailed({
           message: stopped.split("\n")[0] ?? stopped,
         });
 
@@ -528,10 +552,20 @@ export const wiki = Effect.fnUntraced(function* () {
   if (Exit.isFailure(filed)) {
     const note = reason(filed.cause);
 
-    yield* reporter.settleWiki({ ids, state: "failed", commit: null, note });
+    if (agentsFault(filed.cause)) {
+      yield* reporter.settleWiki({ ids, state: "failed", commit: null, note });
+
+      return yield* new AgentFailed({
+        message: `Couldn't file ${titled(entries)}: ${note}`,
+      });
+    }
+
+    // Git, GitHub or the server failed, not the entries: the next run
+    // files them
+    yield* reporter.settleWiki({ ids, state: "queued", commit: null, note });
 
     return yield* new AgentFailed({
-      message: `Couldn't file ${titled(entries)}: ${note}`,
+      message: `Couldn't file ${titled(entries)}, so they wait for the next run: ${note}`,
     });
   }
 
