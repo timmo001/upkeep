@@ -3549,6 +3549,28 @@ export class ShepherdGroup extends HttpApiGroup.make("shepherd")
     }),
   ) {}
 
+export class LinksGroup extends HttpApiGroup.make("links")
+  .add(
+    /**
+     * Whether a page can be shown inside the dashboard: false when it sends
+     * `X-Frame-Options` or a `frame-ancestors` that keeps other sites out.
+     * A page the server can't reach is reported frameable, since the browser
+     * may still reach it.
+     */
+    HttpApiEndpoint.get("framing", "/framing", {
+      query: { url: Schema.String },
+      success: Schema.Struct({ frameable: Schema.Boolean }),
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/links")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Links",
+      description: "What the dashboard needs to know to open a link in a tab",
+    }),
+  ) {}
+
 export class ThemeGroup extends HttpApiGroup.make("theme")
   .add(
     /** The Omarchy theme a desktop worker last sent, for the dashboard to offer. */
@@ -3703,6 +3725,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(WikiGroup)
   .add(ProposalsGroup)
   .add(SourcesGroup)
+  .add(LinksGroup)
   .add(ThemeGroup)
   .add(TokensGroup)
   .add(BackupsGroup)

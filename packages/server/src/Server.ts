@@ -33,6 +33,7 @@ import {
   Struct,
 } from "effect";
 import {
+  FetchHttpClient,
   HttpMiddleware,
   HttpRouter,
   HttpServerRequest,
@@ -44,6 +45,7 @@ import * as Backups from "./Backups";
 import { Bot } from "./Bot";
 import { Chat } from "./Chat";
 import { Events } from "./Events";
+import { framing } from "./Framing";
 import { GitHubApp } from "./GitHubApp";
 import { Inbox } from "./Inbox";
 import { Issues } from "./Issues";
@@ -3740,6 +3742,10 @@ const WikiHandlers = HttpApiBuilder.group(
   }),
 );
 
+const LinksHandlers = HttpApiBuilder.group(Api.Api, "links", (handlers) =>
+  Effect.succeed(handlers.handle("framing", ({ query }) => framing(query.url))),
+).pipe(Layer.provide(FetchHttpClient.layer));
+
 const ThemeHandlers = HttpApiBuilder.group(
   Api.Api,
   "theme",
@@ -3859,6 +3865,7 @@ const apiRoutes = (
       WikiHandlers,
       ProposalsHandlers,
       SourcesHandlers,
+      LinksHandlers,
       ThemeHandlers,
       TokensHandlers,
       BackupsHandlers,
