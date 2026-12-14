@@ -33,14 +33,7 @@ import {
 } from "./icons.ts";
 import { firstMachine, hereOf, liveMachines } from "./machines.ts";
 import { type FocusTarget, focusWords } from "./sessions.ts";
-import {
-  externalLink,
-  icon,
-  repoLink,
-  shared,
-  time,
-  view,
-} from "./ui.ts";
+import { externalLink, icon, repoLink, shared, time, view } from "./ui.ts";
 import {
   emptyTaskSessions,
   inboxPairingsContext,
@@ -564,9 +557,7 @@ export class UpkeepTask extends LitElement {
   }
 
   #focus(key: string, target: FocusTarget) {
-    const machines = AsyncResult.isSuccess(this.#workers.value)
-      ? liveMachines(this.#workers.value.value)
-      : [];
+    const machines = liveMachines(this.#workersCtx.value ?? []);
 
     const worker = firstMachine(
       machines,

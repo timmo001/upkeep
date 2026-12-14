@@ -2583,7 +2583,11 @@ export class UpkeepChat extends LitElement {
   }
 
   #keepPinned() {
-    if (!this.#pinned || this.#log === undefined || this.#pinFrame !== undefined)
+    if (
+      !this.#pinned ||
+      this.#log === undefined ||
+      this.#pinFrame !== undefined
+    )
       return;
 
     this.#pinFrame = window.requestAnimationFrame(() => {
@@ -2895,9 +2899,7 @@ export class UpkeepChat extends LitElement {
 
     const working = this.#statusSlice.value.working;
 
-    const delivery = working
-      ? (overrideDelivery ?? this.#delivery)
-      : undefined;
+    const delivery = working ? (overrideDelivery ?? this.#delivery) : undefined;
 
     const targetSession = this.#activeSessionId();
 

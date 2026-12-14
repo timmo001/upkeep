@@ -1691,11 +1691,13 @@ export class Chat extends Context.Service<
         },
       );
 
-      const sessionListKey = (filter: {
-        readonly project?: string;
-        readonly includeArchived?: boolean;
-        readonly search?: string;
-      } = {}) =>
+      const sessionListKey = (
+        filter: {
+          readonly project?: string;
+          readonly includeArchived?: boolean;
+          readonly search?: string;
+        } = {},
+      ) =>
         `${filter.project?.trim() ?? ""}\n${filter.includeArchived === true ? "true" : ""}\n${filter.search?.trim() ?? ""}`;
 
       const invalidateSessionCaches = (id?: string) =>

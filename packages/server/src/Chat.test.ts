@@ -4,7 +4,7 @@
  * parts and user file attachments.
  */
 import { describe, expect, test } from "bun:test";
-import type { Domain } from "@upkeep/api";
+import { Api, type Domain } from "@upkeep/api";
 import { Option } from "effect";
 import {
   chatMessages,
@@ -339,14 +339,14 @@ describe("frameOf", () => {
         { type: "session.execution.started", data: { sessionID: "ses_1" } },
         target,
       ),
-    ).toEqual(Option.some({ _tag: "Working", working: true }));
+    ).toEqual(Option.some(Api.ChatWorking.make({ working: true })));
 
     expect(
       frameOf(
         { type: "session.execution.succeeded", data: { sessionID: "ses_1" } },
         target,
       ),
-    ).toEqual(Option.some({ _tag: "Working", working: false }));
+    ).toEqual(Option.some(Api.ChatWorking.make({ working: false })));
 
     expect(
       frameOf(

@@ -1150,10 +1150,13 @@ export const chat = Atom.family((sessionId: string) =>
               };
 
               // Local mutations (rename, archive, model switch, new session) trigger a coalesced reload
-              const cancelReactivity = reactivity.registerUnsafe(chatKey, () => {
-                seenFirstConnect = true;
-                requestReload();
-              });
+              const cancelReactivity = reactivity.registerUnsafe(
+                chatKey,
+                () => {
+                  seenFirstConnect = true;
+                  requestReload();
+                },
+              );
 
               // Optimistic local append when this tab sends a message
               const onLocalSent = (sent: LocalUserMessage) => {
