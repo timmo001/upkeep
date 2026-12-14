@@ -1,0 +1,561 @@
+/** Rules for waking quiet workers, surviving OpenCode restarts, and waking the coordinator on state changes. */
+import type { Domain } from "@upkeep/api";
+import { expect, test } from "bun:test";
+import {
+  coordinatorReplyPrompt,
+  coordinatorWakePrompt,
+  emptyMemory,
+  emptyPersisted,
+  evaluate,
+  failedNudgeMessage,
+  headlessStateOf,
+  idlePatienceMillis,
+  nudgeVerifyMillis,
+  type ObservedWorker,
+  paneKey,
+  remoteMachines,
+  restartCoordinatorPrompt,
+  restartWorkerPrompt,
+  sessionKey,
+  type Snapshot,
+  taskForPane,
+  taskForSession,
+} from "./Watch";
+
+const makeTask = (
+  overrides: Partial<Domain.Task> & {
+    readonly id: string;
+    readonly title: string;
+  },
+): Domain.Task => ({
+  state: "working",
+  summary: null,
+  links: [],
+  createdAt: 1,
+  updatedAt: 1,
+  endedAt: null,
+  ...overrides,
+});
+
+const makePaneWorker = (
+  overrides: Partial<ObservedWorker> = {},
+): ObservedWorker => ({
+  key: paneKey(
+    overrides.machine ?? null,
+    overrides.name ?? overrides.pane ?? "upkeep-1",
+  ),
+  mode: "pane",
+  session: null,
+  pane: "w1:p1",
+  name: "upkeep-1",
+  machine: null,
+  title: "Fix widget",
+  directory: "/tmp/repo",
+  state: "working",
+  outcome: null,
+  task: null,
+  ...overrides,
+});
+
+const makeHeadlessWorker = (
+  session: string,
+  overrides: Partial<ObservedWorker> = {},
+): ObservedWorker => ({
+  key: sessionKey(session),
+  mode: "headless",
+  session,
+  pane: null,
+  name: null,
+  machine: null,
+  title: "Headless worker",
+  directory: "/tmp/repo",
+  state: "working",
+  outcome: null,
+  task: null,
+  ...overrides,
+});
+
+const baseSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
+  openCodeUp: true,
+  serviceUrl: "http://127.0.0.1:4100",
+  coordinator: {
+    session: "ses_coord",
+    title: "Coordinator",
+    directory: "/home/user",
+    working: false,
+    outcome: "succeeded",
+  },
+  workers: [],
+  openCodeSessions: new Map(),
+  reachableMachines: new Set([null]),
+  ...overrides,
+});
+
+test("pane worker idle on a working task is nudged in place after patience, then cleared when it resumes", () => {
+  const task = makeTask({
+    id: "tsk_1",
+    title: "Ship feature",
+    links: [{ kind: "pane", ref: "upkeep-1", machine: null, at: 1 }],
+  });
+
+  const idleWorker = makePaneWorker({ state: "idle", task });
+
+  // Pass 1: first seen idle -> starts patience timer, no nudge yet
+  const p1 = evaluate(
+    emptyMemory,
+    emptyPersisted,
+    baseSnapshot({ workers: [idleWorker] }),
+    10_000,
+  );
+
+  expect(p1.nudges).toHaveLength(0);
+  expect(p1.failedNudges).toHaveLength(0);
+
+  // Pass 2: still idle after patience -> nudged in place in its own pane
+  const p2 = evaluate(
+    p1.memory,
+    p1.persisted,
+    baseSnapshot({ workers: [idleWorker] }),
+    10_000 + idlePatienceMillis,
+  );
+
+  expect(p2.nudges).toHaveLength(1);
+  expect(p2.nudges[0]?.target).toEqual({
+    mode: "pane",
+    pane: "upkeep-1",
+    machine: null,
+  });
+
+  // Pass 3: worker became working -> nudge took, cleared with no failure
+  const p3 = evaluate(
+    p2.memory,
+    p2.persisted,
+    baseSnapshot({ workers: [makePaneWorker({ state: "working", task })] }),
+    10_000 + idlePatienceMillis + 15_000,
+  );
+
+  expect(p3.nudges).toHaveLength(0);
+  expect(p3.failedNudges).toHaveLength(0);
+  expect(p3.memory.pendingNudges.size).toBe(0);
+});
+
+test("pane worker idle on a needs-you task is not nudged", () => {
+  const task = makeTask({
+    id: "tsk_2",
+    title: "Waiting on decision",
+    state: "needs-you",
+  });
+
+  const idleWorker = makePaneWorker({ state: "idle", task });
+
+  const p1 = evaluate(
+    emptyMemory,
+    emptyPersisted,
+    baseSnapshot({ workers: [idleWorker] }),
+    10_000,
+  );
+
+  const p2 = evaluate(
+    p1.memory,
+    p1.persisted,
+    baseSnapshot({ workers: [idleWorker] }),
+    10_000 + idlePatienceMillis + 60_000,
+  );
+
+  expect(p2.nudges).toHaveLength(0);
+});
+
+test("when a nudge does not take, reports failure once and stops spamming until working again", () => {
+  const task = makeTask({ id: "tsk_3", title: "Stuck task" });
+  const idleWorker = makePaneWorker({ state: "idle", task });
+
+  const p1 = evaluate(
+    emptyMemory,
+    emptyPersisted,
+    baseSnapshot({ workers: [idleWorker] }),
+    0,
+  );
+
+  const p2 = evaluate(
+    p1.memory,
+    p1.persisted,
+    baseSnapshot({ workers: [idleWorker] }),
+    idlePatienceMillis,
+  );
+
+  expect(p2.nudges).toHaveLength(1);
+
+  // Still idle past verify window -> nudge failed
+  const p3 = evaluate(
+    p2.memory,
+    p2.persisted,
+    baseSnapshot({ workers: [idleWorker] }),
+    idlePatienceMillis + nudgeVerifyMillis,
+  );
+
+  expect(p3.failedNudges).toHaveLength(1);
+  expect(p3.failedNudges[0]?.reason).toBe("still idle after nudging");
+  expect(p3.nudges).toHaveLength(0);
+
+  // Subsequent idle passes do not nudge or report again
+  const p4 = evaluate(
+    p3.memory,
+    p3.persisted,
+    baseSnapshot({ workers: [idleWorker] }),
+    idlePatienceMillis + nudgeVerifyMillis + 60_000,
+  );
+
+  expect(p4.nudges).toHaveLength(0);
+  expect(p4.failedNudges).toHaveLength(0);
+});
+
+test("survives OpenCode restart and nudges every previously working session in place, including the coordinator", () => {
+  const worker = makeHeadlessWorker("ses_worker_1", { state: "working" });
+
+  // Pass 1: coordinator and headless worker are both actively working
+  const p1 = evaluate(
+    emptyMemory,
+    emptyPersisted,
+    baseSnapshot({
+      coordinator: {
+        session: "ses_coord",
+        title: "Coordinator",
+        directory: "/home/user",
+        working: true,
+        outcome: null,
+      },
+      workers: [worker],
+      openCodeSessions: new Map([
+        ["ses_coord", { active: true, outcome: null }],
+        ["ses_worker_1", { active: true, outcome: null }],
+      ]),
+    }),
+    10_000,
+  );
+
+  expect(p1.persisted.working.map((s) => s.session).toSorted()).toEqual([
+    "ses_coord",
+    "ses_worker_1",
+  ]);
+
+  // Pass 2: OpenCode goes down for a restart -> persisted working list stays intact
+  const p2 = evaluate(
+    p1.memory,
+    p1.persisted,
+    baseSnapshot({
+      openCodeUp: false,
+      serviceUrl: null,
+      coordinator: null,
+      workers: [],
+      openCodeSessions: new Map(),
+    }),
+    25_000,
+  );
+
+  expect(p2.persisted.working).toHaveLength(2);
+  expect(p2.memory.serviceWasDown).toBe(true);
+  expect(p2.nudges).toHaveLength(0);
+
+  // Pass 3: OpenCode is back, both sessions are now idle -> both nudged in place
+  const p3 = evaluate(
+    p2.memory,
+    p2.persisted,
+    baseSnapshot({
+      openCodeUp: true,
+      serviceUrl: "http://127.0.0.1:4101",
+      coordinator: {
+        session: "ses_coord",
+        title: "Coordinator",
+        directory: "/home/user",
+        working: false,
+        outcome: "interrupted",
+      },
+      workers: [
+        makeHeadlessWorker("ses_worker_1", {
+          state: "idle",
+          outcome: "interrupted",
+        }),
+      ],
+      openCodeSessions: new Map([
+        ["ses_coord", { active: false, outcome: "interrupted" }],
+        ["ses_worker_1", { active: false, outcome: "interrupted" }],
+      ]),
+    }),
+    40_000,
+  );
+
+  expect(p3.nudges).toHaveLength(2);
+
+  const coordNudge = p3.nudges.find((n) => n.role === "coordinator");
+  const workerNudge = p3.nudges.find((n) => n.role === "worker");
+
+  expect(coordNudge?.target).toEqual({
+    mode: "headless",
+    session: "ses_coord",
+  });
+  expect(coordNudge?.prompt).toBe(restartCoordinatorPrompt);
+  expect(workerNudge?.target).toEqual({
+    mode: "headless",
+    session: "ses_worker_1",
+  });
+  expect(workerNudge?.prompt).toBe(restartWorkerPrompt);
+});
+
+test("coordinator finishing its turn cleanly without a restart is not nudged", () => {
+  const p1 = evaluate(
+    emptyMemory,
+    emptyPersisted,
+    baseSnapshot({
+      coordinator: {
+        session: "ses_coord",
+        title: "Coordinator",
+        directory: "/home/user",
+        working: true,
+        outcome: null,
+      },
+      openCodeSessions: new Map([
+        ["ses_coord", { active: true, outcome: null }],
+      ]),
+    }),
+    10_000,
+  );
+
+  const p2 = evaluate(
+    p1.memory,
+    p1.persisted,
+    baseSnapshot({
+      coordinator: {
+        session: "ses_coord",
+        title: "Coordinator",
+        directory: "/home/user",
+        working: false,
+        outcome: "succeeded",
+      },
+      openCodeSessions: new Map([
+        ["ses_coord", { active: false, outcome: "succeeded" }],
+      ]),
+    }),
+    25_000,
+  );
+
+  expect(p2.nudges).toHaveLength(0);
+  expect(p2.persisted.working).toHaveLength(0);
+});
+
+test("wakes coordinator only on worker state transitions to blocked, done, failed or gone", () => {
+  const task = makeTask({ id: "tsk_4", title: "Review PR" });
+  const wPane = makePaneWorker({ state: "working", task });
+  const wHeadless = makeHeadlessWorker("ses_w2", { state: "working", task });
+
+  const alreadyDone = makePaneWorker({
+    name: "upkeep-old",
+    pane: "w9:p1",
+    state: "done",
+  });
+
+  // Pass 1: seeds baseline without waking coordinator for already-done workers
+  const p1 = evaluate(
+    emptyMemory,
+    emptyPersisted,
+    baseSnapshot({ workers: [wPane, wHeadless, alreadyDone] }),
+    10_000,
+  );
+
+  expect(p1.coordinatorUpdates).toHaveLength(0);
+
+  // Pass 2: unchanged -> does nothing
+  const p2 = evaluate(
+    p1.memory,
+    p1.persisted,
+    baseSnapshot({ workers: [wPane, wHeadless, alreadyDone] }),
+    25_000,
+  );
+
+  expect(p2.coordinatorUpdates).toHaveLength(0);
+
+  // Pass 3: pane becomes blocked, headless fails -> wakes coordinator for both
+  const p3 = evaluate(
+    p2.memory,
+    p2.persisted,
+    baseSnapshot({
+      workers: [
+        makePaneWorker({ state: "blocked", task }),
+        makeHeadlessWorker("ses_w2", {
+          state: "failed",
+          outcome: "failed",
+          task,
+        }),
+        alreadyDone,
+      ],
+    }),
+    40_000,
+  );
+
+  expect(p3.coordinatorUpdates).toHaveLength(2);
+  expect(p3.coordinatorUpdates.map((u) => u.to).toSorted()).toEqual([
+    "blocked",
+    "failed",
+  ]);
+
+  // Pass 4: pane worker vanishes while Herdr is reachable -> wakes coordinator with gone
+  const p4 = evaluate(
+    p3.memory,
+    p3.persisted,
+    baseSnapshot({
+      workers: [
+        makeHeadlessWorker("ses_w2", {
+          state: "failed",
+          outcome: "failed",
+          task,
+        }),
+        alreadyDone,
+      ],
+      reachableMachines: new Set([null]),
+    }),
+    55_000,
+  );
+
+  expect(p4.coordinatorUpdates).toHaveLength(1);
+  expect(p4.coordinatorUpdates[0]?.to).toBe("gone");
+});
+
+test("unreachable Herdr machine does not falsely report its workers as gone", () => {
+  const remoteWorker = makePaneWorker({
+    machine: "laptop",
+    name: "upkeep-remote",
+    state: "working",
+  });
+
+  const p1 = evaluate(
+    emptyMemory,
+    emptyPersisted,
+    baseSnapshot({
+      workers: [remoteWorker],
+      reachableMachines: new Set([null, "laptop"]),
+    }),
+    10_000,
+  );
+
+  const p2 = evaluate(
+    p1.memory,
+    p1.persisted,
+    baseSnapshot({
+      workers: [],
+      reachableMachines: new Set([null]),
+    }),
+    25_000,
+  );
+
+  expect(p2.coordinatorUpdates).toHaveLength(0);
+  expect(p2.memory.lastWorkers.has(remoteWorker.key)).toBe(true);
+});
+
+test("classifies headless states and builds prompts and notices cleanly", () => {
+  expect(
+    headlessStateOf({
+      archived: true,
+      active: false,
+      waiting: false,
+      outcome: null,
+    }),
+  ).toBe("gone");
+  expect(
+    headlessStateOf({
+      archived: false,
+      active: true,
+      waiting: true,
+      outcome: null,
+    }),
+  ).toBe("blocked");
+  expect(
+    headlessStateOf({
+      archived: false,
+      active: true,
+      waiting: false,
+      outcome: null,
+    }),
+  ).toBe("working");
+  expect(
+    headlessStateOf({
+      archived: false,
+      active: false,
+      waiting: false,
+      outcome: "failed",
+    }),
+  ).toBe("failed");
+  expect(
+    headlessStateOf({
+      archived: false,
+      active: false,
+      waiting: false,
+      outcome: "succeeded",
+    }),
+  ).toBe("done");
+  expect(
+    headlessStateOf({
+      archived: false,
+      active: false,
+      waiting: false,
+      outcome: "interrupted",
+    }),
+  ).toBe("idle");
+
+  const task = makeTask({
+    id: "tsk_9",
+    title: "Refactor API",
+    links: [
+      { kind: "session", ref: "ses_9", machine: null, at: 1 },
+      { kind: "pane", ref: "upkeep-9", machine: "desktop", at: 1 },
+    ],
+  });
+
+  expect(remoteMachines([task])).toEqual(["desktop"]);
+  expect(taskForSession([task], "ses_9")?.id).toBe("tsk_9");
+  expect(
+    taskForPane([task], {
+      pane: "w2:p1",
+      name: "upkeep-9",
+      kind: "opencode",
+      machine: "desktop",
+      session: null,
+      directory: "/tmp",
+      title: null,
+      state: "working",
+      worktree: null,
+    })?.id,
+  ).toBe("tsk_9");
+
+  const wake = coordinatorWakePrompt(
+    [
+      {
+        worker: makePaneWorker({ state: "done", task }),
+        from: "working",
+        to: "done",
+      },
+    ],
+    [],
+  );
+
+  expect(wake).toContain(
+    "Fix widget (upkeep-1): done (task tsk_9: Refactor API)",
+  );
+
+  const reply = coordinatorReplyPrompt([
+    { threadId: "msg_1", subject: "Design check" },
+  ]);
+
+  expect(reply).toContain("msg_1 (Design check)");
+
+  const notice = failedNudgeMessage({
+    key: "session:ses_9",
+    role: "worker",
+    label: "Refactor API (ses_9)",
+    session: "ses_9",
+    directory: "/tmp/repo",
+    task,
+    reason: "still idle after nudging",
+  });
+
+  expect(notice).toContain("Worker didn't wake:");
+  expect(notice).toContain("upkeep://open/ses_9");
+});

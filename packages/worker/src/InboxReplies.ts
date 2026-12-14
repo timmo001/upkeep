@@ -1,13 +1,21 @@
 /**
- * Brings Upkeep's agents back when you answer them in the Plannotator Inbox.
- * A heal's, a change's or any other run's agent runs headless and ends with
- * its turn, so when it asks you something in the Inbox, your answer finds no
- * live session to wake and waits there. Once a minute the worker reads the
- * Inbox threads of each run that's left for you and whose session worked on
- * this machine, and when you replied since, it resumes the session in the
- * background in the run's worktree, telling the agent to read your answer and
- * carry on. A session that's already running, such as one you resumed with
- * Plannotator's own Resume button, is left to read it there.
+ * Brings Upkeep's agents back when you answer them in the Plannotator Inbox,
+ * keeps the coordinator's workers and session awake across idle stalls and
+ * OpenCode restarts, and wakes the coordinator over OpenCode's API when a
+ * worker moves or you reply in the Inbox.
+ *
+ * One watcher handles both:
+ * - Every 15 seconds it reads this machine's OpenCode service, Herdr panes
+ *   (here, and on remote machines linked to open tasks) and the server's open
+ *   tasks. It persists which OpenCode sessions were working so a restart
+ *   doesn't leave them stranded, nudges idle-but-unfinished workers in place
+ *   in their own session (never starting a new one), tells you in the Inbox
+ *   when a nudge doesn't take, and prompts the running coordinator session
+ *   over OpenCode's API when a worker moves to blocked, done, failed or gone,
+ *   or when you reply in the Inbox.
+ * - Every minute it also checks Inbox threads for finished runs left for you
+ *   (heals, changes and other agent runs) whose session worked here, resuming
+ *   them in their worktree when you replied.
  */
 import { Client, type Domain } from "@upkeep/api";
 import {
@@ -20,12 +28,19 @@ import {
   Schema,
 } from "effect";
 import { reason } from "./Failure";
+import * as InboxTell from "./InboxTell";
 import { signed } from "./jobs/agent";
 import { run } from "./jobs/bump";
 import * as Settings from "./settings";
+import { layer as herdrLayer } from "./workers/Herdr";
+import { Panes, type PaneWorker } from "./workers/Panes";
+import * as Watch from "./workers/Watch";
 
 /** How far back runs left for you are looked at. */
 const lookBackMillis = 14 * 24 * 60 * 60 * 1000;
+
+/** How often finished runs left for you are checked for Inbox replies. */
+const runCheckMillis = 60_000;
 
 /** A session's Inbox threads, as `plannotator inbox call read_thread` lists them. */
 const Threads = Schema.fromJsonString(
@@ -33,7 +48,9 @@ const Threads = Schema.fromJsonString(
     threads: Schema.Array(
       Schema.Struct({
         thread_id: Schema.String,
+        subject: Schema.optionalKey(Schema.NullOr(Schema.String)),
         unread: Schema.optionalKey(Schema.Boolean),
+        tagged_you: Schema.optionalKey(Schema.Boolean),
         last_person_message_id: Schema.optionalKey(
           Schema.NullOr(Schema.String),
         ),
@@ -42,7 +59,21 @@ const Threads = Schema.fromJsonString(
   }),
 );
 
-/** What the agent is told when it's resumed for your answer. */
+/** Projects registered in this machine's Plannotator Inbox. */
+const InboxProjects = Schema.fromJsonString(
+  Schema.Struct({
+    projects: Schema.Array(
+      Schema.Struct({
+        root: Schema.String,
+      }),
+    ),
+  }),
+);
+
+/** Ephemeral job-run worktree folders that never hold coordinator threads. */
+const ephemeralProject = /\/upkeep-agent-(?:heal|survey|wiki)-/;
+
+/** What a run's agent is told when it's resumed for your answer. */
 const resumePrompt = (run: string) =>
   [
     "The person has answered you in the Plannotator Inbox. Your session had ended, so Upkeep resumed it for you to carry on.",
@@ -132,11 +163,8 @@ export const runningHere = (session: string) =>
     return found.includes(true);
   }).pipe(Effect.orElseSucceed(() => false));
 
-/**
- * Your latest reply the session hasn't read, as its message ID, or none.
- * The Inbox files threads by project, found from the run's worktree.
- */
-export const unreadReply = Effect.fnUntraced(function* (
+/** List unread replies in one Inbox project for `session`, without marking any read. */
+const unreadThreadsIn = Effect.fnUntraced(function* (
   session: string,
   directory: string,
 ) {
@@ -155,31 +183,179 @@ export const unreadReply = Effect.fnUntraced(function* (
     { cwd: directory, trusted: "" },
   ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Threads)));
 
-  const replies = listed.threads.flatMap((thread) =>
-    thread.unread === true &&
+  return listed.threads.flatMap((thread) =>
+    (thread.unread === true || thread.tagged_you === true) &&
     thread.last_person_message_id !== null &&
     thread.last_person_message_id !== undefined
-      ? [thread.last_person_message_id]
+      ? [
+          {
+            threadId: thread.thread_id,
+            subject: thread.subject ?? null,
+            replyId: thread.last_person_message_id,
+          },
+        ]
       : [],
   );
+});
+
+/**
+ * Your latest reply the session hasn't read, as its message ID, or none.
+ * The Inbox files threads by project, found from the run's worktree.
+ */
+export const unreadReply = Effect.fnUntraced(function* (
+  session: string,
+  directory: string,
+) {
+  const unread = yield* unreadThreadsIn(session, directory);
+  const replies = unread.map((item) => item.replyId);
 
   // Message IDs sort by time, so the newest is the last
   return Option.fromNullishOr(replies.toSorted().at(-1));
 });
 
 /**
- * Follow the Inbox for replies to runs left for you, resuming each session
- * once for each reply, until the worker stops.
+ * Unread Inbox replies for the coordinator across its own folder and every
+ * non-ephemeral project registered in this machine's Inbox.
+ */
+const coordinatorUnreadReplies = Effect.fnUntraced(function* (
+  session: string,
+  directory: string | null,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const roots = new Set<string>();
+
+  if (directory !== null && directory.trim() !== "") roots.add(directory);
+
+  const listed = yield* run("plannotator", ["inbox", "projects", "--json"], {
+    cwd: directory ?? process.cwd(),
+    trusted: "",
+  }).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(InboxProjects)),
+    Effect.orElseSucceed(() => ({ projects: [] })),
+  );
+
+  for (const project of listed.projects) {
+    if (!ephemeralProject.test(project.root)) roots.add(project.root);
+  }
+
+  const existing = yield* Effect.filter(
+    [...roots],
+    (root) => fs.exists(root).pipe(Effect.orElseSucceed(() => false)),
+    { concurrency: 4 },
+  );
+
+  const found = (yield* Effect.forEach(
+    existing,
+    (root) =>
+      unreadThreadsIn(session, root).pipe(Effect.orElseSucceed(() => [])),
+    { concurrency: 4 },
+  )).flat();
+
+  const byThread = new Map<
+    string,
+    {
+      readonly threadId: string;
+      readonly subject: string | null;
+      readonly replyId: string;
+    }
+  >();
+
+  for (const item of found) {
+    const prev = byThread.get(item.threadId);
+
+    if (prev === undefined || item.replyId > prev.replyId)
+      byThread.set(item.threadId, item);
+  }
+
+  return [...byThread.values()];
+});
+
+/**
+ * Follow the coordinator's workers and session, nudging quiet ones in place
+ * and waking the coordinator on state changes or Inbox replies, plus resume
+ * finished runs left for you when you reply in the Inbox.
  */
 export const follow = Effect.gen(function* () {
   const client = yield* Client;
+  const panes = yield* Panes;
 
-  // The reply each session was last resumed for, so it's resumed once per
-  // reply even when the agent doesn't read it, and the sessions running now
+  // The reply each run session was last resumed for, and the run sessions running now
   const handled = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
   const running = yield* Ref.make<ReadonlySet<string>>(new Set());
+  const lastRunCheck = yield* Ref.make(0);
 
-  const resume = Effect.fnUntraced(function* (
+  // Worker and coordinator watcher state
+  const memoryRef = yield* Ref.make<Watch.WatcherMemory>(Watch.emptyMemory);
+
+  const persistedRef = yield* Ref.make<Watch.PersistedState>(
+    yield* Watch.loadPersisted,
+  );
+
+  const lastTasksRef = yield* Ref.make<ReadonlyArray<Domain.Task>>([]);
+
+  const persistIfChanged = Effect.fnUntraced(function* (
+    before: Watch.PersistedState,
+    after: Watch.PersistedState,
+  ) {
+    yield* Ref.set(persistedRef, after);
+
+    if (JSON.stringify(before) !== JSON.stringify(after))
+      yield* Watch.savePersisted(after);
+  });
+
+  /** Tell the person in the Inbox when an in-place nudge didn't take. */
+  const tellFailedNudge = Effect.fnUntraced(function* (
+    failed: Watch.FailedNudge,
+    now: number,
+  ) {
+    const settings = yield* Settings.load().pipe(
+      Effect.orElseSucceed((): Settings.Settings => ({})),
+    );
+
+    const project = InboxTell.projectOf(settings);
+    const body = Watch.failedNudgeMessage(failed);
+    const key = `upkeep-nudge-failed-${failed.key}-${now}`;
+    const linkedThread = Watch.taskThread(failed.task);
+
+    const fallback = InboxTell.send({
+      project_path: project,
+      body,
+      idempotency_key: `${key}-new`,
+      thread:
+        failed.role === "coordinator"
+          ? "Upkeep: coordinator didn't wake"
+          : `Upkeep: ${failed.label.slice(0, 80)}`,
+      subject:
+        failed.role === "coordinator"
+          ? "Coordinator didn't wake after a nudge"
+          : `Worker didn't wake: ${failed.label.slice(0, 90)}`,
+    });
+
+    const delivered =
+      linkedThread === null
+        ? fallback
+        : InboxTell.send({
+            project_path: project,
+            body,
+            idempotency_key: key,
+            reply_to: linkedThread,
+          }).pipe(Effect.catch(() => fallback));
+
+    yield* delivered.pipe(
+      Effect.tap(() =>
+        Effect.logWarning(
+          `Told you in the Inbox that ${failed.label} didn't wake: ${failed.reason}`,
+        ),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning(
+          `Couldn't tell you in the Inbox that ${failed.label} didn't wake: ${reason(cause)}`,
+        ),
+      ),
+    );
+  });
+
+  const resumeRun = Effect.fnUntraced(function* (
     waiting: { run: string; session: string; directory: string },
     reply: string,
   ) {
@@ -230,8 +406,14 @@ export const follow = Effect.gen(function* () {
     );
   });
 
-  const check = Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
+  /** Check finished runs left for you for unread Inbox replies (every minute). */
+  const checkRuns = Effect.fnUntraced(function* (
+    now: number,
+    activeSessions: ReadonlySet<string>,
+  ) {
+    if (now - (yield* Ref.get(lastRunCheck)) < runCheckMillis) return;
+
+    yield* Ref.set(lastRunCheck, now);
 
     const runs = yield* client.work.leftForYou({
       query: { since: now - lookBackMillis },
@@ -255,8 +437,11 @@ export const follow = Effect.gen(function* () {
       if (Option.isNone(reply) || seen === reply.value) continue;
 
       // You may have resumed it yourself, such as with Plannotator's Resume
-      // button, and it reads your reply there. Checked again next minute
-      if (yield* runningHere(waiting.session)) {
+      // button, or it may already be active on OpenCode's service
+      if (
+        activeSessions.has(waiting.session) ||
+        (yield* runningHere(waiting.session))
+      ) {
         yield* Effect.logDebug(
           `Session ${waiting.session} is already running, so it isn't resumed for your reply ${reply.value}`,
         );
@@ -271,16 +456,285 @@ export const follow = Effect.gen(function* () {
       );
 
       // The agent can take its whole time limit, so it runs beside the checks
-      yield* Effect.forkScoped(resume(waiting, reply.value));
+      yield* Effect.forkScoped(resumeRun(waiting, reply.value));
     }
-  }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logDebug(
-        "Couldn't check the Inbox for replies to runs left for you",
-        cause,
-      ),
-    ),
-  );
+  });
 
-  yield* check.pipe(Effect.repeat(Schedule.spaced("1 minute")));
-}).pipe(Effect.scoped);
+  /** Watch coordinator workers, OpenCode restarts, and coordinator Inbox replies. */
+  const watchAgents = Effect.fnUntraced(function* (now: number) {
+    const tasks = yield* client.work.tasks().pipe(
+      Effect.tap((fresh) => Ref.set(lastTasksRef, fresh)),
+      Effect.catchCause((cause) =>
+        Effect.logDebug("Couldn't read open tasks for the watcher", cause).pipe(
+          Effect.andThen(Ref.get(lastTasksRef)),
+        ),
+      ),
+    );
+
+    const serviceOpt = yield* Watch.openCodeService;
+
+    const openCodeRead = Option.isNone(serviceOpt)
+      ? Option.none()
+      : yield* Watch.readOpenCode(serviceOpt.value.client, tasks).pipe(
+          Effect.map((data) =>
+            Option.some({
+              url: serviceOpt.value.url,
+              client: serviceOpt.value.client,
+              ...data,
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logDebug("OpenCode's service didn't answer", cause).pipe(
+              Effect.as(Option.none()),
+            ),
+          ),
+        );
+
+    const openCodeUp = Option.isSome(openCodeRead);
+    const coordinator = openCodeUp ? openCodeRead.value.coordinator : null;
+    const headlessWorkers = openCodeUp ? openCodeRead.value.workers : [];
+
+    const activeSessions: ReadonlySet<string> = openCodeUp
+      ? openCodeRead.value.active
+      : new Set();
+
+    // Only the machine hosting the coordinator watches remote Herdr machines
+    const machines: ReadonlyArray<string | null> =
+      coordinator === null ? [null] : [null, ...Watch.remoteMachines(tasks)];
+
+    const emptyPaneWorkers: ReadonlyArray<PaneWorker> = [];
+
+    const paneResults = yield* Effect.forEach(
+      machines,
+      (machine) =>
+        panes.list(machine).pipe(
+          Effect.map((workers) => ({
+            machine,
+            reachable: true as const,
+            workers,
+          })),
+          Effect.catch((error) =>
+            Effect.logDebug(
+              `Couldn't list Herdr workers on ${machine ?? "this machine"}: ${error.message}`,
+            ).pipe(
+              Effect.as({
+                machine,
+                reachable: false as const,
+                workers: emptyPaneWorkers,
+              }),
+            ),
+          ),
+        ),
+      { concurrency: "unbounded" },
+    );
+
+    const reachableMachines = new Set<string | null>(
+      paneResults
+        .filter((result) => result.reachable)
+        .map((result) => result.machine),
+    );
+
+    const paneWorkers = paneResults.flatMap((result) =>
+      result.workers.map((worker) => Watch.fromPaneWorker(worker, tasks)),
+    );
+
+    const beforeMemory = yield* Ref.get(memoryRef);
+    const beforePersisted = yield* Ref.get(persistedRef);
+
+    const evaluated = Watch.evaluate(
+      beforeMemory,
+      beforePersisted,
+      {
+        openCodeUp,
+        serviceUrl: openCodeUp ? openCodeRead.value.url : null,
+        coordinator,
+        workers: [...headlessWorkers, ...paneWorkers],
+        openCodeSessions: openCodeUp
+          ? openCodeRead.value.openCodeSessions
+          : new Map(),
+        reachableMachines,
+      },
+      now,
+    );
+
+    let nextMemory = evaluated.memory;
+    let nextPersisted = evaluated.persisted;
+    const allFailedNudges = [...evaluated.failedNudges];
+
+    // Send in-place nudges (never starting a new session)
+    for (const nudge of evaluated.nudges) {
+      const sendEffect: Effect.Effect<void, unknown> =
+        nudge.target.mode === "headless"
+          ? openCodeUp
+            ? Watch.promptSession(
+                openCodeRead.value.client,
+                nudge.target.session,
+                nudge.prompt,
+              )
+            : Effect.fail(new Error("OpenCode's service isn't reachable"))
+          : panes.send(
+              { pane: nudge.target.pane, machine: nudge.target.machine },
+              nudge.prompt,
+            );
+
+      const sent = yield* sendEffect.pipe(
+        Effect.tap(() =>
+          Effect.logInfo(
+            `Nudged ${nudge.label} in place (${nudge.target.mode})`,
+          ),
+        ),
+        Effect.as<string | null>(null),
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `Couldn't nudge ${nudge.label} in place: ${reason(cause)}`,
+          ).pipe(Effect.as(reason(cause))),
+        ),
+      );
+
+      if (sent !== null) {
+        const pending = new Map(nextMemory.pendingNudges);
+
+        pending.delete(nudge.key);
+
+        const failed = new Set(nextMemory.nudgeFailed);
+
+        failed.add(nudge.key);
+        nextMemory = {
+          ...nextMemory,
+          pendingNudges: pending,
+          nudgeFailed: failed,
+        };
+        allFailedNudges.push({
+          key: nudge.key,
+          role: nudge.role,
+          label: nudge.label,
+          session: nudge.session,
+          directory: nudge.directory,
+          task: nudge.task,
+          reason: sent,
+        });
+      }
+    }
+
+    yield* Ref.set(memoryRef, nextMemory);
+
+    // Tell the person in the Inbox whenever a nudge didn't take
+    for (const failed of allFailedNudges) yield* tellFailedNudge(failed, now);
+
+    // Wake the running coordinator session over OpenCode's API
+    if (openCodeUp && coordinator !== null) {
+      const workerFailures = allFailedNudges.filter(
+        (failed) => failed.role === "worker",
+      );
+
+      if (
+        evaluated.coordinatorUpdates.length > 0 ||
+        workerFailures.length > 0
+      ) {
+        const prompt = Watch.coordinatorWakePrompt(
+          evaluated.coordinatorUpdates,
+          workerFailures,
+        );
+
+        yield* Watch.promptSession(
+          openCodeRead.value.client,
+          coordinator.session,
+          prompt,
+        ).pipe(
+          Effect.tap(() =>
+            Effect.logInfo(
+              `Woke coordinator ${coordinator.session} for ${evaluated.coordinatorUpdates.length} worker update(s)`,
+            ),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `Couldn't wake coordinator ${coordinator.session}: ${reason(cause)}`,
+            ),
+          ),
+        );
+      }
+
+      // Check Inbox replies for the coordinator session
+      const unread = yield* coordinatorUnreadReplies(
+        coordinator.session,
+        coordinator.directory,
+      ).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logDebug(
+            `Couldn't read Inbox replies for coordinator ${coordinator.session}`,
+            cause,
+          ).pipe(Effect.as([])),
+        ),
+      );
+
+      const fresh = unread.filter(
+        (item) =>
+          nextPersisted.handledReplies[`coordinator:${item.threadId}`] !==
+          item.replyId,
+      );
+
+      if (fresh.length > 0) {
+        const prompted = yield* Watch.promptSession(
+          openCodeRead.value.client,
+          coordinator.session,
+          Watch.coordinatorReplyPrompt(fresh),
+        ).pipe(
+          Effect.tap(() =>
+            Effect.logInfo(
+              `Woke coordinator ${coordinator.session} for ${fresh.length} Inbox reply/replies`,
+            ),
+          ),
+          Effect.as(true),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `Couldn't wake coordinator ${coordinator.session} for Inbox replies: ${reason(cause)}`,
+            ).pipe(Effect.as(false)),
+          ),
+        );
+
+        if (prompted) {
+          const updatedReplies = Object.fromEntries([
+            ...Object.entries(nextPersisted.handledReplies),
+            ...fresh.map(
+              (item) => [`coordinator:${item.threadId}`, item.replyId] as const,
+            ),
+          ]);
+
+          nextPersisted = {
+            working: nextPersisted.working,
+            serviceUrl: nextPersisted.serviceUrl,
+            handledReplies: updatedReplies,
+          };
+        }
+      }
+    }
+
+    yield* persistIfChanged(beforePersisted, nextPersisted);
+
+    return activeSessions;
+  });
+
+  const check = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+
+    const activeSessions = yield* watchAgents(now).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logDebug(
+          "Couldn't check coordinator workers and OpenCode sessions",
+          cause,
+        ).pipe(Effect.as<ReadonlySet<string>>(new Set())),
+      ),
+    );
+
+    yield* checkRuns(now, activeSessions).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logDebug(
+          "Couldn't check the Inbox for replies to runs left for you",
+          cause,
+        ),
+      ),
+    );
+  });
+
+  yield* check.pipe(Effect.repeat(Schedule.spaced("15 seconds")));
+}).pipe(Effect.scoped, Effect.provide(herdrLayer));

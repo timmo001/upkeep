@@ -21,7 +21,7 @@ const Marked = Schema.Struct({
   upkeep: Schema.Struct({ worker: Schema.Literal(true) }),
 });
 
-const isMarked = Schema.is(Marked);
+export const isMarked = Schema.is(Marked);
 
 const Info = Schema.Struct({
   id: Schema.String,
