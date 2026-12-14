@@ -5,6 +5,7 @@
 import { BunStdio } from "@effect/platform-bun";
 import { Api, Client, Domain } from "@upkeep/api";
 import { version } from "@upkeep/server";
+import { Workers } from "@upkeep/worker";
 import { Config, Duration, Effect, Layer, Option, Schema } from "effect";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import { adminClientFromEnv } from "./clients";
@@ -434,6 +435,91 @@ const TaskDelete = Tool.make("task_delete", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false);
 
+const workerAbout =
+  "A worker is an agent session the coordinator starts for part of a task: headless on this machine's OpenCode service, which only OpenCode can do, or in a Herdr pane, as opencode, pi, claude or codex, on this machine or one of Herdr's saved machines. A worker is found by `session`, a headless one's OpenCode session id, or by `pane`, its Herdr pane id or agent name, with `machine`, the Herdr machine label, for one on another machine. Link it to its task with task_link: kind `session` and its session for a headless worker, or kind `pane` and its pane, with its machine, for one in a pane.";
+
+const targetFields = {
+  session: Schema.optionalKey(Schema.String),
+  pane: Schema.optionalKey(Schema.String),
+  machine: Schema.optionalKey(Schema.String),
+};
+
+const WorkerStart = Tool.make("worker_start", {
+  description: `Start a worker on part of a task and send it its prompt, returning once the prompt is queued or typed, not when the worker finishes. Give exactly one of \`repo\`, owner/name, to work in a new worktree of this machine's checkout on \`branch\` (upkeep/worker-<id> by default) from the default branch, or \`directory\`, an absolute path to work in as it is. Headless unless \`pane\` is true; only \`kind\` opencode runs headless, where \`model\` (provider/model) and \`variant\` pick its model. On another \`machine\`, which needs pane: true, give \`directory\`, a checkout's path there. \`args\` go to a pane agent's command, \`title\` names its workspace or session. ${workerAbout}`,
+  parameters: Workers.StartInput,
+  success: Workers.Worker,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false);
+
+const WorkersTool = Tool.make("workers", {
+  description: `The workers Upkeep started, with each one's \`state\`: working, blocked on a question or permission, idle or done waiting for a prompt, unknown, or gone. Headless ones and those in panes on this machine, and in panes on each of \`machines\`, by Herdr machine label; a machine that couldn't be asked is in \`unreachable\` with why. ${workerAbout}`,
+  parameters: Schema.Struct({
+    machines: Schema.optionalKey(Schema.Array(Schema.String)),
+  }),
+  success: Schema.Struct({
+    workers: Schema.Array(Workers.Worker),
+    unreachable: Schema.Array(
+      Schema.Struct({
+        machine: Schema.NullOr(Schema.String),
+        reason: Schema.String,
+      }),
+    ),
+  }),
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const WorkerTool = Tool.make("worker", {
+  description: `One worker and its state: working, blocked on a question or permission, idle or done waiting for a prompt, unknown, or gone once it's stopped or closed. ${workerAbout}`,
+  parameters: Schema.Struct(targetFields),
+  success: Workers.Worker,
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const WorkerRead = Tool.make("worker_read", {
+  description: `What a worker said: a headless one's last reply, or the last \`lines\` lines of a pane (40 by default), with its state. ${workerAbout}`,
+  parameters: Schema.Struct({
+    ...targetFields,
+    lines: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  }),
+  success: Schema.Struct({ worker: Workers.Worker, text: Schema.String }),
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const WorkerSend = Tool.make("worker_send", {
+  description: `Send a worker another prompt, returning once it's queued or typed. A headless worker takes it after its current turn; a pane worker blocked on a question refuses it until that's answered. ${workerAbout}`,
+  parameters: Schema.Struct({
+    ...targetFields,
+    text: Schema.String.check(Schema.isMinLength(1)),
+  }),
+  success: Workers.Worker,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false);
+
+const WorkerStop = Tool.make("worker_stop", {
+  description: `Stop a worker: a headless one is interrupted and archived, a pane one has its pane and workspace closed. Only workers Upkeep started can be stopped. With \`removeWorktree\`, the worktree it was started in goes too, unless it has changes that aren't committed or commits that aren't pushed: then it's kept and \`note\` says why. ${workerAbout}`,
+  parameters: Schema.Struct({
+    ...targetFields,
+    removeWorktree: Schema.optionalKey(Schema.Boolean),
+  }),
+  success: Workers.StopResult,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true);
+
 const WikiAdd = Tool.make("wiki_add", {
   description:
     "Send what lasting you learned about a repository's code or an outside source, such as a library, platform, spec, design system, tool or device, a change in one, a quirk, the answer to a page's [!TODO] gap, or a decision made on one, for Upkeep's wiki job to file into the wiki. Send everything from one piece of work in one call, one finding per entry: entries sent together are filed together by one run, which sees them side by side. Each entry is in plain words, with the links you learned it from and the repositories (owner/name) it touches. `about` names the source, such as `WCAG 2.2`, or the repository, such as `timmo001/upkeep`. `instructions` optionally gives the filing agent a head start, such as where in the code to look; it still gathers the related details around it. The filing agent reads the code of the tracked repositories they name. Facts and decisions only: never how agents should work, which belongs in skills and AGENTS.md.",
@@ -660,6 +746,12 @@ export const Tools = Toolkit.make(
   TaskLink,
   TaskUnlink,
   TaskDelete,
+  WorkerStart,
+  WorkersTool,
+  WorkerTool,
+  WorkerRead,
+  WorkerSend,
+  WorkerStop,
   WikiAdd,
   WikiEntries,
   WikiSearch,
@@ -719,10 +811,32 @@ const onServer = <A, E extends { readonly message: string }>(
     Effect.mapError((error) => new UpkeepError({ message: error.message })),
   );
 
+/** Work on this machine's workers, failing with a readable error. */
+const locally = <A>(effect: Effect.Effect<A, Workers.WorkerFailed>) =>
+  effect.pipe(
+    Effect.mapError((error) => new UpkeepError({ message: error.message })),
+  );
+
+/** The worker a tool's input names, by session, or pane and machine. */
+interface WorkerTargetInput {
+  readonly session?: string | undefined;
+  readonly pane?: string | undefined;
+  readonly machine?: string | undefined;
+}
+
+const workerTarget = (input: WorkerTargetInput) => {
+  const target = Workers.targetOf(input);
+
+  return target instanceof Workers.WorkerFailed
+    ? Effect.fail(target)
+    : Effect.succeed(target);
+};
+
 /** The handlers behind `Tools`. */
 export const toolsLayer = Tools.toLayer(
   Effect.gen(function* () {
     const jobs = yield* Jobs;
+    const workers = yield* Workers.Workers;
 
     return {
       status: () => onServer(Client.use((client) => client.status.get())),
@@ -1095,6 +1209,42 @@ export const toolsLayer = Tools.toLayer(
             client.tasks
               .remove({ params: { id: input.task } })
               .pipe(Effect.as(input)),
+          ),
+        ),
+      worker_start: (input: Workers.StartInput) =>
+        locally(workers.start(input)),
+      workers: (input: {
+        readonly machines?: ReadonlyArray<string> | undefined;
+      }) => locally(workers.list(input)),
+      worker: (input: WorkerTargetInput) =>
+        locally(Effect.flatMap(workerTarget(input), workers.get)),
+      worker_read: ({
+        lines,
+        ...input
+      }: WorkerTargetInput & { readonly lines?: number | undefined }) =>
+        locally(
+          Effect.flatMap(workerTarget(input), (target) =>
+            workers.read(target, { lines }),
+          ),
+        ),
+      worker_send: ({
+        text,
+        ...input
+      }: WorkerTargetInput & { readonly text: string }) =>
+        locally(
+          Effect.flatMap(workerTarget(input), (target) =>
+            workers.send(target, text),
+          ),
+        ),
+      worker_stop: ({
+        removeWorktree,
+        ...input
+      }: WorkerTargetInput & {
+        readonly removeWorktree?: boolean | undefined;
+      }) =>
+        locally(
+          Effect.flatMap(workerTarget(input), (target) =>
+            workers.stop(target, { removeWorktree }),
           ),
         ),
       wiki_add: (input: {

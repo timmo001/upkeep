@@ -1217,6 +1217,23 @@ upkeep tasks unlink <task> pane w1:p2
 upkeep tasks delete <task>
 ```
 
+### Workers
+
+A worker is an agent session the coordinator starts for part of a task, through
+the `worker_*` tools. These are a different thing from Upkeep's own worker,
+which runs jobs. A worker runs headless on this machine's OpenCode service, or
+in a Herdr pane, which can also be on another machine Herdr has saved. Only
+OpenCode runs headless; in a pane it can be `opencode`, `pi`, `claude` or
+`codex`. Given a repository, a worker gets a new worktree of its checkout here,
+on a branch of its own from the default branch; given a directory, it works
+there as it is. On another machine it needs the directory.
+
+A headless worker is found by its OpenCode session, a pane worker by its pane
+ID or agent name, with its machine label when it's elsewhere, which is what to
+link to its task. Stopping one archives its session or closes its workspace.
+Asked to remove its worktree too, Upkeep keeps the worktree when it has changes
+that aren't committed or commits that aren't pushed, and says so.
+
 ## Shepherd
 
 Shepherd looks after the pull requests you hand it: CI, checks, reviews and

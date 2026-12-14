@@ -14,6 +14,7 @@ import {
   tell,
   tellFailure,
   Worker,
+  workersLayer,
 } from "@upkeep/worker";
 import {
   Cause,
@@ -2847,9 +2848,11 @@ upkeep.pipe(
   Effect.provide(
     Layer.mergeAll(
       Jobs.catalogue,
-      ghLayer(),
+      // A worker tool's result, or MCP, has stdout, so its log goes to stderr
+      workersLayer.pipe(Layer.provide(RunLog.RunLog.stderr)),
       layerOptions.pipe(Layer.provide(layerAdminEnv)),
     ).pipe(
+      Layer.provideMerge(ghLayer()),
       Layer.provideMerge(
         Layer.mergeAll(FetchHttpClient.layer, BunServices.layer),
       ),

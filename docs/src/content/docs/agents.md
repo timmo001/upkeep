@@ -45,6 +45,12 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `task_link`       | Write  | Links a thread, session, pane, issue, pull or run       |
 | `task_unlink`     | Write  | Takes a link off a task                                 |
 | `task_delete`     | Ask    | Deletes a task                                          |
+| `worker_start`    | Write  | Starts a worker on part of a task with its prompt       |
+| `workers`         | Read   | Lists the workers Upkeep started and their states       |
+| `worker`          | Read   | Reads one worker's state                                |
+| `worker_read`     | Read   | Reads a worker's last reply or the end of its pane      |
+| `worker_send`     | Write  | Sends a worker another prompt                           |
+| `worker_stop`     | Write  | Stops a worker, keeping a worktree with work in it      |
 | `wiki_add`        | Write  | Sends a piece of work's findings for the wiki at once   |
 | `wiki_entries`    | Read   | Lists the entries sent for the wiki and how each went   |
 | `wiki_search`     | Read   | Finds the wiki's pages matching every word              |
@@ -60,6 +66,8 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 
 `status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule`, `note`, `task`, `wiki`, `proposal` and `shepherd` operations talk to the server in `UPKEEP_SERVER` as the admin in
 `UPKEEP_ADMIN_TOKEN`, from the environment or `~/.config/upkeep/admin.env`.
+`jobs` and the `worker` operations run on the machine that calls them, so they
+need no server.
 `run` with the `assist` job also takes `url`, `ask` and optionally `agent`, to
 have an agent draft a comment that waits for your approval in the Inbox; see
 [Assist](/running#assist).
