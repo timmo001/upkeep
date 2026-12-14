@@ -4,8 +4,9 @@
  * `upkeep agent call`, so the tools always match the binary on the PATH. It
  * also gives every session its repository's wiki page in brief, and asks the
  * agent to file what it settled once it pushes (see `wiki.ts`), ends each
- * Inbox thread a session starts with where it is (see `inbox.ts`), and pairs
- * each tailnet review link with its public one (see `reviews.ts`).
+ * Inbox thread a session starts with where it is (see `inbox.ts`), pairs
+ * each tailnet review link with its public one (see `reviews.ts`), and keeps
+ * the coordinator agent's records in front of it (see `coordinator.ts`).
  * Modelled on the dotfiles cli-tools plugin.
  */
 import { Plugin } from "@opencode/plugin/effect";
@@ -14,6 +15,7 @@ import { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Result, Schema } from "effect";
 // oxlint-disable-next-line timmo-effect/prefer-platform-services
 import { hostname } from "node:os";
+import * as Coordinator from "./coordinator";
 import * as Inbox from "./inbox";
 import { strictInput } from "./input";
 import * as Reviews from "./reviews";
@@ -76,6 +78,40 @@ export default Plugin.define({
               event.system.push({ type: "text", text: brief.text });
           }),
         ),
+      );
+
+      // The coordinator's brief of its records, kept like the wiki's until
+      // the session compacts or changes them.
+      const coordinatorBriefs = new Map<string, string>();
+
+      // Coordinator sessions with a compaction queued and not yet run.
+      const compactionsQueued = new Set<string>();
+
+      yield* context.session.hook("context", (event) =>
+        Effect.gen(function* () {
+          if (event.agent !== Coordinator.agent) return;
+
+          const text =
+            coordinatorBriefs.get(event.sessionID) ??
+            (yield* Coordinator.briefNow);
+
+          coordinatorBriefs.set(event.sessionID, text);
+
+          event.system.push({ type: "text", text });
+        }),
+      );
+
+      yield* context.session.hook("compaction", (event) =>
+        Effect.sync(() => {
+          coordinatorBriefs.delete(event.sessionID);
+          compactionsQueued.delete(event.sessionID);
+
+          if (event.agent === Coordinator.agent)
+            event.system.push({
+              type: "text",
+              text: Coordinator.compactionNote,
+            });
+        }),
       );
 
       // Without valid review link options, review links stay tailnet-only
@@ -144,6 +180,39 @@ export default Plugin.define({
       yield* context.tool.hook("execute.after", (event) =>
         Effect.gen(function* () {
           if (event.status !== "completed") return;
+
+          if (Coordinator.changesRecords(event.tool, namespace))
+            coordinatorBriefs.delete(event.sessionID);
+
+          if (
+            event.agent === Coordinator.agent &&
+            Coordinator.endsTask(
+              event.tool,
+              namespace,
+              Coordinator.decodeTaskEditInput(event.input),
+            ) &&
+            !compactionsQueued.has(event.sessionID)
+          ) {
+            compactionsQueued.add(event.sessionID);
+
+            yield* context.session
+              .compact({ sessionID: event.sessionID, delivery: "queue" })
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.sync(() =>
+                    compactionsQueued.delete(event.sessionID),
+                  ).pipe(
+                    Effect.andThen(
+                      Effect.logWarning(
+                        `upkeep: could not queue a compaction: ${String(error)}`,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+
+            return;
+          }
 
           if (event.tool === "plannotator" && Option.isSome(reviewLinks)) {
             const twins = Reviews.missingTwins(

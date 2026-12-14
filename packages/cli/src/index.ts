@@ -1485,7 +1485,7 @@ const notesAdd = Command.make(
   {
     scope: Argument.String("scope").pipe(
       Argument.withDescription(
-        "owner/name for a repository's agents, upkeep for Upkeep's, or attention for the attention agent",
+        "owner/name for a repository's agents, upkeep for Upkeep's, attention for the attention agent, or coordinator for the coordinator's own records",
       ),
     ),
     text: Argument.String("text").pipe(Argument.withDescription("The note")),

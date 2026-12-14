@@ -3039,7 +3039,8 @@ export interface AttentionRule extends Schema.Schema.Type<
 
 /**
  * What a note is for: `upkeep` for Upkeep itself, `attention` for the
- * attention agent, or a repository as `owner/name`.
+ * attention agent, `coordinator` for the coordinator agent's own records, or
+ * a repository as `owner/name`.
  */
 export const NoteScope = Schema.String.pipe(
   Schema.check(Schema.isMinLength(1)),
@@ -3081,11 +3082,15 @@ export interface Note extends Schema.Schema.Type<typeof Note> {}
 export const noteCurrent = (note: Note, now: number) =>
   note.expiresAt === null || note.expiresAt > now;
 
-/** What a note's scope shows as: Upkeep, the attention agent or the repository. */
+/**
+ * What a note's scope shows as: Upkeep, the attention agent, the coordinator
+ * or the repository.
+ */
 export const noteScopeName = (scope: string) =>
   Match.value(scope).pipe(
     Match.when("upkeep", () => "Upkeep"),
     Match.when("attention", () => "the attention agent"),
+    Match.when("coordinator", () => "the coordinator"),
     Match.orElse(() => scope),
   );
 
@@ -3094,6 +3099,7 @@ export const noteScopePath = (scope: string) =>
   Match.value(scope).pipe(
     Match.when("upkeep", () => "jobs"),
     Match.when("attention", () => "attention"),
+    Match.when("coordinator", () => "tasks"),
     Match.orElse(
       () => `repos/${scope.split("/").map(encodeURIComponent).join("/")}`,
     ),

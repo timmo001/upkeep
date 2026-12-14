@@ -95,6 +95,15 @@ session is: an [Open the session] link that `upkeep open` handles on any
 machine, the machine's name and the folder. Replies in a thread don't repeat
 it.
 
+Sessions of the `coordinator` agent are also told where their own records
+stand: their open tasks, with each one's state, summary and links, and their
+notes scoped to `coordinator`, the standing context that isn't a fact about a
+repository. The brief is read again after each compaction, and after the agent
+changes a task or note, and a compaction asks the summary to keep each open
+task's id, Inbox thread, workers and anything waiting on you. When the agent
+marks a task done or failed, the plugin queues a compaction to run once its
+turn ends, so the session stays small as work finishes.
+
 Its TUI part is Solid JSX, which OpenCode only compiles outside
 `node_modules`, so it loads from a built `dist/tui.js` rather than straight
 from GitHub. Run `mise run build` in a checkout, again after each pull, and add

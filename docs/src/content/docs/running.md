@@ -1162,8 +1162,9 @@ each upgrade of the package updates it in place.
 
 Notes are what the agents working on a repository should know before they
 start, such as a check that needs something running first. Each is for one
-repository, for `upkeep` (agents working on Upkeep itself) or for
-`attention` (the attention agent's rules). Every heal and change agent reads
+repository, for `upkeep` (agents working on Upkeep itself), for
+`attention` (the attention agent's rules) or for `coordinator` (the
+coordinator agent's own records). Every heal and change agent reads
 the notes for the repositories it works on, and is told how to keep new ones.
 
 An agent keeps a note with a line of `Note for <owner/name>: <the note>` in

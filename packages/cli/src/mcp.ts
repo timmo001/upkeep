@@ -278,7 +278,7 @@ const ScheduleAdd = Tool.make("schedule_add", {
 
 const Notes = Tool.make("notes", {
   description:
-    "The standing notes agents read, each scoped to a repository (owner/name), `upkeep` for Upkeep itself or `attention` for the attention agent. `run` is the agent run that wrote it, or null for the person; `stale` is an agent saying it may be out of date, which asks the person to keep or drop it. One past `expiresAt` is kept but no agent reads it. `scope` narrows the list to one.",
+    "The standing notes agents read, each scoped to a repository (owner/name), `upkeep` for Upkeep itself, `attention` for the attention agent or `coordinator` for the coordinator agent's own records. `run` is the agent run that wrote it, or null for the person; `stale` is an agent saying it may be out of date, which asks the person to keep or drop it. One past `expiresAt` is kept but no agent reads it. `scope` narrows the list to one.",
   parameters: Schema.Struct({ scope: Schema.optionalKey(Schema.String) }),
   success: Schema.Struct({ notes: Schema.Array(Domain.Note) }),
   failure: UpkeepError,
@@ -287,7 +287,7 @@ const Notes = Tool.make("notes", {
 
 const NoteAdd = Tool.make("note_add", {
   description:
-    "Keep a note for the agents working on a repository (scope owner/name), on Upkeep (upkeep) or the attention agent (attention), such as what its checks need first. `expiresAt`, in milliseconds, is when agents stop reading it.",
+    "Keep a note for the agents working on a repository (scope owner/name), on Upkeep (upkeep), the attention agent (attention) or the coordinator agent's own records (coordinator), such as what its checks need first. `expiresAt`, in milliseconds, is when agents stop reading it.",
   parameters: Schema.Struct({
     scope: Domain.NoteScope,
     text: Schema.String,
