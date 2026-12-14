@@ -82,6 +82,9 @@ import {
   SourceState,
   StateChange,
   Status,
+  Task,
+  TaskLink,
+  TaskState,
   Timeline,
   TimelineItem,
   TimelineWho,
@@ -200,6 +203,16 @@ export class NoteNotFound extends Schema.TaggedError<NoteNotFound>()(
 ) {
   override get message() {
     return `There's no note ${this.id}`;
+  }
+}
+
+export class TaskNotFound extends Schema.TaggedError<TaskNotFound>()(
+  "TaskNotFound",
+  { id: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message() {
+    return `There's no task ${this.id}`;
   }
 }
 
@@ -2523,6 +2536,105 @@ export class NotesGroup extends HttpApiGroup.make("notes")
     }),
   ) {}
 
+/**
+ * A link to add to a task. `machine` is the machine a session or pane is on,
+ * by its Herdr machine label, left out or null for here.
+ */
+export const TaskLinkInput = Schema.Struct({
+  kind: TaskLink.fields.kind,
+  ref: TaskLink.fields.ref,
+  machine: Schema.optionalKey(TaskLink.fields.machine),
+});
+
+export interface TaskLinkInput extends Schema.Schema.Type<
+  typeof TaskLinkInput
+> {}
+
+/** A new task: `working` unless `state` says otherwise. */
+export const TaskAdd = Schema.Struct({
+  title: Task.fields.title,
+  state: Schema.optionalKey(TaskState),
+  summary: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  links: Schema.optionalKey(Schema.Array(TaskLinkInput)),
+});
+
+export interface TaskAdd extends Schema.Schema.Type<typeof TaskAdd> {}
+
+/** What to change on a task; a null summary clears it. */
+export const TaskEdit = Schema.Struct({
+  title: Schema.optionalKey(Task.fields.title),
+  state: Schema.optionalKey(TaskState),
+  summary: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+export interface TaskEdit extends Schema.Schema.Type<typeof TaskEdit> {}
+
+export class TasksGroup extends HttpApiGroup.make("tasks")
+  .add(
+    /**
+     * The tasks still open, newest updated first, or with `all` the done and
+     * failed ones too.
+     */
+    HttpApiEndpoint.get("list", "/", {
+      query: { all: Schema.optional(Schema.Literals(["true", "false"])) },
+      success: Schema.Array(Task),
+    }),
+    HttpApiEndpoint.get("get", "/:id", {
+      params: { id: Schema.String },
+      success: Task,
+      error: TaskNotFound,
+    }),
+    /** Start a task, with what already belongs to it. */
+    HttpApiEndpoint.post("add", "/", {
+      payload: TaskAdd,
+      success: Task,
+    }),
+    /**
+     * Change a task's title, state or summary. Moving it to done or failed
+     * marks when it ended; moving it back clears that.
+     */
+    HttpApiEndpoint.patch("edit", "/:id", {
+      params: { id: Schema.String },
+      payload: TaskEdit,
+      success: Task,
+      error: TaskNotFound,
+    }),
+    /**
+     * Link something to a task. Linking the same kind and ref again only
+     * changes its machine.
+     */
+    HttpApiEndpoint.post("link", "/:id/links", {
+      params: { id: Schema.String },
+      payload: TaskLinkInput,
+      success: Task,
+      error: TaskNotFound,
+    }),
+    /** Take a link off a task; one it doesn't have changes nothing. */
+    HttpApiEndpoint.delete("unlink", "/:id/links", {
+      params: { id: Schema.String },
+      payload: Schema.Struct({
+        kind: TaskLink.fields.kind,
+        ref: TaskLink.fields.ref,
+      }),
+      success: Task,
+      error: TaskNotFound,
+    }),
+    HttpApiEndpoint.delete("remove", "/:id", {
+      params: { id: Schema.String },
+      success: HttpApiSchema.NoContent,
+      error: TaskNotFound,
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/tasks")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Tasks",
+      description:
+        "Work handed to the coordinator agent, where each stands and what belongs to it",
+    }),
+  ) {}
+
 export class SourcesGroup extends HttpApiGroup.make("sources")
   .add(
     /** What the `sources` job last saw of every source, by repository. */
@@ -2893,6 +3005,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(SessionsGroup)
   .add(ShepherdGroup)
   .add(NotesGroup)
+  .add(TasksGroup)
   .add(WikiGroup)
   .add(ProposalsGroup)
   .add(SourcesGroup)

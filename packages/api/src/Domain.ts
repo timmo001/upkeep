@@ -2620,11 +2620,12 @@ export interface RunSchedules extends Schema.Schema.Type<typeof RunSchedules> {}
  * desktop's Omarchy theme, `releases` the Releases page, `timeline` the
  * Activity page, `schedules` the schedules on agents' sessions,
  * `catch-up` what the Catch up page keeps of its own, `shepherd` the pull
- * requests Shepherd looks after and `attention-detail` an Attention item's
- * page.
+ * requests Shepherd looks after, `attention-detail` an Attention item's
+ * page and `tasks` the coordinator's tasks.
  */
 export const Topic = Schema.Literals([
   "shepherd",
+  "tasks",
   "runs",
   "log",
   "inbox",
@@ -3097,6 +3098,73 @@ export const noteScopePath = (scope: string) =>
       () => `repos/${scope.split("/").map(encodeURIComponent).join("/")}`,
     ),
   );
+
+/**
+ * Where a task stands: the coordinator is `working` on it, it `needs-you`
+ * for a decision or a step only you can take, or it ended `done` or `failed`.
+ */
+export const TaskState = Schema.Literals([
+  "working",
+  "needs-you",
+  "done",
+  "failed",
+]);
+
+export type TaskState = typeof TaskState.Type;
+
+/** Whether a task has ended, done or failed. */
+export const taskEnded = (state: TaskState) =>
+  state === "done" || state === "failed";
+
+/**
+ * What a task's link points at: a Plannotator Inbox `thread` id, an OpenCode
+ * `session` id, a Herdr `pane` id, an `issue` or `pull` request as
+ * `owner/repo#123` or its URL, or an Upkeep `run` id.
+ */
+export const TaskLinkKind = Schema.Literals([
+  "thread",
+  "session",
+  "pane",
+  "issue",
+  "pull",
+  "run",
+]);
+
+export type TaskLinkKind = typeof TaskLinkKind.Type;
+
+/** Something that belongs to a task, such as the session working on it. */
+export const TaskLink = Schema.Struct({
+  kind: TaskLinkKind,
+  ref: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
+  /**
+   * The machine a session or pane is on, by its Herdr machine label, or null
+   * when it's on this one or it doesn't apply.
+   */
+  machine: Schema.NullOr(Schema.String),
+  at: Schema.Finite,
+});
+
+export interface TaskLink extends Schema.Schema.Type<typeof TaskLink> {}
+
+/**
+ * A piece of work handed to the coordinator agent, which keeps its state
+ * as it goes and links what belongs to it: Inbox threads, sessions, panes,
+ * issues, pull requests and runs.
+ */
+export const Task = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
+  state: TaskState,
+  /** One line on where it stands. */
+  summary: Schema.NullOr(Schema.String),
+  links: Schema.Array(TaskLink),
+  createdAt: Schema.Finite,
+  updatedAt: Schema.Finite,
+  /** When it moved to done or failed, or null while it's open. */
+  endedAt: Schema.NullOr(Schema.Finite),
+});
+
+export interface Task extends Schema.Schema.Type<typeof Task> {}
 
 /** The Attention page: every item, and what changed since you last looked. */
 export const Attention = Schema.Struct({

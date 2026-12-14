@@ -3366,6 +3366,37 @@ const NotesHandlers = HttpApiBuilder.group(
   }),
 );
 
+const TasksHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "tasks",
+  Effect.fn(function* (handlers) {
+    const store = yield* Store;
+
+    return handlers.handleAll({
+      list: ({ query }) => store.tasks(query.all === "true").pipe(Effect.orDie),
+      get: ({ params }) =>
+        store.task(params.id).pipe(Effect.catchTag("StoreError", Effect.die)),
+      add: ({ payload }) => store.addTask(payload).pipe(Effect.orDie),
+      edit: ({ params, payload }) =>
+        store
+          .editTask(params.id, payload)
+          .pipe(Effect.catchTag("StoreError", Effect.die)),
+      link: ({ params, payload }) =>
+        store
+          .linkTask(params.id, payload)
+          .pipe(Effect.catchTag("StoreError", Effect.die)),
+      unlink: ({ params, payload }) =>
+        store
+          .unlinkTask(params.id, payload)
+          .pipe(Effect.catchTag("StoreError", Effect.die)),
+      remove: ({ params }) =>
+        store
+          .removeTask(params.id)
+          .pipe(Effect.catchTag("StoreError", Effect.die)),
+    });
+  }),
+);
+
 /** A proposal's text cut to fit a wiki entry beside the rest. */
 const clipped = (text: string, length: number) =>
   text.length <= length ? text : `${text.slice(0, length - 1)}…`;
@@ -3722,6 +3753,7 @@ const apiRoutes = (
       SessionsHandlers,
       ShepherdHandlers,
       NotesHandlers,
+      TasksHandlers,
       WikiHandlers,
       ProposalsHandlers,
       SourcesHandlers,

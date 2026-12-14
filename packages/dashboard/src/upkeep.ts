@@ -88,6 +88,8 @@ const schedulesKey = ["schedules"];
 
 const shepherdKey = ["shepherd"];
 
+const tasksKey = ["tasks"];
+
 /** Requests that couldn't be made or understood are defects, as in queries. */
 const asDefects = <A, E, R>(
   effect: Effect.Effect<
@@ -785,11 +787,14 @@ const touched = (change: Domain.StateChange) => {
       return schedulesKey;
     case "shepherd":
       return shepherdKey;
+    case "tasks":
+      return tasksKey;
   }
 };
 
 const everything = [
   ...shepherdKey,
+  ...tasksKey,
   ...runsKey,
   ...inboxKey,
   ...attentionKey,

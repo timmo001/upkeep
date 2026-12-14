@@ -1494,6 +1494,24 @@ const migrationSteps = {
   "0086_shepherd_stops": Shepherd.stopsMigration,
   // Stops an agent's session holds while it works on a stack
   "0087_shepherd_holds": Shepherd.holdsMigration,
+  // Work handed to the coordinator agent, with what belongs to each
+  "0088_tasks": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE tasks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        state TEXT NOT NULL,
+        summary TEXT,
+        links TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        ended_at INTEGER
+      )
+    `;
+    yield* sql`CREATE INDEX tasks_state ON tasks (state, updated_at)`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -2264,6 +2282,54 @@ const toNote = ({
       : { reason: staleReason, run: staleRun, at: staleAt },
 });
 
+const decodeTasks = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      ...Domain.Task.fields,
+      links: Schema.fromJsonString(Domain.Task.fields.links),
+    }),
+  ),
+);
+
+const sameTaskLink =
+  (link: { readonly kind: Domain.TaskLinkKind; readonly ref: string }) =>
+  (had: Domain.TaskLink) =>
+    had.kind === link.kind && had.ref === link.ref;
+
+/**
+ * A task's links with these added, one per kind and ref: linking one it
+ * has again only changes its machine, when one is given.
+ */
+const withTaskLinks = (
+  links: ReadonlyArray<Domain.TaskLink>,
+  added: ReadonlyArray<Api.TaskLinkInput>,
+  at: number,
+) =>
+  added.reduce<ReadonlyArray<Domain.TaskLink>>(
+    (kept, link) =>
+      kept.some(sameTaskLink(link))
+        ? kept.map((had) =>
+            sameTaskLink(link)(had) && link.machine !== undefined
+              ? {
+                  kind: had.kind,
+                  ref: had.ref,
+                  machine: link.machine,
+                  at: had.at,
+                }
+              : had,
+          )
+        : [
+            ...kept,
+            {
+              kind: link.kind,
+              ref: link.ref,
+              machine: link.machine ?? null,
+              at,
+            },
+          ],
+    links,
+  );
+
 /** How many of your comments to the agent the page keeps showing. */
 const attentionCommentLimit = 500;
 
@@ -2794,6 +2860,28 @@ export class Store extends Context.Service<
       id: string,
       stale: { readonly reason: string; readonly run: string | null } | null,
     ): Effect.Effect<Domain.Note, Api.NoteNotFound | StoreError>;
+    /** The open tasks, newest updated first; the ended ones too with `all`. */
+    tasks(all?: boolean): Effect.Effect<ReadonlyArray<Domain.Task>, StoreError>;
+    task(id: string): Effect.Effect<Domain.Task, Api.TaskNotFound | StoreError>;
+    addTask(task: Api.TaskAdd): Effect.Effect<Domain.Task, StoreError>;
+    /**
+     * Change a task's title, state or summary, setting when it ended as it
+     * moves to done or failed and clearing it as it moves back.
+     */
+    editTask(
+      id: string,
+      edit: Api.TaskEdit,
+    ): Effect.Effect<Domain.Task, Api.TaskNotFound | StoreError>;
+    /** Link something to a task, or change the machine of a link it has. */
+    linkTask(
+      id: string,
+      link: Api.TaskLinkInput,
+    ): Effect.Effect<Domain.Task, Api.TaskNotFound | StoreError>;
+    unlinkTask(
+      id: string,
+      link: { readonly kind: Domain.TaskLinkKind; readonly ref: string },
+    ): Effect.Effect<Domain.Task, Api.TaskNotFound | StoreError>;
+    removeTask(id: string): Effect.Effect<void, Api.TaskNotFound | StoreError>;
     /** Keep an entry for the wiki, queued for a `wiki` run to file. */
     addWikiEntry(
       entry: Api.WikiEntryInput & { readonly run?: string | null },
@@ -5698,6 +5786,136 @@ export class Store extends Context.Service<
       Effect.catchTag("SchemaError", (cause) => Effect.fail(storeError(cause))),
     );
 
+    const tasks = Effect.fn("Store.tasks")(function* (all = false) {
+      return yield* sql`
+        SELECT * FROM tasks
+        WHERE ${all ? sql`1 = 1` : sql`state NOT IN ('done', 'failed')`}
+        ORDER BY updated_at DESC, id DESC
+      `.pipe(Effect.flatMap(decodeTasks));
+    }, Effect.mapError(storeError));
+
+    const taskRow = Effect.fnUntraced(function* (id: string) {
+      const [row] = yield* sql`SELECT * FROM tasks WHERE id = ${id}`.pipe(
+        Effect.flatMap(decodeTasks),
+      );
+
+      if (row === undefined) return yield* new Api.TaskNotFound({ id });
+
+      return row;
+    });
+
+    const task = Effect.fn("Store.task")(
+      function* (id: string) {
+        return yield* taskRow(id);
+      },
+      Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
+      Effect.catchTag("SchemaError", (cause) => Effect.fail(storeError(cause))),
+    );
+
+    const addTask = Effect.fn("Store.addTask")(function* (added: Api.TaskAdd) {
+      const now = yield* Clock.currentTimeMillis;
+      const id = yield* random.ulid;
+      const state = added.state ?? "working";
+
+      yield* sql`
+        INSERT INTO tasks ${sql.insert({
+          id,
+          title: added.title,
+          state,
+          summary: added.summary ?? null,
+          links: JSON.stringify(withTaskLinks([], added.links ?? [], now)),
+          createdAt: now,
+          updatedAt: now,
+          endedAt: Domain.taskEnded(state) ? now : null,
+        })}
+      `;
+
+      return yield* taskRow(id);
+    }, Effect.mapError(storeError));
+
+    const editTask = Effect.fn("Store.editTask")(
+      function* (id: string, edit: Api.TaskEdit) {
+        const before = yield* taskRow(id);
+        const now = yield* Clock.currentTimeMillis;
+        const state = edit.state ?? before.state;
+
+        // A task that was already over keeps when it first ended
+        const endedAt = !Domain.taskEnded(state)
+          ? null
+          : Domain.taskEnded(before.state)
+            ? before.endedAt
+            : now;
+
+        yield* sql`
+          UPDATE tasks SET
+            title = ${edit.title ?? before.title},
+            state = ${state},
+            summary = ${edit.summary === undefined ? before.summary : edit.summary},
+            ended_at = ${endedAt},
+            updated_at = ${now}
+          WHERE id = ${id}
+        `;
+
+        return yield* taskRow(id);
+      },
+      Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
+      Effect.catchTag("SchemaError", (cause) => Effect.fail(storeError(cause))),
+    );
+
+    const setTaskLinks = Effect.fnUntraced(function* (
+      id: string,
+      links: ReadonlyArray<Domain.TaskLink>,
+      now: number,
+    ) {
+      yield* sql`
+        UPDATE tasks
+        SET links = ${JSON.stringify(links)}, updated_at = ${now}
+        WHERE id = ${id}
+      `;
+
+      return yield* taskRow(id);
+    });
+
+    const linkTask = Effect.fn("Store.linkTask")(
+      function* (id: string, link: Api.TaskLinkInput) {
+        const before = yield* taskRow(id);
+        const now = yield* Clock.currentTimeMillis;
+
+        return yield* setTaskLinks(
+          id,
+          withTaskLinks(before.links, [link], now),
+          now,
+        );
+      },
+      Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
+      Effect.catchTag("SchemaError", (cause) => Effect.fail(storeError(cause))),
+    );
+
+    const unlinkTask = Effect.fn("Store.unlinkTask")(
+      function* (
+        id: string,
+        link: { readonly kind: Domain.TaskLinkKind; readonly ref: string },
+      ) {
+        const before = yield* taskRow(id);
+        const kept = before.links.filter((had) => !sameTaskLink(link)(had));
+
+        if (kept.length === before.links.length) return before;
+
+        return yield* setTaskLinks(id, kept, yield* Clock.currentTimeMillis);
+      },
+      Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
+      Effect.catchTag("SchemaError", (cause) => Effect.fail(storeError(cause))),
+    );
+
+    const removeTask = Effect.fn("Store.removeTask")(
+      function* (id: string) {
+        yield* taskRow(id);
+        yield* sql`DELETE FROM tasks WHERE id = ${id}`;
+      },
+      Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
+      Effect.catchTag("SchemaError", (cause) => Effect.fail(storeError(cause))),
+    );
+
     const selectWikiEntries = (
       condition: Statement.Fragment,
       newest: boolean,
@@ -7936,6 +8154,13 @@ export class Store extends Context.Service<
       editNote: announce(touches("inbox", "attention"), editNote),
       removeNote: announce(touches("inbox", "attention"), removeNote),
       staleNote: announce(touches("inbox", "attention"), staleNote),
+      tasks,
+      task,
+      addTask: announce(touches("tasks"), addTask),
+      editTask: announce(touches("tasks"), editTask),
+      linkTask: announce(touches("tasks"), linkTask),
+      unlinkTask: announce(touches("tasks"), unlinkTask),
+      removeTask: announce(touches("tasks"), removeTask),
       addWikiEntry,
       addWikiEntries,
       wikiEntries,

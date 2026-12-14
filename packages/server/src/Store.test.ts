@@ -337,6 +337,98 @@ test("notes keep who wrote them, expire for agents and clear a stale flag on edi
     }),
   ));
 
+test("tasks keep their links, end and reopen, and hide once over", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const fix = yield* store.addTask({
+        title: "Fix the flaky sync",
+        summary: "Reading the logs",
+        links: [
+          { kind: "thread", ref: "thread-1" },
+          { kind: "pane", ref: "w1:p2", machine: "other" },
+          { kind: "thread", ref: "thread-1" },
+        ],
+      });
+
+      const old = yield* store.addTask({ title: "Old work", state: "done" });
+
+      expect([fix.state, fix.endedAt, old.endedAt === null]).toEqual([
+        "working",
+        null,
+        false,
+      ]);
+      expect(
+        fix.links.map((link) => [link.kind, link.ref, link.machine]),
+      ).toEqual([
+        ["thread", "thread-1", null],
+        ["pane", "w1:p2", "other"],
+      ]);
+      expect((yield* store.tasks()).map((task) => task.id)).toEqual([fix.id]);
+      expect((yield* store.tasks(true)).length).toBe(2);
+
+      const done = yield* store.editTask(fix.id, {
+        state: "done",
+        summary: null,
+      });
+
+      expect([done.state, done.summary, done.endedAt === null]).toEqual([
+        "done",
+        null,
+        false,
+      ]);
+      expect(yield* store.tasks()).toEqual([]);
+
+      const reopened = yield* store.editTask(fix.id, { state: "needs-you" });
+
+      expect([reopened.endedAt, reopened.title]).toEqual([
+        null,
+        "Fix the flaky sync",
+      ]);
+
+      const moved = yield* store.linkTask(fix.id, {
+        kind: "pane",
+        ref: "w1:p2",
+        machine: null,
+      });
+
+      expect(moved.links.map((link) => link.machine)).toEqual([null, null]);
+
+      const linked = yield* store.linkTask(fix.id, {
+        kind: "pull",
+        ref: "timmo001/a#1",
+      });
+
+      expect(linked.links.length).toBe(3);
+
+      const unlinked = yield* store.unlinkTask(fix.id, {
+        kind: "pane",
+        ref: "w1:p2",
+      });
+
+      expect(unlinked.links.map((link) => link.kind)).toEqual([
+        "thread",
+        "pull",
+      ]);
+
+      yield* store.removeTask(fix.id);
+
+      expect(
+        yield* store.task(fix.id).pipe(
+          Effect.flip,
+          Effect.map((error) => error._tag),
+        ),
+      ).toBe("TaskNotFound");
+      expect(
+        yield* store.linkTask(fix.id, { kind: "run", ref: "run-1" }).pipe(
+          Effect.flip,
+          Effect.map((error) => error._tag),
+        ),
+      ).toBe("TaskNotFound");
+    }),
+  ));
+
 test("GitHub's links mark pull requests in a stack, not ones sharing an issue", () =>
   run(
     Effect.gen(function* () {
