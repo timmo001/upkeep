@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 import { stateOf } from "./Headless";
 import { Panes, type PaneTarget, type PaneWorker } from "./Panes";
-import { keepReason, targetOf, WorkerFailed } from "./Workers";
+import { keepReason, restartWhenIdle, targetOf, WorkerFailed } from "./Workers";
 
 test("a worktree with anything not committed and pushed is kept", () => {
   expect(keepReason("", "")).toBeNull();
@@ -51,6 +51,54 @@ test("a headless worker waiting on an answer reads as blocked, even mid-turn", (
   expect(stateOf({ archived: true, active: false, waiting: false })).toBe(
     "gone",
   );
+});
+
+test("a restart waits while another session runs, then proceeds once idle", async () => {
+  let polls = 0;
+  let restarts = 0;
+
+  const service = {
+    // Another session is running for the first three polls; the caller's own never counts
+    running: () =>
+      Effect.sync(() => (++polls <= 3 ? ["ses_other", "ses_me"] : ["ses_me"])),
+    restartSoon: () =>
+      Effect.sync(() => {
+        restarts++;
+      }),
+  };
+
+  const result = await Effect.runPromise(
+    restartWhenIdle(service, {
+      session: "ses_me",
+      timeoutSeconds: 5,
+      pollSeconds: 0.01,
+    }),
+  );
+
+  expect(result.restarted).toBe(true);
+  expect(polls).toBe(4);
+  expect(restarts).toBe(1);
+});
+
+test("a restart gives up at the timeout and reports who's still running", async () => {
+  let restarts = 0;
+
+  const result = await Effect.runPromise(
+    restartWhenIdle(
+      {
+        running: () => Effect.succeed(["ses_busy"]),
+        restartSoon: () =>
+          Effect.sync(() => {
+            restarts++;
+          }),
+      },
+      { session: null, timeoutSeconds: 0.05, pollSeconds: 0.01 },
+    ),
+  );
+
+  expect(result.restarted).toBe(false);
+  expect(result.stillRunning).toEqual(["ses_busy"]);
+  expect(restarts).toBe(0);
 });
 
 test("focusing a pane worker forwards its pane and machine to the pane connector", async () => {

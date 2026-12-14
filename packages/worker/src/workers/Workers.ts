@@ -10,6 +10,7 @@ import { GitHub } from "@timmo001/effect-gh";
 import { Gh } from "@timmo001/effect-gh/cli";
 import {
   Cause,
+  Clock,
   Context,
   Effect,
   FileSystem,
@@ -114,6 +115,19 @@ export const StopResult = Schema.Struct({
 
 export interface StopResult extends Schema.Schema.Type<typeof StopResult> {}
 
+export const RestartResult = Schema.Struct({
+  /** Whether the restart was scheduled; it runs a few seconds after. */
+  restarted: Schema.Boolean,
+  /** How long it waited for the other sessions to go idle. */
+  waitedSeconds: Schema.Finite,
+  /** The sessions still running when it gave up, empty once restarted. */
+  stillRunning: Schema.Array(Schema.String),
+});
+
+export interface RestartResult extends Schema.Schema.Type<
+  typeof RestartResult
+> {}
+
 /**
  * Why a worktree must be kept rather than removed, from `git status
  * --porcelain` and the commits on HEAD that no remote has, or null when
@@ -175,6 +189,55 @@ const failing =
       ),
     );
 
+/**
+ * Poll for the sessions running a turn, other than the caller's own, until
+ * there are none, then restart the service; give up at the timeout.
+ */
+export const restartWhenIdle = Effect.fn("Workers.restart")(function* (
+  service: {
+    readonly running: () => Effect.Effect<ReadonlyArray<string>, WorkerFailed>;
+    readonly restartSoon: () => Effect.Effect<void, WorkerFailed>;
+  },
+  options: {
+    readonly session: string | null;
+    readonly timeoutSeconds: number;
+    readonly pollSeconds: number;
+  },
+): Effect.fn.Return<RestartResult, WorkerFailed> {
+  const others = service
+    .running()
+    .pipe(
+      Effect.map((running) => running.filter((id) => id !== options.session)),
+    );
+
+  const started = yield* Clock.currentTimeMillis;
+
+  const waited = Effect.map(
+    Clock.currentTimeMillis,
+    (now) => (now - started) / 1000,
+  );
+
+  let busy = yield* others;
+
+  while (busy.length > 0) {
+    const elapsed = yield* waited;
+
+    if (elapsed >= options.timeoutSeconds)
+      return { restarted: false, waitedSeconds: elapsed, stillRunning: busy };
+
+    yield* Effect.sleep(`${options.pollSeconds * 1000} millis`);
+    busy = yield* others;
+  }
+
+  yield* service.restartSoon();
+
+  return {
+    restarted: true,
+    waitedSeconds: yield* waited,
+    stillRunning: [],
+  };
+});
+
 export class Workers extends Context.Service<
   Workers,
   {
@@ -225,6 +288,17 @@ export class Workers extends Context.Service<
       target: Target,
       options?: { readonly removeWorktree?: boolean | undefined },
     ) => Effect.Effect<StopResult, WorkerFailed>;
+    /**
+     * Restart the OpenCode service once no session but the caller's own is
+     * running a turn, since a restart stops their tools. Polls every
+     * `pollSeconds` for up to `timeoutSeconds`; on timeout nothing restarts
+     * and the sessions still running are reported.
+     */
+    readonly restart: (options: {
+      readonly session: string | null;
+      readonly timeoutSeconds: number;
+      readonly pollSeconds: number;
+    }) => Effect.Effect<RestartResult, WorkerFailed>;
   }
 >()("@upkeep/worker/workers/Workers") {
   /** Workers, through a pane connector and this machine's OpenCode. */
@@ -602,6 +676,7 @@ export class Workers extends Context.Service<
           return yield* get(target);
         }),
         stop,
+        restart: (options) => restartWhenIdle(headless, options),
       });
     }),
   ).pipe(Layer.provide(Headless.layer));

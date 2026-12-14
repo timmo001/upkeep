@@ -52,6 +52,7 @@ export const access = {
   worker_send: "write",
   worker_focus: "write",
   worker_stop: "write",
+  opencode_restart: "write",
   wiki_add: "write",
   wiki_entries: "read",
   wiki_search: "read",

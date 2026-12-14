@@ -64,6 +64,8 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `shepherd_pause`  | Write  | Pauses all of Shepherd, or carries on                   |
 | `shepherd_answer` | Ask    | Answers a held fix as you said                          |
 
+`opencode_restart` (write) restarts this machine's OpenCode service only once no session but the caller's is running a turn, since a restart stops their tools. On timeout it restarts nothing and lists the sessions still running.
+
 `status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule`, `note`, `task`, `wiki`, `proposal` and `shepherd` operations talk to the server in `UPKEEP_SERVER` as the admin in
 `UPKEEP_ADMIN_TOKEN`, from the environment or `~/.config/upkeep/admin.env`.
 `jobs` and the `worker` operations run on the machine that calls them, so they

@@ -137,6 +137,14 @@ export class Headless extends Context.Service<
     ) => Effect.Effect<void, WorkerFailed>;
     /** Interrupt its turn and archive it. */
     readonly stop: (session: string) => Effect.Effect<void, WorkerFailed>;
+    /** The ids of every session on the service whose agent is running a turn. */
+    readonly running: () => Effect.Effect<ReadonlyArray<string>, WorkerFailed>;
+    /**
+     * Restart the OpenCode service a few seconds from now, from a transient
+     * systemd unit so the restart outlives the caller, whose own session it
+     * stops.
+     */
+    readonly restartSoon: () => Effect.Effect<void, WorkerFailed>;
   }
 >()("@upkeep/worker/workers/Headless") {
   static readonly layer = Layer.effect(
@@ -276,6 +284,31 @@ export class Headless extends Context.Service<
             Effect.provideContext(context),
           ),
         send,
+        running: () =>
+          Effect.map(activeSessions, (active) => [...active]).pipe(
+            failing("list OpenCode's running sessions"),
+            Effect.provideContext(context),
+          ),
+        restartSoon: () =>
+          Effect.gen(function* () {
+            yield* run(
+              "systemd-run",
+              [
+                "--user",
+                "--collect",
+                "--quiet",
+                "--on-active=3s",
+                `--setenv=PATH=${process.env.PATH ?? ""}`,
+                yield* opencode,
+                "service",
+                "restart",
+              ],
+              home,
+            );
+          }).pipe(
+            failing("schedule the OpenCode service's restart"),
+            Effect.provideContext(context),
+          ),
         stop: (session) =>
           Effect.gen(function* () {
             yield* api("post", `/api/session/${session}/interrupt`);

@@ -531,6 +531,25 @@ const WorkerStop = Tool.make("worker_stop", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true);
 
+const OpencodeRestart = Tool.make("opencode_restart", {
+  description:
+    "Restart this machine's OpenCode service safely. A restart stops every running session's tools, so this waits until no session but yours is running a turn (checked every `pollSeconds`, 5 by default), up to `timeoutSeconds` (600 by default, at most 3600), then schedules the restart a few seconds after returning, so your own turn ends first. On timeout nothing restarts: `restarted` is false and `stillRunning` lists the sessions, so say so in the task's thread and try again later. Use it only when `opencode reload` isn't enough. Afterwards the worker nudges the sessions it cut off; check every open task's workers.",
+  parameters: Schema.Struct({
+    timeoutSeconds: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3600 })),
+    ),
+    pollSeconds: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 60 })),
+    ),
+  }),
+  success: Workers.RestartResult,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false);
+
 const WikiAdd = Tool.make("wiki_add", {
   description:
     "Send what lasting you learned about a repository's code or an outside source, such as a library, platform, spec, design system, tool or device, a change in one, a quirk, the answer to a page's [!TODO] gap, or a decision made on one, for Upkeep's wiki job to file into the wiki. Send everything from one piece of work in one call, one finding per entry: entries sent together are filed together by one run, which sees them side by side. Each entry is in plain words, with the links you learned it from and the repositories (owner/name) it touches. `about` names the source, such as `WCAG 2.2`, or the repository, such as `timmo001/upkeep`. `instructions` optionally gives the filing agent a head start, such as where in the code to look; it still gathers the related details around it. The filing agent reads the code of the tracked repositories they name. Facts and decisions only: never how agents should work, which belongs in skills and AGENTS.md.",
@@ -764,6 +783,7 @@ export const Tools = Toolkit.make(
   WorkerSend,
   WorkerFocus,
   WorkerStop,
+  OpencodeRestart,
   WikiAdd,
   WikiEntries,
   WikiSearch,
@@ -1260,6 +1280,24 @@ export const toolsLayer = Tools.toLayer(
           Effect.flatMap(workerTarget(input), (target) =>
             workers.stop(target, { removeWorktree }),
           ),
+        ),
+      opencode_restart: (input: {
+        readonly timeoutSeconds?: number | undefined;
+        readonly pollSeconds?: number | undefined;
+      }) =>
+        locally(
+          Effect.gen(function* () {
+            const session = yield* Config.String("OPENCODE_SESSION_ID").pipe(
+              Config.withDefault(""),
+              Effect.orElseSucceed(() => ""),
+            );
+
+            return yield* workers.restart({
+              session: session === "" ? null : session,
+              timeoutSeconds: input.timeoutSeconds ?? 600,
+              pollSeconds: input.pollSeconds ?? 5,
+            });
+          }),
         ),
       wiki_add: (input: {
         readonly entries: ReadonlyArray<{
