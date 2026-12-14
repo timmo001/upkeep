@@ -142,13 +142,24 @@ export const signed = Effect.fnUntraced(function* (
   return model === null ? prompt : `${prompt}\n\n${signInbox(model)}`;
 });
 
-/** Create the session with its model set, and check OpenCode kept both. */
+/**
+ * Create the session with its model set, and check OpenCode kept both. With
+ * no model it gets OpenCode's default. `extra` gives it a title, and metadata
+ * OpenCode keeps for whoever reads it back.
+ */
 export const createSession = Effect.fnUntraced(function* (
   opencode: string,
-  agent: Model,
+  agent: Model | null,
   options: Options,
+  extra: {
+    readonly title?: string;
+    readonly metadata?: Readonly<
+      Record<string, Readonly<Record<string, string | number | boolean>>>
+    >;
+  } = {},
 ) {
-  const model = yield* resolveModel(opencode, agent, options);
+  const model =
+    agent === null ? null : yield* resolveModel(opencode, agent, options);
 
   const session = yield* run(
     opencode,
@@ -157,7 +168,11 @@ export const createSession = Effect.fnUntraced(function* (
       "post",
       "/api/session",
       "--data",
-      JSON.stringify({ location: { directory: options.cwd }, model }),
+      JSON.stringify({
+        location: { directory: options.cwd },
+        ...(model !== null && { model }),
+        ...extra,
+      }),
     ],
     options,
   ).pipe(
@@ -170,9 +185,10 @@ export const createSession = Effect.fnUntraced(function* (
     });
 
   if (
-    session.data.model?.id !== model.id ||
-    session.data.model.providerID !== model.providerID ||
-    session.data.model.variant !== model.variant
+    model !== null &&
+    (session.data.model?.id !== model.id ||
+      session.data.model.providerID !== model.providerID ||
+      session.data.model.variant !== model.variant)
   )
     return yield* new AgentFailed({
       message: "OpenCode didn't select the model and variant asked for",

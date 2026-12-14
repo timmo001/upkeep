@@ -1,0 +1,579 @@
+/**
+ * Workers: agent sessions Upkeep's coordinator agent starts for parts of a
+ * task, either headless on this machine's OpenCode service or in a terminal
+ * pane through a pane connector, here or on another machine. One call makes
+ * the worktree, starts the agent and sends its prompt; the rest list, read,
+ * prompt and stop them. These aren't Upkeep's own worker, which runs jobs.
+ */
+import { GitHub } from "@timmo001/effect-gh";
+import { Gh } from "@timmo001/effect-gh/cli";
+import {
+  Cause,
+  Context,
+  Effect,
+  FileSystem,
+  Layer,
+  Path,
+  Schema,
+} from "effect";
+import { ChildProcessSpawner } from "effect/process";
+import { run } from "../Command";
+import { reason } from "../Failure";
+import { usesMise } from "../jobs/bump";
+import { defaultBranch } from "../jobs/worktree-agent";
+import { RunLog } from "../RunLog";
+import * as Worktrees from "../Worktrees";
+import { Headless, type HeadlessWorker } from "./Headless";
+import {
+  type PaneTarget,
+  type PaneWorker,
+  Panes,
+  WorkerFailed,
+  WorkerKind,
+  WorkerState,
+} from "./Panes";
+
+export { WorkerFailed, WorkerKind, WorkerState };
+
+export const Worker = Schema.Struct({
+  mode: Schema.Literals(["headless", "pane"]),
+  /** Null for a pane whose agent has quit, or one Upkeep has no kind for. */
+  kind: Schema.NullOr(WorkerKind),
+  /** The OpenCode session, or the pane agent's own session where known. */
+  session: Schema.NullOr(Schema.String),
+  pane: Schema.NullOr(Schema.String),
+  /** The pane agent's name, `upkeep-<id>`. */
+  name: Schema.NullOr(Schema.String),
+  /** The machine's label in the pane connector, or null for this one. */
+  machine: Schema.NullOr(Schema.String),
+  directory: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  state: WorkerState,
+});
+
+export interface Worker extends Schema.Schema.Type<typeof Worker> {}
+
+export const StartInput = Schema.Struct({
+  kind: WorkerKind,
+  prompt: Schema.String.check(Schema.isMinLength(1)),
+  /** In a pane rather than headless. */
+  pane: Schema.optionalKey(Schema.Boolean),
+  /** `owner/name`, to work in a new worktree of its checkout here. */
+  repo: Schema.optionalKey(Schema.String),
+  /** An absolute path to work in as it is, with no worktree. */
+  directory: Schema.optionalKey(Schema.String),
+  /** The new worktree's branch, `upkeep/worker-<id>` by default. */
+  branch: Schema.optionalKey(Schema.String),
+  machine: Schema.optionalKey(Schema.String),
+  title: Schema.optionalKey(Schema.String),
+  /** A headless worker's model, as `provider/model`. */
+  model: Schema.optionalKey(Schema.String),
+  variant: Schema.optionalKey(Schema.String),
+  /** More arguments for a pane agent's command. */
+  args: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
+export interface StartInput extends Schema.Schema.Type<typeof StartInput> {}
+
+/** One worker: a headless one by its session, or one in a pane by its id or agent name. */
+export type Target =
+  | { readonly session: string }
+  | { readonly pane: string; readonly machine?: string | null | undefined };
+
+/** The target given by a tool's flat input, which must name one of session or pane. */
+export const targetOf = (input: {
+  readonly session?: string | undefined;
+  readonly pane?: string | undefined;
+  readonly machine?: string | undefined;
+}): Target | WorkerFailed => {
+  if (input.session !== undefined && input.pane === undefined)
+    return input.machine === undefined
+      ? { session: input.session }
+      : new WorkerFailed({
+          message:
+            "Headless workers only run on this machine; give the pane for one on another",
+        });
+
+  if (input.pane !== undefined && input.session === undefined)
+    return { pane: input.pane, machine: input.machine ?? null };
+
+  return new WorkerFailed({
+    message:
+      "Give one of session, for a headless worker, or pane, its pane id or agent name, with machine for one on another machine",
+  });
+};
+
+export const StopResult = Schema.Struct({
+  worker: Worker,
+  /** What became of its worktree: removed, kept, or none to speak of. */
+  worktree: Schema.Literals(["removed", "kept", "none"]),
+  /** Why a worktree was kept, when it was. */
+  note: Schema.NullOr(Schema.String),
+});
+
+export interface StopResult extends Schema.Schema.Type<typeof StopResult> {}
+
+/**
+ * Why a worktree must be kept rather than removed, from `git status
+ * --porcelain` and the commits on HEAD that no remote has, or null when
+ * nothing in it would be lost.
+ */
+export const keepReason = (status: string, unpushed: string) =>
+  status.trim() !== ""
+    ? "it has changes that aren't committed"
+    : unpushed.trim() !== ""
+      ? "it has commits that aren't pushed"
+      : null;
+
+/** The start of the name of every worktree a worker gets, as `Worktrees.forAgent("worker")` names it. */
+const worktreeName = "upkeep-agent-worker-";
+
+/** How many lines `read` gives by default. */
+const readLines = 40;
+
+const fromHeadless = (worker: HeadlessWorker): Worker => ({
+  mode: "headless",
+  kind: "opencode",
+  session: worker.session,
+  pane: null,
+  name: null,
+  machine: null,
+  directory: worker.directory,
+  title: worker.title,
+  state: worker.state,
+});
+
+const fromPane = (worker: PaneWorker): Worker => ({
+  mode: "pane",
+  kind: worker.kind,
+  session: worker.session,
+  pane: worker.pane,
+  name: worker.name,
+  machine: worker.machine,
+  directory: worker.directory,
+  title: worker.title,
+  state: worker.state,
+});
+
+const paneTarget = (target: {
+  readonly pane: string;
+  readonly machine?: string | null | undefined;
+}): PaneTarget => ({ pane: target.pane, machine: target.machine ?? null });
+
+/** Fail with what it was doing and why, keeping a `WorkerFailed` as it is. */
+const failing =
+  (doing: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.mapError((error) =>
+        error instanceof WorkerFailed
+          ? error
+          : new WorkerFailed({
+              message: `Couldn't ${doing}: ${reason(Cause.fail(error))}`,
+            }),
+      ),
+    );
+
+export class Workers extends Context.Service<
+  Workers,
+  {
+    /** Make the worktree when there's one to make, start the agent and send its prompt. */
+    readonly start: (input: StartInput) => Effect.Effect<Worker, WorkerFailed>;
+    /**
+     * The workers Upkeep started: headless and in panes on this machine, and
+     * in panes on each of `machines`. A machine that couldn't be asked is
+     * listed in `unreachable` with why.
+     */
+    readonly list: (input: {
+      readonly machines?: ReadonlyArray<string> | undefined;
+    }) => Effect.Effect<
+      {
+        readonly workers: ReadonlyArray<Worker>;
+        readonly unreachable: ReadonlyArray<{
+          readonly machine: string | null;
+          readonly reason: string;
+        }>;
+      },
+      WorkerFailed
+    >;
+    readonly get: (target: Target) => Effect.Effect<Worker, WorkerFailed>;
+    /** What it said last headless, or the last lines of its pane. */
+    readonly read: (
+      target: Target,
+      options?: { readonly lines?: number | undefined },
+    ) => Effect.Effect<
+      { readonly worker: Worker; readonly text: string },
+      WorkerFailed
+    >;
+    /** Send it another prompt. */
+    readonly send: (
+      target: Target,
+      text: string,
+    ) => Effect.Effect<Worker, WorkerFailed>;
+    /**
+     * Stop it: a headless one is interrupted and archived, a pane one has its
+     * pane and workspace closed. With `removeWorktree` its worktree goes too,
+     * unless it has work in it that isn't committed and pushed.
+     */
+    readonly stop: (
+      target: Target,
+      options?: { readonly removeWorktree?: boolean | undefined },
+    ) => Effect.Effect<StopResult, WorkerFailed>;
+  }
+>()("@upkeep/worker/workers/Workers") {
+  /** Workers, through a pane connector and this machine's OpenCode. */
+  static readonly layer = Layer.effect(
+    Workers,
+    Effect.gen(function* () {
+      const panes = yield* Panes;
+      const headless = yield* Headless;
+
+      const context = yield* Effect.context<
+        | FileSystem.FileSystem
+        | Path.Path
+        | ChildProcessSpawner.ChildProcessSpawner
+        | RunLog
+        | GitHub
+        | Gh
+      >();
+
+      /** A headless worker's worktree: checked out on a new branch, mise config trusted. */
+      const checkout = Effect.fnUntraced(function* (
+        repo: string,
+        branch: string,
+        id: string,
+      ) {
+        const base = yield* defaultBranch(repo);
+        const own = yield* Worktrees.forAgent("worker", false, id);
+
+        const directory = yield* Worktrees.checkout(
+          repo,
+          base,
+          own.place(repo),
+        );
+
+        const options = { cwd: directory, trusted: "" };
+
+        yield* run("git", ["switch", "--quiet", "-c", branch], options);
+
+        // The agent's shell runs in OpenCode's service, which would ask
+        // before trusting a new worktree's mise config
+        if (yield* usesMise(directory)) yield* run("mise", ["trust"], options);
+
+        return directory;
+      });
+
+      /** Where a pane worker's worktree comes from and goes, for its connector to make. */
+      const worktree = Effect.fnUntraced(function* (
+        repo: string,
+        branch: string,
+        id: string,
+      ) {
+        const base = yield* defaultBranch(repo);
+        const own = yield* Worktrees.forAgent("worker", false, id);
+        const found = yield* Worktrees.prepared(repo, base, own.place(repo));
+
+        return {
+          kind: "worktree" as const,
+          checkout: found.checkout,
+          branch,
+          base: `origin/${base}`,
+          path: found.directory,
+        };
+      });
+
+      /** Whether a directory exists here and is absolute. */
+      const usable = Effect.fnUntraced(
+        function* (directory: string) {
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+
+          return path.isAbsolute(directory) && (yield* fs.exists(directory));
+        },
+        Effect.orElseSucceed(() => false),
+      );
+
+      /**
+       * Why a worktree must stay, or null when it can go: one Upkeep didn't
+       * make for a worker, or with work in it that isn't committed and pushed.
+       */
+      const mustKeep = Effect.fnUntraced(function* (directory: string) {
+        const path = yield* Path.Path;
+
+        if (!path.basename(directory).startsWith(worktreeName))
+          return "it isn't one Upkeep made for a worker";
+
+        const options = { cwd: directory, trusted: "" };
+
+        return yield* Effect.all([
+          run("git", ["status", "--porcelain"], options),
+          run(
+            "git",
+            ["log", "--oneline", "HEAD", "--not", "--remotes"],
+            options,
+          ),
+        ]).pipe(
+          Effect.map(([status, unpushed]) => keepReason(status, unpushed)),
+          Effect.catch((error) =>
+            Effect.succeed(
+              `Git couldn't say what's in it: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          ),
+        );
+      });
+
+      const start = Effect.fn("Workers.start")(function* (input: StartInput) {
+        const inPane = input.pane === true;
+        const machine = input.machine ?? null;
+
+        if ((input.repo === undefined) === (input.directory === undefined))
+          return yield* new WorkerFailed({
+            message:
+              "Give one of repo, owner/name to work in a new worktree of it, or directory, an absolute path to work in as it is",
+          });
+
+        if (!inPane && input.kind !== "opencode")
+          return yield* new WorkerFailed({
+            message: `Only OpenCode runs headless; pass pane: true to start ${input.kind} in a Herdr pane`,
+          });
+
+        if (!inPane && machine !== null)
+          return yield* new WorkerFailed({
+            message:
+              "Headless workers only run on this machine; pass pane: true to start one in a pane on another",
+          });
+
+        if (
+          inPane &&
+          (input.model !== undefined || input.variant !== undefined)
+        )
+          return yield* new WorkerFailed({
+            message:
+              "model and variant are for headless workers; give a pane agent its own flags in args",
+          });
+
+        if (input.variant !== undefined && input.model === undefined)
+          return yield* new WorkerFailed({
+            message: "variant needs model, as provider/model",
+          });
+
+        if (input.branch !== undefined && input.repo === undefined)
+          return yield* new WorkerFailed({
+            message: "branch is for the new worktree that repo makes",
+          });
+
+        if (input.repo !== undefined && !/^[\w.-]+\/[\w.-]+$/.test(input.repo))
+          return yield* new WorkerFailed({
+            message: `${input.repo} isn't a repository's owner/name`,
+          });
+
+        if (input.repo !== undefined && machine !== null)
+          return yield* new WorkerFailed({
+            message: `Upkeep doesn't know where ${input.repo} is checked out on ${machine}; give directory, the path of a checkout there`,
+          });
+
+        if (
+          input.directory !== undefined &&
+          (machine === null
+            ? !(yield* usable(input.directory))
+            : !input.directory.startsWith("/"))
+        )
+          return yield* new WorkerFailed({
+            message: `${input.directory} must be an absolute path to a directory that's there`,
+          });
+
+        const id = Worktrees.newId();
+        const title = input.title?.trim() || `Upkeep worker ${id}`;
+        const branch = input.branch ?? `upkeep/worker-${id}`;
+
+        if (inPane) {
+          const place =
+            input.repo === undefined
+              ? { kind: "directory" as const, directory: input.directory ?? "" }
+              : yield* worktree(input.repo, branch, id).pipe(
+                  failing(`find ${input.repo}'s checkout`),
+                );
+
+          return fromPane(
+            yield* panes.start({
+              kind: input.kind,
+              name: `upkeep-${id}`,
+              prompt: input.prompt,
+              machine,
+              place,
+              title,
+              args: input.args ?? [],
+            }),
+          );
+        }
+
+        const directory =
+          input.repo === undefined
+            ? (input.directory ?? "")
+            : yield* checkout(input.repo, branch, id).pipe(
+                failing(`check out ${input.repo}`),
+              );
+
+        return fromHeadless(
+          yield* headless.start({
+            directory,
+            prompt: input.prompt,
+            title,
+            model:
+              input.model === undefined
+                ? null
+                : {
+                    model: input.model,
+                    ...(input.variant !== undefined && {
+                      variant: input.variant,
+                    }),
+                  },
+          }),
+        );
+      }, Effect.provideContext(context));
+
+      const get = (target: Target) =>
+        "session" in target
+          ? Effect.map(headless.get(target.session), fromHeadless)
+          : Effect.map(panes.get(paneTarget(target)), fromPane);
+
+      const stop = Effect.fn("Workers.stop")(function* (
+        target: Target,
+        options?: { readonly removeWorktree?: boolean | undefined },
+      ) {
+        const remove = options?.removeWorktree === true;
+
+        if ("session" in target) {
+          const worker = yield* headless.get(target.session);
+          const stopped = fromHeadless({ ...worker, state: "gone" });
+
+          yield* headless.stop(target.session);
+
+          const directory = worker.directory;
+
+          const ours =
+            directory !== null && directory.includes(`/${worktreeName}`);
+
+          if (!remove || directory === null || !ours)
+            return {
+              worker: stopped,
+              worktree: ours ? ("kept" as const) : ("none" as const),
+              note: null,
+            };
+
+          const why = yield* mustKeep(directory);
+
+          if (why === null) yield* Worktrees.discard(directory);
+
+          return {
+            worker: stopped,
+            worktree: why === null ? ("removed" as const) : ("kept" as const),
+            note: why === null ? null : `Kept ${directory}: ${why}`,
+          };
+        }
+
+        const pane = paneTarget(target);
+        const worker = yield* panes.get(pane);
+        const stopped = fromPane({ ...worker, state: "gone" });
+
+        if (worker.state === "gone")
+          return { worker: stopped, worktree: "none" as const, note: null };
+
+        const why =
+          !remove || worker.worktree === null
+            ? null
+            : pane.machine !== null
+              ? "it's on another machine"
+              : yield* mustKeep(worker.worktree);
+
+        const removing = remove && worker.worktree !== null && why === null;
+
+        yield* panes.stop(pane, { removeWorktree: removing });
+
+        return {
+          worker: stopped,
+          worktree: removing
+            ? ("removed" as const)
+            : worker.worktree === null
+              ? ("none" as const)
+              : ("kept" as const),
+          note:
+            why === null || worker.worktree === null
+              ? null
+              : `Kept ${worker.worktree}: ${why}`,
+        };
+      }, Effect.provideContext(context));
+
+      return Workers.of({
+        start,
+        list: Effect.fn("Workers.list")(function* (input) {
+          const machines = [null, ...new Set(input.machines ?? [])];
+
+          const [own, found] = yield* Effect.all(
+            [
+              headless.list(),
+              Effect.forEach(
+                machines,
+                (machine) =>
+                  panes.list(machine).pipe(
+                    Effect.map((workers) => ({
+                      machine,
+                      workers,
+                      reason: null,
+                    })),
+                    Effect.catch((error) =>
+                      Effect.succeed({
+                        machine,
+                        workers: [],
+                        reason: error.message,
+                      }),
+                    ),
+                  ),
+                { concurrency: "unbounded" },
+              ),
+            ],
+            { concurrency: 2 },
+          );
+
+          return {
+            workers: [
+              ...own.map(fromHeadless),
+              ...found.flatMap(({ workers }) => workers.map(fromPane)),
+            ],
+            unreachable: found.flatMap(({ machine, reason }) =>
+              reason === null ? [] : [{ machine, reason }],
+            ),
+          };
+        }),
+        get,
+        read: Effect.fn("Workers.read")(function* (target, options) {
+          const lines = options?.lines ?? readLines;
+          const worker = yield* get(target);
+
+          if (worker.state === "gone") return { worker, text: "" };
+
+          const text =
+            "session" in target
+              ? yield* headless.read(target.session, lines)
+              : yield* panes.read(paneTarget(target), lines);
+
+          return { worker, text };
+        }),
+        send: Effect.fn("Workers.send")(function* (target, text) {
+          const worker = yield* get(target);
+
+          if (worker.state === "gone")
+            return yield* new WorkerFailed({
+              message: "That worker is gone; start a new one",
+            });
+
+          if ("session" in target) yield* headless.send(target.session, text);
+          else yield* panes.send(paneTarget(target), text);
+
+          return yield* get(target);
+        }),
+        stop,
+      });
+    }),
+  ).pipe(Layer.provide(Headless.layer));
+}

@@ -41,6 +41,18 @@ export class RunLog extends Context.Service<
   );
 
   /**
+   * Print each line to stderr, for work done outside any run where stdout
+   * is someone else's, such as a tool's JSON result or the MCP protocol.
+   */
+  static readonly stderr = Layer.succeed(
+    RunLog,
+    RunLog.of({
+      write: (level, message) =>
+        Console.error(level === "info" ? message : `${level}: ${message}`),
+    }),
+  );
+
+  /**
    * Log each line as the worker's own, for work done outside any run, such
    * as acting on an answer to one of Shepherd's held fixes.
    */

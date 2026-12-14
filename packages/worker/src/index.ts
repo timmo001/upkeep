@@ -2,6 +2,8 @@
 import { layer as cliLayer } from "@timmo001/effect-gh/cli";
 import { Layer } from "effect";
 import { machineLayer } from "./GitHubApp";
+import { layer as herdrLayer } from "./workers/Herdr";
+import { Workers as WorkersService } from "./workers/Workers";
 
 export * as RunLog from "./RunLog";
 
@@ -30,3 +32,11 @@ export * as Outages from "./Outages";
 export * as ShepherdPullRequests from "./shepherd/PullRequests";
 
 export * as Worker from "./Worker";
+
+/** The workers the coordinator agent starts, headless or in Herdr panes. */
+export * as Workers from "./workers/Workers";
+
+/** `Workers` with Herdr as its pane connector. */
+export const workersLayer = WorkersService.layer.pipe(
+  Layer.provide(herdrLayer),
+);
