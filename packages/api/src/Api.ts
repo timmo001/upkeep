@@ -2866,6 +2866,10 @@ export interface ChatProject extends Schema.Schema.Type<typeof ChatProject> {}
 export const ChatSessionSummary = Schema.Struct({
   id: Schema.String,
   parentID: Schema.NullOr(Schema.String),
+  /** Coordinator session that started this worker via a shared Upkeep task, or null. */
+  workerOf: Schema.NullOr(Schema.String),
+  /** Title of the Upkeep task linking this worker to its coordinator, or null. */
+  taskTitle: Schema.NullOr(Schema.String),
   title: Schema.String,
   agent: Schema.NullOr(Schema.String),
   directory: Schema.NullOr(Schema.String),

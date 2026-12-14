@@ -10,7 +10,7 @@
  * service's event stream is followed so replies, thinking and tool calls
  * stream as they arrive.
  */
-import { Api } from "@upkeep/api";
+import { Api, type Domain } from "@upkeep/api";
 import {
   Config,
   Context,
@@ -32,6 +32,7 @@ import {
   HttpClientRequest,
   HttpClientResponse,
 } from "effect/http";
+import { Store } from "./Store.ts";
 
 /** The agent the general agent's session runs. */
 const agent = "coordinator";
@@ -916,9 +917,109 @@ export const projectLabelOf = (
 
   if (clean === "" || (cleanHome !== "" && clean === cleanHome)) return null;
 
+  const worktree = /\/\.herdr\/worktrees\/([^/]+)\/[^/]+$/.exec(clean);
+
+  if (worktree?.[1] !== undefined && worktree[1].trim() !== "")
+    return worktree[1].trim();
+
   const last = clean.split("/").at(-1)?.trim() ?? "";
 
   return last === "" ? null : last;
+};
+
+/** How a top-level worker session relates to its coordinator through a shared task. */
+export interface WorkerLink {
+  readonly coordinatorId: string;
+  readonly taskTitle: string;
+}
+
+/**
+ * Derive which top-level worker sessions belong to a coordinator session from
+ * shared Upkeep tasks. Within each task's linked sessions, the first linked
+ * top-level coordinator session is the parent for the task's other
+ * non-coordinator top-level sessions. Tasks are expected newest-first so the
+ * most recently updated task wins if a session appears on more than one.
+ */
+export const workerLinksOf = (
+  tasks: ReadonlyArray<Domain.Task>,
+  sessions: ReadonlyArray<{
+    readonly id: string;
+    readonly parentID?: string | null;
+    readonly agent?: string;
+  }>,
+): ReadonlyMap<string, WorkerLink> => {
+  const byId = new Map(sessions.map((item) => [item.id, item]));
+  const result = new Map<string, WorkerLink>();
+
+  const isCoordinatorSession = (id: string) => {
+    const info = byId.get(id);
+
+    return (
+      info !== undefined &&
+      info.agent === agent &&
+      (info.parentID === undefined || info.parentID === null)
+    );
+  };
+
+  for (const task of tasks) {
+    const sessionIds = task.links
+      .filter((link) => link.kind === "session")
+      .map((link) => link.ref);
+
+    if (sessionIds.length < 2) continue;
+
+    const coordinatorId = sessionIds.find(isCoordinatorSession);
+
+    if (coordinatorId === undefined) continue;
+
+    for (const id of sessionIds) {
+      if (id === coordinatorId || result.has(id) || isCoordinatorSession(id))
+        continue;
+
+      const info = byId.get(id);
+
+      if (
+        info !== undefined &&
+        info.parentID !== undefined &&
+        info.parentID !== null
+      )
+        continue;
+
+      result.set(id, { coordinatorId, taskTitle: task.title });
+    }
+  }
+
+  return result;
+};
+
+const projectNamesOf = (
+  rawProjects: ReadonlyArray<Schema.Schema.Type<typeof ProjectEntry>>,
+  home: string,
+): ReadonlyMap<string, string> => {
+  const map = new Map<string, string>();
+
+  for (const entry of rawProjects) {
+    const label = projectLabelOf(entry.canonical, home);
+
+    if (label !== null) map.set(entry.id, label);
+  }
+
+  return map;
+};
+
+const sessionProjectOf = (
+  info: SessionInfo,
+  home: string,
+  projectNames: ReadonlyMap<string, string>,
+): string | null => {
+  const fromProject =
+    info.projectID !== undefined && info.projectID !== null
+      ? projectNames.get(info.projectID)
+      : undefined;
+
+  if (fromProject !== undefined) return fromProject;
+
+  return projectLabelOf(info.location?.directory, home);
 };
 
 /**
@@ -967,21 +1068,29 @@ const sessionDisplayTitle = (info: SessionInfo, home: string) => {
   return project ?? "Session";
 };
 
+const emptyProjects: ReadonlyMap<string, string> = new Map();
+const emptyWorkerLinks: ReadonlyMap<string, WorkerLink> = new Map();
+
 const sessionSummaryOf = (
   info: SessionInfo,
   active: ActiveMap,
   home: string,
+  projectNames: ReadonlyMap<string, string> = emptyProjects,
+  workerLinks: ReadonlyMap<string, WorkerLink> = emptyWorkerLinks,
 ): Api.ChatSessionSummary => {
   const directory = info.location?.directory ?? null;
+  const worker = workerLinks.get(info.id);
 
   return {
     id: info.id,
     parentID: info.parentID ?? null,
+    workerOf: worker?.coordinatorId ?? null,
+    taskTitle: worker?.taskTitle ?? null,
     title: sessionDisplayTitle(info, home),
     agent: info.agent ?? null,
     directory,
     projectID: info.projectID ?? null,
-    project: projectLabelOf(directory, home),
+    project: sessionProjectOf(info, home, projectNames),
     working: Object.hasOwn(active, info.id),
     archived: info.time?.archived !== undefined,
     isCoordinator: info.agent === agent,
@@ -1106,6 +1215,7 @@ export class Chat extends Context.Service<
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const http = yield* HttpClient.HttpClient;
+      const store = yield* Store;
       const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
 
       const stateHome = yield* Config.String("XDG_STATE_HOME").pipe(
@@ -1494,6 +1604,80 @@ export class Chat extends Context.Service<
         );
       });
 
+      /** Load tasks, pull in any missing sessions linked to open tasks, and map workers to their coordinator. */
+      const enrichSessions = Effect.fnUntraced(function* (
+        client: HttpClient.HttpClient,
+        listed: ReadonlyArray<SessionInfo>,
+        filter: {
+          readonly project?: string;
+          readonly includeArchived?: boolean;
+          readonly search?: string;
+        } = {},
+      ) {
+        const tasks = yield* store
+          .tasks(true)
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<Domain.Task> => []));
+
+        let all = listed;
+
+        const unfiltered =
+          (filter.project === undefined || filter.project.trim() === "") &&
+          (filter.search === undefined || filter.search.trim() === "");
+
+        if (unfiltered && tasks.length > 0) {
+          const present = new Set(listed.map((item) => item.id));
+          const missing: Array<string> = [];
+          const seen = new Set<string>();
+
+          for (const task of tasks) {
+            if (task.state === "done" || task.state === "failed") continue;
+
+            for (const link of task.links) {
+              if (link.kind !== "session") continue;
+
+              if (present.has(link.ref) || seen.has(link.ref)) continue;
+
+              seen.add(link.ref);
+              missing.push(link.ref);
+
+              if (missing.length >= 20) break;
+            }
+
+            if (missing.length >= 20) break;
+          }
+
+          if (missing.length > 0) {
+            const fetched = yield* Effect.forEach(
+              missing,
+              (id) =>
+                getJson(
+                  client,
+                  OneSession,
+                  `/api/session/${encodeURIComponent(id)}`,
+                ).pipe(
+                  Effect.map(({ data }) => Option.some(data)),
+                  Effect.orElseSucceed(() => Option.none<SessionInfo>()),
+                ),
+              { concurrency: 8 },
+            );
+
+            const extras = fetched
+              .flatMap(Option.toArray)
+              .filter(
+                (item) =>
+                  filter.includeArchived === true ||
+                  item.time?.archived === undefined,
+              );
+
+            if (extras.length > 0) all = [...listed, ...extras];
+          }
+        }
+
+        const workerLinks = workerLinksOf(tasks, all);
+
+        return { sessions: all, workerLinks };
+      });
+
       const get = Effect.fn("Chat.get")(function* (requested?: string) {
         const client = yield* service;
 
@@ -1506,6 +1690,8 @@ export class Chat extends Context.Service<
           { concurrency: 3 },
         );
 
+        const projectNames = projectNamesOf(rawProjects, home);
+
         const projects: ReadonlyArray<Api.ChatProject> = rawProjects.map(
           (entry) => ({
             id: entry.id,
@@ -1514,10 +1700,15 @@ export class Chat extends Context.Service<
           }),
         );
 
-        const found = yield* resolveTarget(client, requested, listed);
+        const { sessions: enriched, workerLinks } = yield* enrichSessions(
+          client,
+          listed,
+        );
 
-        const summaries = listed.map((item) =>
-          sessionSummaryOf(item, active.data, home),
+        const found = yield* resolveTarget(client, requested, enriched);
+
+        const summaries = enriched.map((item) =>
+          sessionSummaryOf(item, active.data, home, projectNames, workerLinks),
         );
 
         if (Option.isNone(found))
@@ -1535,7 +1726,16 @@ export class Chat extends Context.Service<
 
         const sessions = summaries.some((each) => each.id === info.id)
           ? summaries
-          : [sessionSummaryOf(info, active.data, home), ...summaries];
+          : [
+              sessionSummaryOf(
+                info,
+                active.data,
+                home,
+                projectNames,
+                workerLinks,
+              ),
+              ...summaries,
+            ];
 
         return {
           session: {
@@ -1544,7 +1744,7 @@ export class Chat extends Context.Service<
             agent: info.agent ?? null,
             directory,
             projectID: info.projectID ?? null,
-            project: projectLabelOf(directory, home),
+            project: sessionProjectOf(info, home, projectNames),
             archived: info.time?.archived !== undefined,
             isCoordinator: info.agent === agent,
             ...(info.model !== undefined && { model: info.model }),
@@ -1563,15 +1763,26 @@ export class Chat extends Context.Service<
       }) {
         const client = yield* service;
 
-        const [listed, active] = yield* Effect.all(
+        const [listed, active, rawProjects] = yield* Effect.all(
           [
             listAllSessions(client, filter),
             getJson(client, Active, "/api/session/active"),
+            listProjects(client),
           ],
-          { concurrency: 2 },
+          { concurrency: 3 },
         );
 
-        return listed.map((item) => sessionSummaryOf(item, active.data, home));
+        const projectNames = projectNamesOf(rawProjects, home);
+
+        const { sessions: enriched, workerLinks } = yield* enrichSessions(
+          client,
+          listed,
+          filter,
+        );
+
+        return enriched.map((item) =>
+          sessionSummaryOf(item, active.data, home, projectNames, workerLinks),
+        );
       });
 
       const createSession = Effect.fn("Chat.createSession")(function* (

@@ -61,6 +61,7 @@ import {
   phXCircle,
 } from "./icons.ts";
 import { firstMachine, hereOf, liveMachines } from "./machines.ts";
+import { buildSessionTreeOptions } from "./session-tree.ts";
 import { attentionCounts, failuresWaiting } from "./summary.ts";
 import { ago, chosen, icon, shared, time, view, written } from "./ui.ts";
 import {
@@ -437,91 +438,6 @@ const eventId = (event: Event) =>
   event instanceof CustomEvent
     ? Option.map(decodeIdDetail(event.detail), ({ id }) => id)
     : Option.none<string>();
-
-/**
- * Build nested Groundwork `OptionItem` trees from flat session summaries,
- * attaching child subagents recursively under their `parentID`. Coordinator
- * roots appear under `"Coordinator"` first, then other roots under `"Sessions"`.
- * Orphaned child sessions whose parent isn't in `sessions` appear cleanly at root.
- */
-export const buildSessionTreeOptions = (
-  sessions: ReadonlyArray<Api.ChatSessionSummary>,
-): ReadonlyArray<OptionItem> => {
-  const byId = new Map(sessions.map((item) => [item.id, item]));
-  const childrenByParent = new Map<string, Array<Api.ChatSessionSummary>>();
-  const roots: Array<Api.ChatSessionSummary> = [];
-
-  for (const item of sessions) {
-    if (
-      item.parentID !== null &&
-      item.parentID !== item.id &&
-      byId.has(item.parentID)
-    ) {
-      const siblings = childrenByParent.get(item.parentID);
-
-      if (siblings === undefined) childrenByParent.set(item.parentID, [item]);
-      else siblings.push(item);
-    } else {
-      roots.push(item);
-    }
-  }
-
-  const orderedRoots = roots.toSorted(
-    (a, b) =>
-      Number(b.isCoordinator && !b.archived) -
-        Number(a.isCoordinator && !a.archived) || b.updatedAt - a.updatedAt,
-  );
-
-  const visited = new Set<string>();
-
-  const toOption = (
-    item: Api.ChatSessionSummary,
-    isRoot: boolean,
-  ): OptionItem => {
-    visited.add(item.id);
-
-    const role = item.isCoordinator ? "Coordinator" : item.agent;
-
-    const description = [
-      ...(role !== null && role !== "" ? [role] : []),
-      ...(item.project !== null && item.project !== "" ? [item.project] : []),
-      ...(item.updatedAt > 0 ? [ago(item.updatedAt)] : []),
-    ].join(" · ");
-
-    const rawChildren = (childrenByParent.get(item.id) ?? [])
-      .filter((child) => !visited.has(child.id))
-      .toSorted((a, b) => b.updatedAt - a.updatedAt);
-
-    const children = rawChildren.map((child) => toOption(child, false));
-
-    const chip = item.working
-      ? { chip: "working", chipTone: "info" as const }
-      : item.archived
-        ? { chip: "archived", chipTone: "neutral" as const }
-        : {};
-
-    return {
-      value: item.id,
-      label: item.title,
-      ...(description !== "" && { description }),
-      ...(isRoot && { group: item.isCoordinator ? "Coordinator" : "Sessions" }),
-      keywords: [
-        item.id,
-        ...(item.agent !== null ? [item.agent] : []),
-        ...(item.project !== null ? [item.project] : []),
-        ...(item.directory !== null ? [item.directory] : []),
-      ],
-      ...chip,
-      ...(children.length > 0 && { children }),
-    };
-  };
-
-  return orderedRoots
-    .values()
-    .filter((root) => !visited.has(root.id))
-    .map((root) => toOption(root, true))
-    .toArray();
-};
 
 const readFileAsDataUrl = (file: File) =>
   new Promise<string>((resolve, reject) => {
@@ -3081,7 +2997,7 @@ export class UpkeepChat extends LitElement {
         ? this.#filteredSessions.value.value
         : (state.chat?.sessions ?? []);
 
-    const options = buildSessionTreeOptions(list);
+    const options = buildSessionTreeOptions(list, ago);
 
     return html`<gw-popover
       class="wide-popover"
@@ -3655,6 +3571,7 @@ export class UpkeepChat extends LitElement {
         ${ref((element) => {
           this.#taskSheet = element instanceof GwSheet ? element : undefined;
         })}
+        @select-session=${this.#handleRailSelectSession}
         @close=${() => {
           const wasRouteTask = this.taskId !== "";
 

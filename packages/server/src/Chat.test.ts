@@ -4,6 +4,7 @@
  * parts and user file attachments.
  */
 import { describe, expect, test } from "bun:test";
+import type { Domain } from "@upkeep/api";
 import {
   chatMessages,
   formatProviderName,
@@ -11,6 +12,7 @@ import {
   rankChatModels,
   standardSessionTitle,
   toolSummary,
+  workerLinksOf,
 } from "./Chat.ts";
 
 describe("session titles", () => {
@@ -20,6 +22,12 @@ describe("session titles", () => {
     expect(projectLabelOf("/home/user/repos/upkeep", "/home/user")).toBe(
       "upkeep",
     );
+    expect(
+      projectLabelOf(
+        "/home/user/.herdr/worktrees/upkeep/upkeep-agent-worker-ceafb22e",
+        "/home/user",
+      ),
+    ).toBe("upkeep");
   });
 
   test("generates standard deduplicated titles for coordinator and project sessions", () => {
@@ -32,6 +40,59 @@ describe("session titles", () => {
     expect(standardSessionTitle("upkeep", [], "coordinator")).toBe(
       "Coordinator · upkeep",
     );
+  });
+});
+
+describe("workerLinksOf", () => {
+  const task = (id: string, title: string, sessions: ReadonlyArray<string>) =>
+    ({
+      id,
+      title,
+      state: "working",
+      summary: null,
+      links: sessions.map((ref, index) => ({
+        kind: "session" as const,
+        ref,
+        machine: null,
+        at: 1000 + index,
+      })),
+      createdAt: 1000,
+      updatedAt: 2000,
+      endedAt: null,
+    }) satisfies Domain.Task;
+
+  test("maps top-level worker sessions to their task's coordinator and leaves subagents alone", () => {
+    const links = workerLinksOf(
+      [
+        task("t1", "Coordinator epic", [
+          "ses_coord",
+          "ses_worker_1",
+          "ses_worker_2",
+          "ses_subagent",
+        ]),
+        task("t2", "Task without coordinator", ["ses_other_1", "ses_other_2"]),
+      ],
+      [
+        { id: "ses_coord", agent: "coordinator", parentID: null },
+        { id: "ses_worker_1", parentID: null },
+        { id: "ses_worker_2", parentID: null },
+        { id: "ses_subagent", agent: "explore", parentID: "ses_worker_1" },
+        { id: "ses_other_1", parentID: null },
+        { id: "ses_other_2", parentID: null },
+      ],
+    );
+
+    expect(links.get("ses_worker_1")).toEqual({
+      coordinatorId: "ses_coord",
+      taskTitle: "Coordinator epic",
+    });
+    expect(links.get("ses_worker_2")).toEqual({
+      coordinatorId: "ses_coord",
+      taskTitle: "Coordinator epic",
+    });
+    expect(links.has("ses_coord")).toBe(false);
+    expect(links.has("ses_subagent")).toBe(false);
+    expect(links.has("ses_other_1")).toBe(false);
   });
 });
 
