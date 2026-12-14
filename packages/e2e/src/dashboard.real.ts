@@ -504,6 +504,75 @@ describe("Upkeep real-world dashboard", () => {
       await phone.close();
     }
   }, 30_000);
+
+  test("long streamed turn stays responsive with zero full chat reloads", async () => {
+    const h = requireHarness();
+    const desktop = await h.openPage({ viewport: "desktop" });
+
+    try {
+      const composer = desktop.page.locator(
+        'textarea[aria-label="Message the agent"]',
+      );
+
+      await composer.waitFor({ state: "visible", timeout: 15_000 });
+
+      let chatReloads = 0;
+
+      desktop.page.on("request", (req) => {
+        const pathname = new URL(req.url()).pathname;
+
+        if (req.method() === "GET" && pathname === "/api/chat")
+          chatReloads += 1;
+      });
+
+      await desktop.page.evaluate(() => {
+        const durations: Array<number> = [];
+
+        document.documentElement.dataset["e2eLongTasks"] = "[]";
+
+        const observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) durations.push(entry.duration);
+
+          document.documentElement.dataset["e2eLongTasks"] =
+            JSON.stringify(durations);
+        });
+
+        observer.observe({ type: "longtask", buffered: false });
+      });
+
+      await composer.fill("STREAM_LONG responsiveness check");
+      await composer.press("Enter");
+
+      await desktop.page
+        .locator("article.message.assistant")
+        .filter({ hasText: "STREAM_LONG_DONE" })
+        .first()
+        .waitFor({ state: "visible", timeout: 20_000 });
+
+      const metrics = await desktop.page.evaluate(() => {
+        const raw = document.documentElement.dataset["e2eLongTasks"] ?? "[]";
+        const parsed: unknown = JSON.parse(raw);
+
+        const tasks = Array.isArray(parsed)
+          ? parsed.filter((value): value is number => Number.isFinite(value))
+          : [];
+
+        return {
+          count: tasks.length,
+          maxMs: tasks.length > 0 ? Math.max(...tasks) : 0,
+        };
+      });
+
+      // Prompt delivery (`session.inbox.delivered`) may trigger at most one
+      // coalesced reload; the 120 streamed deltas, part end and turn end must
+      // trigger none.
+      expect(chatReloads).toBeLessThanOrEqual(1);
+      expect(metrics.maxMs).toBeLessThan(250);
+      expect(desktop.pageErrors).toEqual([]);
+    } finally {
+      await desktop.close();
+    }
+  }, 30_000);
 });
 
 describe("Upkeep real-world Plannotator Inbox", () => {

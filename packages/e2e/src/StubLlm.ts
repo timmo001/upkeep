@@ -140,18 +140,52 @@ export const startStubLlm = Effect.acquireRelease(
           }
 
           const encoder = new TextEncoder();
+          const longStream = userText.includes("STREAM_LONG");
 
           const body = new ReadableStream<Uint8Array>({
-            start(controller) {
+            async start(controller) {
               controller.enqueue(
                 encoder.encode(sseChunk(id, model, { role: "assistant" })),
               );
-              controller.enqueue(
-                encoder.encode(sseChunk(id, model, { content: replyFirst })),
-              );
-              controller.enqueue(
-                encoder.encode(sseChunk(id, model, { content: replySecond })),
-              );
+
+              if (longStream) {
+                controller.enqueue(
+                  encoder.encode(
+                    sseChunk(id, model, {
+                      content: "### Streaming responsiveness report\n\n",
+                    }),
+                  ),
+                );
+
+                for (let step = 0; step < 120; step += 1) {
+                  const piece =
+                    step % 15 === 0
+                      ? `\n- Verified batch ${step} across \`packages/dashboard/src/upkeep-chat.ts\`.\n`
+                      : `chunk_${step} `;
+
+                  controller.enqueue(
+                    encoder.encode(sseChunk(id, model, { content: piece })),
+                  );
+
+                  await new Promise((resolve) => {
+                    setTimeout(resolve, 6);
+                  });
+                }
+
+                controller.enqueue(
+                  encoder.encode(
+                    sseChunk(id, model, { content: "\n\nSTREAM_LONG_DONE" }),
+                  ),
+                );
+              } else {
+                controller.enqueue(
+                  encoder.encode(sseChunk(id, model, { content: replyFirst })),
+                );
+                controller.enqueue(
+                  encoder.encode(sseChunk(id, model, { content: replySecond })),
+                );
+              }
+
               controller.enqueue(
                 encoder.encode(sseChunk(id, model, {}, "stop")),
               );
