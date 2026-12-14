@@ -1,11 +1,12 @@
 /**
  * Tells you when something new needs you: once a minute the worker reads
- * Upkeep's status and the Attention page, and runs its `notify` command for
- * each item it hasn't seen, pointing at the item's dashboard page. Nothing is
- * said for green runs, and the first read after a start only records what's
- * there, so a restart doesn't repeat old notifications. Someone else's pull
- * request joining Shepherd is a question instead, with a button for each
- * setting and Remove, which stays until you answer it here or elsewhere.
+ * Upkeep's status, the Attention page and coordinator tasks, and runs its
+ * `notify` command for each item it hasn't seen, pointing at the item's
+ * dashboard page. Nothing is said for green runs, and the first read after a
+ * start only records what's there, so a restart doesn't repeat old
+ * notifications. Someone else's pull request joining Shepherd is a question
+ * instead, with a button for each setting and Remove, which stays until you
+ * answer it here or elsewhere.
  */
 import { Client, Domain } from "@upkeep/api";
 import {
@@ -79,6 +80,27 @@ export const fromAttention = (page: Domain.Attention) => {
       }),
   };
 };
+
+/** The coordinator's tasks waiting on you, to tell. */
+export const fromTasks = (
+  tasks: ReadonlyArray<Domain.Task>,
+): ReadonlyArray<Told> =>
+  tasks.flatMap((task): ReadonlyArray<Told> => {
+    if (task.state !== "needs-you") return [];
+
+    const summary = task.summary?.trim() ?? "";
+
+    return [
+      {
+        key: `task:${task.id}`,
+        title:
+          summary === ""
+            ? `Task needs you: ${task.title}`
+            : `Task needs you: ${task.title} (${summary})`,
+        path: `tasks/${encodeURIComponent(task.id)}`,
+      },
+    ];
+  });
 
 /** The items in `now` that weren't in `before`. */
 export const fresh = (before: ReadonlySet<string>, now: ReadonlyArray<Told>) =>
@@ -340,6 +362,10 @@ export const make = Effect.gen(function* () {
     Option.none(),
   );
 
+  const tasksSeen = yield* Ref.make<Option.Option<ReadonlySet<string>>>(
+    Option.none(),
+  );
+
   /** What's new since the last read of one source, recording what's there. */
   const since = Effect.fnUntraced(function* (
     seen: Ref.Ref<Option.Option<ReadonlySet<string>>>,
@@ -386,6 +412,25 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  // A server older than coordinator tasks leaves this quiet without stopping
+  // the other notifications
+  const fromTasksNow = client.work.tasks().pipe(
+    Effect.flatMap((tasks) => {
+      const told = fromTasks(tasks);
+
+      return since(
+        tasksSeen,
+        told.map((item) => item.key),
+        told,
+      );
+    }),
+    Effect.catchCause((cause) =>
+      Effect.logDebug("Couldn't check coordinator tasks", cause).pipe(
+        Effect.as([]),
+      ),
+    ),
+  );
+
   return Effect.gen(function* () {
     const settings = yield* Settings.load();
 
@@ -399,6 +444,7 @@ export const make = Effect.gen(function* () {
     const told = [
       ...(yield* fromStatusNow),
       ...(yield* fromAttentionNow),
+      ...(yield* fromTasksNow),
       ...(yield* shepherdNow(notify, dashboard)),
     ];
 

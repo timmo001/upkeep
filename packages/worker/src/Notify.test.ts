@@ -7,6 +7,7 @@ import {
   fresh,
   fromAttention,
   fromStatus,
+  fromTasks,
   shepherdActions,
 } from "./Notify";
 
@@ -148,4 +149,68 @@ test("Attention tells its Needs you items, and work ones only in work time", () 
     "attention:https://github.com/octo/app/pull/7",
     "attention:https://github.com/work/app/pull/1",
   ]);
+});
+
+const task = (id: string, fields: Partial<Domain.Task>): Domain.Task => ({
+  id,
+  title: "Ship release",
+  state: "needs-you",
+  summary: null,
+  links: [],
+  createdAt: 1,
+  updatedAt: 1,
+  endedAt: null,
+  ...fields,
+});
+
+test("coordinator tasks tell only needs-you items, linking to their sheet", () => {
+  const waiting = task("01TASKA", {
+    title: "Deploy server",
+    summary: "Waiting on token",
+  });
+
+  const plain = task("01TASKB", {
+    title: "Check logs",
+    summary: "   ",
+  });
+
+  const working = task("01TASKC", { state: "working" });
+  const done = task("01TASKD", { state: "done", endedAt: 2 });
+  const failed = task("01TASKE", { state: "failed", endedAt: 2 });
+
+  const told = fromTasks([waiting, plain, working, done, failed]);
+
+  expect(told).toEqual([
+    {
+      key: "task:01TASKA",
+      title: "Task needs you: Deploy server (Waiting on token)",
+      path: "tasks/01TASKA",
+    },
+    {
+      key: "task:01TASKB",
+      title: "Task needs you: Check logs",
+      path: "tasks/01TASKB",
+    },
+  ]);
+
+  const [first, second] = told;
+
+  if (first === undefined || second === undefined)
+    throw new Error("expected two needs-you tasks");
+
+  expect(
+    fill(
+      ["notify-send", "-a", "Upkeep", "{title}", "{url}"],
+      first,
+      "https://upkeep.example/",
+    ),
+  ).toEqual([
+    "notify-send",
+    "-a",
+    "Upkeep",
+    "Task needs you: Deploy server (Waiting on token)",
+    "https://upkeep.example/tasks/01TASKA",
+  ]);
+
+  expect(fresh(new Set(["task:01TASKA"]), told)).toEqual([second]);
 });
