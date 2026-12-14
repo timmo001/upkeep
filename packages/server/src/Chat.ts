@@ -12,9 +12,12 @@
  */
 import { Api, type Domain } from "@upkeep/api";
 import {
+  Cache,
   Config,
   Context,
+  Duration,
   Effect,
+  Exit,
   FileSystem,
   Layer,
   Option,
@@ -796,7 +799,7 @@ export const chatMessages = (
 };
 
 /** What one of the service's events means for the chat, if anything. */
-const frameOf = (
+export const frameOf = (
   event: Incoming,
   session: Option.Option<string>,
 ): Option.Option<Api.ChatEvent> => {
@@ -898,10 +901,14 @@ const frameOf = (
 
     case "session.execution.started":
       return Option.some(Api.ChatWorking.make({ working: true }));
+    case "session.execution.succeeded":
+    case "session.execution.failed":
+    case "session.execution.interrupted":
+      return Option.some(Api.ChatWorking.make({ working: false }));
     case "session.inbox.delivered":
       return Option.some(Api.ChatChanged.make({}));
     default:
-      return Option.some(Api.ChatWorking.make({ working: false }));
+      return Option.none();
   }
 };
 
@@ -1604,9 +1611,107 @@ export class Chat extends Context.Service<
         );
       });
 
+      const activeCache = yield* Cache.makeWith<
+        string,
+        ActiveMap,
+        Api.ChatUnavailable
+      >(
+        () =>
+          service.pipe(
+            Effect.flatMap((client) =>
+              getJson(client, Active, "/api/session/active"),
+            ),
+            Effect.map(({ data }) => data),
+          ),
+        {
+          capacity: 1,
+          timeToLive: (exit) =>
+            Exit.isSuccess(exit) ? Duration.seconds(2) : Duration.zero,
+        },
+      );
+
+      const projectsCache = yield* Cache.makeWith<
+        string,
+        ReadonlyArray<Schema.Schema.Type<typeof ProjectEntry>>,
+        Api.ChatUnavailable
+      >(() => service.pipe(Effect.flatMap(listProjects)), {
+        capacity: 1,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) ? Duration.seconds(30) : Duration.zero,
+      });
+
+      const sessionsCache = yield* Cache.makeWith<
+        string,
+        ReadonlyArray<SessionInfo>,
+        Api.ChatUnavailable
+      >(
+        (key) => {
+          const [project = "", includeArchived = "", search = ""] =
+            key.split("\n");
+
+          return service.pipe(
+            Effect.flatMap((client) =>
+              listAllSessions(client, {
+                ...(project !== "" && { project }),
+                ...(includeArchived === "true" && { includeArchived: true }),
+                ...(search !== "" && { search }),
+              }),
+            ),
+          );
+        },
+        {
+          capacity: 32,
+          timeToLive: (exit) =>
+            Exit.isSuccess(exit) ? Duration.seconds(5) : Duration.zero,
+        },
+      );
+
+      const sessionInfoCache = yield* Cache.makeWith<
+        string,
+        Option.Option<SessionInfo>,
+        Api.ChatUnavailable
+      >(
+        (id) =>
+          service.pipe(
+            Effect.flatMap((client) =>
+              getJson(
+                client,
+                OneSession,
+                `/api/session/${encodeURIComponent(id)}`,
+              ).pipe(
+                Effect.map(({ data }) => Option.some(data)),
+                Effect.orElseSucceed(() => Option.none<SessionInfo>()),
+              ),
+            ),
+          ),
+        {
+          capacity: 256,
+          timeToLive: (exit) =>
+            Exit.isSuccess(exit) ? Duration.seconds(5) : Duration.zero,
+        },
+      );
+
+      const sessionListKey = (filter: {
+        readonly project?: string;
+        readonly includeArchived?: boolean;
+        readonly search?: string;
+      } = {}) =>
+        `${filter.project?.trim() ?? ""}\n${filter.includeArchived === true ? "true" : ""}\n${filter.search?.trim() ?? ""}`;
+
+      const invalidateSessionCaches = (id?: string) =>
+        Effect.all(
+          [
+            Cache.invalidateAll(sessionsCache),
+            Cache.invalidateAll(activeCache),
+            ...(id === undefined
+              ? []
+              : [Cache.invalidate(sessionInfoCache, id)]),
+          ],
+          { discard: true },
+        );
+
       /** Load tasks, pull in any missing sessions linked to open tasks, and map workers to their coordinator. */
       const enrichSessions = Effect.fnUntraced(function* (
-        client: HttpClient.HttpClient,
         listed: ReadonlyArray<SessionInfo>,
         filter: {
           readonly project?: string;
@@ -1650,12 +1755,7 @@ export class Chat extends Context.Service<
             const fetched = yield* Effect.forEach(
               missing,
               (id) =>
-                getJson(
-                  client,
-                  OneSession,
-                  `/api/session/${encodeURIComponent(id)}`,
-                ).pipe(
-                  Effect.map(({ data }) => Option.some(data)),
+                Cache.get(sessionInfoCache, id).pipe(
                   Effect.orElseSucceed(() => Option.none<SessionInfo>()),
                 ),
               { concurrency: 8 },
@@ -1681,11 +1781,11 @@ export class Chat extends Context.Service<
       const get = Effect.fn("Chat.get")(function* (requested?: string) {
         const client = yield* service;
 
-        const [listed, active, rawProjects] = yield* Effect.all(
+        const [listed, activeData, rawProjects] = yield* Effect.all(
           [
-            listAllSessions(client),
-            getJson(client, Active, "/api/session/active"),
-            listProjects(client),
+            Cache.get(sessionsCache, sessionListKey()),
+            Cache.get(activeCache, ""),
+            Cache.get(projectsCache, ""),
           ],
           { concurrency: 3 },
         );
@@ -1700,15 +1800,13 @@ export class Chat extends Context.Service<
           }),
         );
 
-        const { sessions: enriched, workerLinks } = yield* enrichSessions(
-          client,
-          listed,
-        );
+        const { sessions: enriched, workerLinks } =
+          yield* enrichSessions(listed);
 
         const found = yield* resolveTarget(client, requested, enriched);
 
         const summaries = enriched.map((item) =>
-          sessionSummaryOf(item, active.data, home, projectNames, workerLinks),
+          sessionSummaryOf(item, activeData, home, projectNames, workerLinks),
         );
 
         if (Option.isNone(found))
@@ -1729,7 +1827,7 @@ export class Chat extends Context.Service<
           : [
               sessionSummaryOf(
                 info,
-                active.data,
+                activeData,
                 home,
                 projectNames,
                 workerLinks,
@@ -1749,7 +1847,7 @@ export class Chat extends Context.Service<
             isCoordinator: info.agent === agent,
             ...(info.model !== undefined && { model: info.model }),
           },
-          working: Object.hasOwn(active.data, info.id),
+          working: Object.hasOwn(activeData, info.id),
           messages: latest,
           sessions,
           projects,
@@ -1761,13 +1859,11 @@ export class Chat extends Context.Service<
         readonly includeArchived?: boolean;
         readonly search?: string;
       }) {
-        const client = yield* service;
-
-        const [listed, active, rawProjects] = yield* Effect.all(
+        const [listed, activeData, rawProjects] = yield* Effect.all(
           [
-            listAllSessions(client, filter),
-            getJson(client, Active, "/api/session/active"),
-            listProjects(client),
+            Cache.get(sessionsCache, sessionListKey(filter)),
+            Cache.get(activeCache, ""),
+            Cache.get(projectsCache, ""),
           ],
           { concurrency: 3 },
         );
@@ -1775,13 +1871,12 @@ export class Chat extends Context.Service<
         const projectNames = projectNamesOf(rawProjects, home);
 
         const { sessions: enriched, workerLinks } = yield* enrichSessions(
-          client,
           listed,
           filter,
         );
 
         return enriched.map((item) =>
-          sessionSummaryOf(item, active.data, home, projectNames, workerLinks),
+          sessionSummaryOf(item, activeData, home, projectNames, workerLinks),
         );
       });
 
@@ -1833,6 +1928,7 @@ export class Chat extends Context.Service<
         })).data;
 
         yield* Ref.set(current, Option.some(created.id));
+        yield* invalidateSessionCaches(created.id);
 
         return sessionSummaryOf(created, {}, home);
       });
@@ -1846,6 +1942,7 @@ export class Chat extends Context.Service<
         yield* patchEmpty(client, `/api/session/${encodeURIComponent(id)}`, {
           title: title.trim(),
         });
+        yield* invalidateSessionCaches(id);
       });
 
       const archiveSession = Effect.fn("Chat.archiveSession")(function* (
@@ -1856,6 +1953,7 @@ export class Chat extends Context.Service<
         yield* patchEmpty(client, `/api/session/${encodeURIComponent(id)}`, {
           archived: true,
         });
+        yield* invalidateSessionCaches(id);
       });
 
       const readModelState = fs.readFileString(modelStateFile).pipe(
@@ -1863,32 +1961,48 @@ export class Chat extends Context.Service<
         Effect.orElseSucceed(() => emptyModelState),
       );
 
-      const models = Effect.gen(function* () {
-        const client = yield* service;
+      const modelsCache = yield* Cache.makeWith<
+        string,
+        ReadonlyArray<Api.ChatModelInfo>,
+        Api.ChatUnavailable
+      >(
+        () =>
+          Effect.gen(function* () {
+            const client = yield* service;
 
-        const [list, providers, state] = yield* Effect.all(
-          [
-            getJson(client, ModelList, "/api/model"),
-            getJson(client, ProviderList, "/api/provider").pipe(
-              Effect.orElseSucceed(() => ({ data: [] })),
-            ),
-            readModelState,
-          ],
-          { concurrency: 3 },
-        );
+            const [list, providers, state] = yield* Effect.all(
+              [
+                getJson(client, ModelList, "/api/model"),
+                getJson(client, ProviderList, "/api/provider").pipe(
+                  Effect.orElseSucceed(() => ({ data: [] })),
+                ),
+                readModelState,
+              ],
+              { concurrency: 3 },
+            );
 
-        const providerNames = new Map(
-          providers.data
-            .flatMap((raw) => Option.toArray(decodeProviderEntry(raw)))
-            .map((entry) => [entry.id, entry.name] as const),
-        );
+            const providerNames = new Map(
+              providers.data
+                .flatMap((raw) => Option.toArray(decodeProviderEntry(raw)))
+                .map((entry) => [entry.id, entry.name] as const),
+            );
 
-        return rankChatModels(
-          list.data.flatMap((raw) => Option.toArray(decodeModelEntry(raw))),
-          providerNames,
-          state,
-        );
-      }).pipe(Effect.withSpan("Chat.models"));
+            return rankChatModels(
+              list.data.flatMap((raw) => Option.toArray(decodeModelEntry(raw))),
+              providerNames,
+              state,
+            );
+          }),
+        {
+          capacity: 1,
+          timeToLive: (exit) =>
+            Exit.isSuccess(exit) ? Duration.seconds(60) : Duration.zero,
+        },
+      );
+
+      const models = Cache.get(modelsCache, "").pipe(
+        Effect.withSpan("Chat.models"),
+      );
 
       const send = Effect.fn("Chat.send")(function* (input: Api.ChatSendInput) {
         const client = yield* service;
@@ -1929,6 +2043,7 @@ export class Chat extends Context.Service<
           `/api/session/${encodeURIComponent(id)}/model`,
           { model },
         );
+        yield* invalidateSessionCaches(id);
       });
 
       const compact = Effect.fn("Chat.compact")(function* (requested?: string) {
@@ -1955,6 +2070,7 @@ export class Chat extends Context.Service<
           `/api/session/${encodeURIComponent(found.value.id)}/interrupt`,
           {},
         );
+        yield* invalidateSessionCaches(found.value.id);
       });
 
       const resolveSessions = Effect.fn("Chat.resolveSessions")(function* (
@@ -1965,24 +2081,18 @@ export class Chat extends Context.Service<
         if (unique.length === 0) return [];
 
         return yield* Effect.gen(function* () {
-          const client = yield* service;
-
-          const active = yield* getJson(
-            client,
-            Active,
-            "/api/session/active",
-          ).pipe(Effect.orElseSucceed(() => ({ data: {} })));
+          const activeData = yield* Cache.get(activeCache, "").pipe(
+            Effect.orElseSucceed((): ActiveMap => ({})),
+          );
 
           const fetched = yield* Effect.forEach(
             unique,
             (id) =>
-              getJson(
-                client,
-                OneSession,
-                `/api/session/${encodeURIComponent(id)}`,
-              ).pipe(
-                Effect.map(({ data }) =>
-                  Option.some(resolvedSession(data, active.data)),
+              Cache.get(sessionInfoCache, id).pipe(
+                Effect.map((found) =>
+                  Option.map(found, (data) =>
+                    resolvedSession(data, activeData),
+                  ),
                 ),
                 Effect.orElseSucceed(() => Option.none<Api.TaskSession>()),
               ),
@@ -1992,6 +2102,15 @@ export class Chat extends Context.Service<
           return fetched.flatMap(Option.toArray);
         }).pipe(Effect.orElseSucceed((): ReadonlyArray<Api.TaskSession> => []));
       });
+
+      const lifecycleSessionId = (incoming: Incoming): string | undefined =>
+        incoming.type === "session.execution.started" ||
+        incoming.type === "session.execution.succeeded" ||
+        incoming.type === "session.execution.failed" ||
+        incoming.type === "session.execution.interrupted" ||
+        incoming.type === "session.inbox.delivered"
+          ? incoming.data.sessionID
+          : undefined;
 
       /** One connection to the service's events for `requested` (or the current session). */
       const connectionFor = (requested: string | undefined) =>
@@ -2017,22 +2136,27 @@ export class Chat extends Context.Service<
               Stream.decodeText(),
               Stream.pipeThroughChannel(Sse.decode()),
               Stream.filterMapEffect((event) =>
-                (Option.isSome(pinned)
-                  ? Effect.succeed(pinned)
-                  : Ref.get(current)
-                ).pipe(
-                  Effect.map((session) =>
-                    Option.match(
-                      Option.flatMap(decodeIncoming(event.data), (incoming) =>
-                        frameOf(incoming, session),
-                      ),
-                      {
-                        onNone: () => Result.failVoid,
-                        onSome: Result.succeed,
-                      },
-                    ),
-                  ),
-                ),
+                Effect.gen(function* () {
+                  const decoded = decodeIncoming(event.data);
+
+                  if (Option.isNone(decoded)) return Result.failVoid;
+
+                  const incoming = decoded.value;
+
+                  const lifecycleId = lifecycleSessionId(incoming);
+
+                  if (lifecycleId !== undefined)
+                    yield* invalidateSessionCaches(lifecycleId);
+
+                  const session = Option.isSome(pinned)
+                    ? pinned
+                    : yield* Ref.get(current);
+
+                  return Option.match(frameOf(incoming, session), {
+                    onNone: () => Result.failVoid,
+                    onSome: Result.succeed,
+                  });
+                }),
               ),
             );
           }),

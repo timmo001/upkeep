@@ -5,9 +5,11 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { Domain } from "@upkeep/api";
+import { Option } from "effect";
 import {
   chatMessages,
   formatProviderName,
+  frameOf,
   projectLabelOf,
   rankChatModels,
   standardSessionTitle,
@@ -325,5 +327,32 @@ describe("chatMessages", () => {
         },
       ],
     });
+  });
+});
+
+describe("frameOf", () => {
+  test("maps execution endings to Working(false) and ignores other sessions", () => {
+    const target = Option.some("ses_1");
+
+    expect(
+      frameOf(
+        { type: "session.execution.started", data: { sessionID: "ses_1" } },
+        target,
+      ),
+    ).toEqual(Option.some({ _tag: "Working", working: true }));
+
+    expect(
+      frameOf(
+        { type: "session.execution.succeeded", data: { sessionID: "ses_1" } },
+        target,
+      ),
+    ).toEqual(Option.some({ _tag: "Working", working: false }));
+
+    expect(
+      frameOf(
+        { type: "session.execution.failed", data: { sessionID: "ses_2" } },
+        target,
+      ),
+    ).toEqual(Option.none());
   });
 });
