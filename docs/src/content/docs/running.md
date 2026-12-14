@@ -1417,12 +1417,14 @@ has one, so each fix is a message:
   said.
 - **Show** is the same line, with links to its run on the dashboard and to the
   agent's session, and its patch attached.
-- **Ask** says what's held and why, what the agent did and checked, the same
-  links and the patch attached, then asks: Approve, Send back or Drop. A held
-  fix of one pull request goes first as a guided review of its diff, with the
-  question after it in the same thread; if that can't be posted, the question
-  goes alone. One that changed nothing, such as turning a person's comment
-  down, asks Agree, change nothing or Send back.
+- **Ask** on one pull request is a guided review of its diff, as any change
+  for review is: it says what's held and why, what the agent did and checked,
+  and the same links, and its Approve pushes it while Send feedback sends it
+  back with your notes and comments. Drop is on the Shepherd page. A stack's,
+  or one whose guided review can't be posted, says the same with the patch
+  attached, then asks: Approve, Send back or Drop. One that changed nothing,
+  such as turning a person's comment down, asks Agree, change nothing or Send
+  back.
 - **Follow-up** asks Fix it here or Leave it. Opening an issue or a pull
   request for it is yours to do for now.
 
@@ -1465,8 +1467,9 @@ says what came of it in the same thread:
   when code judges it would change a file's behaviour, or it no longer
   applies, or the pull request merged or closed first, nothing is pushed and
   it says why.
-- **Send back** gives the next fix your note, starting from the held commit,
-  so the fix is decided again with what the agent changes.
+- **Send back**, or Send feedback on a guided review, gives the next fix your
+  note, starting from the held commit, so the fix is decided again with what
+  the agent changes.
 - **Drop** lets it go, and the ref it was kept by goes too.
 
 ### What Shepherd says on GitHub

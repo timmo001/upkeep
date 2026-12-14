@@ -8,7 +8,9 @@ import {
   decisionOf,
   guideOf,
   type Links,
+  reviewBodyOf,
   settledText,
+  verdictDecisionOf,
 } from "./ShepherdReports";
 
 const links: Links = {
@@ -127,6 +129,37 @@ test("a held fix asks the question that fits what it can do", () => {
   expect(asked).not.toContain("```");
   // The question comes last
   expect(asked.trimEnd().endsWith(":::")).toBe(true);
+});
+
+test("a held fix's guided review asks no question and says what its verdicts do", () => {
+  const body = reviewBodyOf(
+    fix("ask", "bbbbbbb2"),
+    links,
+    "https://upkeep.example/shepherd/01PR",
+  );
+
+  expect(body).toContain(
+    "### Ask: [me/app#7](https://github.com/me/app/pull/7)",
+  );
+  expect(body).not.toContain(":::question");
+  expect(body).not.toContain("attached");
+  expect(
+    body
+      .trimEnd()
+      .endsWith(
+        "Approve pushes it to `tidy` on [me/app#7](https://github.com/me/app/pull/7), merged onto anything pushed since. Send feedback gives the next fix your notes, starting from this one. To drop it, use [its Shepherd page](https://upkeep.example/shepherd/01PR).",
+      ),
+  ).toBe(true);
+});
+
+test("Approve on a held fix's guided review pushes it, and Send feedback sends it back with your notes", () => {
+  expect(verdictDecisionOf("approved", "I approved your review")).toEqual(
+    Option.some({ answer: "approve" }),
+  );
+  expect(
+    verdictDecisionOf("changes_requested", " Keep the timer shared \n"),
+  ).toEqual(Option.some({ answer: "revise", note: "Keep the timer shared" }));
+  expect(verdictDecisionOf("closed", "")).toEqual(Option.none());
 });
 
 test("a stack's held fix is one message, with a line for each layer and one question", () => {

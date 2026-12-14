@@ -5,14 +5,17 @@
  * request>" thread of its own, as it is when that thread is on another
  * machine, which can't be written to from here. A Ship or a Show is a line,
  * with links to its run and its agent's session and a Show's patch
- * attached. An Ask or a follow-up says what's held and why, with the same
- * links and the patch, then asks; a held fix of one pull request is posted
- * as a guided review first, with the question after it. Your answer, from that question or the dashboard, is acted on
- * here, where the held commit is: Approve puts it on the branch's tip,
- * merged on its own or reapplied in a stack when the branch moved since, and
- * pushes it, Send back leaves it and your note to the next fix, and Drop lets
- * it go. Then it says what came of it in the same thread. Once a pull request
- * merges or closes, it's told in its thread, which is then archived.
+ * attached. A held fix of one pull request with a commit is a guided review
+ * of its diff that asks for your verdict, as any change for review is: its
+ * Approve pushes it and Send feedback sends it back with your notes. Any
+ * other Ask or follow-up says what's held and why, with the same links and
+ * the patch, then asks. Your answer, from the review, that question or the
+ * dashboard, is acted on here, where the held commit is: Approve puts it on
+ * the branch's tip, merged on its own or reapplied in a stack when the
+ * branch moved since, and pushes it, Send back leaves it and your note to the
+ * next fix, and Drop lets it go. Then it says what came of it in the same
+ * thread. Once a pull request merges or closes, it's told in its thread,
+ * which is then archived.
  */
 import { type Api, Client, Domain } from "@upkeep/api";
 import {
@@ -149,11 +152,12 @@ interface Held {
   readonly explained: string;
 }
 
-/**
- * A held fix's message: the issue, the fix, what was checked and where to
- * look, then the question. The patch goes with it, not in it.
- */
-const heldBody = (held: Held, links: Links, patched: boolean) => {
+/** A held fix's report: the issue, the fix, what was checked and where to look. */
+const heldReport = (
+  held: Omit<Held, "question" | "explained">,
+  links: Links,
+  patched: boolean,
+) => {
   const { fix } = held;
 
   const checked = [
@@ -178,15 +182,24 @@ const heldBody = (held: Held, links: Links, patched: boolean) => {
     "",
     ...(checked === "" ? [] : [checked, ""]),
     ...(where === "" ? [] : [where, ""]),
+  ];
+};
+
+/**
+ * A held fix's message: its report, then the question. The patch goes with
+ * it, not in it.
+ */
+const heldBody = (held: Held, links: Links, patched: boolean) =>
+  [
+    ...heldReport(held, links, patched),
     ":::question",
     held.question,
     "",
     held.explained,
     "",
-    ...choicesOf(fix).map((choice) => `- [ ] ${choice}`),
+    ...choicesOf(held.fix).map((choice) => `- [ ] ${choice}`),
     ":::",
   ].join("\n");
-};
 
 /** What a stack's fix says: one message, with a line for each layer. */
 const stackBody = (
@@ -304,6 +317,39 @@ export const bodyOf = (
 };
 
 /**
+ * What a held fix of one pull request says above its guided review: the
+ * report, then what the review's Approve and Send feedback do, with Drop on
+ * its Shepherd page, as a review has no third verdict.
+ */
+export const reviewBodyOf = (
+  report: Api.ShepherdReport,
+  links: Links,
+  page: string | null,
+) => {
+  const { fix, pr } = report;
+  const row = fix.row === null ? "" : `"${fix.row}"`;
+
+  const drop =
+    page === null
+      ? "To drop it, use its Shepherd page on the dashboard."
+      : `To drop it, use [its Shepherd page](${page}).`;
+
+  return [
+    ...heldReport(
+      {
+        fix,
+        heading: prLink(pr),
+        held: `Held ${fix.commit === null ? "" : `${commitLink(pr, fix.commit)}, `}not pushed: ${row} waits for you under ${settingName[pr.setting]}.`,
+        layers: [],
+      },
+      links,
+      false,
+    ),
+    `Approve pushes it to \`${pr.branch}\` on ${prLink(pr)}, merged onto anything pushed since. Send feedback gives the next fix your notes, starting from this one. ${drop}`,
+  ].join("\n");
+};
+
+/**
  * A held fix as a guided review: one chapter, the agent's summary, over every
  * file its patch changes. None for a patch that changes no file.
  */
@@ -377,6 +423,25 @@ export const decisionOf = (
 
   // A note of your own instead of a choice sends it back with it
   return note === "" ? Option.none() : Option.some({ answer: "revise", note });
+};
+
+/**
+ * Your verdict on a held fix's guided review as the server takes it, or none:
+ * Approve pushes it, and Send feedback sends it back with what your reply
+ * says, your comments included.
+ */
+export const verdictDecisionOf = (
+  verdict: string,
+  reply: string,
+): Option.Option<Api.ShepherdFixAnswer> => {
+  switch (verdict) {
+    case "approved":
+      return Option.some({ answer: "approve" });
+    case "changes_requested":
+      return Option.some({ answer: "revise", note: reply.trim() });
+  }
+
+  return Option.none();
 };
 
 /** The choices a stop's question offers. */
@@ -487,6 +552,8 @@ interface SendMessage {
 interface SubmitGuide extends Omit<SendMessage, "attachments" | "supersedes"> {
   readonly guide: unknown;
   readonly patch: string;
+  /** Asks for your verdict: Approve or Send feedback, as a reply. */
+  readonly review: boolean;
 }
 
 /** A message, and the rest of its thread, to read with `read_thread`. */
@@ -525,6 +592,13 @@ const Thread = Schema.fromJsonString(
       messages: Schema.Array(
         Schema.Struct({
           id: Schema.String,
+          body: Schema.optionalKey(Schema.String),
+          // Your verdict on a guided review, on the reply that gave it
+          review_verdict: Schema.optionalKey(
+            Schema.NullOr(
+              Schema.Struct({ of: Schema.String, verdict: Schema.String }),
+            ),
+          ),
           questions: Schema.optionalKey(
             Schema.Array(
               Schema.Struct({
@@ -620,7 +694,11 @@ interface About {
   readonly key: string;
   readonly attachments: ReadonlyArray<string>;
   /** A guided review to post instead of a message, with the patch it's over. */
-  readonly guide?: { readonly guide: unknown; readonly patch: string };
+  readonly guide?: {
+    readonly guide: unknown;
+    readonly patch: string;
+    readonly review: boolean;
+  };
 }
 
 /**
@@ -683,14 +761,27 @@ const sendAbout = Effect.fnUntraced(function* (
   return { sent, where: null };
 });
 
-/** Post a fix's message, and keep where it went. */
-const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
-  const client = yield* Client;
+/**
+ * Post a fix's message: a Ship's line, or a Show's line or a held fix's
+ * question with its patch attached.
+ */
+const ask = Effect.fnUntraced(function* (
+  report: Api.ShepherdReport,
+  {
+    directory,
+    threads,
+    key,
+    links,
+  }: {
+    readonly directory: string;
+    readonly threads: ReadonlyArray<string | null>;
+    readonly key: string;
+    readonly links: Links;
+  },
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { fix, pr } = report;
-  const directory = yield* Worktrees.directoryOf(pr.repo);
-  const held = fix.outcome === "ask" || fix.outcome === "follow-up";
 
   // Ship is one line; what it pushed is on the pull request
   const whole =
@@ -701,6 +792,44 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
             ? stackDiffOf(report, directory)
             : diffOf(fix, directory)
         ).pipe(Effect.orElseSucceed(() => Option.none<string>()));
+
+  // The Inbox keeps its own copy of an attachment, so this one goes after
+  const folder = Option.isSome(whole)
+    ? yield* fs.makeTempDirectory({ prefix: "upkeep-shepherd-" })
+    : null;
+
+  const patch =
+    folder === null ? null : path.join(folder, `${worktreeId(pr)}.patch`);
+
+  if (patch !== null && Option.isSome(whole))
+    yield* fs.writeFileString(patch, whole.value);
+
+  return yield* sendAbout(pr, {
+    directory,
+    threads,
+    body: bodyOf(report, links, patch !== null),
+    key,
+    attachments: patch === null ? [] : [patch],
+  }).pipe(
+    Effect.ensuring(
+      folder === null
+        ? Effect.void
+        : fs.remove(folder, { recursive: true }).pipe(Effect.ignore),
+    ),
+  );
+});
+
+/**
+ * Post a fix's message, and keep where it went. A held fix of one pull
+ * request with a commit is a guided review asking for your verdict; the rest
+ * are a line, or a question with the patch attached, as is a held fix whose
+ * guided review couldn't be posted.
+ */
+const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
+  const client = yield* Client;
+  const { fix, pr } = report;
+  const directory = yield* Worktrees.directoryOf(pr.repo);
+  const held = fix.outcome === "ask" || fix.outcome === "follow-up";
 
   const links: Links = {
     run: yield* Notify.dashboardPage(`runs/${fix.run}`).pipe(
@@ -716,18 +845,15 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
           }),
   };
 
-  // The Inbox keeps its own copy of an attachment, so this one goes after
-  const folder = Option.isSome(whole)
-    ? yield* fs.makeTempDirectory({ prefix: "upkeep-shepherd-" })
-    : null;
+  // A stack's goes in the first of its layers' Shepherd threads it can write to
+  const threads = [
+    pr.reportThread,
+    ...report.layers.map(({ pr: layer }) => layer.reportThread),
+  ];
 
-  const patch =
-    folder === null ? null : path.join(folder, `${worktreeId(pr)}.patch`);
+  const key = `upkeep-shepherd-${fix.run}-report`;
 
-  if (patch !== null && Option.isSome(whole))
-    yield* fs.writeFileString(patch, whole.value);
-
-  // A held fix of one pull request goes first as a guided review of its diff
+  // A held fix of one pull request is a guided review of its diff
   const guide =
     held && !isStack(report) && fix.commit !== null
       ? yield* git(
@@ -744,58 +870,36 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
         )
       : Option.none();
 
-  // A stack's goes in the first of its layers' Shepherd threads it can write to
-  const threads = [
-    pr.reportThread,
-    ...report.layers.map(({ pr: layer }) => layer.reportThread),
-  ];
-
-  const key = `upkeep-shepherd-${fix.run}-report`;
-
-  const guided = Option.isNone(guide)
+  const reviewed = Option.isNone(guide)
     ? Option.none()
     : yield* sendAbout(pr, {
         directory,
         threads,
-        body: `Shepherd's held fix on ${prLink(pr)}, to read before its question below.`,
-        key: `${key}-guide`,
+        body: reviewBodyOf(
+          report,
+          links,
+          yield* Notify.dashboardPage(`shepherd/${pr.id}`).pipe(
+            Effect.orElseSucceed(() => null),
+          ),
+        ),
+        key: `${key}-review`,
         attachments: [],
-        guide: guide.value,
+        guide: { ...guide.value, review: true },
       }).pipe(
         Effect.tapCause((cause) =>
           Effect.logWarning(
-            `Shepherd: couldn't post the guided review of ${nameOf(pr)}'s fix, so its question goes alone`,
+            `Shepherd: couldn't post the guided review of ${nameOf(pr)}'s fix, so it asks with the patch attached instead`,
             cause,
           ),
         ),
         Effect.option,
       );
 
-  // The question follows the guided review, in its thread
-  const asked = yield* sendAbout(pr, {
-    directory,
-    threads: Option.match(guided, {
-      onNone: () => threads,
-      onSome: ({ sent }) => [sent.message_id],
-    }),
-    body: bodyOf(report, links, patch !== null),
-    key,
-    attachments: patch === null ? [] : [patch],
-  }).pipe(
-    Effect.ensuring(
-      folder === null
-        ? Effect.void
-        : fs.remove(folder, { recursive: true }).pipe(Effect.ignore),
-    ),
-  );
+  const { sent, where } = Option.isSome(reviewed)
+    ? reviewed.value
+    : yield* ask(report, { directory, threads, key, links });
 
-  const { sent } = asked;
-
-  const where = Option.match(guided, {
-    onNone: () => asked.where,
-    onSome: (guided) => guided.where,
-  });
-
+  // A guided review's verdict comes as a reply to it, not a question's answer
   const question = sent.questions?.at(-1);
 
   yield* client.work.shepherdReported({
@@ -813,11 +917,49 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   );
 });
 
-/** Your answer to a held fix's question in the Inbox, or none while it waits. */
-const readAnswer = (report: Api.ShepherdReport) =>
-  answerTo(report.pr, report.fix.reported).pipe(
-    Effect.map(Option.flatMap(decisionOf)),
+/**
+ * Your answer to a held fix in the Inbox, or none while it waits: your
+ * verdict on its guided review, or your answer to its question, asked at
+ * `<message>/<question>`.
+ */
+const readAnswer = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
+  const { pr, fix } = report;
+  const [message = "", key = ""] = (fix.reported ?? "").split("/");
+
+  if (key !== "")
+    return Option.flatMap(yield* answerTo(pr, fix.reported), decisionOf);
+
+  if (message === "") return Option.none<Api.ShepherdFixAnswer>();
+
+  // The latest verdict stands, as you can review it again
+  const verdict = (yield* readThread(pr, message)).thread.messages.findLast(
+    (each) => each.review_verdict?.of === message,
   );
+
+  return verdict?.review_verdict == null
+    ? Option.none<Api.ShepherdFixAnswer>()
+    : verdictDecisionOf(verdict.review_verdict.verdict, verdict.body ?? "");
+});
+
+/** A message about a pull request, and the rest of its thread, as the Inbox has them. */
+const readThread = Effect.fnUntraced(function* (
+  pr: Domain.ShepherdPr,
+  message: string,
+) {
+  const directory = yield* Worktrees.directoryOf(pr.repo);
+
+  return yield* inbox(
+    "read_thread",
+    {
+      project_path: directory,
+      message_id: message,
+      format: "full",
+      include_resolved: true,
+      limit: 20,
+    },
+    directory,
+  ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Thread)));
+});
 
 /**
  * Your answer to one of Shepherd's questions about a pull request, asked at
@@ -831,19 +973,7 @@ const answerTo = Effect.fnUntraced(function* (
 
   if (message === "" || key === "") return Option.none<typeof Answer.Type>();
 
-  const directory = yield* Worktrees.directoryOf(pr.repo);
-
-  const read = yield* inbox(
-    "read_thread",
-    {
-      project_path: directory,
-      message_id: message,
-      format: "full",
-      include_resolved: true,
-      limit: 20,
-    },
-    directory,
-  ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Thread)));
+  const read = yield* readThread(pr, message);
 
   const question = read.thread.messages
     .find(({ id }) => id === message)
