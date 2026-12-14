@@ -7,6 +7,7 @@
  * open tasks with resolved live workers, and connected Plannotator Inboxes.
  * Tasks and Catch up open in sheets over the chat so nothing interrupts it.
  */
+import { ContextConsumer, ContextProvider } from "@lit/context";
 import { fillWindow } from "@timmo001/groundwork-ui/fill.ts";
 import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import { GwDialog } from "@timmo001/groundwork-ui/gw-dialog.ts";
@@ -30,11 +31,30 @@ import {
   type PropertyValues,
   type TemplateResult,
 } from "lit";
+import { guard } from "lit/directives/guard.js";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { always, AtomController, registry } from "./AtomController.ts";
 import { hostLinkTabs, linkSheetRequest, linkTabCount } from "./link-tabs.ts";
+import {
+  chatLiveContext,
+  chatMetaContext,
+  chatStatusContext,
+  emptyLinker,
+  emptyMeta,
+  emptyStatus,
+  emptyTasks,
+  emptyTaskSessions,
+  inboxPairingsContext,
+  linkerContext,
+  type MentionLinker,
+  reposContext,
+  sessionIdContext,
+  tasksContext,
+  taskSessionsContext,
+  workersContext,
+} from "./contexts.ts";
 import {
   phArchive,
   phArrowDown,
@@ -71,13 +91,15 @@ import {
   agents,
   archiveChatSession,
   attention,
-  chat,
   chatHref,
+  chatLive,
   type ChatLivePart,
+  chatMeta,
   chatModels,
   chatSessions,
   chatSessionsKey,
-  type ChatView,
+  chatStatus,
+  chatTranscript,
   compactChat,
   createChatSession,
   here,
@@ -93,6 +115,7 @@ import {
   stopChat,
   taskHref,
   tasks,
+  taskSessions,
   threadHref,
 } from "./upkeep.ts";
 import { UpkeepIssues } from "./upkeep-issues.ts";
@@ -492,6 +515,622 @@ const readFileAsDataUrl = (file: File) =>
     );
     reader.readAsDataURL(file);
   });
+
+const mentionCache = new Map<string, string>();
+const maxMentionCache = 500;
+
+/** Memoised mention linking, keyed by linker version + source text. */
+const memoLinkMentions = (text: string, linker: MentionLinker) => {
+  const key = `${linker.key}\0${text}`;
+  const cached = mentionCache.get(key);
+
+  if (cached !== undefined) return cached;
+
+  const linked = linkMentions(text, linker.link);
+
+  if (mentionCache.size >= maxMentionCache) {
+    const oldest = mentionCache.keys().next().value;
+
+    if (oldest !== undefined) mentionCache.delete(oldest);
+  }
+
+  mentionCache.set(key, linked);
+
+  return linked;
+};
+
+const blocksCache = new WeakMap<
+  ReadonlyArray<Api.ChatPart>,
+  ReadonlyArray<TurnBlock>
+>();
+
+/** Memoised turn block grouping for settled transcript messages. */
+const memoBuildBlocks = (parts: ReadonlyArray<Api.ChatPart>) => {
+  const cached = blocksCache.get(parts);
+
+  if (cached !== undefined) return cached;
+
+  const built = buildBlocks(parts, []);
+
+  blocksCache.set(parts, built);
+
+  return built;
+};
+
+const sessionTreeCache = new WeakMap<
+  ReadonlyArray<Api.ChatSessionSummary>,
+  ReadonlyArray<OptionItem>
+>();
+
+/** Memoised session tree options, rebuilt only when the session list reference changes. */
+const memoSessionTreeOptions = (
+  sessions: ReadonlyArray<Api.ChatSessionSummary>,
+) => {
+  const cached = sessionTreeCache.get(sessions);
+
+  if (cached !== undefined) return cached;
+
+  const built = buildSessionTreeOptions(sessions, ago);
+
+  sessionTreeCache.set(sessions, built);
+
+  return built;
+};
+
+const modelOptionsCache = new WeakMap<
+  ReadonlyArray<Api.ChatModelInfo>,
+  ReadonlyArray<OptionItem>
+>();
+
+/** Memoised model picker options, rebuilt only when the models list reference changes. */
+const memoModelOptions = (
+  list: ReadonlyArray<Api.ChatModelInfo>,
+): ReadonlyArray<OptionItem> => {
+  const cached = modelOptionsCache.get(list);
+
+  if (cached !== undefined) return cached;
+
+  const built: ReadonlyArray<OptionItem> = list.map((model) => {
+    const group = model.favorite
+      ? "Favorites"
+      : model.recent
+        ? "Recent"
+        : model.providerName;
+
+    const description =
+      model.favorite || model.recent ? model.providerName : model.id;
+
+    return {
+      value: `${model.providerID}/${model.id}`,
+      label: model.name,
+      description,
+      group,
+      keywords: [model.id, model.providerID, model.providerName],
+      ...(model.favorite && { icon: phStar }),
+      ...(model.preferredVariant !== null && {
+        chip: model.preferredVariant,
+        chipTone: "neutral" as const,
+      }),
+    };
+  });
+
+  modelOptionsCache.set(list, built);
+
+  return built;
+};
+
+/** Shared styles for assistant work blocks (reasoning, tool groups and streaming prose). */
+const workBlockStyles = css`
+  .blocks {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .block-work + .block-work {
+    margin-block-start: var(--gw-space-2);
+  }
+
+  .block-work + .block-prose,
+  .block-prose + .block-work,
+  .block-prose + .block-prose {
+    margin-block-start: var(--gw-space-4);
+  }
+
+  .streaming-prose {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+  }
+
+  .work-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gw-space-1);
+    min-block-size: var(--gw-space-7);
+    max-inline-size: 100%;
+    padding: var(--gw-space-0-5) var(--gw-space-2) var(--gw-space-0-5)
+      var(--gw-space-1);
+    border: 0;
+    border-radius: var(--gw-radius-control);
+    background: transparent;
+    color: var(--gw-color-text-secondary);
+    font: inherit;
+    font-size: var(--gw-font-size-s);
+    cursor: pointer;
+    text-align: start;
+    transition:
+      background var(--gw-motion-instant) var(--gw-motion-easing),
+      color var(--gw-motion-instant) var(--gw-motion-easing);
+  }
+
+  .work-toggle:hover {
+    background: var(--gw-color-fill-neutral-resting);
+    color: var(--gw-color-text-primary);
+  }
+
+  .work-toggle .work-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .work-toggle .icon {
+    flex: none;
+    inline-size: var(--gw-space-4);
+    block-size: var(--gw-space-4);
+  }
+
+  .shimmer {
+    animation: pulse-text 1.6s var(--gw-motion-easing) infinite;
+  }
+
+  @keyframes pulse-text {
+    0%,
+    100% {
+      opacity: 0.55;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .shimmer {
+      animation: none;
+      opacity: 1;
+    }
+  }
+
+  .work-rail {
+    margin-inline-start: var(--gw-space-3);
+    margin-block-start: var(--gw-space-1);
+    padding-inline-start: var(--gw-space-3);
+    border-inline-start: var(--gw-border-width) solid
+      var(--gw-color-border-quiet);
+    display: flex;
+    flex-direction: column;
+    gap: var(--gw-space-1);
+  }
+
+  .reasoning-body {
+    font-size: var(--gw-font-size-s);
+    color: var(--gw-color-text-secondary);
+    white-space: pre-wrap;
+    line-height: 1.5;
+    max-block-size: 18rem;
+    overflow-y: auto;
+  }
+
+  .tool-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+
+  .tool-row {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--gw-space-2);
+    min-block-size: 1.75rem;
+    padding: 0.125rem var(--gw-space-2);
+    border: 0;
+    border-radius: var(--gw-radius-control);
+    background: transparent;
+    color: var(--gw-color-text-primary);
+    font: inherit;
+    font-size: var(--gw-font-size-xs);
+    cursor: pointer;
+    text-align: start;
+  }
+
+  .tool-row:hover {
+    background: var(--gw-color-fill-neutral-resting);
+  }
+
+  .tool-status {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .tool-status.completed {
+    color: var(--gw-color-success);
+  }
+
+  .tool-status.error {
+    color: var(--gw-color-danger);
+  }
+
+  .tool-name {
+    font-family: var(--gw-font-mono);
+    color: var(--gw-color-text-secondary);
+    white-space: nowrap;
+  }
+
+  .tool-summary {
+    color: var(--gw-color-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tool-duration {
+    color: var(--gw-color-text-secondary);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .tool-detail {
+    margin-inline-start: var(--gw-space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--gw-space-2);
+  }
+
+  .tool-detail-label {
+    font-size: var(--gw-font-size-xs);
+    color: var(--gw-color-text-secondary);
+    margin: 0 0 0.25rem;
+  }
+
+  .tool-detail pre {
+    margin: 0;
+    padding: var(--gw-space-2);
+    max-block-size: 14rem;
+    overflow: auto;
+    font-size: var(--gw-font-size-xs);
+    line-height: 1.45;
+    background: var(
+      --gw-color-surface-lower,
+      var(--gw-color-fill-neutral-resting)
+    );
+    border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+    border-radius: var(--gw-radius-control);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .tool-detail pre.error {
+    border-color: var(--gw-color-danger);
+    color: var(--gw-color-danger);
+  }
+`;
+
+/**
+ * Isolated live streaming turn area: consumes only `chatLiveContext` and
+ * `linkerContext`, so streamed text, reasoning and tool deltas re-render only
+ * this leaf at most once per animation frame and never wake the transcript,
+ * rail or popovers.
+ */
+class UpkeepChatLive extends LitElement {
+  static override styles = [
+    shared,
+    workBlockStyles,
+    css`
+      :host {
+        display: block;
+        inline-size: 100%;
+      }
+
+      .live-turn {
+        margin-block-start: var(--gw-space-2);
+      }
+    `,
+  ];
+
+  readonly #live = new ContextConsumer(this, {
+    context: chatLiveContext,
+    subscribe: true,
+  });
+
+  readonly #linker = new ContextConsumer(this, {
+    context: linkerContext,
+    subscribe: true,
+  });
+
+  readonly #expandedGroups = new Set<string>();
+  readonly #expandedTools = new Set<string>();
+  readonly #expandedReasoning = new Set<string>();
+
+  #renderReasoning(block: Extract<TurnBlock, { readonly kind: "reasoning" }>) {
+    const open = this.#expandedReasoning.has(block.id);
+
+    return html`<div class="block-work">
+      <button
+        type="button"
+        class="work-toggle"
+        aria-expanded=${String(open)}
+        @click=${() => {
+          if (open) this.#expandedReasoning.delete(block.id);
+          else this.#expandedReasoning.add(block.id);
+
+          this.requestUpdate();
+        }}
+      >
+        ${icon(open ? phCaretDown : phCaretRight)} ${icon(phBrain)}
+        <span class="work-label shimmer">Thinking…</span>
+      </button>
+      ${
+        open && block.text.trim() !== ""
+          ? html`<div class="work-rail">
+              <div class="reasoning-body">${block.text}</div>
+            </div>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  #renderToolRow(tool: Api.ChatToolPart) {
+    const open = this.#expandedTools.has(tool.id);
+    const running = tool.status === "streaming" || tool.status === "running";
+
+    const elapsed =
+      tool.completedAt !== undefined
+        ? formatDurationMs(tool.completedAt - tool.startedAt)
+        : running
+          ? formatDurationMs(Date.now() - tool.startedAt)
+          : "";
+
+    const hasDetails =
+      tool.input !== undefined ||
+      tool.output !== undefined ||
+      tool.error !== undefined;
+
+    return html`<div class="tool-item">
+      <button
+        type="button"
+        class="tool-row"
+        aria-expanded=${String(open)}
+        ?disabled=${!hasDetails}
+        @click=${() => {
+          if (!hasDetails) return;
+
+          if (open) this.#expandedTools.delete(tool.id);
+          else this.#expandedTools.add(tool.id);
+
+          this.requestUpdate();
+        }}
+      >
+        <span class="tool-status ${tool.status}">
+          ${
+            running
+              ? html`<gw-spinner size="xs" label="Running"></gw-spinner>`
+              : icon(tool.status === "error" ? phXCircle : phCheckCircle)
+          }
+        </span>
+        <span class="tool-name">${tool.name}</span>
+        <span class="tool-summary" title=${tool.summary ?? ""}
+          >${tool.summary ?? ""}</span
+        >
+        <span class="tool-duration">${elapsed}</span>
+      </button>
+      ${
+        open && hasDetails
+          ? html`<div class="tool-detail">
+              ${
+                tool.input === undefined
+                  ? nothing
+                  : html`<div>
+                      <p class="tool-detail-label">Input</p>
+                      <pre>${tool.input}</pre>
+                    </div>`
+              }
+              ${
+                tool.error === undefined
+                  ? nothing
+                  : html`<div>
+                      <p class="tool-detail-label">Error</p>
+                      <pre class="error">${tool.error}</pre>
+                    </div>`
+              }
+              ${
+                tool.output === undefined
+                  ? nothing
+                  : html`<div>
+                      <p class="tool-detail-label">Output</p>
+                      <pre>${tool.output}</pre>
+                    </div>`
+              }
+            </div>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  #renderToolGroup(block: Extract<TurnBlock, { readonly kind: "tools" }>) {
+    const open = this.#expandedGroups.has(block.id);
+
+    const active = block.tools.some(
+      (tool) => tool.status === "streaming" || tool.status === "running",
+    );
+
+    return html`<div class="block-work">
+      <button
+        type="button"
+        class="work-toggle"
+        aria-expanded=${String(open)}
+        @click=${() => {
+          if (open) this.#expandedGroups.delete(block.id);
+          else this.#expandedGroups.add(block.id);
+
+          this.requestUpdate();
+        }}
+      >
+        ${icon(open ? phCaretDown : phCaretRight)}
+        ${
+          active
+            ? html`<gw-spinner size="xs" label="Running tool"></gw-spinner>`
+            : icon(phWrench)
+        }
+        <span class="work-label ${active ? "shimmer" : ""}"
+          >${toolGroupSummary(block.tools)}</span
+        >
+      </button>
+      ${
+        open
+          ? html`<div class="work-rail">
+              ${repeat(
+                block.tools,
+                (tool) => tool.id,
+                (tool) => this.#renderToolRow(tool),
+              )}
+            </div>`
+          : nothing
+      }
+    </div>`;
+  }
+
+  override render() {
+    const parts = this.#live.value ?? [];
+
+    if (parts.length === 0) return nothing;
+
+    const linker = this.#linker.value ?? emptyLinker;
+    const blocks = buildBlocks([], parts);
+
+    return html`<article class="live-turn">
+      <div class="blocks">
+        ${repeat(
+          blocks,
+          (block) => block.id,
+          (block) => {
+            switch (block.kind) {
+              case "text":
+                // Above 1800 chars gw-markdown defers behind skeleton lines;
+                // render plain streaming prose until Ended promotes it once.
+                return html`<div class="block-prose">
+                  ${
+                    block.text.length > 1800
+                      ? html`<div class="streaming-prose">${block.text}</div>`
+                      : written(memoLinkMentions(block.text, linker))
+                  }
+                </div>`;
+              case "reasoning":
+                return this.#renderReasoning(block);
+              case "tools":
+                return this.#renderToolGroup(block);
+            }
+          },
+        )}
+      </div>
+    </article>`;
+  }
+}
+
+customElements.define("upkeep-chat-live", UpkeepChatLive);
+
+/**
+ * Isolated live status lane: consumes only `chatStatusContext` and owns the
+ * 1-second elapsed timer so ticking never re-renders the chat shell or transcript.
+ */
+class UpkeepChatStatus extends LitElement {
+  static override styles = [
+    shared,
+    css`
+      .status-lane {
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-2);
+        min-block-size: 1.5rem;
+        margin-block-end: var(--gw-space-1);
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .shimmer {
+        animation: pulse-text 1.6s var(--gw-motion-easing) infinite;
+      }
+
+      @keyframes pulse-text {
+        0%,
+        100% {
+          opacity: 0.55;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .shimmer {
+          animation: none;
+          opacity: 1;
+        }
+      }
+    `,
+  ];
+
+  readonly #status = new ContextConsumer(this, {
+    context: chatStatusContext,
+    subscribe: true,
+  });
+
+  #ticker: number | undefined;
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.#ticker = window.setInterval(() => {
+      const current = this.#status.value;
+
+      if (current?.working === true && !current.streamingText)
+        this.requestUpdate();
+    }, 1000);
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+
+    if (this.#ticker !== undefined) {
+      window.clearInterval(this.#ticker);
+      this.#ticker = undefined;
+    }
+  }
+
+  override render() {
+    const state = this.#status.value ?? emptyStatus;
+
+    if (!state.working || state.streamingText)
+      return html`<div class="status-lane" aria-hidden="true"></div>`;
+
+    const elapsed =
+      state.workingSince === null
+        ? ""
+        : formatDurationMs(Date.now() - state.workingSince);
+
+    const verb =
+      state.activeTool === null ? "Thinking…" : `Using ${state.activeTool}…`;
+
+    return html`<div class="status-lane" role="status">
+      <gw-spinner size="xs" label="Working"></gw-spinner>
+      <span class="shimmer">${verb}</span>
+      ${elapsed === "" ? nothing : html`<span>· ${elapsed}</span>`}
+    </div>`;
+  }
+}
+
+customElements.define("upkeep-chat-status", UpkeepChatStatus);
 
 export class UpkeepChat extends LitElement {
   static override properties = {
@@ -1433,7 +2072,26 @@ export class UpkeepChat extends LitElement {
   /** Rename session popover state. */
   #renameDraft = "";
 
-  readonly #chat = new AtomController(this, () => chat(this.#sessionId));
+  readonly #transcript = new AtomController(
+    this,
+    () => chatTranscript(this.#sessionId),
+    undefined,
+    { digest: false },
+  );
+
+  readonly #meta = new AtomController(
+    this,
+    () => chatMeta(this.#sessionId),
+    undefined,
+    { digest: false },
+  );
+
+  readonly #statusSlice = new AtomController(
+    this,
+    () => chatStatus(this.#sessionId),
+    undefined,
+    { digest: false },
+  );
 
   readonly #filteredSessions = new AtomController(
     this,
@@ -1464,6 +2122,8 @@ export class UpkeepChat extends LitElement {
 
   readonly #openTasks = new AtomController(this, () => tasks(false), always);
 
+  readonly #taskSessions = new AtomController(this, () => taskSessions, always);
+
   readonly #workers = new AtomController(this, () => agents, always);
 
   readonly #here = new AtomController(this, () => here, always);
@@ -1485,6 +2145,83 @@ export class UpkeepChat extends LitElement {
   readonly #creatingSession = new AtomController(this, () => createChatSession);
 
   readonly #renamingSession = new AtomController(this, () => renameChatSession);
+
+  /** Fine-grained Lit context providers shared down to live area, status, rail and task sheet. */
+  readonly #sessionIdProvider = new ContextProvider(this, {
+    context: sessionIdContext,
+    initialValue: this.#sessionId,
+  });
+
+  readonly #liveProvider = new ContextProvider(this, {
+    context: chatLiveContext,
+    initialValue: [],
+  });
+
+  readonly #statusProvider = new ContextProvider(this, {
+    context: chatStatusContext,
+    initialValue: emptyStatus,
+  });
+
+  readonly #metaProvider = new ContextProvider(this, {
+    context: chatMetaContext,
+    initialValue: emptyMeta,
+  });
+
+  readonly #tasksProvider = new ContextProvider(this, {
+    context: tasksContext,
+    initialValue: emptyTasks,
+  });
+
+  readonly #taskSessionsProvider = new ContextProvider(this, {
+    context: taskSessionsContext,
+    initialValue: emptyTaskSessions,
+  });
+
+  readonly #workersProvider = new ContextProvider(this, {
+    context: workersContext,
+    initialValue: [],
+  });
+
+  readonly #pairingsProvider = new ContextProvider(this, {
+    context: inboxPairingsContext,
+    initialValue: [],
+  });
+
+  readonly #reposProvider = new ContextProvider(this, {
+    context: reposContext,
+    initialValue: [],
+  });
+
+  readonly #linkerProvider = new ContextProvider(this, {
+    context: linkerContext,
+    initialValue: emptyLinker,
+  });
+
+  #liveAtom: ReturnType<typeof chatLive> | undefined;
+  #unsubscribeLive: (() => void) | undefined;
+
+  #prevOpenTasks: ReadonlyArray<Domain.Task> | undefined;
+  #prevAllTasks: ReadonlyArray<Domain.Task> | undefined;
+  #prevTaskSessions: ReadonlyArray<Api.TaskSession> | undefined;
+  #prevWorkers: ReadonlyArray<Domain.WorkerAgents> | undefined;
+  #prevPairings: ReadonlyArray<Api.InboxPairing> | undefined;
+  #prevRepos: ReadonlyArray<Domain.TrackedRepo> | undefined;
+  #linkerValue: MentionLinker = emptyLinker;
+
+  /** Per-message expansion version counters so toggling one disclosure only re-renders that message. */
+  readonly #messageVersions = new Map<string, number>();
+
+  #bumpMessage(messageId: string) {
+    this.#messageVersions.set(
+      messageId,
+      (this.#messageVersions.get(messageId) ?? 0) + 1,
+    );
+    this.requestUpdate();
+  }
+
+  #messageVersion(messageId: string) {
+    return this.#messageVersions.get(messageId) ?? 0;
+  }
 
   /** Unsent draft text, kept in localStorage across reloads and page visits. */
   #draft = localStorage.getItem(draftKey) ?? "";
@@ -1588,9 +2325,128 @@ export class UpkeepChat extends LitElement {
 
   #stopFilling: (() => void) | undefined;
 
-  #ticker: number | undefined;
+  #pinFrame: number | undefined;
 
   readonly #grown = new ResizeObserver(() => this.#keepPinned());
+
+  #syncLiveSubscription() {
+    const atom = chatLive(this.#sessionId);
+
+    if (atom === this.#liveAtom) return;
+
+    this.#unsubscribeLive?.();
+    this.#liveAtom = atom;
+    this.#liveProvider.setValue(registry.get(atom));
+    this.#unsubscribeLive = registry.subscribe(atom, (parts) => {
+      this.#liveProvider.setValue(parts);
+
+      if (parts.length > 0) this.#keepPinned();
+    });
+  }
+
+  #syncContexts() {
+    if (this.#sessionIdProvider.value !== this.#sessionId)
+      this.#sessionIdProvider.setValue(this.#sessionId);
+
+    const statusSlice = this.#statusSlice.value;
+
+    if (this.#statusProvider.value !== statusSlice)
+      this.#statusProvider.setValue(statusSlice);
+
+    const metaSlice = this.#meta.value;
+
+    if (this.#metaProvider.value !== metaSlice)
+      this.#metaProvider.setValue(metaSlice);
+
+    const open = AsyncResult.isSuccess(this.#openTasks.value)
+      ? this.#openTasks.value.value
+      : emptyTasks.open;
+
+    const all = AsyncResult.isSuccess(this.#allTasks.value)
+      ? this.#allTasks.value.value
+      : emptyTasks.all;
+
+    if (open !== this.#prevOpenTasks || all !== this.#prevAllTasks) {
+      this.#prevOpenTasks = open;
+      this.#prevAllTasks = all;
+      this.#tasksProvider.setValue({ open, all });
+    }
+
+    const sessionsList = AsyncResult.isSuccess(this.#taskSessions.value)
+      ? this.#taskSessions.value.value
+      : undefined;
+
+    if (sessionsList !== undefined && sessionsList !== this.#prevTaskSessions) {
+      this.#prevTaskSessions = sessionsList;
+      this.#taskSessionsProvider.setValue(
+        new Map(sessionsList.map((each) => [each.id, each])),
+      );
+    }
+
+    const workersList = AsyncResult.isSuccess(this.#workers.value)
+      ? this.#workers.value.value
+      : undefined;
+
+    if (workersList !== undefined && workersList !== this.#prevWorkers) {
+      this.#prevWorkers = workersList;
+      this.#workersProvider.setValue(workersList);
+    }
+
+    const pairingsList = AsyncResult.isSuccess(this.#pairings.value)
+      ? this.#pairings.value.value
+      : undefined;
+
+    if (pairingsList !== undefined && pairingsList !== this.#prevPairings) {
+      this.#prevPairings = pairingsList;
+      this.#pairingsProvider.setValue(pairingsList);
+    }
+
+    const reposList = AsyncResult.isSuccess(this.#repos.value)
+      ? this.#repos.value.value
+      : undefined;
+
+    if (reposList !== undefined && reposList !== this.#prevRepos) {
+      this.#prevRepos = reposList;
+      this.#reposProvider.setValue(reposList);
+    }
+
+    const hasPairing = this.#pairingsProvider.value.some(
+      (each) => each.state !== "revoked",
+    );
+
+    const inbox = inboxFor(
+      this.#workersProvider.value,
+      null,
+      this.#pairingsProvider.value,
+    );
+
+    const taskIdsKey = all.map((item) => item.id).join(",");
+    const nextLinkerKey = `${hasPairing ? "1" : "0"}|${inbox ?? ""}|${taskIdsKey}`;
+
+    if (this.#linkerValue.key !== nextLinkerKey) {
+      const known = new Set(all.map((item) => item.id));
+
+      this.#linkerValue = {
+        key: nextLinkerKey,
+        link: (id) => {
+          if (id.startsWith("msg_")) {
+            if (hasPairing) return threadHref(id);
+
+            return inbox === null
+              ? undefined
+              : Domain.inboxThreadUrl(inbox, id);
+          }
+
+          const taskId = id.replace(/^tasks\//, "");
+
+          return id.startsWith("tasks/") || known.has(taskId)
+            ? taskHref(taskId)
+            : undefined;
+        },
+      };
+      this.#linkerProvider.setValue(this.#linkerValue);
+    }
+  }
 
   #setDraft(text: string) {
     this.#draft = text;
@@ -1622,13 +2478,7 @@ export class UpkeepChat extends LitElement {
     this.#wideQuery.addEventListener("change", this.#onWideChange);
     this.#stopFilling = fillWindow(this);
     this.#stopLinks = hostLinkTabs();
-    this.#ticker = window.setInterval(() => {
-      if (
-        AsyncResult.isSuccess(this.#chat.value) &&
-        this.#chat.value.value.working
-      )
-        this.requestUpdate();
-    }, 1000);
+    this.#syncLiveSubscription();
   }
 
   override disconnectedCallback() {
@@ -1638,10 +2488,13 @@ export class UpkeepChat extends LitElement {
     this.#stopLinks?.();
     this.#grown.disconnect();
     this.#observed = undefined;
+    this.#unsubscribeLive?.();
+    this.#unsubscribeLive = undefined;
+    this.#liveAtom = undefined;
 
-    if (this.#ticker !== undefined) {
-      window.clearInterval(this.#ticker);
-      this.#ticker = undefined;
+    if (this.#pinFrame !== undefined) {
+      window.cancelAnimationFrame(this.#pinFrame);
+      this.#pinFrame = undefined;
     }
   }
 
@@ -1730,10 +2583,17 @@ export class UpkeepChat extends LitElement {
   }
 
   #keepPinned() {
-    if (this.#pinned && this.#log !== undefined) {
-      this.#log.scrollTop = this.#log.scrollHeight;
-      this.#lastScrollTop = this.#log.scrollTop;
-    }
+    if (!this.#pinned || this.#log === undefined || this.#pinFrame !== undefined)
+      return;
+
+    this.#pinFrame = window.requestAnimationFrame(() => {
+      this.#pinFrame = undefined;
+
+      if (this.#pinned && this.#log !== undefined) {
+        this.#log.scrollTop = this.#log.scrollHeight;
+        this.#lastScrollTop = this.#log.scrollTop;
+      }
+    });
   }
 
   readonly #onScroll = () => {
@@ -1841,43 +2701,6 @@ export class UpkeepChat extends LitElement {
   #handleRailOpenIssues = () => {
     this.#openIssuesSheet();
   };
-
-  /** Where a task or thread ID mentioned in a reply leads. */
-  #linker(): Linker {
-    const known = new Set(
-      AsyncResult.isSuccess(this.#allTasks.value)
-        ? this.#allTasks.value.value.map((item) => item.id)
-        : [],
-    );
-
-    const pairings = AsyncResult.isSuccess(this.#pairings.value)
-      ? this.#pairings.value.value
-      : [];
-
-    const hasPairing = pairings.some((each) => each.state !== "revoked");
-
-    const inbox = inboxFor(
-      AsyncResult.isSuccess(this.#workers.value)
-        ? this.#workers.value.value
-        : [],
-      null,
-      pairings,
-    );
-
-    return (id) => {
-      if (id.startsWith("msg_")) {
-        if (hasPairing) return threadHref(id);
-
-        return inbox === null ? undefined : Domain.inboxThreadUrl(inbox, id);
-      }
-
-      const taskId = id.replace(/^tasks\//, "");
-
-      return id.startsWith("tasks/") || known.has(taskId)
-        ? taskHref(taskId)
-        : undefined;
-    };
-  }
 
   /** Intercept task and Inbox thread links inside replies to open sheets over the chat. */
   readonly #onConversationClick = (event: MouseEvent) => {
@@ -2039,21 +2862,16 @@ export class UpkeepChat extends LitElement {
     });
   }
 
-  #activeSessionId(state: ChatView | null) {
+  #activeSessionId() {
     return (
-      state?.chat?.session?.id ??
+      this.#meta.value.session?.id ??
       (this.#sessionId === "" ? undefined : this.#sessionId)
     );
   }
 
   #stop() {
     this.#stoppedAt = Date.now();
-
-    const current = AsyncResult.isSuccess(this.#chat.value)
-      ? this.#chat.value.value
-      : null;
-
-    registry.set(stopChat, this.#activeSessionId(current));
+    registry.set(stopChat, this.#activeSessionId());
     this.requestUpdate();
   }
 
@@ -2069,18 +2887,19 @@ export class UpkeepChat extends LitElement {
     )
       return;
 
-    const current = this.#chat.value;
-    const state = AsyncResult.isSuccess(current) ? current.value : null;
+    const current = this.#transcript.value;
 
-    const before =
-      state?.chat?.messages.filter((each) => each.role === "user").length ?? 0;
+    const before = AsyncResult.isSuccess(current)
+      ? current.value.messages.filter((each) => each.role === "user").length
+      : 0;
 
-    const delivery =
-      state?.working === true
-        ? (overrideDelivery ?? this.#delivery)
-        : undefined;
+    const working = this.#statusSlice.value.working;
 
-    const targetSession = this.#activeSessionId(state);
+    const delivery = working
+      ? (overrideDelivery ?? this.#delivery)
+      : undefined;
+
+    const targetSession = this.#activeSessionId();
 
     this.#pending = {
       text,
@@ -2120,9 +2939,9 @@ export class UpkeepChat extends LitElement {
 
   /** Sent user message texts, newest first, for ArrowUp/ArrowDown recall. */
   #userHistory(): ReadonlyArray<string> {
-    if (!AsyncResult.isSuccess(this.#chat.value)) return [];
+    if (!AsyncResult.isSuccess(this.#transcript.value)) return [];
 
-    const messages = this.#chat.value.value.chat?.messages ?? [];
+    const messages = this.#transcript.value.value.messages;
 
     return messages
       .flatMap((each) => {
@@ -2138,11 +2957,7 @@ export class UpkeepChat extends LitElement {
   readonly #onKeydown = (event: KeyboardEvent) => {
     if (event.isComposing) return;
 
-    const state = AsyncResult.isSuccess(this.#chat.value)
-      ? this.#chat.value.value
-      : null;
-
-    if (event.key === "Escape" && state?.working === true) {
+    if (event.key === "Escape" && this.#statusSlice.value.working) {
       event.preventDefault();
       this.#stop();
 
@@ -2201,6 +3016,9 @@ export class UpkeepChat extends LitElement {
   };
 
   override willUpdate(changed: PropertyValues<this>) {
+    this.#syncLiveSubscription();
+    this.#syncContexts();
+
     if (changed.has("taskId") && this.taskId !== "") {
       this.#openTask = this.taskId;
       void this.updateComplete.then(() => this.#taskSheet?.show());
@@ -2231,7 +3049,7 @@ export class UpkeepChat extends LitElement {
       this.#selectSession(this.#creatingSession.value.value.id);
     }
 
-    const result = this.#chat.value;
+    const result = this.#transcript.value;
     const pending = this.#pending;
 
     if (pending === null) return;
@@ -2247,15 +3065,18 @@ export class UpkeepChat extends LitElement {
 
     if (
       AsyncResult.isSuccess(result) &&
-      (result.value.chat?.messages.filter((each) => each.role === "user")
-        .length ?? 0) > pending.before
+      result.value.messages.filter((each) => each.role === "user").length >
+        pending.before
     )
       this.#pending = null;
   }
 
+  override firstUpdated() {
+    this.#autoSizeTextarea();
+  }
+
   override updated() {
     this.#keepPinned();
-    this.#autoSizeTextarea();
   }
 
   #copyMessage(event: Event, text: string) {
@@ -2300,7 +3121,10 @@ export class UpkeepChat extends LitElement {
     </div>`;
   }
 
-  #renderReasoning(block: Extract<TurnBlock, { readonly kind: "reasoning" }>) {
+  #renderReasoning(
+    messageId: string,
+    block: Extract<TurnBlock, { readonly kind: "reasoning" }>,
+  ) {
     const open = this.#expandedReasoning.has(block.id);
 
     const seconds =
@@ -2323,7 +3147,7 @@ export class UpkeepChat extends LitElement {
           if (open) this.#expandedReasoning.delete(block.id);
           else this.#expandedReasoning.add(block.id);
 
-          this.requestUpdate();
+          this.#bumpMessage(messageId);
         }}
       >
         ${icon(open ? phCaretDown : phCaretRight)} ${icon(phBrain)}
@@ -2341,7 +3165,7 @@ export class UpkeepChat extends LitElement {
     </div>`;
   }
 
-  #renderToolRow(tool: Api.ChatToolPart) {
+  #renderToolRow(messageId: string, tool: Api.ChatToolPart) {
     const open = this.#expandedTools.has(tool.id);
 
     const running = tool.status === "streaming" || tool.status === "running";
@@ -2370,7 +3194,7 @@ export class UpkeepChat extends LitElement {
           if (open) this.#expandedTools.delete(tool.id);
           else this.#expandedTools.add(tool.id);
 
-          this.requestUpdate();
+          this.#bumpMessage(messageId);
         }}
       >
         <span class="tool-status ${tool.status}">
@@ -2419,7 +3243,10 @@ export class UpkeepChat extends LitElement {
     </div>`;
   }
 
-  #renderToolGroup(block: Extract<TurnBlock, { readonly kind: "tools" }>) {
+  #renderToolGroup(
+    messageId: string,
+    block: Extract<TurnBlock, { readonly kind: "tools" }>,
+  ) {
     const open = this.#expandedGroups.has(block.id);
 
     const active = block.tools.some(
@@ -2435,7 +3262,7 @@ export class UpkeepChat extends LitElement {
           if (open) this.#expandedGroups.delete(block.id);
           else this.#expandedGroups.add(block.id);
 
-          this.requestUpdate();
+          this.#bumpMessage(messageId);
         }}
       >
         ${icon(open ? phCaretDown : phCaretRight)}
@@ -2451,7 +3278,11 @@ export class UpkeepChat extends LitElement {
       ${
         open
           ? html`<div class="work-rail">
-              ${block.tools.map((tool) => this.#renderToolRow(tool))}
+              ${repeat(
+                block.tools,
+                (tool) => tool.id,
+                (tool) => this.#renderToolRow(messageId, tool),
+              )}
             </div>`
           : nothing
       }
@@ -2459,30 +3290,31 @@ export class UpkeepChat extends LitElement {
   }
 
   #renderTurnBlocks(
+    messageId: string,
     blocks: ReadonlyArray<TurnBlock>,
-    link: Linker,
+    linker: MentionLinker,
   ): TemplateResult {
     return html`<div class="blocks">
-      ${blocks.map((block) => {
-        switch (block.kind) {
-          case "text":
-            return html`<div class="block-prose">
-              ${written(linkMentions(block.text, link))}
-            </div>`;
-          case "reasoning":
-            return this.#renderReasoning(block);
-          case "tools":
-            return this.#renderToolGroup(block);
-        }
-      })}
+      ${repeat(
+        blocks,
+        (block) => block.id,
+        (block) => {
+          switch (block.kind) {
+            case "text":
+              return html`<div class="block-prose">
+                ${written(memoLinkMentions(block.text, linker))}
+              </div>`;
+            case "reasoning":
+              return this.#renderReasoning(messageId, block);
+            case "tools":
+              return this.#renderToolGroup(messageId, block);
+          }
+        },
+      )}
     </div>`;
   }
 
-  #renderMessage(
-    message: Api.ChatMessage,
-    link: Linker,
-    extraLive: ReadonlyArray<ChatLivePart> = [],
-  ) {
+  #renderMessage(message: Api.ChatMessage, linker: MentionLinker) {
     const copyText = plainTextOfMessage(message);
 
     if (message.role === "user") {
@@ -2509,7 +3341,7 @@ export class UpkeepChat extends LitElement {
                             if (expanded) this.#expandedUser.delete(message.id);
                             else this.#expandedUser.add(message.id);
 
-                            this.requestUpdate();
+                            this.#bumpMessage(message.id);
                           }}
                         >
                           ${expanded ? "Show less" : "Show more"}
@@ -2538,20 +3370,14 @@ export class UpkeepChat extends LitElement {
       </article>`;
     }
 
-    const blocks = buildBlocks(message.parts, extraLive);
-
-    const liveText = extraLive
-      .flatMap((part) => (part.kind === "text" ? [part.text] : []))
-      .join("\n\n");
-
-    const fullCopy = [copyText, liveText].filter((s) => s !== "").join("\n\n");
+    const blocks = memoBuildBlocks(message.parts);
 
     return html`<article class="message assistant">
-      ${this.#renderTurnBlocks(blocks, link)}
+      ${this.#renderTurnBlocks(message.id, blocks, linker)}
       <div class="msg-meta">
         ${time(message.time)}
         ${
-          fullCopy === ""
+          copyText === ""
             ? nothing
             : html`<gw-button
                 size="xs"
@@ -2560,7 +3386,7 @@ export class UpkeepChat extends LitElement {
                 labels="hide"
                 label="Copy reply"
                 icon=${phCopy}
-                @click=${(event: Event) => this.#copyMessage(event, fullCopy)}
+                @click=${(event: Event) => this.#copyMessage(event, copyText)}
                 >Copy</gw-button
               >`
         }
@@ -2568,17 +3394,13 @@ export class UpkeepChat extends LitElement {
     </article>`;
   }
 
-  #renderMessages(state: ChatView) {
-    const link = this.#linker();
-    const messages = state.chat?.messages ?? [];
-    const last = messages.at(-1);
-    const hasLive = state.liveParts.length > 0;
+  #renderMessages(messages: ReadonlyArray<Api.ChatMessage>) {
+    const linker = this.#linkerValue;
 
-    // Live parts belong to the agent's turn under way when the last turn is assistant
-    const joinsLast = hasLive && last?.role === "assistant";
-    const shown = joinsLast ? messages.slice(0, -1) : messages;
-
-    const isEmpty = messages.length === 0 && this.#pending === null && !hasLive;
+    const isEmpty =
+      messages.length === 0 &&
+      this.#pending === null &&
+      !this.#statusSlice.value.working;
 
     if (isEmpty) {
       return html`<div class="column" ${ref(this.#bindMessages)}>
@@ -2626,15 +3448,13 @@ export class UpkeepChat extends LitElement {
 
     return html`<div class="column messages" ${ref(this.#bindMessages)}>
       ${repeat(
-        shown,
+        messages,
         (message) => message.id,
-        (message) => this.#renderMessage(message, link),
+        (message) =>
+          guard([message, linker.key, this.#messageVersion(message.id)], () =>
+            this.#renderMessage(message, linker),
+          ),
       )}
-      ${
-        joinsLast && last !== undefined
-          ? this.#renderMessage(last, link, state.liveParts)
-          : nothing
-      }
       ${
         this.#pending === null
           ? nothing
@@ -2650,41 +3470,12 @@ export class UpkeepChat extends LitElement {
               <div class="msg-meta" style="opacity: 1">Sending…</div>
             </article>`
       }
-      ${
-        hasLive && !joinsLast
-          ? html`<article class="message assistant">
-              ${this.#renderTurnBlocks(buildBlocks([], state.liveParts), link)}
-            </article>`
-          : nothing
-      }
+      <upkeep-chat-live></upkeep-chat-live>
     </div>`;
   }
 
-  #renderStatusLane(state: ChatView) {
-    const streamingText = state.liveParts.some(
-      (part) => part.kind === "text" && part.text.trim() !== "",
-    );
-
-    if (!state.working || streamingText)
-      return html`<div class="status-lane" aria-hidden="true"></div>`;
-
-    const elapsed =
-      state.workingSince === null
-        ? ""
-        : formatDurationMs(Date.now() - state.workingSince);
-
-    const verb =
-      state.activeTool === null ? "Thinking…" : `Using ${state.activeTool}…`;
-
-    return html`<div class="status-lane" role="status">
-      <gw-spinner size="xs" label="Working"></gw-spinner>
-      <span class="shimmer">${verb}</span>
-      ${elapsed === "" ? nothing : html`<span>· ${elapsed}</span>`}
-    </div>`;
-  }
-
-  #activeModelLabel(state: ChatView) {
-    const active = state.chat?.session?.model;
+  #activeModelLabel() {
+    const active = this.#meta.value.session?.model;
 
     if (active === undefined) return "Model";
 
@@ -2701,8 +3492,8 @@ export class UpkeepChat extends LitElement {
     return active.variant === undefined ? name : `${name} · ${active.variant}`;
   }
 
-  #renderModelPopover(state: ChatView) {
-    const active = state.chat?.session?.model;
+  #renderModelPopover() {
+    const active = this.#meta.value.session?.model;
 
     const activeKey =
       active === undefined ? "" : `${active.providerID}/${active.id}`;
@@ -2711,29 +3502,7 @@ export class UpkeepChat extends LitElement {
       ? this.#models.value.value
       : [];
 
-    const options: ReadonlyArray<OptionItem> = list.map((model) => {
-      const group = model.favorite
-        ? "Favorites"
-        : model.recent
-          ? "Recent"
-          : model.providerName;
-
-      const description =
-        model.favorite || model.recent ? model.providerName : model.id;
-
-      return {
-        value: `${model.providerID}/${model.id}`,
-        label: model.name,
-        description,
-        group,
-        keywords: [model.id, model.providerID, model.providerName],
-        ...(model.favorite && { icon: phStar }),
-        ...(model.preferredVariant !== null && {
-          chip: model.preferredVariant,
-          chipTone: "neutral" as const,
-        }),
-      };
-    });
+    const options = memoModelOptions(list);
 
     const currentInfo =
       active === undefined
@@ -2784,7 +3553,7 @@ export class UpkeepChat extends LitElement {
                     ? active.variant
                     : model.variants[0];
 
-              const targetSession = this.#activeSessionId(state);
+              const targetSession = this.#activeSessionId();
 
               registry.set(setChatModel, {
                 ...(targetSession !== undefined && {
@@ -2823,7 +3592,7 @@ export class UpkeepChat extends LitElement {
                     )
                       return;
 
-                    const targetSession = this.#activeSessionId(state);
+                    const targetSession = this.#activeSessionId();
 
                     registry.set(setChatModel, {
                       ...(targetSession !== undefined && {
@@ -2845,14 +3614,16 @@ export class UpkeepChat extends LitElement {
     </gw-popover>`;
   }
 
-  #renderComposer(state: ChatView) {
-    const unavailable = state.unavailable !== null;
+  #renderComposer() {
+    const meta = this.#meta.value;
+    const statusState = this.#statusSlice.value;
+    const unavailable = meta.unavailable !== null;
     const sending = AsyncResult.isWaiting(this.#sending.value);
     const stopping = AsyncResult.isWaiting(this.#stopping.value);
     const compacting = AsyncResult.isWaiting(this.#compacting.value);
     const hasContent = this.#draft.trim() !== "" || this.#files.length > 0;
-    const hasSession = state.chat?.session !== null;
-    const showStopPrimary = state.working && !hasContent;
+    const hasSession = meta.session !== null;
+    const showStopPrimary = statusState.working && !hasContent;
 
     return html`<div
       class="composer-card ${this.#dragDepth > 0 ? "dragging" : ""}"
@@ -2943,7 +3714,9 @@ export class UpkeepChat extends LitElement {
         rows="1"
         aria-label="Message the agent"
         placeholder=${
-          state.working ? "Steer or queue a follow-up…" : "Message the agent…"
+          statusState.working
+            ? "Steer or queue a follow-up…"
+            : "Message the agent…"
         }
         ?disabled=${unavailable}
         .value=${live(this.#draft)}
@@ -3009,7 +3782,7 @@ export class UpkeepChat extends LitElement {
                 () => this.#modelList,
               )}
           >
-            <span class="model-label">${this.#activeModelLabel(state)}</span>
+            <span class="model-label">${this.#activeModelLabel()}</span>
             ${icon(phCaretDown)}
           </button>
           ${
@@ -3025,7 +3798,7 @@ export class UpkeepChat extends LitElement {
                   ?disabled=${unavailable}
                   title="Summarise earlier history to free context"
                   @click=${() =>
-                    registry.set(compactChat, this.#activeSessionId(state))}
+                    registry.set(compactChat, this.#activeSessionId())}
                   >Compact</gw-button
                 >`
               : nothing
@@ -3033,7 +3806,7 @@ export class UpkeepChat extends LitElement {
         </div>
         <div class="toolbar-right">
           ${
-            state.working && hasContent
+            statusState.working && hasContent
               ? html`<gw-button
                     size="xs"
                     appearance="outlined"
@@ -3080,7 +3853,7 @@ export class UpkeepChat extends LitElement {
                   variant="brand"
                   labels="hide"
                   label=${
-                    state.working
+                    statusState.working
                       ? this.#delivery === "steer"
                         ? "Steer agent"
                         : "Queue message"
@@ -3088,7 +3861,7 @@ export class UpkeepChat extends LitElement {
                   }
                   icon=${phArrowUp}
                   title=${
-                    state.working
+                    statusState.working
                       ? `${this.#delivery === "steer" ? "Steer" : "Queue"} (Enter · Alt+Enter queues)`
                       : "Send (Enter)"
                   }
@@ -3142,19 +3915,20 @@ export class UpkeepChat extends LitElement {
     }
   }
 
-  #renderSessionsPopover(state: ChatView) {
-    const session = state.chat?.session ?? null;
+  #renderSessionsPopover() {
+    const meta = this.#meta.value;
+    const session = meta.session;
     const activeId = session?.id ?? "";
-    const projects = state.chat?.projects ?? [];
+    const projects = meta.projects;
 
     const hasFilters = this.#sessionProject !== "" || this.#showArchived;
 
     const list =
       hasFilters && AsyncResult.isSuccess(this.#filteredSessions.value)
         ? this.#filteredSessions.value.value
-        : (state.chat?.sessions ?? []);
+        : meta.sessions;
 
-    const options = buildSessionTreeOptions(list, ago);
+    const options = memoSessionTreeOptions(list);
 
     return html`<gw-popover
       class="wide-popover"
@@ -3260,8 +4034,8 @@ export class UpkeepChat extends LitElement {
     </gw-popover>`;
   }
 
-  #renderRenamePopover(state: ChatView) {
-    const session = state.chat?.session ?? null;
+  #renderRenamePopover() {
+    const session = this.#meta.value.session;
 
     return html`<gw-popover
       heading="Rename session"
@@ -3321,8 +4095,8 @@ export class UpkeepChat extends LitElement {
     this.#renamePopover?.close();
   }
 
-  #renderNewSessionPopover(state: ChatView) {
-    const projects = state.chat?.projects ?? [];
+  #renderNewSessionPopover() {
+    const projects = this.#meta.value.projects;
 
     const trackedRepos = AsyncResult.isSuccess(this.#repos.value)
       ? this.#repos.value.value
@@ -3492,8 +4266,11 @@ export class UpkeepChat extends LitElement {
     </gw-popover>`;
   }
 
-  #render(state: ChatView) {
-    const session = state.chat?.session ?? null;
+  #render(transcript: {
+    readonly messages: ReadonlyArray<Api.ChatMessage>;
+    readonly unavailable: string | null;
+  }) {
+    const session = this.#meta.value.session;
     const sendFailed = this.#sending.value;
     const drawerCount = this.#drawerBadgeCount();
 
@@ -3672,19 +4449,19 @@ export class UpkeepChat extends LitElement {
           </header>
 
           ${
-            state.unavailable === null
+            transcript.unavailable === null
               ? nothing
               : html`<div class="unavailable-wrap">
                   <gw-alert tone="warning"
-                    >${state.unavailable}. The chat comes back by itself once
-                    it's running.</gw-alert
+                    >${transcript.unavailable}. The chat comes back by itself
+                    once it's running.</gw-alert
                   >
                 </div>`
           }
 
           <div class="log-frame">
             <div class="log" ${ref(this.#bindLog)} @scroll=${this.#onScroll}>
-              ${this.#renderMessages(state)}
+              ${this.#renderMessages(transcript.messages)}
             </div>
           </div>
 
@@ -3708,18 +4485,23 @@ export class UpkeepChat extends LitElement {
                   ? view(sendFailed, () => html``)
                   : nothing
               }
-              ${this.#renderStatusLane(state)} ${this.#renderComposer(state)}
+              <upkeep-chat-status></upkeep-chat-status>
+              ${this.#renderComposer()}
             </div>
           </div>
         </section>
 
         <aside class="rail-column" aria-label="Upkeep, tasks and Inbox">
-          <upkeep-rail></upkeep-rail>
+          ${
+            this.#isWide && !this.#railCollapsed
+              ? html`<upkeep-rail></upkeep-rail>`
+              : nothing
+          }
         </aside>
       </div>
 
-      ${this.#renderSessionsPopover(state)} ${this.#renderRenamePopover(state)}
-      ${this.#renderNewSessionPopover(state)} ${this.#renderModelPopover(state)}
+      ${this.#renderSessionsPopover()} ${this.#renderRenamePopover()}
+      ${this.#renderNewSessionPopover()} ${this.#renderModelPopover()}
 
       <gw-sheet
         class="rail-drawer"
@@ -3735,7 +4517,7 @@ export class UpkeepChat extends LitElement {
         @open-catch-up=${this.#handleRailOpenCatchUp}
         @open-issues=${this.#handleRailOpenIssues}
       >
-        <upkeep-rail></upkeep-rail>
+        ${this.#isWide ? nothing : html`<upkeep-rail></upkeep-rail>`}
       </gw-sheet>
 
       <gw-sheet
@@ -3909,7 +4691,9 @@ export class UpkeepChat extends LitElement {
   }
 
   override render() {
-    return view(this.#chat.value, (state) => this.#render(state));
+    return view(this.#transcript.value, (transcript) =>
+      this.#render(transcript),
+    );
   }
 }
 
@@ -3918,5 +4702,7 @@ customElements.define("upkeep-chat", UpkeepChat);
 declare global {
   interface HTMLElementTagNameMap {
     "upkeep-chat": UpkeepChat;
+    "upkeep-chat-live": UpkeepChatLive;
+    "upkeep-chat-status": UpkeepChatStatus;
   }
 }

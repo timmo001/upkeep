@@ -14,6 +14,22 @@ export const registry = AtomRegistry.make();
 const fallbackPoll = 60_000;
 
 /**
+ * When each atom was last polled (or mounted), shared across every controller
+ * reading that atom so two views of the same data never poll it twice and a
+ * freshly loaded page doesn't immediately re-poll at the first 5s tick.
+ */
+const lastPolled = new WeakMap<Atom.Atom<unknown>, number>();
+
+export interface AtomControllerOptions {
+  /**
+   * Compare JSON digests on query refreshes to skip redraws when a refetch
+   * returns identical data. Turn off for streaming or derived atoms whose
+   * references already only change when their slice changes.
+   */
+  readonly digest?: boolean;
+}
+
+/**
  * Keeps an atom mounted while its host is connected, and redraws the host
  * whenever the atom changes. `select` runs before each render, so the atom
  * can depend on the host's properties. With `poll`, the atom is refreshed
@@ -26,19 +42,21 @@ export class AtomController<A> implements ReactiveController {
   readonly #host: ReactiveControllerHost;
   readonly #select: () => Atom.Atom<A>;
   readonly #poll: ((value: A) => boolean) | undefined;
+  readonly #useDigest: boolean;
   #atom: Atom.Atom<A> | undefined;
   #unsubscribe: (() => void) | undefined;
   #timer: ReturnType<typeof setInterval> | undefined;
-  #polled = 0;
 
   constructor(
     host: ReactiveControllerHost,
     select: () => Atom.Atom<A>,
     poll?: (value: A) => boolean,
+    options?: AtomControllerOptions,
   ) {
     this.#host = host;
     this.#select = select;
     this.#poll = poll;
+    this.#useDigest = options?.digest ?? true;
     host.addController(this);
   }
 
@@ -62,20 +80,23 @@ export class AtomController<A> implements ReactiveController {
 
     this.#seen = { value };
 
-    const digest =
-      AsyncResult.isAsyncResult(value) && AsyncResult.isSuccess(value)
-        ? JSON.stringify(value.value)
-        : undefined;
+    if (this.#useDigest) {
+      const digest =
+        AsyncResult.isAsyncResult(value) && AsyncResult.isSuccess(value)
+          ? JSON.stringify(value.value)
+          : undefined;
 
-    if (
-      digest !== undefined &&
-      digest === this.#digest &&
-      this.#shown !== undefined
-    ) {
-      return this.#shown.value;
+      if (
+        digest !== undefined &&
+        digest === this.#digest &&
+        this.#shown !== undefined
+      ) {
+        return this.#shown.value;
+      }
+
+      this.#digest = digest;
     }
 
-    this.#digest = digest;
     this.#shown = { value };
 
     return value;
@@ -105,15 +126,16 @@ export class AtomController<A> implements ReactiveController {
         return;
 
       const now = Date.now();
+      const previous = lastPolled.get(atom) ?? 0;
 
       if (
         AsyncResult.getOrElse(registry.get(live), () => false) &&
-        now - this.#polled < fallbackPoll
+        now - previous < fallbackPoll
       )
         return;
 
       if (poll(value)) {
-        this.#polled = now;
+        lastPolled.set(atom, now);
         registry.refresh(atom);
       }
     }, 5000);
@@ -126,6 +148,10 @@ export class AtomController<A> implements ReactiveController {
 
     this.#unsubscribe?.();
     this.#atom = atom;
+
+    if (this.#poll !== undefined && !lastPolled.has(atom))
+      lastPolled.set(atom, Date.now());
+
     this.#seen = undefined;
     this.#shown = undefined;
     this.#digest = undefined;

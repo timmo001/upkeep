@@ -8,6 +8,7 @@
  * Plannotator Inbox (connected Inboxes with Connect/Unlink controls and
  * threads grouped by waiting/unread first).
  */
+import { ContextConsumer } from "@lit/context";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import type { Api } from "@upkeep/api";
@@ -47,12 +48,18 @@ import {
 } from "./summary.ts";
 import { icon, shared, time } from "./ui.ts";
 import {
+  emptyTasks,
+  emptyTaskSessions,
+  inboxPairingsContext,
+  tasksContext,
+  taskSessionsContext,
+  workersContext,
+} from "./contexts.ts";
+import {
   activityHref,
-  agents,
   attention,
   attentionHref,
   inboxLive,
-  inboxPairings,
   inboxThreads,
   jobs,
   jobsHref,
@@ -71,8 +78,6 @@ import {
   sourcesHref,
   status,
   taskHref,
-  tasks,
-  taskSessions,
   threadHref,
   unpairInbox,
   wikiHref,
@@ -556,20 +561,40 @@ export class UpkeepRail extends LitElement {
 
   readonly #jobs = new AtomController(this, () => jobs, always);
 
-  readonly #workers = new AtomController(this, () => agents, always);
+  readonly #workersCtx = new ContextConsumer(this, {
+    context: workersContext,
+    subscribe: true,
+  });
 
-  readonly #openTasks = new AtomController(this, () => tasks(false), always);
+  readonly #tasksCtx = new ContextConsumer(this, {
+    context: tasksContext,
+    subscribe: true,
+  });
 
-  readonly #allTasks = new AtomController(this, () => tasks(true), always);
+  readonly #sessionsCtx = new ContextConsumer(this, {
+    context: taskSessionsContext,
+    subscribe: true,
+  });
 
-  readonly #sessions = new AtomController(this, () => taskSessions, always);
-
-  readonly #pairings = new AtomController(this, () => inboxPairings, always);
+  readonly #pairingsCtx = new ContextConsumer(this, {
+    context: inboxPairingsContext,
+    subscribe: true,
+  });
 
   readonly #pairing = new AtomController(this, () => pairInbox);
 
   // Keeps the Inbox SSE stream live while the rail is mounted
-  readonly #inboxLive = new AtomController(this, () => inboxLive);
+  readonly #inboxLive = new AtomController(this, () => inboxLive, undefined, {
+    digest: false,
+  });
+
+  /** Memoised sorted tasks list, rebuilt only when the task slice or toggle changes. */
+  #sortedTasksCache:
+    | {
+        readonly source: ReadonlyArray<Domain.Task>;
+        readonly sorted: ReadonlyArray<Domain.Task>;
+      }
+    | undefined;
 
   #showDoneTasks = false;
 
@@ -628,11 +653,7 @@ export class UpkeepRail extends LitElement {
       ? this.#queued.value.value
       : [];
 
-    const down = downWorkers(
-      AsyncResult.isSuccess(this.#workers.value)
-        ? this.#workers.value.value
-        : [],
-    );
+    const down = downWorkers(this.#workersCtx.value ?? []);
 
     const waitingQueue = queuedList.filter(
       (run) => !waitsOffline(run, down),
@@ -797,24 +818,19 @@ export class UpkeepRail extends LitElement {
   }
 
   #renderTasks() {
-    const open = AsyncResult.isSuccess(this.#openTasks.value)
-      ? this.#openTasks.value.value
-      : [];
-
-    const all = AsyncResult.isSuccess(this.#allTasks.value)
-      ? this.#allTasks.value.value
-      : open;
-
+    const { open, all } = this.#tasksCtx.value ?? emptyTasks;
     const doneCount = Math.max(0, all.length - open.length);
+    const sessions = this.#sessionsCtx.value ?? emptyTaskSessions;
+    const source = this.#showDoneTasks ? all : open;
 
-    const sessions = new Map(
-      (AsyncResult.isSuccess(this.#sessions.value)
-        ? this.#sessions.value.value
-        : []
-      ).map((each) => [each.id, each]),
-    );
+    if (this.#sortedTasksCache?.source !== source) {
+      this.#sortedTasksCache = {
+        source,
+        sorted: source.toSorted(byTaskState),
+      };
+    }
 
-    const shown = (this.#showDoneTasks ? all : open).toSorted(byTaskState);
+    const shown = this.#sortedTasksCache.sorted;
 
     return html`<section class="block" aria-label="Tasks and workers">
       <div class="block-head">
@@ -936,11 +952,7 @@ export class UpkeepRail extends LitElement {
   }
 
   #renderInbox() {
-    const pairingsResult = this.#pairings.value;
-
-    const pairings = AsyncResult.isSuccess(pairingsResult)
-      ? pairingsResult.value
-      : [];
+    const pairings = this.#pairingsCtx.value ?? [];
 
     const pairError = AsyncResult.isFailure(this.#pairing.value)
       ? Option.match(AsyncResult.error(this.#pairing.value), {

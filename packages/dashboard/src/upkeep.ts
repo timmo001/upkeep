@@ -25,7 +25,17 @@ import {
   HttpClientRequest,
 } from "effect/http";
 import { HttpApiMiddleware } from "effect/http-api";
-import { Atom, AtomHttpApi, Reactivity } from "effect/reactivity";
+import { AsyncResult, Atom, AtomHttpApi, Reactivity } from "effect/reactivity";
+import {
+  activeToolOf,
+  type ChatLivePart,
+  livePartToChatPart,
+  mergeChat,
+  promotePartsToMessages,
+  upsertReasoning,
+  upsertText,
+  upsertTool,
+} from "./chat-merge.ts";
 import { runHref } from "./hrefs.ts";
 import { update, versioned } from "./update.ts";
 
@@ -725,31 +735,7 @@ export const removeTask = UpkeepApi.runtime.fn((id: string) =>
   ),
 );
 
-/** A part still streaming in the current assistant turn before the authoritative reload. */
-export type ChatLivePart =
-  | {
-      readonly kind: "text";
-      readonly key: string;
-      readonly text: string;
-    }
-  | {
-      readonly kind: "reasoning";
-      readonly key: string;
-      readonly text: string;
-      readonly startedAt: number;
-    }
-  | {
-      readonly kind: "tool";
-      readonly id: string;
-      readonly name: string;
-      readonly status: Api.ChatToolStatus;
-      readonly summary: string | null;
-      readonly input?: string;
-      readonly output?: string;
-      readonly error?: string;
-      readonly startedAt: number;
-      readonly completedAt?: number;
-    };
+export type { ChatLivePart };
 
 /** The chat with the general agent as the page shows it. */
 export interface ChatView {
@@ -770,10 +756,65 @@ export interface ChatView {
 type ChatLoadError =
   Api.Unauthorized | HttpClientError.HttpClientError | Schema.SchemaError;
 
+/** Client-side per-session cache so switching sessions shows the cached view at once. */
+const chatCache = new Map<string, ChatView>();
+
+const saveChatCache = (sessionId: string, view: ChatView) => {
+  chatCache.set(sessionId, view);
+
+  const resolved = view.chat?.session?.id;
+
+  if (resolved !== undefined && resolved !== sessionId)
+    chatCache.set(resolved, view);
+};
+
+interface LocalUserMessage {
+  readonly session?: string;
+  readonly text: string;
+  readonly files: ReadonlyArray<Api.ChatAttachment>;
+  readonly at: number;
+}
+
+const localSentListeners = new Set<(sent: LocalUserMessage) => void>();
+
+const notifyLocalSent = (sent: LocalUserMessage) => {
+  for (const listener of localSentListeners) listener(sent);
+};
+
+/** Schedule a flush on the next animation frame (or 16ms timer when hidden). */
+const scheduleFrame = (fn: () => void): (() => void) => {
+  if (document.visibilityState === "visible") {
+    const id = window.requestAnimationFrame(fn);
+
+    return () => window.cancelAnimationFrame(id);
+  }
+
+  const id = window.setTimeout(fn, 16);
+
+  return () => window.clearTimeout(id);
+};
+
+const withChatMessages = (
+  current: Api.Chat,
+  messages: ReadonlyArray<Api.ChatMessage>,
+  working = current.working,
+): Api.Chat => ({
+  session: current.session,
+  working,
+  messages,
+  sessions: current.sessions,
+  projects: current.projects,
+});
+
 /**
  * One session's chat view, keyed by session ID (empty string = default
- * coordinator session), kept up as it happens: text, reasoning and tool parts
- * stream live, and any mutation invalidating `chatKey` reloads immediately.
+ * coordinator session), kept up incrementally:
+ * - Switching sessions serves the cached view at once and refreshes in the background.
+ * - Text, reasoning and tool deltas are batched per animation frame.
+ * - Ending a part or finishing a turn promotes streamed parts into the
+ *   transcript locally with zero `chat.get` reload.
+ * - Full reloads run only on initial load, reconnect or explicit mutations,
+ *   coalesced and merged to preserve object identity for unchanged turns.
  */
 export const chat = Atom.family((sessionId: string) =>
   UpkeepApi.runtime.atom(
@@ -785,16 +826,22 @@ export const chat = Atom.family((sessionId: string) =>
 
           const load = (before: ChatView | null) =>
             client.chat.get({ query }).pipe(
-              Effect.map((read): ChatView => ({
-                chat: read,
-                unavailable: null,
-                liveParts: before?.liveParts ?? [],
-                working: read.working,
-                workingSince: read.working
-                  ? (before?.workingSince ?? Date.now())
-                  : null,
-                activeTool: read.working ? (before?.activeTool ?? null) : null,
-              })),
+              Effect.map((read): ChatView => {
+                const merged = mergeChat(before?.chat ?? null, read);
+
+                return {
+                  chat: merged,
+                  unavailable: null,
+                  liveParts: before?.liveParts ?? [],
+                  working: read.working,
+                  workingSince: read.working
+                    ? (before?.workingSince ?? Date.now())
+                    : null,
+                  activeTool: read.working
+                    ? (before?.activeTool ?? null)
+                    : null,
+                };
+              }),
               Effect.catchTag("ChatUnavailable", (error) =>
                 Effect.succeed<ChatView>({
                   chat: null,
@@ -809,219 +856,364 @@ export const chat = Atom.family((sessionId: string) =>
 
           // Connected before the first read, so nothing said between is missed
           const events = yield* client.chat.events({ query });
-          const first = yield* load(null);
+          const cached = chatCache.get(sessionId) ?? null;
 
-          // Local mutations (rename, archive, model switch, new session) trigger an immediate reload
-          const refreshes = Stream.callback<Api.ChatEvent>((queue) =>
-            Effect.acquireRelease(
-              Effect.sync(() =>
-                reactivity.registerUnsafe(chatKey, () => {
-                  Queue.offerUnsafe(queue, Api.ChatChanged.make({}));
-                }),
-              ),
-              (cancel) => Effect.sync(cancel),
-            ),
-          );
+          return Stream.callback<ChatView, ChatLoadError>((queue) =>
+            Effect.gen(function* () {
+              let view: ChatView =
+                cached ??
+                ({
+                  chat: null,
+                  unavailable: null,
+                  liveParts: [],
+                  working: false,
+                  workingSince: null,
+                  activeTool: null,
+                } satisfies ChatView);
 
-          const upsertText = (
-            parts: ReadonlyArray<ChatLivePart>,
-            key: string,
-            delta: string,
-          ): ReadonlyArray<ChatLivePart> => {
-            const found = parts.some(
-              (part) => part.kind === "text" && part.key === key,
-            );
+              const emit = (next: ChatView) => {
+                view = next;
+                saveChatCache(sessionId, next);
+                Queue.offerUnsafe(queue, next);
+              };
 
-            return found
-              ? parts.map((part) =>
-                  part.kind === "text" && part.key === key
-                    ? { ...part, text: part.text + delta }
-                    : part,
+              // Show cached session immediately on switch before background refresh finishes
+              if (cached !== null) emit(cached);
+
+              const initial = yield* load(cached);
+
+              emit(initial);
+
+              // Buffered streaming events flushed at most once per animation frame
+              let pendingTexts = new Map<string, string>();
+              let pendingReasonings = new Map<string, string>();
+              let pendingTools: Array<typeof Api.ChatToolUpdate.Type> = [];
+              let cancelFrame: (() => void) | null = null;
+
+              const flushStreaming = () => {
+                if (cancelFrame !== null) {
+                  cancelFrame();
+                  cancelFrame = null;
+                }
+
+                if (
+                  pendingTexts.size === 0 &&
+                  pendingReasonings.size === 0 &&
+                  pendingTools.length === 0
                 )
-              : [...parts, { kind: "text", key, text: delta }];
-          };
+                  return;
 
-          const upsertReasoning = (
-            parts: ReadonlyArray<ChatLivePart>,
-            key: string,
-            delta: string,
-          ): ReadonlyArray<ChatLivePart> => {
-            const found = parts.some(
-              (part) => part.kind === "reasoning" && part.key === key,
-            );
+                let parts = view.liveParts;
 
-            return found
-              ? parts.map((part) =>
-                  part.kind === "reasoning" && part.key === key
-                    ? { ...part, text: part.text + delta }
-                    : part,
-                )
-              : [
-                  ...parts,
-                  {
-                    kind: "reasoning",
-                    key,
-                    text: delta,
-                    startedAt: Date.now(),
-                  },
-                ];
-          };
+                for (const [key, delta] of pendingTexts)
+                  parts = upsertText(parts, key, delta);
 
-          const upsertTool = (
-            parts: ReadonlyArray<ChatLivePart>,
-            update: typeof Api.ChatToolUpdate.Type,
-          ): ReadonlyArray<ChatLivePart> => {
-            const existing = parts.find(
-              (part) => part.kind === "tool" && part.id === update.id,
-            );
+                for (const [key, delta] of pendingReasonings)
+                  parts = upsertReasoning(parts, key, delta);
 
-            const finished =
-              update.status === "completed" || update.status === "error";
+                for (const update of pendingTools)
+                  parts = upsertTool(parts, update);
 
-            if (existing?.kind === "tool") {
-              const nextInput = update.input ?? existing.input;
-              const nextOutput = update.output ?? existing.output;
-              const nextError = update.error ?? existing.error;
+                pendingTexts = new Map();
+                pendingReasonings = new Map();
+                pendingTools = [];
 
-              const nextCompleted = finished ? update.at : existing.completedAt;
+                emit({
+                  ...view,
+                  working: true,
+                  workingSince: view.workingSince ?? Date.now(),
+                  liveParts: parts,
+                  activeTool: activeToolOf(parts),
+                });
+              };
 
-              return parts.map((part) =>
-                part.kind === "tool" && part.id === update.id
-                  ? {
-                      kind: "tool",
-                      id: part.id,
-                      name: update.name ?? part.name,
-                      status: update.status,
-                      summary:
-                        update.summary !== undefined
-                          ? update.summary
-                          : part.summary,
-                      ...(nextInput !== undefined && { input: nextInput }),
-                      ...(nextOutput !== undefined && { output: nextOutput }),
-                      ...(nextError !== undefined && { error: nextError }),
-                      startedAt: part.startedAt,
-                      ...(nextCompleted !== undefined && {
-                        completedAt: nextCompleted,
-                      }),
-                    }
-                  : part,
+              const queueFrame = () => {
+                if (cancelFrame !== null) return;
+
+                cancelFrame = scheduleFrame(() => {
+                  cancelFrame = null;
+                  flushStreaming();
+                });
+              };
+
+              // Coalesced full reload (only on reconnect, inbox delivery, or local mutations)
+              let reloading = false;
+              let reloadAgain = false;
+              const reloadQueue = yield* Queue.unbounded<void>();
+
+              const requestReload = () => {
+                if (reloading) {
+                  reloadAgain = true;
+
+                  return;
+                }
+
+                reloading = true;
+                Queue.offerUnsafe(reloadQueue, undefined);
+              };
+
+              yield* Effect.forkScoped(
+                Effect.forever(
+                  Queue.take(reloadQueue).pipe(
+                    Effect.andThen(
+                      Effect.suspend(() => load(view)).pipe(
+                        Effect.tap((read) => Effect.sync(() => emit(read))),
+                        Effect.catch((error) => Queue.fail(queue, error)),
+                        Effect.ensuring(
+                          Effect.sync(() => {
+                            reloading = false;
+
+                            if (reloadAgain) {
+                              reloadAgain = false;
+                              requestReload();
+                            }
+                          }),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               );
-            }
 
-            return [
-              ...parts,
-              {
-                kind: "tool",
-                id: update.id,
-                name: update.name ?? "tool",
-                status: update.status,
-                summary: update.summary ?? null,
-                ...(update.input !== undefined && { input: update.input }),
-                ...(update.output !== undefined && { output: update.output }),
-                ...(update.error !== undefined && { error: update.error }),
-                startedAt: update.at,
-                ...(finished && { completedAt: update.at }),
-              },
-            ];
-          };
+              // Skip the immediate `server.connected` frame right after initial load
+              let seenFirstConnect = false;
 
-          return Stream.merge(events, refreshes).pipe(
-            Stream.scanEffect(
-              () => first,
-              (view, event): Effect.Effect<ChatView, ChatLoadError> =>
+              const onEvent = (event: Api.ChatEvent) => {
                 Match.value(event).pipe(
                   Match.tagsExhaustive({
-                    Delta: ({ message, part, text }) =>
-                      Effect.succeed<ChatView>({
-                        ...view,
-                        working: true,
-                        workingSince: view.workingSince ?? Date.now(),
-                        liveParts: upsertText(
-                          view.liveParts,
-                          `${message}:text:${part}`,
-                          text,
-                        ),
-                      }),
-                    Ended: ({ message, part }) => {
+                    Delta: ({ message, part, text }) => {
                       const key = `${message}:text:${part}`;
 
-                      return load(view).pipe(
-                        Effect.map((read): ChatView => ({
-                          ...read,
-                          working: true,
-                          liveParts: read.liveParts.filter(
-                            (each) =>
-                              !(each.kind === "text" && each.key === key),
-                          ),
-                        })),
+                      pendingTexts.set(
+                        key,
+                        (pendingTexts.get(key) ?? "") + text,
                       );
+                      queueFrame();
                     },
-                    ReasoningDelta: ({ message, part, text }) =>
-                      Effect.succeed<ChatView>({
-                        ...view,
-                        working: true,
-                        workingSince: view.workingSince ?? Date.now(),
-                        liveParts: upsertReasoning(
-                          view.liveParts,
-                          `${message}:reasoning:${part}`,
-                          text,
-                        ),
-                      }),
-                    ReasoningEnded: ({ message, part }) => {
+                    ReasoningDelta: ({ message, part, text }) => {
                       const key = `${message}:reasoning:${part}`;
 
-                      return load(view).pipe(
-                        Effect.map((read): ChatView => ({
-                          ...read,
-                          working: true,
-                          liveParts: read.liveParts.filter(
-                            (each) =>
-                              !(each.kind === "reasoning" && each.key === key),
-                          ),
-                        })),
+                      pendingReasonings.set(
+                        key,
+                        (pendingReasonings.get(key) ?? "") + text,
                       );
+                      queueFrame();
                     },
                     ToolUpdate: (update) => {
-                      const nextParts = upsertTool(view.liveParts, update);
+                      pendingTools.push(update);
+                      queueFrame();
+                    },
+                    Ended: ({ message, part }) => {
+                      flushStreaming();
 
-                      const runningTool = nextParts.findLast(
-                        (each) =>
-                          each.kind === "tool" &&
-                          (each.status === "streaming" ||
-                            each.status === "running"),
+                      const key = `${message}:text:${part}`;
+
+                      const finished = view.liveParts.find(
+                        (each) => each.kind === "text" && each.key === key,
                       );
 
-                      return Effect.succeed<ChatView>({
+                      const remaining = view.liveParts.filter(
+                        (each) => !(each.kind === "text" && each.key === key),
+                      );
+
+                      const now = Date.now();
+
+                      const promoted =
+                        finished === undefined
+                          ? null
+                          : livePartToChatPart(finished, now);
+
+                      const nextChat =
+                        view.chat !== null && promoted !== null
+                          ? withChatMessages(
+                              view.chat,
+                              promotePartsToMessages(
+                                view.chat.messages,
+                                [promoted],
+                                message,
+                                now,
+                              ),
+                            )
+                          : view.chat;
+
+                      emit({
                         ...view,
+                        chat: nextChat,
                         working: true,
-                        workingSince: view.workingSince ?? Date.now(),
-                        liveParts: nextParts,
-                        activeTool:
-                          runningTool?.kind === "tool"
-                            ? runningTool.name
-                            : null,
+                        liveParts: remaining,
+                        activeTool: activeToolOf(remaining),
                       });
                     },
-                    Working: ({ working }) =>
-                      working
-                        ? Effect.succeed<ChatView>({
+                    ReasoningEnded: ({ message, part }) => {
+                      flushStreaming();
+
+                      const key = `${message}:reasoning:${part}`;
+
+                      const finished = view.liveParts.find(
+                        (each) => each.kind === "reasoning" && each.key === key,
+                      );
+
+                      const remaining = view.liveParts.filter(
+                        (each) =>
+                          !(each.kind === "reasoning" && each.key === key),
+                      );
+
+                      const now = Date.now();
+
+                      const promoted =
+                        finished === undefined
+                          ? null
+                          : livePartToChatPart(finished, now);
+
+                      const nextChat =
+                        view.chat !== null && promoted !== null
+                          ? withChatMessages(
+                              view.chat,
+                              promotePartsToMessages(
+                                view.chat.messages,
+                                [promoted],
+                                message,
+                                now,
+                              ),
+                            )
+                          : view.chat;
+
+                      emit({
+                        ...view,
+                        chat: nextChat,
+                        working: true,
+                        liveParts: remaining,
+                        activeTool: activeToolOf(remaining),
+                      });
+                    },
+                    Working: ({ working }) => {
+                      if (working) {
+                        if (!view.working) {
+                          emit({
                             ...view,
                             working: true,
                             workingSince: view.workingSince ?? Date.now(),
-                          })
-                        : load(view).pipe(
-                            Effect.map((read): ChatView => ({
-                              ...read,
-                              working: false,
-                              workingSince: null,
-                              liveParts: [],
-                              activeTool: null,
-                            })),
-                          ),
-                    Changed: () => load(view),
+                          });
+                        }
+
+                        return;
+                      }
+
+                      flushStreaming();
+
+                      const now = Date.now();
+
+                      const promoted = view.liveParts
+                        .map((part) => livePartToChatPart(part, now))
+                        .filter((part) => part !== null);
+
+                      const nextChat =
+                        view.chat !== null && promoted.length > 0
+                          ? withChatMessages(
+                              view.chat,
+                              promotePartsToMessages(
+                                view.chat.messages,
+                                promoted,
+                                `live-${now}`,
+                                now,
+                              ),
+                              false,
+                            )
+                          : view.chat !== null
+                            ? withChatMessages(
+                                view.chat,
+                                view.chat.messages,
+                                false,
+                              )
+                            : null;
+
+                      emit({
+                        ...view,
+                        chat: nextChat,
+                        working: false,
+                        workingSince: null,
+                        liveParts: [],
+                        activeTool: null,
+                      });
+                    },
+                    Changed: () => {
+                      if (!seenFirstConnect) {
+                        seenFirstConnect = true;
+
+                        return;
+                      }
+
+                      requestReload();
+                    },
                   }),
+                );
+              };
+
+              // Local mutations (rename, archive, model switch, new session) trigger a coalesced reload
+              const cancelReactivity = reactivity.registerUnsafe(chatKey, () => {
+                seenFirstConnect = true;
+                requestReload();
+              });
+
+              // Optimistic local append when this tab sends a message
+              const onLocalSent = (sent: LocalUserMessage) => {
+                const target = view.chat?.session?.id ?? sessionId;
+
+                if (
+                  sent.session !== undefined &&
+                  target !== "" &&
+                  sent.session !== target
+                )
+                  return;
+
+                if (view.chat === null) return;
+
+                const userMsg: Api.ChatMessage = {
+                  id: `local-user-${sent.at}`,
+                  role: "user",
+                  time: sent.at,
+                  parts:
+                    sent.text === ""
+                      ? []
+                      : [
+                          {
+                            kind: "text",
+                            id: `local-user-${sent.at}:0`,
+                            text: sent.text,
+                          },
+                        ],
+                  ...(sent.files.length > 0 && { files: sent.files }),
+                };
+
+                emit({
+                  ...view,
+                  chat: withChatMessages(view.chat, [
+                    ...view.chat.messages,
+                    userMsg,
+                  ]),
+                });
+              };
+
+              localSentListeners.add(onLocalSent);
+
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  cancelReactivity();
+                  localSentListeners.delete(onLocalSent);
+                  cancelFrame?.();
+                  cancelFrame = null;
+                }),
+              );
+
+              yield* Effect.forkScoped(
+                Stream.runForEach(events, (event) =>
+                  Effect.sync(() => onEvent(event)),
+                ).pipe(
+                  Effect.andThen(Queue.end(queue)),
+                  Effect.catch(() => Queue.end(queue)),
                 ),
-            ),
+              );
+            }),
           );
         }),
       ),
@@ -1039,6 +1231,118 @@ export const chat = Atom.family((sessionId: string) =>
     ),
   ),
 );
+
+/** Memoised transcript slice: only changes when messages or availability change, never on a streamed token. */
+export const chatTranscript = Atom.family((sessionId: string) => {
+  let prevMessages: ReadonlyArray<Api.ChatMessage> | undefined;
+  let prevUnavailable: string | null | undefined;
+
+  let prevSlice:
+    | {
+        readonly messages: ReadonlyArray<Api.ChatMessage>;
+        readonly unavailable: string | null;
+      }
+    | undefined;
+
+  return Atom.mapResult(chat(sessionId), (view) => {
+    const messages = view.chat?.messages ?? [];
+
+    if (
+      prevSlice !== undefined &&
+      prevMessages === messages &&
+      prevUnavailable === view.unavailable
+    )
+      return prevSlice;
+
+    prevMessages = messages;
+    prevUnavailable = view.unavailable;
+    prevSlice = { messages, unavailable: view.unavailable };
+
+    return prevSlice;
+  });
+});
+
+/** Live streaming parts slice: changes per animation frame while streaming, subscribed only by the live area. */
+export const chatLive = Atom.family((sessionId: string) => {
+  const empty: ReadonlyArray<ChatLivePart> = [];
+
+  return Atom.map(chat(sessionId), (result) =>
+    AsyncResult.isSuccess(result) ? result.value.liveParts : empty,
+  );
+});
+
+/** Working status slice: changes only when working, activeTool, or streamingText flips. */
+export const chatStatus = Atom.family((sessionId: string) => {
+  let prev:
+    | {
+        readonly working: boolean;
+        readonly workingSince: number | null;
+        readonly activeTool: string | null;
+        readonly streamingText: boolean;
+      }
+    | undefined;
+
+  return Atom.map(chat(sessionId), (result) => {
+    const view = AsyncResult.isSuccess(result) ? result.value : null;
+    const working = view?.working ?? false;
+    const workingSince = view?.workingSince ?? null;
+    const activeTool = view?.activeTool ?? null;
+
+    const streamingText =
+      view?.liveParts.some(
+        (part) => part.kind === "text" && part.text.trim() !== "",
+      ) ?? false;
+
+    if (
+      prev !== undefined &&
+      prev.working === working &&
+      prev.workingSince === workingSince &&
+      prev.activeTool === activeTool &&
+      prev.streamingText === streamingText
+    )
+      return prev;
+
+    prev = { working, workingSince, activeTool, streamingText };
+
+    return prev;
+  });
+});
+
+/** Session metadata slice: active session, session list and projects, never waking on streamed tokens. */
+export const chatMeta = Atom.family((sessionId: string) => {
+  const emptySessions: ReadonlyArray<Api.ChatSessionSummary> = [];
+  const emptyProjects: ReadonlyArray<Api.ChatProject> = [];
+
+  let prev:
+    | {
+        readonly session: Api.Chat["session"];
+        readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+        readonly projects: ReadonlyArray<Api.ChatProject>;
+        readonly unavailable: string | null;
+      }
+    | undefined;
+
+  return Atom.map(chat(sessionId), (result) => {
+    const view = AsyncResult.isSuccess(result) ? result.value : null;
+    const session = view?.chat?.session ?? null;
+    const sessions = view?.chat?.sessions ?? emptySessions;
+    const projects = view?.chat?.projects ?? emptyProjects;
+    const unavailable = view?.unavailable ?? null;
+
+    if (
+      prev !== undefined &&
+      prev.session === session &&
+      prev.sessions === sessions &&
+      prev.projects === projects &&
+      prev.unavailable === unavailable
+    )
+      return prev;
+
+    prev = { session, sessions, projects, unavailable };
+
+    return prev;
+  });
+});
 
 /** Available chat models and their variants from OpenCode's service. */
 export const chatModels = UpkeepApi.query("chat", "models", {});
@@ -1093,7 +1397,32 @@ export const archiveChatSession = UpkeepApi.runtime.fn((id: string) =>
 
 /** Send a message (with optional session, files and delivery). */
 export const sendChat = UpkeepApi.runtime.fn((payload: Api.ChatSendInput) =>
-  UpkeepApi.use((client) => client.chat.send({ payload })).pipe(asDefects),
+  UpkeepApi.use((client) => client.chat.send({ payload })).pipe(
+    asDefects,
+    Effect.tap(() =>
+      Effect.sync(() => {
+        const files: ReadonlyArray<Api.ChatAttachment> = (
+          payload.files ?? []
+        ).map((file) => {
+          const mime =
+            /^data:([^;,]+)/.exec(file.uri)?.[1] ?? "application/octet-stream";
+
+          return {
+            mime,
+            ...(file.name !== undefined && { name: file.name }),
+            ...(file.uri.startsWith("data:") && { dataUrl: file.uri }),
+          };
+        });
+
+        notifyLocalSent({
+          ...(payload.session !== undefined && { session: payload.session }),
+          text: payload.text,
+          files,
+          at: Date.now(),
+        });
+      }),
+    ),
+  ),
 );
 
 /** Switch the model and optional variant used by a session. */

@@ -6,6 +6,7 @@
  * Copy on hover, finished workers folded under a count), and its linked
  * Inbox threads, Herdr panes, GitHub issues/pull requests and Upkeep runs.
  */
+import { ContextConsumer } from "@lit/context";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { type Api, Domain } from "@upkeep/api";
@@ -38,20 +39,22 @@ import {
   repoLink,
   shared,
   time,
-  trackedOf,
   view,
 } from "./ui.ts";
 import {
-  agents,
+  emptyTaskSessions,
+  inboxPairingsContext,
+  reposContext,
+  taskSessionsContext,
+  workersContext,
+} from "./contexts.ts";
+import {
   editTask,
   here,
-  inboxPairings,
   openSession,
   removeTask,
-  repos,
   runHref,
   task,
-  taskSessions,
   threadHref,
 } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-badge.ts";
@@ -476,17 +479,36 @@ export class UpkeepTask extends LitElement {
 
   readonly #task = new AtomController(this, () => task(this.taskId), always);
 
-  readonly #sessions = new AtomController(this, () => taskSessions, always);
+  readonly #sessionsCtx = new ContextConsumer(this, {
+    context: taskSessionsContext,
+    subscribe: true,
+  });
 
-  readonly #workers = new AtomController(this, () => agents, always);
+  readonly #workersCtx = new ContextConsumer(this, {
+    context: workersContext,
+    subscribe: true,
+  });
 
   readonly #here = new AtomController(this, () => here, always);
 
   readonly #tracker = new ActionTracker(this);
 
-  readonly #pairings = new AtomController(this, () => inboxPairings, always);
+  readonly #pairingsCtx = new ContextConsumer(this, {
+    context: inboxPairingsContext,
+    subscribe: true,
+  });
 
-  readonly #repos = new AtomController(this, () => repos, always);
+  readonly #reposCtx = new ContextConsumer(this, {
+    context: reposContext,
+    subscribe: true,
+  });
+
+  #trackedCache:
+    | {
+        readonly repos: ReadonlyArray<Domain.TrackedRepo>;
+        readonly set: ReadonlySet<string>;
+      }
+    | undefined;
 
   #deleting: GwPopover | undefined;
 
@@ -496,13 +518,26 @@ export class UpkeepTask extends LitElement {
 
   override connectedCallback() {
     super.connectedCallback();
-    // Tick elapsed durations once per second while any worker is running
+    // Tick elapsed durations once per second only while this task sheet has a running worker
     this.#ticker = window.setInterval(() => {
-      const list = AsyncResult.isSuccess(this.#sessions.value)
-        ? this.#sessions.value.value
-        : [];
+      if (this.taskId === "") return;
 
-      if (list.some((each) => each.state === "running")) this.requestUpdate();
+      const current = AsyncResult.isSuccess(this.#task.value)
+        ? this.#task.value.value
+        : null;
+
+      if (current === null) return;
+
+      const sessions = this.#sessionsCtx.value ?? emptyTaskSessions;
+
+      if (
+        current.links.some(
+          (link) =>
+            link.kind === "session" &&
+            sessions.get(link.ref)?.state === "running",
+        )
+      )
+        this.requestUpdate();
     }, 1000);
   }
 
@@ -515,12 +550,17 @@ export class UpkeepTask extends LitElement {
     }
   }
 
-  #sessionMap(): ReadonlyMap<string, Api.TaskSession> {
-    const list = AsyncResult.isSuccess(this.#sessions.value)
-      ? this.#sessions.value.value
-      : [];
+  #trackedSet(): ReadonlySet<string> {
+    const list = this.#reposCtx.value ?? [];
 
-    return new Map(list.map((each) => [each.id, each]));
+    if (this.#trackedCache?.repos !== list) {
+      this.#trackedCache = {
+        repos: list,
+        set: new Set(list.map((each) => each.repo.toLowerCase())),
+      };
+    }
+
+    return this.#trackedCache.set;
   }
 
   #focus(key: string, target: FocusTarget) {
@@ -656,7 +696,7 @@ export class UpkeepTask extends LitElement {
   #workersSection(item: Domain.Task, sessions: ReadonlyArray<Domain.TaskLink>) {
     if (sessions.length === 0) return nothing;
 
-    const map = this.#sessionMap();
+    const map = this.#sessionsCtx.value ?? emptyTaskSessions;
 
     const entries = sessions.map((link) => ({
       link,
@@ -739,15 +779,9 @@ export class UpkeepTask extends LitElement {
   }
 
   #render(item: Domain.Task) {
-    const workers = AsyncResult.isSuccess(this.#workers.value)
-      ? this.#workers.value.value
-      : [];
-
-    const pairings = AsyncResult.isSuccess(this.#pairings.value)
-      ? this.#pairings.value.value
-      : [];
-
-    const tracked = trackedOf(this.#repos.value);
+    const workers = this.#workersCtx.value ?? [];
+    const pairings = this.#pairingsCtx.value ?? [];
+    const tracked = this.#trackedSet();
 
     const byKind = (kind: Domain.TaskLinkKind) =>
       item.links.filter((link) => link.kind === kind);
