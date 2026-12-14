@@ -1,6 +1,7 @@
 /**
  * Tells you when something new needs you: once a minute the worker reads
- * Upkeep's status, the Attention page and coordinator tasks, and runs its
+ * Upkeep's status, the Attention page, coordinator tasks and the Inbox
+ * threads waiting on you, and runs its
  * `notify` command for each item it hasn't seen, pointing at the item's
  * dashboard page. Nothing is said for green runs, and the first read after a
  * start only records what's there, so a restart doesn't repeat old
@@ -8,7 +9,7 @@
  * instead, with a button for each setting and Remove, which stays until you
  * answer it here or elsewhere.
  */
-import { Client, Domain } from "@upkeep/api";
+import { Client, type Api, Domain } from "@upkeep/api";
 import { Clock, Config, Effect, FiberMap, Option, Ref, Schema } from "effect";
 import { reason } from "./Failure";
 import { run } from "./jobs/bump";
@@ -92,6 +93,19 @@ export const fromTasks = (
       },
     ];
   });
+
+/**
+ * Inbox threads waiting on you, to tell. A new message in a waiting thread is
+ * told again, as it's a new thing to answer.
+ */
+export const fromInbox = (
+  waiting: ReadonlyArray<Api.InboxWaiting>,
+): ReadonlyArray<Told> =>
+  waiting.map((thread) => ({
+    key: `inbox:${thread.pairing}:${thread.thread}:${thread.lastAt}`,
+    title: `Inbox needs you: ${thread.subject}`,
+    path: `threads/${encodeURIComponent(thread.thread)}`,
+  }));
 
 /** The items in `now` that weren't in `before`. */
 export const fresh = (before: ReadonlySet<string>, now: ReadonlyArray<Told>) =>
@@ -323,6 +337,10 @@ export const make = Effect.gen(function* () {
     Option.none(),
   );
 
+  const inboxSeen = yield* Ref.make<Option.Option<ReadonlySet<string>>>(
+    Option.none(),
+  );
+
   /** What's new since the last read of one source, recording what's there. */
   const since = Effect.fnUntraced(function* (
     seen: Ref.Ref<Option.Option<ReadonlySet<string>>>,
@@ -388,6 +406,25 @@ export const make = Effect.gen(function* () {
     ),
   );
 
+  // A server older than the Inbox's waiting threads leaves this quiet without
+  // stopping the other notifications
+  const fromInboxNow = client.work.inboxWaiting().pipe(
+    Effect.flatMap((waiting) => {
+      const told = fromInbox(waiting);
+
+      return since(
+        inboxSeen,
+        told.map((item) => item.key),
+        told,
+      );
+    }),
+    Effect.catchCause((cause) =>
+      Effect.logDebug("Couldn't check the Inbox's waiting threads", cause).pipe(
+        Effect.as([]),
+      ),
+    ),
+  );
+
   return Effect.gen(function* () {
     const settings = yield* Settings.load();
 
@@ -402,6 +439,7 @@ export const make = Effect.gen(function* () {
       ...(yield* fromStatusNow),
       ...(yield* fromAttentionNow),
       ...(yield* fromTasksNow),
+      ...(yield* fromInboxNow),
       ...(yield* shepherdNow(notify, dashboard)),
     ];
 

@@ -1571,6 +1571,20 @@ export class AttentionGroup extends HttpApiGroup.make("attention")
     }),
   ) {}
 
+/** A thread in a connected Inbox that waits on you, for a worker to tell you about. */
+export const InboxWaiting = Schema.Struct({
+  /** The pairing it's in. */
+  pairing: Schema.String,
+  thread: Schema.String,
+  subject: Schema.String,
+  project: Schema.NullOr(Schema.String),
+  preview: Schema.NullOr(Schema.String),
+  /** When its last message came, in milliseconds. */
+  lastAt: Schema.Number,
+});
+
+export interface InboxWaiting extends Schema.Schema.Type<typeof InboxWaiting> {}
+
 export class WorkGroup extends HttpApiGroup.make("work")
   .add(
     /**
@@ -1727,6 +1741,14 @@ export class WorkGroup extends HttpApiGroup.make("work")
     /** The coordinator's open tasks, so the worker can watch their sessions and panes. */
     HttpApiEndpoint.get("tasks", "/tasks", {
       success: Schema.Array(Task),
+    }),
+    /**
+     * The threads in every connected Inbox that wait on you, so a worker can
+     * tell you without the Inbox's own window being open. An Inbox that can't
+     * be reached is left out.
+     */
+    HttpApiEndpoint.get("inboxWaiting", "/inbox/waiting", {
+      success: Schema.Array(InboxWaiting),
     }),
     /** The notes agents read now: every one not past its expiry. */
     HttpApiEndpoint.get("notes", "/notes", {

@@ -6,10 +6,29 @@ import {
   fillAsk,
   fresh,
   fromAttention,
+  fromInbox,
   fromStatus,
   fromTasks,
   shepherdActions,
 } from "./Notify";
+
+test("an Inbox thread waiting on you links to its thread page and repeats on a new message", () => {
+  const thread = {
+    pairing: "ibx_1",
+    thread: "msg 1",
+    subject: "Pick one",
+    project: null,
+    preview: null,
+    lastAt: 5,
+  };
+
+  const [first] = fromInbox([thread]);
+  const [later] = fromInbox([{ ...thread, lastAt: 6 }]);
+
+  expect(first?.title).toBe("Inbox needs you: Pick one");
+  expect(first?.path).toBe("threads/msg%201");
+  expect(first?.key).not.toBe(later?.key);
+});
 
 test("a question's {actions} becomes the action arguments for each button", () => {
   expect(

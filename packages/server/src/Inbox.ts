@@ -192,6 +192,8 @@ export class Inbox extends Context.Service<
     ) => Effect.Effect<Schema.Json, Api.InboxUnavailable | Api.InboxRefused>;
     /** Changes in the connected Inboxes, from when it's read until it's interrupted. */
     readonly events: Stream.Stream<Api.InboxChange>;
+    /** Threads waiting on you across the connected Inboxes that answer. */
+    readonly waiting: Effect.Effect<ReadonlyArray<Api.InboxWaiting>>;
   }
 >()("@upkeep/server/Inbox") {
   static readonly layer = Layer.effect(
@@ -824,6 +826,35 @@ export class Inbox extends Context.Service<
         Stream.concat(Stream.fromPubSub(changes)),
       );
 
+      const waiting = Effect.gen(function* () {
+        const rows = yield* pairings;
+
+        const found = yield* Effect.forEach(
+          rows.filter((row) => row.state !== "revoked"),
+          (row) =>
+            threads(row.id).pipe(
+              Effect.map((list) =>
+                list.sections.flatMap((section) =>
+                  section.threads
+                    .filter((thread) => thread.waitingOnYou)
+                    .map((thread): Api.InboxWaiting => ({
+                      pairing: row.id,
+                      thread: thread.id,
+                      subject: thread.subject,
+                      project: thread.project,
+                      preview: thread.preview,
+                      lastAt: thread.lastAt,
+                    })),
+                ),
+              ),
+              Effect.orElseSucceed((): ReadonlyArray<Api.InboxWaiting> => []),
+            ),
+          { concurrency: 4 },
+        );
+
+        return found.flat();
+      });
+
       return Inbox.of({
         pairings,
         pair,
@@ -833,6 +864,7 @@ export class Inbox extends Context.Service<
         write,
         agent,
         events,
+        waiting,
       });
     }),
   ).pipe(Layer.provide(FetchHttpClient.layer));

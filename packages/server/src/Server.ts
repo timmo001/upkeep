@@ -1700,6 +1700,7 @@ const WorkHandlers = HttpApiBuilder.group(
     const triage = yield* Triage;
     const app = yield* GitHubApp;
     const bot = yield* Bot;
+    const inbox = yield* Inbox;
     const fs = yield* FileSystem.FileSystem;
 
     return handlers.handleAll({
@@ -1952,6 +1953,7 @@ const WorkHandlers = HttpApiBuilder.group(
       leftForYou: ({ query }) =>
         store.leftForYou(query.since).pipe(Effect.orDie),
       tasks: () => store.tasks(false).pipe(Effect.orDie),
+      inboxWaiting: () => inbox.waiting,
       notes: () => store.notes(true).pipe(Effect.orDie),
       addNote: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;

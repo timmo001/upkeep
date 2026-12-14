@@ -108,7 +108,12 @@ pull request ready to merge, titled with its repository, number and why; hidden
 items wait until they change, and work items stay quiet outside work time, as
 the attention job's `workTime` command last said, and don't arrive later. From
 coordinator tasks that's each task in `needs-you`, linking to its sheet in the
-dashboard. `dashboard` is where those pages are, `$UPKEEP_SERVER` by default.
+dashboard. From the Plannotator Inbox that's each thread waiting on you in any
+connected Inbox, such as a question, linking to its thread page; a new message
+in a waiting thread tells you again. The Inbox's own web app can only notify
+while it's open, so this reaches you with it closed, on the desktop through
+`command` and on a phone through a command that calls Home Assistant's mobile
+app notify action. `dashboard` is where those pages are, `$UPKEEP_SERVER` by default.
 The first read after the worker starts only records what's there, so a restart
 doesn't repeat old notifications.
 
