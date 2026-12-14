@@ -87,4 +87,7 @@ export const jobHref = (id: string) => `jobs/${encodeURIComponent(id)}`;
 /** One coordinator task's sheet over the one page, by its ID. */
 export const taskHref = (id: string) => `tasks/${encodeURIComponent(id)}`;
 
+/** One Plannotator Inbox thread's sheet over the one page, by its ID. */
+export const threadHref = (id: string) => `threads/${encodeURIComponent(id)}`;
+
 export const runHref = (id: string) => `runs/${encodeURIComponent(id)}`;

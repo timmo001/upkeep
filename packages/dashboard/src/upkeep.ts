@@ -101,6 +101,8 @@ const inboxPairingsKey = ["inbox-pairings"];
 
 const inboxThreadsKey = ["inbox-threads"];
 
+const inboxThreadKey = ["inbox-thread"];
+
 /** Requests that couldn't be made or understood are defects, as in queries. */
 const asDefects = <A, E, R>(
   effect: Effect.Effect<
@@ -1163,12 +1165,112 @@ export const inboxThreads = Atom.family((id: string) =>
   }),
 );
 
+/** One thread of a connected Plannotator Inbox, keyed by `${pairingId}\0${threadId}`. */
+export const inboxThread = Atom.family((key: string) => {
+  const split = key.indexOf("\0");
+  const id = split === -1 ? "" : key.slice(0, split);
+  const target = split === -1 ? key : key.slice(split + 1);
+
+  return UpkeepApi.query("inbox", "thread", {
+    params: { id, target },
+    reactivityKeys: [...inboxThreadKey, ...inboxPairingsKey],
+  });
+});
+
+/** Key for {@link inboxThread}. */
+export const inboxThreadAtomKey = (pairingId: string, threadId: string) =>
+  `${pairingId}\0${threadId}`;
+
+/** Mark an Inbox thread seen through its latest message sequence. */
+export const markInboxThreadSeen = UpkeepApi.runtime.fn(
+  (input: {
+    readonly pairingId: string;
+    readonly threadId: string;
+    readonly payload: Schema.JsonObject;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.inbox.seen({
+        params: { id: input.pairingId, target: input.threadId },
+        payload: input.payload,
+      }),
+    ).pipe(
+      asDefects,
+      Effect.ensuring(
+        Reactivity.invalidate([...inboxThreadsKey, ...inboxThreadKey]),
+      ),
+    ),
+);
+
+/** Save draft picks on an Inbox message's questions. */
+export const saveInboxPicks = UpkeepApi.runtime.fn(
+  (input: {
+    readonly pairingId: string;
+    readonly messageId: string;
+    readonly payload: Schema.JsonObject;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.inbox.picks({
+        params: { id: input.pairingId, target: input.messageId },
+        payload: input.payload,
+      }),
+    ).pipe(
+      asDefects,
+      Effect.ensuring(
+        Reactivity.invalidate([...inboxThreadsKey, ...inboxThreadKey]),
+      ),
+    ),
+);
+
+/** Reply to an Inbox message, optionally answering or skipping questions. */
+export const replyInboxMessage = UpkeepApi.runtime.fn(
+  (input: {
+    readonly pairingId: string;
+    readonly messageId: string;
+    readonly payload: Schema.JsonObject;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.inbox.reply({
+        params: { id: input.pairingId, target: input.messageId },
+        payload: input.payload,
+      }),
+    ).pipe(
+      asDefects,
+      Effect.ensuring(
+        Reactivity.invalidate([...inboxThreadsKey, ...inboxThreadKey]),
+      ),
+    ),
+);
+
+/** Archive or reopen an Inbox thread. */
+export const resolveInboxThread = UpkeepApi.runtime.fn(
+  (input: {
+    readonly pairingId: string;
+    readonly messageId: string;
+    readonly resolved: boolean;
+  }) =>
+    UpkeepApi.use((client) =>
+      client.inbox.resolve({
+        params: { id: input.pairingId, target: input.messageId },
+        payload: { resolved: input.resolved },
+      }),
+    ).pipe(
+      asDefects,
+      Effect.ensuring(
+        Reactivity.invalidate([...inboxThreadsKey, ...inboxThreadKey]),
+      ),
+    ),
+);
+
 /** Connect Upkeep to a Plannotator Inbox from its pasted link offer. */
 export const pairInbox = UpkeepApi.runtime.fn((link: string) =>
   UpkeepApi.use((client) => client.inbox.pair({ payload: { link } })).pipe(
     asDefects,
     Effect.ensuring(
-      Reactivity.invalidate([...inboxPairingsKey, ...inboxThreadsKey]),
+      Reactivity.invalidate([
+        ...inboxPairingsKey,
+        ...inboxThreadsKey,
+        ...inboxThreadKey,
+      ]),
     ),
   ),
 );
@@ -1178,14 +1280,19 @@ export const unpairInbox = UpkeepApi.runtime.fn((id: string) =>
   UpkeepApi.use((client) => client.inbox.unpair({ params: { id } })).pipe(
     asDefects,
     Effect.ensuring(
-      Reactivity.invalidate([...inboxPairingsKey, ...inboxThreadsKey]),
+      Reactivity.invalidate([
+        ...inboxPairingsKey,
+        ...inboxThreadsKey,
+        ...inboxThreadKey,
+      ]),
     ),
   ),
 );
 
 /**
- * Live changes from connected Plannotator Inboxes: invalidates pairings and
- * thread lists whenever a connected Inbox changes or reconnects.
+ * Live changes from connected Plannotator Inboxes: invalidates pairings,
+ * thread lists and open thread views whenever a connected Inbox changes or
+ * reconnects.
  */
 export const inboxLive = UpkeepApi.runtime.atom(
   Stream.suspend(() =>
@@ -1197,8 +1304,16 @@ export const inboxLive = UpkeepApi.runtime.atom(
               Stream.tap((change) =>
                 Reactivity.invalidate(
                   change.pairing === null
-                    ? [...inboxPairingsKey, ...inboxThreadsKey]
-                    : [...inboxThreadsKey, ...inboxPairingsKey],
+                    ? [
+                        ...inboxPairingsKey,
+                        ...inboxThreadsKey,
+                        ...inboxThreadKey,
+                      ]
+                    : [
+                        ...inboxThreadsKey,
+                        ...inboxThreadKey,
+                        ...inboxPairingsKey,
+                      ],
                 ),
               ),
               Stream.as(true),
@@ -1916,6 +2031,7 @@ export type WikiTab = "pages" | "gaps" | "log" | "sent";
 export type Route = Data.TaggedEnum<{
   Chat: {};
   Task: { readonly id: string };
+  Thread: { readonly id: string };
   Shepherd: {};
   ShepherdPr: { readonly id: string };
   Activity: {};
@@ -1988,6 +2104,8 @@ const releasePattern = new URLPattern({
 const jobPattern = new URLPattern({ pathname: "/jobs/:id" });
 
 const taskPattern = new URLPattern({ pathname: "/tasks/:id" });
+
+const threadPattern = new URLPattern({ pathname: "/threads/:id" });
 
 const shepherdPattern = new URLPattern({ pathname: "/shepherd{/}?" });
 
@@ -2064,6 +2182,13 @@ const parseRoute = (): Route => {
 
   if (taskId !== undefined)
     return Route.Task({ id: decodeURIComponent(taskId) });
+
+  const threadId = threadPattern.exec({ pathname: path })?.pathname.groups[
+    "id"
+  ];
+
+  if (threadId !== undefined)
+    return Route.Thread({ id: decodeURIComponent(threadId) });
 
   if (shepherdPattern.test({ pathname: path })) return Route.Shepherd();
 
