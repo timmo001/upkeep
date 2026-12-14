@@ -427,16 +427,20 @@ export const startAgent = UpkeepApi.runtime.fn(
  */
 
 /**
- * Open an agent's OpenCode session on the worker given: in the directory it
- * worked in, or one the worker imports it into.
+ * Bring a worker's session or Herdr pane to the front on `worker`: a pane
+ * worker is focused with `herdr agent focus` (through `herdr --machine` when
+ * remote), and a headless session opens in a pane attached to
+ * `opencode --session <id>` and focuses that.
  */
 export const openSession = Atom.family((_row: string) =>
   UpkeepApi.runtime.fn(
     (payload: {
       readonly worker: string;
-      readonly session: string;
-      readonly directory: string;
-      readonly title: string;
+      readonly session?: string;
+      readonly pane?: string;
+      readonly machine?: string | null;
+      readonly directory?: string;
+      readonly title?: string;
     }) =>
       UpkeepApi.use((client) =>
         client.attention.command({

@@ -2432,8 +2432,8 @@ const runNeedsKey = (run: string) => `needs:run:${run}`;
 const promptPrefix = (worker: string) => `needs:permission:${worker}:`;
 
 /**
- * A prompt's entry, saying which agent waits and what it wants to do, and
- * linking its session's Open here, as opening it is how the prompt's answered.
+ * A prompt's entry, saying which agent waits and what it wants to do, with
+ * its session so the dashboard can bring it to the front.
  */
 const promptEntry = (worker: string, prompt: Domain.PermissionPrompt) => {
   const title = prompt.title ?? "An agent";
@@ -2449,7 +2449,7 @@ const promptEntry = (worker: string, prompt: Domain.PermissionPrompt) => {
     key: `${promptPrefix(worker)}${prompt.id}`,
     title: `${title} is waiting on permission`,
     detail: `Wants ${prompt.resources.length === 0 ? prompt.action : `${prompt.action}: ${prompt.resources.join(", ")}`}, in ${prompt.directory} on ${worker}`,
-    url: Domain.sessionLink(session),
+    url: null,
     session,
   };
 };

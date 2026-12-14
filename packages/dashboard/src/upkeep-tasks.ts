@@ -12,9 +12,9 @@ import { type Api, Domain } from "@upkeep/api";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
+import { ActionTracker } from "./ActionTracker.ts";
 import { always, AtomController, registry } from "./AtomController.ts";
 import {
-  phArrowSquareOut,
   phCaretDown,
   phCaretRight,
   phChatCircle,
@@ -30,7 +30,8 @@ import {
   phWarningCircle,
   phXCircle,
 } from "./icons.ts";
-import { sessionLink } from "./sessions.ts";
+import { firstMachine, hereOf, liveMachines } from "./machines.ts";
+import { type FocusTarget, focusWords } from "./sessions.ts";
 import {
   externalLink,
   icon,
@@ -43,7 +44,9 @@ import {
 import {
   agents,
   editTask,
+  here,
   inboxPairings,
+  openSession,
   removeTask,
   repos,
   runHref,
@@ -476,6 +479,10 @@ export class UpkeepTask extends LitElement {
 
   readonly #workers = new AtomController(this, () => agents, always);
 
+  readonly #here = new AtomController(this, () => here, always);
+
+  readonly #tracker = new ActionTracker(this);
+
   readonly #pairings = new AtomController(this, () => inboxPairings, always);
 
   readonly #repos = new AtomController(this, () => repos, always);
@@ -515,6 +522,25 @@ export class UpkeepTask extends LitElement {
     return new Map(list.map((each) => [each.id, each]));
   }
 
+  #focus(key: string, target: FocusTarget) {
+    const machines = AsyncResult.isSuccess(this.#workers.value)
+      ? liveMachines(this.#workers.value.value)
+      : [];
+
+    const worker = firstMachine(
+      machines,
+      hereOf(this.#here.value),
+      target.machine ?? null,
+    );
+
+    if (worker === undefined) return;
+
+    this.#tracker.track(key, "focus", focusWords(worker), openSession, {
+      ...target,
+      worker,
+    });
+  }
+
   #workerRow(
     item: Domain.Task,
     link: Domain.TaskLink,
@@ -523,6 +549,7 @@ export class UpkeepTask extends LitElement {
     const state: Api.TaskSessionState = resolved?.state ?? "idle";
     const meta = workerStateMeta[state];
     const title = resolved?.title ?? "Worker session";
+    const key = `session:${link.ref}`;
 
     const duration =
       resolved === undefined
@@ -538,48 +565,16 @@ export class UpkeepTask extends LitElement {
     const resumeCmd = `opencode2 --session ${link.ref}`;
 
     return html`<li class="worker-row">
-      <span class="worker-icon ${meta.cls}" title=${meta.label}>
-        ${
-          state === "running"
-            ? html`<gw-spinner size="xs" label="Running"></gw-spinner>`
-            : icon(meta.icon)
-        }
-      </span>
-      <button
-        type="button"
-        class="worker-body"
-        title="Open and continue this session in the chat"
-        @click=${() =>
-          this.dispatchEvent(
-            new CustomEvent<{ readonly id: string }>("select-session", {
-              detail: { id: link.ref },
-              bubbles: true,
-              composed: true,
-            }),
-          )}
-      >
-        <div class="worker-top">
-          <span class="worker-title">${title}</span>
-          <span class="worker-state"
-            >${meta.label}${duration === "" ? "" : ` · ${duration}`}</span
-          >
-        </div>
-        <span class="worker-sub">
+        <span class="worker-icon ${meta.cls}" title=${meta.label}>
           ${
-            subParts.length > 0
-              ? subParts.join(" · ")
-              : html`Linked ${time(link.at)}`
+            state === "running"
+              ? html`<gw-spinner size="xs" label="Running"></gw-spinner>`
+              : icon(meta.icon)
           }
         </span>
-      </button>
-      <div class="worker-actions">
-        <gw-button
-          size="xs"
-          appearance="plain"
-          variant="neutral"
-          labels="hide"
-          label="Open in chat"
-          icon=${phChatCircle}
+        <button
+          type="button"
+          class="worker-body"
           title="Open and continue this session in the chat"
           @click=${() =>
             this.dispatchEvent(
@@ -589,36 +584,72 @@ export class UpkeepTask extends LitElement {
                 composed: true,
               }),
             )}
-          >Chat</gw-button
         >
-        <gw-button
-          size="xs"
-          appearance="plain"
-          variant="neutral"
-          labels="hide"
-          label="Open in terminal"
-          icon=${phArrowSquareOut}
-          href=${sessionLink({
-            session: link.ref,
-            directory: "",
-            title: resolved?.title ?? item.title,
-          })}
-          title="Open session in OpenCode / Herdr"
-          >Terminal</gw-button
-        >
-        <gw-button
-          size="xs"
-          appearance="plain"
-          variant="neutral"
-          labels="hide"
-          label="Copy resume command"
-          icon=${phCopy}
-          title=${resumeCmd}
-          @click=${(event: Event) => copyWithFlash(event, resumeCmd)}
-          >Copy</gw-button
-        >
-      </div>
-    </li>`;
+          <div class="worker-top">
+            <span class="worker-title">${title}</span>
+            <span class="worker-state"
+              >${meta.label}${duration === "" ? "" : ` · ${duration}`}</span
+            >
+          </div>
+          <span class="worker-sub">
+            ${
+              subParts.length > 0
+                ? subParts.join(" · ")
+                : html`Linked ${time(link.at)}`
+            }
+          </span>
+        </button>
+        <div class="worker-actions">
+          <gw-button
+            size="xs"
+            appearance="plain"
+            variant="neutral"
+            labels="hide"
+            label="Open in chat"
+            icon=${phChatCircle}
+            title="Open and continue this session in the chat"
+            @click=${() =>
+              this.dispatchEvent(
+                new CustomEvent<{ readonly id: string }>("select-session", {
+                  detail: { id: link.ref },
+                  bubbles: true,
+                  composed: true,
+                }),
+              )}
+            >Chat</gw-button
+          >
+          <gw-button
+            size="xs"
+            appearance="plain"
+            variant="neutral"
+            labels="hide"
+            label="Bring to front"
+            icon=${phTerminalWindow}
+            title="Bring worker to the front in Herdr"
+            ?loading=${this.#tracker.busy(key, "focus")}
+            @click=${() =>
+              this.#focus(key, {
+                session: link.ref,
+                directory: "",
+                title: resolved?.title ?? item.title,
+                machine: link.machine,
+              })}
+            >Bring to front</gw-button
+          >
+          <gw-button
+            size="xs"
+            appearance="plain"
+            variant="neutral"
+            labels="hide"
+            label="Copy resume command"
+            icon=${phCopy}
+            title=${resumeCmd}
+            @click=${(event: Event) => copyWithFlash(event, resumeCmd)}
+            >Copy</gw-button
+          >
+        </div>
+      </li>
+      ${this.#tracker.status(key)}`;
   }
 
   #workersSection(item: Domain.Task, sessions: ReadonlyArray<Domain.TaskLink>) {
@@ -819,20 +850,42 @@ export class UpkeepTask extends LitElement {
         panes,
         (link) => {
           const cmd = focusCommand(link.ref, link.machine);
+          const key = `pane:${link.ref}`;
 
           return html`<span class="command"
-            ><code title=${cmd}>${cmd}</code>
-            <gw-button
-              size="xs"
-              appearance="plain"
-              variant="neutral"
-              labels="hide"
-              label="Copy focus command"
-              icon=${phCopy}
-              @click=${(event: Event) => copyWithFlash(event, cmd)}
-              >Copy</gw-button
-            ></span
-          >`;
+              ><code title=${cmd}
+                >${link.ref}${
+                  link.machine === null ? "" : ` · ${link.machine}`
+                }</code
+              >
+              <gw-button
+                size="xs"
+                appearance="plain"
+                variant="neutral"
+                labels="hide"
+                label="Bring to front"
+                icon=${phTerminalWindow}
+                title="Bring pane to the front in Herdr"
+                ?loading=${this.#tracker.busy(key, "focus")}
+                @click=${() =>
+                  this.#focus(key, {
+                    pane: link.ref,
+                    machine: link.machine,
+                  })}
+                >Bring to front</gw-button
+              >
+              <gw-button
+                size="xs"
+                appearance="plain"
+                variant="neutral"
+                labels="hide"
+                label="Copy focus command"
+                icon=${phCopy}
+                title=${cmd}
+                @click=${(event: Event) => copyWithFlash(event, cmd)}
+                >Copy</gw-button
+              ></span
+            >${this.#tracker.status(key)}`;
         },
         phTerminalWindow,
       )}

@@ -13,11 +13,12 @@ import type {
   TableColumn,
   TableRow,
 } from "@timmo001/groundwork-ui/gw-table.ts";
+import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { ActionTracker, saying } from "./ActionTracker.ts";
 import { always, AtomController, registry } from "./AtomController.ts";
-import { hereOf } from "./machines.ts";
+import { hereOf, liveMachines } from "./machines.ts";
 import { sessionActions } from "./sessions.ts";
 import {
   phArrowCounterClockwise,
@@ -417,6 +418,10 @@ export class UpkeepSkills extends LitElement {
         ].filter((button) => button !== null)
       : [];
 
+    const machines = AsyncResult.isSuccess(this.#page.value)
+      ? liveMachines(this.#page.value.value.workers)
+      : [];
+
     const session =
       change.session === null
         ? null
@@ -427,7 +432,7 @@ export class UpkeepSkills extends LitElement {
               directory: change.directory,
               title: change.title,
             },
-            machines: [change.worker],
+            machines: machines.length > 0 ? machines : [change.worker],
             here: hereOf(this.#here.value),
             tracker: this.#tracker,
             key,

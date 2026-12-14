@@ -1,5 +1,5 @@
 /** How Shepherd's Inbox messages read, and how your answers to held fixes are taken. */
-import { type Api, Domain } from "@upkeep/api";
+import type { Api, Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
 import { Option } from "effect";
 import {
@@ -15,14 +15,9 @@ import {
 
 const links: Links = {
   run: "https://upkeep.example/runs/01RUN",
-  session: Domain.sessionLink({
-    session: "ses_1",
-    directory: "/src/app",
-    title: "Shepherd",
-  }),
 };
 
-const noLinks: Links = { run: null, session: null };
+const noLinks: Links = { run: null };
 
 const pr = {
   id: "01PR",
@@ -124,7 +119,7 @@ test("a held fix asks the question that fits what it can do", () => {
   expect(asked).toContain("Push this fix to me/app#7?");
   expect(asked).toContain("- [ ] Approve");
   expect(asked).toContain(
-    "[Run](https://upkeep.example/runs/01RUN) · [Open the session](upkeep://open/ses_1?directory=%2Fsrc%2Fapp&title=Shepherd) · The patch is attached.",
+    "[Run](https://upkeep.example/runs/01RUN) · The patch is attached.",
   );
   expect(asked).not.toContain("```");
   // The question comes last
@@ -193,7 +188,7 @@ test("a ship and a show are each one line, with their links", () => {
   const shown = bodyOf(fix("show", "ccccccc3"), links, true);
 
   expect(shown).toBe(
-    "**Shown** on [me/app#7](https://github.com/me/app/pull/7): [ccccccc](https://github.com/me/app/commit/ccccccc3) · `openai/gpt-5#high`. Fixed the failing test. [Run](https://upkeep.example/runs/01RUN) · [Open the session](upkeep://open/ses_1?directory=%2Fsrc%2Fapp&title=Shepherd)",
+    "**Shown** on [me/app#7](https://github.com/me/app/pull/7): [ccccccc](https://github.com/me/app/commit/ccccccc3) · `openai/gpt-5#high`. Fixed the failing test. [Run](https://upkeep.example/runs/01RUN)",
   );
 });
 

@@ -85,13 +85,22 @@ export const waitsOffline = (run: Domain.Run, down: ReadonlySet<string>) => {
   return run.state === "queued" && worker !== null && down.has(worker);
 };
 
+/** Every worker up now, by name. */
+export const liveMachines = (
+  workers: ReadonlyArray<Worker>,
+  now = Date.now(),
+) =>
+  workers
+    .flatMap((each) => (now - each.at < upFor ? [each.worker] : []))
+    .toSorted((a, b) => a.localeCompare(b));
+
 /**
- * The workers up now that can `launch` an agent, `resume` a session or open
- * a `review` in Plannotator, by name.
+ * The workers up now that can `launch` an agent or open a `review` in
+ * Plannotator, by name.
  */
 export const machinesFor = (
   workers: ReadonlyArray<Worker>,
-  can: "launch" | "resume" | "review",
+  can: "launch" | "review",
   now = Date.now(),
 ) =>
   workers

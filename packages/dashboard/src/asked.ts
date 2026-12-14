@@ -150,7 +150,20 @@ export const askedOf = (command: Domain.Command): Asked =>
         written: wrote("Prompt", each.prompt),
       }),
       "open-session": (each): Asked => ({
-        inputs: session(each),
+        inputs: [
+          worker(each.worker),
+          ...(each.title === undefined ? [] : [text("Title", each.title)]),
+          ...(each.pane === undefined ? [] : [code("Pane", each.pane)]),
+          ...(each.session === undefined
+            ? []
+            : [code("Session", each.session)]),
+          ...(each.machine === undefined || each.machine === null
+            ? []
+            : [text("Machine", each.machine)]),
+          ...(each.directory === undefined || each.directory === ""
+            ? []
+            : [code("Directory", each.directory)]),
+        ],
         written: [],
       }),
       "ask-inbox": (each): Asked => ({

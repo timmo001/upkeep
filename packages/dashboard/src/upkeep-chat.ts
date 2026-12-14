@@ -38,7 +38,6 @@ import {
   phArchive,
   phArrowDown,
   phArrowsInLineVertical,
-  phArrowSquareOut,
   phArrowUp,
   phBrain,
   phCaretDown,
@@ -55,12 +54,13 @@ import {
   phSidebar,
   phStar,
   phStop,
+  phTerminalWindow,
   phWarningCircle,
   phWrench,
   phX,
   phXCircle,
 } from "./icons.ts";
-import { sessionLink } from "./sessions.ts";
+import { firstMachine, hereOf, liveMachines } from "./machines.ts";
 import { attentionCounts, failuresWaiting } from "./summary.ts";
 import { ago, chosen, icon, shared, time, view, written } from "./ui.ts";
 import {
@@ -76,9 +76,11 @@ import {
   type ChatView,
   compactChat,
   createChatSession,
+  here,
   inboxPairings,
   issuesSheetRequest,
   navigate,
+  openSession,
   renameChatSession,
   repos,
   sendChat,
@@ -1485,6 +1487,8 @@ export class UpkeepChat extends LitElement {
   readonly #openTasks = new AtomController(this, () => tasks(false), always);
 
   readonly #workers = new AtomController(this, () => agents, always);
+
+  readonly #here = new AtomController(this, () => here, always);
 
   readonly #pairings = new AtomController(this, () => inboxPairings, always);
 
@@ -3038,9 +3042,9 @@ export class UpkeepChat extends LitElement {
       },
       {
         value: "open",
-        label: "Open in OpenCode",
-        description: "Open the session in OpenCode / Herdr",
-        icon: phArrowSquareOut,
+        label: "Bring to front",
+        description: "Bring this session to the front in Herdr",
+        icon: phTerminalWindow,
       },
       ...(session.archived
         ? []
@@ -3530,11 +3534,25 @@ export class UpkeepChat extends LitElement {
                               : undefined,
                           );
                         } else if (action === "open") {
-                          window.location.href = sessionLink({
-                            session: session.id,
-                            directory: session.directory ?? "",
-                            title: session.title,
-                          });
+                          const machines = AsyncResult.isSuccess(
+                            this.#workers.value,
+                          )
+                            ? liveMachines(this.#workers.value.value)
+                            : [];
+
+                          const worker = firstMachine(
+                            machines,
+                            hereOf(this.#here.value),
+                          );
+
+                          if (worker !== undefined) {
+                            registry.set(openSession(`chat:${session.id}`), {
+                              worker,
+                              session: session.id,
+                              directory: session.directory ?? "",
+                              title: session.title,
+                            });
+                          }
                         } else if (action === "archive") {
                           this.#archiveSession(session.id);
                         }

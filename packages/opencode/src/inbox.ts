@@ -1,8 +1,6 @@
 /**
  * Every Plannotator Inbox thread an OpenCode session starts says where the
- * session is: a link that opens it, the machine and the folder. The link is
- * Upkeep's `upkeep://open/…`, which `upkeep open` handles on any machine,
- * finding the session on the one that has it.
+ * session is: its ID, the machine and the folder.
  */
 import { Schema } from "effect";
 
@@ -25,22 +23,10 @@ export const carriesBody = (input: typeof SendInput.Type) =>
 export const startsThread = (input: typeof SendInput.Type) =>
   carriesBody(input) && input.reply_to === undefined;
 
-/** A session's `upkeep://open/<session>?directory=…&title=…` link. */
-export const sessionLink = (session: {
-  readonly session: string;
-  readonly directory: string;
-  readonly title: string;
-}) =>
-  `upkeep://open/${encodeURIComponent(session.session)}?${new URLSearchParams({
-    directory: session.directory,
-    title: session.title,
-  }).toString()}`;
-
 /** The line that ends a thread's first message, saying where its session is. */
 export const footer = (session: {
   readonly session: string;
   readonly directory: string;
-  readonly title: string;
   readonly machine: string;
 }) =>
-  `[Open the session](${sessionLink(session)}) on ${session.machine} · \`${session.directory}\``;
+  `Session \`${session.session}\` on ${session.machine} · \`${session.directory}\``;

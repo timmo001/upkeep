@@ -34,15 +34,22 @@ export const isYours = (item: Domain.NeedsThread) =>
 export const lineOf = (item: Domain.NeedsThread, page: string | null) => {
   const { entry } = item;
 
-  const opened =
+  const session =
     entry.session === null
       ? null
-      : `[Open the session](${Domain.sessionLink(entry.session)}) on ${entry.session.worker}`;
+      : `session \`${entry.session.session}\` on ${entry.session.worker}`;
+
+  const link = page === null ? null : `[Open it in Upkeep](${page})`;
+
+  const base =
+    link !== null && session !== null
+      ? `${link} (${session})`
+      : (link ?? session);
 
   const where =
-    opened !== null && item.key.startsWith("needs:permission:")
-      ? `${opened} to answer it`
-      : (opened ?? (page === null ? null : `[Open it in Upkeep](${page})`));
+    base !== null && item.key.startsWith("needs:permission:")
+      ? `${base} to answer it`
+      : base;
 
   return `**${entry.title}**${where === null ? "" : ` · ${where}`}`;
 };

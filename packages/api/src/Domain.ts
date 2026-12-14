@@ -1930,18 +1930,20 @@ export const Command = Schema.Union([
     prompt: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4000))),
   }),
   /**
-   * Open an agent's OpenCode session, such as a heal's or a skill change's,
-   * on the worker named, through its `attention.resume`. `directory` is
-   * where the agent worked; on another worker, a session shared with the
-   * server is imported into that worker's checkout of its repository first.
-   * `title` names what it worked on.
+   * Bring a worker's session to the front on `worker`: a Herdr pane worker
+   * (with `pane`, and `machine` when it's on another machine) is focused with
+   * `herdr agent focus`, through `herdr --machine` when remote; a headless
+   * session is opened in a Herdr pane attached to `opencode --session <id>`
+   * and focused.
    */
   Schema.Struct({
     kind: Schema.Literal("open-session"),
     worker: Schema.String,
-    session: Schema.String,
-    directory: Schema.String,
-    title: Schema.String,
+    session: Schema.optionalKey(Schema.String),
+    pane: Schema.optionalKey(Schema.String),
+    machine: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    directory: Schema.optionalKey(Schema.String),
+    title: Schema.optionalKey(Schema.String),
   }),
   /**
    * Resume an agent's session that left work for you in the background, on
@@ -2311,20 +2313,6 @@ export const EntrySession = Schema.Struct({
 });
 
 export interface EntrySession extends Schema.Schema.Type<typeof EntrySession> {}
-
-/**
- * A session's Open here link, `upkeep://open/<session>?directory=…&title=…`,
- * which `upkeep open` handles on the machine it's opened on.
- */
-export const sessionLink = (session: {
-  readonly session: string;
-  readonly directory: string;
-  readonly title: string;
-}) =>
-  `upkeep://open/${encodeURIComponent(session.session)}?${new URLSearchParams({
-    directory: session.directory,
-    title: session.title,
-  }).toString()}`;
 
 /**
  * One thing in the inbox: the same change across every repository it

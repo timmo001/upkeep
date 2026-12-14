@@ -11,14 +11,15 @@ import { homedir } from "node:os";
 import { Graphql, Workflow } from "@timmo001/effect-gh";
 import { Repository } from "@timmo001/effect-gh/cli";
 import { Api, Domain } from "@upkeep/api";
-import { Config, Effect, FileSystem, Path, Result, Schema } from "effect";
-import { CommandFailed } from "../Command";
+import { Config, Effect, FileSystem, Path, Schema } from "effect";
 import { reason } from "../Failure";
 import * as Lane from "../Lane";
 import * as Names from "../Names";
 import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
+import { layer as herdrLayer } from "../workers/Herdr";
+import { Panes } from "../workers/Panes";
 import { signed } from "./agent";
 import { run } from "./bump";
 import { threadName } from "./fix";
@@ -1104,235 +1105,94 @@ const locate = Effect.fnUntraced(function* (
   return { directory, title, opencode };
 });
 
-/** A saved Herdr machine, as `herdr machine list --json` gives it. */
-const Machines = Schema.fromJsonString(
-  Schema.Array(Schema.Struct({ label: Schema.String, target: Schema.String })),
-);
-
-/** What `upkeep open --here` logs once its machine has the session. */
-const found = "Found session";
-
-/** How long a machine has to take the SSH connection, and then to open it. */
-const connectSeconds = 5;
-const openSeconds = 90;
-
-type Answer =
-  | {
-      readonly kind: "opened" | "missing" | "unreachable";
-      readonly label: string;
-    }
-  | { readonly kind: "failed"; readonly label: string; readonly why: string };
-
-/**
- * Why `upkeep open` failed, from its output: the error it logged, without the
- * stack, or else its last line.
- */
-const failureIn = (output: string) => {
-  const lines = output.split("\n");
-  const start = lines.findLastIndex((line) => / ERROR \(#\d+\): /.test(line));
-
-  if (start === -1)
-    return (
-      lines.map((line) => line.trim()).findLast((line) => line !== "") ?? ""
-    );
-
-  const end = lines.findIndex(
-    (line, index) => index > start && line.trimStart().startsWith("at "),
-  );
-
-  return lines
-    .slice(start, end === -1 ? undefined : end)
-    .map((line) => line.trim())
-    .filter((line) => line !== "")
-    .join(": ")
-    .replace(/^.* ERROR \(#\d+\): (\w+: )?/, "");
-};
-
-/**
- * Open a session this machine doesn't have on the one that does: every
- * machine in Herdr's saved list is asked over SSH, at once, to run `upkeep
- * open --here`, which opens it there through that machine's own
- * `attention.resume` and never asks further. A machine that can't be reached
- * without a prompt, or has no Upkeep, counts as not having it. Returns the
- * machine that opened it.
- */
-const openElsewhere = Effect.fnUntraced(function* (
-  session: string,
-  missing: SessionMissing,
-) {
-  const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
-  const options = { cwd: home, trusted: "" };
-
-  // It goes into a remote shell's command line, so only a plain ID will do
-  if (!/^ses_[A-Za-z0-9]+$/.test(session)) return yield* missing;
-
-  const machines = yield* run(
-    "herdr",
-    ["machine", "list", "--json"],
-    options,
-  ).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Machines)),
-    Effect.orElseSucceed(() => []),
-  );
-
-  if (machines.length === 0) return yield* missing;
-
-  yield* RunLog.info(
-    `Session ${session} isn't here, so asking ${machines.map(({ label }) => label).join(", ")}`,
-  );
-
-  const ask = Effect.fnUntraced(function* (machine: {
-    readonly label: string;
-    readonly target: string;
-  }) {
-    const { label } = machine;
-
-    const result = yield* run(
-      "ssh",
-      [
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        `ConnectTimeout=${connectSeconds}`,
-        machine.target,
-        // An interactive shell, so the PATH has Upkeep's tools
-        `zsh -ic 'upkeep open --here ${session}'`,
-      ],
-      options,
-    ).pipe(Effect.timeout(`${openSeconds} seconds`), Effect.result);
-
-    if (Result.isSuccess(result)) return { kind: "opened" as const, label };
-
-    const error = result.failure;
-
-    // ssh's own failure, such as no connection or a key it won't take, a
-    // timeout or no ssh at all count as not reaching it
-    if (!(error instanceof CommandFailed) || error.exitCode === 255)
-      return { kind: "unreachable" as const, label };
-
-    return error.output.includes(found)
-      ? { kind: "failed" as const, label, why: failureIn(error.output) }
-      : { kind: "missing" as const, label };
-  });
-
-  const answers: ReadonlyArray<Answer> = yield* Effect.forEach(machines, ask, {
-    concurrency: "unbounded",
-  });
-
-  const opened = answers.find(({ kind }) => kind === "opened");
-
-  if (opened !== undefined) {
-    yield* RunLog.info(`${opened.label} opened session ${session}`);
-
-    return opened.label;
-  }
-
-  const failed = answers.find((answer) => answer.kind === "failed");
-
-  if (failed !== undefined && failed.kind === "failed")
-    return yield* new LaunchFailed({
-      message: `${failed.label} has session ${session} but couldn't open it: ${failed.why}`,
-    });
-
-  const labels = (kind: Answer["kind"]) =>
-    answers
-      .flatMap((answer) => (answer.kind === kind ? [answer.label] : []))
-      .join(", ");
-
-  const without = labels("missing");
-  const unreachable = labels("unreachable");
-
-  return yield* new SessionMissing({
-    message: [
-      `Session ${session} isn't here`,
-      without === "" ? "" : ` or on ${without}`,
-      ", and wasn't shared",
-      unreachable === "" ? "" : `. Couldn't reach ${unreachable} to look`,
-    ].join(""),
-  });
-});
-
-/**
- * Open an agent's OpenCode session through `attention.resume`, such as in a
- * terminal pane: in the directory it worked in when OpenCode here has it, or
- * the nearest one still here once that's gone, or else imported, from what
- * `lookup` finds shared on the server, into this machine's checkout of its
- * repository. Failing both, and unless `here` is
- * set, the machine in Herdr's list that has it opens it instead. Returns the
- * directory it opened in here, or the machine that opened it. The worker
- * runs it for the dashboard's Resume buttons, and `upkeep open` for an
- * `upkeep://` link.
- */
-export const openSession = Effect.fnUntraced(function* (
-  command: Session,
-  lookup: Lookup,
-  options: { readonly here?: boolean } = {},
-) {
-  const settings = yield* Settings.load();
-
-  // A lookup's errors are unknown, so the miss is told apart by its class
-  const located = yield* locate(command, settings, lookup).pipe(
-    Effect.catch((error) =>
-      error instanceof SessionMissing && options.here !== true
-        ? openElsewhere(command.session, error).pipe(
-            Effect.map((machine) => ({ machine })),
-          )
-        : Effect.fail(error),
-    ),
-  );
-
-  if ("machine" in located) return located;
-
-  const path = yield* Path.Path;
-  const { session } = command;
-  const { directory, title } = located;
-
-  // The machine that asked this one learns from this that it has it
-  yield* RunLog.info(`${found} ${session} in ${directory}`);
-
-  const setup = settings.attention?.resume;
-
-  if (setup === undefined)
-    return yield* new LaunchFailed({
-      message: "There's no attention.resume in Upkeep's settings here",
-    });
-
-  const repo = yield* Names.repoAt(directory);
-
-  const name =
-    repo === undefined
-      ? path.basename(directory)
-      : Names.nameOf(repo, yield* Names.find(repo));
-
-  const fill = (arg: string) =>
-    arg
-      .replaceAll("{session}", session)
-      .replaceAll("{directory}", directory)
-      .replaceAll("{name}", name)
-      .replaceAll("{title}", title);
-
-  const [program = "", ...args] = setup.command.map(fill);
-
-  yield* RunLog.info(`Opening session ${session} in ${directory}`);
-  yield* run(program, args, { cwd: directory, trusted: "" });
-
-  return { directory };
-});
-
-/** The open-session command: open the session on this worker. */
+/** The open-session command: bring a worker's session or pane to the front on this machine. */
 export const resume = Effect.fnUntraced(function* (
   command: Extract<Domain.Command, { readonly kind: "open-session" }>,
 ) {
   const reporter = yield* Reporter;
+  const panes = yield* Panes;
 
-  const opened = yield* openSession(command, reporter.session);
+  const remoteMachine =
+    command.machine !== undefined &&
+    command.machine !== null &&
+    command.machine !== "" &&
+    command.machine.toLowerCase() !== command.worker.toLowerCase()
+      ? command.machine
+      : null;
 
-  yield* summary(
-    "machine" in opened
-      ? `${opened.machine} opened session ${command.session} for ${command.title}`
-      : `Opened session ${command.session} for ${command.title}`,
+  if (command.pane !== undefined && command.pane !== "") {
+    yield* RunLog.info(
+      remoteMachine === null
+        ? `Focusing pane ${command.pane}`
+        : `Focusing pane ${command.pane} on ${remoteMachine}`,
+    );
+    yield* panes.focus({ pane: command.pane, machine: remoteMachine });
+    yield* summary(
+      remoteMachine === null
+        ? `Focused pane ${command.pane}`
+        : `Focused pane ${command.pane} on ${remoteMachine}`,
+    );
+
+    return;
+  }
+
+  if (command.session === undefined || command.session === "")
+    return yield* new LaunchFailed({
+      message: "Give a session or a pane to bring to the front",
+    });
+
+  const settings = yield* Settings.load();
+
+  const local = yield* locate(
+    {
+      session: command.session,
+      directory: command.directory ?? "",
+      ...(command.title !== undefined && { title: command.title }),
+    },
+    settings,
+    reporter.session,
+  ).pipe(
+    Effect.catchIf(
+      (error) => error instanceof SessionMissing && remoteMachine !== null,
+      () => Effect.succeed(null),
+    ),
   );
-});
+
+  if (local !== null) {
+    yield* RunLog.info(
+      `Opening session ${command.session} in Herdr (${local.directory})`,
+    );
+    yield* panes.attach({
+      session: command.session,
+      directory: local.directory,
+      title: local.title,
+      machine: null,
+    });
+    yield* summary(`Opened session ${command.session} for ${local.title}`);
+
+    return;
+  }
+
+  const directory =
+    command.directory !== undefined && command.directory !== ""
+      ? command.directory
+      : homedir();
+
+  const title = command.title ?? command.session;
+
+  yield* RunLog.info(
+    `Opening session ${command.session} on ${remoteMachine} through Herdr`,
+  );
+  yield* panes.attach({
+    session: command.session,
+    directory,
+    title,
+    machine: remoteMachine,
+  });
+  yield* summary(
+    `Opened session ${command.session} on ${remoteMachine} for ${title}`,
+  );
+}, Effect.provide(herdrLayer));
 
 /** What an agent is told when you ask it to put its questions in the Inbox. */
 const askInboxPrompt = (run: string | undefined) =>

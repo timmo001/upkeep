@@ -121,8 +121,7 @@ export default Plugin.define({
       // message already links the session itself.
       const signature = (sessionID: Session.ID, body: string) =>
         Effect.gen(function* () {
-          if (body.includes(`upkeep://open/${encodeURIComponent(sessionID)}`))
-            return Option.none<string>();
+          if (body.includes(sessionID)) return Option.none<string>();
 
           const session = yield* context.session
             .get({ sessionID })
@@ -132,7 +131,6 @@ export default Plugin.define({
             Inbox.footer({
               session: sessionID,
               directory: found.location.directory,
-              title: found.title ?? "",
               machine: hostname(),
             }),
           );

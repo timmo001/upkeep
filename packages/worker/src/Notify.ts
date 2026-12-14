@@ -9,16 +9,7 @@
  * answer it here or elsewhere.
  */
 import { Client, Domain } from "@upkeep/api";
-import {
-  Cause,
-  Clock,
-  Config,
-  Effect,
-  FiberMap,
-  Option,
-  Ref,
-  Schema,
-} from "effect";
+import { Clock, Config, Effect, FiberMap, Option, Ref, Schema } from "effect";
 import { reason } from "./Failure";
 import { run } from "./jobs/bump";
 import * as Settings from "./settings";
@@ -132,40 +123,6 @@ export const dashboardPage = Effect.fnUntraced(function* (page: string) {
     ? null
     : `${dashboard.replace(/\/+$/, "")}/${page.replace(/^\/+/, "")}`;
 });
-
-/**
- * Tell you `title` through `notify.command`, for a command whose terminal
- * nobody sees, such as `upkeep open` run for an `upkeep://` link. It points
- * at the dashboard's `path`. Without `notify` nothing is said.
- */
-export const tell = Effect.fnUntraced(
-  function* (title: string, path: string) {
-    const notify = (yield* Settings.load()).notify;
-
-    if (notify === undefined) return;
-
-    const dashboard = yield* dashboardOf(notify);
-
-    const [program = "", ...args] = fill(
-      notify.command,
-      { key: title, title, path },
-      dashboard,
-    );
-
-    yield* run(program, args, { cwd: process.cwd(), trusted: "" });
-  },
-  (effect) => Effect.ignoreCause(effect),
-);
-
-/** Tell you why `what` failed, as `tell` does. */
-export const tellFailure = (
-  what: string,
-  cause: Cause.Cause<unknown>,
-  path: string,
-) =>
-  Cause.hasInterruptsOnly(cause)
-    ? Effect.void
-    : tell(`${what}: ${reason(cause)}`, path);
 
 /** A button on a question, as the ask command gets it. */
 export interface Action {

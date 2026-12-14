@@ -156,18 +156,6 @@ const Attention = Schema.Struct({
     }),
   ),
   /**
-   * How this worker opens an agent's OpenCode session for you, from a heal's
-   * run or a skill change. `command` runs in the directory the agent worked
-   * in, usually a Git worktree of its own, with `{session}`, `{directory}`,
-   * `{name}` (the name `names` gives the repository, or its own) and
-   * `{title}` replaced.
-   */
-  resume: Schema.optionalKey(
-    Schema.Struct({
-      command: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
-    }),
-  ),
-  /**
    * How this worker opens a pull request's review in Plannotator for you,
    * from its Attention page, which it offers only with this set. `command`
    * runs in your home directory with `{url}` (the pull request's page),
@@ -811,7 +799,7 @@ export const agentSetup = (
     for: agent.for,
   })),
   launch: settings.attention?.launch !== undefined,
-  resume: settings.attention?.resume !== undefined,
+  resume: true,
   review: settings.attention?.review !== undefined,
   catchUp:
     settings.catchUp === undefined

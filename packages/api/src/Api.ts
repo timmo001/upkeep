@@ -157,7 +157,7 @@ export class RepoNotScopable extends Schema.TaggedError<RepoNotScopable>()(
  * leaving it stranded until the lost-run sweep. Release in the same rollout
  * as a bump: workers installed from releases can only catch up through one.
  */
-export const protocol = 11;
+export const protocol = 12;
 
 /** A worker claimed work with an older protocol than the server's. */
 export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
@@ -3545,24 +3545,6 @@ export class ShepherdGroup extends HttpApiGroup.make("shepherd")
     }),
   ) {}
 
-export class SessionsGroup extends HttpApiGroup.make("sessions")
-  .add(
-    /** A session a worker shared, for `upkeep open` to import and open. */
-    HttpApiEndpoint.get("get", "/:id", {
-      params: { id: Schema.String },
-      success: SessionExport,
-      error: SessionNotFound,
-    }),
-  )
-  .middleware(AdminAuthorization)
-  .prefix("/api/sessions")
-  .annotateMerge(
-    OpenApi.annotations({
-      title: "Sessions",
-      description: "Agents' OpenCode sessions that workers shared",
-    }),
-  ) {}
-
 export class ThemeGroup extends HttpApiGroup.make("theme")
   .add(
     /** The Omarchy theme a desktop worker last sent, for the dashboard to offer. */
@@ -3708,7 +3690,6 @@ export class Api extends HttpApi.make("upkeep")
   .add(ReposGroup)
   .add(SkillsGroup)
   .add(ReleasesGroup)
-  .add(SessionsGroup)
   .add(ShepherdGroup)
   .add(NotesGroup)
   .add(TasksGroup)

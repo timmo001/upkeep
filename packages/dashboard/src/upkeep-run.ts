@@ -40,7 +40,7 @@ import {
   view,
   written,
 } from "./ui.ts";
-import { hereOf, machinesFor } from "./machines.ts";
+import { hereOf, liveMachines } from "./machines.ts";
 import { sessionActions } from "./sessions.ts";
 import { type CellContent, type CellSize, cell } from "./upkeep-cell.ts";
 import {
@@ -511,7 +511,7 @@ export class UpkeepRun extends LitElement {
         ].filter((button) => button !== null);
 
     const machines = AsyncResult.isSuccess(this.#agents.value)
-      ? machinesFor(this.#agents.value.value, "resume")
+      ? liveMachines(this.#agents.value.value)
       : [];
 
     const open = current.session ?? null;
@@ -529,8 +529,7 @@ export class UpkeepRun extends LitElement {
                   ? jobName(current.job)
                   : `${jobName(heal.job)} heal for ${target(heal)}`,
             },
-            // A shared session opens on any worker that can open one
-            machines: heal?.shared === true ? machines : [current.worker],
+            machines,
             here: hereOf(this.#here.value),
             ask: current.attention ? current.id : null,
             tracker: this.#tracker,

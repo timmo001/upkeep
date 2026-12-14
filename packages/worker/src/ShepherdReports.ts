@@ -55,18 +55,14 @@ import {
 import * as Talk from "./shepherd/Talk";
 import * as Worktrees from "./Worktrees";
 
-/** Where a fix's message points: its run's dashboard page and its agent's session, as links. */
+/** Where a fix's message points: its run's dashboard page, as a link. */
 export interface Links {
   readonly run: string | null;
-  readonly session: string | null;
 }
 
-/** A fix's links as a message ends with them, or nothing with neither. */
+/** A fix's links as a message ends with them, or nothing without one. */
 const linksLine = (links: Links) =>
-  [
-    ...(links.run === null ? [] : [`[Run](${links.run})`]),
-    ...(links.session === null ? [] : [`[Open the session](${links.session})`]),
-  ].join(" · ");
+  links.run === null ? "" : `[Run](${links.run})`;
 
 /** A one-line message with its links after it. */
 const oneLine = (text: string, links: Links) =>
@@ -835,14 +831,6 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
     run: yield* Notify.dashboardPage(`runs/${fix.run}`).pipe(
       Effect.orElseSucceed(() => null),
     ),
-    session:
-      pr.fork === null
-        ? null
-        : Domain.sessionLink({
-            session: pr.fork,
-            directory,
-            title: `Shepherd: ${nameOf(pr)}`,
-          }),
   };
 
   // A stack's goes in the first of its layers' Shepherd threads it can write to
