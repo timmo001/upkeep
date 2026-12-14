@@ -1724,6 +1724,10 @@ export class WorkGroup extends HttpApiGroup.make("work")
       query: { since: Schema.FiniteFromString },
       success: Schema.Array(Run),
     }),
+    /** The coordinator's open tasks, so the worker can watch their sessions and panes. */
+    HttpApiEndpoint.get("tasks", "/tasks", {
+      success: Schema.Array(Task),
+    }),
     /** The notes agents read now: every one not past its expiry. */
     HttpApiEndpoint.get("notes", "/notes", {
       success: Schema.Array(Note),
