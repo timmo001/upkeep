@@ -83,6 +83,14 @@ export interface PaneStart {
   readonly args: ReadonlyArray<string>;
 }
 
+/** An existing OpenCode session to open in a pane and bring to the front. */
+export interface PaneAttach {
+  readonly session: string;
+  readonly directory: string;
+  readonly title: string;
+  readonly machine: string | null;
+}
+
 export class Panes extends Context.Service<
   Panes,
   {
@@ -108,6 +116,16 @@ export class Panes extends Context.Service<
       target: PaneTarget,
       text: string,
     ) => Effect.Effect<void, WorkerFailed>;
+    /** Bring an existing pane worker to the front. */
+    readonly focus: (target: PaneTarget) => Effect.Effect<void, WorkerFailed>;
+    /**
+     * Bring a headless OpenCode session to the front: focus its pane when one
+     * is already attached to it, otherwise open a pane running
+     * `opencode --session <id>` and focus that.
+     */
+    readonly attach: (
+      input: PaneAttach,
+    ) => Effect.Effect<PaneWorker, WorkerFailed>;
     /**
      * Close its pane and the workspace it was started in, and with
      * `removeWorktree` the worktree that workspace is open in.

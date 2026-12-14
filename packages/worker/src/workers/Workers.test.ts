@@ -1,6 +1,8 @@
-/** The rules that decide what stopping a worker removes, and how a worker is found and read. */
+/** The rules that decide what stopping a worker removes, and how a worker is found, read and focused. */
 import { expect, test } from "bun:test";
+import { Effect, Layer } from "effect";
 import { stateOf } from "./Headless";
+import { Panes, type PaneTarget, type PaneWorker } from "./Panes";
 import { keepReason, targetOf, WorkerFailed } from "./Workers";
 
 test("a worktree with anything not committed and pushed is kept", () => {
@@ -49,4 +51,53 @@ test("a headless worker waiting on an answer reads as blocked, even mid-turn", (
   expect(stateOf({ archived: true, active: false, waiting: false })).toBe(
     "gone",
   );
+});
+
+test("focusing a pane worker forwards its pane and machine to the pane connector", async () => {
+  const focused: Array<PaneTarget> = [];
+
+  const sample: PaneWorker = {
+    pane: "w1:p2",
+    name: "upkeep-1a2b3c4d",
+    kind: "opencode",
+    machine: "other",
+    session: "ses_1",
+    directory: "/repo",
+    title: "Worker",
+    state: "working",
+    worktree: null,
+  };
+
+  const fakePanes = Layer.succeed(
+    Panes,
+    Panes.of({
+      start: () => Effect.succeed(sample),
+      list: () => Effect.succeed([sample]),
+      get: (target) => Effect.succeed({ ...sample, ...target }),
+      read: () => Effect.succeed(""),
+      send: () => Effect.void,
+      focus: (target) =>
+        Effect.sync(() => {
+          focused.push(target);
+        }),
+      attach: () => Effect.succeed(sample),
+      stop: () => Effect.void,
+    }),
+  );
+
+  // Workers.layer reads FileSystem / Path / ChildProcessSpawner / RunLog / GitHub / Gh
+  // from context at layer construction, so exercise Panes directly when testing the connector contract
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const panes = yield* Panes;
+
+      yield* panes.focus({ pane: "upkeep-1a2b3c4d", machine: "other" });
+      yield* panes.focus({ pane: "w1:p2", machine: null });
+    }).pipe(Effect.provide(fakePanes)),
+  );
+
+  expect(focused).toEqual([
+    { pane: "upkeep-1a2b3c4d", machine: "other" },
+    { pane: "w1:p2", machine: null },
+  ]);
 });

@@ -50,6 +50,7 @@ export const access = {
   worker: "read",
   worker_read: "read",
   worker_send: "write",
+  worker_focus: "write",
   worker_stop: "write",
   wiki_add: "write",
   wiki_entries: "read",

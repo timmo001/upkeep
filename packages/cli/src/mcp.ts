@@ -506,6 +506,17 @@ const WorkerSend = Tool.make("worker_send", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false);
 
+const WorkerFocus = Tool.make("worker_focus", {
+  description: `Bring a worker to the front in Herdr: a pane worker is focused with \`herdr agent focus\` (through \`herdr --machine\` when remote), and a headless worker gets a pane attached to \`opencode --session <id>\` and focused. ${workerAbout}`,
+  parameters: Schema.Struct(targetFields),
+  success: Workers.Worker,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
 const WorkerStop = Tool.make("worker_stop", {
   description: `Stop a worker: a headless one is interrupted and archived, a pane one has its pane and workspace closed. Only workers Upkeep started can be stopped. With \`removeWorktree\`, the worktree it was started in goes too, unless it has changes that aren't committed or commits that aren't pushed: then it's kept and \`note\` says why. ${workerAbout}`,
   parameters: Schema.Struct({
@@ -751,6 +762,7 @@ export const Tools = Toolkit.make(
   WorkerTool,
   WorkerRead,
   WorkerSend,
+  WorkerFocus,
   WorkerStop,
   WikiAdd,
   WikiEntries,
@@ -1236,6 +1248,8 @@ export const toolsLayer = Tools.toLayer(
             workers.send(target, text),
           ),
         ),
+      worker_focus: (input: WorkerTargetInput) =>
+        locally(Effect.flatMap(workerTarget(input), workers.focus)),
       worker_stop: ({
         removeWorktree,
         ...input

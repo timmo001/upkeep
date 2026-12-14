@@ -5,6 +5,7 @@
  * the worktree, starts the agent and sends its prompt; the rest list, read,
  * prompt and stop them. These aren't Upkeep's own worker, which runs jobs.
  */
+import { homedir } from "node:os";
 import { GitHub } from "@timmo001/effect-gh";
 import { Gh } from "@timmo001/effect-gh/cli";
 import {
@@ -210,6 +211,11 @@ export class Workers extends Context.Service<
       target: Target,
       text: string,
     ) => Effect.Effect<Worker, WorkerFailed>;
+    /**
+     * Bring a worker to the front in Herdr: a pane worker is focused directly,
+     * and a headless worker gets a pane attached to its session and focused.
+     */
+    readonly focus: (target: Target) => Effect.Effect<Worker, WorkerFailed>;
     /**
      * Stop it: a headless one is interrupted and archived, a pane one has its
      * pane and workspace closed. With `removeWorktree` its worktree goes too,
@@ -569,6 +575,29 @@ export class Workers extends Context.Service<
 
           if ("session" in target) yield* headless.send(target.session, text);
           else yield* panes.send(paneTarget(target), text);
+
+          return yield* get(target);
+        }),
+        focus: Effect.fn("Workers.focus")(function* (target) {
+          if ("session" in target) {
+            const worker = yield* headless.get(target.session);
+
+            if (worker.state === "gone")
+              return yield* new WorkerFailed({
+                message: `Session ${target.session} isn't here`,
+              });
+
+            return fromPane(
+              yield* panes.attach({
+                session: target.session,
+                directory: worker.directory ?? homedir(),
+                title: worker.title ?? target.session,
+                machine: null,
+              }),
+            );
+          }
+
+          yield* panes.focus(paneTarget(target));
 
           return yield* get(target);
         }),

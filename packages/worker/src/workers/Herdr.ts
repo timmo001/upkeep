@@ -25,6 +25,7 @@ import {
 import { Duration, Effect, Layer, Option, Schedule, Schema } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 import { CommandFailed, run } from "../Command";
+import * as Worktrees from "../Worktrees";
 import {
   type PaneStart,
   type PaneTarget,
@@ -77,6 +78,7 @@ interface Reach {
   readonly open: (
     directory: string,
     label: string,
+    focus?: boolean,
   ) => Effect.Effect<
     { readonly workspace: WorkspaceId; readonly pane: string },
     WorkerFailed
@@ -87,6 +89,7 @@ interface Reach {
     readonly pane: string;
     readonly args: ReadonlyArray<string>;
   }) => Effect.Effect<void, WorkerFailed>;
+  readonly focus: (target: string) => Effect.Effect<void, WorkerFailed>;
   readonly prompt: (
     target: string,
     text: string,
@@ -134,9 +137,9 @@ const local: Reach = (() => {
         Effect.mapError(herdrFailed),
       ),
     workspaces: sdk((herdr) => herdr.workspaces.list()),
-    open: (directory, label) =>
+    open: (directory, label, focus = false) =>
       sdk((herdr) =>
-        herdr.workspaces.createInDirectory(directory, { label, focus: false }),
+        herdr.workspaces.createInDirectory(directory, { label, focus }),
       ).pipe(
         Effect.map((created) => ({
           workspace: created.workspace.id,
@@ -156,6 +159,8 @@ const local: Reach = (() => {
           waiting,
         ),
       ).pipe(Effect.asVoid),
+    focus: (target) =>
+      sdk((herdr) => herdr.agents.focus(targetOf(target))).pipe(Effect.asVoid),
     prompt: (target, text) =>
       sdk((herdr) => herdr.agents.prompt(targetOf(target), { text })).pipe(
         Effect.asVoid,
@@ -240,7 +245,7 @@ const remote = (
       ["workspace", "list"],
       Schema.Struct({ workspaces: Schema.Array(Workspace) }),
     ).pipe(Effect.map(({ workspaces }) => workspaces)),
-    open: (directory, label) =>
+    open: (directory, label, focus = false) =>
       cli(
         [
           "workspace",
@@ -249,7 +254,7 @@ const remote = (
           directory,
           "--label",
           label,
-          "--no-focus",
+          ...(focus ? [] : ["--no-focus"]),
         ],
         WorkspaceCreateResult,
       ).pipe(
@@ -275,6 +280,8 @@ const remote = (
         ],
         AgentStartResult,
       ).pipe(Effect.asVoid),
+    focus: (target) =>
+      cli(["agent", "focus", target], Schema.Unknown).pipe(Effect.asVoid),
     prompt: (target, text) =>
       cli(["agent", "prompt", target, text], Schema.Unknown).pipe(
         Effect.asVoid,
@@ -447,6 +454,43 @@ export const layer = Layer.effect(
             ),
           ),
       send: (target, text) => reach(target.machine).prompt(target.pane, text),
+      focus: (target) => reach(target.machine).focus(target.pane),
+      attach: Effect.fn("Herdr.attach")(function* (input) {
+        const herdr = reach(input.machine);
+
+        const existing = (yield* herdr.agents).find((agent) =>
+          Option.exists(
+            agent.agentSession,
+            (reference) =>
+              reference.kind === "id" && reference.value === input.session,
+          ),
+        );
+
+        if (existing !== undefined) {
+          yield* herdr.focus(existing.paneId);
+
+          return workerOf(existing, input.machine, yield* herdr.workspaces);
+        }
+
+        const opened = yield* herdr.open(input.directory, input.title, true);
+
+        yield* herdr
+          .start({
+            name: `attach-${Worktrees.newId()}`,
+            kind: "opencode",
+            pane: opened.pane,
+            args: ["--session", input.session],
+          })
+          .pipe(
+            retryWhile("agent_pane_busy"),
+            Effect.andThen(herdr.focus(opened.pane)),
+            Effect.tapError(() =>
+              herdr.close(opened.workspace).pipe(Effect.ignore),
+            ),
+          );
+
+        return yield* get({ pane: opened.pane, machine: input.machine });
+      }),
       stop: Effect.fn("Herdr.stop")(function* (target, options) {
         const herdr = reach(target.machine);
         const agent = yield* herdr.agent(target.pane);
