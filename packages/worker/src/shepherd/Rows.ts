@@ -4,7 +4,9 @@
  * stricter: a fix of 60 or more lines or 3 or more files, or one touching
  * selectors, types, config or translation keys, can't land in a looser row,
  * and a row the agent didn't name properly counts as the strictest. Sizes
- * are the fix's own commits, without what merging the base brought in.
+ * are the fix's own commits, without what merging the base brought in, or,
+ * on a stack, what rebasing it brought in and the layers' own commits it
+ * copied.
  */
 import { Domain } from "@upkeep/api";
 

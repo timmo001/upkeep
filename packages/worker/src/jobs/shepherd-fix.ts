@@ -204,6 +204,19 @@ export class StackStopped extends Schema.TaggedError<StackStopped>()(
   }
 }
 
+/**
+ * A stack rebase that finished, but changes what some of its layers' files
+ * do, as a conflict settled the same way as before can. The branches are
+ * left rebased, unpushed, for the agent to check, rather than stopping.
+ */
+export class StackJudged extends Data.TaggedClass("StackJudged")<{
+  readonly changed: ReadonlyArray<{
+    readonly branch: string;
+    readonly files: ReadonlyArray<string>;
+  }>;
+  readonly why: string;
+}> {}
+
 /** What a failed gh stack command said last, or its failure in words. */
 const stackReason = (cause: Cause.Cause<unknown>) => {
   const error = Cause.squash(cause);
@@ -295,7 +308,7 @@ const unlessRefused =
 const isPaused = Restacked.$is("Paused");
 
 /** What bringing a stack up to date came to. */
-type Rebased = "synced" | "current" | "rebase-conflict" | Paused;
+type Rebased = "synced" | "current" | "rebase-conflict" | Paused | StackJudged;
 
 /**
  * Bring a stack up to date with its trunk, every open layer GitHub has
@@ -304,9 +317,11 @@ type Rebased = "synced" | "current" | "rebase-conflict" | Paused;
  * stack and nothing in it is a merge; otherwise, or when it fails for
  * anything but a conflict, each layer is rebased by hand. The worktree is
  * left detached at the pull request's branch, unless a rebase stopped on a
- * conflict, which is left paused for the agent. A rebase that would change
- * what a layer does, as dropping a merge commit can, is undone and fails
- * with {@link StackStopped}; anything else is only a notice.
+ * conflict, which is left paused for the agent. A rebase that drops merge
+ * commits and so would change what a layer does is undone and fails with
+ * {@link StackStopped}; one that changes what a layer does otherwise is
+ * kept, as {@link StackJudged}, for the agent to check. Anything else is
+ * only a notice.
  */
 const rebaseStack = (
   full: PullRequests.Full,
@@ -439,13 +454,23 @@ const rebaseStackOn = Effect.fnUntraced(function* (
 
   const changed = yield* judgeStack(branches, trunk, options);
 
-  if (changed.length > 0) {
+  const changes = changed
+    .map(({ branch, files }) => `${files.join(", ")} do on ${branch}`)
+    .join("; ");
+
+  if (changed.length > 0 && merges) {
     yield* matchAll;
 
     return yield* new StackStopped({
-      why: `Rebasing the stack onto ${stack.trunk} would change what ${changed.map(({ branch, files }) => `${files.join(", ")} do on ${branch}`).join("; ")}${merges ? ", as the rebase drops its merge commits and the edits in them" : ""}. Nothing was pushed`,
+      why: `Rebasing the stack onto ${stack.trunk} would change what ${changes}, as the rebase drops its merge commits and the edits in them. Nothing was pushed`,
     });
   }
+
+  if (changed.length > 0)
+    return new StackJudged({
+      changed,
+      why: `Rebasing the stack onto ${stack.trunk} changes what ${changes}`,
+    });
 
   yield* git(["switch", "--quiet", full.branch], options);
 
@@ -608,29 +633,52 @@ export const sizeOf = Effect.fnUntraced(function* (
 
 /**
  * How big the commits a fix made on one layer of a stack are: those on it
- * now that weren't at `old`, as a rebase copies the layer's own, leaving out
- * what came from the layer below.
+ * now that weren't at `old`, leaving out what came from what it sits on,
+ * `below` now and `oldBelow` at `old`: the layer under it, or the trunk for
+ * the bottom one. A rebase copies the layer's own commits with their author,
+ * date and subject, so a copy counts for nothing here, even one a conflict
+ * changed: the agent's row says what resolving it came to.
  */
 const layerSize = Effect.fnUntraced(function* (
   old: string,
+  oldBelow: string,
   now: string,
-  below: string | null,
+  below: string,
   options: Options,
 ) {
-  return sizeIn(
-    yield* git(
-      [
-        "log",
-        "--no-merges",
-        "--numstat",
-        "--format=",
-        "--cherry-pick",
-        "--right-only",
-        `${old}...${now}`,
-        ...(below === null ? [] : [`^${below}`]),
-      ],
+  const identity = "%an%x09%at%x09%s";
+
+  const had = new Set(
+    (yield* git(
+      ["log", "--no-merges", `--format=${identity}`, old, `^${oldBelow}`],
       options,
-    ),
+    )).split("\n"),
+  );
+
+  // Each commit's identity on the line after a separator, then its numstat
+  const log = yield* git(
+    [
+      "log",
+      "--no-merges",
+      "--numstat",
+      `--format=%x1e${identity}`,
+      "--cherry-pick",
+      "--right-only",
+      `${old}...${now}`,
+      `^${below}`,
+    ],
+    options,
+  );
+
+  return sizeIn(
+    log
+      .split("\x1e")
+      .flatMap((commit) => {
+        const [id = "", ...stat] = commit.split("\n");
+
+        return had.has(id) ? [] : stat;
+      })
+      .join("\n"),
   );
 });
 
@@ -987,6 +1035,7 @@ const promptForStack = (input: {
   readonly from: "reused" | "copied" | "fresh";
   readonly base: Base;
   readonly paused: Paused | null;
+  readonly judged: StackJudged | null;
   readonly writeUp: string | null;
   readonly suggested: ReadonlyArray<string>;
   readonly notes: string;
@@ -1030,18 +1079,25 @@ const promptForStack = (input: {
     }),
     ...(input.events.some(isSentBack)
       ? [
-          "A feedback item is the person's note on your last fix, which was held for their approval and sent back. That fix is on each layer's branch here, not pushed: change it as the note says, committing on top, and it's decided again with the rest.",
+          input.base === "rebase"
+            ? "A feedback item is the person's note on your last fix, which was held for their approval and sent back. The stack is rebased again here, so that fix isn't on its branches: redo what it did, changed as the note says, and it's decided again with the rest."
+            : "A feedback item is the person's note on your last fix, which was held for their approval and sent back. That fix is on each layer's branch here, not pushed: change it as the note says, committing on top, and it's decided again with the rest.",
           "",
         ]
       : []),
     ...resumedLines(input.events),
-    ...(input.base === "rebase"
-      ? rebaseLines(
-          input.paused,
-          "The stack is being brought up to date with its trunk",
-          ", before anything else",
-        )
-      : []),
+    ...(input.judged !== null
+      ? [
+          `The stack is being brought up to date with its trunk. Upkeep rebased every layer onto \`${input.trunk}\` and the rebase finished, unpushed, but it changes what ${input.judged.changed.map(({ branch, files }) => `${files.map((file) => `\`${file}\``).join(", ")} do on \`${branch}\``).join("; ")}, past what \`${input.trunk}\` changed. Before anything else, check each of those against what its layer did before (\`origin/<branch>\`) and what \`${input.trunk}\` changed, and fix on its layer whatever the rebase got wrong. The rebase is part of your fix: pick its row as for a conflict you resolved. Don't push: Upkeep does.`,
+          "",
+        ]
+      : input.base === "rebase"
+        ? rebaseLines(
+            input.paused,
+            "The stack is being brought up to date with its trunk",
+            ", before anything else",
+          )
+        : []),
     "How to work on a stack:",
     "",
     "- Fix each item on the layer whose code it's about: `git switch <its branch>`, change and commit there. Something asked on one layer that's about code a layer below adds is fixed on that lower layer.",
@@ -1052,7 +1108,7 @@ const promptForStack = (input: {
     "",
     Rows.tableFor(lead.setting),
     "",
-    "Picking the row: when in doubt, the stricter row wins. Sizes are what you added on every layer together. Upkeep checks the size and the files you touched, and can only move the fix to a stricter row.",
+    "Picking the row: when in doubt, the stricter row wins. Sizes are the commits you added on every layer together: a layer's own commits a rebase copied, conflicts and all, and what the trunk brought in don't count, so pick a conflict's row for how you resolved it. Upkeep checks the size and the files you touched, and can only move the fix to a stricter row.",
     "",
     ...(input.suggested.length === 0
       ? []
@@ -1266,13 +1322,26 @@ const fix = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   ) {
     const updated = yield* updateBase(full, options, stack);
 
-    if (updated instanceof StackStopped) {
-      yield* RunLog.warn(`${name}: ${updated.why}`);
+    // Only a stack fixed whole has its agent check a rebase that changed
+    // what a layer does; one layer alone stops on it, as GitHub had it
+    if (updated instanceof StackJudged) {
+      yield* detach(options);
+
+      for (const branch of branches) yield* matchOrigin(branch, options);
+    }
+
+    if (updated instanceof StackStopped || updated instanceof StackJudged) {
+      const why =
+        updated instanceof StackJudged
+          ? `${updated.why}. Nothing was pushed`
+          : updated.why;
+
+      yield* RunLog.warn(`${name}: ${why}`);
 
       return {
         ...nothing,
-        summary: `${name}: ${updated.why}`,
-        stop: updated.why,
+        summary: `${name}: ${why}`,
+        stop: why,
       } satisfies Api.ShepherdFixResult;
     }
 
@@ -1749,6 +1818,17 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   for (const layer of layers) yield* matchOrigin(layer.full.branch, options);
 
+  // The trunk too, as what it brings in never counts toward a fix's size
+  yield* git(
+    [
+      "fetch",
+      "--quiet",
+      "origin",
+      `+refs/heads/${bottom.full.base}:refs/remotes/origin/${bottom.full.base}`,
+    ],
+    options,
+  );
+
   const branches = layers.map((layer) => layer.full.branch);
 
   const stack: PullRequests.Stack = {
@@ -1778,6 +1858,7 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
   let base: Base = "current";
   let synced = false;
   let pausedAt: Paused | null = null;
+  let judged: StackJudged | null = null;
 
   const everything = layers.flatMap((layer) => layer.events);
 
@@ -1802,6 +1883,13 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     if (isPaused(updated)) {
       base = "rebase";
       pausedAt = updated;
+    } else if (updated instanceof StackJudged) {
+      // Kept for the agent to check, as part of its fix
+      base = "rebase";
+      judged = updated;
+      yield* RunLog.info(
+        `${name}: ${updated.why}, so the agent checks the rebase`,
+      );
     } else if (updated === "rebase-conflict") base = "rebase";
     else if (updated === "synced") {
       synced = true;
@@ -1809,7 +1897,8 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     }
   }
 
-  // A paused rebase leaves the branches part way, so they count from before
+  // A rebase left for the agent counts as its fix, so the branches count
+  // from before it
   const afterCode = base === "rebase" ? start : yield* tips(layers);
 
   // What code alone did by branch, to push whatever the agent's fix comes to
@@ -1942,6 +2031,7 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
     from,
     base,
     paused: pausedAt,
+    judged,
     writeUp:
       from === "fresh" ? yield* writeUp(lead, leading.full, options) : null,
     suggested: yield* Suggest.suggest(left, settings.heal?.decisions, opencode),
@@ -2051,15 +2141,19 @@ const fixStack = Effect.fnUntraced(function* (claim: Api.ShepherdClaim) {
 
   const madeChanges = changed.length > 0;
 
-  // Only the agent's own commits count, on every layer together
+  // Only the agent's own commits count, on every layer together: not what
+  // the trunk or the layer below brought in
+  const trunk = `origin/${stack.trunk}`;
+
   const sizes = yield* Effect.forEach(changed, (layer) => {
     const index = layers.indexOf(layer);
     const below = layers[index - 1];
 
     return layerSize(
       afterCode.get(layer.pr.id) ?? "",
+      below === undefined ? trunk : (afterCode.get(below.pr.id) ?? trunk),
       heads.get(layer.pr.id) ?? "",
-      below === undefined ? null : (heads.get(below.pr.id) ?? null),
+      below === undefined ? trunk : (heads.get(below.pr.id) ?? trunk),
       options,
     );
   });
