@@ -125,6 +125,9 @@ const taskOfLink = (anchor: HTMLAnchorElement) => {
 /** How near the bottom counts as reading the newest, in pixels. */
 const nearBottom = 48;
 
+/** Where the message being typed is kept in the browser until it's sent. */
+const draftKey = "upkeep.chat.draft";
+
 export class UpkeepChat extends LitElement {
   static override styles = [
     shared,
@@ -322,7 +325,18 @@ export class UpkeepChat extends LitElement {
 
   readonly #stopping = new AtomController(this, () => stopChat);
 
-  #draft = "";
+  /**
+   * What's typed and not sent yet, kept in the browser as it's typed, so a
+   * reload onto a new release or a trip to another page doesn't lose it.
+   */
+  #draft = localStorage.getItem(draftKey) ?? "";
+
+  #setDraft(text: string) {
+    this.#draft = text;
+
+    if (text === "") localStorage.removeItem(draftKey);
+    else localStorage.setItem(draftKey, text);
+  }
 
   /** A message sent but not yet in the chat, and how many of yours were. */
   #pending: { readonly text: string; readonly before: number } | null = null;
@@ -454,7 +468,7 @@ export class UpkeepChat extends LitElement {
       : 0;
 
     this.#pending = { text, before };
-    this.#draft = "";
+    this.#setDraft("");
     this.#pinned = true;
     registry.set(sendChat, text);
     this.requestUpdate();
@@ -475,7 +489,7 @@ export class UpkeepChat extends LitElement {
 
     // Sent once the chat has another of yours, or dropped if sending failed
     if (AsyncResult.isFailure(this.#sending.value)) {
-      this.#draft = this.#draft === "" ? pending.text : this.#draft;
+      if (this.#draft === "") this.#setDraft(pending.text);
       this.#pending = null;
 
       return;
@@ -597,7 +611,7 @@ export class UpkeepChat extends LitElement {
         @input=${(event: Event) => {
           const target = event.currentTarget;
 
-          this.#draft = target instanceof GwInput ? target.value : "";
+          this.#setDraft(target instanceof GwInput ? target.value : "");
         }}
         @keydown=${this.#onKeydown}
       ></gw-input>
