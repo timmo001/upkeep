@@ -10,7 +10,7 @@
  * Modelled on the dotfiles cli-tools plugin.
  */
 import { Plugin } from "@opencode/plugin/effect";
-import type { Session } from "@opencode/schema/session";
+import { Session } from "@opencode/schema/session";
 import { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Result, Schema } from "effect";
 // oxlint-disable-next-line timmo-effect/prefer-platform-services
@@ -42,6 +42,8 @@ const Input = Schema.Record(Schema.String, Schema.Json);
 const decodeInput = Schema.decodeUnknownEffect(Input);
 
 const decodeInputOption = Schema.decodeUnknownOption(Input);
+
+const decodeSessionID = Schema.decodeUnknownOption(Session.ID);
 
 export default Plugin.define({
   id: "upkeep",
@@ -87,13 +89,30 @@ export default Plugin.define({
       // Coordinator sessions with a compaction queued and not yet run.
       const compactionsQueued = new Set<string>();
 
+      // Whether a session a task links is an open coordinator session here
+      const isOpenCoordinator = (ref: string) =>
+        Option.match(decodeSessionID(ref), {
+          onNone: () => Effect.succeed(false),
+          onSome: (sessionID) =>
+            context.session.get({ sessionID }).pipe(
+              Effect.map(
+                (session) =>
+                  session.agent === Coordinator.agent &&
+                  (session.parentID === undefined ||
+                    session.parentID === null) &&
+                  session.time.archived === undefined,
+              ),
+              Effect.orElseSucceed(() => false),
+            ),
+        });
+
       yield* context.session.hook("context", (event) =>
         Effect.gen(function* () {
           if (event.agent !== Coordinator.agent) return;
 
           const text =
             coordinatorBriefs.get(event.sessionID) ??
-            (yield* Coordinator.briefNow);
+            (yield* Coordinator.briefNow(event.sessionID, isOpenCoordinator));
 
           coordinatorBriefs.set(event.sessionID, text);
 
