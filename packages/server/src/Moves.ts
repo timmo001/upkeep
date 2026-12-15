@@ -1122,9 +1122,11 @@ export const make = Effect.fnUntraced(function* (
               .join("; ")}.`,
           ]
         : []),
-      `Before carrying on, check git status${
-        pack?._tag === "Git" ? ` and that HEAD is ${short(pack.head)}` : ""
-      }, and re-read any files you changed earlier, since their paths may have changed.`,
+      `Before carrying on, ${
+        pack !== undefined && Predicate.isTagged(pack, "Git")
+          ? `check git status and that HEAD is ${short(pack.head)}, and `
+          : ""
+      }re-read any files you changed earlier, since their paths may have changed.`,
     ].join("\n\n");
   };
 
