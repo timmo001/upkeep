@@ -234,6 +234,8 @@ test("a hidden item stays hidden until it changes, and marking read settles its 
 
 propTest(
   "an item hidden forever stays hidden through changes and coming back, until shown",
+  // Each run opens a fresh store, so 40 of them outlast 5s on a busy runner
+  { timeout: 30_000 },
   property(
     gen.array(
       gen.constantFrom(
