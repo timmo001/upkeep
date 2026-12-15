@@ -33,12 +33,14 @@ import {
   Ref,
   Schedule,
   Schema,
+  Stream,
 } from "effect";
 import type { FileSystem, Path } from "effect";
 import { HttpClientError, type HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 import type { Lookups } from "./deps/Datasources";
 import * as AssistReviews from "./AssistReviews";
+import * as Drain from "./Drain";
 import * as ShepherdReports from "./ShepherdReports";
 import { logResolved, which } from "./Environment";
 import { pretty, reason } from "./Failure";
@@ -118,11 +120,12 @@ export interface WorkOptions {
     ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
   >;
   /**
-   * Completes when the worker should stop taking runs, such as once its
-   * package is upgraded: it finishes the runs it has, then `work` returns so
-   * it can start again on the new binary.
+   * Each ask for the worker to stop taking runs, such as its package's
+   * upgrade sending SIGHUP: after the first, it finishes the runs it has, then
+   * `work` returns so it can start again on the new binary. Later asks only
+   * say when it drains.
    */
-  readonly drain?: Effect.Effect<void>;
+  readonly drain?: Stream.Stream<void>;
   /**
    * How long the worker has to have been up before a drain asked for starts,
    * 15 minutes by default. One asked for sooner waits until then, so a run of
@@ -511,24 +514,24 @@ export const work = Effect.fn("Worker.work")(function* (
 
   // An upgrade soon after the last one waits until the worker has been up a
   // while, so pushes in a row don't stop its work over and over. Each drain
-  // holds every lane but the short ones until its longest run ends.
-  const settle = Effect.gen(function* () {
-    const wait = remaining(
-      drainAfter,
-      (yield* Clock.currentTimeMillis) - upSince,
-    );
+  // holds every lane but the short ones until its longest run ends. The first
+  // ask sets when; each later one says when, so it doesn't look ignored.
+  const drainAt = yield* Ref.make<number | null>(null);
 
-    if (Duration.toMillis(wait) === 0) return;
+  const ask = Effect.fnUntraced(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const at = yield* Ref.get(drainAt);
 
-    yield* Effect.logInfo(
-      `Asked to drain, but this worker started less than ${Duration.format(drainAfter)} ago, so it drains in ${Duration.format(wait)}`,
-    );
-    yield* Effect.sleep(wait);
-  });
+    if (at !== null) return yield* Effect.logInfo(Drain.repeatNotice(at, now));
 
-  if (options.drain !== undefined)
-    yield* options.drain.pipe(
-      Effect.andThen(settle),
+    const starts = Drain.drainsAt(drainAfter, upSince, now);
+    const held = Drain.heldNotice(drainAfter, starts, now);
+
+    yield* Ref.set(drainAt, starts);
+
+    if (held !== null) yield* Effect.logInfo(held);
+
+    yield* Effect.sleep(Duration.millis(starts - now)).pipe(
       Effect.andThen(
         Effect.logInfo(
           "Asked to drain: finishing the runs in hand, then stopping",
@@ -537,6 +540,10 @@ export const work = Effect.fn("Worker.work")(function* (
       Effect.andThen(Deferred.succeed(draining, undefined)),
       Effect.forkScoped,
     );
+  });
+
+  if (options.drain !== undefined)
+    yield* options.drain.pipe(Stream.runForEach(ask), Effect.forkScoped);
 
   // When a run finds GitHub's rate limit spent, no lane takes new work until
   // it resets, since nearly every job reads GitHub.

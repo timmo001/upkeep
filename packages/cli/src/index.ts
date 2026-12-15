@@ -28,6 +28,7 @@ import {
   Layer,
   Option,
   Path,
+  Queue,
   Runtime,
   Schema,
   Stream,
@@ -272,18 +273,27 @@ const runLine = (run: Domain.Run) =>
 /**
  * SIGHUP asks the worker to drain, as the package's upgrade does, so it
  * finishes its runs before restarting on the new binary. SIGTERM still stops
- * it straight away. The listener stays while it drains, so a second upgrade
- * meanwhile doesn't kill it as an unhandled SIGHUP would.
+ * it straight away. Each SIGHUP is one ask, and the listener stays while it
+ * drains, so a second upgrade meanwhile is told when it drains rather than
+ * killing it as an unhandled SIGHUP would.
  */
-const hangup = Effect.callback<void>((resume) => {
-  const onHangup = () => resume(Effect.void);
+const hangup = Stream.callback<void>((queue) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const onHangup = () => {
+        Queue.offerUnsafe(queue, undefined);
+      };
 
-  process.on("SIGHUP", onHangup);
+      process.on("SIGHUP", onHangup);
 
-  return Effect.sync(() => {
-    process.off("SIGHUP", onHangup);
-  });
-});
+      return onHangup;
+    }),
+    (onHangup) =>
+      Effect.sync(() => {
+        process.off("SIGHUP", onHangup);
+      }),
+  ),
+);
 
 /**
  * What a drained worker exits with, which upkeep-worker.service counts as
