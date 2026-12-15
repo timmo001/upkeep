@@ -200,6 +200,7 @@ const contextOf = (route: Route, data: SearchData): Context =>
   Match.value(route).pipe(
     Match.tagsExhaustive({
       Chat: (): Context => ({ page: chatHref }),
+      Capture: (): Context => ({ page: chatHref }),
       Task: (): Context => ({ page: chatHref }),
       Thread: (): Context => ({ page: chatHref }),
       Activity: (): Context => ({ page: activityHref }),
@@ -781,6 +782,20 @@ const actions = (
       : `https://github.com/${context.repo}`);
 
   return [
+    entry(
+      "actions",
+      {
+        value: "act:capture",
+        label: "Capture a note",
+        icon: phNotePencil,
+        description:
+          "Quickly capture a note, idea or URL as a task for the general agent",
+        keywords: [
+          "capture, note, idea, quick capture, research, triage, coordinator",
+        ],
+      },
+      kindWeight.actions * (context.page === chatHref ? aboutWeight : 1.25),
+    ),
     entry(
       "actions",
       {

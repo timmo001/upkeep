@@ -16,6 +16,7 @@ import { Option, Predicate, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
 import { AtomController, registry } from "./AtomController.ts";
+import { emptyCapturePrefill } from "./capture.ts";
 import { openLink } from "./link-tabs.ts";
 import {
   attentionHref,
@@ -46,6 +47,7 @@ import { page, themeList } from "./theme.ts";
 import { chosen } from "./ui.ts";
 import {
   attention,
+  captureSheetRequest,
   issuesSheetRequest,
   jobs,
   notes,
@@ -230,12 +232,31 @@ export class UpkeepSearch extends LitElement {
     const argument = args.join(":");
 
     switch (action) {
+      case "capture": {
+        registry.update(captureSheetRequest, (current) => ({
+          seq: current.seq + 1,
+          prefill: emptyCapturePrefill,
+        }));
+        const current = this.#route.value;
+
+        if (
+          !Predicate.isTagged(current, "Chat") &&
+          !Predicate.isTagged(current, "Capture") &&
+          !Predicate.isTagged(current, "Task") &&
+          !Predicate.isTagged(current, "Thread")
+        )
+          go(chatHref);
+
+        break;
+      }
+
       case "issues": {
         registry.set(issuesSheetRequest, true);
         const current = this.#route.value;
 
         if (
           !Predicate.isTagged(current, "Chat") &&
+          !Predicate.isTagged(current, "Capture") &&
           !Predicate.isTagged(current, "Task") &&
           !Predicate.isTagged(current, "Thread")
         )

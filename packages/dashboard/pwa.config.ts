@@ -14,14 +14,15 @@ export default definePwaConfig({
   // leans dark
   mode: "dark",
   shortcuts: [
+    { name: "Capture", url: "./capture" },
     { name: "Catch up", url: "./" },
     { name: "Attention", url: "./attention" },
     { name: "Activity", url: "./activity" },
     { name: "Jobs", url: "./jobs" },
     { name: "Releases", url: "./releases" },
   ],
-  // Upkeep has nothing to do with a share, so it stays out of the share sheet
-  shareTarget: false,
+  // Shares from a phone or browser open the Capture sheet on the one-page app
+  shareTarget: { action: "./capture" },
   offline: {
     // The built files are added by the build, which knows their hashed names
     shell: [

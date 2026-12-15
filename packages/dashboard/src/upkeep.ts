@@ -27,6 +27,11 @@ import {
 import { HttpApiMiddleware } from "effect/http-api";
 import { AsyncResult, Atom, AtomHttpApi, Reactivity } from "effect/reactivity";
 import {
+  emptyCapturePrefill,
+  parseCaptureQuery,
+  type CapturePrefill,
+} from "./capture.ts";
+import {
   activeToolOf,
   type ChatLivePart,
   livePartToChatPart,
@@ -1497,6 +1502,29 @@ export const launchIssue = UpkeepApi.runtime.fn(
  */
 export const issuesSheetRequest = Atom.make(false);
 
+/** Capture a note, link or idea: creates a coordinator task and prompts the general agent. */
+export const captureTask = UpkeepApi.runtime.fn(
+  (payload: Api.TaskCaptureInput) =>
+    UpkeepApi.use((client) => client.tasks.capture({ payload })).pipe(
+      asDefects,
+      Effect.ensuring(Reactivity.invalidate([...tasksKey, ...chatKey])),
+    ),
+);
+
+export interface CaptureSheetRequest {
+  readonly seq: number;
+  readonly prefill: CapturePrefill;
+}
+
+/**
+ * Incremented whenever a command outside `upkeep-chat` (such as quick search
+ * or an incoming PWA share) asks to open the Capture sheet with optional text.
+ */
+export const captureSheetRequest = Atom.make<CaptureSheetRequest>({
+  seq: 0,
+  prefill: emptyCapturePrefill,
+});
+
 /** Connected Plannotator Inboxes and their live connection states. */
 export const inboxPairings = UpkeepApi.query("inbox", "pairings", {
   reactivityKeys: inboxPairingsKey,
@@ -2375,6 +2403,11 @@ export type WikiTab = "pages" | "gaps" | "log" | "sent";
 
 export type Route = Data.TaggedEnum<{
   Chat: {};
+  Capture: {
+    readonly text: string;
+    readonly title: string;
+    readonly repo: string;
+  };
   Task: { readonly id: string };
   Thread: { readonly id: string };
   Shepherd: {};
@@ -2404,6 +2437,8 @@ export const Route = Data.taggedEnum<Route>();
 const basePath = new URL(document.baseURI).pathname;
 
 const jobsPattern = new URLPattern({ pathname: "/jobs{/}?" });
+
+const capturePattern = new URLPattern({ pathname: "/capture{/}?" });
 
 const runsPattern = new URLPattern({ pathname: "/runs{/}?" });
 
@@ -2464,6 +2499,9 @@ const parseRoute = (): Route => {
     : location.pathname;
 
   if (jobsPattern.test({ pathname: path })) return Route.Jobs();
+
+  if (capturePattern.test({ pathname: path }))
+    return Route.Capture(parseCaptureQuery(location.search));
 
   if (runsPattern.test({ pathname: path })) return Route.Runs();
 

@@ -130,6 +130,7 @@ export class UpkeepApp extends LitElement {
 
     const isOnePage =
       Predicate.isTagged(current, "Chat") ||
+      Predicate.isTagged(current, "Capture") ||
       Predicate.isTagged(current, "Task") ||
       Predicate.isTagged(current, "Thread");
 
@@ -227,6 +228,11 @@ export class UpkeepApp extends LitElement {
           isOnePage
             ? Route.$match(current, {
                 Chat: () => html`<upkeep-chat></upkeep-chat>`,
+                Capture: (capture) =>
+                  html`<upkeep-chat
+                    .captureOpen=${true}
+                    .capturePrefill=${capture}
+                  ></upkeep-chat>`,
                 Task: ({ id }) =>
                   html`<upkeep-chat .taskId=${id}></upkeep-chat>`,
                 Thread: ({ id }) =>
@@ -253,6 +259,7 @@ export class UpkeepApp extends LitElement {
             : html`<gw-page size="wide">
                 ${Route.$match(current, {
                   Chat: () => nothing,
+                  Capture: () => nothing,
                   Task: () => nothing,
                   Thread: () => nothing,
                   Activity: () => html`<upkeep-activity></upkeep-activity>`,

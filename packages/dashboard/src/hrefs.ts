@@ -8,6 +8,9 @@
 /** The one-page dashboard: chat with the general agent, status, tasks and Inbox. */
 export const chatHref = "./";
 
+/** The Capture sheet over the one-page dashboard. */
+export const captureHref = "capture";
+
 export const jobsHref = "jobs";
 
 export const runsHref = "runs";

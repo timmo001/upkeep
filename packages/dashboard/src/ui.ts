@@ -423,6 +423,21 @@ export const chosen = (event: Event) => {
   });
 };
 
+/** Read a browser `File` into a `data:` URL for chat or capture attachments. */
+export const readFileAsDataUrl = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+
+    reader.addEventListener("load", () => {
+      if (Schema.is(Schema.String)(reader.result)) resolve(reader.result);
+      else reject(new Error("Couldn't read file"));
+    });
+    reader.addEventListener("error", () =>
+      reject(new Error(`Couldn't read ${file.name}`)),
+    );
+    reader.readAsDataURL(file);
+  });
+
 /** Text with its first letter in capitals, for an ID shown as a label. */
 export const capitalise = (text: string) =>
   `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
