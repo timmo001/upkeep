@@ -1095,13 +1095,18 @@ class UpkeepInboxThreadView extends LitElement {
 
     if (AsyncResult.isFailure(threadResult)) {
       const err = Option.getOrUndefined(AsyncResult.error(threadResult));
+      const missing = err !== undefined && isNotFound(err);
 
       return html`<gw-empty-state
-        heading="Couldn't load thread"
-        description=${errorText(
-          err,
-          "The connected Inbox didn't answer for this thread.",
-        )}
+        heading=${missing ? "Thread not found" : "Couldn't load thread"}
+        description=${
+          missing
+            ? "The Inbox Upkeep is connected to doesn't list this thread, for example because it belongs to a project that Inbox doesn't have."
+            : errorText(
+                err,
+                "The connected Inbox didn't answer for this thread.",
+              )
+        }
       >
         ${
           this.externalUrl === null
@@ -1111,6 +1116,7 @@ class UpkeepInboxThreadView extends LitElement {
                 href=${this.externalUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                data-external
                 icon=${phArrowSquareOut}
                 >Open in Plannotator</gw-button
               >`
@@ -1133,6 +1139,7 @@ class UpkeepInboxThreadView extends LitElement {
                 href=${this.externalUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                data-external
                 icon=${phArrowSquareOut}
                 >Open in Plannotator</gw-button
               >`
@@ -1346,6 +1353,7 @@ export class UpkeepInboxThread extends LitElement {
                 href=${externalUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                data-external
                 icon=${phArrowSquareOut}
                 >Open in Plannotator</gw-button
               >`

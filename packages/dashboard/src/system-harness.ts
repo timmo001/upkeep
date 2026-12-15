@@ -41,7 +41,10 @@ export type UiAction =
   | { kind: "sendDesktopMessage" }
   | { kind: "openInboxThread" }
   | { kind: "pickInboxChoice"; label: "Local" | "Server" }
-  | { kind: "openLink"; id: "link-issue" | "link-pr" | "link-inbox" }
+  | {
+      kind: "openLink";
+      id: "link-issue" | "link-pr" | "link-inbox" | "link-inbox-missing";
+    }
   | { kind: "closeLinkTab"; label: string }
   | { kind: "toggleToolGroup" }
   | { kind: "toggleToolRow" }
@@ -113,7 +116,7 @@ const SnapSchema = Schema.Struct({
   inboxSheetOpen: Schema.Boolean,
   inboxCheckedChoice: Schema.NullOr(Schema.String),
   linkTabs: Schema.Array(Schema.String),
-  linkThreadText: Schema.NullOr(Schema.String),
+  linkThreadTexts: Schema.Array(Schema.String),
   toolGroupPresent: Schema.Boolean,
   toolGroupOpen: Schema.Boolean,
   toolRowPresent: Schema.Boolean,
@@ -221,6 +224,8 @@ export interface Ref {
   /** Whether `GET /api/shepherd` has answered, so its rail count is known. */
   readonly shepherdAnswered: boolean;
   readonly userScrolledUp: boolean;
+  /** No Plannotator Inbox is connected, so `GET /api/inbox/pairings` is empty. */
+  readonly unpaired: boolean;
 }
 
 const emptyContext: Api.SessionContext = {
@@ -372,6 +377,9 @@ const pairingFixture: Api.InboxPairing = {
 
 /** The tab label of the Inbox thread link the page offers. */
 export const inboxLinkLabel = "Inbox msg_01";
+
+/** The tab label of an Inbox thread link the connected Inbox doesn't list. */
+export const missingLinkLabel = "Inbox msg_gone";
 
 /** A thread row of the Inbox threads fixture, in the section it sits in. */
 const fixtureThread = (
@@ -745,6 +753,7 @@ export const isSsePath = (pathname: string): boolean =>
 const answerOneShot = (
   call: OpenCall,
   activeSession: "ses_coord" | "ses_worker" | "ses_desktop",
+  unpaired: boolean,
 ): ReplyPart => {
   const url = new URL(call.path, "http://api.tear.localhost");
   const { pathname, searchParams } = url;
@@ -851,13 +860,24 @@ const answerOneShot = (
     };
 
   if (pathname === "/api/inbox/pairings")
-    return reply.json(200, [pairingFixture]);
+    return reply.json(200, unpaired ? [] : [pairingFixture]);
 
   if (pathname === "/api/inbox/pairings/ibx_1/threads")
     return reply.json(200, inboxThreadsFixture);
 
   if (pathname === "/api/inbox/pairings/ibx_1/threads/msg_01")
     return reply.json(200, inboxThreadDetailFixture);
+
+  if (pathname === "/api/inbox/pairings/ibx_1/threads/msg_gone")
+    return reply.json(
+      422,
+      Schema.encodeSync(Api.InboxRefused)(
+        new Api.InboxRefused({
+          code: "thread_not_found",
+          message: "No such thread",
+        }),
+      ),
+    );
 
   if (pathname.startsWith("/api/inbox/")) return reply.json(200, { ok: true });
 
@@ -1004,6 +1024,7 @@ export const ui = browser<void, UiAction, Snap>({
          ["link-issue", "https://github.com/timmo001/upkeep/issues/122"],
          ["link-pr", "https://github.com/timmo001/upkeep/pull/10"],
          ["link-inbox", "https://inbox-a.example.test:38079/#thread=msg_01"],
+         ["link-inbox-missing", "https://inbox-b.example.test:38079/#thread=msg_gone"],
        ]) {
          const anchor = document.createElement("a");
          anchor.id = id;
@@ -1441,10 +1462,10 @@ export const ui = browser<void, UiAction, Snap>({
             )
           : [];
 
-      const linkThread =
+      const linkThreads =
         linkTabsHost !== null && (linksSheet === null || isOpen(linksSheet))
-          ? deepQuery("upkeep-inbox-thread", linkTabsHost)
-          : null;
+          ? deepQueryAll(linkTabsHost, "upkeep-inbox-thread")
+          : [];
 
       const popover = optionList?.closest("gw-popover");
 
@@ -1719,10 +1740,9 @@ export const ui = browser<void, UiAction, Snap>({
         inboxSheetOpen,
         inboxCheckedChoice: checkedChoiceEl?.textContent?.trim() ?? null,
         linkTabs,
-        linkThreadText:
-          linkThread === null
-            ? null
-            : deepText(linkThread).replaceAll(/\s+/g, " ").trim(),
+        linkThreadTexts: linkThreads.map((element) =>
+          deepText(element).replaceAll(/\s+/g, " ").trim(),
+        ),
       };
     }),
 });
@@ -1738,7 +1758,7 @@ export type CheckWorld = World<DeepReadonly<Ref>, Hosts>;
 const pathOf = (call: OpenCall) =>
   new URL(call.path, "http://api.tear.localhost").pathname;
 
-const initialRef = (): Ref => ({
+const initialRef = (unpaired: boolean): Ref => ({
   startedSse: [],
   chatGetCount: 0,
   chatGetCountAtStreamStart: null,
@@ -1765,6 +1785,7 @@ const initialRef = (): Ref => ({
   switched: false,
   shepherdAnswered: false,
   userScrolledUp: false,
+  unpaired,
 });
 
 /**
@@ -1777,7 +1798,10 @@ const serviceChoices = (w: DashboardWorld): Array<Choice<Action>> => {
   if (pendingOneShot.length > 0)
     return pendingOneShot.map((call) =>
       choice<Action>(
-        apiAction(call.id, answerOneShot(call, w.state.activeSession)),
+        apiAction(
+          call.id,
+          answerOneShot(call, w.state.activeSession, w.state.unpaired),
+        ),
         4,
       ),
     );
@@ -1935,6 +1959,7 @@ const act = (w: DashboardWorld, action: Action) => {
         "link-issue": "timmo001/upkeep#122",
         "link-pr": "timmo001/upkeep#10",
         "link-inbox": inboxLinkLabel,
+        "link-inbox-missing": missingLinkLabel,
       };
 
       const label = labels[uiAction.id];
@@ -2111,6 +2136,8 @@ const checkEverywhere = (w: CheckWorld, snap: Snap) => {
 export interface AreaSuite {
   readonly id: string;
   readonly maxSteps: number;
+  /** Runs with no Plannotator Inbox connected. */
+  readonly unpaired?: boolean;
   readonly choices: (w: DashboardWorld, snap: Snap) => Array<Choice<Action>>;
   readonly check: (w: CheckWorld, snap: Snap) => void;
 }
@@ -2127,7 +2154,7 @@ export const dashboardTest = (suite: AreaSuite) =>
     services: ["api"],
     links: { ui: ["api"] },
     hosts: { ui },
-    state: initialRef,
+    state: () => initialRef(suite.unpaired ?? false),
     choices(w) {
       const settling = serviceChoices(w);
 
