@@ -16,12 +16,11 @@ import {
   emptyPersisted,
   evaluate,
   headlessStateOf,
+  coordinatorsOf,
   idlePatienceMillis,
-  newestCoordinatorOf,
   nudgeVerifyMillis,
   sessionKey,
   workerSessionsOf,
-  type CoordinatorSession,
   type CoordinatorUpdate,
   type FailedNudge,
   type NudgeAction,
@@ -149,7 +148,7 @@ const buildSnapshot = (app: App): Snapshot => {
     return {
       openCodeUp: false,
       serviceUrl: null,
-      coordinator: null,
+      coordinators: [],
       workers: [],
       openCodeSessions: new Map(),
       reachableMachines: new Set([null]),
@@ -181,18 +180,13 @@ const buildSnapshot = (app: App): Snapshot => {
   }
 
   const tasks = [taskFor(app.taskMode)].filter((task) => task !== null);
-  const chosen = newestCoordinatorOf(sessions);
 
-  const coordinator: CoordinatorSession | null =
-    chosen === null
-      ? null
-      : {
-          session: chosen.id,
-          title: chosen.title ?? null,
-          directory: chosen.location?.directory ?? null,
-          working: app.coords.get(chosen.id)?.working ?? false,
-          outcome: chosen.outcome ?? null,
-        };
+  const coordinators = coordinatorsOf(
+    sessions,
+    new Set(
+      [...app.coords].flatMap(([id, coord]) => (coord.working ? [id] : [])),
+    ),
+  );
 
   const workers: ReadonlyArray<ObservedWorker> = workerSessionsOf(
     sessions,
@@ -244,7 +238,7 @@ const buildSnapshot = (app: App): Snapshot => {
   return {
     openCodeUp: true,
     serviceUrl: app.serviceUrl,
-    coordinator,
+    coordinators,
     workers,
     openCodeSessions,
     reachableMachines: new Set([null]),
@@ -382,7 +376,7 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
       to: item.to,
     })),
     lastPersistedBeforeDown: app.lastPersistedBeforeDown,
-    coordinator: app.lastSnapshot?.coordinator?.session ?? null,
+    coordinator: app.lastSnapshot?.coordinators[0]?.session ?? null,
     watchedSessions: (app.lastSnapshot?.workers ?? []).map(
       (item) => item.session,
     ),

@@ -1,7 +1,7 @@
 /**
  * Brings Upkeep's agents back when you answer them in the Plannotator Inbox,
- * keeps the coordinator's workers and session awake across idle stalls and
- * OpenCode restarts, and wakes the coordinator over OpenCode's API when a
+ * keeps the coordinators' workers and sessions awake across idle stalls and
+ * OpenCode restarts, and wakes a coordinator over OpenCode's API when a
  * worker moves or you reply in the Inbox.
  *
  * One watcher handles both:
@@ -10,9 +10,10 @@
  *   tasks. It persists which OpenCode sessions were working so a restart
  *   doesn't leave them stranded, nudges idle-but-unfinished workers in place
  *   in their own session (never starting a new one), tells you in the Inbox
- *   when a nudge doesn't take, and prompts the running coordinator session
- *   over OpenCode's API when a worker moves to blocked, done, failed or gone,
- *   or when you reply in the Inbox.
+ *   when a nudge doesn't take, and prompts a coordinator session over
+ *   OpenCode's API when a worker moves to blocked, done, failed or gone, or
+ *   when you reply in the Inbox: the coordinator linked to that task, else
+ *   the newest one.
  * - Every minute it also checks Inbox threads for finished runs left for you
  *   (heals, changes and other agent runs) whose session worked here, resuming
  *   them in their worktree when you replied.
@@ -241,20 +242,22 @@ export const unreadReply = Effect.fnUntraced(function* (
 });
 
 /**
- * Unread Inbox replies for the coordinator across its own folder and every
- * non-ephemeral project registered in this machine's Inbox.
+ * Unread Inbox replies in the threads each coordinator sent in, across their
+ * own folders and every non-ephemeral project registered in this machine's
+ * Inbox. `Watch.routeReplies` picks which coordinator each thread wakes.
  */
-const coordinatorUnreadReplies = Effect.fnUntraced(function* (
-  session: string,
-  directory: string | null,
+const coordinatorsUnreadReplies = Effect.fnUntraced(function* (
+  coordinators: ReadonlyArray<Watch.CoordinatorSession>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const roots = new Set<string>();
 
-  if (directory !== null && directory.trim() !== "") roots.add(directory);
+  for (const { directory } of coordinators) {
+    if (directory !== null && directory.trim() !== "") roots.add(directory);
+  }
 
   const listed = yield* run("plannotator", ["inbox", "projects", "--json"], {
-    cwd: directory ?? process.cwd(),
+    cwd: coordinators[0]?.directory ?? process.cwd(),
     trusted: "",
   }).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(InboxProjects)),
@@ -271,30 +274,19 @@ const coordinatorUnreadReplies = Effect.fnUntraced(function* (
     { concurrency: 4 },
   );
 
-  const found = (yield* Effect.forEach(
-    existing,
-    (root) =>
-      unreadThreadsIn(session, root).pipe(Effect.orElseSucceed(() => [])),
-    { concurrency: 4 },
-  )).flat();
-
-  const byThread = new Map<
-    string,
-    {
-      readonly threadId: string;
-      readonly subject: string | null;
-      readonly replyId: string;
-    }
-  >();
-
-  for (const item of found) {
-    const prev = byThread.get(item.threadId);
-
-    if (prev === undefined || item.replyId > prev.replyId)
-      byThread.set(item.threadId, item);
-  }
-
-  return [...byThread.values()];
+  return yield* Effect.forEach(coordinators, ({ session }) =>
+    Effect.forEach(
+      existing,
+      (root) =>
+        unreadThreadsIn(session, root).pipe(Effect.orElseSucceed(() => [])),
+      { concurrency: 4 },
+    ).pipe(
+      Effect.map((found): Watch.CoordinatorUnread => ({
+        coordinator: session,
+        replies: found.flat(),
+      })),
+    ),
+  );
 });
 
 /**
@@ -518,16 +510,18 @@ export const follow = Effect.gen(function* () {
         );
 
     const openCodeUp = Option.isSome(openCodeRead);
-    const coordinator = openCodeUp ? openCodeRead.value.coordinator : null;
+    const coordinators = openCodeUp ? openCodeRead.value.coordinators : [];
     const headlessWorkers = openCodeUp ? openCodeRead.value.workers : [];
 
     const activeSessions: ReadonlySet<string> = openCodeUp
       ? openCodeRead.value.active
       : new Set();
 
-    // Only the machine hosting the coordinator watches remote Herdr machines
+    // Only a machine hosting a coordinator watches remote Herdr machines
     const machines: ReadonlyArray<string | null> =
-      coordinator === null ? [null] : [null, ...Watch.remoteMachines(tasks)];
+      coordinators.length === 0
+        ? [null]
+        : [null, ...Watch.remoteMachines(tasks)];
 
     const emptyPaneWorkers: ReadonlyArray<PaneWorker> = [];
 
@@ -574,7 +568,7 @@ export const follow = Effect.gen(function* () {
       {
         openCodeUp,
         serviceUrl: openCodeUp ? openCodeRead.value.url : null,
-        coordinator,
+        coordinators,
         workers: [...headlessWorkers, ...paneWorkers],
         openCodeSessions: openCodeUp
           ? openCodeRead.value.openCodeSessions
@@ -648,89 +642,83 @@ export const follow = Effect.gen(function* () {
     // Tell the person in the Inbox whenever a nudge didn't take
     for (const failed of allFailedNudges) yield* tellFailedNudge(failed, now);
 
-    // Wake the running coordinator session over OpenCode's API
-    if (openCodeUp && coordinator !== null) {
-      const workerFailures = allFailedNudges.filter(
-        (failed) => failed.role === "worker",
+    // Wake each coordinator over OpenCode's API with its own tasks' updates
+    if (openCodeUp && coordinators.length > 0) {
+      const wakes = Watch.routeWorkerWakes(
+        coordinators,
+        evaluated.coordinatorUpdates,
+        allFailedNudges.filter((failed) => failed.role === "worker"),
       );
 
-      if (
-        evaluated.coordinatorUpdates.length > 0 ||
-        workerFailures.length > 0
-      ) {
-        const prompt = Watch.coordinatorWakePrompt(
-          evaluated.coordinatorUpdates,
-          workerFailures,
-        );
-
+      for (const wake of wakes) {
         yield* Watch.promptSession(
           openCodeRead.value.client,
-          coordinator.session,
-          prompt,
+          wake.session,
+          Watch.coordinatorWakePrompt(wake.updates, wake.failedNudges),
         ).pipe(
           Effect.tap(() =>
             Effect.logInfo(
-              `Woke coordinator ${coordinator.session} for ${evaluated.coordinatorUpdates.length} worker update(s)`,
+              `Woke coordinator ${wake.session} for ${wake.updates.length} worker update(s)`,
             ),
           ),
           Effect.catchCause((cause) =>
             Effect.logWarning(
-              `Couldn't wake coordinator ${coordinator.session}: ${reason(cause)}`,
+              `Couldn't wake coordinator ${wake.session}: ${reason(cause)}`,
             ),
           ),
         );
       }
 
-      // Check Inbox replies for the coordinator session
-      const unread = yield* coordinatorUnreadReplies(
-        coordinator.session,
-        coordinator.directory,
-      ).pipe(
+      // Check each coordinator's Inbox threads for replies
+      const unread = yield* coordinatorsUnreadReplies(coordinators).pipe(
         Effect.catchCause((cause) =>
           Effect.logDebug(
-            `Couldn't read Inbox replies for coordinator ${coordinator.session}`,
+            "Couldn't read Inbox replies for the coordinators",
             cause,
-          ).pipe(Effect.as([])),
+          ).pipe(Effect.as<ReadonlyArray<Watch.CoordinatorUnread>>([])),
         ),
       );
 
-      const fresh = unread.filter(
-        (item) =>
-          nextPersisted.handledReplies[`coordinator:${item.threadId}`] !==
-          item.replyId,
-      );
+      const replyWakes = Watch.routeReplies(coordinators, tasks, unread);
 
-      if (fresh.length > 0) {
+      for (const wake of replyWakes) {
+        const fresh = wake.replies.filter(
+          (item) =>
+            nextPersisted.handledReplies[`coordinator:${item.threadId}`] !==
+            item.replyId,
+        );
+
+        if (fresh.length === 0) continue;
+
         const prompted = yield* Watch.promptSession(
           openCodeRead.value.client,
-          coordinator.session,
+          wake.session,
           Watch.coordinatorReplyPrompt(fresh),
         ).pipe(
           Effect.tap(() =>
             Effect.logInfo(
-              `Woke coordinator ${coordinator.session} for ${fresh.length} Inbox reply/replies`,
+              `Woke coordinator ${wake.session} for ${fresh.length} Inbox reply/replies`,
             ),
           ),
           Effect.as(true),
           Effect.catchCause((cause) =>
             Effect.logWarning(
-              `Couldn't wake coordinator ${coordinator.session} for Inbox replies: ${reason(cause)}`,
+              `Couldn't wake coordinator ${wake.session} for Inbox replies: ${reason(cause)}`,
             ).pipe(Effect.as(false)),
           ),
         );
 
         if (prompted) {
-          const updatedReplies = Object.fromEntries([
-            ...Object.entries(nextPersisted.handledReplies),
-            ...fresh.map(
-              (item) => [`coordinator:${item.threadId}`, item.replyId] as const,
-            ),
-          ]);
-
           nextPersisted = {
             working: nextPersisted.working,
             serviceUrl: nextPersisted.serviceUrl,
-            handledReplies: updatedReplies,
+            handledReplies: Object.fromEntries([
+              ...Object.entries(nextPersisted.handledReplies),
+              ...fresh.map(
+                (item) =>
+                  [`coordinator:${item.threadId}`, item.replyId] as const,
+              ),
+            ]),
           };
         }
       }

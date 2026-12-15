@@ -445,7 +445,7 @@ const targetFields = {
 };
 
 const WorkerStart = Tool.make("worker_start", {
-  description: `Start a worker on part of a task and send it its prompt, returning once the prompt is queued or typed, not when the worker finishes. Give exactly one of \`repo\`, owner/name, to work in a new worktree of this machine's checkout on \`branch\` (upkeep/worker-<id> by default) from the default branch, or \`directory\`, an absolute path to work in as it is. Headless unless \`pane\` is true; only \`kind\` opencode runs headless, where \`model\` (provider/model) and \`variant\` pick its model. On another \`machine\`, which needs pane: true, give \`directory\`, a checkout's path there. \`args\` go to a pane agent's command, \`title\` names its workspace or session. Always give \`task\`, the id of the task it works on: once it starts, its session (or its pane and machine) and your own session are linked to that task, so it shows under you on the dashboard. When your session isn't known, only the worker is linked and \`note\` says so; when linking fails, the worker still runs and \`note\` says why. ${workerAbout}`,
+  description: `Start a worker on part of a task and send it its prompt, returning once the prompt is queued or typed, not when the worker finishes. Give exactly one of \`repo\`, owner/name, to work in a new worktree of this machine's checkout on \`branch\` (upkeep/worker-<id> by default) from the default branch, or \`directory\`, an absolute path to work in as it is. Headless unless \`pane\` is true; only \`kind\` opencode runs headless, where \`model\` (provider/model) and \`variant\` pick its model. On another \`machine\`, which needs pane: true, give \`directory\`, a checkout's path there. \`args\` go to a pane agent's command, \`title\` names its workspace or session. Always give \`task\`, the id of the task it works on: once it starts, its session (or its pane and machine) and your own session are linked to that task, so it shows under you on the dashboard and its updates and the task's Inbox replies wake you, not another coordinator. When your session isn't known, only the worker is linked and \`note\` says so; when linking fails, the worker still runs and \`note\` says why. ${workerAbout}`,
   parameters: Schema.Struct({
     ...Workers.StartInput.fields,
     task: Schema.optionalKey(Schema.String),
@@ -560,7 +560,7 @@ const swarmAbout =
   "A swarm is the workers started for a task together, found by the session and pane links on the task that work in a worktree Upkeep made for a worker. It runs several workers, never agents talking to each other: you compare or merge what they did.";
 
 const SwarmStart = Tool.make("swarm_start", {
-  description: `Start several workers for a task at once, each in a worktree of its own, and link them and your own session to it. Either split it: \`parts\`, two or more independent pieces, each with its \`title\`, \`prompt\`, \`repo\` and optionally \`model\`, \`variant\`, \`kind\` and \`pane\`. Or run the same task to compare: \`prompt\` and \`repo\` run \`runs\` times (2 to 5; "x3" is 3), each on its entry of \`models\` (provider/model and optional variant) when given, otherwise on the default model. Compare runs are told not to push or merge, so you can read them with \`swarm\` and choose. A part that fails to start is in \`failed\`; the others still run. ${swarmAbout}`,
+  description: `Start several workers for a task at once, each in a worktree of its own, and link them and your own session to it, so their updates and the task's Inbox replies wake you, not another coordinator. Either split it: \`parts\`, two or more independent pieces, each with its \`title\`, \`prompt\`, \`repo\` and optionally \`model\`, \`variant\`, \`kind\` and \`pane\`. Or run the same task to compare: \`prompt\` and \`repo\` run \`runs\` times (2 to 5; "x3" is 3), each on its entry of \`models\` (provider/model and optional variant) when given, otherwise on the default model. Compare runs are told not to push or merge, so you can read them with \`swarm\` and choose. A part that fails to start is in \`failed\`; the others still run. ${swarmAbout}`,
   parameters: Schema.Struct({
     task: Schema.String,
     ...Workers.SwarmInput.fields,
@@ -1375,7 +1375,7 @@ export const toolsLayer = Tools.toLayer(
                   Effect.map((callerKnown) =>
                     callerKnown
                       ? undefined
-                      : `Linked the worker to task ${task}, but not your session: there's no $OPENCODE_SESSION_ID here, so it won't show under you on the dashboard`,
+                      : `Linked the worker to task ${task}, but not your session: there's no $OPENCODE_SESSION_ID here, so it won't show under you on the dashboard, and its updates go to the newest coordinator`,
                   ),
                   Effect.catch((error) =>
                     Effect.succeed(

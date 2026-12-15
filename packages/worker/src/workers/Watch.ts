@@ -1,11 +1,13 @@
 /**
- * Watches the coordinator agent's own session and the workers it started
+ * Watches the coordinator agents' own sessions and the workers they started
  * (headless on this machine's OpenCode service, or in Herdr panes here and on
  * other machines). It keeps its own persisted list of working sessions so an
  * OpenCode restart doesn't leave them stranded, nudges idle-but-unfinished
  * workers in place in their own session (never starting a new one), tells you
- * when a nudge doesn't take, and wakes the coordinator over OpenCode's API
- * when a worker moves to blocked, done, failed or gone.
+ * when a nudge doesn't take, and wakes a coordinator over OpenCode's API when
+ * a worker moves to blocked, done, failed or gone. Several coordinators can
+ * run at once: each wake goes to the coordinator linked to the worker's task,
+ * and only to the newest one when the task has none.
  */
 import type { Domain } from "@upkeep/api";
 import {
@@ -74,8 +76,6 @@ export type SessionInfo = typeof SessionInfo.Type;
 
 const SessionList = Schema.Struct({ data: Schema.Array(SessionInfo) });
 
-const OneSession = Schema.Struct({ data: SessionInfo });
-
 const ActiveSessions = Schema.Struct({
   data: Schema.Record(Schema.String, Schema.Unknown),
 });
@@ -103,7 +103,7 @@ export interface ObservedWorker {
   readonly task: Domain.Task | null;
 }
 
-/** The coordinator's own OpenCode session, when one exists on this machine. */
+/** A coordinator's own OpenCode session on this machine, not archived. */
 export interface CoordinatorSession {
   readonly session: string;
   readonly title: string | null;
@@ -215,7 +215,8 @@ export const emptyMemory: WatcherMemory = {
 export interface Snapshot {
   readonly openCodeUp: boolean;
   readonly serviceUrl: string | null;
-  readonly coordinator: CoordinatorSession | null;
+  /** Every coordinator session, newest updated first. */
+  readonly coordinators: ReadonlyArray<CoordinatorSession>;
   readonly workers: ReadonlyArray<ObservedWorker>;
   /**
    * Non-archived OpenCode sessions seen on this pass (by session id), so a
@@ -313,6 +314,165 @@ export const taskForPane = (
 /** The first Inbox thread linked to a task, if any. */
 export const taskThread = (task: Domain.Task | null): string | null =>
   task?.links.find((link) => link.kind === "thread")?.ref ?? null;
+
+/**
+ * A task's own coordinator: the newest-linked of its session links that is a
+ * coordinator session here and not archived (`worker_start` and
+ * `swarm_start` link the calling coordinator), or none.
+ */
+export const taskCoordinator = (
+  task: Domain.Task | null,
+  coordinators: ReadonlyArray<CoordinatorSession>,
+): string | null => {
+  if (task === null) return null;
+
+  const live = new Set(coordinators.map((coordinator) => coordinator.session));
+
+  // Of two linked at the same moment, the later link wins
+  return (
+    task.links
+      .filter(
+        (link) =>
+          link.kind === "session" &&
+          link.machine === null &&
+          live.has(link.ref),
+      )
+      .toReversed()
+      .toSorted((a, b) => b.at - a.at)[0]?.ref ?? null
+  );
+};
+
+/**
+ * The coordinator a wake about a task goes to: the task's own, else the
+ * newest coordinator, or none when no coordinator is open.
+ */
+export const wakeTarget = (
+  task: Domain.Task | null,
+  coordinators: ReadonlyArray<CoordinatorSession>,
+): string | null =>
+  taskCoordinator(task, coordinators) ?? coordinators[0]?.session ?? null;
+
+/** One coordinator's share of a pass's worker updates and failed nudges. */
+export interface CoordinatorWake {
+  readonly session: string;
+  readonly updates: ReadonlyArray<CoordinatorUpdate>;
+  readonly failedNudges: ReadonlyArray<FailedNudge>;
+}
+
+/**
+ * Group a pass's worker updates and failed worker nudges by the coordinator
+ * each goes to, so each coordinator is woken once with only its own.
+ */
+export const routeWorkerWakes = (
+  coordinators: ReadonlyArray<CoordinatorSession>,
+  updates: ReadonlyArray<CoordinatorUpdate>,
+  failedNudges: ReadonlyArray<FailedNudge>,
+): ReadonlyArray<CoordinatorWake> => {
+  const bySession = new Map<
+    string,
+    { updates: Array<CoordinatorUpdate>; failedNudges: Array<FailedNudge> }
+  >();
+
+  const share = (session: string) => {
+    const known = bySession.get(session);
+
+    if (known !== undefined) return known;
+
+    const fresh = { updates: [], failedNudges: [] };
+
+    bySession.set(session, fresh);
+
+    return fresh;
+  };
+
+  for (const update of updates) {
+    const session = wakeTarget(update.worker.task, coordinators);
+
+    if (session !== null) share(session).updates.push(update);
+  }
+
+  for (const failed of failedNudges) {
+    const session = wakeTarget(failed.task, coordinators);
+
+    if (session !== null) share(session).failedNudges.push(failed);
+  }
+
+  return [...bySession].map(([session, wake]) => ({ session, ...wake }));
+};
+
+/** An unread reply from the person in one Inbox thread. */
+export interface UnreadReply {
+  readonly threadId: string;
+  readonly subject: string | null;
+  readonly replyId: string;
+}
+
+/** The unread replies in the threads one coordinator sent in. */
+export interface CoordinatorUnread {
+  readonly coordinator: string;
+  readonly replies: ReadonlyArray<UnreadReply>;
+}
+
+/** One coordinator's share of the Inbox replies to wake it for. */
+export interface ReplyWake {
+  readonly session: string;
+  readonly replies: ReadonlyArray<UnreadReply>;
+}
+
+/**
+ * Route unread Inbox replies: a thread linked to a task goes to the task's own
+ * coordinator, any other to the newest coordinator that sent in it, else the
+ * newest coordinator. Each thread goes to one coordinator, with its newest
+ * reply.
+ */
+export const routeReplies = (
+  coordinators: ReadonlyArray<CoordinatorSession>,
+  tasks: ReadonlyArray<Domain.Task>,
+  unread: ReadonlyArray<CoordinatorUnread>,
+): ReadonlyArray<ReplyWake> => {
+  const threads = new Map<
+    string,
+    { reply: UnreadReply; askers: Set<string> }
+  >();
+
+  for (const { coordinator, replies } of unread) {
+    for (const reply of replies) {
+      const known = threads.get(reply.threadId);
+
+      if (known === undefined) {
+        threads.set(reply.threadId, { reply, askers: new Set([coordinator]) });
+      } else {
+        known.askers.add(coordinator);
+
+        if (reply.replyId > known.reply.replyId) known.reply = reply;
+      }
+    }
+  }
+
+  const bySession = new Map<string, Array<UnreadReply>>();
+
+  for (const [threadId, { reply, askers }] of threads) {
+    const task =
+      tasks.find((one) =>
+        one.links.some(
+          (link) => link.kind === "thread" && link.ref === threadId,
+        ),
+      ) ?? null;
+
+    const session =
+      taskCoordinator(task, coordinators) ??
+      coordinators.find((coordinator) => askers.has(coordinator.session))
+        ?.session ??
+      coordinators[0]?.session ??
+      null;
+
+    if (session === null) continue;
+
+    bySession.set(session, [...(bySession.get(session) ?? []), reply]);
+  }
+
+  return [...bySession].map(([session, replies]) => ({ session, replies }));
+};
 
 /** Classify a headless OpenCode session into `ObservedState`. */
 export const headlessStateOf = (input: {
@@ -444,10 +604,11 @@ export const evaluate = (
     snapshot.workers.map((worker) => [worker.key, worker] as const),
   );
 
-  const coordinatorKey =
-    snapshot.coordinator === null
-      ? null
-      : sessionKey(snapshot.coordinator.session);
+  const coordinatorsByKey = new Map(
+    snapshot.coordinators.map(
+      (coordinator) => [sessionKey(coordinator.session), coordinator] as const,
+    ),
+  );
 
   const nextIdleSince = new Map(memory.idleSince);
   const nextPending = new Map(memory.pendingNudges);
@@ -474,9 +635,11 @@ export const evaluate = (
     )
       continue;
 
+    const pendingCoordinator = coordinatorsByKey.get(key);
+
     const currentState: ObservedState | null =
-      key === coordinatorKey && snapshot.coordinator !== null
-        ? snapshot.coordinator.working
+      pendingCoordinator !== undefined
+        ? pendingCoordinator.working
           ? "working"
           : "idle"
         : (workersByKey.get(key)?.state ??
@@ -530,19 +693,21 @@ export const evaluate = (
 
       if (nextPending.has(key) || nextFailed.has(key)) continue;
 
-      const isCoordinator =
-        prev.role === "coordinator" || key === coordinatorKey;
-
+      const coordinator = coordinatorsByKey.get(key);
       const worker = workersByKey.get(key) ?? null;
       const raw = snapshot.openCodeSessions.get(prev.session);
 
-      // Session no longer exists (archived or deleted)
-      if (worker === null && !isCoordinator && raw === undefined) continue;
+      // A coordinator archived since, or a session gone (archived or deleted)
+      if (prev.role === "coordinator" && coordinator === undefined) continue;
 
-      if (isCoordinator && snapshot.coordinator?.session === prev.session) {
-        if (snapshot.coordinator.working) continue;
+      if (worker === null && coordinator === undefined && raw === undefined)
+        continue;
 
-        const outcome = snapshot.coordinator.outcome;
+      // Every coordinator that was working is nudged, not only the newest
+      if (coordinator !== undefined) {
+        if (coordinator.working) continue;
+
+        const outcome = coordinator.outcome;
         const finished = outcome === "succeeded" || outcome === "failed";
 
         const cutOff =
@@ -552,9 +717,7 @@ export const evaluate = (
         if (!cutOff) continue;
 
         const label =
-          snapshot.coordinator.title ??
-          prev.title ??
-          `Coordinator (${prev.session})`;
+          coordinator.title ?? prev.title ?? `Coordinator (${prev.session})`;
 
         const target: NudgeTarget = { mode: "headless", session: prev.session };
 
@@ -564,7 +727,7 @@ export const evaluate = (
           role: "coordinator",
           label,
           session: prev.session,
-          directory: snapshot.coordinator.directory ?? prev.directory,
+          directory: coordinator.directory ?? prev.directory,
           task: null,
           prompt: restartCoordinatorPrompt,
         });
@@ -575,7 +738,7 @@ export const evaluate = (
           role: "coordinator",
           label,
           session: prev.session,
-          directory: snapshot.coordinator.directory ?? prev.directory,
+          directory: coordinator.directory ?? prev.directory,
           task: null,
         });
 
@@ -770,13 +933,15 @@ export const evaluate = (
   if (snapshot.openCodeUp) {
     const bySession = new Map<string, WorkingSession>();
 
-    if (snapshot.coordinator?.working === true) {
-      bySession.set(snapshot.coordinator.session, {
-        session: snapshot.coordinator.session,
-        role: "coordinator",
-        title: snapshot.coordinator.title,
-        directory: snapshot.coordinator.directory,
-      });
+    for (const coordinator of snapshot.coordinators) {
+      if (coordinator.working) {
+        bySession.set(coordinator.session, {
+          session: coordinator.session,
+          role: "coordinator",
+          title: coordinator.title,
+          directory: coordinator.directory,
+        });
+      }
     }
 
     for (const worker of snapshot.workers) {
@@ -946,21 +1111,32 @@ export const isCoordinatorSession = (info: SessionInfo) =>
   info.agent === coordinatorAgent &&
   (info.parentID === undefined || info.parentID === null);
 
-/** The newest-updated unarchived coordinator session, the one that gets updates. */
-export const newestCoordinatorOf = (sessions: ReadonlyArray<SessionInfo>) =>
+/**
+ * Every unarchived coordinator session, newest updated first: the first is the
+ * one woken for a worker or thread whose task has no coordinator of its own.
+ */
+export const coordinatorsOf = (
+  sessions: ReadonlyArray<SessionInfo>,
+  active: ReadonlySet<string>,
+): ReadonlyArray<CoordinatorSession> =>
   sessions
     .filter(
       (info) => isCoordinatorSession(info) && info.time?.archived === undefined,
     )
-    .toSorted((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))[0] ??
-  null;
+    .toSorted((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))
+    .map((info) => ({
+      session: info.id,
+      title: info.title ?? null,
+      directory: info.location?.directory ?? null,
+      working: active.has(info.id),
+      outcome: info.outcome ?? null,
+    }));
 
 /**
  * The sessions watched as workers: every one marked as an Upkeep worker, plus
- * any local session linked to an open task. A coordinator is never a worker,
- * chosen or not: `worker_start` links the coordinator that called it to the
- * task too, and with two coordinators open the other would otherwise be
- * reported to this one as a worker of each task it started.
+ * any local session linked to an open task. A coordinator is never a worker:
+ * `worker_start` links the coordinator that called it to the task too, and
+ * would otherwise be reported to itself as a worker of each task it started.
  */
 export const workerSessionsOf = (
   sessions: ReadonlyArray<SessionInfo>,
@@ -982,7 +1158,7 @@ export const workerSessionsOf = (
 };
 
 /**
- * Read the coordinator session, headless workers and active session map from
+ * Read the coordinator sessions, headless workers and active session map from
  * this machine's OpenCode background service.
  */
 export const readOpenCode = (
@@ -990,10 +1166,6 @@ export const readOpenCode = (
   tasks: ReadonlyArray<Domain.Task>,
 ) =>
   Effect.gen(function* () {
-    const namedCoordinator = yield* Config.option(
-      Config.String("UPKEEP_COORDINATOR_SESSION"),
-    );
-
     const getJson = <S extends Schema.Constraint>(
       schema: S,
       url: string,
@@ -1016,48 +1188,8 @@ export const readOpenCode = (
     );
 
     const active = new Set(Object.keys(activeRaw.data));
-
-    const sessionsById = new Map(
-      listed.data.map((info) => [info.id, info] as const),
-    );
-
-    // Resolve coordinator session: explicit env var, else newest unarchived top-level coordinator
-    let coordinatorInfo: SessionInfo | null = null;
-
-    if (
-      Option.isSome(namedCoordinator) &&
-      namedCoordinator.value.trim() !== ""
-    ) {
-      const id = namedCoordinator.value.trim();
-
-      coordinatorInfo =
-        sessionsById.get(id) ??
-        (yield* getJson(
-          OneSession,
-          `/api/session/${encodeURIComponent(id)}`,
-        ).pipe(
-          Effect.map(({ data }) => data),
-          Effect.orElseSucceed(() => null),
-        ));
-    } else {
-      coordinatorInfo = newestCoordinatorOf(listed.data);
-    }
-
-    const coordinator: CoordinatorSession | null =
-      coordinatorInfo === null || coordinatorInfo.time?.archived !== undefined
-        ? null
-        : {
-            session: coordinatorInfo.id,
-            title: coordinatorInfo.title ?? null,
-            directory: coordinatorInfo.location?.directory ?? null,
-            working: active.has(coordinatorInfo.id),
-            outcome: coordinatorInfo.outcome ?? null,
-          };
-
-    // The named coordinator may run as another agent, so leave it out by ID too
-    const workerInfos = workerSessionsOf(listed.data, tasks).filter(
-      (info) => info.id !== coordinator?.session,
-    );
+    const coordinators = coordinatorsOf(listed.data, active);
+    const workerInfos = workerSessionsOf(listed.data, tasks);
 
     const waiting = (session: string) =>
       getJson(Forms, `/api/session/${encodeURIComponent(session)}/form`).pipe(
@@ -1105,14 +1237,7 @@ export const readOpenCode = (
       ),
     );
 
-    if (coordinatorInfo !== null && !openCodeSessions.has(coordinatorInfo.id)) {
-      openCodeSessions.set(coordinatorInfo.id, {
-        active: active.has(coordinatorInfo.id),
-        outcome: coordinatorInfo.outcome ?? null,
-      });
-    }
-
-    return { coordinator, workers, active, openCodeSessions };
+    return { coordinators, workers, active, openCodeSessions };
   });
 
 /** Convert a `PaneWorker` into an `ObservedWorker`, matching its open task if linked. */

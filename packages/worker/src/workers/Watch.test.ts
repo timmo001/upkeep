@@ -78,13 +78,15 @@ const makeHeadlessWorker = (
 const baseSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
   openCodeUp: true,
   serviceUrl: "http://127.0.0.1:4100",
-  coordinator: {
-    session: "ses_coord",
-    title: "Coordinator",
-    directory: "/home/user",
-    working: false,
-    outcome: "succeeded",
-  },
+  coordinators: [
+    {
+      session: "ses_coord",
+      title: "Coordinator",
+      directory: "/home/user",
+      working: false,
+      outcome: "succeeded",
+    },
+  ],
   workers: [],
   openCodeSessions: new Map(),
   reachableMachines: new Set([null]),
@@ -217,13 +219,15 @@ test("survives OpenCode restart and nudges every previously working session in p
     emptyMemory,
     emptyPersisted,
     baseSnapshot({
-      coordinator: {
-        session: "ses_coord",
-        title: "Coordinator",
-        directory: "/home/user",
-        working: true,
-        outcome: null,
-      },
+      coordinators: [
+        {
+          session: "ses_coord",
+          title: "Coordinator",
+          directory: "/home/user",
+          working: true,
+          outcome: null,
+        },
+      ],
       workers: [worker],
       openCodeSessions: new Map([
         ["ses_coord", { active: true, outcome: null }],
@@ -245,7 +249,7 @@ test("survives OpenCode restart and nudges every previously working session in p
     baseSnapshot({
       openCodeUp: false,
       serviceUrl: null,
-      coordinator: null,
+      coordinators: [],
       workers: [],
       openCodeSessions: new Map(),
     }),
@@ -263,13 +267,15 @@ test("survives OpenCode restart and nudges every previously working session in p
     baseSnapshot({
       openCodeUp: true,
       serviceUrl: "http://127.0.0.1:4101",
-      coordinator: {
-        session: "ses_coord",
-        title: "Coordinator",
-        directory: "/home/user",
-        working: false,
-        outcome: "interrupted",
-      },
+      coordinators: [
+        {
+          session: "ses_coord",
+          title: "Coordinator",
+          directory: "/home/user",
+          working: false,
+          outcome: "interrupted",
+        },
+      ],
       workers: [
         makeHeadlessWorker("ses_worker_1", {
           state: "idle",
@@ -306,13 +312,15 @@ test("coordinator finishing its turn cleanly without a restart is not nudged", (
     emptyMemory,
     emptyPersisted,
     baseSnapshot({
-      coordinator: {
-        session: "ses_coord",
-        title: "Coordinator",
-        directory: "/home/user",
-        working: true,
-        outcome: null,
-      },
+      coordinators: [
+        {
+          session: "ses_coord",
+          title: "Coordinator",
+          directory: "/home/user",
+          working: true,
+          outcome: null,
+        },
+      ],
       openCodeSessions: new Map([
         ["ses_coord", { active: true, outcome: null }],
       ]),
@@ -324,13 +332,15 @@ test("coordinator finishing its turn cleanly without a restart is not nudged", (
     p1.memory,
     p1.persisted,
     baseSnapshot({
-      coordinator: {
-        session: "ses_coord",
-        title: "Coordinator",
-        directory: "/home/user",
-        working: false,
-        outcome: "succeeded",
-      },
+      coordinators: [
+        {
+          session: "ses_coord",
+          title: "Coordinator",
+          directory: "/home/user",
+          working: false,
+          outcome: "succeeded",
+        },
+      ],
       openCodeSessions: new Map([
         ["ses_coord", { active: false, outcome: "succeeded" }],
       ]),

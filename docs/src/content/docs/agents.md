@@ -123,18 +123,24 @@ don't repeat it.
 Sessions of the `coordinator` agent are also told where their own records
 stand: their open tasks, with each one's state, summary and links, and their
 notes scoped to `coordinator`, the standing context that isn't a fact about a
-repository. The brief is read again after each compaction, and after the agent
+repository. Several coordinators can run at once, so each is given its own
+tasks, the ones linked to its session, plus any task no open coordinator is
+linked to. The brief is read again after each compaction, and after the agent
 changes a task or note, and a compaction asks the summary to keep each open
 task's id, Inbox thread, workers and anything waiting on you. When the agent
 marks a task done or failed, the plugin queues a compaction to run once its
 turn ends, so the session stays small as work finishes.
 
-Upkeep's worker also watches the coordinator's session and the workers it
+Upkeep's worker also watches every coordinator session and the workers they
 started (headless on this machine's OpenCode service, or in Herdr panes here
 and on other machines). A worker is a session marked as one or linked to an
 open task. A top-level `coordinator` session is never a worker, though
-`worker_start` links it to the task too: with two coordinators open, the newest
-gets the updates and the other is left alone.
+`worker_start` and `swarm_start` link it to the task too: that link makes it
+the task's own coordinator, the one woken about that task. When a task has
+more than one, the newest-linked one that isn't archived is woken. A task with
+no open coordinator, or a worker with no task, goes to the newest-updated
+coordinator, so you can start a fresh coordinator for unrelated work while
+another runs.
 
 - When a worker goes idle without finishing its task, the worker nudges that
   same session in place (`herdr agent prompt` for a pane, or
@@ -144,12 +150,14 @@ gets the updates and the other is left alone.
 - It keeps its own persisted list of working OpenCode sessions outside
   OpenCode (`$XDG_STATE_HOME/upkeep/watcher-state.json`), so when OpenCode
   restarts for an update, reload or crash, it nudges every previously working
-  session back in place once the service returns, including the coordinator's
-  own session.
-- When a worker's state changes to `blocked`, `done`, `failed` or `gone`, or
-  when you reply to the coordinator in the Plannotator Inbox, the worker
-  prompts the running coordinator session over OpenCode's API, and does nothing
-  in between.
+  session back in place once the service returns, including every coordinator
+  that was working.
+- When a worker's state changes to `blocked`, `done`, `failed` or `gone`, the
+  worker prompts that task's coordinator over OpenCode's API, once per
+  coordinator with only its own updates, and does nothing in between.
+- When you reply in a thread a coordinator sent in, the worker prompts the
+  coordinator of the task that thread is linked to, else the newest
+  coordinator that sent in it.
 
 Its TUI part is Solid JSX, which OpenCode only compiles outside
 `node_modules`, so it loads from a built `dist/tui.js` rather than straight
