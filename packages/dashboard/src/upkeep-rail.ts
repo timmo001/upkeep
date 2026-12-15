@@ -5,19 +5,21 @@
  * three focused sections: Upkeep status (what needs you, live workers,
  * running/queued runs, Issues and Catch up triggers and quick links), Tasks &
  * workers (open coordinator tasks with live running worker counts), and
- * Plannotator Inbox (connected Inboxes with Connect/Unlink controls and
- * threads grouped by waiting/unread first).
+ * Plannotator Inbox (connected Inboxes with Connect/Unlink controls and the
+ * threads that need you, by the Inbox's own Stopped, Holding, Waiting and New
+ * sections).
  */
 import { ContextConsumer } from "@lit/context";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
-import type { Api, Domain } from "@upkeep/api";
+import { Api, type Domain } from "@upkeep/api";
 import { Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { always, AtomController, registry } from "./AtomController.ts";
 import { plural } from "./entries.ts";
+import { inboxSectionMark } from "./inbox-thread.ts";
 import {
   phBell,
   phBinoculars,
@@ -214,10 +216,37 @@ class UpkeepInboxThreads extends LitElement {
     shared,
     threadStyles,
     css`
+      :host {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-2);
+      }
+
       .empty-note {
         margin: 0;
         font-size: var(--gw-font-size-xs);
         color: var(--gw-color-text-secondary);
+      }
+
+      .thread-section {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-0-5);
+      }
+
+      .section-label {
+        display: flex;
+        align-items: center;
+        gap: var(--gw-space-1);
+        margin: 0;
+        padding-inline: var(--gw-space-2);
+        font-size: var(--gw-font-size-xs);
+        font-weight: var(--gw-font-weight-strong);
+        color: var(--gw-color-text-secondary);
+      }
+
+      .section-count {
+        font-weight: normal;
       }
     `,
   ];
@@ -257,88 +286,85 @@ class UpkeepInboxThreads extends LitElement {
       </ul>`;
     }
 
-    const all = result.value.sections.flatMap((section) => section.threads);
+    // Only the sections that need you, in the Inbox's own order
+    const sections = Api.inboxSectionsNeedingYou.flatMap((id) =>
+      result.value.sections.filter(
+        (section) => section.id === id && section.threads.length > 0,
+      ),
+    );
 
-    if (all.length === 0) {
-      return html`<p class="empty-note">No open threads.</p>`;
+    if (sections.length === 0) {
+      return html`<p class="empty-note">Nothing needs you.</p>`;
     }
 
-    // Waiting on you first, then unread, then newest
-    const sorted = all
-      .toSorted(
-        (a, b) =>
-          Number(b.waitingOnYou) - Number(a.waitingOnYou) ||
-          Number(b.unread) - Number(a.unread) ||
-          b.lastAt - a.lastAt,
-      )
-      .slice(0, 12);
+    return sections.map(
+      (section) =>
+        html`<section class="thread-section" data-section=${section.id}>
+          <h3 class="section-label">
+            <gw-dot
+              tone=${inboxSectionMark(section.id)?.tone ?? "neutral"}
+            ></gw-dot>
+            <span>${section.label}</span>
+            <span class="section-count">${section.threads.length}</span>
+          </h3>
+          <ul class="threads" aria-label=${section.label}>
+            ${section.threads.map((item) => this.#row(item))}
+          </ul>
+        </section>`,
+    );
+  }
 
-    return html`<ul class="threads">
-      ${sorted.map((item) => {
-        const attention = item.waitingOnYou || item.unread;
+  #row(item: Api.InboxThread) {
+    return html`<li>
+      <a
+        class="thread-row ${item.unread ? "attention" : ""}"
+        href=${threadHref(item.id)}
+        @click=${(event: MouseEvent) => {
+          if (
+            event.defaultPrevented ||
+            event.button !== 0 ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey
+          )
+            return;
 
-        return html`<li>
-          <a
-            class="thread-row ${attention ? "attention" : ""}"
-            href=${threadHref(item.id)}
-            @click=${(event: MouseEvent) => {
-              if (
-                event.defaultPrevented ||
-                event.button !== 0 ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey
-              )
-                return;
-
-              event.preventDefault();
-              this.dispatchEvent(
-                new CustomEvent("open-thread", {
-                  detail: {
-                    threadId: item.id,
-                    pairingId: this.pairing.id,
-                    machine: this.pairing.name,
-                    title: item.subject,
-                  },
-                  bubbles: true,
-                  composed: true,
-                }),
-              );
-            }}
+          event.preventDefault();
+          this.dispatchEvent(
+            new CustomEvent("open-thread", {
+              detail: {
+                threadId: item.id,
+                pairingId: this.pairing.id,
+                machine: this.pairing.name,
+                title: item.subject,
+              },
+              bubbles: true,
+              composed: true,
+            }),
+          );
+        }}
+      >
+        <div class="thread-top">
+          <span class="thread-subject" title=${item.subject}
+            >${item.subject}</span
           >
-            <div class="thread-top">
-              ${
-                item.waitingOnYou
-                  ? html`<gw-dot
-                      tone="warning"
-                      label="Waiting on you"
-                    ></gw-dot>`
-                  : item.unread
-                    ? html`<gw-dot tone="accent" label="Unread"></gw-dot>`
-                    : nothing
-              }
-              <span class="thread-subject" title=${item.subject}
-                >${item.subject}</span
-              >
-            </div>
-            <div class="thread-meta">
-              ${
-                item.project === null
-                  ? nothing
-                  : html`<span>${item.project}</span><span>·</span>`
-              }
-              ${
-                item.preview === null
-                  ? nothing
-                  : html`<span class="thread-preview">${item.preview}</span>`
-              }
-              ${item.lastAt > 0 ? time(item.lastAt) : nothing}
-            </div>
-          </a>
-        </li>`;
-      })}
-    </ul>`;
+        </div>
+        <div class="thread-meta">
+          ${
+            item.project === null
+              ? nothing
+              : html`<span>${item.project}</span><span>·</span>`
+          }
+          ${
+            item.preview === null
+              ? nothing
+              : html`<span class="thread-preview">${item.preview}</span>`
+          }
+          ${item.lastAt > 0 ? time(item.lastAt) : nothing}
+        </div>
+      </a>
+    </li>`;
   }
 }
 

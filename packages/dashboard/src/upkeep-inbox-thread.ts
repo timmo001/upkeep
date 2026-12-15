@@ -25,6 +25,7 @@ import {
   buildQuestionAnswer,
   decodeThreadModel,
   draftHasAnswer,
+  inboxSectionMark,
   initialQuestionDraft,
   latestSeq,
   pairingOrder,
@@ -1145,6 +1146,11 @@ class UpkeepInboxThreadView extends LitElement {
     const resolved =
       thread.resolved_at !== null && thread.resolved_at !== undefined;
 
+    const sectionMark =
+      model.row?.section === undefined
+        ? undefined
+        : inboxSectionMark(model.row.section);
+
     const picked = pickedQuestionsOf(thread);
     const busy = this.#isBusy();
     const writeErr = this.#writeError();
@@ -1164,11 +1170,11 @@ class UpkeepInboxThreadView extends LitElement {
           ${
             resolved
               ? html`<gw-chip size="xs" tone="neutral">Archived</gw-chip>`
-              : model.row?.waiting_on_person === true
-                ? html`<gw-chip size="xs" tone="warning"
-                    >Waiting on you</gw-chip
+              : sectionMark === undefined
+                ? nothing
+                : html`<gw-chip size="xs" tone=${sectionMark.tone}
+                    >${sectionMark.label}</gw-chip
                   >`
-                : nothing
           }
         </div>
         <gw-button

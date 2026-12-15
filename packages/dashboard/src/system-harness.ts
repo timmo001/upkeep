@@ -101,6 +101,10 @@ const SnapSchema = Schema.Struct({
   taskFoldVisible: Schema.Boolean,
   workerOpenButtonVisible: Schema.Boolean,
   inboxThreadLinkVisible: Schema.Boolean,
+  /** The side panel's Inbox sections, in order, each with its threads' subjects. */
+  inboxSections: Schema.Array(
+    Schema.Struct({ id: Schema.String, subjects: Schema.Array(Schema.String) }),
+  ),
   inboxSheetOpen: Schema.Boolean,
   inboxCheckedChoice: Schema.NullOr(Schema.String),
   linkTabs: Schema.Array(Schema.String),
@@ -351,8 +355,43 @@ const pairingFixture: Api.InboxPairing = {
 /** The tab label of the Inbox thread link the page offers. */
 export const inboxLinkLabel = "Inbox msg_01";
 
+/** A thread row of the Inbox threads fixture, in the section it sits in. */
+const fixtureThread = (
+  section: string,
+  id: string,
+  subject: string,
+): Api.InboxThread => ({
+  id,
+  subject,
+  project: "upkeep",
+  section,
+  unread: false,
+  preview: null,
+  lastAt: 1000,
+});
+
+/**
+ * Every section of an Inbox list, out of the Inbox's order, with a Quiet
+ * thread whose last word is an agent's: only Stopped, Holding, Waiting and
+ * New may show in the side panel, in that order.
+ */
 const inboxThreadsFixture: Api.InboxThreads = {
   sections: [
+    {
+      id: "quiet",
+      label: "Quiet",
+      threads: [fixtureThread("quiet", "msg_q", "Finished cleanup")],
+    },
+    {
+      id: "new",
+      label: "New since you looked",
+      threads: [fixtureThread("new", "msg_n", "Release notes ready")],
+    },
+    {
+      id: "sent",
+      label: "Sent",
+      threads: [fixtureThread("sent", "msg_s", "Asked for a rebase")],
+    },
     {
       id: "waiting",
       label: "Waiting on you",
@@ -363,17 +402,34 @@ const inboxThreadsFixture: Api.InboxThreads = {
           project: "upkeep",
           section: "waiting",
           unread: true,
-          waitingOnYou: true,
           preview: "Where should the losing edit go?",
           lastAt: 2000,
         },
       ],
     },
+    {
+      id: "holding",
+      label: "Holding up work",
+      threads: [fixtureThread("holding", "msg_h", "Pick a schema")],
+    },
+    {
+      id: "stopped",
+      label: "Stopped on you",
+      threads: [fixtureThread("stopped", "msg_x", "Approve the deploy")],
+    },
   ],
 };
 
+/** The side panel's Inbox sections, in the order they must show. */
+export const inboxSectionsShown = [
+  ["stopped", "Approve the deploy"],
+  ["holding", "Pick a schema"],
+  ["waiting", "Sync conflict"],
+  ["new", "Release notes ready"],
+] as const;
+
 const inboxThreadDetailFixture = {
-  row: { unread: true, waiting_on_person: true, section: "waiting" },
+  row: { unread: true, section: "waiting" },
   thread: {
     thread_id: "msg_01",
     subject: "Sync conflict",
@@ -1290,6 +1346,18 @@ export const ui = browser<void, UiAction, Snap>({
         inboxSection !== null &&
         (inboxSection.textContent ?? "").includes("Sync conflict");
 
+      const inboxSections =
+        inboxSection === null
+          ? []
+          : deepQueryAll(inboxSection, "section.thread-section").map(
+              (element) => ({
+                id: element.getAttribute("data-section") ?? "",
+                subjects: [...element.querySelectorAll(".thread-subject")].map(
+                  (subject) => (subject.textContent ?? "").trim(),
+                ),
+              }),
+            );
+
       const inboxThread = deepQuery("upkeep-inbox-thread");
       const inboxSheet = deepQuery("gw-sheet.thread");
 
@@ -1549,6 +1617,7 @@ export const ui = browser<void, UiAction, Snap>({
         taskFoldVisible,
         workerOpenButtonVisible: workerOpenBtn,
         inboxThreadLinkVisible,
+        inboxSections,
         inboxSheetOpen,
         inboxCheckedChoice: checkedChoiceEl?.textContent?.trim() ?? null,
         linkTabs,

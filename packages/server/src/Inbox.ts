@@ -75,7 +75,6 @@ const ThreadRow = Schema.Struct({
   ),
   section: Schema.optionalKey(Schema.String),
   unread: Schema.optionalKey(Schema.Boolean),
-  waiting_on_person: Schema.optionalKey(Schema.Boolean),
   latest_preview: Schema.optionalKey(Schema.NullOr(Schema.String)),
   last_at: Schema.String,
 });
@@ -92,6 +91,13 @@ const ThreadList = Schema.Struct({
 });
 
 const decodeThreadRow = Schema.decodeUnknownOption(ThreadRow);
+
+/** The sections a thread waits on the person in, for notifications; New is only news. */
+const waitingSections: ReadonlySet<string> = new Set([
+  "stopped",
+  "holding",
+  "waiting",
+]);
 
 /** A link code as `plannotator inbox link --offer` prints it. */
 interface Offer {
@@ -138,12 +144,51 @@ const threadOf = (
   id: row.thread_id,
   subject: row.thread_name ?? row.subject ?? "(no subject)",
   project: row.project?.name ?? null,
-  section: row.section ?? section,
+  section,
   unread: row.unread ?? false,
-  waitingOnYou: row.waiting_on_person ?? false,
   preview: row.latest_preview ?? null,
   lastAt: Date.parse(row.last_at) || 0,
 });
+
+/**
+ * An Inbox's thread list cut to the sections that need the person, in the
+ * Inbox's own order, so the page isn't sent its Sent and Quiet threads.
+ */
+export const needingYou = (
+  list: Schema.Schema.Type<typeof ThreadList>,
+): Api.InboxThreads => ({
+  sections: Api.inboxSectionsNeedingYou.flatMap((id) =>
+    list.sections
+      .filter((section) => section.id === id)
+      .map((section) => ({
+        id: section.id,
+        label: section.label,
+        threads: section.threads.flatMap((raw) =>
+          Option.toArray(
+            Option.map(decodeThreadRow(raw), (row) => threadOf(row, id)),
+          ),
+        ),
+      })),
+  ),
+});
+
+/** The threads of a cut list that wait on the person, as a worker tells them. */
+export const waitingIn = (
+  pairing: string,
+  list: Api.InboxThreads,
+): ReadonlyArray<Api.InboxWaiting> =>
+  list.sections
+    .filter((section) => waitingSections.has(section.id))
+    .flatMap((section) =>
+      section.threads.map((thread) => ({
+        pairing,
+        thread: thread.id,
+        subject: thread.subject,
+        project: thread.project,
+        preview: thread.preview,
+        lastAt: thread.lastAt,
+      })),
+    );
 
 type State = Api.InboxPairing["state"];
 
@@ -162,6 +207,7 @@ export class Inbox extends Context.Service<
     readonly unpair: (
       id: string,
     ) => Effect.Effect<{ readonly told: boolean }, Api.InboxPairingNotFound>;
+    /** A connected Inbox's threads that need the person, by its own sections. */
     readonly threads: (
       id: string,
     ) => Effect.Effect<
@@ -767,19 +813,7 @@ export class Inbox extends Context.Service<
           ),
         );
 
-        return {
-          sections: list.sections.map((section) => ({
-            id: section.id,
-            label: section.label,
-            threads: section.threads.flatMap((raw) =>
-              Option.toArray(
-                Option.map(decodeThreadRow(raw), (row) =>
-                  threadOf(row, section.id),
-                ),
-              ),
-            ),
-          })),
-        };
+        return needingYou(list);
       });
 
       const agent = Effect.fn("Inbox.agent")(function* (
@@ -833,20 +867,7 @@ export class Inbox extends Context.Service<
           rows.filter((row) => row.state !== "revoked"),
           (row) =>
             threads(row.id).pipe(
-              Effect.map((list) =>
-                list.sections.flatMap((section) =>
-                  section.threads
-                    .filter((thread) => thread.waitingOnYou)
-                    .map((thread): Api.InboxWaiting => ({
-                      pairing: row.id,
-                      thread: thread.id,
-                      subject: thread.subject,
-                      project: thread.project,
-                      preview: thread.preview,
-                      lastAt: thread.lastAt,
-                    })),
-                ),
-              ),
+              Effect.map((list) => waitingIn(row.id, list)),
               Effect.orElseSucceed((): ReadonlyArray<Api.InboxWaiting> => []),
             ),
           { concurrency: 4 },

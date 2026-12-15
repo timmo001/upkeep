@@ -101,9 +101,30 @@ export interface InboxMessage extends Schema.Schema.Type<typeof InboxMessage> {}
 
 const InboxThreadRow = Schema.Struct({
   unread: Schema.optionalKey(Schema.Boolean),
-  waiting_on_person: Schema.optionalKey(Schema.Boolean),
   section: Schema.optionalKey(Schema.String),
 });
+
+/**
+ * How a thread is marked by the Inbox list section it's in, for the sections
+ * that need the person. Sent and Quiet aren't marked: a thread whose last
+ * word is an agent's sits in Quiet once nothing is asked of you.
+ */
+const sectionMarks = {
+  stopped: { label: "Stopped on you", tone: "danger" },
+  holding: { label: "Holding up work", tone: "warning" },
+  waiting: { label: "Waiting on you", tone: "accent" },
+  new: { label: "New", tone: "info" },
+} as const satisfies Record<
+  (typeof Api.inboxSectionsNeedingYou)[number],
+  { readonly label: string; readonly tone: string }
+>;
+
+const isMarked = (section: string): section is keyof typeof sectionMarks =>
+  Object.hasOwn(sectionMarks, section);
+
+/** A section's mark, or undefined for Sent, Quiet and any other. */
+export const inboxSectionMark = (section: string) =>
+  isMarked(section) ? sectionMarks[section] : undefined;
 
 export const InboxThreadDetail = Schema.Struct({
   thread_id: Schema.String,

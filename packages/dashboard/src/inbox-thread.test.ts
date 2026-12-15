@@ -282,7 +282,7 @@ describe("thread helpers", () => {
 
   test("decodes ThreadModel JSON and extracts title, reply target, seq, and picks", () => {
     const decoded = decodeThreadModel({
-      row: { unread: true, waiting_on_person: true },
+      row: { unread: true, section: "waiting" },
       thread: sample,
     });
 

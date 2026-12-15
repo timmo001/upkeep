@@ -1593,7 +1593,10 @@ export class AttentionGroup extends HttpApiGroup.make("attention")
     }),
   ) {}
 
-/** A thread in a connected Inbox that waits on you, for a worker to tell you about. */
+/**
+ * A thread in a connected Inbox's Stopped on you, Holding up work or Waiting
+ * on you section, for a worker to tell you about.
+ */
 export const InboxWaiting = Schema.Struct({
   /** The pairing it's in. */
   pairing: Schema.String,
@@ -3447,15 +3450,27 @@ export const InboxPairing = Schema.Struct({
 
 export interface InboxPairing extends Schema.Schema.Type<typeof InboxPairing> {}
 
+/**
+ * The Inbox list's sections that need the person, in the Inbox's own order:
+ * Stopped on you, Holding up work, Waiting on you and New. Sent and Quiet are
+ * left out; Quiet holds hundreds of threads, archived ones too, and a thread
+ * whose last word is an agent's sits there once nothing is asked.
+ */
+export const inboxSectionsNeedingYou = [
+  "stopped",
+  "holding",
+  "waiting",
+  "new",
+] as const;
+
 /** One thread in a connected Inbox's list, as Upkeep reads it. */
 export const InboxThread = Schema.Struct({
   id: Schema.String,
   subject: Schema.String,
   project: Schema.NullOr(Schema.String),
-  /** The list section it's in, such as `waiting` or `quiet`. */
+  /** The list section it's in: `stopped`, `holding`, `waiting` or `new`. */
   section: Schema.String,
   unread: Schema.Boolean,
-  waitingOnYou: Schema.Boolean,
   preview: Schema.NullOr(Schema.String),
   /** When its last message came, in milliseconds. */
   lastAt: Schema.Number,

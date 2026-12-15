@@ -12,12 +12,15 @@
  * - Opening a Plannotator Inbox thread from the rail's list, picking an
  *   answer choice, and keeping the unsent draft pick across live
  *   `InboxChange` SSE refreshes.
+ * - The Inbox list showing only Stopped, Holding, Waiting and New, in that
+ *   order, never Sent or Quiet.
  */
 import { choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
   dashboardTest,
   hasDetailsItem,
   inboxRefreshChoices,
+  inboxSectionsShown,
   statusRowLabels,
   type Action,
 } from "./system-harness.ts";
@@ -145,6 +148,18 @@ export default dashboardTest({
         snap.inboxCheckedChoice,
         "draft-pick-preserved-across-refresh",
       ).toEqual(w.state.pickedInboxChoice);
+    }
+
+    // The Inbox list shows Stopped, Holding, Waiting and New, in that order,
+    // and never Sent or a Quiet thread whose last word is an agent's,
+    // whatever order the list came in
+    if (snap.inboxSections.length > 0) {
+      expect(snap.inboxSections, "inbox-sections-need-you-in-order").toEqual(
+        inboxSectionsShown.map(([id, subject]) => ({
+          id,
+          subjects: [subject],
+        })),
+      );
     }
   },
 });
