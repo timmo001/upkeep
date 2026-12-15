@@ -75,7 +75,7 @@ export default dashboardTest({
         choice<Action>({
           ui: { kind: "resize", to: w.state.narrow ? "wide" : "narrow" },
         }),
-        choice<Action>({ ui: { kind: "openSwitcher" } }),
+        choice<Action>({ ui: { kind: "toggleSessions" } }),
       );
     }
 

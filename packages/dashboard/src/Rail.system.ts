@@ -113,7 +113,7 @@ export default dashboardTest({
 
       out.push(
         ...resizeChoices(w, 2),
-        choice<Action>({ ui: { kind: "openSwitcher" } }, 2),
+        choice<Action>({ ui: { kind: "toggleSessions" } }, 2),
       );
     }
 

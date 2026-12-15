@@ -3,8 +3,10 @@
  * the general agent in a 46rem reading column with a full-featured composer
  * card (paste/drop/pick image and file attachments up to 20 MB, model and
  * variant picker, compaction, steer/queue delivery while working, and prompt
- * history), surrounded by a collapsible at-a-glance rail for Upkeep status,
- * open tasks with resolved live workers, and connected Plannotator Inboxes.
+ * history), between Sessions & subagents on the left and a collapsible
+ * at-a-glance rail on the right for Upkeep status, open tasks with resolved
+ * live workers, and connected Plannotator Inboxes. Each panel docks beside
+ * the chat while the window has room for it, and otherwise opens over it.
  * Tasks and Catch up open in sheets over the chat so nothing interrupts it.
  */
 import { ContextProvider } from "@lit/context";
@@ -24,7 +26,14 @@ import { GwSortable } from "@timmo001/groundwork-ui/gw-sortable.ts";
 import { Api, Domain } from "@upkeep/api";
 import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { css, html, LitElement, nothing, type PropertyValues } from "lit";
+import {
+  css,
+  html,
+  LitElement,
+  nothing,
+  type PropertyValues,
+  unsafeCSS,
+} from "lit";
 import { guard } from "lit/directives/guard.js";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
@@ -240,6 +249,17 @@ const draftKey = "upkeep.chat.draft";
 
 const railKey = "upkeep.chat.railCollapsed";
 
+const sessionsKey = "upkeep.chat.sessionsHidden";
+
+/** The Sessions & subagents panel's width, docked or over the chat. */
+const sessionsPanelRem = 22;
+
+/** The width the chat keeps for reading beside a docked panel: its column's. */
+const chatReadableRem = 46;
+
+/** The side panel's least width while it's docked. */
+const railMinRem = 21;
+
 /** The rail height the session block needs beside Status, Tasks and Inbox. */
 const railRoomRem = 36;
 
@@ -446,6 +466,97 @@ export class UpkeepChat extends LitElement {
         display: none;
       }
 
+      /* A panel shown from its toggle slides in from its edge; one a resize
+         brings back snaps into place */
+      .sessions-column,
+      .rail-column {
+        transition: translate var(--gw-motion-slow)
+          var(--gw-motion-easing-enter, var(--gw-motion-easing));
+      }
+
+      @media (prefers-reduced-motion: no-preference) {
+        @starting-style {
+          .shell.arriving-sessions .sessions-column {
+            translate: -100% 0;
+          }
+
+          .shell.arriving-rail .rail-column {
+            translate: 100% 0;
+          }
+        }
+      }
+
+      /* Sessions & subagents, docked beside the chat while the window has
+         room for it at its reading width */
+      .shell.sessions-docked {
+        grid-template-columns:
+          ${unsafeCSS(sessionsPanelRem)}rem
+          minmax(0, 1fr);
+      }
+
+      .sessions-column {
+        display: flex;
+        flex-direction: column;
+        min-block-size: 0;
+        overflow: hidden;
+        border-inline-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+        background: var(
+          --gw-color-surface-lower,
+          var(--gw-color-surface-default)
+        );
+      }
+
+      /* As tall as the chat's header, so their borders line up */
+      .sessions-heading {
+        flex: none;
+        margin: 0;
+        padding: var(--gw-space-2) var(--gw-space-4);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+        font-size: var(--gw-font-size-m);
+        font-weight: var(--gw-font-weight-strong);
+        line-height: var(--gw-space-8);
+        color: var(--gw-color-text-strong);
+      }
+
+      .sessions-panel {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        min-block-size: 0;
+      }
+
+      .sessions-panel gw-option-list {
+        flex: 1 1 auto;
+        min-block-size: 0;
+      }
+
+      .sessions-panel gw-option-list::part(listbox) {
+        flex: 1 1 auto;
+        min-block-size: 0;
+        max-block-size: none;
+      }
+
+      .sessions-foot {
+        display: flex;
+        flex: none;
+        flex-wrap: wrap;
+        gap: var(--gw-space-1);
+        padding: var(--gw-space-2) var(--gw-space-3);
+        border-block-start: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+      }
+
+      gw-sheet.sessions-drawer {
+        --gw-sheet-width: min(${unsafeCSS(sessionsPanelRem)}rem, 92vw);
+      }
+
+      gw-sheet.sessions-drawer::part(body) {
+        gap: 0;
+        padding: 0;
+      }
+
       /* Phone upright: tighten bar padding while keeping every action reachable */
       @media (max-width: 44rem) {
         .session-project-chip {
@@ -464,6 +575,12 @@ export class UpkeepChat extends LitElement {
       @media (min-width: 68rem) {
         .shell.rail-open {
           grid-template-columns: minmax(0, 58rem) minmax(21rem, 1fr);
+        }
+
+        .shell.rail-open.sessions-docked {
+          grid-template-columns:
+            ${unsafeCSS(sessionsPanelRem)}rem minmax(0, 58rem)
+            minmax(${unsafeCSS(railMinRem)}rem, 1fr);
         }
 
         .shell.rail-open .rail-column {
@@ -1469,6 +1586,37 @@ export class UpkeepChat extends LitElement {
 
   #isWide = this.#wideQuery.matches;
 
+  /** Whether Sessions & subagents stays hidden while it has room to dock, remembered in localStorage. */
+  #sessionsHidden = localStorage.getItem(sessionsKey) === "1";
+
+  /** Room for Sessions & subagents beside the chat at its reading width. */
+  readonly #sessionsBesideQuery = window.matchMedia(
+    `(min-width: ${sessionsPanelRem + chatReadableRem}rem)`,
+  );
+
+  /** Room for Sessions & subagents beside both the chat and the docked side panel. */
+  readonly #sessionsBesideBothQuery = window.matchMedia(
+    `(min-width: ${sessionsPanelRem + chatReadableRem + railMinRem}rem)`,
+  );
+
+  /**
+   * Whether Sessions & subagents has room to dock beside the chat and the
+   * side panel while it's docked; without it, it opens over the chat.
+   */
+  get #sessionsRoom() {
+    return (
+      this.#isWide && !this.#railCollapsed
+        ? this.#sessionsBesideBothQuery
+        : this.#sessionsBesideQuery
+    ).matches;
+  }
+
+  get #sessionsDocked() {
+    return !this.#sessionsHidden && this.#sessionsRoom;
+  }
+
+  #sessionsSheet: GwSheet | undefined;
+
   /**
    * Whether the shown rail is tall enough to dock the current session under
    * its blocks, measured live on the rail column (zero while it's hidden).
@@ -1651,10 +1799,6 @@ export class UpkeepChat extends LitElement {
   #modelPopover: GwPopover | undefined;
 
   #modelList: GwOptionList | undefined;
-
-  #sessionsPopover: GwPopover | undefined;
-
-  #sessionsList: GwOptionList | undefined;
 
   #newSessionPopover: GwPopover | undefined;
 
@@ -1840,13 +1984,40 @@ export class UpkeepChat extends LitElement {
 
     if (this.#isWide) this.#railDrawer?.close();
 
+    this.#onSessionsRoomChange();
+  };
+
+  /**
+   * Once there's room to dock Sessions & subagents, its sheet gives way to
+   * the docked panel, kept open. What a resize changes snaps into place.
+   */
+  readonly #onSessionsRoomChange = () => {
+    if (this.#sessionsRoom && this.#sessionsSheet?.open === true) {
+      this.#sessionsSheet.close();
+      this.#setSessionsHidden(false);
+    }
+
     this.requestUpdate();
   };
+
+  #setSessionsHidden(hidden: boolean) {
+    this.#sessionsHidden = hidden;
+    localStorage.setItem(sessionsKey, hidden ? "1" : "0");
+    this.requestUpdate();
+  }
 
   override connectedCallback() {
     super.connectedCallback();
     this.#isWide = this.#wideQuery.matches;
     this.#wideQuery.addEventListener("change", this.#onWideChange);
+    this.#sessionsBesideQuery.addEventListener(
+      "change",
+      this.#onSessionsRoomChange,
+    );
+    this.#sessionsBesideBothQuery.addEventListener(
+      "change",
+      this.#onSessionsRoomChange,
+    );
     window.addEventListener(captureLaunchedEvent, this.#onCaptureLaunched);
     this.#restoreFiles();
     this.#stopFilling = fillWindow(this);
@@ -1857,6 +2028,14 @@ export class UpkeepChat extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.#wideQuery.removeEventListener("change", this.#onWideChange);
+    this.#sessionsBesideQuery.removeEventListener(
+      "change",
+      this.#onSessionsRoomChange,
+    );
+    this.#sessionsBesideBothQuery.removeEventListener(
+      "change",
+      this.#onSessionsRoomChange,
+    );
     window.removeEventListener(captureLaunchedEvent, this.#onCaptureLaunched);
     this.#stopFilling?.();
     this.#stopLinks?.();
@@ -2184,10 +2363,81 @@ export class UpkeepChat extends LitElement {
     if (this.#isWide) {
       this.#railCollapsed = !this.#railCollapsed;
       localStorage.setItem(railKey, this.#railCollapsed ? "1" : "0");
-      this.requestUpdate();
+      this.#arrive(this.#railCollapsed ? null : "rail");
+      this.#onSessionsRoomChange();
     } else {
+      // Over the chat, one panel at a time
+      if (this.#railDrawer?.open !== true) this.#sessionsSheet?.close();
+
       this.#railDrawer?.toggle();
     }
+  }
+
+  /** The panel its toggle is bringing in, which slides from its edge. */
+  #arriving: "sessions" | "rail" | null = null;
+
+  /**
+   * Draws a panel shown from its toggle sliding in from its edge, then
+   * forgets it, so one a resize brings back snaps into place.
+   */
+  #arrive(panel: "sessions" | "rail" | null) {
+    this.#arriving = panel;
+    this.requestUpdate();
+
+    if (panel !== null)
+      void this.updateComplete.then(() => {
+        this.#arriving = null;
+        this.requestUpdate();
+      });
+  }
+
+  /**
+   * Shows or hides Sessions & subagents: docked beside the chat while the
+   * window has room for it, otherwise in a sheet over the chat.
+   */
+  #toggleSessions() {
+    if (this.#sessionsRoom) {
+      const opening = this.#sessionsHidden;
+
+      this.#setSessionsHidden(!opening);
+      this.#arrive(opening ? "sessions" : null);
+
+      if (opening) this.#resetSessionsList();
+
+      return;
+    }
+
+    if (this.#sessionsSheet?.open === true) {
+      this.#sessionsSheet.close();
+
+      return;
+    }
+
+    this.#railDrawer?.close();
+    this.#sessionsSheet?.show();
+    this.requestUpdate();
+    this.#resetSessionsList();
+  }
+
+  /**
+   * The Sessions & subagents list, wherever the panel is drawn. Only one is
+   * drawn at a time, so the last one drawn is it.
+   */
+  #sessionsList: GwOptionList | undefined;
+
+  readonly #bindSessionsList = (element: Element | undefined) => {
+    if (element instanceof GwOptionList) this.#sessionsList = element;
+  };
+
+  /** Clears the list's search and brings the open session into view, once it's drawn. */
+  #resetSessionsList() {
+    void this.updateComplete.then(() => {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          this.#sessionsList?.reset();
+        });
+      });
+    });
   }
 
   #drawerBadgeCount() {
@@ -2429,7 +2679,7 @@ export class UpkeepChat extends LitElement {
     this.#lastScrollHeight = 0;
     this.#workHold.clear();
     this.#historyIndex = -1;
-    this.#sessionsPopover?.close();
+    this.#sessionsSheet?.close();
     this.requestUpdate();
     void this.updateComplete.then(() => {
       this.#keepPinned();
@@ -3662,7 +3912,6 @@ export class UpkeepChat extends LitElement {
     return from.map(
       (machine) =>
         html`<gw-button
-          slot="actions"
           size="small"
           appearance="plain"
           variant="neutral"
@@ -3670,7 +3919,7 @@ export class UpkeepChat extends LitElement {
           title="Moves every session ${capitalise(machine)} used today to ${capitalise(home)}, each with its workers, subagents and changes"
           @click=${() => {
             registry.set(moveAllSessions, { from: machine, to: home });
-            this.#sessionsPopover?.close();
+            this.#sessionsSheet?.close();
           }}
           >Move ${capitalise(machine)}'s to ${capitalise(home)}</gw-button
         >`,
@@ -3691,7 +3940,12 @@ export class UpkeepChat extends LitElement {
     }
   }
 
-  #renderSessionsPopover() {
+  /**
+   * Sessions & subagents: the search, project chips, archived toggle and the
+   * coordinator, worker and subagent tree, with what acts on them at its
+   * foot. Drawn once, in the docked column or in the sheet over the chat.
+   */
+  #renderSessionsPanel() {
     const meta = this.#meta.value;
     const session = meta.session;
 
@@ -3714,124 +3968,113 @@ export class UpkeepChat extends LitElement {
     const loadingMachines = merged?.loadingMachines ?? [];
     const options = memoSessionTreeOptions(list, machines);
 
-    return html`<gw-popover
-      class="wide-popover"
-      heading="Sessions & subagents"
-      ${ref((element) => {
-        this.#sessionsPopover =
-          element instanceof GwPopover ? element : undefined;
-      })}
-    >
-      <div class="picker-list">
-        <gw-option-list
-          search
-          label="Sessions and subagents"
-          placeholder="Search sessions & subagents…"
-          no-match-label="No matching sessions"
-          .value=${activeValue}
-          .options=${options}
-          ${ref((element) => {
-            this.#sessionsList =
-              element instanceof GwOptionList ? element : undefined;
-          })}
-          @pick=${(event: Event) => {
-            const picked = chosen(event);
+    const archive =
+      session !== null && session.pane === undefined && !session.archived
+        ? html`<gw-button
+            size="small"
+            appearance="plain"
+            variant="neutral"
+            icon=${phArchive}
+            @click=${() => {
+              this.#archiveSession(session.id, session.machine);
+              this.#sessionsSheet?.close();
+            }}
+            >Archive current</gw-button
+          >`
+        : nothing;
 
-            if (picked === "" || picked.startsWith("offline:")) return;
+    const moveAll = this.#renderMoveAll(list);
 
-            const { machine, id } = decodeSessionOption(picked);
+    return html`<div class="sessions-panel">
+      <gw-option-list
+        class="sessions-list"
+        search
+        ${ref(this.#bindSessionsList)}
+        label="Sessions and subagents"
+        placeholder="Search sessions & subagents…"
+        no-match-label="No matching sessions"
+        .value=${activeValue}
+        .options=${options}
+        @pick=${(event: Event) => {
+          const picked = chosen(event);
 
-            if (id !== "") this.#selectSession(id, machine);
-          }}
-        >
-          <div slot="filters" class="session-filters">
-            ${
-              loadingMachines.length === 0
-                ? nothing
-                : html`<div class="session-loading" role="status">
-                    <gw-spinner size="xs"></gw-spinner>
-                    <span
-                      >Loading
-                      ${loadingMachines.map(capitalise).join(", ")}…</span
-                    >
-                  </div>`
-            }
-            ${
-              projects.length === 0
-                ? nothing
-                : html`<div
-                    class="project-chips"
-                    aria-label="Filter by project"
+          if (picked === "" || picked.startsWith("offline:")) return;
+
+          const { machine, id } = decodeSessionOption(picked);
+
+          if (id !== "") this.#selectSession(id, machine);
+        }}
+      >
+        <div slot="filters" class="session-filters">
+          ${
+            loadingMachines.length === 0
+              ? nothing
+              : html`<div class="session-loading" role="status">
+                  <gw-spinner size="xs"></gw-spinner>
+                  <span
+                    >Loading
+                    ${loadingMachines.map(capitalise).join(", ")}…</span
                   >
-                    <gw-button
+                </div>`
+          }
+          ${
+            projects.length === 0
+              ? nothing
+              : html`<div class="project-chips" aria-label="Filter by project">
+                  <gw-button
+                    size="xs"
+                    appearance=${
+                      this.#sessionProject === "" ? "accent" : "outlined"
+                    }
+                    variant=${this.#sessionProject === "" ? "brand" : "neutral"}
+                    toggle
+                    ?pressed=${this.#sessionProject === ""}
+                    @click=${() => {
+                      this.#sessionProject = "";
+                      this.requestUpdate();
+                    }}
+                  >
+                    All
+                  </gw-button>
+                  ${projects.slice(0, 8).map((project) => {
+                    const selected = this.#sessionProject === project.id;
+
+                    return html`<gw-button
                       size="xs"
-                      appearance=${
-                        this.#sessionProject === "" ? "accent" : "outlined"
-                      }
-                      variant=${
-                        this.#sessionProject === "" ? "brand" : "neutral"
-                      }
+                      appearance=${selected ? "accent" : "outlined"}
+                      variant=${selected ? "brand" : "neutral"}
                       toggle
-                      ?pressed=${this.#sessionProject === ""}
+                      ?pressed=${selected}
+                      title=${project.directory}
                       @click=${() => {
-                        this.#sessionProject = "";
+                        this.#sessionProject = selected ? "" : project.id;
                         this.requestUpdate();
                       }}
                     >
-                      All
-                    </gw-button>
-                    ${projects.slice(0, 8).map((project) => {
-                      const selected = this.#sessionProject === project.id;
+                      ${project.name}
+                    </gw-button>`;
+                  })}
+                </div>`
+          }
+          <gw-checkbox
+            label="Include archived / former sessions"
+            ?checked=${this.#showArchived}
+            @change=${(event: Event) => {
+              const target = event.currentTarget;
 
-                      return html`<gw-button
-                        size="xs"
-                        appearance=${selected ? "accent" : "outlined"}
-                        variant=${selected ? "brand" : "neutral"}
-                        toggle
-                        ?pressed=${selected}
-                        title=${project.directory}
-                        @click=${() => {
-                          this.#sessionProject = selected ? "" : project.id;
-                          this.requestUpdate();
-                        }}
-                      >
-                        ${project.name}
-                      </gw-button>`;
-                    })}
-                  </div>`
-            }
-            <gw-checkbox
-              label="Include archived / former sessions"
-              ?checked=${this.#showArchived}
-              @change=${(event: Event) => {
-                const target = event.currentTarget;
-
-                this.#showArchived =
-                  target instanceof GwCheckbox ? target.checked : false;
-                this.requestUpdate();
-              }}
-            ></gw-checkbox>
-          </div>
-        </gw-option-list>
-      </div>
+              this.#showArchived =
+                target instanceof GwCheckbox ? target.checked : false;
+              this.requestUpdate();
+            }}
+          ></gw-checkbox>
+        </div>
+      </gw-option-list>
       ${
-        session !== null && session.pane === undefined && !session.archived
-          ? html`<gw-button
-              slot="actions"
-              size="small"
-              appearance="plain"
-              variant="neutral"
-              icon=${phArchive}
-              @click=${() => {
-                this.#archiveSession(session.id, session.machine);
-                this.#sessionsPopover?.close();
-              }}
-              >Archive current</gw-button
-            >`
-          : nothing
+        archive === nothing && (moveAll === nothing || moveAll.length === 0)
+          ? nothing
+          : html`<div class="sessions-foot">${archive} ${moveAll}</div>`
       }
-      ${this.#renderMoveAll(list)}
-    </gw-popover>`;
+    </div>`;
   }
 
   #renderRenamePopover() {
@@ -4233,6 +4476,11 @@ export class UpkeepChat extends LitElement {
 
     const sendFailed = this.#sending.value;
     const drawerCount = this.#drawerBadgeCount();
+    const sessionsDocked = this.#sessionsDocked;
+
+    const sessionsShown = sessionsDocked || this.#sessionsSheet?.open === true;
+
+    const sessionsLabel = `${sessionsShown ? "Hide" : "Show"} sessions & subagents`;
 
     const drawerLabel = this.#isWide
       ? this.#railCollapsed
@@ -4243,7 +4491,9 @@ export class UpkeepChat extends LitElement {
         : "Open side panel";
 
     return html`<div
-        class="shell ${this.#railCollapsed ? "" : "rail-open"}"
+        class="shell ${this.#railCollapsed ? "" : "rail-open"} ${
+          sessionsDocked ? "sessions-docked" : ""
+        } ${this.#arriving === null ? "" : `arriving-${this.#arriving}`}"
         @open-task=${this.#handleRailOpenTask}
         @open-thread=${this.#handleOpenThread}
         @select-session=${this.#handleRailSelectSession}
@@ -4251,20 +4501,31 @@ export class UpkeepChat extends LitElement {
         @open-issues=${this.#handleRailOpenIssues}
         @open-settings=${this.#handleRailOpenSettings}
       >
+        ${
+          sessionsDocked
+            ? html`<aside
+                class="sessions-column"
+                id="sessions-panel"
+                aria-labelledby="sessions-heading"
+              >
+                <h2 class="sessions-heading" id="sessions-heading">
+                  Sessions & subagents
+                </h2>
+                ${this.#renderSessionsPanel()}
+              </aside>`
+            : nothing
+        }
         <section class="conversation" @click=${this.#onConversationClick}>
           <header class="chat-bar">
             <div class="chat-title">
               <button
                 type="button"
                 class="session-switcher"
-                title="Switch session or subagent, or browse project history"
-                @click=${(event: Event) =>
-                  this.#openListPopover(
-                    this.#sessionsPopover,
-                    event.currentTarget,
-                    () => this.#sessionsList,
-                  )}
+                title=${sessionsLabel}
+                aria-expanded=${sessionsShown ? "true" : "false"}
+                @click=${() => this.#toggleSessions()}
               >
+                ${icon(phSidebar)}
                 ${
                   loading && session === null && listed === undefined
                     ? html`<gw-skeleton-text
@@ -4303,7 +4564,6 @@ export class UpkeepChat extends LitElement {
                       >`
                     : nothing
                 }
-                ${icon(phCaretDown)}
               </button>
               ${(() => {
                 // The context chip's shape holds its place while the
@@ -4533,9 +4793,22 @@ export class UpkeepChat extends LitElement {
         </aside>
       </div>
 
-      ${this.#renderSessionsPopover()} ${this.#renderRenamePopover()}
-      ${this.#renderMovePopover()} ${this.#renderNewSessionPopover()}
-      ${this.#renderModelPopover()}
+      ${this.#renderRenamePopover()} ${this.#renderMovePopover()}
+      ${this.#renderNewSessionPopover()} ${this.#renderModelPopover()}
+
+      <gw-sheet
+        class="sessions-drawer"
+        heading="Sessions & subagents"
+        side="start"
+        live
+        ${ref((element) => {
+          this.#sessionsSheet =
+            element instanceof GwSheet ? element : undefined;
+        })}
+        @close=${() => this.requestUpdate()}
+      >
+        ${sessionsDocked ? nothing : this.#renderSessionsPanel()}
+      </gw-sheet>
 
       <gw-sheet
         class="rail-drawer"

@@ -37,7 +37,8 @@ export type UiAction =
   | { kind: "openTask" }
   | { kind: "togglePreview" }
   | { kind: "openWorkerFromTask" }
-  | { kind: "openSwitcher" }
+  | { kind: "toggleSessions" }
+  | { kind: "toggleRail" }
   | { kind: "pickSession"; session: "ses_coord" | "ses_worker" | "ses_desktop" }
   | { kind: "sendDesktopMessage" }
   | { kind: "openMove" }
@@ -149,7 +150,12 @@ const SnapSchema = Schema.Struct({
   composerVisible: Schema.Boolean,
   switcherText: Schema.String,
   metaGap: Schema.NullOr(Schema.Number),
+  /** Sessions & subagents is open in its sheet over the chat. */
   switcherOpen: Schema.Boolean,
+  /** Sessions & subagents is docked beside the chat. */
+  sessionsDocked: Schema.Boolean,
+  /** The side panel is open in its drawer over the chat. */
+  railDrawerOpen: Schema.Boolean,
   sessionTree: Schema.Array(SessionTreeNodeSchema),
   assistantTexts: Schema.Array(Schema.String),
   taskLinkVisible: Schema.Boolean,
@@ -329,7 +335,10 @@ export interface Ref {
   readonly captureOpens: number;
   /** The version button opened its drawer, and nothing has closed it. */
   readonly versionOpened: boolean;
-  /** The viewport has changed size, which draws the rail afresh in its new place. */
+  /**
+   * The viewport has changed size, or the side panel has been hidden, either
+   * of which draws the rail afresh in its new place.
+   */
   readonly resized: boolean;
   /** Another page has been opened, so coming back draws a new chat and rail. */
   readonly leftChat: boolean;
@@ -382,7 +391,23 @@ export interface Ref {
   /** What "Move all" was pressed for, and what its request asked. */
   readonly askedMoveAll: { readonly from: string; readonly to: string } | null;
   readonly sentMoveAll: { readonly from: string; readonly to: string } | null;
+  /** Sessions & subagents was hidden where it docks, as the browser keeps it. */
+  readonly sessionsHidden: boolean;
+  /** The side panel was hidden where it docks, as the browser keeps it. */
+  readonly railHidden: boolean;
+  /** Sessions & subagents is open over the chat. */
+  readonly sessionsOverlay: boolean;
+  /** The side panel is open in its drawer over the chat. */
+  readonly railDrawer: boolean;
 }
+
+/**
+ * Whether the window has room to dock Sessions & subagents: beside the chat
+ * and the docked side panel on a big monitor (89rem), beside the chat alone
+ * at 1280px (68rem) once the side panel is hidden, never at 800px.
+ */
+export const sessionsRoom = (state: Ref) =>
+  state.huge || (!state.narrow && state.railHidden);
 
 /** The viewer's login and the tracked repositories the Issues panel is built from. */
 export const issuesLogin = "me-owner";
@@ -1533,8 +1558,13 @@ export const ui = browser<void, UiAction, Snap>({
 
         return;
 
-      case "openSwitcher":
+      case "toggleSessions":
         await page.locator("button.session-switcher").dispatchEvent("click");
+
+        return;
+
+      case "toggleRail":
+        await page.locator("gw-button.rail-toggle").dispatchEvent("click");
 
         return;
 
@@ -2204,11 +2234,17 @@ export const ui = browser<void, UiAction, Snap>({
           ? deepQueryAll(linkTabsHost, "upkeep-inbox-thread")
           : [];
 
-      const popover = optionList?.closest("gw-popover");
+      const sessionsSheet = deepQuery("gw-sheet.sessions-drawer");
 
       const switcherOpen =
         optionList !== null &&
-        (popover === null || popover === undefined ? true : isOpen(popover));
+        sessionsSheet !== null &&
+        optionList.closest("gw-sheet") === sessionsSheet &&
+        isOpen(sessionsSheet);
+
+      const sessionsDocked =
+        optionList !== null &&
+        optionList.closest("aside.sessions-column") !== null;
 
       const rawErrors: unknown = JSON.parse(
         document.documentElement.dataset["tearPageErrors"] ?? "[]",
@@ -2571,10 +2607,7 @@ export const ui = browser<void, UiAction, Snap>({
             : moveMenuItem === undefined
               ? null
               : moveMenuItem.disabled === true,
-        moveAllButtons: deepQueryAll(
-          document,
-          "gw-popover.wide-popover gw-button",
-        )
+        moveAllButtons: deepQueryAll(document, ".sessions-panel gw-button")
           .map((button) => deepText(button).replaceAll(/\s+/g, " ").trim())
           .filter((text) => text.startsWith("Move ")),
         issuesListed: issuesList !== null,
@@ -2707,6 +2740,8 @@ export const ui = browser<void, UiAction, Snap>({
         composerVisible: composer !== null,
         switcherText: (switcher?.textContent ?? "").trim(),
         switcherOpen,
+        sessionsDocked,
+        railDrawerOpen: isOpen(deepQuery("gw-sheet.rail-drawer")),
         sessionTree,
         assistantTexts,
         taskLinkVisible: taskLinks.some((element) =>
@@ -2829,6 +2864,10 @@ const initialRef = (unpaired: boolean): Ref => ({
   sentCancel: null,
   askedMoveAll: null,
   sentMoveAll: null,
+  sessionsHidden: false,
+  railHidden: false,
+  sessionsOverlay: false,
+  railDrawer: false,
 });
 
 /**
@@ -3014,6 +3053,35 @@ const act = (w: DashboardWorld, action: Action) => {
       w.state = { ...w.state, captureOpens: w.state.captureOpens + 1 };
     }
 
+    // Each panel docks while there's room for it and the browser hasn't kept
+    // it hidden, and otherwise opens over the chat, one at a time
+    if (uiAction.kind === "toggleSessions") {
+      w.state = sessionsRoom(w.state)
+        ? { ...w.state, sessionsHidden: !w.state.sessionsHidden }
+        : {
+            ...w.state,
+            sessionsOverlay: !w.state.sessionsOverlay,
+            railDrawer: false,
+          };
+    } else if (uiAction.kind === "toggleRail") {
+      // Shown again, the side panel is drawn afresh
+      w.state = w.state.narrow
+        ? {
+            ...w.state,
+            railDrawer: !w.state.railDrawer,
+            sessionsOverlay: false,
+          }
+        : { ...w.state, railHidden: !w.state.railHidden, resized: true };
+
+      // Room to dock takes Sessions & subagents out of its sheet, kept open
+      if (w.state.sessionsOverlay && sessionsRoom(w.state))
+        w.state = { ...w.state, sessionsOverlay: false, sessionsHidden: false };
+    } else if (uiAction.kind === "closeSheet") {
+      w.state = { ...w.state, sessionsOverlay: false, railDrawer: false };
+    } else if (uiAction.kind === "pickSession" || uiAction.kind === "moveAll") {
+      w.state = { ...w.state, sessionsOverlay: false };
+    }
+
     const remountsChat =
       (uiAction.kind === "openCaptureFromMenu" && uiAction.from === "jobs") ||
       uiAction.kind === "goChat" ||
@@ -3032,6 +3100,8 @@ const act = (w: DashboardWorld, action: Action) => {
         streamPromoted: false,
         chatGetCountAtStreamStart: null,
         toolPinsStale: true,
+        sessionsOverlay: false,
+        railDrawer: false,
       };
     }
 
@@ -3108,7 +3178,12 @@ const act = (w: DashboardWorld, action: Action) => {
         narrow: uiAction.to === "narrow",
         huge: uiAction.to === "huge",
         resized: true,
+        railDrawer: uiAction.to === "narrow" && w.state.railDrawer,
       };
+
+      // Room to dock takes Sessions & subagents out of its sheet, kept open
+      if (w.state.sessionsOverlay && sessionsRoom(w.state))
+        w.state = { ...w.state, sessionsOverlay: false, sessionsHidden: false };
     } else if (
       uiAction.kind === "openAllDetails" ||
       uiAction.kind === "pickMenuDetails"
@@ -3134,7 +3209,10 @@ const act = (w: DashboardWorld, action: Action) => {
       w.state = {
         ...initialRef(w.state.unpaired),
         narrow: w.state.narrow,
+        huge: w.state.huge,
         issuesOwner: w.state.issuesOwner,
+        sessionsHidden: w.state.sessionsHidden,
+        railHidden: w.state.railHidden,
       };
     } else if (uiAction.kind === "reloadWithAttachment") {
       w.state = {
@@ -3142,6 +3220,8 @@ const act = (w: DashboardWorld, action: Action) => {
         narrow: w.state.narrow,
         huge: w.state.huge,
         issuesOwner: w.state.issuesOwner,
+        sessionsHidden: w.state.sessionsHidden,
+        railHidden: w.state.railHidden,
         reloadPhase: 1,
       };
     } else if (uiAction.kind === "sendRestored") {
@@ -3423,9 +3503,11 @@ const checkEverywhere = (w: CheckWorld, snap: Snap) => {
   // part only where that part's data hasn't arrived, never one whole card
   expect(snap.genericSkeletons, "no-generic-card-skeleton").toEqual(0);
 
-  // A narrow window keeps the rail in its drawer, so its checks hold while
-  // it's wide
+  // A narrow window keeps the rail in its drawer, and a hidden one shows
+  // nowhere, so its checks hold while it's docked
   if (snap.chatPresent) {
+    const railDocked = !w.state.narrow && !w.state.railHidden;
+
     expect(
       {
         chatBar: snap.chatBarVisible,
@@ -3433,7 +3515,7 @@ const checkEverywhere = (w: CheckWorld, snap: Snap) => {
         rail: snap.railVisible,
       },
       "frame-drawn-while-loading",
-    ).toEqual({ chatBar: true, composer: true, rail: !w.state.narrow });
+    ).toEqual({ chatBar: true, composer: true, rail: railDocked });
 
     if (w.state.chatGetCount === 0) {
       expect(
@@ -3442,7 +3524,7 @@ const checkEverywhere = (w: CheckWorld, snap: Snap) => {
       ).toEqual(true);
     }
 
-    if (w.state.tasksReplies === 0 && !w.state.narrow) {
+    if (w.state.tasksReplies === 0 && railDocked) {
       expect(snap.railTaskSkeleton, "rail-task-skeleton-until-read").toEqual(
         true,
       );
@@ -3469,7 +3551,7 @@ const checkEverywhere = (w: CheckWorld, snap: Snap) => {
       "no-skeleton-for-an-opened-session",
     ).toEqual(false);
 
-    if (w.state.switched && !w.state.narrow) {
+    if (w.state.switched && !w.state.narrow && !w.state.railHidden) {
       expect(
         {
           railTaskSkeleton: snap.railTaskSkeleton,

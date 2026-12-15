@@ -39,7 +39,7 @@ export default dashboardTest({
 
       return [
         choice<Action>({ ui: { kind: "openIssues" } }, 3),
-        choice<Action>({ ui: { kind: "openSwitcher" } }),
+        choice<Action>({ ui: { kind: "toggleSessions" } }),
       ];
     }
 

@@ -1,16 +1,19 @@
 /**
  * The dashboard's sessions across machines under Tear in headless Chromium,
- * on the shared harness in `system-harness.ts`: the Sessions & subagents tree
- * nesting workers under their coordinator, a worker on another machine as
- * well as one on the coordinator's own, labelling each session by its
- * machine and showing offline machines, a long turn's check-in as its
- * session's second line with a warning chip while it looks stuck, switching
- * sessions (whose loading skeletons the shared checks cover), and a message
- * sent in another machine's session going to that machine. Move: "Move to
- * another machine" offering every other machine (one that's off waiting for
- * it) and asking for the one picked, a session already moving greyed out
- * with its waiting move and Cancel shown, and "Move all" offered only for
- * machines that are on, to Station.
+ * on the shared harness in `system-harness.ts`: the Sessions & subagents
+ * panel docking beside the chat while the window has room for it beside the
+ * docked side panel, opening over the chat otherwise (only one panel at a
+ * time) and closing on Esc or a pick, each panel's hidden state kept across a
+ * reload; the tree nesting workers under their coordinator, a worker on
+ * another machine as well as one on the coordinator's own, labelling each
+ * session by its machine and showing offline machines, a long turn's
+ * check-in as its session's second line with a warning chip while it looks
+ * stuck, switching sessions (whose loading skeletons the shared checks
+ * cover), and a message sent in another machine's session going to that
+ * machine. Move: "Move to another machine" offering every other machine (one
+ * that's off waiting for it) and asking for the one picked, a session
+ * already moving greyed out with its waiting move and Cancel shown, and "Move
+ * all" offered only for machines that are on, to Station.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
@@ -19,6 +22,8 @@ import {
   hasNestedChild,
   machineOfSession,
   moveTargets,
+  resizeChoices,
+  sessionsRoom,
   waitingMove,
   type Action,
 } from "./system-harness.ts";
@@ -26,9 +31,24 @@ import {
 export default dashboardTest({
   id: "dashboard-sessions",
   // The page's boot takes most of 40 steps answering its requests
-  maxSteps: 80,
+  maxSteps: 110,
   choices(w, snap) {
     const out: Array<Choice<Action>> = [];
+
+    const picks = [
+      choice<Action>({ ui: { kind: "pickSession", session: "ses_coord" } }, 2),
+      choice<Action>({ ui: { kind: "pickSession", session: "ses_worker" } }, 2),
+      choice<Action>(
+        { ui: { kind: "pickSession", session: "ses_desktop" } },
+        3,
+      ),
+    ];
+
+    const moveAll =
+      w.state.askedMoveAll === null &&
+      snap.moveAllButtons.includes("Move Desktop's to Station")
+        ? [choice<Action>({ ui: { kind: "moveAll" } }, 3)]
+        : [];
 
     if (snap.movePopoverOpen) {
       const here = machineOfSession[w.state.activeSession];
@@ -39,27 +59,16 @@ export default dashboardTest({
           .map((to) => choice<Action>({ ui: { kind: "pickMoveTarget", to } })),
       );
     } else if (snap.switcherOpen) {
-      if (
-        w.state.askedMoveAll === null &&
-        snap.moveAllButtons.includes("Move Desktop's to Station")
-      )
-        out.push(choice<Action>({ ui: { kind: "moveAll" } }, 3));
-
       out.push(
-        choice<Action>(
-          { ui: { kind: "pickSession", session: "ses_coord" } },
-          2,
-        ),
-        choice<Action>(
-          { ui: { kind: "pickSession", session: "ses_worker" } },
-          2,
-        ),
-        choice<Action>(
-          { ui: { kind: "pickSession", session: "ses_desktop" } },
-          3,
-        ),
+        ...moveAll,
+        ...picks,
+        choice<Action>({ ui: { kind: "closeSheet" } }),
       );
+    } else if (snap.railDrawerOpen) {
+      out.push(choice<Action>({ ui: { kind: "closeSheet" } }));
     } else if (snap.composerVisible) {
+      if (snap.sessionsDocked) out.push(...moveAll, ...picks);
+
       if (
         w.state.activeSession === "ses_desktop" &&
         w.state.desktopMessageMachine === null
@@ -72,15 +81,46 @@ export default dashboardTest({
       if (snap.moveCancelVisible && w.state.askedCancel === null)
         out.push(choice<Action>({ ui: { kind: "cancelMove" } }, 4));
 
-      out.push(choice<Action>({ ui: { kind: "openSwitcher" } }, 2));
+      out.push(
+        choice<Action>({ ui: { kind: "toggleSessions" } }, 3),
+        choice<Action>({ ui: { kind: "toggleRail" } }, 2),
+        ...resizeChoices(w, 2),
+      );
+
+      // The browser keeps which panels were hidden across a reload
+      if (!w.state.switched)
+        out.push(choice<Action>({ ui: { kind: "reloadPage" } }));
     }
 
     return out;
   },
   check(w, snap) {
+    // Sessions & subagents docks beside the chat while the window has room
+    // for it beside whatever else is docked, unless it was hidden there, and
+    // otherwise opens over the chat only when asked, closing on Esc or a pick
+    if (snap.composerVisible) {
+      expect(
+        { docked: snap.sessionsDocked, over: snap.switcherOpen },
+        "sessions-panel-placed-by-room",
+      ).toEqual({
+        docked: sessionsRoom(w.state) && !w.state.sessionsHidden,
+        over: w.state.sessionsOverlay,
+      });
+
+      // Over the chat, only one panel is open at a time
+      assert(
+        !(snap.switcherOpen && snap.railDrawerOpen),
+        "one-panel-over-the-chat",
+        "Sessions & subagents and the side panel are both open over the chat",
+      );
+    }
+
     // The Sessions & subagents tree nests worker under coordinator, labels
     // sessions from multiple machines, and shows offline machines
-    if (snap.switcherOpen && snap.sessionTree.length > 0) {
+    if (
+      (snap.switcherOpen || snap.sessionsDocked) &&
+      snap.sessionTree.length > 0
+    ) {
       assert(
         hasNestedChild(
           snap.sessionTree,
@@ -220,7 +260,7 @@ export default dashboardTest({
       ).toEqual({ asked: sentCancel, sent: sentCancel });
 
     // "Move all" is offered for each other machine that's on, to Station
-    if (snap.switcherOpen)
+    if (snap.switcherOpen || snap.sessionsDocked)
       for (const button of snap.moveAllButtons)
         expect(button, "move-all-only-from-machines-that-are-on").toEqual(
           "Move Desktop's to Station",

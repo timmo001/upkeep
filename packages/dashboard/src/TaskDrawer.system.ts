@@ -53,7 +53,7 @@ export default dashboardTest({
       if (snap.taskLinkVisible)
         out.push(choice<Action>({ ui: { kind: "openTask" } }, 3));
 
-      out.push(choice<Action>({ ui: { kind: "openSwitcher" } }));
+      out.push(choice<Action>({ ui: { kind: "toggleSessions" } }));
     }
 
     return out;
