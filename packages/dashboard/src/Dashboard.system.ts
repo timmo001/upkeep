@@ -115,6 +115,9 @@ const SnapSchema = Schema.Struct({
   menuItems: Schema.Array(Schema.Struct({ label: Schema.String })),
   detailsSheetOpen: Schema.Boolean,
   detailsSheetHeading: Schema.NullOr(Schema.String),
+  railMachine: Schema.NullOr(Schema.String),
+  detailsMachine: Schema.NullOr(Schema.String),
+  workerSubs: Schema.Array(Schema.String),
 });
 
 type Snap = typeof SnapSchema.Type;
@@ -961,7 +964,28 @@ const ui = browser<void, UiAction, Snap>({
       const detailsSheet =
         detailsHost === null ? null : deepQuery("gw-sheet", detailsHost);
 
+      const machineOf = (host: Element | null) => {
+        const text = deepQuery(
+          ".session-meta-machine",
+          host ?? undefined,
+        )?.textContent;
+
+        return host === null || text === undefined || text === null
+          ? null
+          : text.trim();
+      };
+
+      const workerSubs =
+        taskSheet !== null && taskSheetOpen
+          ? deepQueryAll(taskSheet, "li.worker-row .worker-sub").map((each) =>
+              (each.textContent ?? "").replaceAll(/\s+/g, " ").trim(),
+            )
+          : [];
+
       return {
+        railMachine: machineOf(railSessionHost),
+        detailsMachine: isOpen(detailsSheet) ? machineOf(detailsHost) : null,
+        workerSubs,
         headerTitle: (
           deepQuery(".session-switcher-title")?.textContent ?? ""
         ).trim(),
@@ -1419,6 +1443,24 @@ export default test<Action, Ref, { ui: typeof ui }>({
         "session-details-menu-item-only-without-block",
       ).toEqual(snap.railSessionTitle === null);
     }
+
+    // 0b2. Where a session runs shows beside its directory, as the machine's
+    // name capitalised ("Station"), in the rail block, the sheet and the
+    // task drawer's worker rows (from the session, as the task link has none)
+    if (snap.railSessionTitle !== null)
+      expect(snap.railMachine, "rail-shows-session-machine").toEqual("Station");
+
+    if (snap.detailsSheetOpen)
+      expect(snap.detailsMachine, "sheet-shows-session-machine").toEqual(
+        "Station",
+      );
+
+    for (const sub of snap.workerSubs)
+      assert(
+        sub.includes("on Station"),
+        "worker-row-shows-session-machine",
+        `worker row says ${sub}`,
+      );
 
     // 0c. "All details" and the menu item open the full sheet for that session
     if (w.state.detailsOpened) {

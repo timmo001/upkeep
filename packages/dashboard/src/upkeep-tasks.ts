@@ -42,7 +42,15 @@ import {
   sessionDetailsStyles,
 } from "./session-meta.ts";
 import { type FocusTarget, focusWords } from "./sessions.ts";
-import { externalLink, icon, repoLink, shared, time, view } from "./ui.ts";
+import {
+  capitalise,
+  externalLink,
+  icon,
+  repoLink,
+  shared,
+  time,
+  view,
+} from "./ui.ts";
 import {
   emptyTaskSessions,
   inboxPairingsContext,
@@ -609,6 +617,8 @@ export class UpkeepTask extends LitElement {
 
     const expanded = this.#expandedWorkers.has(link.ref);
 
+    const machine = link.machine ?? resolved?.machine ?? null;
+
     const subParts = [
       resolved?.agent ?? null,
       resolved?.model ?? null,
@@ -617,7 +627,7 @@ export class UpkeepTask extends LitElement {
         ? `${resolved.messageCount} msgs`
         : null,
       costLabel,
-      link.machine === null ? null : `on ${link.machine}`,
+      machine === null ? null : `on ${capitalise(machine)}`,
     ].filter((part): part is string => part !== null && part !== "");
 
     const resumeCmd = `opencode2 --session ${link.ref}`;
@@ -746,6 +756,7 @@ export class UpkeepTask extends LitElement {
                 ${renderSessionDetailsContent(
                   {
                     id: resolved.id,
+                    machine: resolved.machine,
                     title: resolved.title,
                     state: resolved.state,
                     stateSince: resolved.stateSince,

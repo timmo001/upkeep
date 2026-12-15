@@ -20,7 +20,7 @@ import {
   sessionStateLabel,
   sessionStateTone,
 } from "./session-meta-format.ts";
-import { shared, time } from "./ui.ts";
+import { capitalise, shared, time } from "./ui.ts";
 import "@timmo001/groundwork-ui/define/gw-badge.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -56,6 +56,8 @@ export const copyTextWithFlash = (event: Event, text: string) => {
 /** Normalized fields rendered by the session details panel (sheet or inline worker details). */
 export interface SessionDetailsData {
   readonly id: string;
+  /** The machine whose OpenCode holds the session, as its worker is named. */
+  readonly machine: string;
   readonly title: string;
   readonly state: Api.ChatSessionState | Api.TaskSessionState;
   readonly stateSince: number;
@@ -125,6 +127,7 @@ export const chatSessionDetails = (
 
   const data: SessionDetailsData = {
     id: session.id,
+    machine: session.machine,
     title: session.title,
     state: session.state,
     stateSince: session.stateSince,
@@ -375,6 +378,8 @@ export const renderSessionDetailsContent = (
                 }
               </dd>`
       }
+      <dt>Machine</dt>
+      <dd class="session-meta-machine">${capitalise(data.machine)}</dd>
       ${
         data.directory === null || data.directory === ""
           ? nothing
@@ -734,6 +739,8 @@ export class UpkeepSessionSummary extends LitElement {
                   }
                 </dd>`
         }
+        <dt>Machine</dt>
+        <dd class="session-meta-machine">${capitalise(data.machine)}</dd>
         ${
           data.directory === null || data.directory === ""
             ? nothing
