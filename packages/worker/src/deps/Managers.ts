@@ -300,6 +300,7 @@ const upstreams = new Map([
   ["zig", "ziglang/zig"],
   ["zls", "zigtools/zls"],
   ["actionlint", "rhysd/actionlint"],
+  ["jactionlint", "jdx/jactionlint"],
   ["shellcheck", "koalaman/shellcheck"],
   ["shfmt", "mvdan/sh"],
   ["ripgrep", "BurntSushi/ripgrep"],
