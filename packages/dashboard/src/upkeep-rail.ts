@@ -736,8 +736,6 @@ export class UpkeepRail extends LitElement {
   #renderStatus() {
     const statusResult = this.#status.value;
     const rows = this.#statusRows();
-    const activeRows = rows.filter((row) => row.count > 0);
-    const shownRows = activeRows.length > 0 ? activeRows : rows.slice(0, 4);
 
     const summaryText = AsyncResult.isSuccess(statusResult)
       ? `${statusResult.value.summary} · ${plural(statusResult.value.workers.length, "worker")}`
@@ -788,7 +786,7 @@ export class UpkeepRail extends LitElement {
         <span>${summaryText}</span>
       </div>
       <ul class="status-list">
-        ${shownRows.map(
+        ${rows.map(
           (row) =>
             html`<li>
               <a class="status-row" href=${row.href}>
@@ -811,7 +809,6 @@ export class UpkeepRail extends LitElement {
         <a href=${reposHref}>${icon(phFolder)}Repos</a>
         <a href=${wikiHref}>${icon(phBooks)}Wiki</a>
         <a href=${activityHref}>${icon(phClockCounterClockwise)}Activity</a>
-        <a href=${jobsHref}>${icon(phBriefcase)}Jobs</a>
         <a href=${sourcesHref}>${icon(phBinoculars)}Sources</a>
       </div>
     </section>`;

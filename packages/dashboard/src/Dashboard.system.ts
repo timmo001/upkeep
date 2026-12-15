@@ -14,6 +14,8 @@
  * - Opening, deduplicating and closing in-app link tabs.
  * - A running tool opening its group and row by default with a square
  *   spinner, manual toggles winning, and folding again once it completes.
+ * - The rail's Upkeep status block listing every row, Shepherd at 0 included,
+ *   while another row has a count.
  */
 import {
   assert,
@@ -86,6 +88,9 @@ const SnapSchema = Schema.Struct({
   toolDetailVisible: Schema.Boolean,
   toolSpinner: Schema.NullOr(
     Schema.Struct({ width: Schema.Number, height: Schema.Number }),
+  ),
+  statusRows: Schema.Array(
+    Schema.Struct({ label: Schema.String, text: Schema.String }),
   ),
 });
 
@@ -306,6 +311,37 @@ const inboxThreadDetailFixture = {
   },
 };
 
+/** A waiting proposal, so the rail has a counted row while Shepherd's is 0. */
+const proposalFixture: Domain.Proposal = {
+  id: "prop_1",
+  repo: "timmo001/upkeep",
+  source: null,
+  title: "Adopt the new lint preset",
+  why: "Keeps rules in step",
+  how: "Swap the preset",
+  tradeOffs: null,
+  patch: null,
+  base: null,
+  mode: "write-up",
+  state: "waiting",
+  until: null,
+  note: null,
+  commit: null,
+  session: null,
+  at: 1000,
+};
+
+/** The rail's status rows, in their fixed order, every one always shown. */
+const statusRowLabels = [
+  "Attention",
+  "Shepherd",
+  "Skills",
+  "Proposals",
+  "Releases",
+  "Runs",
+  "Jobs",
+];
+
 const chatFixtureFor = (sessionId: string | null): Api.Chat => {
   const isWorker = sessionId === "ses_worker";
   const summary = isWorker ? workerSummary : coordSummary;
@@ -381,7 +417,7 @@ const answerOneShot = (call: OpenCall): ReplyPart => {
   if (pathname === "/api/skills")
     return reply.json(200, { snapshot: null, changes: [] });
 
-  if (pathname === "/api/proposals") return reply.json(200, []);
+  if (pathname === "/api/proposals") return reply.json(200, [proposalFixture]);
 
   if (pathname === "/api/releases") return reply.json(200, { repos: [] });
 
@@ -789,7 +825,21 @@ const ui = browser<void, UiAction, Snap>({
             metaChip.getBoundingClientRect().right
           : null;
 
+      const statusSection =
+        rail === null
+          ? null
+          : deepQuery('section[aria-label="Upkeep status"]', rail);
+
+      const statusRows =
+        statusSection === null
+          ? []
+          : deepQueryAll(statusSection, "a.status-row").map((row) => ({
+              label: (deepQuery(".label", row)?.textContent ?? "").trim(),
+              text: deepText(row).replaceAll(/\s+/g, " ").trim(),
+            }));
+
       return {
+        statusRows,
         metaGap,
         toolGroupPresent: toolGroup !== null,
         toolGroupOpen: toolGroup?.getAttribute("aria-expanded") === "true",
@@ -1104,6 +1154,23 @@ export default test<Action, Ref, { ui: typeof ui }>({
       expect(snap.metaGap >= 6, "context-badge-clear-of-model-label").toEqual(
         true,
       );
+    }
+
+    // 0. The rail's status block always lists every row in its fixed order,
+    // so Shepherd stays visible at 0 while the waiting proposal has a count
+    const proposalsRow = snap.statusRows.find(
+      (row) => row.label === "Proposals",
+    );
+
+    if (proposalsRow !== undefined && proposalsRow.text !== "Proposals 0") {
+      expect(
+        snap.statusRows.map((row) => row.label),
+        "rail-status-shows-every-row",
+      ).toEqual(statusRowLabels);
+      expect(
+        snap.statusRows.find((row) => row.label === "Shepherd")?.text,
+        "rail-status-shepherd-at-zero",
+      ).toEqual("Shepherd 0");
     }
 
     // 1. Streaming deltas, part end and turn end never trigger a full GET /api/chat reload
