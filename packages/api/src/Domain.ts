@@ -1948,8 +1948,8 @@ export const Command = Schema.Union([
    * Bring a worker's session to the front on `worker`: a Herdr pane worker
    * (with `pane`, and `machine` when it's on another machine) is focused with
    * `herdr agent focus`, through `herdr --machine` when remote; a headless
-   * session is opened in a Herdr pane attached to `opencode --session <id>`
-   * and focused.
+   * session is opened in a Herdr pane attached to `opencode --session <id>`,
+   * over SSH when it's on another machine, and focused.
    */
   Schema.Struct({
     kind: Schema.Literal("open-session"),

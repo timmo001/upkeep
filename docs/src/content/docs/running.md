@@ -871,10 +871,19 @@ pane attached to `opencode --session <id>` and focuses it on the machine
 you're at (or focuses the pane already running it). When a heal ends with a
 session that needs you, the worker shares it with the server
 (`opencode session export`), so another worker imports it before opening it.
-A session that wasn't shared opens through `herdr --machine` on the machine
-that has it, and a worker running in a Herdr pane (such as on a task page)
-uses the same button to run `herdr agent focus`, through `herdr --machine`
-when it's on another machine.
+A session that wasn't shared opens live from the machine that has it: the
+machine you're at opens a Herdr pane that runs `opencode --session <id>` there
+over SSH, so it's in front of you and you can type into it. A worker running
+in a Herdr pane (such as on a task page) uses the same button to run
+`herdr agent focus`, through `herdr --machine` when it's on another machine,
+which focuses it under that machine in Herdr's sidebar.
+
+Both reach the other machine through Herdr's saved machines on the machine
+you're at (`herdr machine list`). Upkeep finds the one whose label is the
+worker's name, ignoring case, or else the one whose SSH host is, and uses its
+id and SSH target. When there's none, or it's turned off, the button says so
+and how to add it (`herdr machine add`) or turn it on
+(`herdr machine enable`).
 
 When the heal left something for you, the page also has **Ask me in the
 Inbox**. It resumes the session in the background on the worker that ran it,

@@ -1105,6 +1105,21 @@ const locate = Effect.fnUntraced(function* (
   return { directory, title, opencode };
 });
 
+/**
+ * The other machine a session or pane is on, or null when it's on the
+ * worker's own, whatever the case of either name.
+ */
+export const elsewhere = (
+  worker: string,
+  machine: string | null | undefined,
+) =>
+  machine !== undefined &&
+  machine !== null &&
+  machine !== "" &&
+  machine.toLowerCase() !== worker.toLowerCase()
+    ? machine
+    : null;
+
 /** The open-session command: bring a worker's session or pane to the front on this machine. */
 export const resume = Effect.fnUntraced(function* (
   command: Extract<Domain.Command, { readonly kind: "open-session" }>,
@@ -1112,13 +1127,7 @@ export const resume = Effect.fnUntraced(function* (
   const reporter = yield* Reporter;
   const panes = yield* Panes;
 
-  const remoteMachine =
-    command.machine !== undefined &&
-    command.machine !== null &&
-    command.machine !== "" &&
-    command.machine.toLowerCase() !== command.worker.toLowerCase()
-      ? command.machine
-      : null;
+  const remoteMachine = elsewhere(command.worker, command.machine);
 
   if (command.pane !== undefined && command.pane !== "") {
     yield* RunLog.info(

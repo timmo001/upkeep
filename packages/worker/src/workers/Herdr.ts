@@ -1,13 +1,19 @@
 /**
  * Workers in Herdr panes: the `Panes` connector built on Herdr. On this
  * machine it talks to Herdr's socket through effect-herdr; on another it runs
- * the same commands through `herdr --machine <label>`, which reaches one of
- * Herdr's saved SSH machines and prints the socket's JSON. This is the only
- * module that knows Herdr, so another connector can take its place.
+ * the same commands through `herdr --machine <id>`, which reaches one of
+ * Herdr's saved SSH machines and prints the socket's JSON. Upkeep's machine
+ * names aren't Herdr's labels, so each is looked up in this machine's
+ * `herdr machine list` first. This is the only module that knows Herdr, so
+ * another connector can take its place.
  *
  * Each worker gets a workspace of its own, opened on a new worktree or in a
  * directory, and an agent named `upkeep-<id>`, which is how they're listed
  * and the only agents it stops.
+ *
+ * A session on another machine opens in a pane here, running that machine's
+ * OpenCode over SSH, because Herdr can't bring another machine's pane to the
+ * front of this machine's window.
  */
 import { homedir } from "node:os";
 import {
@@ -27,6 +33,7 @@ import { ChildProcessSpawner } from "effect/process";
 import { CommandFailed, run } from "../Command";
 import * as Worktrees from "../Worktrees";
 import {
+  type PaneAttach,
   type PaneStart,
   type PaneTarget,
   type PaneWorker,
@@ -111,67 +118,64 @@ const herdrFailed = (error: { readonly message: string }) =>
 /** Whether Herdr said there's no such agent or pane. */
 const isMissing = (code: string) => code.endsWith("_not_found");
 
-/** This machine's Herdr, through its socket. */
-const local: Reach = (() => {
-  const sdk = <A>(
-    use: (
-      herdr: IHerdrSdk,
-    ) => Effect.Effect<A, { readonly _tag: string; readonly message: string }>,
-  ) =>
-    HerdrSdk.use(use).pipe(
-      Effect.provide(sdkLayer),
-      Effect.mapError(herdrFailed),
-    );
+/** One request to this machine's Herdr, through its socket. */
+const sdk = <A>(
+  use: (
+    herdr: IHerdrSdk,
+  ) => Effect.Effect<A, { readonly _tag: string; readonly message: string }>,
+) =>
+  HerdrSdk.use(use).pipe(
+    Effect.provide(sdkLayer),
+    Effect.mapError(herdrFailed),
+  );
 
-  return {
-    agents: sdk((herdr) => herdr.agents.list()),
-    agent: (target) =>
-      HerdrSdk.use((herdr) => herdr.agents.get(targetOf(target))).pipe(
-        Effect.provide(sdkLayer),
-        Effect.map((agent): Agent | null => agent),
-        Effect.catchTag("HerdrServerError", (error) =>
-          isMissing(error.serverCode)
-            ? Effect.succeed(null)
-            : Effect.fail(error),
-        ),
-        Effect.mapError(herdrFailed),
+/** This machine's Herdr, through its socket. */
+const local: Reach = {
+  agents: sdk((herdr) => herdr.agents.list()),
+  agent: (target) =>
+    HerdrSdk.use((herdr) => herdr.agents.get(targetOf(target))).pipe(
+      Effect.provide(sdkLayer),
+      Effect.map((agent): Agent | null => agent),
+      Effect.catchTag("HerdrServerError", (error) =>
+        isMissing(error.serverCode) ? Effect.succeed(null) : Effect.fail(error),
       ),
-    workspaces: sdk((herdr) => herdr.workspaces.list()),
-    open: (directory, label, focus = false) =>
-      sdk((herdr) =>
-        herdr.workspaces.createInDirectory(directory, { label, focus }),
-      ).pipe(
-        Effect.map((created) => ({
-          workspace: created.workspace.id,
-          pane: created.rootPane.id,
-        })),
+      Effect.mapError(herdrFailed),
+    ),
+  workspaces: sdk((herdr) => herdr.workspaces.list()),
+  open: (directory, label, focus = false) =>
+    sdk((herdr) =>
+      herdr.workspaces.createInDirectory(directory, { label, focus }),
+    ).pipe(
+      Effect.map((created) => ({
+        workspace: created.workspace.id,
+        pane: created.rootPane.id,
+      })),
+    ),
+  start: (input) =>
+    sdk((herdr) =>
+      herdr.agents.start(
+        {
+          name: input.name,
+          kind: input.kind,
+          paneId: input.pane,
+          args: input.args,
+          timeoutMs: startMillis,
+        },
+        waiting,
       ),
-    start: (input) =>
-      sdk((herdr) =>
-        herdr.agents.start(
-          {
-            name: input.name,
-            kind: input.kind,
-            paneId: input.pane,
-            args: input.args,
-            timeoutMs: startMillis,
-          },
-          waiting,
-        ),
-      ).pipe(Effect.asVoid),
-    focus: (target) =>
-      sdk((herdr) => herdr.agents.focus(targetOf(target))).pipe(Effect.asVoid),
-    prompt: (target, text) =>
-      sdk((herdr) => herdr.agents.prompt(targetOf(target), { text })).pipe(
-        Effect.asVoid,
-      ),
-    read: (target, lines) =>
-      sdk((herdr) =>
-        herdr.agents.read(targetOf(target), { source: "recent", lines }),
-      ).pipe(Effect.map((read) => read.text)),
-    close: (workspace) => sdk((herdr) => herdr.workspaces.close(workspace)),
-  };
-})();
+    ).pipe(Effect.asVoid),
+  focus: (target) =>
+    sdk((herdr) => herdr.agents.focus(targetOf(target))).pipe(Effect.asVoid),
+  prompt: (target, text) =>
+    sdk((herdr) => herdr.agents.prompt(targetOf(target), { text })).pipe(
+      Effect.asVoid,
+    ),
+  read: (target, lines) =>
+    sdk((herdr) =>
+      herdr.agents.read(targetOf(target), { source: "recent", lines }),
+    ).pipe(Effect.map((read) => read.text)),
+  close: (workspace) => sdk((herdr) => herdr.workspaces.close(workspace)),
+};
 
 const HerdrError = Schema.fromJsonString(
   Schema.Struct({
@@ -190,13 +194,74 @@ const cliError = (output: string) =>
     )
     .at(0)?.error;
 
-/** Another machine's Herdr, through `herdr --machine`. */
+/** One of Herdr's saved SSH machines, as `herdr machine list --json` gives it. */
+export const HerdrMachine = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  target: Schema.String,
+  enabled: Schema.Boolean,
+});
+
+export type HerdrMachine = typeof HerdrMachine.Type;
+
+/** The host an SSH target names, without its user, port or domain: `me@box.lan:22` is `box`. */
+const hostOf = (target: string) =>
+  (
+    target
+      .replace(/^ssh:\/\//, "")
+      .replace(/^[^@]*@/, "")
+      .replace(/:\d+$/, "")
+      .split(".")[0] ?? ""
+  ).toLowerCase();
+
+/**
+ * The saved Herdr machine for one of Upkeep's machines. Herdr matches
+ * `--machine` against its own labels exactly, and those are the person's,
+ * so an Upkeep name like `box` finds the label `Box` ignoring case, or
+ * failing that the machine whose SSH host is `box`. The label comes first
+ * because it's the name the person gave it in Herdr; the host covers a
+ * label that says something else.
+ */
+export const herdrMachineFor = (
+  machine: string,
+  saved: ReadonlyArray<HerdrMachine>,
+): HerdrMachine | WorkerFailed => {
+  const wanted = machine.toLowerCase();
+  const byLabel = saved.filter((each) => each.label.toLowerCase() === wanted);
+
+  const found =
+    byLabel.length > 0
+      ? byLabel
+      : saved.filter((each) => hostOf(each.target) === wanted);
+
+  const [one, ...others] = found;
+
+  if (one === undefined)
+    return new WorkerFailed({
+      message: `This machine's Herdr has no saved machine for ${machine}. Add it with \`herdr machine add <ssh target> --label ${machine}\`, then try again`,
+    });
+
+  if (others.length > 0)
+    return new WorkerFailed({
+      message: `This machine's Herdr has more than one saved machine for ${machine} (${found.map((each) => each.label).join(", ")}). Rename or remove all but one with \`herdr machine rename\` or \`herdr machine remove\``,
+    });
+
+  if (!one.enabled)
+    return new WorkerFailed({
+      message: `This machine's Herdr has ${machine} saved as ${one.label}, but it's turned off. Turn it on with \`herdr machine enable ${one.id}\`, then try again`,
+    });
+
+  return one;
+};
+
+/** Another machine's Herdr, through `herdr --machine` with its saved machine's id. */
 const remote = (
+  saved: HerdrMachine,
   machine: string,
   spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
 ): Reach => {
   const cli = <A>(args: ReadonlyArray<string>, result: Schema.Decoder<A>) =>
-    run("herdr", ["--machine", machine, ...args], {
+    run("herdr", ["--machine", saved.id, ...args], {
       cwd: homedir(),
       trusted: "",
     }).pipe(
@@ -298,6 +363,59 @@ const remote = (
   };
 };
 
+/** The saved Herdr machine for one of Upkeep's machines, read from this machine's Herdr. */
+const savedMachine = (
+  machine: string,
+  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+) =>
+  run("herdr", ["machine", "list", "--json"], {
+    cwd: homedir(),
+    trusted: "",
+  }).pipe(
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.fromJsonString(Schema.Array(HerdrMachine)),
+      ),
+    ),
+    Effect.mapError(
+      (error) =>
+        new WorkerFailed({
+          message: `Couldn't read this machine's Herdr machines to find ${machine}: ${error instanceof Error ? error.message : String(error)}`,
+        }),
+    ),
+    Effect.flatMap((saved) => {
+      const found = herdrMachineFor(machine, saved);
+
+      return found instanceof WorkerFailed
+        ? Effect.fail(found)
+        : Effect.succeed(found);
+    }),
+  );
+
+/** Quote one word for a POSIX shell. */
+const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+
+/**
+ * What a pane here types to open a session in another machine's OpenCode:
+ * SSH to it and run `opencode --session` there, in a login shell so its own
+ * `opencode` is found. `HERDR_AGENT` tells this Herdr the SSH is OpenCode, so
+ * the pane shows its state like any agent's.
+ */
+export const sshOpenCommand = (
+  target: string,
+  session: string,
+  directory: string,
+) => {
+  const opencode = `opencode --session ${quote(session)}`;
+  const there = `cd ${quote(directory)} 2>/dev/null; exec "$SHELL" -lic ${quote(opencode)}`;
+
+  return `env HERDR_AGENT=opencode ssh -t ${quote(target)} ${quote(there)}`;
+};
+
+/** The pane token that names the session a pane here opened on another machine. */
+const sessionToken = "upkeep_session";
+
 /** A worker from Herdr's agent and the workspace it's in. */
 const workerOf = (
   agent: Agent,
@@ -348,11 +466,17 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-    const reach = (machine: string | null) =>
-      machine === null ? local : remote(machine, spawner);
+    const reach = (
+      machine: string | null,
+    ): Effect.Effect<Reach, WorkerFailed> =>
+      machine === null
+        ? Effect.succeed(local)
+        : savedMachine(machine, spawner).pipe(
+            Effect.map((saved) => remote(saved, machine, spawner)),
+          );
 
     const get = Effect.fn("Herdr.get")(function* (target: PaneTarget) {
-      const herdr = reach(target.machine);
+      const herdr = yield* reach(target.machine);
       const agent = yield* herdr.agent(target.pane);
 
       if (agent === null) return goneWorker(target);
@@ -365,7 +489,10 @@ export const layer = Layer.effect(
       const { place } = input;
 
       if (place.kind === "directory")
-        return yield* reach(input.machine).open(place.directory, input.title);
+        return yield* (yield* reach(input.machine)).open(
+          place.directory,
+          input.title,
+        );
 
       if (input.machine !== null)
         return yield* new WorkerFailed({
@@ -388,9 +515,74 @@ export const layer = Layer.effect(
       return { workspace: created.workspace.id, pane: created.rootPane.id };
     });
 
+    /**
+     * Bring another machine's session to the front here: focus the pane
+     * already open on it, or open one that runs it over SSH. Herdr's own
+     * view of that machine can't be brought to the front from here, so a
+     * pane there would only show in its sidebar.
+     */
+    const attachElsewhere = Effect.fnUntraced(function* (
+      input: PaneAttach,
+      machine: string,
+    ) {
+      const saved = yield* savedMachine(machine, spawner);
+
+      const worker = (pane: string): PaneWorker => ({
+        pane,
+        name: null,
+        kind: "opencode",
+        machine: null,
+        session: input.session,
+        directory: input.directory,
+        title: input.title,
+        state: "unknown",
+        worktree: null,
+      });
+
+      const existing = (yield* sdk((herdr) => herdr.panes.list())).find(
+        (pane) => pane.tokens?.[sessionToken] === input.session,
+      );
+
+      if (existing !== undefined) {
+        yield* sdk((herdr) => herdr.panes.focus(existing.id));
+
+        return worker(existing.id);
+      }
+
+      const opened = yield* sdk((herdr) =>
+        herdr.workspaces.createInDirectory(homedir(), {
+          label: `${input.title} · ${saved.label}`,
+          focus: true,
+        }),
+      );
+
+      const pane = opened.rootPane.id;
+
+      yield* sdk((herdr) =>
+        Effect.gen(function* () {
+          yield* herdr.panes.reportMetadata(pane, {
+            source: "upkeep",
+            tokens: { [sessionToken]: input.session },
+          });
+          yield* herdr.panes.sendText(
+            pane,
+            sshOpenCommand(saved.target, input.session, input.directory),
+          );
+          yield* herdr.panes.sendKeys(pane, ["Enter"]);
+          yield* herdr.panes.focus(pane);
+        }),
+      ).pipe(
+        Effect.tapError(() =>
+          local.close(opened.workspace.id).pipe(Effect.ignore),
+        ),
+      );
+
+      return worker(pane);
+    });
+
     return Panes.of({
       start: Effect.fn("Herdr.start")(function* (input) {
-        const herdr = reach(input.machine);
+        const herdr = yield* reach(input.machine);
 
         if ((yield* herdr.agent(input.name)) !== null)
           return yield* new WorkerFailed({
@@ -424,7 +616,7 @@ export const layer = Layer.effect(
         return yield* get({ pane: input.name, machine: input.machine });
       }),
       list: Effect.fn("Herdr.list")(function* (machine) {
-        const herdr = reach(machine);
+        const herdr = yield* reach(machine);
         const agents = yield* herdr.agents;
         const workspaces = yield* herdr.workspaces;
 
@@ -436,27 +628,37 @@ export const layer = Layer.effect(
       }),
       get,
       read: (target, lines) =>
-        reach(target.machine)
-          .read(target.pane, Math.min(lines * 4, maxReadLines))
-          .pipe(
-            // A full-screen agent pads its screen with blank lines, so more
-            // are read and runs of them squeezed before taking the last ones
-            Effect.map((text) =>
-              text
-                .split("\n")
-                .filter(
-                  (line, index, all) =>
-                    line.trim() !== "" || all[index - 1]?.trim() !== "",
-                )
-                .slice(-lines)
-                .join("\n")
-                .trim(),
-            ),
+        reach(target.machine).pipe(
+          Effect.flatMap((herdr) =>
+            herdr.read(target.pane, Math.min(lines * 4, maxReadLines)),
           ),
-      send: (target, text) => reach(target.machine).prompt(target.pane, text),
-      focus: (target) => reach(target.machine).focus(target.pane),
+          // A full-screen agent pads its screen with blank lines, so more
+          // are read and runs of them squeezed before taking the last ones
+          Effect.map((text) =>
+            text
+              .split("\n")
+              .filter(
+                (line, index, all) =>
+                  line.trim() !== "" || all[index - 1]?.trim() !== "",
+              )
+              .slice(-lines)
+              .join("\n")
+              .trim(),
+          ),
+        ),
+      send: (target, text) =>
+        reach(target.machine).pipe(
+          Effect.flatMap((herdr) => herdr.prompt(target.pane, text)),
+        ),
+      focus: (target) =>
+        reach(target.machine).pipe(
+          Effect.flatMap((herdr) => herdr.focus(target.pane)),
+        ),
       attach: Effect.fn("Herdr.attach")(function* (input) {
-        const herdr = reach(input.machine);
+        if (input.machine !== null)
+          return yield* attachElsewhere(input, input.machine);
+
+        const herdr = local;
 
         const existing = (yield* herdr.agents).find((agent) =>
           Option.exists(
@@ -492,7 +694,7 @@ export const layer = Layer.effect(
         return yield* get({ pane: opened.pane, machine: input.machine });
       }),
       stop: Effect.fn("Herdr.stop")(function* (target, options) {
-        const herdr = reach(target.machine);
+        const herdr = yield* reach(target.machine);
         const agent = yield* herdr.agent(target.pane);
 
         if (agent === null) return;
