@@ -7,7 +7,8 @@
  * workers (open coordinator tasks with live running worker counts), and
  * Plannotator Inbox (connected Inboxes with Connect/Unlink controls and the
  * threads that need you, by the Inbox's own Stopped, Holding, Waiting and New
- * sections).
+ * sections). The sections sit side by side in a grid while the panel is wide
+ * enough for two, and stack otherwise.
  */
 import { ContextConsumer } from "@lit/context";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
@@ -15,7 +16,7 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { Api, type Domain } from "@upkeep/api";
 import { Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { css, html, LitElement, nothing } from "lit";
+import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { always, AtomController, registry } from "./AtomController.ts";
 import { plural } from "./entries.ts";
@@ -95,6 +96,15 @@ import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
+
+/** The narrowest a section gets before the panel wraps it under the others. */
+const railSectionMinRem = 16;
+
+/**
+ * The panel width, in rem, from which two sections sit side by side: two
+ * section minimums and the column gap between them (`--gw-space-6`).
+ */
+export const railGridMinRem = 2 * railSectionMinRem + 1.5;
 
 interface StatusRow {
   readonly label: string;
@@ -388,11 +398,31 @@ export class UpkeepRail extends LitElement {
         --gw-skeleton-width: 75%;
       }
 
+      /* The panel's own width sets the layout, not the window's, so a narrow
+         panel on a wide screen and the drawer both stack */
       :host {
-        display: flex;
-        flex-direction: column;
-        gap: var(--gw-space-4);
+        display: block;
+        container-type: inline-size;
         min-inline-size: 0;
+      }
+
+      /* Sections side by side while two or more fit, else one column */
+      .sections {
+        display: grid;
+        grid-template-columns: repeat(
+          auto-fit,
+          minmax(min(100%, ${unsafeCSS(railSectionMinRem)}rem), 1fr)
+        );
+        gap: var(--gw-space-4) var(--gw-space-6);
+        align-items: start;
+      }
+
+      /* Dividers only part the sections while they stack: 2 × the section
+         minimum plus the column gap (--gw-space-6) */
+      @container (min-width: ${unsafeCSS(railGridMinRem)}rem) {
+        .sections > gw-divider {
+          display: none;
+        }
       }
 
       .block {
@@ -1321,13 +1351,16 @@ export class UpkeepRail extends LitElement {
   }
 
   override render() {
-    return html`
+    // The current session joins the grid as a section of its own when the
+    // chat slots it in, while the panel lays its sections out side by side
+    return html`<div class="sections">
       ${this.#renderStatus()}
       <gw-divider></gw-divider>
       ${this.#renderTasks()}
       <gw-divider></gw-divider>
       ${this.#renderInbox()}
-    `;
+      <slot name="session"></slot>
+    </div>`;
   }
 }
 

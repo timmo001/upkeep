@@ -179,7 +179,7 @@ import "./upkeep-catch-up.ts";
 import "./upkeep-inbox-thread.ts";
 import "./upkeep-issues.ts";
 import "./upkeep-link-tabs.ts";
-import "./upkeep-rail.ts";
+import { railGridMinRem } from "./upkeep-rail.ts";
 import "./upkeep-tasks.ts";
 
 /** A task's ID, a ULID, as the agent prints it. */
@@ -295,6 +295,13 @@ const railKey = "upkeep.chat.railCollapsed";
 
 /** The rail height the session block needs beside Status, Tasks and Inbox. */
 const railRoomRem = 36;
+
+/**
+ * The rail width from which the session joins its sections' grid instead of
+ * docking under them: the rail's two-column width plus its padding
+ * (`--gw-space-4` each side).
+ */
+const railGridRem = railGridMinRem + 2;
 
 /** A user message queued locally while waiting for server confirmation. */
 interface PendingMessage {
@@ -1629,10 +1636,12 @@ export class UpkeepChat extends LitElement {
         }
       }
 
-      /* Desktop wide: chat + collapsible right rail */
+      /* Desktop wide: chat + collapsible right rail. The chat grows to its
+         reading width (the 46rem column, with room in its header for the
+         session actions), and the rail takes every bit of width past that */
       @media (min-width: 68rem) {
         .shell.rail-open {
-          grid-template-columns: minmax(0, 1fr) 21rem;
+          grid-template-columns: minmax(0, 58rem) minmax(21rem, 1fr);
         }
 
         .shell.rail-open .rail-column {
@@ -1694,7 +1703,7 @@ export class UpkeepChat extends LitElement {
       }
 
       .chat-title {
-        flex: 1;
+        flex: 0 1 auto;
         min-inline-size: 0;
         display: flex;
         align-items: center;
@@ -1882,6 +1891,24 @@ export class UpkeepChat extends LitElement {
         display: inline-flex;
         align-items: center;
         gap: var(--gw-space-1);
+        flex: none;
+        margin-inline-start: auto;
+      }
+
+      /* The session actions take the width the title leaves, never sizing
+         the header themselves, so the count that fits settles in one pass
+         and the rest move into ⋮ */
+      .session-actions {
+        flex: 1 1 0;
+        contain: inline-size;
+        min-inline-size: var(--gw-space-8);
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: var(--gw-space-1);
+      }
+
+      gw-button.session-actions {
         flex: none;
       }
 
@@ -2921,17 +2948,69 @@ export class UpkeepChat extends LitElement {
    */
   #railRoom = false;
 
-  readonly #railSize = new ResizeObserver((entries) => {
-    const height = entries.at(-1)?.contentRect.height ?? 0;
+  /**
+   * Whether the shown rail is wide enough to lay its sections out side by
+   * side, so the session joins them as a section rather than docking.
+   */
+  #railGrid = false;
 
-    const rem = Number.parseFloat(
+  /**
+   * How many session action buttons the header has room for. Its area takes
+   * only the width the title leaves, never sizing itself to them, so this
+   * settles in one pass.
+   */
+  #actionSlots = Number.POSITIVE_INFINITY;
+
+  /** One action button's width, measured off a shown one (all are icons). */
+  #actionWidth = 36;
+
+  readonly #actionsSize = new ResizeObserver((entries) => {
+    const area = entries.at(-1)?.target;
+
+    if (!(area instanceof HTMLElement)) return;
+
+    const button = area.firstElementChild?.getBoundingClientRect().width ?? 0;
+
+    if (button > 0) this.#actionWidth = button;
+
+    const gap = Number.parseFloat(getComputedStyle(area).columnGap) || 0;
+
+    const slots = Math.max(
+      1,
+      Math.floor((area.clientWidth + gap) / (this.#actionWidth + gap)),
+    );
+
+    if (slots !== this.#actionSlots) {
+      this.#actionSlots = slots;
+      this.requestUpdate();
+    }
+  });
+
+  #actionsArea: Element | undefined;
+
+  readonly #bindSessionActions = (element: Element | undefined) => {
+    if (element === this.#actionsArea) return;
+
+    this.#actionsSize.disconnect();
+    this.#actionsArea = element;
+
+    if (element !== undefined) this.#actionsSize.observe(element);
+  };
+
+  readonly #railSize = new ResizeObserver((entries) => {
+    const box = entries.at(-1)?.contentRect;
+
+    const parsed = Number.parseFloat(
       getComputedStyle(document.documentElement).fontSize,
     );
 
-    const room = height >= railRoomRem * (Number.isFinite(rem) ? rem : 16);
+    const rem = Number.isFinite(parsed) ? parsed : 16;
+    const room = (box?.height ?? 0) >= railRoomRem * rem;
+    const grid = (box?.width ?? 0) >= railGridRem * rem;
 
-    if (room !== this.#railRoom) {
+    if (room !== this.#railRoom || grid !== this.#railGrid) {
       this.#railRoom = room;
+      this.#railGrid = grid;
       this.requestUpdate();
     }
   });
@@ -2947,12 +3026,15 @@ export class UpkeepChat extends LitElement {
     if (element !== undefined) this.#railSize.observe(element);
   };
 
-  /** The session block shows in the rail: wide, rail open, room, and a session. */
+  /**
+   * The session block shows in the rail: wide, rail open, a session, and
+   * either a section of the rail's grid or room to dock under its sections.
+   */
   get #sessionInRail() {
     return (
       this.#isWide &&
       !this.#railCollapsed &&
-      this.#railRoom &&
+      (this.#railGrid || this.#railRoom) &&
       this.#meta.value.session !== null
     );
   }
@@ -4991,6 +5073,98 @@ export class UpkeepChat extends LitElement {
     ];
   }
 
+  /**
+   * The session actions as header buttons while they fit, the ones that
+   * don't moving into ⋮ from the end, and no ⋮ while nothing overflows.
+   */
+  #renderSessionActions(
+    session: NonNullable<Api.Chat["session"]>,
+    detailsInRail: boolean,
+  ) {
+    const items = this.#sessionMenuItems(session, detailsInRail);
+    const fits = this.#actionSlots;
+
+    // ⋮ takes a slot of its own once anything overflows
+    const inline = items.length <= fits ? items : items.slice(0, fits - 1);
+    const overflow = items.slice(inline.length);
+
+    return html`<div class="session-actions" ${ref(this.#bindSessionActions)}>
+      ${inline.map(
+        (item) =>
+          html`<gw-button
+            size="small"
+            appearance="plain"
+            variant="neutral"
+            labels="hide"
+            label=${item.label}
+            icon=${item.icon ?? ""}
+            title=${item.description ?? item.label}
+            @click=${(event: Event) =>
+              this.#sessionAction(item.value, session, event.currentTarget)}
+            >${item.label}</gw-button
+          >`,
+      )}
+      ${
+        overflow.length === 0
+          ? nothing
+          : html`<gw-menu-button
+              size="small"
+              appearance="plain"
+              labels="hide"
+              label="Session actions"
+              heading="Session"
+              icon=${phDotsThreeVertical}
+              title="More session actions"
+              .items=${overflow}
+              @select=${(event: Event) =>
+                this.#sessionAction(
+                  chosen(event),
+                  session,
+                  event.currentTarget,
+                )}
+            ></gw-menu-button>`
+      }
+    </div>`;
+  }
+
+  /** Runs a session action from its header button or from ⋮. */
+  #sessionAction(
+    action: string,
+    session: NonNullable<Api.Chat["session"]>,
+    target: EventTarget | null,
+  ) {
+    if (action === "details") {
+      this.#sessionDetails?.show();
+    } else if (action === "rename") {
+      this.#renameDraft = session.title;
+      this.requestUpdate();
+
+      this.#renamePopover?.show(target instanceof Element ? target : undefined);
+    } else if (action === "open") {
+      const machines = AsyncResult.isSuccess(this.#workers.value)
+        ? liveMachines(this.#workers.value.value)
+        : [];
+
+      const worker = firstMachine(machines, hereOf(this.#here.value));
+
+      if (worker !== undefined) {
+        registry.set(openSession(`chat:${session.id}`), {
+          worker,
+          ...(session.pane !== undefined
+            ? { pane: session.pane }
+            : {
+                session: session.id,
+                directory: session.directory ?? "",
+                title: session.title,
+              }),
+          machine: session.machine,
+        });
+      }
+    } else if (action === "archive") {
+      this.#archiveSession(session.id, session.machine);
+    }
+  }
+
   #archiveSession(id: string, machine?: string) {
     registry.set(archiveChatSession, {
       id,
@@ -5672,6 +5846,23 @@ export class UpkeepChat extends LitElement {
                 </button>`;
               })()}
             </div>
+            ${
+              session === null
+                ? loading
+                  ? html`<gw-button
+                      class="session-actions"
+                      size="small"
+                      appearance="plain"
+                      variant="neutral"
+                      labels="hide"
+                      label="Session actions"
+                      icon=${phDotsThreeVertical}
+                      disabled
+                      >Session actions</gw-button
+                    >`
+                  : nothing
+                : this.#renderSessionActions(session, sessionInRail)
+            }
             <div class="bar-actions">
               ${
                 this.#linkCount.value === 0
@@ -5724,73 +5915,6 @@ export class UpkeepChat extends LitElement {
                 }}
                 >New</gw-button
               >
-              ${
-                session === null
-                  ? loading
-                    ? html`<gw-button
-                        size="small"
-                        appearance="plain"
-                        variant="neutral"
-                        labels="hide"
-                        label="Session actions"
-                        icon=${phDotsThreeVertical}
-                        disabled
-                        >Session actions</gw-button
-                      >`
-                    : nothing
-                  : html`<gw-menu-button
-                      size="small"
-                      appearance="plain"
-                      labels="hide"
-                      label="Session actions"
-                      heading="Session"
-                      icon=${phDotsThreeVertical}
-                      title="Rename, open in OpenCode or archive this session"
-                      .items=${this.#sessionMenuItems(session, sessionInRail)}
-                      @select=${(event: Event) => {
-                        const action = chosen(event);
-
-                        if (action === "details") {
-                          this.#sessionDetails?.show();
-                        } else if (action === "rename") {
-                          this.#renameDraft = session.title;
-                          this.requestUpdate();
-                          this.#renamePopover?.show(
-                            event.currentTarget instanceof Element
-                              ? event.currentTarget
-                              : undefined,
-                          );
-                        } else if (action === "open") {
-                          const machines = AsyncResult.isSuccess(
-                            this.#workers.value,
-                          )
-                            ? liveMachines(this.#workers.value.value)
-                            : [];
-
-                          const worker = firstMachine(
-                            machines,
-                            hereOf(this.#here.value),
-                          );
-
-                          if (worker !== undefined) {
-                            registry.set(openSession(`chat:${session.id}`), {
-                              worker,
-                              ...(session.pane !== undefined
-                                ? { pane: session.pane }
-                                : {
-                                    session: session.id,
-                                    directory: session.directory ?? "",
-                                    title: session.title,
-                                  }),
-                              machine: session.machine,
-                            });
-                          }
-                        } else if (action === "archive") {
-                          this.#archiveSession(session.id, session.machine);
-                        }
-                      }}
-                    ></gw-menu-button>`
-              }
               <gw-button
                 class="rail-toggle"
                 size="small"
@@ -5869,10 +5993,20 @@ export class UpkeepChat extends LitElement {
           ${
             this.#isWide && !this.#railCollapsed
               ? html`<div class="rail-scroll">
-                    <upkeep-rail></upkeep-rail>
+                    <upkeep-rail
+                      >${
+                        sessionInRail && this.#railGrid
+                          ? html`<upkeep-session-summary
+                              slot="session"
+                              @open-session-details=${() =>
+                                this.#sessionDetails?.show()}
+                            ></upkeep-session-summary>`
+                          : nothing
+                      }</upkeep-rail
+                    >
                   </div>
                   ${
-                    sessionInRail
+                    sessionInRail && !this.#railGrid
                       ? html`<upkeep-session-summary
                           class="rail-session"
                           @open-session-details=${() =>

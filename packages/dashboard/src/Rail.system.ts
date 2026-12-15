@@ -4,6 +4,8 @@
  * - The Upkeep status block listing every row, Shepherd at 0 included, while
  *   another row has a count.
  * - A task's worker count leaving out its coordinator.
+ * - On a 2000px window the panel growing past its old fixed width with its
+ *   sections side by side, and stacking them at 1280px.
  * - The current session's details docked at the foot of the wide rail and
  *   following the session, with "Session details" out of the session menu,
  *   and back in the menu with no block on a narrow viewport; "All details"
@@ -24,10 +26,12 @@ import {
   dashboardTest,
   desktopCheckIn,
   desktopSummary,
+  fixedRailWidth,
   hasDetailsItem,
   inboxRefreshChoices,
   inboxSectionsShown,
   isSsePath,
+  resizeChoices,
   statusRowLabels,
   type Action,
 } from "./system-harness.ts";
@@ -93,7 +97,7 @@ export default dashboardTest({
         );
 
       out.push(
-        choice<Action>({ ui: { kind: "resize", narrow: !w.state.narrow } }, 2),
+        ...resizeChoices(w, 2),
         choice<Action>({ ui: { kind: "openSwitcher" } }, 2),
       );
     }
@@ -141,6 +145,21 @@ export default dashboardTest({
         hasDetailsItem(snap),
         "session-details-menu-item-only-without-block",
       ).toEqual(snap.railSessionTitle === null);
+    }
+
+    // On a big monitor the side panel grows past its old fixed width and
+    // lays its sections side by side; a narrower panel stacks them
+    if (snap.composerVisible && snap.railColumns > 0) {
+      if (w.state.huge)
+        expect(
+          {
+            wider: snap.railWidth > fixedRailWidth,
+            sideBySide: snap.railColumns >= 2,
+          },
+          "wide-window-rail-grows-into-a-grid",
+        ).toEqual({ wider: true, sideBySide: true });
+      else
+        expect(snap.railColumns, "narrow-rail-stacks-its-sections").toEqual(1);
     }
 
     // Where a session runs shows beside its directory, as the machine's name

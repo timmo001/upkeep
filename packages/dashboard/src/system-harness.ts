@@ -49,7 +49,7 @@ export type UiAction =
   | { kind: "toggleToolGroup" }
   | { kind: "toggleToolRow" }
   | { kind: "toggleThought" }
-  | { kind: "resize"; narrow: boolean }
+  | { kind: "resize"; to: ViewportSize }
   | { kind: "openAllDetails" }
   | { kind: "pickMenuDetails" }
   | { kind: "openCaptureFromMenu"; from: "chat" | "jobs" }
@@ -76,8 +76,22 @@ const summaryTaskTitles: Record<SummaryTask, string> = {
   short: "Fix login flow",
 };
 
+export type ViewportSize = "huge" | "wide" | "narrow";
+
 const wideViewport = { width: 1280, height: 800 };
-const narrowViewport = { width: 800, height: 800 };
+
+const viewports: Record<
+  ViewportSize,
+  { readonly width: number; readonly height: number }
+> = {
+  // A big monitor: the side panel takes the width the chat leaves
+  huge: { width: 2000, height: 800 },
+  wide: wideViewport,
+  narrow: { width: 800, height: 800 },
+};
+
+/** The side panel's fixed width before it grew into spare width (21rem). */
+export const fixedRailWidth = 336;
 
 export type Action =
   | { readonly ui: UiAction }
@@ -210,15 +224,30 @@ const SnapSchema = Schema.Struct({
   issuesOwner: Schema.NullOr(Schema.String),
   issuesRepos: Schema.Array(Schema.String),
   issuesRepoOptions: Schema.Array(Schema.String),
+  railWidth: Schema.Number,
+  railColumns: Schema.Number,
+  sessionActionsInline: Schema.Number,
+  sessionMoreVisible: Schema.Boolean,
 });
 
 export type Snap = typeof SnapSchema.Type;
 
 export const decodeSnap = Schema.decodeUnknownSync(SnapSchema);
 
-/** The session actions menu offers "Session details". */
+/** The session actions, inline or in ⋮, offer "Session details". */
 export const hasDetailsItem = (snap: Snap) =>
   snap.menuItems.some((item) => item.label === "Session details");
+
+/** Resizing to each viewport size the window isn't at now. */
+export const resizeChoices = (
+  w: { readonly state: Ref },
+  weight?: number,
+): ReadonlyArray<Choice<Action>> =>
+  (["huge", "wide", "narrow"] as const).flatMap((to) =>
+    to === (w.state.huge ? "huge" : w.state.narrow ? "narrow" : "wide")
+      ? []
+      : [choice<Action>({ ui: { kind: "resize", to } }, weight)],
+  );
 
 export interface Ref {
   readonly startedSse: ReadonlyArray<string>;
@@ -236,6 +265,8 @@ export interface Ref {
   readonly toolPinsStale: boolean;
   /** The viewport is narrow, so the side panel is a drawer. */
   readonly narrow: boolean;
+  /** The viewport is a big monitor's, so the side panel has room to grow. */
+  readonly huge: boolean;
   /** "All details" or the menu's "Session details" opened the sheet. */
   readonly detailsOpened: boolean;
   readonly captureSubmits: number;
@@ -1267,9 +1298,7 @@ export const ui = browser<void, UiAction, Snap>({
         return;
 
       case "resize":
-        await page.setViewportSize(
-          action.narrow ? narrowViewport : wideViewport,
-        );
+        await page.setViewportSize(viewports[action.to]);
 
         return;
 
@@ -1280,7 +1309,18 @@ export const ui = browser<void, UiAction, Snap>({
 
         return;
 
-      case "pickMenuDetails":
+      case "pickMenuDetails": {
+        // "Session details" is a header button while it fits, else in ⋮
+        const inline = page.locator(
+          'div.session-actions > gw-button[label="Session details"]',
+        );
+
+        if ((await inline.count()) > 0) {
+          await inline.first().dispatchEvent("click");
+
+          return;
+        }
+
         await page
           .locator('gw-menu-button[label="Session actions"]')
           .evaluate((element) =>
@@ -1294,6 +1334,7 @@ export const ui = browser<void, UiAction, Snap>({
           );
 
         return;
+      }
 
       case "openCaptureFromMenu":
         if (action.from === "jobs") {
@@ -1762,14 +1803,19 @@ export const ui = browser<void, UiAction, Snap>({
           ? null
           : deepQuery(".summary-title", railSessionHost);
 
+      // Every session action, the header's buttons and what's in ⋮
       const sessionMenu = deepQuery('gw-menu-button[label="Session actions"]');
 
-      const menuItems: ReadonlyArray<{ readonly label: string }> =
-        sessionMenu !== null &&
+      const menuItems: ReadonlyArray<{ readonly label: string }> = [
+        ...[
+          ...new Set(deepQueryAll(document, "div.session-actions > gw-button")),
+        ].map((button) => ({ label: button.getAttribute("label") ?? "" })),
+        ...(sessionMenu !== null &&
         "items" in sessionMenu &&
         Array.isArray(sessionMenu.items)
           ? sessionMenu.items
-          : [];
+          : []),
+      ];
 
       const detailsHost = deepQuery("upkeep-session-details");
 
@@ -1893,6 +1939,38 @@ export const ui = browser<void, UiAction, Snap>({
 
       const issuesOwnerSelect = issueSelect("Owner");
 
+      const shows = (element: Element | null | undefined) =>
+        element !== null &&
+        element !== undefined &&
+        element.getBoundingClientRect().width > 0;
+
+      // How many columns the side panel's sections take: their distinct
+      // left edges
+      const railSections =
+        rail === null
+          ? []
+          : [...new Set(deepQueryAll(rail, "section.block"))].filter(shows);
+
+      const railColumns = new Set(
+        railSections.map((section) =>
+          Math.round(section.getBoundingClientRect().left),
+        ),
+      ).size;
+
+      const sessionActions = deepQuery("div.session-actions");
+
+      const inlineActions =
+        sessionActions === null
+          ? []
+          : [...sessionActions.querySelectorAll(":scope > gw-button")].filter(
+              shows,
+            );
+
+      const sessionActionsInline = inlineActions.length;
+
+      const sessionMore =
+        sessionActions?.querySelector(":scope > gw-menu-button") ?? null;
+
       return {
         issuesListed: issuesList !== null,
         issuesOwner:
@@ -1905,6 +1983,10 @@ export const ui = browser<void, UiAction, Snap>({
         issuesRepoOptions: optionValues(issueSelect("Repository")).filter(
           (value) => value !== "",
         ),
+        railWidth: rail?.getBoundingClientRect().width ?? 0,
+        railColumns,
+        sessionActionsInline,
+        sessionMoreVisible: shows(sessionMore),
         brandText: (deepQuery("a.brand")?.textContent ?? "")
           .replaceAll(/\s+/g, " ")
           .trim(),
@@ -2060,6 +2142,7 @@ const initialRef = (unpaired: boolean): Ref => ({
   rowPin: null,
   toolPinsStale: false,
   narrow: false,
+  huge: false,
   detailsOpened: false,
   captureSubmits: 0,
   captureRequests: 0,
@@ -2241,7 +2324,12 @@ const act = (w: DashboardWorld, action: Action) => {
     } else if (uiAction.kind === "pickInboxChoice") {
       w.state = { ...w.state, pickedInboxChoice: uiAction.label };
     } else if (uiAction.kind === "resize") {
-      w.state = { ...w.state, narrow: uiAction.narrow, resized: true };
+      w.state = {
+        ...w.state,
+        narrow: uiAction.to === "narrow",
+        huge: uiAction.to === "huge",
+        resized: true,
+      };
     } else if (
       uiAction.kind === "openAllDetails" ||
       uiAction.kind === "pickMenuDetails"

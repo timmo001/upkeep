@@ -63,7 +63,9 @@ export default dashboardTest({
         );
 
       out.push(
-        choice<Action>({ ui: { kind: "resize", narrow: !w.state.narrow } }),
+        choice<Action>({
+          ui: { kind: "resize", to: w.state.narrow ? "wide" : "narrow" },
+        }),
         choice<Action>({ ui: { kind: "openSwitcher" } }),
       );
     }

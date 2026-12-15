@@ -8,11 +8,14 @@
  *   drawer with the running version and Upkeep's commits, the running one
  *   marked and a newer one not live yet.
  * - The session header's context badge sitting clear of the model label.
+ * - The session actions inline with no ⋮ on a 2000px window, and those that
+ *   don't fit moving into ⋮ at 800px.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
   dashboardTest,
   expectedPlaces,
+  resizeChoices,
   runningVersion,
   type Action,
 } from "./system-harness.ts";
@@ -20,7 +23,7 @@ import {
 export default dashboardTest({
   id: "dashboard-header",
   maxSteps: 50,
-  choices(_w, snap) {
+  choices(w, snap) {
     const out: Array<Choice<Action>> = [];
 
     if (snap.versionSheetOpen) {
@@ -38,6 +41,8 @@ export default dashboardTest({
 
       if (snap.versionButton)
         out.push(choice<Action>({ ui: { kind: "openVersion" } }));
+
+      out.push(...resizeChoices(w, 2));
     } else if (snap.onJobsPage) {
       out.push(
         choice<Action>(
@@ -96,6 +101,25 @@ export default dashboardTest({
       expect(row.place, `commit-${row.sha.slice(0, 7)}-placed`).toEqual(
         expectedPlaces.get(row.sha) ?? "unknown commit",
       );
+
+    // The session actions (menuItems: the header's buttons and ⋮'s items)
+    // show inline while the header has room for them, with no ⋮, and on a
+    // narrow window the ones that don't fit move into ⋮
+    if (snap.composerVisible && snap.menuItems.length > 0) {
+      if (w.state.huge)
+        expect(
+          { inline: snap.sessionActionsInline, more: snap.sessionMoreVisible },
+          "wide-window-actions-inline-without-more",
+        ).toEqual({ inline: snap.menuItems.length, more: false });
+      else if (w.state.narrow)
+        expect(
+          {
+            overflowed: snap.sessionActionsInline < snap.menuItems.length,
+            more: snap.sessionMoreVisible,
+          },
+          "narrow-window-actions-overflow-into-more",
+        ).toEqual({ overflowed: true, more: true });
+    }
 
     if (snap.metaGap !== null) {
       expect(snap.metaGap >= 6, "context-badge-clear-of-model-label").toEqual(
