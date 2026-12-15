@@ -21,6 +21,7 @@ import {
 } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
+import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import { GwSortable } from "@timmo001/groundwork-ui/gw-sortable.ts";
 import { Api, Domain } from "@upkeep/api";
@@ -120,6 +121,7 @@ import {
   decodeSessionOption,
   encodeSessionOption,
 } from "./session-tree.ts";
+import { allRepos, memoRepoOptions } from "./session-repos.ts";
 import { attentionCounts, failuresWaiting } from "./summary.ts";
 import {
   ago,
@@ -188,6 +190,7 @@ import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-option-list.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-sheet.ts";
 import "@timmo001/groundwork-ui/define/gw-sortable.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
@@ -550,11 +553,19 @@ export class UpkeepChat extends LitElement {
 
       /* As tall as the chat's header, so their borders line up */
       .sessions-heading {
+        display: flex;
         flex: none;
-        margin: 0;
-        padding: var(--gw-space-2) var(--gw-space-4);
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--gw-space-2);
+        padding: var(--gw-space-2) var(--gw-space-2) var(--gw-space-2)
+          var(--gw-space-4);
         border-block-end: var(--gw-border-width) solid
           var(--gw-color-border-quiet);
+      }
+
+      .sessions-heading h2 {
+        margin: 0;
         font-size: var(--gw-font-size-m);
         font-weight: var(--gw-font-weight-strong);
         line-height: var(--gw-space-8);
@@ -789,14 +800,6 @@ export class UpkeepChat extends LitElement {
           var(--gw-color-border-quiet);
       }
 
-      .session-filter-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--gw-space-2);
-      }
-
       .session-loading {
         display: inline-flex;
         align-items: center;
@@ -818,12 +821,6 @@ export class UpkeepChat extends LitElement {
         white-space: pre-wrap;
         overflow-wrap: anywhere;
         overflow-x: auto;
-      }
-
-      .project-chips {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--gw-space-1);
       }
 
       .new-session-form {
@@ -1365,8 +1362,8 @@ export class UpkeepChat extends LitElement {
     return hasStation ? ["station", ...rest] : rest;
   }
 
-  /** Filters inside the session switcher popover. */
-  #sessionProject = "";
+  /** Filters inside Sessions & subagents: the Repo chosen, by its project ID. */
+  #sessionProject = allRepos;
 
   #showArchived = false;
 
@@ -1415,7 +1412,29 @@ export class UpkeepChat extends LitElement {
     { digest: false },
   );
 
+  /**
+   * Every repository's sessions, whichever Repo is chosen: the Repo choice's
+   * counts, machine states, and what the rail and header look sessions up in.
+   */
   readonly #allSessions = new AtomController(
+    this,
+    () =>
+      chatSessions(
+        chatSessionsKey(
+          allRepos,
+          this.#showArchived,
+          "",
+          this.#knownMachines(),
+        ),
+      ),
+    always,
+  );
+
+  /**
+   * The sessions of the Repo chosen, which the Sessions & subagents tree
+   * draws. The same list as `#allSessions` while it's "All".
+   */
+  readonly #repoSessions = new AtomController(
     this,
     () =>
       chatSessions(
@@ -3763,7 +3782,10 @@ export class UpkeepChat extends LitElement {
     }
   }
 
-  /** Which machines are online, as the Sessions list last found them. */
+  /**
+   * Which machines are online, as the Sessions list last found them: every
+   * repository's list, so choosing a Repo doesn't hide them while it loads.
+   */
   #onlineMachines(): ReadonlySet<string> {
     const merged = AsyncResult.isSuccess(this.#allSessions.value)
       ? this.#allSessions.value.value
@@ -4002,7 +4024,7 @@ export class UpkeepChat extends LitElement {
   }
 
   /**
-   * Sessions & subagents: the search, project chips, archived toggle and the
+   * Sessions & subagents: the search, Repo choice, archived toggle and the
    * coordinator, worker and subagent tree, with what acts on them at its
    * foot. Drawn once, in the docked column or in the sheet over the chat.
    */
@@ -4013,21 +4035,17 @@ export class UpkeepChat extends LitElement {
     const activeValue =
       session !== null ? encodeSessionOption(session.machine, session.id) : "";
 
-    const projects = meta.projects;
+    const { list, loadingMachines, options } = this.#sessionsTree();
 
-    const merged = AsyncResult.isSuccess(this.#allSessions.value)
-      ? this.#allSessions.value.value
-      : null;
+    const everyRepo = AsyncResult.isSuccess(this.#allSessions.value)
+      ? this.#allSessions.value.value.sessions
+      : list;
 
-    const list =
-      merged !== null &&
-      (merged.sessions.length > 0 || merged.machines.length > 0)
-        ? merged.sessions
-        : meta.sessions;
-
-    const machines = merged?.machines ?? [];
-    const loadingMachines = merged?.loadingMachines ?? [];
-    const options = memoSessionTreeOptions(list, machines);
+    const repoOptions = memoRepoOptions(
+      meta.projects,
+      everyRepo,
+      AsyncResult.isSuccess(this.#repos.value) ? this.#repos.value.value : [],
+    );
 
     const archive =
       session !== null && session.pane === undefined && !session.archived
@@ -4045,31 +4063,7 @@ export class UpkeepChat extends LitElement {
         : nothing;
 
     const moveAll = this.#renderMoveAll(list);
-    const branches = branchValues(options);
     const folds = this.#sessionFolds;
-    const anyOpen = branches.some((value) => !folds.includes(value));
-    const foldLabel = anyOpen ? "Collapse all" : "Expand all";
-
-    // Acts on the folds kept, whatever a search has unfolded for a while
-    const foldAll =
-      branches.length === 0
-        ? nothing
-        : html`<gw-button
-            class="fold-all"
-            size="small"
-            appearance="plain"
-            variant="neutral"
-            label=${foldLabel}
-            title=${foldLabel}
-            icon=${anyOpen ? phArrowsInLineVertical : phArrowsOutLineVertical}
-            @click=${() =>
-              this.#setSessionFolds(
-                anyOpen
-                  ? [...folds, ...branches]
-                  : folds.filter((value) => !branches.includes(value)),
-              )}
-            >${foldLabel}</gw-button
-          >`;
 
     return html`<div class="sessions-panel">
       <gw-option-list
@@ -4111,59 +4105,34 @@ export class UpkeepChat extends LitElement {
                   >
                 </div>`
           }
-          ${
-            projects.length === 0
-              ? nothing
-              : html`<div class="project-chips" aria-label="Filter by project">
-                  <gw-button
-                    size="xs"
-                    appearance=${
-                      this.#sessionProject === "" ? "accent" : "outlined"
-                    }
-                    variant=${this.#sessionProject === "" ? "brand" : "neutral"}
-                    toggle
-                    ?pressed=${this.#sessionProject === ""}
-                    @click=${() => {
-                      this.#sessionProject = "";
-                      this.requestUpdate();
-                    }}
-                  >
-                    All
-                  </gw-button>
-                  ${projects.slice(0, 8).map((project) => {
-                    const selected = this.#sessionProject === project.id;
+          <gw-select
+            class="repo-select"
+            label="Repo"
+            inline-label
+            search="always"
+            size="small"
+            no-match-label="No matching repos"
+            .options=${repoOptions}
+            .value=${this.#sessionProject}
+            @change=${(event: Event) => {
+              const target = event.currentTarget;
 
-                    return html`<gw-button
-                      size="xs"
-                      appearance=${selected ? "accent" : "outlined"}
-                      variant=${selected ? "brand" : "neutral"}
-                      toggle
-                      ?pressed=${selected}
-                      title=${project.directory}
-                      @click=${() => {
-                        this.#sessionProject = selected ? "" : project.id;
-                        this.requestUpdate();
-                      }}
-                    >
-                      ${project.name}
-                    </gw-button>`;
-                  })}
-                </div>`
-          }
-          <div class="session-filter-row">
-            <gw-checkbox
-              label="Include archived / former sessions"
-              ?checked=${this.#showArchived}
-              @change=${(event: Event) => {
-                const target = event.currentTarget;
+              this.#sessionProject =
+                target instanceof GwSelect ? target.value : allRepos;
+              this.requestUpdate();
+            }}
+          ></gw-select>
+          <gw-checkbox
+            label="Include archived / former sessions"
+            ?checked=${this.#showArchived}
+            @change=${(event: Event) => {
+              const target = event.currentTarget;
 
-                this.#showArchived =
-                  target instanceof GwCheckbox ? target.checked : false;
-                this.requestUpdate();
-              }}
-            ></gw-checkbox>
-            ${foldAll}
-          </div>
+              this.#showArchived =
+                target instanceof GwCheckbox ? target.checked : false;
+              this.requestUpdate();
+            }}
+          ></gw-checkbox>
         </div>
       </gw-option-list>
       ${
@@ -4172,6 +4141,66 @@ export class UpkeepChat extends LitElement {
           : html`<div class="sessions-foot">${archive} ${moveAll}</div>`
       }
     </div>`;
+  }
+
+  /**
+   * The sessions Sessions & subagents lists for the Repo chosen: every
+   * machine's once they've come, otherwise this one's, with the tree drawn
+   * from them.
+   */
+  #sessionsTree() {
+    const meta = this.#meta.value;
+
+    const merged = AsyncResult.isSuccess(this.#repoSessions.value)
+      ? this.#repoSessions.value.value
+      : null;
+
+    const list =
+      merged !== null &&
+      (merged.sessions.length > 0 || merged.machines.length > 0)
+        ? merged.sessions
+        : meta.sessions;
+
+    return {
+      list,
+      loadingMachines: merged?.loadingMachines ?? [],
+      options: memoSessionTreeOptions(list, merged?.machines ?? []),
+    };
+  }
+
+  /**
+   * Folds every branch of Sessions & subagents while any is open, else
+   * unfolds them all, from the panel's title row. It goes by the folds kept,
+   * whatever a search has unfolded for a while, and isn't drawn without
+   * branches.
+   */
+  #renderFoldAll(slot?: string) {
+    const branches = branchValues(this.#sessionsTree().options);
+
+    if (branches.length === 0) return nothing;
+
+    const folds = this.#sessionFolds;
+    const anyOpen = branches.some((value) => !folds.includes(value));
+    const label = anyOpen ? "Collapse all" : "Expand all";
+
+    return html`<gw-button
+      class="fold-all"
+      slot=${slot ?? nothing}
+      size="small"
+      appearance="plain"
+      variant="neutral"
+      labels="hide"
+      label=${label}
+      title=${label}
+      icon=${anyOpen ? phArrowsInLineVertical : phArrowsOutLineVertical}
+      @click=${() =>
+        this.#setSessionFolds(
+          anyOpen
+            ? [...folds, ...branches]
+            : folds.filter((value) => !branches.includes(value)),
+        )}
+      >${label}</gw-button
+    >`;
   }
 
   #renderRenamePopover() {
@@ -4605,9 +4634,10 @@ export class UpkeepChat extends LitElement {
                 id="sessions-panel"
                 aria-labelledby="sessions-heading"
               >
-                <h2 class="sessions-heading" id="sessions-heading">
-                  Sessions & subagents
-                </h2>
+                <div class="sessions-heading">
+                  <h2 id="sessions-heading">Sessions & subagents</h2>
+                  ${this.#renderFoldAll()}
+                </div>
                 ${this.#renderSessionsPanel()}
               </aside>`
             : nothing
@@ -4904,6 +4934,7 @@ export class UpkeepChat extends LitElement {
         })}
         @close=${() => this.requestUpdate()}
       >
+        ${sessionsDocked ? nothing : this.#renderFoldAll("actions")}
         ${sessionsDocked ? nothing : this.#renderSessionsPanel()}
       </gw-sheet>
 

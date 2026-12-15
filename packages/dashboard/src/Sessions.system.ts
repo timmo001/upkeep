@@ -7,10 +7,12 @@
  * reload; the tree nesting workers under their coordinator, a worker on
  * another machine as well as one on the coordinator's own, labelling each
  * session by its machine and showing offline machines, its branches folding
- * one at a time or all at once and staying folded across a reload (a search
- * shows matches in folded branches without changing what's kept), a long
- * turn's
- * check-in as its session's second line with a warning chip while it looks
+ * one at a time or all at once from an icon in the panel's title row and
+ * staying folded across a reload (a search shows matches in folded branches
+ * without changing what's kept), the Repo choice naming each repository as
+ * Upkeep tracks it with its slug, machines and session count and showing
+ * only its sessions, a long turn's check-in as its session's second line
+ * with a warning chip while it looks
  * stuck, switching sessions (whose loading skeletons the shared checks
  * cover), and a message sent in another machine's session going to that
  * machine. Move: "Move to another machine" offering every other machine (one
@@ -26,6 +28,7 @@ import {
   machineOfSession,
   moveTargets,
   resizeChoices,
+  sessionRepos,
   sessionsRoom,
   waitingMove,
   type Action,
@@ -44,6 +47,43 @@ const branchesOf = (
 
 const sorted = (values: ReadonlyArray<string>) => [...values].toSorted();
 
+/** Every option's value in the tree, nested ones too. */
+const valuesOf = (
+  nodes: ReadonlyArray<SessionTreeNode>,
+): ReadonlyArray<string> =>
+  nodes.flatMap((node) => [node.value, ...valuesOf(node.children ?? [])]);
+
+/**
+ * The Repo choice once the tracked repositories and every machine's sessions
+ * are in: All with every session, then each repository by its name, with its
+ * slug, the machines its sessions are on and how many it has.
+ */
+const repoOptionsExpected = [
+  {
+    value: "",
+    label: "All",
+    description: "Every repo · Desktop, Station",
+    chip: "4",
+    chipBusy: false,
+  },
+  {
+    value: "proj_2",
+    label: "Acme frontend",
+    description: `${sessionRepos[1]?.repo ?? ""} · Desktop`,
+    keywords: ["frontend", sessionRepos[1]?.repo ?? ""],
+    chip: "2",
+    chipBusy: false,
+  },
+  {
+    value: "proj_1",
+    label: "Upkeep",
+    description: `${sessionRepos[0]?.repo ?? ""} · Station`,
+    keywords: ["upkeep", sessionRepos[0]?.repo ?? ""],
+    chip: "2",
+    chipBusy: false,
+  },
+];
+
 export default dashboardTest({
   id: "dashboard-sessions",
   // The page's boot takes most of 40 steps answering its requests
@@ -51,30 +91,29 @@ export default dashboardTest({
   choices(w, snap) {
     const out: Array<Choice<Action>> = [];
 
-    // A session can be picked while its row shows: not during a search, and
-    // the worker only while its coordinator is unfolded
+    // A session can be picked while its row shows: in the Repo chosen, not
+    // during a search, and the worker only while its coordinator is unfolded
     const coordFolded = snap.sessionsFolded.includes("station\0ses_coord");
+    const rows = valuesOf(snap.sessionTree);
 
     const picks =
       snap.sessionsSearch === ""
-        ? [
-            choice<Action>(
-              { ui: { kind: "pickSession", session: "ses_coord" } },
-              2,
-            ),
-            ...(coordFolded
-              ? []
-              : [
+        ? (
+            [
+              ["ses_coord", "station\0ses_coord", 2],
+              ["ses_worker", "station\0ses_worker", 2],
+              ["ses_desktop", "desktop\0ses_desktop", 3],
+            ] as const
+          ).flatMap(([session, row, weight]) =>
+            rows.includes(row) && !(session === "ses_worker" && coordFolded)
+              ? [
                   choice<Action>(
-                    { ui: { kind: "pickSession", session: "ses_worker" } },
-                    2,
+                    { ui: { kind: "pickSession", session } },
+                    weight,
                   ),
-                ]),
-            choice<Action>(
-              { ui: { kind: "pickSession", session: "ses_desktop" } },
-              3,
-            ),
-          ]
+                ]
+              : [],
+          )
         : [];
 
     const moveAll =
@@ -105,6 +144,14 @@ export default dashboardTest({
           choice<Action>({
             ui: { kind: "searchSessions", query: searching ? "" : "auth" },
           }),
+          // Choosing a Repo, once the choice is drawn
+          ...(snap.repoValue === null
+            ? []
+            : ["", "proj_1", "proj_2"].flatMap((value) =>
+                value === snap.repoValue
+                  ? []
+                  : [choice<Action>({ ui: { kind: "pickRepo", value } })],
+              )),
         ];
 
     if (snap.movePopoverOpen) {
@@ -196,14 +243,48 @@ export default dashboardTest({
             ? "Collapse all"
             : "Expand all",
       );
+
+      // It's an icon on the right of the panel's title, docked or over the
+      // chat, taking no row of its own
+      expect(snap.foldAllPlace, "fold-all-in-the-title-row").toEqual(
+        branches.length === 0 ? null : "title-row",
+      );
+
+      // The Repo chosen is the one picked, All until one is
+      expect(snap.repoValue, "repo-choice-held").toEqual(w.state.sessionsRepo);
+
+      // Each repository goes by its tracked name, with its slug, its
+      // sessions' machines and how many, once those are in
+      if (
+        !snap.sessionsLoading &&
+        snap.repoOptions.some((option) => option.label === "Upkeep")
+      )
+        expect(snap.repoOptions, "repo-options-named").toEqual(
+          repoOptionsExpected,
+        );
+
+      // A Repo shows only its own sessions: Upkeep's are on Station and the
+      // frontend's on the desktop
+      if (!snap.sessionsLoading && w.state.sessionsRepo !== "") {
+        const elsewhere = valuesOf(snap.sessionTree).filter(
+          (value) =>
+            !value.startsWith("offline:") &&
+            !value.startsWith(
+              w.state.sessionsRepo === "proj_1" ? "station\0" : "desktop\0",
+            ),
+        );
+
+        expect(elsewhere, "repo-filters-the-tree").toEqual([]);
+      }
     }
 
     // The Sessions & subagents tree nests worker under coordinator, labels
     // sessions from multiple machines, and shows offline machines, once
-    // every machine's sessions have come
+    // every machine's sessions have come, with every Repo shown
     if (
       (snap.switcherOpen || snap.sessionsDocked) &&
       !snap.sessionsLoading &&
+      w.state.sessionsRepo === "" &&
       snap.sessionTree.some(
         (node) =>
           node.value.startsWith("desktop\0") ||

@@ -48,6 +48,7 @@ export type UiAction =
   | { kind: "foldBranch"; value: string; searching: boolean }
   | { kind: "foldAll"; branches: ReadonlyArray<string> }
   | { kind: "searchSessions"; query: string }
+  | { kind: "pickRepo"; value: string }
   | { kind: "openInboxThread" }
   | { kind: "pickInboxChoice"; label: "Local" | "Server" }
   | {
@@ -168,8 +169,26 @@ const SnapSchema = Schema.Struct({
   savedSessionFolds: Schema.NullOr(Schema.Array(Schema.String)),
   /** The collapse or expand all button's label, or null when it isn't drawn. */
   foldAllLabel: Schema.NullOr(Schema.String),
+  /**
+   * Where that button is: `title-row` icon-only in the panel's title row,
+   * `with-text` showing its text, `elsewhere`, or null when it isn't drawn.
+   */
+  foldAllPlace: Schema.NullOr(Schema.String),
   /** What's typed in the Sessions & subagents search. */
   sessionsSearch: Schema.String,
+  /** The Repo choice's options, or empty when it isn't drawn. */
+  repoOptions: Schema.Array(
+    Schema.Struct({
+      value: Schema.String,
+      label: Schema.String,
+      description: Schema.optionalKey(Schema.String),
+      chip: Schema.optionalKey(Schema.String),
+      chipBusy: Schema.optionalKey(Schema.Boolean),
+      keywords: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+  ),
+  /** The Repo chosen, or null when the choice isn't drawn. */
+  repoValue: Schema.NullOr(Schema.String),
   assistantTexts: Schema.Array(Schema.String),
   taskLinkVisible: Schema.Boolean,
   taskSheetOpen: Schema.Boolean,
@@ -414,6 +433,8 @@ export interface Ref {
   readonly railDrawer: boolean;
   /** The Sessions & subagents branches folded away, as the browser keeps them. */
   readonly sessionFolds: ReadonlyArray<string>;
+  /** The Repo chosen in Sessions & subagents, by project ID: "" for All. */
+  readonly sessionsRepo: string;
 }
 
 /**
@@ -428,10 +449,35 @@ export const sessionsRoom = (state: Ref) =>
 export const issuesLogin = "me-owner";
 export const issuesOtherOwner = "acme-org";
 
+/**
+ * The tracked repositories the sessions' checkouts are, by their folder
+ * names: one known by its README title, one by a name given over its title.
+ * Their owners are the issues fixture's, so the Issues owners stay the same.
+ */
+export const sessionRepos = [
+  {
+    repo: `${issuesLogin}/upkeep`,
+    jobs: [],
+    addedAt: 0,
+    title: "Upkeep",
+    name: null,
+    namedBy: null,
+  },
+  {
+    repo: `${issuesOtherOwner}/frontend`,
+    jobs: [],
+    addedAt: 0,
+    title: "Frontend",
+    name: "Acme frontend",
+    namedBy: "you" as const,
+  },
+];
+
 export const trackedRepoNames = [
   `${issuesLogin}/alpha`,
   `${issuesOtherOwner}/beta`,
   `${issuesOtherOwner}/gamma`,
+  ...sessionRepos.map((each) => each.repo),
 ];
 
 /** The repositories an owner filter keeps, written out apart from the page's own query. */
@@ -1160,14 +1206,17 @@ const answerOneShot = (
   if (pathname === "/api/repos")
     return reply.json(
       200,
-      trackedRepoNames.map((repo) => ({
-        repo,
-        jobs: [],
-        addedAt: 0,
-        title: null,
-        name: null,
-        namedBy: null,
-      })),
+      trackedRepoNames.map(
+        (repo) =>
+          sessionRepos.find((each) => each.repo === repo) ?? {
+            repo,
+            jobs: [],
+            addedAt: 0,
+            title: null,
+            name: null,
+            namedBy: null,
+          },
+      ),
     );
 
   if (pathname === "/api/issues/viewer")
@@ -1250,16 +1299,25 @@ const answerOneShot = (
 
   if (pathname === "/api/chat/sessions") {
     const machine = searchParams.get("machine");
+    const project = searchParams.get("project");
+
+    // Each machine's sessions in the project asked for, as OpenCode filters them
+    const inProject = (
+      sessions: ReadonlyArray<Api.ChatSessionSummary>,
+    ): ReadonlyArray<Api.ChatSessionSummary> =>
+      project === null
+        ? sessions
+        : sessions.filter((session) => session.projectID === project);
 
     if (machine === "station")
       return reply.json(200, {
-        sessions: [coordSummary, workerSummary],
+        sessions: inProject([coordSummary, workerSummary]),
         machines: [{ machine: "station", online: true, error: null }],
       });
 
     if (machine === "desktop")
       return reply.json(200, {
-        sessions: [desktopSummary, desktopWorkerSummary],
+        sessions: inProject([desktopSummary, desktopWorkerSummary]),
         machines: [{ machine: "desktop", online: true, error: null }],
       });
 
@@ -1270,12 +1328,12 @@ const answerOneShot = (
       });
 
     return reply.json(200, {
-      sessions: [
+      sessions: inProject([
         coordSummary,
         desktopSummary,
         workerSummary,
         desktopWorkerSummary,
-      ],
+      ]),
       machines: [
         { machine: "station", online: true, error: null },
         { machine: "desktop", online: true, error: null },
@@ -1685,10 +1743,19 @@ export const ui = browser<void, UiAction, Snap>({
         return;
 
       case "foldAll":
+        await page.locator("gw-button.fold-all").dispatchEvent("click");
+
+        return;
+
+      case "pickRepo":
         await page
-          .locator('gw-option-list[label="Sessions and subagents"]')
-          .locator("gw-button.fold-all")
-          .dispatchEvent("click");
+          .locator("gw-select.repo-select")
+          .evaluate((select, value) => {
+            if (!("value" in select)) return;
+
+            select.value = value;
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+          }, action.value);
 
         return;
 
@@ -2171,6 +2238,8 @@ export const ui = browser<void, UiAction, Snap>({
       const optionList = deepQuery(
         'gw-option-list[label="Sessions and subagents"]',
       );
+
+      const repoSelect = deepQuery("gw-select.repo-select");
 
       const sessionTree: ReadonlyArray<SessionTreeNode> =
         optionList !== null &&
@@ -2814,11 +2883,34 @@ export const ui = browser<void, UiAction, Snap>({
           return Array.isArray(saved) ? saved : null;
         })(),
         foldAllLabel:
-          optionList
-            ?.querySelector("gw-button.fold-all")
-            ?.getAttribute("label") ?? null,
+          deepQuery("gw-button.fold-all")?.getAttribute("label") ?? null,
+        foldAllPlace: ((): string | null => {
+          const button = deepQuery("gw-button.fold-all");
+
+          if (button === null) return null;
+
+          if (button.getAttribute("labels") !== "hide") return "with-text";
+
+          if (button.parentElement?.classList.contains("sessions-heading"))
+            return "title-row";
+
+          return button.parentElement?.matches("gw-sheet.sessions-drawer") ===
+            true && button.getAttribute("slot") === "actions"
+            ? "title-row"
+            : "elsewhere";
+        })(),
         sessionsSearch:
           optionList?.shadowRoot?.querySelector("input")?.value ?? "",
+        repoOptions:
+          repoSelect !== null &&
+          "options" in repoSelect &&
+          Array.isArray(repoSelect.options)
+            ? repoSelect.options
+            : [],
+        repoValue:
+          repoSelect !== null && "value" in repoSelect
+            ? String(repoSelect.value)
+            : null,
         assistantTexts,
         taskLinkVisible: taskLinks.some((element) =>
           (element.textContent ?? "").includes("Fix login flow"),
@@ -2945,6 +3037,7 @@ const initialRef = (unpaired: boolean): Ref => ({
   sessionsOverlay: false,
   railDrawer: false,
   sessionFolds: [],
+  sessionsRepo: "",
 });
 
 /**
@@ -3157,6 +3250,8 @@ const act = (w: DashboardWorld, action: Action) => {
       w.state = { ...w.state, sessionsOverlay: false, railDrawer: false };
     } else if (uiAction.kind === "pickSession" || uiAction.kind === "moveAll") {
       w.state = { ...w.state, sessionsOverlay: false };
+    } else if (uiAction.kind === "pickRepo") {
+      w.state = { ...w.state, sessionsRepo: uiAction.value };
     } else if (uiAction.kind === "foldBranch") {
       // Folding during a search lasts only as long as it, so nothing's kept
       if (!uiAction.searching)
@@ -3200,6 +3295,7 @@ const act = (w: DashboardWorld, action: Action) => {
         toolPinsStale: true,
         sessionsOverlay: false,
         railDrawer: false,
+        sessionsRepo: "",
       };
     }
 
