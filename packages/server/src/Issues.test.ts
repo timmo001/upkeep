@@ -204,5 +204,6 @@ describe("formatLaunchPrompt & taskTitleForIssue", () => {
     expect(prompt).toContain("Task: 01TASK00000000000000000000");
     expect(prompt).toContain("Guidance: Start with the server endpoint first");
     expect(prompt).toContain("worker_start");
+    expect(prompt).toContain("task: 01TASK00000000000000000000");
   });
 });

@@ -8,6 +8,7 @@
 import { homedir } from "node:os";
 import { GitHub } from "@timmo001/effect-gh";
 import { Gh } from "@timmo001/effect-gh/cli";
+import type { Api } from "@upkeep/api";
 import {
   Cause,
   Clock,
@@ -184,6 +185,42 @@ export const swarmStarts = (
       }),
     };
   });
+};
+
+/**
+ * The links that tie started workers to their task: the calling session
+ * first, when it's known, so the dashboard nests the workers under it, then
+ * each worker by its headless session, or its pane with its machine. A
+ * repeated kind and ref is left out.
+ */
+export const taskLinksOf = (
+  workers: ReadonlyArray<Worker>,
+  caller: string | null,
+): ReadonlyArray<Api.TaskLinkInput> => {
+  const links: ReadonlyArray<Api.TaskLinkInput> = [
+    ...(caller === null ? [] : [{ kind: "session" as const, ref: caller }]),
+    ...workers.flatMap((worker): ReadonlyArray<Api.TaskLinkInput> => {
+      if (worker.mode === "headless" && worker.session !== null)
+        return [{ kind: "session", ref: worker.session }];
+
+      if (worker.pane === null) return [];
+
+      return [
+        {
+          kind: "pane",
+          ref: worker.pane,
+          ...(worker.machine !== null && { machine: worker.machine }),
+        },
+      ];
+    }),
+  ];
+
+  return links.filter(
+    (link, index) =>
+      links.findIndex(
+        (other) => other.kind === link.kind && other.ref === link.ref,
+      ) === index,
+  );
 };
 
 /** One swarm worker next to the others: its state and last words, and what it did in its worktree. */

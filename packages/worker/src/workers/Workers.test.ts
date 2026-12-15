@@ -1,5 +1,7 @@
-/** The rules that decide what stopping a worker removes, and how a worker is found, read and focused. */
+/** The rules that decide what stopping a worker removes, how a worker is found, read and focused, and how started workers link to their task. */
 import { expect, test } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
 import { Effect, Layer } from "effect";
 import { stateOf } from "./Headless";
 import { Panes, type PaneTarget, type PaneWorker } from "./Panes";
@@ -8,6 +10,8 @@ import {
   restartWhenIdle,
   swarmStarts,
   targetOf,
+  taskLinksOf,
+  type Worker,
   WorkerFailed,
 } from "./Workers";
 
@@ -40,6 +44,73 @@ test("a split swarm starts one worker per part, a compare swarm one per run", ()
   );
   expect(swarmStarts({})).toBeInstanceOf(WorkerFailed);
 });
+
+const workerGen = gen
+  .record({
+    headless: gen.bool(),
+    session: gen.option(gen.constantFrom("ses_a", "ses_b", "ses_me")),
+    pane: gen.option(gen.constantFrom("w1:p1", "w1:p2")),
+    machine: gen.option(gen.constantFrom("other")),
+  })
+  .map((one): Worker => ({
+    mode: one.headless ? "headless" : "pane",
+    kind: "opencode",
+    session: one.session ?? null,
+    pane: one.headless ? null : (one.pane ?? null),
+    name: null,
+    machine: one.headless ? null : (one.machine ?? null),
+    directory: null,
+    title: null,
+    state: "working",
+  }));
+
+propTest(
+  "started workers link to their task beside the caller, once each",
+  property(
+    gen.array(workerGen, { minLength: 0, maxLength: 4 }),
+    gen.option(gen.constantFrom("ses_me", "ses_coord")),
+    (workers, given) => {
+      const caller = given ?? null;
+      const links = taskLinksOf(workers, caller);
+
+      const key = (link: { kind: string; ref: string }) =>
+        `${link.kind} ${link.ref}`;
+
+      // No kind and ref twice, so the task's links never repeat
+      expect(new Set(links.map(key)).size).toBe(links.length);
+
+      // The caller comes first, so the dashboard has a coordinator to nest under
+      if (caller !== null)
+        expect(links[0]).toEqual({ kind: "session", ref: caller });
+      else expect(links.some((link) => link.ref === "ses_coord")).toBe(false);
+
+      for (const worker of workers) {
+        if (worker.mode === "headless" && worker.session !== null)
+          expect(links).toContainEqual({
+            kind: "session",
+            ref: worker.session,
+          });
+        else if (worker.pane !== null) {
+          // A task keeps one link per kind and ref, so the first worker in a pane gives its machine
+          const first = workers.find(
+            (other) => other.mode === "pane" && other.pane === worker.pane,
+          );
+
+          expect(links).toContainEqual(
+            first?.machine === null || first?.machine === undefined
+              ? { kind: "pane", ref: worker.pane }
+              : { kind: "pane", ref: worker.pane, machine: first.machine },
+          );
+        }
+      }
+
+      // Nothing but the caller and the workers
+      expect(links.length).toBeLessThanOrEqual(
+        workers.length + (caller === null ? 0 : 1),
+      );
+    },
+  ),
+);
 
 test("a worktree with anything not committed and pushed is kept", () => {
   expect(keepReason("", "")).toBeNull();

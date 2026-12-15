@@ -45,7 +45,7 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `task_link`       | Write  | Links a thread, session, pane, issue, pull or run       |
 | `task_unlink`     | Write  | Takes a link off a task                                 |
 | `task_delete`     | Ask    | Deletes a task                                          |
-| `worker_start`    | Write  | Starts a worker on part of a task with its prompt       |
+| `worker_start`    | Write  | Starts a worker on a task with its prompt, and links it |
 | `workers`         | Read   | Lists the workers Upkeep started and their states       |
 | `worker`          | Read   | Reads one worker's state                                |
 | `worker_read`     | Read   | Reads a worker's last reply or the end of its pane      |

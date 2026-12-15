@@ -436,7 +436,7 @@ const TaskDelete = Tool.make("task_delete", {
   .annotate(Tool.Idempotent, false);
 
 const workerAbout =
-  "A worker is an agent session the coordinator starts for part of a task: headless on this machine's OpenCode service, which only OpenCode can do, or in a Herdr pane, as opencode, pi, claude or codex, on this machine or one of Herdr's saved machines. A worker is found by `session`, a headless one's OpenCode session id, or by `pane`, its Herdr pane id or agent name, with `machine`, the Herdr machine label, for one on another machine. Link it to its task with task_link: kind `session` and its session for a headless worker, or kind `pane` and its pane, with its machine, for one in a pane.";
+  "A worker is an agent session the coordinator starts for part of a task: headless on this machine's OpenCode service, which only OpenCode can do, or in a Herdr pane, as opencode, pi, claude or codex, on this machine or one of Herdr's saved machines. A worker is found by `session`, a headless one's OpenCode session id, or by `pane`, its Herdr pane id or agent name, with `machine`, the Herdr machine label, for one on another machine.";
 
 const targetFields = {
   session: Schema.optionalKey(Schema.String),
@@ -445,9 +445,15 @@ const targetFields = {
 };
 
 const WorkerStart = Tool.make("worker_start", {
-  description: `Start a worker on part of a task and send it its prompt, returning once the prompt is queued or typed, not when the worker finishes. Give exactly one of \`repo\`, owner/name, to work in a new worktree of this machine's checkout on \`branch\` (upkeep/worker-<id> by default) from the default branch, or \`directory\`, an absolute path to work in as it is. Headless unless \`pane\` is true; only \`kind\` opencode runs headless, where \`model\` (provider/model) and \`variant\` pick its model. On another \`machine\`, which needs pane: true, give \`directory\`, a checkout's path there. \`args\` go to a pane agent's command, \`title\` names its workspace or session. ${workerAbout}`,
-  parameters: Workers.StartInput,
-  success: Workers.Worker,
+  description: `Start a worker on part of a task and send it its prompt, returning once the prompt is queued or typed, not when the worker finishes. Give exactly one of \`repo\`, owner/name, to work in a new worktree of this machine's checkout on \`branch\` (upkeep/worker-<id> by default) from the default branch, or \`directory\`, an absolute path to work in as it is. Headless unless \`pane\` is true; only \`kind\` opencode runs headless, where \`model\` (provider/model) and \`variant\` pick its model. On another \`machine\`, which needs pane: true, give \`directory\`, a checkout's path there. \`args\` go to a pane agent's command, \`title\` names its workspace or session. Always give \`task\`, the id of the task it works on: once it starts, its session (or its pane and machine) and your own session are linked to that task, so it shows under you on the dashboard. When your session isn't known, only the worker is linked and \`note\` says so; when linking fails, the worker still runs and \`note\` says why. ${workerAbout}`,
+  parameters: Schema.Struct({
+    ...Workers.StartInput.fields,
+    task: Schema.optionalKey(Schema.String),
+  }),
+  success: Schema.Struct({
+    ...Workers.Worker.fields,
+    note: Schema.optionalKey(Schema.String),
+  }),
   failure: UpkeepError,
   failureMode: "return",
 })
@@ -554,7 +560,7 @@ const swarmAbout =
   "A swarm is the workers started for a task together, found by the session and pane links on the task that work in a worktree Upkeep made for a worker. It runs several workers, never agents talking to each other: you compare or merge what they did.";
 
 const SwarmStart = Tool.make("swarm_start", {
-  description: `Start several workers for a task at once, each in a worktree of its own, and link them to it. Either split it: \`parts\`, two or more independent pieces, each with its \`title\`, \`prompt\`, \`repo\` and optionally \`model\`, \`variant\`, \`kind\` and \`pane\`. Or run the same task to compare: \`prompt\` and \`repo\` run \`runs\` times (2 to 5; "x3" is 3), each on its entry of \`models\` (provider/model and optional variant) when given, otherwise on the default model. Compare runs are told not to push or merge, so you can read them with \`swarm\` and choose. A part that fails to start is in \`failed\`; the others still run. ${swarmAbout}`,
+  description: `Start several workers for a task at once, each in a worktree of its own, and link them and your own session to it. Either split it: \`parts\`, two or more independent pieces, each with its \`title\`, \`prompt\`, \`repo\` and optionally \`model\`, \`variant\`, \`kind\` and \`pane\`. Or run the same task to compare: \`prompt\` and \`repo\` run \`runs\` times (2 to 5; "x3" is 3), each on its entry of \`models\` (provider/model and optional variant) when given, otherwise on the default model. Compare runs are told not to push or merge, so you can read them with \`swarm\` and choose. A part that fails to start is in \`failed\`; the others still run. ${swarmAbout}`,
   parameters: Schema.Struct({
     task: Schema.String,
     ...Workers.SwarmInput.fields,
@@ -920,6 +926,32 @@ export const toolsLayer = Tools.toLayer(
   Effect.gen(function* () {
     const jobs = yield* Jobs;
     const workers = yield* Workers.Workers;
+
+    /**
+     * Link started workers to a task, with the calling session, from
+     * $OPENCODE_SESSION_ID (the OpenCode plugin sets it on each call), so the
+     * dashboard nests them under it. Whether the caller was known.
+     */
+    const linkToTask = Effect.fnUntraced(function* (
+      task: string,
+      started: ReadonlyArray<Workers.Worker>,
+    ) {
+      const caller = yield* Config.String("OPENCODE_SESSION_ID").pipe(
+        Config.withDefault(""),
+        Effect.orElseSucceed(() => ""),
+      );
+
+      yield* Effect.forEach(
+        Workers.taskLinksOf(started, caller === "" ? null : caller),
+        (payload) =>
+          Client.use((client) =>
+            client.tasks.link({ params: { id: task }, payload }),
+          ),
+        { discard: true },
+      );
+
+      return caller !== "";
+    });
 
     /** A task's swarm: its linked workers that work in a worktree Upkeep made for one. */
     const swarmOf = Effect.fnUntraced(function* (task: string) {
@@ -1324,8 +1356,50 @@ export const toolsLayer = Tools.toLayer(
               .pipe(Effect.as(input)),
           ),
         ),
-      worker_start: (input: Workers.StartInput) =>
-        locally(workers.start(input)),
+      worker_start: ({
+        task,
+        ...input
+      }: Workers.StartInput & { readonly task?: string | undefined }) =>
+        task === undefined
+          ? locally(workers.start(input))
+          : onServer(
+              Effect.gen(function* () {
+                // A task that isn't there fails before anything starts
+                yield* Client.use((client) =>
+                  client.tasks.get({ params: { id: task } }),
+                );
+
+                const worker = yield* workers.start(input);
+
+                const note = yield* linkToTask(task, [worker]).pipe(
+                  Effect.map((callerKnown) =>
+                    callerKnown
+                      ? undefined
+                      : `Linked the worker to task ${task}, but not your session: there's no $OPENCODE_SESSION_ID here, so it won't show under you on the dashboard`,
+                  ),
+                  Effect.catch((error) =>
+                    Effect.succeed(
+                      `The worker started, but linking it to task ${task} failed: ${error.message}`,
+                    ),
+                  ),
+                );
+
+                if (note === undefined) return worker;
+
+                return {
+                  mode: worker.mode,
+                  kind: worker.kind,
+                  session: worker.session,
+                  pane: worker.pane,
+                  name: worker.name,
+                  machine: worker.machine,
+                  directory: worker.directory,
+                  title: worker.title,
+                  state: worker.state,
+                  note,
+                };
+              }),
+            ),
       workers: (input: {
         readonly machines?: ReadonlyArray<string> | undefined;
       }) => locally(workers.list(input)),
@@ -1414,17 +1488,7 @@ export const toolsLayer = Tools.toLayer(
               worker === null ? [] : [worker],
             );
 
-            yield* Effect.forEach(started, (worker) =>
-              Client.use((client) =>
-                client.tasks.link({
-                  params: { id: task },
-                  payload:
-                    worker.session !== null && worker.mode === "headless"
-                      ? { kind: "session", ref: worker.session }
-                      : { kind: "pane", ref: worker.pane ?? "" },
-                }),
-              ),
-            );
+            yield* linkToTask(task, started);
 
             return {
               workers: started,

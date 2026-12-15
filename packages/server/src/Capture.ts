@@ -70,7 +70,7 @@ export const formatCapturePrompt = (
     text !== "" ? text : "(No text; see the attached files.)",
     "</capture>",
     "",
-    "Triage and research this capture: inspect relevant repository code, wiki pages, git history or primary external sources as needed, spawning a worker session with `worker_start` when deeper investigation or follow-up work is warranted. Preserve the original wording and intent; if evidence or existing decisions conflict with it, surface the conflict and ask rather than silently overriding it. Keep the task record updated with its state, summary and any linked sessions, notes, issues or pull requests.",
+    `Triage and research this capture: inspect relevant repository code, wiki pages, git history or primary external sources as needed, spawning a worker session with \`worker_start\`, passing \`task: ${task.id}\` so it's linked to this task under your session, when deeper investigation or follow-up work is warranted. Preserve the original wording and intent; if evidence or existing decisions conflict with it, surface the conflict and ask rather than silently overriding it. Keep the task record updated with its state, summary and any linked notes, issues or pull requests.`,
   ].join("\n");
 };
 

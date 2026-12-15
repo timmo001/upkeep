@@ -1225,8 +1225,12 @@ on a branch of its own from the default branch; given a directory, it works
 there as it is. On another machine it needs the directory.
 
 A headless worker is found by its OpenCode session, a pane worker by its pane
-ID or agent name, with its machine label when it's elsewhere, which is what to
-link to its task. Stopping one archives its session or closes its workspace.
+ID or agent name, with its machine label when it's elsewhere. Given `task`,
+`worker_start` links that to the task along with the calling session, so the
+dashboard shows the worker under the coordinator in Sessions & subagents;
+`swarm_start` does the same for each of its workers. When the caller's session
+isn't known, only the worker is linked and the result's `note` says so.
+Stopping one archives its session or closes its workspace.
 Asked to remove its worktree too, Upkeep keeps the worktree when it has changes
 that aren't committed or commits that aren't pushed, and says so.
 

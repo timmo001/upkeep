@@ -276,7 +276,7 @@ export const formatLaunchPrompt = (
     `Task: ${task.id}`,
     ...(guidance === "" ? [] : ["", `Guidance: ${guidance}`]),
     "",
-    "Decide how many workers this needs and spawn normal attachable worker sessions with `worker_start` as needed. Keep the task record updated with its state, summary and linked sessions or pull requests as work progresses.",
+    `Decide how many workers this needs and spawn normal attachable worker sessions with \`worker_start\` as needed, passing \`task: ${task.id}\` so each is linked to this task under your session. Keep the task record updated with its state, summary and linked pull requests as work progresses.`,
   ].join("\n");
 };
 
