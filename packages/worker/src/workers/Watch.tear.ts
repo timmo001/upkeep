@@ -4,7 +4,9 @@
  * verification timeouts, and coordinator wake updates. Checks that nudges
  * never fire while OpenCode is down, never double-fire for a pending or failed
  * worker, never nudge a worker whose task is waiting on the person, and keep
- * in-flight headless nudges persisted across restarts.
+ * in-flight headless nudges persisted across restarts. Two coordinator
+ * sessions stay open, both linked to the worker's task, and take turns as the
+ * newest: neither is ever watched as a worker or reported as one.
  */
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import type { Domain } from "@upkeep/api";
@@ -13,9 +15,12 @@ import {
   emptyMemory,
   emptyPersisted,
   evaluate,
+  headlessStateOf,
   idlePatienceMillis,
+  newestCoordinatorOf,
   nudgeVerifyMillis,
   sessionKey,
+  workerSessionsOf,
   type CoordinatorSession,
   type CoordinatorUpdate,
   type FailedNudge,
@@ -23,6 +28,7 @@ import {
   type ObservedState,
   type ObservedWorker,
   type PersistedState,
+  type SessionInfo,
   type SessionOutcome,
   type Snapshot,
   type WatcherMemory,
@@ -30,10 +36,18 @@ import {
 
 type TaskMode = "working" | "needs-you" | "none";
 
+type CoordWhich = "newest" | "other";
+
 type WorkerOp =
   | { op: "setWorker"; state: ObservedState; outcome: SessionOutcome | null }
   | { op: "setTask"; mode: TaskMode }
-  | { op: "setCoordinator"; working: boolean; outcome: SessionOutcome | null }
+  | {
+      op: "setCoordinator";
+      which: CoordWhich;
+      working: boolean;
+      outcome: SessionOutcome | null;
+    }
+  | { op: "touchOtherCoordinator" }
   | { op: "serviceDown" }
   | { op: "serviceUp"; newUrl: boolean }
   | { op: "advance"; ms: number }
@@ -48,6 +62,12 @@ interface PassReply {
   }>;
 }
 
+interface CoordState {
+  working: boolean;
+  outcome: SessionOutcome | null;
+  updated: number;
+}
+
 interface App {
   memory: WatcherMemory;
   persisted: PersistedState;
@@ -58,8 +78,9 @@ interface App {
   workerState: ObservedState;
   workerOutcome: SessionOutcome | null;
   taskMode: TaskMode;
-  coordWorking: boolean;
-  coordOutcome: SessionOutcome | null;
+  coords: Map<string, CoordState>;
+  clock: number;
+  lastSnapshot: Snapshot | null;
   lastNudges: ReadonlyArray<NudgeAction>;
   lastFailed: ReadonlyArray<FailedNudge>;
   lastWakes: ReadonlyArray<CoordinatorUpdate>;
@@ -81,6 +102,9 @@ interface Snap {
     readonly to: ObservedState;
   }>;
   readonly lastPersistedBeforeDown: ReadonlyArray<string>;
+  readonly coordinator: string | null;
+  readonly watchedSessions: ReadonlyArray<string | null>;
+  readonly wakeSessions: ReadonlyArray<string | null>;
 }
 
 interface State {
@@ -90,9 +114,10 @@ interface State {
 }
 
 const workerSession = "ses_worker_1";
-const coordSession = "ses_coord_1";
+const coordSessions = ["ses_coord_1", "ses_coord_2"] as const;
 const workerKey = sessionKey(workerSession);
 
+// worker_start links the calling coordinator to the task too, and either may have started it
 const taskFor = (mode: TaskMode): Domain.Task | null =>
   mode === "none"
     ? null
@@ -101,12 +126,24 @@ const taskFor = (mode: TaskMode): Domain.Task | null =>
         title: "Fix watcher",
         state: mode,
         summary: null,
-        links: [{ kind: "session", ref: workerSession, machine: null, at: 1 }],
+        links: [
+          { kind: "session", ref: workerSession, machine: null, at: 1 },
+          ...coordSessions.map((ref) => ({
+            kind: "session" as const,
+            ref,
+            machine: null,
+            at: 1,
+          })),
+        ],
         createdAt: 1,
         updatedAt: 1,
         endedAt: null,
       };
 
+const newestCoord = (app: App) =>
+  [...app.coords.entries()].toSorted((a, b) => b[1].updated - a[1].updated)[0];
+
+/** Build the pass's snapshot from OpenCode's session list the way `readOpenCode` does. */
 const buildSnapshot = (app: App): Snapshot => {
   if (!app.openCodeUp) {
     return {
@@ -119,44 +156,90 @@ const buildSnapshot = (app: App): Snapshot => {
     };
   }
 
-  const coordinator: CoordinatorSession = {
-    session: coordSession,
-    title: "Coordinator",
-    directory: "/repo",
-    working: app.coordWorking,
-    outcome: app.coordOutcome,
-  };
+  const sessions: Array<SessionInfo> = [...app.coords.entries()].map(
+    ([id, coord]) => ({
+      id,
+      parentID: null,
+      agent: "coordinator",
+      title: `Coordinator ${id}`,
+      outcome: coord.outcome,
+      location: { directory: "/home" },
+      time: { updated: coord.updated },
+    }),
+  );
 
-  const workers: ReadonlyArray<ObservedWorker> =
-    app.workerState === "gone"
-      ? []
-      : [
-          {
-            key: workerKey,
-            mode: "headless",
-            session: workerSession,
-            pane: null,
-            name: null,
-            machine: null,
-            title: "Worker 1",
-            directory: "/repo",
-            state: app.workerState,
-            outcome: app.workerOutcome,
-            task: taskFor(app.taskMode),
-          },
-        ];
+  if (app.workerState !== "gone") {
+    sessions.push({
+      id: workerSession,
+      parentID: null,
+      agent: "build",
+      title: "Worker 1",
+      outcome: app.workerOutcome,
+      location: { directory: "/repo" },
+      time: { updated: 1 },
+    });
+  }
+
+  const tasks = [taskFor(app.taskMode)].filter((task) => task !== null);
+  const chosen = newestCoordinatorOf(sessions);
+
+  const coordinator: CoordinatorSession | null =
+    chosen === null
+      ? null
+      : {
+          session: chosen.id,
+          title: chosen.title ?? null,
+          directory: chosen.location?.directory ?? null,
+          working: app.coords.get(chosen.id)?.working ?? false,
+          outcome: chosen.outcome ?? null,
+        };
+
+  const workers: ReadonlyArray<ObservedWorker> = workerSessionsOf(
+    sessions,
+    tasks,
+  ).map((info) => {
+    const coord = app.coords.get(info.id);
+
+    return {
+      key: sessionKey(info.id),
+      mode: "headless",
+      session: info.id,
+      pane: null,
+      name: null,
+      machine: null,
+      title: info.title ?? null,
+      directory: info.location?.directory ?? null,
+      state:
+        coord === undefined
+          ? app.workerState
+          : headlessStateOf({
+              archived: false,
+              active: coord.working,
+              waiting: false,
+              outcome: coord.outcome,
+            }),
+      outcome: info.outcome ?? null,
+      task:
+        tasks.find((task) => task.links.some((link) => link.ref === info.id)) ??
+        null,
+    };
+  });
 
   const openCodeSessions = new Map<
     string,
     { readonly active: boolean; readonly outcome: SessionOutcome | null }
-  >([[coordSession, { active: app.coordWorking, outcome: app.coordOutcome }]]);
-
-  if (app.workerState !== "gone") {
-    openCodeSessions.set(workerSession, {
-      active: app.workerState === "working",
-      outcome: app.workerOutcome,
-    });
-  }
+  >(
+    sessions.map((info) => [
+      info.id,
+      {
+        active:
+          info.id === workerSession
+            ? app.workerState === "working"
+            : (app.coords.get(info.id)?.working ?? false),
+        outcome: info.outcome ?? null,
+      },
+    ]),
+  );
 
   return {
     openCodeUp: true,
@@ -171,12 +254,11 @@ const buildSnapshot = (app: App): Snapshot => {
 const runPass = (app: App): PassReply => {
   const beforeDown = app.persisted.working.map((item) => item.session);
 
-  const result = evaluate(
-    app.memory,
-    app.persisted,
-    buildSnapshot(app),
-    app.now,
-  );
+  const snapshot = buildSnapshot(app);
+
+  app.lastSnapshot = snapshot;
+
+  const result = evaluate(app.memory, app.persisted, snapshot, app.now);
 
   app.memory = result.memory;
   app.persisted = result.persisted;
@@ -209,8 +291,14 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
     workerState: "working",
     workerOutcome: null,
     taskMode: "working",
-    coordWorking: false,
-    coordOutcome: "succeeded",
+    coords: new Map(
+      coordSessions.map((id, index) => [
+        id,
+        { working: false, outcome: "succeeded", updated: index + 1 },
+      ]),
+    ),
+    clock: coordSessions.length,
+    lastSnapshot: null,
     lastNudges: [],
     lastFailed: [],
     lastWakes: [],
@@ -229,11 +317,31 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
 
         return runPass(app);
 
-      case "setCoordinator":
-        app.coordWorking = a.working;
-        app.coordOutcome = a.outcome;
+      case "setCoordinator": {
+        const newest = newestCoord(app)?.[0];
+
+        for (const [id, coord] of app.coords) {
+          if ((id === newest) === (a.which === "newest")) {
+            coord.working = a.working;
+            coord.outcome = a.outcome;
+          }
+        }
 
         return runPass(app);
+      }
+
+      case "touchOtherCoordinator": {
+        // The person uses the other coordinator, so it becomes the newest
+        const newest = newestCoord(app)?.[0];
+
+        app.clock += 1;
+
+        for (const [id, coord] of app.coords) {
+          if (id !== newest) coord.updated = app.clock;
+        }
+
+        return runPass(app);
+      }
 
       case "serviceDown":
         app.openCodeUp = false;
@@ -274,6 +382,11 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
       to: item.to,
     })),
     lastPersistedBeforeDown: app.lastPersistedBeforeDown,
+    coordinator: app.lastSnapshot?.coordinator?.session ?? null,
+    watchedSessions: (app.lastSnapshot?.workers ?? []).map(
+      (item) => item.session,
+    ),
+    wakeSessions: app.lastWakes.map((item) => item.worker.session),
   }),
 });
 
@@ -297,7 +410,7 @@ const decodePassReply = Schema.decodeUnknownOption(
 
 export default test<WorkerOp, State, { watcher: typeof watcher }>({
   id: "worker-watch",
-  maxSteps: 16,
+  maxSteps: 20,
   hosts: { watcher },
   state: () => ({
     prevPending: [],
@@ -325,8 +438,27 @@ export default test<WorkerOp, State, { watcher: typeof watcher }>({
       choice<WorkerOp>({ op: "setWorker", state: "gone", outcome: null }),
       choice<WorkerOp>({ op: "setTask", mode: "working" }),
       choice<WorkerOp>({ op: "setTask", mode: "needs-you" }),
-      choice<WorkerOp>({ op: "setCoordinator", working: true, outcome: null }),
-      choice<WorkerOp>({ op: "setCoordinator", working: false, outcome: null }),
+      ...(["newest", "other"] as const).flatMap((which) => [
+        choice<WorkerOp>({
+          op: "setCoordinator",
+          which,
+          working: true,
+          outcome: null,
+        }),
+        choice<WorkerOp>({
+          op: "setCoordinator",
+          which,
+          working: false,
+          outcome: null,
+        }),
+        choice<WorkerOp>({
+          op: "setCoordinator",
+          which,
+          working: false,
+          outcome: "succeeded",
+        }),
+      ]),
+      choice<WorkerOp>({ op: "touchOtherCoordinator" }, 2),
       ...(snap?.openCodeUp === false
         ? [
             choice<WorkerOp>({ op: "serviceUp", newUrl: false }, 2),
@@ -384,6 +516,20 @@ export default test<WorkerOp, State, { watcher: typeof watcher }>({
   },
   check(w) {
     const snap = w.snapshots.watcher;
+
+    // A coordinator is never watched as a worker or reported as one, whichever is newest
+    for (const coord of coordSessions) {
+      assert(
+        !snap.watchedSessions.includes(coord),
+        "coordinator-never-a-worker",
+        `watched coordinator ${coord} as a worker (chosen: ${snap.coordinator})`,
+      );
+      assert(
+        !snap.wakeSessions.includes(coord),
+        "no-worker-update-about-a-coordinator",
+        `sent a Worker update about coordinator ${coord} to ${snap.coordinator}`,
+      );
+    }
 
     // Never emit nudges while OpenCode is down, and preserve persisted working sessions
     if (!snap.openCodeUp) {

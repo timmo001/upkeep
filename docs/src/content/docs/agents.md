@@ -131,7 +131,10 @@ turn ends, so the session stays small as work finishes.
 
 Upkeep's worker also watches the coordinator's session and the workers it
 started (headless on this machine's OpenCode service, or in Herdr panes here
-and on other machines):
+and on other machines). A worker is a session marked as one or linked to an
+open task. A top-level `coordinator` session is never a worker, though
+`worker_start` links it to the task too: with two coordinators open, the newest
+gets the updates and the other is left alone.
 
 - When a worker goes idle without finishing its task, the worker nudges that
   same session in place (`herdr agent prompt` for a pane, or

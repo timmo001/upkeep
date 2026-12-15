@@ -70,7 +70,7 @@ const SessionInfo = Schema.Struct({
   metadata: Schema.optionalKey(Schema.Unknown),
 });
 
-type SessionInfo = typeof SessionInfo.Type;
+export type SessionInfo = typeof SessionInfo.Type;
 
 const SessionList = Schema.Struct({ data: Schema.Array(SessionInfo) });
 
@@ -941,6 +941,46 @@ export const promptSession = (
     Effect.asVoid,
   );
 
+/** Whether a session is a coordinator: a top-level session of the coordinator agent. */
+export const isCoordinatorSession = (info: SessionInfo) =>
+  info.agent === coordinatorAgent &&
+  (info.parentID === undefined || info.parentID === null);
+
+/** The newest-updated unarchived coordinator session, the one that gets updates. */
+export const newestCoordinatorOf = (sessions: ReadonlyArray<SessionInfo>) =>
+  sessions
+    .filter(
+      (info) => isCoordinatorSession(info) && info.time?.archived === undefined,
+    )
+    .toSorted((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))[0] ??
+  null;
+
+/**
+ * The sessions watched as workers: every one marked as an Upkeep worker, plus
+ * any local session linked to an open task. A coordinator is never a worker,
+ * chosen or not: `worker_start` links the coordinator that called it to the
+ * task too, and with two coordinators open the other would otherwise be
+ * reported to this one as a worker of each task it started.
+ */
+export const workerSessionsOf = (
+  sessions: ReadonlyArray<SessionInfo>,
+  tasks: ReadonlyArray<Domain.Task>,
+) => {
+  const linkedSessionIds = new Set(
+    tasks.flatMap((task) =>
+      task.links.flatMap((link) =>
+        link.kind === "session" && link.machine === null ? [link.ref] : [],
+      ),
+    ),
+  );
+
+  return sessions.filter(
+    (info) =>
+      !isCoordinatorSession(info) &&
+      (isMarked(info.metadata) || linkedSessionIds.has(info.id)),
+  );
+};
+
 /**
  * Read the coordinator session, headless workers and active session map from
  * this machine's OpenCode background service.
@@ -1000,17 +1040,7 @@ export const readOpenCode = (
           Effect.orElseSucceed(() => null),
         ));
     } else {
-      coordinatorInfo =
-        listed.data
-          .filter(
-            (info) =>
-              info.agent === coordinatorAgent &&
-              (info.parentID === undefined || info.parentID === null) &&
-              info.time?.archived === undefined,
-          )
-          .toSorted(
-            (a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
-          )[0] ?? null;
+      coordinatorInfo = newestCoordinatorOf(listed.data);
     }
 
     const coordinator: CoordinatorSession | null =
@@ -1024,19 +1054,9 @@ export const readOpenCode = (
             outcome: coordinatorInfo.outcome ?? null,
           };
 
-    // Every unarchived session marked as an Upkeep worker, plus any local session linked to an open task
-    const linkedSessionIds = new Set(
-      tasks.flatMap((task) =>
-        task.links.flatMap((link) =>
-          link.kind === "session" && link.machine === null ? [link.ref] : [],
-        ),
-      ),
-    );
-
-    const workerInfos = listed.data.filter(
-      (info) =>
-        info.id !== coordinator?.session &&
-        (isMarked(info.metadata) || linkedSessionIds.has(info.id)),
+    // The named coordinator may run as another agent, so leave it out by ID too
+    const workerInfos = workerSessionsOf(listed.data, tasks).filter(
+      (info) => info.id !== coordinator?.session,
     );
 
     const waiting = (session: string) =>
