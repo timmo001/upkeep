@@ -2,6 +2,7 @@
 import { layer as cliLayer } from "@timmo001/effect-gh/cli";
 import { Layer } from "effect";
 import { machineLayer } from "./GitHubApp";
+import { Checkouts } from "./workers/Checkouts";
 import { layer as herdrLayer } from "./workers/Herdr";
 import { Workers as WorkersService } from "./workers/Workers";
 
@@ -40,7 +41,11 @@ export * as Remote from "./workers/Remote";
 /** How this machine's watcher reads its own headless workers, for one elsewhere. */
 export { observeHere } from "./workers/Watch";
 
-/** `Workers` with Herdr as its pane connector. */
-export const workersLayer = WorkersService.layer.pipe(
-  Layer.provide(herdrLayer),
+/** Carrying a moving session's folder off this machine or onto it. */
+export { Checkouts } from "./workers/Checkouts";
+
+/** `Workers` with Herdr as its pane connector, and `Checkouts`. */
+export const workersLayer = Layer.merge(
+  WorkersService.layer.pipe(Layer.provide(herdrLayer)),
+  Checkouts.layer,
 );

@@ -206,11 +206,47 @@ const answerWorkers = Effect.fnUntraced(function* (
       headers: { "content-type": "application/json" },
     }),
   );
-  yield* send(
-    Channel.FromWorker.cases.Chunk.make({ id: request.id, data: json }),
+  yield* Effect.forEach(
+    slices(json),
+    (data) =>
+      send(Channel.FromWorker.cases.Chunk.make({ id: request.id, data })),
+    { discard: true },
   );
   yield* send(Channel.FromWorker.cases.End.make({ id: request.id }));
 });
+
+/**
+ * The longest a chunk is, well under the 16 MB a frame to the server can be,
+ * past which it closes the whole channel: a moving checkout's pack can be
+ * bigger.
+ */
+const sliceLength = 1024 * 1024;
+
+/**
+ * `text` in pieces of at most `length` UTF-16 units (at least 2), never
+ * splitting a surrogate pair, so each piece encodes as it was.
+ */
+export const slicesOf = (
+  text: string,
+  length: number,
+): ReadonlyArray<string> => {
+  const pieces: Array<string> = [];
+  let start = 0;
+
+  while (start < text.length) {
+    let end = Math.min(start + length, text.length);
+    const last = text.charCodeAt(end - 1);
+
+    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end -= 1;
+
+    pieces.push(text.slice(start, end));
+    start = end;
+  }
+
+  return pieces.length === 0 ? [""] : pieces;
+};
+
+const slices = (text: string) => slicesOf(text, sliceLength);
 
 /** Answer one request, sending its head, its body as chunks, then its end. */
 const answer = Effect.fnUntraced(function* (

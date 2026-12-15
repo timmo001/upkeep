@@ -74,6 +74,60 @@ export const workerEventTypes: ReadonlyArray<string> = [
   "session.deleted",
 ];
 
+/**
+ * A session's folder as a move carries it from one machine to another, which
+ * the old machine's Upkeep worker packs (`pack` under `workersPrefix`) and
+ * the new one's unpacks (`unpack`). A Git checkout of a GitHub repository
+ * carries its commit, the commits on no remote as a base64 Git bundle, and
+ * its uncommitted changes, untracked files included, as a base64 binary
+ * patch against that commit. Any other folder carries nothing: it's found
+ * again by where it sits in the home folder.
+ */
+export const CheckoutPack = Schema.TaggedUnion({
+  Git: {
+    /** The repository on GitHub, `owner/name`. */
+    repo: Schema.String,
+    /** Where the session works within the checkout, or "" at its top. */
+    subdirectory: Schema.String,
+    /** The checkout's own folder name, which the new worktree keeps when it's free there. */
+    folder: Schema.String,
+    /** The branch checked out, or null when detached. */
+    branch: Schema.NullOr(Schema.String),
+    head: Schema.String,
+    commits: Schema.Int,
+    bundle: Schema.NullOr(Schema.String),
+    files: Schema.Int,
+    patch: Schema.NullOr(Schema.String),
+  },
+  Plain: {
+    /** Where it sits in the home folder, or null outside it. */
+    relative: Schema.NullOr(Schema.String),
+  },
+});
+
+export type CheckoutPack = Schema.Schema.Type<typeof CheckoutPack>;
+
+/** What `pack` is asked: the folder a session works in. */
+export const PackInput = Schema.Struct({ directory: Schema.String });
+
+/** What `unpack` is asked: a pack, and the move it's for, which names its worktree. */
+export const UnpackInput = Schema.Struct({
+  move: Schema.String,
+  pack: CheckoutPack,
+});
+
+/**
+ * Where a pack landed: the folder the session works in now, the branch
+ * checked out there or null when detached, and anything it couldn't carry.
+ */
+export const Unpacked = Schema.Struct({
+  directory: Schema.String,
+  branch: Schema.NullOr(Schema.String),
+  note: Schema.NullOr(Schema.String),
+});
+
+export type Unpacked = Schema.Schema.Type<typeof Unpacked>;
+
 /** Non-OpenCode coding agents shown from Herdr panes. */
 export const PaneAgentKind = Schema.Literals(["claude", "pi", "codex"]);
 

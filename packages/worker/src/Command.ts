@@ -76,7 +76,7 @@ const transient =
 export const run = (
   command: string,
   args: ReadonlyArray<string>,
-  options: { readonly cwd: string; readonly trusted: string },
+  options: RunOptions,
 ) =>
   runOnce(command, args, options).pipe(
     Effect.retry({
@@ -89,10 +89,17 @@ export const run = (
     }),
   );
 
+/** Where a command runs, the path mise trusts, and anything to add to its environment. */
+export interface RunOptions {
+  readonly cwd: string;
+  readonly trusted: string;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
 const runOnce = Effect.fnUntraced(function* (
   command: string,
   args: ReadonlyArray<string>,
-  options: { readonly cwd: string; readonly trusted: string },
+  options: RunOptions,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const label = [command, ...args].join(" ");
@@ -107,6 +114,7 @@ const runOnce = Effect.fnUntraced(function* (
           stdin: "ignore",
           extendEnv: true,
           env: {
+            ...options.env,
             MISE_TRUSTED_CONFIG_PATHS: options.trusted,
             MISE_YES: "1",
             GIT_TERMINAL_PROMPT: "0",

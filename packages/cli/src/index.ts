@@ -3,6 +3,7 @@ import { BunRuntime, BunServices, BunSocket } from "@effect/platform-bun";
 import { Api, Client, Domain } from "@upkeep/api";
 import { Server, version } from "@upkeep/server";
 import {
+  Checkouts,
   ghLayer,
   handlers,
   Lookups,
@@ -320,7 +321,7 @@ const worker = Command.make("worker", { server }, (input) =>
     yield* Relay.maintain({
       server: input.server,
       token: yield* Config.Redacted("UPKEEP_WORKER_TOKEN"),
-      workers: Remote.answer(ownWorkers, observe),
+      workers: Remote.answer(ownWorkers, observe, yield* Checkouts),
     }).pipe(
       Effect.provide([
         BunSocket.layerWebSocketConstructor,

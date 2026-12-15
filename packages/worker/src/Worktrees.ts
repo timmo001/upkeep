@@ -231,15 +231,17 @@ export const directoryOf = Effect.fnUntraced(function* (repo: string) {
 });
 
 /**
- * For a worktree something else makes, such as Herdr for an agent in a pane:
- * the repository's checkout here, or its shared clone, with origin's `branch`
- * fetched to `origin/<branch>`, and the directory the worktree goes in, as
- * `checkout` would put it.
+ * The repository's checkout here, or its shared clone, and the directory a
+ * worktree at `place` goes in, as `checkout` would put it, run under the
+ * repository's lock with `then` given both.
  */
-export const prepared = Effect.fnUntraced(function* (
+export const placed = Effect.fnUntraced(function* <A, E, R>(
   repo: string,
-  branch: string,
   place: Place,
+  then: (found: {
+    readonly checkout: string;
+    readonly directory: string;
+  }) => Effect.Effect<A, E, R>,
 ) {
   const path = yield* Path.Path;
   const trusted = yield* root;
@@ -249,18 +251,29 @@ export const prepared = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const base = yield* baseOf(repo, listed);
 
-      yield* fetch(base.directory, `refs/heads/${branch}`, branch);
-
-      return {
+      return yield* then({
         checkout: base.directory,
         directory: path.join(
           place.within ?? path.join(trusted, base.folder),
           place.name,
         ),
-      };
+      });
     }),
   );
 });
+
+/**
+ * For a worktree something else makes, such as Herdr for an agent in a pane:
+ * the repository's checkout here, or its shared clone, with origin's `branch`
+ * fetched to `origin/<branch>`, and the directory the worktree goes in, as
+ * `checkout` would put it.
+ */
+export const prepared = (repo: string, branch: string, place: Place) =>
+  placed(repo, place, (found) =>
+    fetch(found.checkout, `refs/heads/${branch}`, branch).pipe(
+      Effect.as(found),
+    ),
+  );
 
 /** Where a worktree goes: named `name`, in `within`, or else beside your own of the repository. */
 export interface Place {

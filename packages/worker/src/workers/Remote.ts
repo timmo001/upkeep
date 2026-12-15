@@ -11,9 +11,10 @@
  * that runs the workers, and `remote` for the coordinator's tools and
  * watcher.
  */
-import type { Api, Channel, Domain } from "@upkeep/api";
+import { type Api, Channel, type Domain } from "@upkeep/api";
 import { Effect, Schema } from "effect";
 import type { WorkersAnswer } from "../Relay";
+import type { Checkouts } from "./Checkouts";
 import { WorkerFailed } from "./Panes";
 import {
   Inspection,
@@ -128,13 +129,15 @@ const handle =
 /**
  * Answer a coordinator elsewhere from this machine's own workers, which run
  * here as if the coordinator were here: a start always runs headless here,
- * and `observe` reads them as this machine's watcher does.
+ * and `observe` reads them as this machine's watcher does. `pack` and
+ * `unpack` carry a moving session's folder off this machine or onto it.
  */
 export const answer = (
   workers: Workers["Service"],
   observe: (
     linked: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyArray<Observed>, WorkerFailed>,
+  checkouts?: Checkouts["Service"],
 ): WorkersAnswer => {
   const target = (input: RemoteTarget) => ({ session: input.session });
 
@@ -207,6 +210,22 @@ export const answer = (
         workers.removeWorktree(input.directory, { discard: input.discard }),
       ),
     ],
+    ...(checkouts === undefined
+      ? []
+      : ([
+          [
+            "pack",
+            handle(Channel.PackInput, Channel.CheckoutPack, (input) =>
+              checkouts.pack(input.directory),
+            ),
+          ],
+          [
+            "unpack",
+            handle(Channel.UnpackInput, Channel.Unpacked, (input) =>
+              checkouts.unpack(input.move, input.pack),
+            ),
+          ],
+        ] as const)),
   ]);
 
   return (op, body) => {
