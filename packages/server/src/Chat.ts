@@ -1392,6 +1392,12 @@ const chatSessionStateOf = (
  * top-level coordinator session is the parent for the task's other
  * non-coordinator top-level sessions. Tasks are expected newest-first so the
  * most recently updated task wins if a session appears on more than one.
+ *
+ * `sessions` are one machine's: `here`, or the server's own when null. A
+ * link belongs to it when it names `here`, or names no machine and its
+ * session is among them. On another machine, a worker a coordinator on the
+ * server's machine started there belongs to the task's first session link on
+ * the server's machine, its coordinator, which isn't among `sessions` to ask.
  */
 export const workerLinksOf = (
   tasks: ReadonlyArray<Domain.Task>,
@@ -1400,6 +1406,7 @@ export const workerLinksOf = (
     readonly parentID?: string | null;
     readonly agent?: string | null;
   }>,
+  here: string | null = null,
 ): ReadonlyMap<string, WorkerLink> => {
   const byId = new Map(sessions.map((item) => [item.id, item]));
   const result = new Map<string, WorkerLink>();
@@ -1414,14 +1421,24 @@ export const workerLinksOf = (
     );
   };
 
+  const isHere = (link: Domain.TaskLink) =>
+    here !== null && link.machine === here
+      ? true
+      : link.machine === null && (here === null || byId.has(link.ref));
+
   for (const task of tasks) {
-    const sessionIds = task.links
-      .filter((link) => link.kind === "session")
-      .map((link) => link.ref);
+    const links = task.links.filter((link) => link.kind === "session");
 
-    if (sessionIds.length < 2) continue;
+    if (links.length < 2) continue;
 
-    const coordinatorId = sessionIds.find(isCoordinatorSession);
+    const sessionIds = links.filter(isHere).map((link) => link.ref);
+
+    // A coordinator here, else on another machine one on the server's
+    const coordinatorId =
+      sessionIds.find(isCoordinatorSession) ??
+      (here === null
+        ? undefined
+        : links.find((link) => link.machine === null && !isHere(link))?.ref);
 
     if (coordinatorId === undefined) continue;
 
@@ -1940,6 +1957,9 @@ const make = (machine: string) =>
 
     /** The machine's OpenCode, reached as `OpenCodes` says. */
     const service = opencodes.client(machine);
+
+    /** This machine as task links name it: null for the server's own. */
+    const here = machine === opencodes.local ? null : machine;
 
     const getJson = <S extends Schema.Constraint>(
       client: HttpClient.HttpClient,
@@ -2620,6 +2640,9 @@ const make = (machine: string) =>
           for (const link of task.links) {
             if (link.kind !== "session") continue;
 
+            // A session on another machine isn't this one's to look up
+            if (link.machine !== null && link.machine !== here) continue;
+
             if (present.has(link.ref) || seen.has(link.ref)) continue;
 
             seen.add(link.ref);
@@ -2654,7 +2677,7 @@ const make = (machine: string) =>
         }
       }
 
-      const workerLinks = workerLinksOf(tasks, all);
+      const workerLinks = workerLinksOf(tasks, all, here);
 
       return { sessions: all, workerLinks };
     });

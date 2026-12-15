@@ -791,6 +791,34 @@ export const desktopSummary: Api.ChatSessionSummary = {
   checkIn: desktopCheckIn,
 };
 
+/** A worker the Station coordinator started on the desktop, on the desktop's list. */
+export const desktopWorkerSummary: Api.ChatSessionSummary = {
+  id: "ses_desktop_worker",
+  machine: "desktop",
+  parentID: null,
+  workerOf: "ses_coord",
+  taskId: "01TASK00000000000000000001",
+  taskTitle: "Fix login flow",
+  title: "Desktop worker: fix auth",
+  agent: "build",
+  directory: "/home/dev/frontend",
+  branch: "main",
+  projectID: "proj_2",
+  project: "frontend",
+  state: "idle",
+  stateSince: 1800,
+  working: false,
+  archived: false,
+  isCoordinator: false,
+  modelName: null,
+  createdAt: 1800,
+  updatedAt: 2300,
+  costUsd: null,
+  messageCount: 1,
+  context: emptyContext,
+  checkIn: null,
+};
+
 const laptopOffline: Api.ChatMachineState = {
   machine: "laptop",
   online: false,
@@ -1036,7 +1064,7 @@ const answerOneShot = (
 
     if (machine === "desktop")
       return reply.json(200, {
-        sessions: [desktopSummary],
+        sessions: [desktopSummary, desktopWorkerSummary],
         machines: [{ machine: "desktop", online: true, error: null }],
       });
 
@@ -1047,7 +1075,12 @@ const answerOneShot = (
       });
 
     return reply.json(200, {
-      sessions: [coordSummary, desktopSummary, workerSummary],
+      sessions: [
+        coordSummary,
+        desktopSummary,
+        workerSummary,
+        desktopWorkerSummary,
+      ],
       machines: [
         { machine: "station", online: true, error: null },
         { machine: "desktop", online: true, error: null },

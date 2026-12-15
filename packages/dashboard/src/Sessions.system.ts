@@ -1,7 +1,8 @@
 /**
  * The dashboard's sessions across machines under Tear in headless Chromium,
  * on the shared harness in `system-harness.ts`: the Sessions & subagents tree
- * nesting workers under their coordinator, labelling each session by its
+ * nesting workers under their coordinator, a worker on another machine as
+ * well as one on the coordinator's own, labelling each session by its
  * machine and showing offline machines, a long turn's check-in as its
  * session's second line with a warning chip while it looks stuck, switching
  * sessions (whose loading skeletons the shared checks cover), and a message
@@ -60,6 +61,17 @@ export default dashboardTest({
         ),
         "worker-nested-under-coordinator",
         `ses_worker not nested under ses_coord: ${JSON.stringify(snap.sessionTree)}`,
+      );
+
+      // A worker on another machine sits under its coordinator like a local one
+      assert(
+        hasNestedChild(
+          snap.sessionTree,
+          "station\0ses_coord",
+          "desktop\0ses_desktop_worker",
+        ),
+        "remote-worker-nested-under-coordinator",
+        `the desktop's ses_desktop_worker not nested under Station's ses_coord: ${JSON.stringify(snap.sessionTree)}`,
       );
 
       const stationNode = snap.sessionTree.find(

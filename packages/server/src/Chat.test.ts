@@ -101,6 +101,63 @@ describe("workerLinksOf", () => {
     expect(links.has("ses_subagent")).toBe(false);
     expect(links.has("ses_other_1")).toBe(false);
   });
+
+  const machines = [null, "beta", "gamma"] as const;
+
+  // Each worker on a machine of its own, the coordinator on the server's
+  propTest(
+    "a worker on any machine maps to its coordinator on that machine's list, and only there",
+    property(
+      gen.array(gen.constantFrom(...machines), { minLength: 1, maxLength: 5 }),
+      (placed) => {
+        const workers = placed.map((machine, index) => ({
+          id: `ses_worker_${index}`,
+          machine,
+        }));
+
+        const shared = {
+          ...task("t1", "Spread task", []),
+          links: [
+            {
+              kind: "session" as const,
+              ref: "ses_coord",
+              machine: null,
+              at: 1,
+            },
+            ...workers.map((worker, index) => ({
+              kind: "session" as const,
+              ref: worker.id,
+              machine: worker.machine,
+              at: 2 + index,
+            })),
+          ],
+        } satisfies Domain.Task;
+
+        for (const here of machines) {
+          // Each machine's own sessions, the coordinator only on the server's
+          const listed = [
+            ...(here === null
+              ? [{ id: "ses_coord", agent: "coordinator", parentID: null }]
+              : []),
+            ...workers
+              .filter((worker) => worker.machine === here)
+              .map((worker) => ({ id: worker.id, parentID: null })),
+          ];
+
+          const links = workerLinksOf([shared], listed, here);
+
+          for (const worker of workers) {
+            const found = links.get(worker.id)?.coordinatorId;
+
+            if (worker.machine === here) expect(found).toBe("ses_coord");
+            else expect(found).toBeUndefined();
+          }
+
+          expect(links.has("ses_coord")).toBe(false);
+        }
+      },
+    ),
+  );
 });
 
 describe("rankChatModels", () => {
