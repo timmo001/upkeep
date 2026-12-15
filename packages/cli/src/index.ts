@@ -1959,6 +1959,144 @@ const tasks = Command.make("tasks").pipe(
   ]),
 );
 
+const moveId = Argument.String("move").pipe(
+  Argument.withDescription("The move's ID, from upkeep moves list"),
+);
+
+/** A move as one line: its state, ID, title, machines and what it's doing. */
+const moveLine = (move: Api.SessionMove) =>
+  `${move.state.padEnd(9)}  ${move.id}  ${move.title}  ${move.from} to ${move.to}${move.message === null ? "" : `  ${move.message}`}`;
+
+const movesList = Command.make(
+  "list",
+  {
+    all: Flag.Boolean("all").pipe(
+      Flag.withDescription("Include the moves that ended in the last hour"),
+      Flag.withDefault(false),
+    ),
+    json,
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const listed = yield* (yield* Client).chat.moves();
+
+      const moves = input.all
+        ? listed.moves
+        : listed.moves.filter((move) => !Api.moveEnded(move.state));
+
+      if (input.json)
+        return yield* Console.log(
+          JSON.stringify({ moves, targets: listed.targets }, null, 2),
+        );
+
+      if (moves.length === 0) yield* Console.log("No moves.");
+
+      for (const move of moves) yield* Console.log(moveLine(move));
+
+      yield* Console.log(`Machines to move to: ${listed.targets.join(", ")}`);
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "List the moves going on, newest first, and the machines a session can move to",
+  ),
+);
+
+const movesStart = Command.make(
+  "start",
+  {
+    session: Argument.String("session").pipe(
+      Argument.withDescription("The OpenCode session to move, top-level"),
+    ),
+    to: Flag.String("to").pipe(
+      Flag.withDescription("The machine it moves to, from upkeep moves list"),
+    ),
+    from: Flag.String("from").pipe(
+      Flag.withDescription(
+        "The machine it's on; without it, the online machine that has it",
+      ),
+      Flag.optional,
+    ),
+    wait: Flag.Boolean("wait").pipe(
+      Flag.withDescription(
+        "Print what it does until it has landed, waits for its machine, or fails",
+      ),
+      Flag.withDefault(false),
+    ),
+    json,
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const client = yield* Client;
+
+      let move = yield* client.chat.move({
+        payload: {
+          session: input.session,
+          to: input.to,
+          ...(Option.isSome(input.from) && { from: input.from.value }),
+        },
+      });
+
+      let said: string | null = null;
+
+      while (true) {
+        if (!input.json && move.message !== said)
+          yield* Console.log(moveLine(move));
+
+        said = move.message;
+
+        if (!input.wait || move.state !== "moving") break;
+
+        yield* Effect.sleep("2 seconds");
+
+        const id = move.id;
+
+        move =
+          (yield* client.chat.moves()).moves.find((each) => each.id === id) ??
+          move;
+      }
+
+      if (input.json) yield* Console.log(JSON.stringify(move, null, 2));
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Move a session and everything under it to another machine, as the dashboard's Move does: it stops a running turn, carries the checkouts' changes and archives the originals once the copy has the handoff. To a machine that's off, it waits on the server until that machine is back.",
+  ),
+);
+
+const movesCancel = Command.make(
+  "cancel",
+  { move: moveId, json, server },
+  Effect.fn(
+    function* (input) {
+      const move = yield* (yield* Client).chat.cancelMove({
+        params: { id: input.move },
+      });
+
+      yield* Console.log(
+        input.json ? JSON.stringify(move, null, 2) : moveLine(move),
+      );
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Cancel a move that waits for its machine, leaving the originals where they are",
+  ),
+);
+
+const moves = Command.make("moves").pipe(
+  Command.withDescription(
+    "Move sessions between machines, as the dashboard's Move does",
+  ),
+  Command.withSubcommands([movesList, movesStart, movesCancel]),
+);
+
 const scheduleRun = Argument.String("run").pipe(
   Argument.withDescription("The ID of the run whose agent session it's on"),
 );
@@ -2767,6 +2905,7 @@ const upkeep = Command.make("upkeep").pipe(
     repos,
     notes,
     tasks,
+    moves,
     schedules,
     shepherd,
     serve,

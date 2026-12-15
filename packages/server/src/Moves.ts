@@ -435,9 +435,10 @@ export class Moves extends Context.Service<
   Moves,
   {
     readonly list: Effect.Effect<Api.SessionMoves>;
+    /** Without `from`, the session moves from the online machine it's on. */
     readonly start: (input: {
       readonly session: string;
-      readonly from: string;
+      readonly from?: string;
       readonly to: string;
     }) => Effect.Effect<Api.SessionMove, Api.MoveRefused>;
     readonly startAll: (input: {
@@ -733,12 +734,32 @@ export const make = Effect.fnUntraced(function* (
     ),
   );
 
+  /** The online machine with a live copy of a session, for a move that doesn't say. */
+  const machineWith = Effect.fnUntraced(function* (session: string) {
+    for (const machine of yield* machines.online) {
+      const found = yield* machines.opencode(machine).pipe(
+        Effect.flatMap((opencode) => opencode.session(session)),
+        Effect.orElseSucceed(() => Option.none<SessionInfo>()),
+      );
+
+      if (Option.isSome(found) && !isArchived(found.value)) return machine;
+    }
+
+    return yield* refused(`${session} isn't on a machine that's online`);
+  });
+
   const start = Effect.fn("Moves.start")(function* (input: {
     readonly session: string;
-    readonly from: string;
+    readonly from?: string;
     readonly to: string;
   }) {
-    const kept = yield* ledger.withPermits(1)(begin(input));
+    const kept = yield* ledger.withPermits(1)(
+      begin({
+        session: input.session,
+        from: input.from ?? (yield* machineWith(input.session)),
+        to: input.to,
+      }),
+    );
 
     yield* machines.fork(drive(kept.move.id));
 

@@ -9,8 +9,9 @@
  * that every session has exactly one live copy and loses no messages, that
  * nothing is left mid-move or waits without a reason, that each move hands
  * off once (the moved session carrying on, a subagent never), that the
- * changes and the placement travel with it, and that task links stay
- * relative to the coordinator's machine.
+ * changes and the placement travel with it, that a move that doesn't say
+ * which machine it's from finds the one with the live copy, and that task
+ * links stay relative to the coordinator's machine.
  */
 import {
   assert,
@@ -36,14 +37,25 @@ import { openStore, runOn, type StoreApp } from "./tear-store";
 type Machine = "station" | "desktop" | "laptop";
 
 type Act =
-  | { op: "move"; session: "ses_coord" | "ses_worker"; to: Machine }
+  | {
+      op: "move";
+      session: "ses_coord" | "ses_worker";
+      to: Machine;
+      /** Whether it says which machine it moves from, as the dashboard does. */
+      named: boolean;
+    }
   | { op: "moveAll"; from: Machine }
   | { op: "power"; machine: "desktop" | "laptop"; online: boolean }
   | { op: "cancel" }
   | { op: "touch" };
 
 type Reply =
-  | { readonly started: number; readonly refused: string | null }
+  | {
+      readonly started: number;
+      readonly refused: string | null;
+      /** For a move that didn't say where from: whether it found the machine with the live copy. */
+      readonly foundFrom?: boolean;
+    }
   | { readonly cancelled: boolean }
   | { readonly touched: boolean }
   | { readonly powered: boolean };
@@ -619,14 +631,46 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
 
       if (from === undefined) return { started: 0, refused: "nowhere" };
 
+      // A machine can go off or on, or the session land elsewhere, in the
+      // same step, so where it was before and after both count
+      const onlineBefore = app.machines[from].online;
+
       const exit = await runOn(
         app,
-        moves.start({ session: a.session, from, to: a.to }),
+        moves.start({
+          session: a.session,
+          ...(a.named && { from }),
+          to: a.to,
+        }),
       );
 
-      return Exit.isSuccess(exit)
-        ? { started: 1, refused: null }
-        : { started: 0, refused: String(Cause.squash(exit.cause)) };
+      if (a.named)
+        return Exit.isSuccess(exit)
+          ? { started: 1, refused: null }
+          : { started: 0, refused: String(Cause.squash(exit.cause)) };
+
+      // Without a machine named, it moves from the one with the live copy,
+      // and is refused for being nowhere only when that one is off
+      if (Exit.isSuccess(exit))
+        return {
+          started: 1,
+          refused: null,
+          foundFrom:
+            exit.value.from === from ||
+            exit.value.from === liveOn(app, a.session),
+        };
+
+      const refused = String(Cause.squash(exit.cause));
+      const onlineAfter = app.machines[from].online;
+
+      return {
+        started: 0,
+        refused,
+        foundFrom: refused.includes("isn't on a machine that's online")
+          ? !onlineBefore || !onlineAfter
+          : // Never an archived copy, which only a wrong machine has
+            !refused.includes("is archived"),
+      };
     }
 
     case "moveAll": {
@@ -781,10 +825,13 @@ export default test<Act, State, { moves: typeof moves }>({
     )
       return [choice<Act>({ op: "power", machine: "laptop", online: true })];
 
-    for (const to of machineNames) {
-      out.push(choice<Act>({ op: "move", session: "ses_coord", to }, 3));
-      out.push(choice<Act>({ op: "move", session: "ses_worker", to }));
-    }
+    for (const to of machineNames)
+      for (const named of [true, false]) {
+        out.push(
+          choice<Act>({ op: "move", session: "ses_coord", to, named }, 3),
+        );
+        out.push(choice<Act>({ op: "move", session: "ses_worker", to, named }));
+      }
 
     for (const machine of ["desktop", "laptop"] as const)
       out.push(
@@ -810,6 +857,14 @@ export default test<Act, State, { moves: typeof moves }>({
     w.hosts.moves.send(a);
   },
   reply(w, sent, reply) {
+    // A move that doesn't say where from finds the machine with the live copy
+    if (Predicate.hasProperty(reply, "foundFrom"))
+      assert(
+        reply.foundFrom === true,
+        "move-finds-its-machine",
+        JSON.stringify({ sent: sent.action, reply }),
+      );
+
     if (
       sent.action.op === "touch" &&
       Predicate.hasProperty(reply, "touched") &&

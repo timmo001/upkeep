@@ -263,6 +263,20 @@ of the day. Only OpenCode sessions move: agents in Herdr panes stay where they
 are, and so do workers on other machines. A machine whose worker only keeps
 itself current, such as the NAS, isn't a move target.
 
+From a terminal, `upkeep moves` does the same through the server:
+
+```bash
+upkeep moves list [--all]
+upkeep moves start <session> --to <machine> [--from <machine>] [--wait]
+upkeep moves cancel <move>
+```
+
+`list` shows the moves going on (`--all` adds those that ended in the last
+hour) and the machines a session can move to. `start` moves a top-level
+session from the online machine that has it, or from `--from`; `--wait` prints
+what it does until it has landed, waits for its machine or fails. `cancel`
+drops a move that's waiting for its machine.
+
 OpenCode's export and import routes are experimental, so the `session-moves`
 Tear model (`packages/server/src/Moves.tear.ts`) pins how Move behaves against
 them.

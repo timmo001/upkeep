@@ -3446,12 +3446,13 @@ export class ChatGroup extends HttpApiGroup.make("chat")
      * Move a session and everything under it on its machine to another: it
      * stops a running turn, carries the checkouts' changes, and archives the
      * originals once the copy has taken the handoff. To a machine that's off,
-     * it waits on the server until that machine is back.
+     * it waits on the server until that machine is back. Without `from`, it
+     * moves from the online machine the session is on.
      */
     HttpApiEndpoint.post("move", "/moves", {
       payload: Schema.Struct({
         session: Schema.String,
-        from: Schema.String,
+        from: Schema.optionalKey(Schema.String),
         to: Schema.String,
       }),
       success: SessionMove,
