@@ -543,9 +543,11 @@ export const evaluate = (
         if (snapshot.coordinator.working) continue;
 
         const outcome = snapshot.coordinator.outcome;
+        const finished = outcome === "succeeded" || outcome === "failed";
 
         const cutOff =
-          restarted || outcome === "interrupted" || outcome === null;
+          !finished &&
+          (restarted || outcome === "interrupted" || outcome === null);
 
         if (!cutOff) continue;
 
@@ -586,10 +588,18 @@ export const evaluate = (
       const blocked = worker !== null && worker.state === "blocked";
       const gone = worker !== null && worker.state === "gone";
 
-      if (active || blocked || gone) continue;
+      const done =
+        worker !== null &&
+        (worker.state === "done" || worker.state === "failed");
+
+      if (active || blocked || gone || done) continue;
 
       const outcome = worker !== null ? worker.outcome : (raw?.outcome ?? null);
-      const cutOff = restarted || outcome === "interrupted" || outcome === null;
+      const finished = outcome === "succeeded" || outcome === "failed";
+
+      const cutOff =
+        !finished &&
+        (restarted || outcome === "interrupted" || outcome === null);
 
       if (!cutOff) continue;
 

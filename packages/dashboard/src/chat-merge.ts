@@ -93,7 +93,7 @@ export const mergeMessages = (
   prev: ReadonlyArray<Api.ChatMessage>,
   next: ReadonlyArray<Api.ChatMessage>,
 ): ReadonlyArray<Api.ChatMessage> => {
-  if (prev.length === 0) return next;
+  if (prev.length === 0) return next.length === 0 ? prev : next;
 
   const byId = new Map(prev.map((m) => [m.id, m]));
   let allSame = prev.length === next.length;
@@ -169,7 +169,7 @@ const mergeSessionSummaries = (
   prev: ReadonlyArray<Api.ChatSessionSummary>,
   next: ReadonlyArray<Api.ChatSessionSummary>,
 ): ReadonlyArray<Api.ChatSessionSummary> => {
-  if (prev.length === 0) return next;
+  if (prev.length === 0) return next.length === 0 ? prev : next;
 
   const byId = new Map(prev.map((s) => [s.id, s]));
   let allSame = prev.length === next.length;
