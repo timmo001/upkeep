@@ -75,6 +75,7 @@ import {
   contextTone,
   formatContextPercent,
   formatModelLabel,
+  formatModelVariant,
   UpkeepSessionDetails,
 } from "./session-meta.ts";
 import {
@@ -2862,7 +2863,7 @@ export class UpkeepChat extends LitElement {
 
     const name = found?.name ?? active.id;
 
-    return active.variant === undefined ? name : `${name} · ${active.variant}`;
+    return formatModelVariant(name, active.variant ?? "");
   }
 
   #renderModelPopover() {

@@ -22,6 +22,7 @@ import {
   formatCostUsd,
   formatDurationSince,
   formatModelLabel,
+  formatModelVariant,
   formatTokens,
   sessionStateLabel,
   sessionStateTone,
@@ -39,6 +40,7 @@ export {
   formatCostUsd,
   formatDurationSince,
   formatModelLabel,
+  formatModelVariant,
   formatTokens,
   type MetaTone,
   sessionStateLabel,
@@ -173,13 +175,6 @@ export const chatSessionDetails = (
   detailsCache.set(session, { sessions, allSessions, data });
 
   return data;
-};
-
-/** A long directory cut to its last two folders, such as `…/repos/upkeep`. */
-export const shortDirectory = (directory: string) => {
-  const parts = directory.split("/").filter((part) => part !== "");
-
-  return parts.length <= 2 ? directory : `…/${parts.slice(-2).join("/")}`;
 };
 
 export interface SessionDetailsHandlers {
@@ -620,8 +615,9 @@ if (!customElements.get("upkeep-session-details"))
 
 /**
  * The current chat session at a glance, docked at the foot of the side panel
- * when it has room: title, state, a long turn's latest check-in, model and
- * variant, agent, project, branch, path and task. "All details" asks for the
+ * when it has room: title, state, a long turn's latest check-in, model with
+ * its variant on the same line, agent, project and branch, machine and task;
+ * the path stays in the full sheet. "All details" asks for the
  * full sheet with `open-session-details`. Reads the same contexts as the
  * sheet, so streamed tokens never wake it, and renders nothing without a
  * session.
@@ -684,6 +680,16 @@ export class UpkeepSessionSummary extends LitElement {
         min-inline-size: 0;
         overflow: hidden;
         text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* The model name clips first, so its variant stays in view */
+      .session-meta-list dd.summary-model {
+        gap: var(--gw-space-1);
+      }
+
+      .summary-variant {
+        flex: none;
         white-space: nowrap;
       }
     `,
@@ -765,18 +771,22 @@ export class UpkeepSessionSummary extends LitElement {
                 </dd>`
         }
         <dt>Model</dt>
-        <dd>
-          ${
-            model === null || model === ""
-              ? html`<span class="muted">Default</span>`
-              : html`<span class="clip" title=${model}>${model}</span>`
-          }
-        </dd>
         ${
-          variant === ""
-            ? nothing
-            : html`<dt>Variant</dt>
-                <dd>${variant}</dd>`
+          model === null || model === ""
+            ? html`<dd><span class="muted">Default</span></dd>`
+            : html`<dd
+                class="summary-model"
+                title=${formatModelVariant(model, variant)}
+              >
+                <span class="clip">${model}</span>
+                ${
+                  variant === ""
+                    ? nothing
+                    : html`<span class="summary-variant muted"
+                        >· ${variant}</span
+                      >`
+                }
+              </dd>`
         }
         ${
           data.agent === null || data.agent === ""
@@ -807,16 +817,6 @@ export class UpkeepSessionSummary extends LitElement {
         }
         <dt>Machine</dt>
         <dd class="session-meta-machine">${capitalise(data.machine)}</dd>
-        ${
-          data.directory === null || data.directory === ""
-            ? nothing
-            : html`<dt>Path</dt>
-                <dd>
-                  <span class="session-meta-mono clip" title=${data.directory}
-                    >${shortDirectory(data.directory)}</span
-                  >
-                </dd>`
-        }
         ${
           taskId === null
             ? nothing

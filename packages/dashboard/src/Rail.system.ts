@@ -11,7 +11,9 @@
  *   and back in the menu with no block on a narrow viewport; "All details"
  *   and the menu item both opening the full sheet, each showing the machine
  *   the session runs on, and a Check-in row, "Looks stuck" while it looked
- *   stuck, on the one session with a long turn's check-in.
+ *   stuck, on the one session with a long turn's check-in. The block has no
+ *   Path or Variant row, its Model line carrying the variant, and the sheet
+ *   still shows the directory.
  * - Opening a Plannotator Inbox thread from the rail's list, picking an
  *   answer choice, and keeping the unsent draft pick across live
  *   `InboxChange` SSE refreshes.
@@ -35,6 +37,17 @@ import {
   statusRowLabels,
   type Action,
 } from "./system-harness.ts";
+
+/** Each session the rail can show, by its title: its Model line and directory. */
+const sessionByTitle = [
+  { title: "Coordinator: auth", model: "Gemini 4 Neon", directory: "/repo" },
+  { title: "Worker: fix auth", model: "Default", directory: "/repo/worktree" },
+  {
+    title: desktopSummary.title,
+    model: "Opus 5.5 · xhigh",
+    directory: "/home/dev/frontend",
+  },
+];
 
 export default dashboardTest({
   id: "dashboard-rail",
@@ -176,6 +189,44 @@ export default dashboardTest({
       expect(snap.detailsMachine, "sheet-shows-session-machine").toEqual(
         expectedMachine,
       );
+
+    // The rail block leaves the path to the full sheet and writes the
+    // variant on the Model line after a dot: the desktop session's
+    // "Opus 5.5 · xhigh", the coordinator's model alone, the worker's Default
+    const shownSession = (title: string | null) =>
+      sessionByTitle.find((each) => each.title === title);
+
+    const railShown = shownSession(snap.railSessionTitle);
+
+    if (railShown !== undefined && snap.railMetaRows.length > 0) {
+      const labels = snap.railMetaRows.map((row) => row.label);
+
+      expect(
+        { path: labels.includes("Path"), variant: labels.includes("Variant") },
+        "rail-block-has-no-path-or-variant-row",
+      ).toEqual({ path: false, variant: false });
+      expect(
+        snap.railMetaRows.find((row) => row.label === "Model")?.text,
+        "rail-model-line-shows-variant",
+      ).toEqual(railShown.model);
+    }
+
+    // The full sheet still shows where the session runs
+    const sheetShown = snap.detailsSheetOpen
+      ? shownSession(snap.detailsSheetHeading)
+      : undefined;
+
+    if (sheetShown !== undefined && snap.detailsMetaRows.length > 0) {
+      const directory = snap.detailsMetaRows.find(
+        (row) => row.label === "Directory",
+      )?.text;
+
+      assert(
+        directory?.includes(sheetShown.directory) === true,
+        "sheet-keeps-session-path",
+        `sheet directory reads ${directory}`,
+      );
+    }
 
     // A long turn's check-in shows on its own session in the rail block and
     // the sheet, with "Looks stuck" when it looked stuck, and never on

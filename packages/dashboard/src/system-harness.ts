@@ -172,6 +172,12 @@ const SnapSchema = Schema.Struct({
   detailsMachine: Schema.NullOr(Schema.String),
   railCheckIn: Schema.NullOr(Schema.String),
   detailsCheckIn: Schema.NullOr(Schema.String),
+  railMetaRows: Schema.Array(
+    Schema.Struct({ label: Schema.String, text: Schema.String }),
+  ),
+  detailsMetaRows: Schema.Array(
+    Schema.Struct({ label: Schema.String, text: Schema.String }),
+  ),
   workerSubs: Schema.Array(Schema.String),
   taskWorkerPill: Schema.NullOr(Schema.String),
   taskSections: Schema.Array(
@@ -785,7 +791,8 @@ export const desktopSummary: Api.ChatSessionSummary = {
   working: false,
   archived: false,
   isCoordinator: false,
-  modelName: null,
+  model: { providerID: "anthropic", id: "claude-opus-5-5", variant: "xhigh" },
+  modelName: "Opus 5.5",
   createdAt: 1800,
   updatedAt: 2500,
   costUsd: null,
@@ -2110,6 +2117,20 @@ export const ui = browser<void, UiAction, Snap>({
           : deepText(row).replaceAll(/\s+/g, " ").trim();
       };
 
+      // A session details list's rows, as each label and its value's text
+      const metaRowsOf = (host: Element | null) =>
+        host === null
+          ? []
+          : deepQueryAll(host, "dl.session-meta-list > dt").map((dt) => ({
+              label: (dt.textContent ?? "").trim(),
+              text:
+                dt.nextElementSibling === null
+                  ? ""
+                  : deepText(dt.nextElementSibling)
+                      .replaceAll(/\s+/g, " ")
+                      .trim(),
+            }));
+
       const workerSubs =
         taskSheet !== null && taskSheetOpen
           ? deepQueryAll(taskSheet, "li.worker-row .worker-sub").map((each) =>
@@ -2287,6 +2308,8 @@ export const ui = browser<void, UiAction, Snap>({
         detailsMachine: isOpen(detailsSheet) ? machineOf(detailsHost) : null,
         railCheckIn: checkInOf(railSessionHost),
         detailsCheckIn: isOpen(detailsSheet) ? checkInOf(detailsHost) : null,
+        railMetaRows: metaRowsOf(railSessionHost),
+        detailsMetaRows: isOpen(detailsSheet) ? metaRowsOf(detailsHost) : [],
         workerSubs,
         headerTitle: (
           deepQuery(".session-switcher-title")?.textContent ?? ""

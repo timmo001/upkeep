@@ -61,6 +61,13 @@ export const formatModelLabel = (
   return variant === "" ? base : `${base} (${variant})`;
 };
 
+/**
+ * A model's name with its variant after a dot, such as `Opus 5.5 · xhigh`,
+ * as the composer's model button and the side panel's session block write it.
+ */
+export const formatModelVariant = (name: string, variant: string) =>
+  variant === "" ? name : `${name} · ${variant}`;
+
 /** Format USD cost when reported and non-zero. */
 export const formatCostUsd = (costUsd: number | null): string | null => {
   if (costUsd === null || !Number.isFinite(costUsd) || costUsd <= 0)
