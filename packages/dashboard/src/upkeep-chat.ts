@@ -265,7 +265,11 @@ const threadOfLink = (anchor: HTMLAnchorElement) => {
 };
 
 /** How near the bottom counts as reading the newest, in pixels. */
-const nearBottom = 48;
+const nearBottom = 32;
+
+/** Whether a scroll container is at (or within tolerance of) its bottom. */
+const isAtBottom = (element: HTMLElement): boolean =>
+  element.scrollHeight - element.scrollTop - element.clientHeight <= nearBottom;
 
 /** Maximum attachment size accepted by OpenCode's prompt endpoint (20 MB). */
 const maxFileBytes = 20 * 1024 * 1024;
@@ -1491,6 +1495,7 @@ export class UpkeepChat extends LitElement {
         block-size: 100%;
         overflow-y: auto;
         overscroll-behavior: contain;
+        overflow-anchor: none;
         padding-block: var(--gw-space-5) var(--gw-space-4);
         box-sizing: border-box;
       }
@@ -1906,6 +1911,9 @@ export class UpkeepChat extends LitElement {
         inset-inline-start: 50%;
         translate: -50% 0;
         z-index: 2;
+        border-radius: var(--gw-radius-control);
+        background: var(--gw-color-surface-raised);
+        box-shadow: var(--gw-shadow-m, var(--gw-shadow-s));
       }
 
       /* Reserved-height live status lane */
@@ -2494,10 +2502,20 @@ export class UpkeepChat extends LitElement {
   /** Pending user message while waiting for server confirmation. */
   #pending: PendingMessage | null = null;
 
-  /** Stick-to-bottom state machine: detaches immediately on upward scroll. */
+  /** Stick-to-bottom state machine: detaches only on user-initiated upward scroll. */
   #pinned = true;
 
   #lastScrollTop = 0;
+
+  #lastScrollHeight = 0;
+
+  /** True briefly after an upward wheel/touch/keyboard scroll gesture on `.log`. */
+  #userScrollIntent = false;
+
+  /** True while dragging or clicking `.log`'s scrollbar track or thumb. */
+  #scrollbarDragging = false;
+
+  #intentResetFrame: number | undefined;
 
   /** Manual disclosure choices for work groups and tools; unset follows running state. */
   readonly #expandedGroups = new Map<string, boolean>();
@@ -2572,7 +2590,7 @@ export class UpkeepChat extends LitElement {
 
   #pinFrame: number | undefined;
 
-  readonly #grown = new ResizeObserver(() => this.#keepPinned());
+  readonly #resized = new ResizeObserver(() => this.#onLayoutResize());
 
   #syncLiveSubscription() {
     const atom = chatLive(this.#sessionId);
@@ -2585,7 +2603,7 @@ export class UpkeepChat extends LitElement {
     this.#unsubscribeLive = registry.subscribe(atom, (parts) => {
       this.#liveProvider.setValue(parts);
 
-      if (parts.length > 0) this.#keepPinned();
+      if (this.#pinned) this.#keepPinned();
     });
   }
 
@@ -2754,7 +2772,14 @@ export class UpkeepChat extends LitElement {
     window.removeEventListener(captureLaunchedEvent, this.#onCaptureLaunched);
     this.#stopFilling?.();
     this.#stopLinks?.();
-    this.#grown.disconnect();
+
+    if (this.#log !== undefined) {
+      this.#detachLogListeners(this.#log);
+      this.#log = undefined;
+    }
+
+    this.#onWindowPointerEnd();
+    this.#resized.disconnect();
     this.#observed = undefined;
     this.#railSize.disconnect();
     this.#railColumn = undefined;
@@ -2765,6 +2790,11 @@ export class UpkeepChat extends LitElement {
     if (this.#pinFrame !== undefined) {
       window.cancelAnimationFrame(this.#pinFrame);
       this.#pinFrame = undefined;
+    }
+
+    if (this.#intentResetFrame !== undefined) {
+      window.cancelAnimationFrame(this.#intentResetFrame);
+      this.#intentResetFrame = undefined;
     }
   }
 
@@ -2852,6 +2882,79 @@ export class UpkeepChat extends LitElement {
     });
   }
 
+  #markUserScrollIntent() {
+    this.#userScrollIntent = true;
+
+    if (this.#intentResetFrame !== undefined) {
+      window.cancelAnimationFrame(this.#intentResetFrame);
+    }
+
+    this.#intentResetFrame = window.requestAnimationFrame(() => {
+      this.#intentResetFrame = undefined;
+      this.#userScrollIntent = false;
+    });
+  }
+
+  readonly #onLogWheel = (event: WheelEvent) => {
+    if (event.deltaY < 0) this.#markUserScrollIntent();
+  };
+
+  readonly #onLogTouchMove = () => {
+    this.#markUserScrollIntent();
+  };
+
+  readonly #onWindowPointerEnd = () => {
+    this.#scrollbarDragging = false;
+    window.removeEventListener("pointerup", this.#onWindowPointerEnd);
+    window.removeEventListener("pointercancel", this.#onWindowPointerEnd);
+  };
+
+  readonly #onLogPointerDown = (event: PointerEvent) => {
+    if (event.target !== this.#log) return;
+
+    this.#scrollbarDragging = true;
+    window.addEventListener("pointerup", this.#onWindowPointerEnd);
+    window.addEventListener("pointercancel", this.#onWindowPointerEnd);
+  };
+
+  readonly #onLogKeydown = (event: KeyboardEvent) => {
+    if (
+      event.key === "ArrowUp" ||
+      event.key === "PageUp" ||
+      event.key === "Home" ||
+      (event.key === " " && event.shiftKey)
+    ) {
+      this.#markUserScrollIntent();
+    }
+  };
+
+  #detachLogListeners(log: HTMLElement) {
+    log.removeEventListener("wheel", this.#onLogWheel);
+    log.removeEventListener("touchmove", this.#onLogTouchMove);
+    log.removeEventListener("pointerdown", this.#onLogPointerDown);
+    log.removeEventListener("keydown", this.#onLogKeydown);
+  }
+
+  #onLayoutResize() {
+    const log = this.#log;
+
+    if (log === undefined) return;
+
+    if (this.#pinned) {
+      this.#keepPinned();
+
+      return;
+    }
+
+    // Content collapsed or viewport grew so we are now at the bottom (or everything fits)
+    if (isAtBottom(log)) {
+      this.#pinned = true;
+      this.#lastScrollTop = log.scrollTop;
+      this.#lastScrollHeight = log.scrollHeight;
+      this.requestUpdate();
+    }
+  }
+
   #keepPinned() {
     if (
       !this.#pinned ||
@@ -2863,10 +2966,18 @@ export class UpkeepChat extends LitElement {
     this.#pinFrame = window.requestAnimationFrame(() => {
       this.#pinFrame = undefined;
 
-      if (this.#pinned && this.#log !== undefined) {
-        this.#log.scrollTop = this.#log.scrollHeight;
-        this.#lastScrollTop = this.#log.scrollTop;
+      const log = this.#log;
+
+      if (!this.#pinned || log === undefined) return;
+
+      const maxTop = Math.max(0, log.scrollHeight - log.clientHeight);
+
+      if (Math.abs(log.scrollTop - maxTop) > 0.5) {
+        log.scrollTop = maxTop;
       }
+
+      this.#lastScrollTop = log.scrollTop;
+      this.#lastScrollHeight = log.scrollHeight;
     });
   }
 
@@ -2876,35 +2987,106 @@ export class UpkeepChat extends LitElement {
     if (log === undefined) return;
 
     const top = log.scrollTop;
-
-    const atBottom = top + log.clientHeight >= log.scrollHeight - nearBottom;
-
-    // Detach immediately when scrolling upward; re-attach only near bottom
-    const nextPinned = top < this.#lastScrollTop - 2 ? false : atBottom;
+    const height = log.scrollHeight;
+    const atBottom = isAtBottom(log);
+    const scrolledUp = top < this.#lastScrollTop - 1;
+    const heightChanged = height !== this.#lastScrollHeight;
 
     this.#lastScrollTop = top;
+    this.#lastScrollHeight = height;
 
-    if (nextPinned !== this.#pinned) {
-      this.#pinned = nextPinned;
+    if (atBottom) {
+      this.#userScrollIntent = false;
+
+      if (!this.#pinned) {
+        this.#pinned = true;
+        this.requestUpdate();
+      }
+
+      return;
+    }
+
+    if (!this.#pinned) return;
+
+    // Only detach follow mode on a genuine user upward scroll (or an explicit
+    // scrollTop decrease while layout height is unchanged). Never detach when
+    // content expands or collapses-then-expands before the next rAF pin runs.
+    const userInitiated =
+      this.#userScrollIntent || this.#scrollbarDragging || !heightChanged;
+
+    if (scrolledUp && userInitiated) {
+      this.#pinned = false;
+      this.#userScrollIntent = false;
+
+      if (this.#pinFrame !== undefined) {
+        window.cancelAnimationFrame(this.#pinFrame);
+        this.#pinFrame = undefined;
+      }
+
       this.requestUpdate();
+    } else {
+      this.#keepPinned();
     }
   };
 
   readonly #bindLog = (element: Element | undefined) => {
-    this.#log = element instanceof HTMLElement ? element : undefined;
+    const next = element instanceof HTMLElement ? element : undefined;
+
+    if (next === this.#log) return;
+
+    if (this.#log !== undefined) {
+      this.#resized.unobserve(this.#log);
+      this.#detachLogListeners(this.#log);
+    }
+
+    this.#log = next;
+
+    if (next !== undefined) {
+      next.addEventListener("wheel", this.#onLogWheel, { passive: true });
+      next.addEventListener("touchmove", this.#onLogTouchMove, {
+        passive: true,
+      });
+      next.addEventListener("pointerdown", this.#onLogPointerDown, {
+        passive: true,
+      });
+      next.addEventListener("keydown", this.#onLogKeydown, { passive: true });
+      this.#resized.observe(next);
+      this.#lastScrollTop = next.scrollTop;
+      this.#lastScrollHeight = next.scrollHeight;
+
+      if (this.#pinned) this.#keepPinned();
+    }
   };
 
   readonly #bindMessages = (element: Element | undefined) => {
     if (element === this.#observed) return;
 
-    this.#grown.disconnect();
+    if (this.#observed !== undefined) this.#resized.unobserve(this.#observed);
+
     this.#observed = element;
 
-    if (element !== undefined) this.#grown.observe(element);
+    if (element !== undefined) {
+      this.#resized.observe(element);
+
+      if (this.#pinned) this.#keepPinned();
+    }
   };
 
   #jumpToNewest() {
     this.#pinned = true;
+    this.#userScrollIntent = false;
+    this.#scrollbarDragging = false;
+
+    const log = this.#log;
+
+    if (log !== undefined) {
+      const maxTop = Math.max(0, log.scrollHeight - log.clientHeight);
+
+      log.scrollTop = maxTop;
+      this.#lastScrollTop = log.scrollTop;
+      this.#lastScrollHeight = log.scrollHeight;
+    }
+
     this.#keepPinned();
     this.requestUpdate();
   }
@@ -3132,6 +3314,10 @@ export class UpkeepChat extends LitElement {
 
     this.#pending = null;
     this.#pinned = true;
+    this.#userScrollIntent = false;
+    this.#scrollbarDragging = false;
+    this.#lastScrollTop = 0;
+    this.#lastScrollHeight = 0;
     this.#historyIndex = -1;
     this.#sessionsPopover?.close();
     this.requestUpdate();
@@ -3194,6 +3380,8 @@ export class UpkeepChat extends LitElement {
     this.#historyIndex = -1;
     this.#savedBeforeHistory = "";
     this.#pinned = true;
+    this.#userScrollIntent = false;
+    this.#scrollbarDragging = false;
 
     registry.set(sendChat, {
       ...(targetSession !== undefined && { session: targetSession }),
@@ -3363,7 +3551,14 @@ export class UpkeepChat extends LitElement {
   }
 
   override updated() {
-    this.#keepPinned();
+    if (this.#pinned) {
+      this.#keepPinned();
+    } else if (this.#log !== undefined && isAtBottom(this.#log)) {
+      this.#pinned = true;
+      this.#lastScrollTop = this.#log.scrollTop;
+      this.#lastScrollHeight = this.#log.scrollHeight;
+      this.requestUpdate();
+    }
   }
 
   #copyMessage(event: Event, text: string) {
@@ -4888,7 +5083,7 @@ export class UpkeepChat extends LitElement {
                   : html`<gw-button
                       class="jump-pill"
                       size="small"
-                      appearance="filled"
+                      appearance="outlined"
                       variant="neutral"
                       icon=${phArrowDown}
                       @click=${() => this.#jumpToNewest()}

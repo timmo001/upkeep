@@ -30,6 +30,10 @@
  *   rail's tasks until each answers, never one generic card; switching
  *   sessions keeps the same chat and rail drawn and shows only the transcript
  *   skeleton, and none for a session already read in this tab.
+ * - Chat autoscroll staying pinned to the bottom across streaming text and
+ *   tool expand/collapse transitions, detaching only on genuine upward user
+ *   scroll, and never showing "Jump to latest" when at the bottom or when the
+ *   transcript fits in the viewport.
  */
 import {
   assert,
@@ -64,6 +68,9 @@ type UiAction =
   | { kind: "submitCapture" }
   | { kind: "goChat" }
   | { kind: "openVersion" }
+  | { kind: "scrollUp" }
+  | { kind: "scrollToBottom" }
+  | { kind: "clickJumpToLatest" }
   | { kind: "closeSheet" };
 
 const wideViewport = { width: 1280, height: 800 };
@@ -149,6 +156,10 @@ const SnapSchema = Schema.Struct({
   genericSkeletons: Schema.Number,
   chatsSeen: Schema.Number,
   railsSeen: Schema.Number,
+  logScrollTop: Schema.Number,
+  logScrollHeight: Schema.Number,
+  logClientHeight: Schema.Number,
+  jumpToLatestVisible: Schema.Boolean,
 });
 
 type Snap = typeof SnapSchema.Type;
@@ -193,6 +204,7 @@ interface Ref {
   readonly switched: boolean;
   /** Whether `GET /api/shepherd` has answered, so its rail count is known. */
   readonly shepherdAnswered: boolean;
+  readonly userScrolledUp: boolean;
 }
 
 const emptyContext: Api.SessionContext = {
@@ -477,6 +489,36 @@ const statusRowLabels = [
   "Jobs",
 ];
 
+const coordinatorHistory: ReadonlyArray<Api.ChatMessage> = [
+  ...Array.from({ length: 12 }, (_, index): Api.ChatMessage => ({
+    id: `m_c_hist_${index}`,
+    role: index % 2 === 0 ? "user" : "assistant",
+    time: 1000 + index * 50,
+    parts: [
+      {
+        kind: "text",
+        id: `m_c_hist_${index}:0`,
+        text:
+          index % 2 === 0
+            ? `Earlier turn ${index + 1}: check repository status and queued jobs.`
+            : `Earlier reply ${index + 1}: all repositories are clean and workers are idle.\n\nNo pending failures or stale pull requests found.`,
+      },
+    ],
+  })),
+  {
+    id: "m_c1",
+    role: "assistant",
+    time: 2000,
+    parts: [
+      {
+        kind: "text",
+        id: "m_c1:0",
+        text: "Coordinator ready",
+      },
+    ],
+  },
+];
+
 const chatFixtureFor = (sessionId: string | null): Api.Chat => {
   const isWorker = sessionId === "ses_worker";
   const summary = isWorker ? workerSummary : coordSummary;
@@ -484,20 +526,22 @@ const chatFixtureFor = (sessionId: string | null): Api.Chat => {
   return {
     session: summary,
     working: false,
-    messages: [
-      {
-        id: isWorker ? "m_w1" : "m_c1",
-        role: "assistant",
-        time: 2000,
-        parts: [
+    messages: isWorker
+      ? [
           {
-            kind: "text",
-            id: isWorker ? "m_w1:0" : "m_c1:0",
-            text: isWorker ? "Worker auth check" : "Coordinator ready",
+            id: "m_w1",
+            role: "assistant",
+            time: 2000,
+            parts: [
+              {
+                kind: "text",
+                id: "m_w1:0",
+                text: "Worker auth check",
+              },
+            ],
           },
-        ],
-      },
-    ],
+        ]
+      : coordinatorHistory,
     sessions: [coordSummary, workerSummary],
     projects: [{ id: "proj_1", name: "upkeep", directory: "/repo" }],
   };
@@ -636,8 +680,26 @@ const hasNestedChild = (
 
 const longToolSummary = `ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 station ${"systemctl --user status upkeep-server ".repeat(8)}`;
 
-/** Index of `streamEvents` after which the tool is running, then completed. */
+/** Indices of `streamEvents` where tools are running (including growing input). */
 const toolRunningStep = 5;
+const toolInputGrownStep = 6;
+const tool2RunningStep = 8;
+
+const multilineToolInput = JSON.stringify(
+  {
+    code: Array.from(
+      { length: 14 },
+      (_, index) => `const step${index + 1} = await tools.upkeep.status({});`,
+    ).join("\n"),
+  },
+  null,
+  2,
+);
+
+const multilineToolOutput = Array.from(
+  { length: 12 },
+  (_, index) => `line ${index + 1}: upkeep-server active (running)`,
+).join("\n");
 
 const streamEvents: ReadonlyArray<Api.ChatEvent> = [
   Api.ChatWorking.make({ working: true }),
@@ -651,8 +713,18 @@ const streamEvents: ReadonlyArray<Api.ChatEvent> = [
     status: "running",
     summary: longToolSummary,
     input: "ssh station systemctl --user status upkeep-server",
-    output: "streaming output",
+    output: multilineToolOutput,
     at: 4000,
+  }),
+  Api.ChatToolUpdate.make({
+    message: "m_stream",
+    id: "tool_stream",
+    name: "shell",
+    status: "running",
+    summary: longToolSummary,
+    input: multilineToolInput,
+    output: multilineToolOutput,
+    at: 4500,
   }),
   Api.ChatToolUpdate.make({
     message: "m_stream",
@@ -660,6 +732,23 @@ const streamEvents: ReadonlyArray<Api.ChatEvent> = [
     status: "completed",
     output: "done",
     at: 5000,
+  }),
+  Api.ChatToolUpdate.make({
+    message: "m_stream",
+    id: "tool_stream_2",
+    name: "shell",
+    status: "running",
+    summary: "git status --short",
+    input: multilineToolInput,
+    output: multilineToolOutput,
+    at: 5500,
+  }),
+  Api.ChatToolUpdate.make({
+    message: "m_stream",
+    id: "tool_stream_2",
+    status: "completed",
+    output: "clean",
+    at: 6000,
   }),
   Api.ChatWorking.make({ working: false }),
 ];
@@ -867,6 +956,95 @@ const ui = browser<void, UiAction, Snap>({
 
         return;
 
+      case "scrollUp":
+        await page.evaluate(() => {
+          const findLog = (
+            root: Document | ShadowRoot | Element,
+          ): HTMLElement | null => {
+            if (root instanceof Element && root.shadowRoot !== null) {
+              const found = findLog(root.shadowRoot);
+
+              if (found !== null) return found;
+            }
+
+            const direct = root.querySelector(".log");
+
+            if (direct instanceof HTMLElement) return direct;
+
+            for (const element of root.querySelectorAll("*")) {
+              if (element.shadowRoot !== null) {
+                const found = findLog(element.shadowRoot);
+
+                if (found !== null) return found;
+              }
+            }
+
+            return null;
+          };
+
+          const log = findLog(document);
+
+          if (log !== null) {
+            log.dispatchEvent(
+              new WheelEvent("wheel", {
+                deltaY: -400,
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+            log.scrollTop = Math.max(0, log.scrollTop - 400);
+          }
+        });
+
+        return;
+
+      case "scrollToBottom":
+        await page.evaluate(() => {
+          const findLog = (
+            root: Document | ShadowRoot | Element,
+          ): HTMLElement | null => {
+            if (root instanceof Element && root.shadowRoot !== null) {
+              const found = findLog(root.shadowRoot);
+
+              if (found !== null) return found;
+            }
+
+            const direct = root.querySelector(".log");
+
+            if (direct instanceof HTMLElement) return direct;
+
+            for (const element of root.querySelectorAll("*")) {
+              if (element.shadowRoot !== null) {
+                const found = findLog(element.shadowRoot);
+
+                if (found !== null) return found;
+              }
+            }
+
+            return null;
+          };
+
+          const log = findLog(document);
+
+          if (log !== null) {
+            log.dispatchEvent(
+              new WheelEvent("wheel", {
+                deltaY: 2400,
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+            log.scrollTop = log.scrollHeight;
+          }
+        });
+
+        return;
+
+      case "clickJumpToLatest":
+        await page.locator(".jump-pill").first().dispatchEvent("click");
+
+        return;
+
       case "closeSheet":
         await page.keyboard.press("Escape");
 
@@ -1025,6 +1203,8 @@ const ui = browser<void, UiAction, Snap>({
       const toolRow = deepQuery("button.tool-row");
       const toolSpinnerEl = deepQuery(".work-toggle gw-spinner");
       const spinnerRect = toolSpinnerEl?.getBoundingClientRect();
+      const log = deepQuery(".log");
+      const jumpPill = deepQuery(".jump-pill");
 
       const metaChip = deepQuery(".session-context-chip");
       const metaModel = deepQuery(".session-meta-model");
@@ -1217,6 +1397,10 @@ const ui = browser<void, UiAction, Snap>({
           spinnerRect === undefined
             ? null
             : { width: spinnerRect.width, height: spinnerRect.height },
+        logScrollTop: log?.scrollTop ?? 0,
+        logScrollHeight: log?.scrollHeight ?? 0,
+        logClientHeight: log?.clientHeight ?? 0,
+        jumpToLatestVisible: jumpPill !== null,
         pageErrors,
         composerVisible: composer !== null,
         switcherText: (switcher?.textContent ?? "").trim(),
@@ -1239,7 +1423,7 @@ const ui = browser<void, UiAction, Snap>({
 
 export default test<Action, Ref, { ui: typeof ui }>({
   id: "dashboard-flows",
-  maxSteps: 50,
+  maxSteps: 60,
   horizonMs: 60,
   services: ["api"],
   links: { ui: ["api"] },
@@ -1269,6 +1453,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
     openedSessions: [],
     switched: false,
     shepherdAnswered: false,
+    userScrolledUp: false,
   }),
   choices(w): Choice<Action>[] {
     const snap = decodeSnap(w.snapshots.ui);
@@ -1443,6 +1628,20 @@ export default test<Action, Ref, { ui: typeof ui }>({
       if (hasDetailsItem(snap)) {
         out.push(choice<Action>({ ui: { kind: "pickMenuDetails" } }, 2));
       }
+
+      if (
+        snap.logScrollHeight > snap.logClientHeight + 80 &&
+        !w.state.userScrolledUp
+      ) {
+        out.push(choice<Action>({ ui: { kind: "scrollUp" } }, 2));
+      }
+
+      if (snap.jumpToLatestVisible) {
+        out.push(
+          choice<Action>({ ui: { kind: "clickJumpToLatest" } }, 3),
+          choice<Action>({ ui: { kind: "scrollToBottom" } }, 2),
+        );
+      }
     } else if (snap.onJobsPage) {
       out.push(
         choice<Action>(
@@ -1460,7 +1659,12 @@ export default test<Action, Ref, { ui: typeof ui }>({
     if ("ui" in action) {
       const uiAction = action.ui;
 
-      const toolRunning = w.state.streamStep === toolRunningStep;
+      const firstRowRunning =
+        w.state.streamStep === toolRunningStep ||
+        w.state.streamStep === toolInputGrownStep;
+
+      const groupActive =
+        firstRowRunning || w.state.streamStep === tool2RunningStep;
 
       if (uiAction.kind === "openCaptureFromMenu") {
         w.state = { ...w.state, captureOpens: w.state.captureOpens + 1 };
@@ -1490,10 +1694,20 @@ export default test<Action, Ref, { ui: typeof ui }>({
       if (uiAction.kind === "toggleToolGroup") {
         w.state = {
           ...w.state,
-          groupPin: !(w.state.groupPin ?? toolRunning),
+          groupPin: !(w.state.groupPin ?? groupActive),
         };
       } else if (uiAction.kind === "toggleToolRow") {
-        w.state = { ...w.state, rowPin: !(w.state.rowPin ?? toolRunning) };
+        w.state = {
+          ...w.state,
+          rowPin: !(w.state.rowPin ?? firstRowRunning),
+        };
+      } else if (uiAction.kind === "scrollUp") {
+        w.state = { ...w.state, userScrolledUp: true };
+      } else if (
+        uiAction.kind === "scrollToBottom" ||
+        uiAction.kind === "clickJumpToLatest"
+      ) {
+        w.state = { ...w.state, userScrolledUp: false };
       } else if (
         uiAction.kind === "openWorkerFromTask" ||
         uiAction.kind === "pickSession"
@@ -1504,6 +1718,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
             w.state.toolPinsStale ||
             w.state.groupPin !== null ||
             w.state.rowPin !== null,
+          userScrolledUp: false,
         };
       }
 
@@ -1881,7 +2096,13 @@ export default test<Action, Ref, { ui: typeof ui }>({
     // 6. A running tool opens its group and row with a square spinner; manual
     // toggles win, and an unpinned one folds again once it completes
     const toolStarted = w.state.streamStep >= toolRunningStep;
-    const toolRunning = w.state.streamStep === toolRunningStep;
+
+    const firstRowRunning =
+      w.state.streamStep === toolRunningStep ||
+      w.state.streamStep === toolInputGrownStep;
+
+    const groupActive =
+      firstRowRunning || w.state.streamStep === tool2RunningStep;
 
     if (
       toolStarted &&
@@ -1890,7 +2111,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
       snap.toolGroupPresent &&
       snap.composerVisible
     ) {
-      if (toolRunning && snap.toolSpinner !== null) {
+      if (groupActive && snap.toolSpinner !== null) {
         assert(
           snap.toolSpinner.width > 0 &&
             Math.abs(snap.toolSpinner.width - snap.toolSpinner.height) < 0.5,
@@ -1902,16 +2123,55 @@ export default test<Action, Ref, { ui: typeof ui }>({
       expect(
         snap.toolGroupOpen,
         "tool-group-open-follows-running-unless-pinned",
-      ).toEqual(w.state.groupPin ?? toolRunning);
+      ).toEqual(w.state.groupPin ?? groupActive);
 
       if (snap.toolGroupOpen) {
         expect(
           snap.toolRowOpen,
           "tool-row-open-follows-running-unless-pinned",
-        ).toEqual(w.state.rowPin ?? toolRunning);
+        ).toEqual(w.state.rowPin ?? firstRowRunning);
 
-        expect(snap.toolDetailVisible, "tool-detail-matches-row").toEqual(
-          snap.toolRowOpen,
+        if (w.state.streamStep < tool2RunningStep) {
+          expect(snap.toolDetailVisible, "tool-detail-matches-row").toEqual(
+            snap.toolRowOpen,
+          );
+        }
+      }
+    }
+
+    // 7. Chat autoscroll invariants:
+    // - Never show "Jump to latest" when at the bottom (or when content fits)
+    // - While pinned (user has not scrolled up), streaming and tool
+    //   expand/collapse keep the transcript pinned at the bottom with
+    //   "Jump to latest" hidden
+    // - Genuine upward scroll detaches and shows "Jump to latest"
+    if (snap.composerVisible && snap.logClientHeight > 0) {
+      const distanceFromBottom = Math.max(
+        0,
+        snap.logScrollHeight - snap.logScrollTop - snap.logClientHeight,
+      );
+
+      const isOverflowing = snap.logScrollHeight > snap.logClientHeight + 1;
+      const atBottom = distanceFromBottom <= 32;
+
+      if (atBottom) {
+        expect(snap.jumpToLatestVisible, "jump-hidden-at-bottom").toEqual(
+          false,
+        );
+      }
+
+      if (!w.state.userScrolledUp) {
+        assert(
+          atBottom,
+          "pinned-stays-at-bottom",
+          `expected pinned at bottom, got distance=${distanceFromBottom} (top=${snap.logScrollTop}, height=${snap.logScrollHeight}, client=${snap.logClientHeight}, streamStep=${w.state.streamStep})`,
+        );
+        expect(snap.jumpToLatestVisible, "jump-hidden-while-pinned").toEqual(
+          false,
+        );
+      } else if (isOverflowing && !atBottom) {
+        expect(snap.jumpToLatestVisible, "jump-shown-when-scrolled-up").toEqual(
+          true,
         );
       }
     }
