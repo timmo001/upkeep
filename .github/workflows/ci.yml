@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   build:
-    uses: timmo001/workflows/.github/workflows/build-bun-cli.yml@deb696ee7ba2edec222c4451b030865364c02376 # 20261213.0
+    uses: timmo001/workflows/.github/workflows/build-bun-cli.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
     with:
       smoke-test: |-
         ./dist/upkeep --help
@@ -29,10 +29,10 @@ jobs:
     uses: timmo001/workflows/.github/workflows/lint-actionlint.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
 
   markdownlint:
-    uses: timmo001/workflows/.github/workflows/lint-markdownlint.yml@deb696ee7ba2edec222c4451b030865364c02376 # 20261213.0
+    uses: timmo001/workflows/.github/workflows/lint-markdownlint.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
 
   yamllint:
-    uses: timmo001/workflows/.github/workflows/lint-yamllint.yml@deb696ee7ba2edec222c4451b030865364c02376 # 20261213.0
+    uses: timmo001/workflows/.github/workflows/lint-yamllint.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
 
   jsonlint:
-    uses: timmo001/workflows/.github/workflows/lint-jsonlint.yml@deb696ee7ba2edec222c4451b030865364c02376 # 20261213.0
+    uses: timmo001/workflows/.github/workflows/lint-jsonlint.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
