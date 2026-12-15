@@ -82,6 +82,7 @@ type Act =
   | { op: "stop"; machine: Other }
   | { op: "checkout"; machine: Other; has: boolean }
   | { op: "startPane" }
+  | { op: "focus"; machine: Other }
   | { op: "pass" };
 
 interface Session {
@@ -143,6 +144,10 @@ interface Reply {
   readonly truth?: string;
   /** Why a stop failed, or null when it stopped. */
   readonly stopped?: string | null;
+  /** What a focus opened here: the machine and directory, or null when it opened nothing. */
+  readonly focused?: { machine: string; directory: string } | null;
+  /** The directory that machine has for the session, for a focus while it's online. */
+  readonly directory?: string | null;
 }
 
 interface Snap {
@@ -684,6 +689,49 @@ const remoteApp = host<App, Act, Reply, Snap>({
         };
       }
 
+      // As `worker_focus` on a headless worker there: a pane here over SSH
+      case "focus": {
+        const latest = latestOn(app, a.machine);
+
+        if (latest === null) return {};
+
+        let focused: { machine: string; directory: string } | null = null;
+
+        await run(
+          Effect.exit(
+            Remote.focusThere(a.machine, latest, {
+              get: app.remote.get,
+              focus: (target, about) =>
+                Effect.sync(() => {
+                  focused = {
+                    machine: target.machine ?? here,
+                    directory: about?.directory ?? "",
+                  };
+
+                  return {
+                    mode: "pane" as const,
+                    kind: "opencode" as const,
+                    session: latest,
+                    pane: "w9:p1",
+                    name: null,
+                    machine: null,
+                    directory: about?.directory ?? null,
+                    title: about?.title ?? null,
+                    state: "unknown" as const,
+                  };
+                }),
+            }),
+          ),
+        );
+
+        const there = app.machines.get(a.machine)?.sessions.has(latest);
+
+        return {
+          focused,
+          directory: there === true ? `/work/${a.machine}/${latest}` : null,
+        };
+      }
+
       // As `worker_take`: the server links the machine's finished session to the task
       case "take": {
         const session = finishedOn(a.machine);
@@ -845,6 +893,12 @@ const decodeReply = Schema.decodeUnknownOption(
     state: Schema.optionalKey(Schema.String),
     truth: Schema.optionalKey(Schema.String),
     stopped: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    focused: Schema.optionalKey(
+      Schema.NullOr(
+        Schema.Struct({ machine: Schema.String, directory: Schema.String }),
+      ),
+    ),
+    directory: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
 );
 
@@ -873,6 +927,7 @@ export default test<
         choice<Act>({ op: "get", machine }),
         choice<Act>({ op: "take", machine }, 2),
         choice<Act>({ op: "stop", machine }),
+        choice<Act>({ op: "focus", machine }, 2),
         choice<Act>({ op: "checkout", machine, has: false }, 3),
         choice<Act>({ op: "checkout", machine, has: true }),
         choice<Act>({ op: "start", explicit: machine }),
@@ -958,6 +1013,23 @@ export default test<
       expect(answer.state, "reads-as-its-machine-has-it").toEqual(
         answer.truth ?? "",
       );
+
+    // Focusing a worker on a machine online opens a pane here over SSH to
+    // that machine, in the directory it has for the session; one offline or
+    // gone opens nothing
+    if (sent.action.op === "focus" && answer.focused !== undefined) {
+      const reachable =
+        isOnline(sent.action.machine) && (answer.directory ?? null) !== null;
+
+      expect(answer.focused, "focus-opens-over-ssh-there").toEqual(
+        reachable
+          ? {
+              machine: sent.action.machine,
+              directory: answer.directory ?? "",
+            }
+          : null,
+      );
+    }
 
     // Upkeep stops one it started, and one taken on, on any machine online
     if (

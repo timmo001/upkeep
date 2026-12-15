@@ -527,7 +527,7 @@ const WorkerTake = Tool.make("worker_take", {
   .annotate(Tool.Idempotent, true);
 
 const WorkerFocus = Tool.make("worker_focus", {
-  description: `Bring a worker to the front in Herdr: a pane worker is focused with \`herdr agent focus\` (through \`herdr --machine\` when remote), and a headless worker on this machine gets a pane attached to \`opencode --session <id>\` and focused; one on another machine is opened from the dashboard's session list instead. ${workerAbout}`,
+  description: `Bring a worker to the front in Herdr: a pane worker is focused with \`herdr agent focus\` (through \`herdr --machine\` when remote), and a headless worker gets a pane here attached to \`opencode --session <id>\` and focused, over SSH (\`ssh -t … opencode --session <id>\`) when it runs on another machine, as the dashboard opens a session there. ${workerAbout}`,
   parameters: Schema.Struct(targetFields),
   success: Workers.Worker,
   failure: UpkeepError,
@@ -1142,16 +1142,20 @@ export const toolsLayer = Tools.toLayer(
         : remote.inspect(machine, target.session);
     };
 
+    /**
+     * Bring a worker to the front here. A headless one on another machine
+     * opens as the dashboard opens a session there, in a pane here running
+     * its OpenCode over SSH, in the directory that machine's Upkeep has for it.
+     */
     const focus = (target: Workers.Target) => {
       const machine = remoteOf(target);
 
-      return machine === null
+      return machine === null || !("session" in target)
         ? workers.focus(target)
-        : Effect.fail(
-            new Workers.WorkerFailed({
-              message: `That worker runs headless on ${machine}; open it from the dashboard's session list there`,
-            }),
-          );
+        : Remote.focusThere(machine, target.session, {
+            get: remote.get,
+            focus: workers.focus,
+          });
     };
 
     /**

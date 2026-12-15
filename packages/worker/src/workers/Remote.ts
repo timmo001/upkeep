@@ -533,6 +533,45 @@ export const pickMachine = (input: {
 };
 
 /**
+ * Bring a headless worker on `machine` to the front here, as the dashboard
+ * opens a session there: a pane here running its OpenCode over SSH, in the
+ * directory that machine's Upkeep has for it. Returns the worker as that
+ * machine has it.
+ */
+export const focusThere = Effect.fnUntraced(function* (
+  machine: string,
+  session: string,
+  ops: {
+    /** The worker as that machine's Upkeep has it. */
+    readonly get: (
+      machine: string,
+      session: string,
+    ) => Effect.Effect<Worker, WorkerFailed>;
+    /** Open and focus it in a pane here, as `Workers.focus` does. */
+    readonly focus: Workers["Service"]["focus"];
+  },
+) {
+  const worker = yield* ops.get(machine, session);
+
+  if (worker.state === "gone")
+    return yield* new WorkerFailed({
+      message: `Session ${session} isn't on ${machine}`,
+    });
+
+  if (worker.state === "unreachable")
+    return yield* new WorkerFailed({
+      message: `${machine} is offline, so its session can't be opened here`,
+    });
+
+  yield* ops.focus(
+    { session, machine },
+    { directory: worker.directory, title: worker.title },
+  );
+
+  return worker;
+});
+
+/**
  * Start a pane worker on the first of `candidates` that can take it: here, or
  * in Herdr on another machine, whose own Upkeep makes the worktree from its
  * own checkout when it's given `repo`. A machine that can't make the worktree

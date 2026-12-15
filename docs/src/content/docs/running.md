@@ -1301,6 +1301,10 @@ ID or agent name, each with its machine when it's elsewhere. Given `task`,
 dashboard shows the worker under the coordinator in Sessions & subagents;
 `swarm_start` does the same for each of its workers. When the caller's session
 isn't known, only the worker is linked and the result's `note` says so.
+`worker_focus` brings one to the front on the coordinator's machine: a pane
+worker is focused in Herdr, and a headless one gets a pane attached to its
+session, over SSH when it runs on another machine, as **Bring to front** does
+for a session there.
 Stopping one archives its session or closes its workspace.
 Asked to remove its worktree too, Upkeep keeps the worktree when it has changes
 that aren't committed or commits that aren't pushed, and says so.

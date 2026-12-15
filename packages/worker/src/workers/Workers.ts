@@ -427,8 +427,17 @@ export class Workers extends Context.Service<
     /**
      * Bring a worker to the front in Herdr: a pane worker is focused directly,
      * and a headless worker gets a pane attached to its session and focused.
+     * One on another machine opens here as the dashboard opens any session
+     * there, a pane running its OpenCode over SSH, in `about`'s directory,
+     * which that machine's Upkeep knows and this one doesn't.
      */
-    readonly focus: (target: Target) => Effect.Effect<Worker, WorkerFailed>;
+    readonly focus: (
+      target: Target,
+      about?: {
+        readonly directory: string | null;
+        readonly title: string | null;
+      },
+    ) => Effect.Effect<Worker, WorkerFailed>;
     /**
      * Stop it: a headless one is interrupted and archived, a pane one has its
      * pane and workspace closed. With `removeWorktree` its worktree goes too,
@@ -963,7 +972,17 @@ export class Workers extends Context.Service<
 
           return yield* get(target);
         }),
-        focus: Effect.fn("Workers.focus")(function* (target) {
+        focus: Effect.fn("Workers.focus")(function* (target, about) {
+          if ("session" in target && target.machine != null)
+            return fromPane(
+              yield* panes.attach({
+                session: target.session,
+                directory: about?.directory ?? homedir(),
+                title: about?.title ?? target.session,
+                machine: target.machine,
+              }),
+            );
+
           if ("session" in target) {
             const worker = yield* headless.get(target.session);
 
