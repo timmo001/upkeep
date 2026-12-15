@@ -60,7 +60,7 @@ interface FakeSession {
   };
   messages: Array<string>;
   active: boolean;
-  handoffs: Array<{ readonly resume: boolean }>;
+  handoffs: Array<{ readonly resume: boolean; readonly text: string }>;
 }
 
 interface FakeMachine {
@@ -84,6 +84,8 @@ interface SessionView {
   readonly directory: string;
   readonly messages: number;
   readonly handoffs: ReadonlyArray<boolean>;
+  /** Whether its handoff names the pane worker it left on Station, with how to reach it. */
+  readonly handoffNamesPane: boolean | null;
   readonly placement: string | null;
 }
 
@@ -179,7 +181,10 @@ const decodePatchBody = Schema.decodeUnknownSync(
 
 const decodeSyntheticBody = Schema.decodeUnknownSync(
   Schema.fromJsonString(
-    Schema.Struct({ resume: Schema.optional(Schema.Boolean) }),
+    Schema.Struct({
+      resume: Schema.optional(Schema.Boolean),
+      text: Schema.String,
+    }),
   ),
 );
 
@@ -319,8 +324,11 @@ const fakeClient = (app: App, name: Machine) =>
       }
 
       if (request.method === "POST" && rest === "/synthetic") {
+        const synthetic = decodeSyntheticBody(text);
+
         found.handoffs.push({
-          resume: decodeSyntheticBody(text).resume === true,
+          resume: synthetic.resume === true,
+          text: synthetic.text,
         });
         found.messages.push(`handoff-${found.handoffs.length}`);
         found.info.time.updated = tick();
@@ -520,6 +528,8 @@ const openApp = async (): Promise<App> => {
           { kind: "session", ref: "ses_coord", machine: null },
           { kind: "session", ref: "ses_worker", machine: null },
           { kind: "session", ref: "ses_far", machine: "desktop" },
+          // A pane worker on Station, which never moves
+          { kind: "pane", ref: "w1:p2", machine: null },
         ],
       });
 
@@ -660,6 +670,14 @@ const observe = async (app: App): Promise<Snap> => {
         messages: each.messages.filter((id) => !id.startsWith("handoff-"))
           .length,
         handoffs: each.handoffs.map((handoff) => handoff.resume),
+        handoffNamesPane:
+          each.handoffs.length === 0
+            ? null
+            : each.handoffs.some(
+                (handoff) =>
+                  handoff.text.includes('pane: "w1:p2"') &&
+                  handoff.text.includes('machine: "station"'),
+              ),
         placement: upkeep.machine,
       });
     }
@@ -852,6 +870,12 @@ export default test<Act, State, { moves: typeof moves }>({
       if (id === "ses_coord" && copy.handoffs.length === 1)
         expect(copy.handoffs[0], "coordinator-carries-on").toEqual(true);
 
+      // A moved coordinator is told the pane worker stayed on Station, and how to reach it
+      if (id === "ses_coord" && copy.handoffNamesPane !== null)
+        expect(copy.handoffNamesPane, "handoff-names-pane-left-behind").toEqual(
+          true,
+        );
+
       // Its placement follows it
       expect(copy.placement, "placement-follows").toEqual(copy.machine);
     }
@@ -913,6 +937,17 @@ export default test<Act, State, { moves: typeof moves }>({
     const coordinatorAt = current(snap, "ses_coord")?.machine;
 
     for (const link of snap.links) {
+      // The pane worker never moves off Station, wherever its coordinator goes
+      if (link.ref === "w1:p2") {
+        if (coordinatorAt !== undefined)
+          expect(
+            link.machine ?? coordinatorAt,
+            "pane-link-stays-on-station",
+          ).toEqual("station");
+
+        continue;
+      }
+
       const at = current(snap, link.ref)?.machine;
 
       if (at === undefined || coordinatorAt === undefined) continue;

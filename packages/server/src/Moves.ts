@@ -276,9 +276,16 @@ type Member = typeof Member.Type;
 /** What a move keeps beside its public shape, so it picks up where it stopped. */
 const Progress = Schema.Struct({
   tree: Schema.Array(Member),
-  /** Workers under it on other machines, left where they are. */
+  /**
+   * Workers under it left where they are: sessions on other machines, and
+   * Herdr pane agents, which never move, by their pane.
+   */
   left: Schema.Array(
-    Schema.Struct({ id: Schema.String, machine: Schema.String }),
+    Schema.Struct({
+      id: Schema.String,
+      machine: Schema.String,
+      pane: Schema.optionalKey(Schema.Boolean),
+    }),
   ),
   /** When the copy held here was taken, or null before. */
   heldAt: Schema.NullOr(Schema.Finite),
@@ -611,7 +618,7 @@ export const make = Effect.fnUntraced(function* (
     const tasks = yield* openTasks;
     const active = yield* opencode.active;
     const tree: Array<Member> = [];
-    const left: Array<{ id: string; machine: string }> = [];
+    const left: Array<{ id: string; machine: string; pane?: boolean }> = [];
     const seen = new Set<string>();
 
     const member = (info: SessionInfo, worker: boolean): Member => ({
@@ -643,6 +650,18 @@ export const make = Effect.fnUntraced(function* (
       });
 
       for (const link of owned.flatMap((task) => task.links)) {
+        // A pane agent never moves: it stays on its machine, which the
+        // handoff names so the moved session can still reach it
+        if (link.kind === "pane" && !seen.has(`pane:${link.ref}`)) {
+          seen.add(`pane:${link.ref}`);
+          left.push({
+            id: link.ref,
+            machine: link.machine ?? from,
+            pane: true,
+          });
+          continue;
+        }
+
         if (link.kind !== "session" || seen.has(link.ref)) continue;
 
         seen.add(link.ref);
@@ -1117,8 +1136,12 @@ export const make = Effect.fnUntraced(function* (
         : []),
       ...(isRoot && kept.progress.left.length > 0
         ? [
-            `Workers on other machines stayed there: ${kept.progress.left
-              .map((other) => `${other.id} on ${capitalise(other.machine)}`)
+            `Workers on other machines stayed there, so reach them with their machine: ${kept.progress.left
+              .map((other) =>
+                other.pane === true
+                  ? `the agent in Herdr pane ${other.id} on ${capitalise(other.machine)} (pane: "${other.id}", machine: "${other.machine}")`
+                  : `${other.id} on ${capitalise(other.machine)} (machine: "${other.machine}")`,
+              )
               .join("; ")}.`,
           ]
         : []),
