@@ -10,7 +10,7 @@
  * service's event stream is followed so replies, thinking and tool calls
  * stream as they arrive.
  */
-import { Api, type Domain } from "@upkeep/api";
+import { Api, type Channel, type Domain } from "@upkeep/api";
 import {
   Cache,
   Config,
@@ -20,6 +20,7 @@ import {
   Exit,
   FileSystem,
   Layer,
+  Match,
   Option,
   Path,
   Ref,
@@ -32,7 +33,78 @@ import {
 import { Sse } from "effect/encoding";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { OpenCodes } from "./OpenCodes.ts";
+import { listPaneAgents, promptPaneAgent, readPaneAgent } from "./Panes.ts";
 import { Store } from "./Store.ts";
+
+/** Prefix on `ChatSessionSummary.id` for a non-OpenCode Herdr pane agent. */
+const paneIdPrefix = "pane:";
+
+const paneIdOf = (session?: string) =>
+  session !== undefined && session.startsWith(paneIdPrefix)
+    ? session.slice(paneIdPrefix.length)
+    : null;
+
+const paneKindLabel = (kind: Channel.PaneAgentKind) =>
+  Match.value(kind).pipe(
+    Match.when("claude", () => "Claude Code"),
+    Match.when("pi", () => "Pi"),
+    Match.when("codex", () => "Codex"),
+    Match.exhaustive,
+  );
+
+const paneSessionState = (
+  state: Channel.PaneAgent["state"],
+): Api.ChatSessionState =>
+  Match.value(state).pipe(
+    Match.when("working", () => "working" as const),
+    Match.when("blocked", () => "blocked" as const),
+    Match.orElse(() => "idle" as const),
+  );
+
+const paneSummaryOf = (
+  machine: string,
+  paneAgent: Channel.PaneAgent,
+  home: string,
+  now: number,
+  workerLink?: WorkerLink,
+): Api.ChatSessionSummary => {
+  const project = projectLabelOf(paneAgent.directory ?? undefined, home);
+
+  const title =
+    paneAgent.title !== null && paneAgent.title.trim() !== ""
+      ? paneAgent.title.trim()
+      : paneAgent.name !== null && paneAgent.name.trim() !== ""
+        ? paneAgent.name.trim()
+        : `${paneKindLabel(paneAgent.kind)} (${paneAgent.pane})`;
+
+  return {
+    id: `${paneIdPrefix}${paneAgent.pane}`,
+    machine,
+    kind: paneAgent.kind,
+    pane: paneAgent.pane,
+    parentID: null,
+    workerOf: workerLink?.coordinatorId ?? null,
+    taskId: workerLink?.taskId ?? null,
+    taskTitle: workerLink?.taskTitle ?? null,
+    title,
+    agent: paneKindLabel(paneAgent.kind),
+    directory: paneAgent.directory,
+    branch: null,
+    projectID: null,
+    project,
+    state: paneSessionState(paneAgent.state),
+    stateSince: now,
+    working: paneAgent.state === "working",
+    archived: false,
+    isCoordinator: false,
+    modelName: null,
+    createdAt: now,
+    updatedAt: now,
+    costUsd: null,
+    messageCount: null,
+    context: emptySessionContext,
+  };
+};
 
 /** The agent the general agent's session runs. */
 const agent = "coordinator";
@@ -1694,6 +1766,17 @@ export class Chats extends Context.Service<
     readonly on: (
       machine?: string,
     ) => Effect.Effect<ChatService, Api.ChatUnavailable>;
+    /**
+     * List sessions across every known machine (or `filter.machine` alone when
+     * given), including non-OpenCode Herdr pane agents and offline machine
+     * states. Offline machines never fail the response or delay online ones.
+     */
+    readonly listAllSessions: (filter: {
+      readonly machine?: string;
+      readonly project?: string;
+      readonly includeArchived?: boolean;
+      readonly search?: string;
+    }) => Effect.Effect<Api.ChatSessionsResponse>;
   }
 >()("@upkeep/server/Chats") {
   static readonly layer = Layer.effect(
@@ -1701,6 +1784,7 @@ export class Chats extends Context.Service<
     Effect.gen(function* () {
       const own = yield* Chat;
       const opencodes = yield* OpenCodes;
+      const store = yield* Store;
       const context = yield* Effect.context<ChatDependencies>();
       const built = yield* Ref.make(new Map<string, ChatService>());
       const lock = yield* Semaphore.make(1);
@@ -1727,7 +1811,97 @@ export class Chats extends Context.Service<
         );
       };
 
-      return Chats.of({ on });
+      const knownMachines = Effect.gen(function* () {
+        const [online, registered] = yield* Effect.all(
+          [
+            opencodes.online,
+            store.agents().pipe(
+              Effect.map((list) => list.map((each) => each.worker)),
+              Effect.orElseSucceed((): ReadonlyArray<string> => []),
+            ),
+          ],
+          { concurrency: 2 },
+        );
+
+        const others = [
+          ...new Set(
+            [...online, ...registered].filter((m) => m !== opencodes.local),
+          ),
+        ].toSorted((a, b) => a.localeCompare(b));
+
+        return [opencodes.local, ...others];
+      });
+
+      const listAllSessions = Effect.fn("Chats.listAllSessions")(
+        function* (filter: {
+          readonly machine?: string;
+          readonly project?: string;
+          readonly includeArchived?: boolean;
+          readonly search?: string;
+        }) {
+          const targets =
+            filter.machine !== undefined && filter.machine !== ""
+              ? [filter.machine]
+              : yield* knownMachines;
+
+          const perMachine = yield* Effect.forEach(
+            targets,
+            (machine) =>
+              on(machine).pipe(
+                Effect.flatMap((chat) =>
+                  chat.listSessions({
+                    ...(filter.project !== undefined && {
+                      project: filter.project,
+                    }),
+                    ...(filter.includeArchived !== undefined && {
+                      includeArchived: filter.includeArchived,
+                    }),
+                    ...(filter.search !== undefined && {
+                      search: filter.search,
+                    }),
+                  }),
+                ),
+                Effect.map((sessions) => ({
+                  state: {
+                    machine,
+                    online: true,
+                    error: null,
+                  } satisfies Api.ChatMachineState,
+                  sessions,
+                })),
+                Effect.catchTag("ChatUnavailable", (error) => {
+                  const empty: ReadonlyArray<Api.ChatSessionSummary> = [];
+
+                  return Effect.succeed({
+                    state: {
+                      machine,
+                      online: false,
+                      error: error.message,
+                    } satisfies Api.ChatMachineState,
+                    sessions: empty,
+                  });
+                }),
+              ),
+            { concurrency: "unbounded" },
+          );
+
+          const sessions = perMachine
+            .flatMap((each) => each.sessions)
+            .toSorted(
+              (a, b) =>
+                Number(b.isCoordinator && !b.archived) -
+                  Number(a.isCoordinator && !a.archived) ||
+                b.updatedAt - a.updatedAt,
+            );
+
+          return {
+            sessions,
+            machines: perMachine.map((each) => each.state),
+          } satisfies Api.ChatSessionsResponse;
+        },
+      );
+
+      return Chats.of({ on, listAllSessions });
     }),
   );
 }
@@ -2467,7 +2641,88 @@ const make = (machine: string) =>
       return { sessions: all, workerLinks };
     });
 
+    const panesCache = yield* Cache.make({
+      capacity: 1,
+      timeToLive: Duration.seconds(5),
+      lookup: () =>
+        listPaneAgents(machine).pipe(
+          Effect.provideService(OpenCodes, opencodes),
+        ),
+    });
+
     const get = Effect.fn("Chat.get")(function* (requested?: string) {
+      const pane = paneIdOf(requested);
+
+      if (pane !== null) {
+        const read = yield* readPaneAgent(machine, pane).pipe(
+          Effect.provideService(OpenCodes, opencodes),
+        );
+
+        const now = Date.now();
+
+        const paneAgent: Channel.PaneAgent = read.agent ?? {
+          pane,
+          name: null,
+          kind: "claude",
+          directory: null,
+          title: null,
+          state: "idle",
+        };
+
+        const summary = paneSummaryOf(machine, paneAgent, home, now);
+
+        const paneMessages: ReadonlyArray<Api.ChatMessage> =
+          read.text === ""
+            ? []
+            : [
+                {
+                  id: `pane:${pane}`,
+                  role: "assistant",
+                  time: now,
+                  parts: [
+                    {
+                      kind: "text",
+                      id: `pane:${pane}:0`,
+                      text: read.text,
+                    },
+                  ],
+                },
+              ];
+
+        return {
+          session: {
+            id: summary.id,
+            machine: summary.machine,
+            ...(summary.kind !== undefined && { kind: summary.kind }),
+            ...(summary.pane !== undefined && { pane: summary.pane }),
+            parentID: summary.parentID,
+            workerOf: summary.workerOf,
+            taskId: summary.taskId,
+            taskTitle: summary.taskTitle,
+            title: summary.title,
+            agent: summary.agent,
+            directory: summary.directory,
+            branch: summary.branch,
+            projectID: summary.projectID,
+            project: summary.project,
+            state: summary.state,
+            stateSince: summary.stateSince,
+            archived: summary.archived,
+            isCoordinator: summary.isCoordinator,
+            modelName: summary.modelName,
+            createdAt: summary.createdAt,
+            updatedAt: summary.updatedAt,
+            costUsd: summary.costUsd,
+            messageCount: summary.messageCount,
+            context: summary.context,
+          },
+          working: summary.working,
+          messages: paneMessages,
+          sessions: [],
+          projects: [],
+        } satisfies Api.Chat;
+      }
+
       const client = yield* service;
 
       const [listed, activeData, rawProjects] = yield* Effect.all(
@@ -2588,13 +2843,14 @@ const make = (machine: string) =>
       readonly includeArchived?: boolean;
       readonly search?: string;
     }) {
-      const [listed, activeData, rawProjects] = yield* Effect.all(
+      const [listed, activeData, rawProjects, paneAgents] = yield* Effect.all(
         [
           Cache.get(sessionsCache, sessionListKey(filter)),
           Cache.get(activeCache, ""),
           Cache.get(projectsCache, ""),
+          Cache.get(panesCache, ""),
         ],
-        { concurrency: 3 },
+        { concurrency: 4 },
       );
 
       const projectNames = projectNamesOf(rawProjects, home);
@@ -2607,7 +2863,7 @@ const make = (machine: string) =>
       const { catalog, branches, usageSamples } =
         yield* loadMetadataFor(enriched);
 
-      return enriched.map((item) =>
+      const opencodeSummaries = enriched.map((item) =>
         sessionSummaryOf(
           machine,
           item,
@@ -2620,6 +2876,25 @@ const make = (machine: string) =>
           usageSamples,
         ),
       );
+
+      const now = Date.now();
+      const needle = filter.search?.trim().toLowerCase() ?? "";
+
+      const paneSummaries =
+        filter.project !== undefined && filter.project !== ""
+          ? []
+          : paneAgents
+              .map((each) => paneSummaryOf(machine, each, home, now))
+              .filter(
+                (each) =>
+                  needle === "" ||
+                  each.title.toLowerCase().includes(needle) ||
+                  (each.agent?.toLowerCase().includes(needle) ?? false) ||
+                  (each.project?.toLowerCase().includes(needle) ?? false) ||
+                  (each.pane?.toLowerCase().includes(needle) ?? false),
+              );
+
+      return [...opencodeSummaries, ...paneSummaries];
     });
 
     const createSession = Effect.fn("Chat.createSession")(function* (
@@ -2745,6 +3020,16 @@ const make = (machine: string) =>
     );
 
     const send = Effect.fn("Chat.send")(function* (input: Api.ChatSendInput) {
+      const pane = paneIdOf(input.session);
+
+      if (pane !== null) {
+        yield* promptPaneAgent(machine, pane, input.text).pipe(
+          Effect.provideService(OpenCodes, opencodes),
+        );
+
+        return input.session ?? `${paneIdPrefix}${pane}`;
+      }
+
       const client = yield* service;
       const id = yield* ensureSession(client, input.session);
 
@@ -2933,13 +3218,20 @@ const make = (machine: string) =>
         ),
       );
 
-    const events = (requested?: string) =>
-      connectionFor(requested).pipe(
+    const events = (requested?: string) => {
+      if (paneIdOf(requested) !== null) {
+        return Stream.make(Api.ChatChanged.make({})).pipe(
+          Stream.concat(Stream.never),
+        );
+      }
+
+      return connectionFor(requested).pipe(
         Stream.concat(
           Stream.fromEffect(Effect.sleep("3 seconds")).pipe(Stream.drain),
         ),
         Stream.repeat(Schedule.forever),
       );
+    };
 
     return Chat.of({
       get,

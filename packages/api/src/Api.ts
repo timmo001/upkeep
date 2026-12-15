@@ -2968,11 +2968,25 @@ export const ChatProject = Schema.Struct({
 
 export interface ChatProject extends Schema.Schema.Type<typeof ChatProject> {}
 
-/** One OpenCode session (top-level or child subagent, active or former), for the session tree switcher. */
+/** What kind of agent backs a session in the merged Sessions list. */
+export const ChatSessionKind = Schema.Literals([
+  "opencode",
+  "claude",
+  "pi",
+  "codex",
+]);
+
+export type ChatSessionKind = Schema.Schema.Type<typeof ChatSessionKind>;
+
+/** One session (OpenCode session or Herdr pane agent), for the merged Sessions list. */
 export const ChatSessionSummary = Schema.Struct({
   id: Schema.String,
-  /** The machine whose OpenCode holds the session: its worker's name. */
+  /** The machine whose OpenCode or Herdr holds the session: its worker's name. */
   machine: Schema.String,
+  /** Defaults to `"opencode"` when omitted; `"claude"`, `"pi"`, or `"codex"` for Herdr pane agents. */
+  kind: Schema.optionalKey(ChatSessionKind),
+  /** Herdr pane ID (such as `w1:p2`) when backed by a pane agent. */
+  pane: Schema.optionalKey(Schema.String),
   parentID: Schema.NullOr(Schema.String),
   /** Coordinator session that started this worker via a shared Upkeep task, or null. */
   workerOf: Schema.NullOr(Schema.String),
@@ -3005,6 +3019,27 @@ export interface ChatSessionSummary extends Schema.Schema.Type<
   typeof ChatSessionSummary
 > {}
 
+/** Reachability of one machine in a Sessions list response. */
+export const ChatMachineState = Schema.Struct({
+  machine: Schema.String,
+  online: Schema.Boolean,
+  error: Schema.NullOr(Schema.String),
+});
+
+export interface ChatMachineState extends Schema.Schema.Type<
+  typeof ChatMachineState
+> {}
+
+/** Merged sessions and per-machine reachability from `GET /api/chat/sessions`. */
+export const ChatSessionsResponse = Schema.Struct({
+  sessions: Schema.Array(ChatSessionSummary),
+  machines: Schema.Array(ChatMachineState),
+});
+
+export interface ChatSessionsResponse extends Schema.Schema.Type<
+  typeof ChatSessionsResponse
+> {}
+
 /** Parameters for starting a new self-contained project session or coordinator session. */
 export const ChatSessionCreate = Schema.Struct({
   machine: Schema.optionalKey(Schema.String),
@@ -3028,6 +3063,8 @@ export const Chat = Schema.Struct({
     Schema.Struct({
       id: Schema.String,
       machine: Schema.String,
+      kind: Schema.optionalKey(ChatSessionKind),
+      pane: Schema.optionalKey(Schema.String),
       parentID: Schema.NullOr(Schema.String),
       workerOf: Schema.NullOr(Schema.String),
       taskId: Schema.NullOr(Schema.String),
@@ -3145,7 +3182,11 @@ export class ChatGroup extends HttpApiGroup.make("chat")
       success: Chat,
       error: ChatUnavailable,
     }),
-    /** List top-level sessions, optionally filtered by project, search text, or including archived ones. */
+    /**
+     * List sessions across every known machine (or one machine when `machine`
+     * is given), including non-OpenCode Herdr pane agents and offline machine
+     * states.
+     */
     HttpApiEndpoint.get("sessions", "/sessions", {
       query: {
         machine: Schema.optional(Schema.String),
@@ -3153,7 +3194,7 @@ export class ChatGroup extends HttpApiGroup.make("chat")
         archived: Schema.optional(Schema.Literals(["true", "false"])),
         search: Schema.optional(Schema.String),
       },
-      success: Schema.Array(ChatSessionSummary),
+      success: ChatSessionsResponse,
       error: ChatUnavailable,
     }),
     /** Start a new general or project-scoped session with a standard title. */

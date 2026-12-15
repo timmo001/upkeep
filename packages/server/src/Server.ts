@@ -3439,13 +3439,12 @@ const ChatHandlers = HttpApiBuilder.group(
           chat.get(query.session),
         ),
       sessions: ({ query }) =>
-        Effect.flatMap(chats.on(query.machine), (chat) =>
-          chat.listSessions({
-            ...(query.project !== undefined && { project: query.project }),
-            ...(query.archived === "true" && { includeArchived: true }),
-            ...(query.search !== undefined && { search: query.search }),
-          }),
-        ),
+        chats.listAllSessions({
+          ...(query.machine !== undefined && { machine: query.machine }),
+          ...(query.project !== undefined && { project: query.project }),
+          ...(query.archived === "true" && { includeArchived: true }),
+          ...(query.search !== undefined && { search: query.search }),
+        }),
       createSession: ({ payload }) =>
         Effect.flatMap(chats.on(payload.machine), (chat) =>
           chat.createSession(payload),
@@ -3952,6 +3951,7 @@ const channelRoute = HttpRouter.add(
     const request = yield* HttpServerRequest.HttpServerRequest;
     const tokens = yield* Tokens;
     const opencodes = yield* OpenCodes;
+    const store = yield* Store;
     const authorization = request.headers["authorization"] ?? "";
 
     const worker = yield* tokens
@@ -3966,7 +3966,13 @@ const channelRoute = HttpRouter.add(
     const socket = yield* request.upgrade;
 
     // The channel outlives this request, which has handed the connection over
-    yield* Effect.forkDetach(opencodes.attach(worker.value, socket));
+    yield* Effect.forkDetach(
+      opencodes.attach(
+        worker.value,
+        socket,
+        store.announce({ topic: "workers" }),
+      ),
+    );
 
     return HttpServerResponse.empty();
   }),

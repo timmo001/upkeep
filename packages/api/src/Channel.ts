@@ -11,6 +11,41 @@ import { HttpClient, HttpClientRequest } from "effect/http";
 /** Where a worker opens the channel, authenticating with its worker token. */
 export const channelPath = "/api/channel";
 
+/** Reserved path prefix on the worker channel for local Herdr pane agents. */
+export const panesPrefix = "/_upkeep/panes";
+
+/** Non-OpenCode coding agents shown from Herdr panes. */
+export const PaneAgentKind = Schema.Literals(["claude", "pi", "codex"]);
+
+export type PaneAgentKind = Schema.Schema.Type<typeof PaneAgentKind>;
+
+/** A non-OpenCode agent running in a Herdr pane on a worker's machine. */
+export const PaneAgent = Schema.Struct({
+  pane: Schema.String,
+  name: Schema.NullOr(Schema.String),
+  kind: PaneAgentKind,
+  directory: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  state: Schema.Literals(["working", "blocked", "idle", "done", "unknown"]),
+});
+
+export type PaneAgent = Schema.Schema.Type<typeof PaneAgent>;
+
+/** Recent terminal output read from a Herdr pane agent. */
+export const PaneRead = Schema.Struct({
+  agent: Schema.NullOr(PaneAgent),
+  text: Schema.String,
+});
+
+export type PaneRead = Schema.Schema.Type<typeof PaneRead>;
+
+/** Text to type into a Herdr pane agent and submit. */
+export const PanePrompt = Schema.Struct({
+  text: Schema.String.check(Schema.isMinLength(1)),
+});
+
+export type PanePrompt = Schema.Schema.Type<typeof PanePrompt>;
+
 const method = Schema.Literals([
   "GET",
   "POST",

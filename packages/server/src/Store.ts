@@ -3373,6 +3373,8 @@ export class Store extends Context.Service<
     copyTo(path: string): Effect.Effect<void, StoreError>;
     /** Shepherd's pull requests and settings. */
     readonly shepherd: Shepherd.ShepherdStore;
+    /** Publish a live change to open dashboards without a database write. */
+    readonly announce: (change: Domain.StateChange) => Effect.Effect<void>;
     /** Every change from now on, as it's written. */
     readonly changes: Stream.Stream<Domain.StateChange>;
     /**
@@ -8438,6 +8440,7 @@ export class Store extends Context.Service<
           } satisfies Shepherd.ShepherdStore;
         }),
       ),
+      announce: (change) => PubSub.publish(changes, change).pipe(Effect.asVoid),
       changes: Stream.fromPubSub(changes),
       subscribe: PubSub.subscribe(changes),
     });

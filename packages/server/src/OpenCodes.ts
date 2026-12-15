@@ -87,11 +87,13 @@ export class OpenCodes extends Context.Service<
     readonly online: Effect.Effect<ReadonlyArray<string>>;
     /**
      * Serve `machine`'s channel until the socket ends, then take it offline.
-     * A machine that opens a second one replaces the first.
+     * A machine that opens a second one replaces the first. `onChange`, if
+     * given, runs once the channel is registered and again after it leaves.
      */
     readonly attach: (
       machine: string,
       socket: Socket.Socket,
+      onChange?: Effect.Effect<void>,
     ) => Effect.Effect<void>;
   }
 >()("@upkeep/server/OpenCodes") {
@@ -131,6 +133,7 @@ export class OpenCodes extends Context.Service<
       const attach = Effect.fn("OpenCodes.attach")(function* (
         machine: string,
         socket: Socket.Socket,
+        onChange: Effect.Effect<void> = Effect.void,
       ) {
         yield* Effect.scoped(
           Effect.gen(function* () {
@@ -237,6 +240,7 @@ export class OpenCodes extends Context.Service<
             yield* Ref.update(open, (map) =>
               new Map(map).set(machine, channel),
             );
+            yield* onChange;
 
             yield* Effect.logInfo(`${machine}'s OpenCode is reachable`);
 
@@ -250,6 +254,7 @@ export class OpenCodes extends Context.Service<
 
                 return rest;
               }).pipe(
+                Effect.andThen(onChange),
                 Effect.andThen(
                   Effect.forEach(
                     [...pending.values()],
