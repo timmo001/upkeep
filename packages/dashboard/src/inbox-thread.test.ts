@@ -1,6 +1,8 @@
 /** Tests for Plannotator Inbox thread decoding, markdown block stripping, and answer payloads. */
 import type { Api } from "@upkeep/api";
 import { describe, expect, test } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
 import { Option } from "effect";
 import {
   buildQuestionAnswer,
@@ -56,6 +58,73 @@ describe("stripPlannotatorBlocks", () => {
       ].join("\n"),
     );
   });
+
+  const blockKindGen = gen.constantFrom(
+    "question",
+    "question-multi",
+    "question-text",
+    "action",
+    "plan",
+  );
+
+  const proseGen = gen.constantFrom(
+    "Summary line.",
+    "Second paragraph.",
+    "Check the result.",
+  );
+
+  const segmentGen = gen.oneOf(
+    proseGen.map((line) => ({ kind: "prose" as const, text: line })),
+    gen.tuple(blockKindGen, proseGen).map(([kind, inner]) => ({
+      kind: "block" as const,
+      text: `:::${kind}\n${inner}\n:::`,
+    })),
+    gen.tuple(blockKindGen, proseGen).map(([kind, inner]) => ({
+      kind: "code" as const,
+      text: `\`\`\`markdown\n:::${kind}\n${inner}\n:::\n\`\`\``,
+    })),
+  );
+
+  propTest(
+    "stripPlannotatorBlocks is idempotent, removes top-level blocks and keeps prose and code fences",
+    property(gen.array(segmentGen, { minLength: 0, maxLength: 6 }), (parts) => {
+      const body = parts.map((part) => part.text).join("\n\n");
+      const stripped = stripPlannotatorBlocks(body);
+
+      // Idempotent
+      expect(stripPlannotatorBlocks(stripped)).toBe(stripped);
+
+      // Never leaves 3+ consecutive newlines
+      expect(stripped.includes("\n\n\n")).toBe(false);
+
+      // Every prose line and code fence stays intact
+      for (const part of parts) {
+        if (part.kind === "prose" || part.kind === "code") {
+          expect(stripped).toContain(part.text);
+        }
+      }
+
+      // No top-level :::question/:::action/:::plan outside code fences
+      let inCode = false;
+
+      for (const line of stripped.split("\n")) {
+        const trimmed = line.trim();
+
+        if (/^(```|~~~)/.test(trimmed)) {
+          inCode = !inCode;
+          continue;
+        }
+
+        if (!inCode) {
+          expect(
+            /^:::(question(?:-multi|-text)?|action|plan)(?:\s.*)?$/.test(
+              trimmed,
+            ),
+          ).toBe(false);
+        }
+      }
+    }),
+  );
 });
 
 describe("buildQuestionAnswer & drafts", () => {

@@ -153,6 +153,123 @@ describe("promotePartsToMessages", () => {
       parts: [{ kind: "text", id: "a1:0", text: "Reply" }],
     });
   });
+
+  const messageIdGen = gen.constantFrom("m0", "m1", "m2", "m3", "m4");
+  const partIdGen = gen.constantFrom("p0", "p1", "p2");
+  const textGen = gen.constantFrom("a", "b", "hello", "updated");
+
+  const textPartGen: typeof gen.string extends never
+    ? never
+    : ReturnType<
+        typeof gen.record<{
+          kind: ReturnType<typeof gen.constant<"text">>;
+          id: typeof partIdGen;
+          text: typeof textGen;
+        }>
+      > = gen.record({
+    kind: gen.constant("text" as const),
+    id: partIdGen,
+    text: textGen,
+  });
+
+  const messageGen = gen.record({
+    id: messageIdGen,
+    role: gen.constantFrom("user" as const, "assistant" as const),
+    time: gen.int({ min: 0, max: 10 }),
+    parts: gen.array(textPartGen, { minLength: 1, maxLength: 3 }),
+  });
+
+  const uniqueMessagesGen = gen
+    .array(messageGen, { minLength: 0, maxLength: 5 })
+    .map((items) => {
+      const seen = new Set<string>();
+
+      return items.filter((item) => {
+        if (seen.has(item.id)) return false;
+
+        seen.add(item.id);
+
+        return true;
+      });
+    });
+
+  propTest(
+    "mergeMessages preserves unchanged object identity and matches next values",
+    property(uniqueMessagesGen, uniqueMessagesGen, (prev, next) => {
+      const merged = mergeMessages(prev, next);
+
+      expect(merged).toEqual(next);
+
+      const prevById = new Map<string, Api.ChatMessage>(
+        prev.map((message) => [message.id, message]),
+      );
+
+      for (const message of merged) {
+        const old = prevById.get(message.id);
+
+        if (
+          old !== undefined &&
+          old.role === message.role &&
+          old.time === message.time &&
+          JSON.stringify(old.parts) === JSON.stringify(message.parts)
+        ) {
+          expect(message).toBe(old);
+        }
+      }
+
+      const cloned = prev.map((message) => ({
+        ...message,
+        parts: message.parts.map((part) => ({ ...part })),
+      }));
+
+      expect(mergeMessages(prev, cloned)).toBe(prev);
+    }).example([[], []]),
+  );
+
+  propTest(
+    "promotePartsToMessages never drops earlier messages and preserves their identity",
+    property(
+      uniqueMessagesGen,
+      gen.array(textPartGen, { minLength: 0, maxLength: 3 }),
+      (messages, parts) => {
+        const next = promotePartsToMessages(messages, parts, "promoted", 99);
+
+        if (parts.length === 0) {
+          expect(next).toBe(messages);
+
+          return;
+        }
+
+        const last = messages.at(-1);
+
+        if (last?.role === "assistant") {
+          expect(next).toHaveLength(messages.length);
+
+          for (let index = 0; index < messages.length - 1; index += 1) {
+            expect(next[index]).toBe(messages[index]);
+          }
+        } else {
+          expect(next).toHaveLength(messages.length + 1);
+
+          for (let index = 0; index < messages.length; index += 1) {
+            expect(next[index]).toBe(messages[index]);
+          }
+        }
+
+        const tail = next.at(-1);
+
+        expect(tail?.role).toBe("assistant");
+
+        for (const part of parts) {
+          expect(
+            tail?.parts.some(
+              (each) => each.kind === part.kind && each.id === part.id,
+            ),
+          ).toBe(true);
+        }
+      },
+    ),
+  );
 });
 
 describe("mergeChat metadata identity (tear property)", () => {

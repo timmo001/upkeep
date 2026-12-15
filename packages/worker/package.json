@@ -9,6 +9,7 @@
   },
   "scripts": {
     "test": "bun test --pass-with-no-tests",
+    "test:tear": "tear test --runs 300",
     "lint": "oxlint .",
     "typecheck": "tsc"
   },
@@ -25,6 +26,7 @@
     "semver": "7.8.6"
   },
   "devDependencies": {
+    "@anomaly/tear": "0.3.1",
     "@effect/platform-bun": "4.2.1",
     "@effect/tsgo": "0.78.0",
     "@oxlint/plugins": "1.97.0",

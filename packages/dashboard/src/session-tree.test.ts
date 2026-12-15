@@ -3,6 +3,9 @@
  * their coordinator session and keeping each worker's own subagents under it.
  */
 import { describe, expect, test } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
+import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import type { Api } from "@upkeep/api";
 import { buildSessionTreeOptions } from "./session-tree.ts";
 
@@ -121,4 +124,91 @@ describe("buildSessionTreeOptions", () => {
     expect(options[0]?.group).toBe("Sessions");
     expect(options[0]?.description).toBe("Worker · Follow-up task · 1m ago");
   });
+
+  const ids = ["s0", "s1", "s2", "s3", "s4"] as const;
+
+  const sessionTreeGen = gen
+    .array(
+      gen.record({
+        id: gen.constantFrom(...ids),
+        parentID: gen.option(gen.constantFrom(...ids, "missing")),
+        workerOf: gen.option(gen.constantFrom(...ids, "missing")),
+        isCoordinator: gen.bool(),
+        archived: gen.bool(),
+        working: gen.bool(),
+        updatedAt: gen.int({ min: 0, max: 10 }),
+      }),
+      { minLength: 0, maxLength: 6 },
+    )
+    .map((items) => {
+      const seen = new Set<string>();
+
+      return items
+        .filter((item) => {
+          if (seen.has(item.id)) return false;
+
+          seen.add(item.id);
+
+          return true;
+        })
+        .map((item) =>
+          summary({
+            id: item.id,
+            title: `Session ${item.id}`,
+            parentID: item.parentID ?? null,
+            workerOf: item.workerOf ?? null,
+            isCoordinator: item.isCoordinator,
+            archived: item.archived,
+            working: item.working,
+            updatedAt: item.updatedAt,
+          }),
+        );
+    });
+
+  const flattenTree = (
+    nodes: ReadonlyArray<OptionItem>,
+    parent: string | null = null,
+  ): Array<{ readonly id: string; readonly parent: string | null }> =>
+    nodes.flatMap((node) => [
+      { id: node.value, parent },
+      ...(node.children !== undefined
+        ? flattenTree(node.children, node.value)
+        : []),
+    ]);
+
+  propTest(
+    "buildSessionTreeOptions produces unique nodes with valid parent nesting and root ordering",
+    property(sessionTreeGen, (sessions) => {
+      const options = buildSessionTreeOptions(sessions, stubAgo);
+      const flat = flattenTree(options);
+      const byId = new Map(sessions.map((item) => [item.id, item]));
+
+      // No duplicate session IDs anywhere in the tree
+      expect(new Set(flat.map((entry) => entry.id)).size).toBe(flat.length);
+
+      // Every nested child matches its parentID ?? workerOf
+      for (const entry of flat) {
+        const item = byId.get(entry.id);
+
+        expect(item).toBeDefined();
+
+        if (entry.parent !== null && item !== undefined) {
+          expect(item.parentID ?? item.workerOf).toBe(entry.parent);
+        }
+      }
+
+      // Active coordinators appear before non-coordinator roots
+      let seenNonActiveCoord = false;
+
+      for (const root of options) {
+        const item = byId.get(root.value);
+
+        const activeCoord =
+          item !== undefined && item.isCoordinator && !item.archived;
+
+        if (!activeCoord) seenNonActiveCoord = true;
+        else expect(seenNonActiveCoord).toBe(false);
+      }
+    }),
+  );
 });

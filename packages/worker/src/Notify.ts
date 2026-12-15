@@ -211,9 +211,149 @@ export const fillAsk = (
 /** How long a question closed without an answer waits before it's asked again. */
 const askAgainMs = 30 * 60_000;
 
+/** The four polling sources `collector` deduplicates across passes. */
+export interface CollectorSources {
+  readonly status: Effect.Effect<
+    { readonly needs: ReadonlyArray<Domain.NeedsYou> },
+    unknown
+  >;
+  readonly attention: Effect.Effect<Domain.Attention, unknown>;
+  readonly tasks: Effect.Effect<ReadonlyArray<Domain.Task>, unknown>;
+  readonly inboxWaiting: Effect.Effect<
+    ReadonlyArray<Api.InboxWaiting>,
+    unknown
+  >;
+}
+
+/**
+ * Stateful collector for `status`, `attention`, `tasks` and `inbox`
+ * notifications: records what's there on the first read (no restart spam),
+ * returns only newly arrived items on later reads, and keeps prior state when
+ * a source temporarily fails.
+ */
+export const collector = (sources: CollectorSources) =>
+  Effect.gen(function* () {
+    const statusSeen = yield* Ref.make<Option.Option<ReadonlySet<string>>>(
+      Option.none(),
+    );
+
+    const attentionSeen = yield* Ref.make<Option.Option<ReadonlySet<string>>>(
+      Option.none(),
+    );
+
+    const tasksSeen = yield* Ref.make<Option.Option<ReadonlySet<string>>>(
+      Option.none(),
+    );
+
+    const inboxSeen = yield* Ref.make<Option.Option<ReadonlySet<string>>>(
+      Option.none(),
+    );
+
+    /** What's new since the last read of one source, recording what's there. */
+    const since = Effect.fnUntraced(function* (
+      seen: Ref.Ref<Option.Option<ReadonlySet<string>>>,
+      keys: ReadonlyArray<string>,
+      tell: ReadonlyArray<Told>,
+    ) {
+      const before = yield* Ref.getAndSet(seen, Option.some(new Set(keys)));
+
+      return Option.match(before, {
+        onNone: (): ReadonlyArray<Told> => [],
+        onSome: (value) => fresh(value, tell),
+      });
+    });
+
+    const fromStatusNow = sources.status.pipe(
+      Effect.flatMap((status) => {
+        const told = status.needs.map(fromStatus);
+
+        return since(
+          statusSeen,
+          told.map((item) => item.key),
+          told,
+        );
+      }),
+      Effect.catchCause((cause) =>
+        Effect.logDebug("Couldn't check what needs you", cause).pipe(
+          Effect.as([]),
+        ),
+      ),
+    );
+
+    // A server older than the Attention page, or one with nothing collected
+    // yet, leaves this quiet without stopping the status's notifications
+    const fromAttentionNow = sources.attention.pipe(
+      Effect.flatMap((page) => {
+        const { seen, tell } = fromAttention(page);
+
+        return since(attentionSeen, seen, tell);
+      }),
+      Effect.catchCause((cause) =>
+        Effect.logDebug("Couldn't check the Attention page", cause).pipe(
+          Effect.as([]),
+        ),
+      ),
+    );
+
+    // A server older than coordinator tasks leaves this quiet without stopping
+    // the other notifications
+    const fromTasksNow = sources.tasks.pipe(
+      Effect.flatMap((tasks) => {
+        const told = fromTasks(tasks);
+
+        return since(
+          tasksSeen,
+          told.map((item) => item.key),
+          told,
+        );
+      }),
+      Effect.catchCause((cause) =>
+        Effect.logDebug("Couldn't check coordinator tasks", cause).pipe(
+          Effect.as([]),
+        ),
+      ),
+    );
+
+    // A server older than the Inbox's waiting threads leaves this quiet without
+    // stopping the other notifications
+    const fromInboxNow = sources.inboxWaiting.pipe(
+      Effect.flatMap((waiting) => {
+        const told = fromInbox(waiting);
+
+        return since(
+          inboxSeen,
+          told.map((item) => item.key),
+          told,
+        );
+      }),
+      Effect.catchCause((cause) =>
+        Effect.logDebug(
+          "Couldn't check the Inbox's waiting threads",
+          cause,
+        ).pipe(Effect.as([])),
+      ),
+    );
+
+    return Effect.gen(function* () {
+      return [
+        ...(yield* fromStatusNow),
+        ...(yield* fromAttentionNow),
+        ...(yield* fromTasksNow),
+        ...(yield* fromInboxNow),
+      ];
+    });
+  });
+
 /** A check to repeat: read the status and tell you what's new since the last one. */
 export const make = Effect.gen(function* () {
   const client = yield* Client;
+
+  const collect = yield* collector({
+    status: client.work.status(),
+    attention: client.work.attentionPage(),
+    tasks: client.work.tasks(),
+    inboxWaiting: client.work.inboxWaiting(),
+  });
 
   // Each question waits on its own until you answer it, beside the checks
   const asking = yield* FiberMap.make<string>();
@@ -325,106 +465,6 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const statusSeen = yield* Ref.make<Option.Option<ReadonlySet<string>>>(
-    Option.none(),
-  );
-
-  const attentionSeen = yield* Ref.make<Option.Option<ReadonlySet<string>>>(
-    Option.none(),
-  );
-
-  const tasksSeen = yield* Ref.make<Option.Option<ReadonlySet<string>>>(
-    Option.none(),
-  );
-
-  const inboxSeen = yield* Ref.make<Option.Option<ReadonlySet<string>>>(
-    Option.none(),
-  );
-
-  /** What's new since the last read of one source, recording what's there. */
-  const since = Effect.fnUntraced(function* (
-    seen: Ref.Ref<Option.Option<ReadonlySet<string>>>,
-    keys: ReadonlyArray<string>,
-    tell: ReadonlyArray<Told>,
-  ) {
-    const before = yield* Ref.getAndSet(seen, Option.some(new Set(keys)));
-
-    return Option.match(before, {
-      onNone: (): ReadonlyArray<Told> => [],
-      onSome: (value) => fresh(value, tell),
-    });
-  });
-
-  const fromStatusNow = client.work.status().pipe(
-    Effect.flatMap((status) => {
-      const told = status.needs.map(fromStatus);
-
-      return since(
-        statusSeen,
-        told.map((item) => item.key),
-        told,
-      );
-    }),
-    Effect.catchCause((cause) =>
-      Effect.logDebug("Couldn't check what needs you", cause).pipe(
-        Effect.as([]),
-      ),
-    ),
-  );
-
-  // A server older than the Attention page, or one with nothing collected
-  // yet, leaves this quiet without stopping the status's notifications
-  const fromAttentionNow = client.work.attentionPage().pipe(
-    Effect.flatMap((page) => {
-      const { seen, tell } = fromAttention(page);
-
-      return since(attentionSeen, seen, tell);
-    }),
-    Effect.catchCause((cause) =>
-      Effect.logDebug("Couldn't check the Attention page", cause).pipe(
-        Effect.as([]),
-      ),
-    ),
-  );
-
-  // A server older than coordinator tasks leaves this quiet without stopping
-  // the other notifications
-  const fromTasksNow = client.work.tasks().pipe(
-    Effect.flatMap((tasks) => {
-      const told = fromTasks(tasks);
-
-      return since(
-        tasksSeen,
-        told.map((item) => item.key),
-        told,
-      );
-    }),
-    Effect.catchCause((cause) =>
-      Effect.logDebug("Couldn't check coordinator tasks", cause).pipe(
-        Effect.as([]),
-      ),
-    ),
-  );
-
-  // A server older than the Inbox's waiting threads leaves this quiet without
-  // stopping the other notifications
-  const fromInboxNow = client.work.inboxWaiting().pipe(
-    Effect.flatMap((waiting) => {
-      const told = fromInbox(waiting);
-
-      return since(
-        inboxSeen,
-        told.map((item) => item.key),
-        told,
-      );
-    }),
-    Effect.catchCause((cause) =>
-      Effect.logDebug("Couldn't check the Inbox's waiting threads", cause).pipe(
-        Effect.as([]),
-      ),
-    ),
-  );
-
   return Effect.gen(function* () {
     const settings = yield* Settings.load();
 
@@ -436,10 +476,7 @@ export const make = Effect.gen(function* () {
       notify.dashboard ?? (yield* Config.String("UPKEEP_SERVER"));
 
     const told = [
-      ...(yield* fromStatusNow),
-      ...(yield* fromAttentionNow),
-      ...(yield* fromTasksNow),
-      ...(yield* fromInboxNow),
+      ...(yield* collect),
       ...(yield* shepherdNow(notify, dashboard)),
     ];
 
