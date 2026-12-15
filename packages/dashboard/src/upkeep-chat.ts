@@ -20,6 +20,7 @@ import {
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
+import { GwSortable } from "@timmo001/groundwork-ui/gw-sortable.ts";
 import { type Api, Domain } from "@upkeep/api";
 import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
@@ -172,6 +173,7 @@ import "@timmo001/groundwork-ui/define/gw-option-list.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-sheet.ts";
+import "@timmo001/groundwork-ui/define/gw-sortable.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "./upkeep-catch-up.ts";
 import "./upkeep-inbox-thread.ts";
@@ -2501,16 +2503,27 @@ export class UpkeepChat extends LitElement {
         min-inline-size: 0;
       }
 
-      .variant-section {
+      .choice-section {
         display: flex;
         flex-direction: column;
         gap: var(--gw-space-1);
       }
 
-      .variant-label {
+      .choice-label {
         font-size: var(--gw-font-size-xs);
         font-weight: var(--gw-font-weight-strong);
         color: var(--gw-color-text-secondary);
+      }
+
+      .choice-hint {
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+      }
+
+      .machine-add {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-1);
       }
 
       .hidden-file-input {
@@ -2649,6 +2662,12 @@ export class UpkeepChat extends LitElement {
   #newProjectSearch = "";
 
   #newTitle = "";
+
+  /** The machine picked for the new session, or empty for the first known. */
+  #newMachine = "";
+
+  /** The coordinator's worker order, or null while it follows the machine alone. */
+  #newOrder: ReadonlyArray<string> | null = null;
 
   #awaitingNewSession = false;
 
@@ -4607,8 +4626,8 @@ export class UpkeepChat extends LitElement {
         </div>
         ${
           active !== undefined && variants.length > 0
-            ? html`<div class="variant-section">
-                <span class="variant-label">Reasoning</span>
+            ? html`<div class="choice-section">
+                <span class="choice-label">Reasoning</span>
                 <gw-segmented
                   size="small"
                   label="Reasoning variant"
@@ -5252,10 +5271,34 @@ export class UpkeepChat extends LitElement {
           ? "Session"
           : this.#newProjectLabel;
 
+    const known = this.#knownMachines();
+
+    const offline = new Set(
+      AsyncResult.isSuccess(this.#allSessions.value)
+        ? this.#allSessions.value.value.machines.flatMap((state) =>
+            state.online ? [] : [state.machine],
+          )
+        : [],
+    );
+
+    // The machine picked, while it's still known and online, else the first
+    // known one that's online, which is the server's own
+    const machine =
+      [this.#newMachine, ...known].find(
+        (each) => known.includes(each) && !offline.has(each),
+      ) ??
+      known[0] ??
+      "";
+
+    const order = this.#newOrder ?? (machine === "" ? [] : [machine]);
+    const coordinator = this.#newMode === "coordinator";
+
     const start = () => {
       this.#awaitingNewSession = true;
       registry.set(createChatSession, {
-        agent: this.#newMode === "coordinator" ? "coordinator" : "build",
+        agent: coordinator ? "coordinator" : "build",
+        ...(machine !== "" && { machine }),
+        ...(coordinator && order.length > 0 && { machines: order }),
         ...(this.#newTitle.trim() !== "" && { title: this.#newTitle.trim() }),
         ...(this.#newProjectDir !== "" && { directory: this.#newProjectDir }),
         ...(this.#newRepo !== "" && { repo: this.#newRepo }),
@@ -5331,6 +5374,7 @@ export class UpkeepChat extends LitElement {
                 </ul>`
             : nothing
         }
+        ${this.#renderNewSessionMachines(known, offline, machine, order)}
 
         <gw-input
           label="Title (optional)"
@@ -5368,6 +5412,109 @@ export class UpkeepChat extends LitElement {
         >Start session</gw-button
       >
     </gw-popover>`;
+  }
+
+  /**
+   * Where a new session runs, and for a coordinator, the machines its workers
+   * start on in order. Offline machines show but can't be picked to run it;
+   * they can still be in the order, which skips them while they're down.
+   * Nothing shows with one machine, as there's nothing to choose.
+   */
+  #renderNewSessionMachines(
+    known: ReadonlyArray<string>,
+    offline: ReadonlySet<string>,
+    machine: string,
+    order: ReadonlyArray<string>,
+  ) {
+    if (known.length < 2) return nothing;
+
+    const setOrder = (next: ReadonlyArray<string>) => {
+      this.#newOrder = next;
+      this.requestUpdate();
+    };
+
+    const rest = known.filter((each) => !order.includes(each));
+
+    return html`<div class="choice-section">
+        <span class="choice-label">Runs on</span>
+        <gw-segmented
+          label="Runs on"
+          .options=${known.map((each) => ({
+            value: each,
+            label: capitalise(each),
+            disabled: offline.has(each),
+          }))}
+          .value=${machine}
+          @change=${(event: Event) => {
+            const target = event.currentTarget;
+
+            if (target instanceof GwSegmented && known.includes(target.value)) {
+              this.#newMachine = target.value;
+              this.requestUpdate();
+            }
+          }}
+        ></gw-segmented>
+      </div>
+      ${
+        this.#newMode === "coordinator"
+          ? html`<div class="choice-section">
+              <span class="choice-label">Workers start on</span>
+              <span class="choice-hint"
+                >Each new worker starts on the first of these that's
+                online.</span
+              >
+              <gw-sortable
+                label="Workers start on"
+                .items=${order.map((each) => ({
+                  value: each,
+                  label: capitalise(each),
+                  ...(offline.has(each) && { description: "Offline now" }),
+                }))}
+                @change=${(event: Event) => {
+                  const target = event.currentTarget;
+
+                  if (target instanceof GwSortable)
+                    setOrder(target.items.map((item) => item.value));
+                }}
+              >
+                ${order.map(
+                  (each) =>
+                    html`<gw-button
+                      slot="end-${each}"
+                      size="small"
+                      appearance="plain"
+                      variant="neutral"
+                      labels="hide"
+                      label="Remove ${capitalise(each)}"
+                      icon=${phX}
+                      ?disabled=${order.length === 1}
+                      @click=${() =>
+                        setOrder(order.filter((other) => other !== each))}
+                      >Remove ${capitalise(each)}</gw-button
+                    >`,
+                )}
+              </gw-sortable>
+              ${
+                rest.length > 0
+                  ? html`<div class="machine-add">
+                      ${rest.map(
+                        (each) =>
+                          html`<gw-button
+                            size="small"
+                            appearance="outlined"
+                            variant="neutral"
+                            icon=${phPlus}
+                            label="Add ${capitalise(each)}"
+                            @click=${() => setOrder([...order, each])}
+                            >${capitalise(each)}</gw-button
+                          >`,
+                      )}
+                    </div>`
+                  : nothing
+              }
+            </div>`
+          : nothing
+      }`;
   }
 
   /**
@@ -5572,6 +5719,8 @@ export class UpkeepChat extends LitElement {
                 @click=${(event: Event) => {
                   this.#newTitle = "";
                   this.#newProjectSearch = "";
+                  this.#newMachine = "";
+                  this.#newOrder = null;
                   this.requestUpdate();
                   this.#newSessionPopover?.show(
                     event.currentTarget instanceof Element

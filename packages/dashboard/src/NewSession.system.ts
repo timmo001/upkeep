@@ -1,0 +1,530 @@
+/**
+ * A Tear browser system test of the chat's New session popover in the built
+ * dashboard, with a stand-in `api` service: where the session runs (the
+ * server's own machine unless another is picked, an offline one shown but
+ * never picked) and a coordinator's worker order (added to, taken from and
+ * put in order), all carried in the `POST /api/chat/sessions` it starts.
+ */
+import {
+  choice,
+  expect,
+  reply,
+  test,
+  type Choice,
+  type OpenCall,
+  type ReplyPart,
+} from "@anomaly/tear/mbt";
+import { browser } from "@anomaly/tear-browser";
+import { Api, type Domain } from "@upkeep/api";
+import { Schema } from "effect";
+
+/** The server's own machine, another that's online, and one that's offline. */
+const machines = ["alpha", "beta", "gamma"] as const;
+
+type Machine = (typeof machines)[number];
+
+const offline: Machine = "gamma";
+
+type Mode = "project" | "coordinator";
+
+type UiAction =
+  | { kind: "openNew" }
+  | { kind: "pickMode"; mode: Mode }
+  | { kind: "pickMachine"; machine: Machine }
+  | { kind: "addToOrder"; machine: Machine }
+  | { kind: "removeFromOrder"; machine: Machine }
+  | { kind: "moveUp"; machine: Machine }
+  | { kind: "start" };
+
+type Action =
+  | { readonly ui: UiAction }
+  | { readonly api: { readonly call: string; readonly part: ReplyPart } };
+
+const apiAction = (call: string, part: ReplyPart): Action => ({
+  api: { call, part },
+});
+
+const label = (machine: string) =>
+  `${machine.charAt(0).toUpperCase()}${machine.slice(1)}`;
+
+const SnapSchema = Schema.Struct({
+  open: Schema.Boolean,
+  runsOn: Schema.NullOr(Schema.String),
+  options: Schema.Array(
+    Schema.Struct({ value: Schema.String, disabled: Schema.Boolean }),
+  ),
+  order: Schema.NullOr(Schema.Array(Schema.Struct({ value: Schema.String }))),
+});
+
+const decodeSnap = Schema.decodeUnknownSync(SnapSchema);
+
+type Snap = typeof SnapSchema.Type;
+
+/** What the page reports, before `SnapSchema` reads the worker order in it. */
+type PageSnap = Omit<Snap, "order"> & { readonly order: unknown };
+
+/** What a `POST /api/chat/sessions` carries, read with the API's own schema. */
+const decodeCreate = Schema.decodeUnknownSync(Api.ChatSessionCreate);
+
+interface Ref {
+  readonly startedSse: ReadonlyArray<string>;
+  readonly open: boolean;
+  readonly mode: Mode;
+  /** Where the popover should say the session runs. */
+  readonly machine: Machine;
+  /** The worker order the person made, or null while it's the machine alone. */
+  readonly order: ReadonlyArray<Machine> | null;
+  /** What the person asked for when they pressed Start session. */
+  readonly expected: Api.ChatSessionCreate | null;
+  /** What the last `POST /api/chat/sessions` carried. */
+  readonly posted: Api.ChatSessionCreate | null;
+}
+
+const orderOf = (state: Ref) => state.order ?? [state.machine];
+
+const emptyContext: Api.SessionContext = {
+  usedTokens: null,
+  inputTokens: null,
+  windowTokens: null,
+  inputLimitTokens: null,
+  percent: null,
+  inputPercent: null,
+  pressurePercent: null,
+  limitingBudget: null,
+  pressure: "unknown",
+  reason: null,
+};
+
+const summaryFor = (
+  id: string,
+  machine: string,
+  agent: string,
+): Api.ChatSessionSummary => ({
+  id,
+  machine,
+  parentID: null,
+  workerOf: null,
+  taskId: null,
+  taskTitle: null,
+  title: agent === "coordinator" ? "Coordinator" : "Session",
+  agent,
+  directory: "/repo",
+  branch: "main",
+  projectID: "proj_1",
+  project: "upkeep",
+  state: "idle",
+  stateSince: 1000,
+  working: false,
+  archived: false,
+  isCoordinator: agent === "coordinator",
+  modelName: null,
+  createdAt: 1000,
+  updatedAt: 1000,
+  costUsd: null,
+  messageCount: 0,
+  context: emptyContext,
+});
+
+const workersFixture: ReadonlyArray<Domain.WorkerAgents> = machines.map(
+  (worker) => ({
+    worker,
+    decisions: null,
+    agents: [],
+    launch: true,
+    resume: true,
+    review: false,
+    catchUp: null,
+    inbox: null,
+    at: 0,
+  }),
+);
+
+const stateOf = (machine: string): Api.ChatMachineState =>
+  machine === offline
+    ? { machine, online: false, error: `${machine} is offline` }
+    : { machine, online: true, error: null };
+
+const isSsePath = (pathname: string) =>
+  pathname === "/api/chat/events" ||
+  pathname === "/api/inbox/events" ||
+  pathname === "/api/status/changes";
+
+const urlOf = (call: OpenCall) =>
+  new URL(call.path, "http://api.tear.localhost");
+
+const isCreate = (call: OpenCall) =>
+  call.method === "POST" && urlOf(call).pathname === "/api/chat/sessions";
+
+const answerOneShot = (call: OpenCall): ReplyPart => {
+  const { pathname, searchParams } = urlOf(call);
+
+  if (isCreate(call)) {
+    const body = decodeCreate(call.body);
+
+    return reply.json(
+      200,
+      summaryFor(
+        `ses_new_${call.id.replaceAll(/\W/g, "_")}`,
+        body.machine ?? "alpha",
+        body.agent ?? "build",
+      ),
+    );
+  }
+
+  if (pathname === "/api/settings")
+    return reply.json(200, { openTools: false, openThinking: false });
+
+  if (pathname === "/api/theme") return reply.json(200, { theme: null });
+
+  if (pathname === "/api/status")
+    return reply.json(200, { health: "ok", needs: [], parked: [], workers: 2 });
+
+  if (pathname === "/api/jobs/agents") return reply.json(200, workersFixture);
+
+  if (pathname === "/api/jobs/here") return reply.json(200, { worker: null });
+
+  if (pathname === "/api/inbox/pairings") return reply.json(200, []);
+
+  if (pathname === "/api/chat" && call.method === "GET") {
+    const session = searchParams.get("session");
+    const machine = searchParams.get("machine");
+
+    return reply.json(200, {
+      session:
+        session === null
+          ? null
+          : summaryFor(session, machine ?? "alpha", "build"),
+      working: false,
+      messages: [],
+      sessions: [],
+      projects: [],
+    });
+  }
+
+  if (pathname === "/api/chat/sessions") {
+    const machine = searchParams.get("machine");
+
+    return reply.json(200, {
+      sessions: [],
+      machines: (machine === null ? machines : [machine]).map(stateOf),
+    });
+  }
+
+  if (
+    pathname === "/api/chat/models" ||
+    pathname === "/api/tasks" ||
+    pathname === "/api/tasks/sessions" ||
+    pathname === "/api/repos" ||
+    pathname === "/api/jobs" ||
+    pathname === "/api/runs" ||
+    pathname === "/api/proposals"
+  )
+    return reply.json(200, []);
+
+  return reply.json(200, {});
+};
+
+const ui = browser<void, UiAction, PageSnap>({
+  dir: new URL("../dist/", import.meta.url),
+  spa: true,
+  failOnPageError: false,
+  viewport: { width: 1280, height: 800 },
+  initScript: (ctx) =>
+    `if (location.protocol === "http:" || location.protocol === "https:") {
+       localStorage.setItem("upkeep-admin-token", JSON.stringify("tear-token"));
+       sessionStorage.setItem("upkeep-api-base", ${JSON.stringify(ctx.urls["api"] ?? "")});
+     }`,
+  act: async (page, action) => {
+    switch (action.kind) {
+      case "openNew":
+        await page
+          .locator('gw-button[label="New session"]')
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
+      case "pickMode":
+        // A real click on the option's label, as a person's would be
+        await page
+          .locator('gw-segmented[label="Session kind"] label')
+          .filter({
+            hasText:
+              action.mode === "coordinator" ? "Coordinator" : "Project session",
+          })
+          .first()
+          .click({ force: true });
+
+        return;
+
+      case "pickMachine":
+        // A real click, so a disabled option ignores it as it would a person's
+        await page
+          .locator('gw-segmented[label="Runs on"] label')
+          .filter({ hasText: label(action.machine) })
+          .first()
+          .click({ force: true });
+
+        return;
+
+      case "addToOrder":
+        await page
+          .locator(`gw-button[label="Add ${label(action.machine)}"]`)
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
+      case "removeFromOrder":
+        await page
+          .locator(`gw-button[label="Remove ${label(action.machine)}"]`)
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
+      case "moveUp":
+        await page
+          .locator('gw-sortable[label="Workers start on"] gw-button.handle')
+          .filter({ hasText: `Move ${label(action.machine)}` })
+          .first()
+          .dispatchEvent("keydown", { key: "ArrowUp" });
+
+        return;
+
+      case "start":
+        await page
+          .locator('gw-popover[heading="New session"] gw-button')
+          .filter({ hasText: "Start session" })
+          .first()
+          .dispatchEvent("click");
+
+        return;
+    }
+  },
+  observe: (page) =>
+    page.evaluate(() => {
+      const deepQueryAll = (
+        root: Document | ShadowRoot | Element,
+        selector: string,
+      ): Array<Element> => {
+        const out: Array<Element> = [];
+
+        if (root instanceof Element && root.shadowRoot !== null)
+          out.push(...deepQueryAll(root.shadowRoot, selector));
+
+        out.push(...root.querySelectorAll(selector));
+
+        for (const element of root.querySelectorAll("*")) {
+          if (element.shadowRoot !== null)
+            out.push(...deepQueryAll(element.shadowRoot, selector));
+        }
+
+        return out;
+      };
+
+      const popover = deepQueryAll(
+        document,
+        'gw-popover[heading="New session"]',
+      )[0];
+
+      const runsOn = deepQueryAll(document, 'gw-segmented[label="Runs on"]')[0];
+
+      const sortable = deepQueryAll(
+        document,
+        'gw-sortable[label="Workers start on"]',
+      )[0];
+
+      const options =
+        runsOn?.shadowRoot === null || runsOn === undefined
+          ? []
+          : [...runsOn.shadowRoot.querySelectorAll("input")].map((input) => ({
+              value: input.value,
+              disabled: input.disabled,
+            }));
+
+      return {
+        open:
+          popover !== undefined && "open" in popover && popover.open === true,
+        runsOn:
+          runsOn !== undefined && "value" in runsOn
+            ? String(runsOn.value)
+            : null,
+        options,
+        order:
+          sortable !== undefined && "items" in sortable ? sortable.items : null,
+      };
+    }),
+});
+
+export default test<Action, Ref, { ui: typeof ui }>({
+  id: "new-session-machines",
+  maxSteps: 60,
+  horizonMs: 60,
+  services: ["api"],
+  links: { ui: ["api"] },
+  hosts: { ui },
+  state: (): Ref => ({
+    startedSse: [],
+    open: false,
+    mode: "project",
+    machine: "alpha",
+    order: null,
+    expected: null,
+    posted: null,
+  }),
+  choices(w): Choice<Action>[] {
+    const pending = w.calls.filter((call) => !isSsePath(urlOf(call).pathname));
+
+    if (pending.length > 0)
+      return pending.map((call) =>
+        choice<Action>(apiAction(call.id, answerOneShot(call)), 4),
+      );
+
+    const unstarted = w.calls.filter(
+      (call) =>
+        isSsePath(urlOf(call).pathname) &&
+        !w.state.startedSse.includes(call.id),
+    );
+
+    if (unstarted.length > 0)
+      return unstarted.map((call) =>
+        choice<Action>(apiAction(call.id, reply.sseHead()), 4),
+      );
+
+    if (!w.state.open) return [choice<Action>({ ui: { kind: "openNew" } })];
+
+    const order = orderOf(w.state);
+
+    const out: Array<Choice<Action>> = [
+      choice<Action>({ ui: { kind: "start" } }),
+      choice<Action>({
+        ui: {
+          kind: "pickMode",
+          mode: w.state.mode === "project" ? "coordinator" : "project",
+        },
+      }),
+      ...machines.flatMap((machine) =>
+        machine === w.state.machine
+          ? []
+          : [choice<Action>({ ui: { kind: "pickMachine", machine } })],
+      ),
+    ];
+
+    if (w.state.mode === "coordinator") {
+      for (const machine of machines) {
+        const at = order.indexOf(machine);
+
+        if (at === -1)
+          out.push(choice<Action>({ ui: { kind: "addToOrder", machine } }, 2));
+        else if (order.length > 1)
+          out.push(
+            choice<Action>({ ui: { kind: "removeFromOrder", machine } }),
+          );
+
+        if (at > 0)
+          out.push(choice<Action>({ ui: { kind: "moveUp", machine } }, 2));
+      }
+    }
+
+    return out;
+  },
+  act(w, action) {
+    if ("ui" in action) {
+      const state = w.state;
+      const order = orderOf(state);
+      const step = action.ui;
+
+      switch (step.kind) {
+        case "openNew":
+          // Each opening starts again from the server's own machine
+          w.state = { ...state, open: true, machine: "alpha", order: null };
+          break;
+
+        case "pickMode":
+          w.state = { ...state, mode: step.mode };
+          break;
+
+        case "pickMachine":
+          // An offline machine can't be picked, so nothing changes
+          if (step.machine !== offline)
+            w.state = { ...state, machine: step.machine };
+          break;
+
+        case "addToOrder":
+          w.state = { ...state, order: [...order, step.machine] };
+          break;
+
+        case "removeFromOrder":
+          w.state = {
+            ...state,
+            order: order.filter((each) => each !== step.machine),
+          };
+          break;
+
+        case "moveUp": {
+          const at = order.indexOf(step.machine);
+          const next = [...order];
+
+          next.splice(at, 1);
+          next.splice(at - 1, 0, step.machine);
+          w.state = { ...state, order: next };
+          break;
+        }
+
+        case "start":
+          w.state = {
+            ...state,
+            posted: null,
+            expected: {
+              agent: state.mode === "coordinator" ? "coordinator" : "build",
+              machine: state.machine,
+              ...(state.mode === "coordinator" && { machines: order }),
+            },
+          };
+          break;
+      }
+
+      w.hosts["ui"]?.send(step);
+
+      return;
+    }
+
+    const entry = action.api;
+    const call = w.calls.find((item) => item.id === entry.call);
+
+    if (call !== undefined && isSsePath(urlOf(call).pathname)) {
+      if (!w.state.startedSse.includes(call.id))
+        w.state = { ...w.state, startedSse: [...w.state.startedSse, call.id] };
+    } else if (call !== undefined && isCreate(call)) {
+      // The session is made, so the popover closes and the chat opens it
+      w.state = { ...w.state, open: false, posted: decodeCreate(call.body) };
+    }
+
+    w.services["api"]?.reply(entry.call, entry.part);
+  },
+  check(w) {
+    const snap = decodeSnap(w.snapshots.ui);
+    const settled = w.calls.every((call) => isSsePath(urlOf(call).pathname));
+
+    if (w.state.posted !== null)
+      expect(w.state.posted, "create-carries-the-machines").toEqual(
+        w.state.expected ?? {},
+      );
+
+    if (!settled) return;
+
+    expect(snap.open, "popover-opens-and-closes").toEqual(w.state.open);
+
+    if (!snap.open) return;
+
+    expect(snap.options, "offline-machine-shown-but-not-pickable").toEqual(
+      machines.map((value) => ({ value, disabled: value === offline })),
+    );
+    expect(snap.runsOn, "runs-on-follows-the-pick").toEqual(w.state.machine);
+    expect(
+      snap.order?.map((item) => item.value) ?? null,
+      "worker-order-follows-the-edits",
+    ).toEqual(w.state.mode === "coordinator" ? [...orderOf(w.state)] : null);
+  },
+});

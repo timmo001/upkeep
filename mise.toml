@@ -165,7 +165,7 @@ depends = ["install"]
 run = "bun run --filter './packages/*' test:tear"
 
 [tasks."test:tear:dashboard"]
-description = "Build the dashboard and run one area's browser suite, 5 runs: Chat, Rail, TaskDrawer, Links, Header, Sessions or ChatSettings"
+description = "Build the dashboard and run one area's browser suite, 5 runs: Chat, Rail, TaskDrawer, Links, Header, Sessions, ChatSettings or NewSession"
 depends = ["install"]
 dir = "packages/dashboard"
 usage = '''

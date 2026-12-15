@@ -10,7 +10,7 @@
  * service's event stream is followed so replies, thinking and tool calls
  * stream as they arrive.
  */
-import { Api, type Channel, Domain } from "@upkeep/api";
+import { Api, Channel, Domain } from "@upkeep/api";
 import {
   Cache,
   Config,
@@ -2965,10 +2965,22 @@ const make = (machine: string) =>
               sessionAgent,
             );
 
+      const order = [
+        ...new Set(
+          (input.machines ?? [])
+            .map((each) => each.trim())
+            .filter((each) => each !== ""),
+        ),
+      ];
+
       const created = (yield* postJson(client, OneSession, "/api/session", {
         title,
         agent: sessionAgent,
         ...(directory !== "" && { location: { directory } }),
+        metadata: Channel.placementMetadata({
+          machine,
+          machines: order.length === 0 ? [machine] : order,
+        }),
       })).data;
 
       yield* Ref.set(current, Option.some(created.id));
