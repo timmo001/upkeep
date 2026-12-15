@@ -139,6 +139,11 @@ import {
   taskSessions,
   threadHref,
 } from "./upkeep.ts";
+import {
+  type DraftFile,
+  loadDraftFiles,
+  saveDraftFiles,
+} from "./draft-files.ts";
 import { UpkeepCapture } from "./upkeep-capture.ts";
 import { UpkeepIssues } from "./upkeep-issues.ts";
 import { inboxFor } from "./upkeep-tasks.ts";
@@ -271,15 +276,6 @@ const draftKey = "upkeep.chat.draft";
 const sessionKey = "upkeep.chat.session";
 
 const railKey = "upkeep.chat.railCollapsed";
-
-/** A file staged in the composer, ready to send as a data URL. */
-interface DraftFile {
-  readonly id: string;
-  readonly name: string;
-  readonly mime: string;
-  readonly size: number;
-  readonly dataUrl: string;
-}
 
 /** A user message queued locally while waiting for server confirmation. */
 interface PendingMessage {
@@ -1288,11 +1284,11 @@ export class UpkeepChat extends LitElement {
       .session-meta-trigger {
         display: inline-flex;
         align-items: center;
-        gap: var(--gw-space-1-5);
+        gap: var(--gw-space-2);
         flex: none;
         min-inline-size: 0;
         min-block-size: var(--gw-space-8);
-        padding: var(--gw-space-0-5) var(--gw-space-1-5);
+        padding: var(--gw-space-0-5) var(--gw-space-2);
         border: 0;
         border-radius: var(--gw-radius-control);
         background: transparent;
@@ -2319,7 +2315,29 @@ export class UpkeepChat extends LitElement {
   #draft = localStorage.getItem(draftKey) ?? "";
 
   /** Staged file attachments in the composer card. */
-  #files: ReadonlyArray<DraftFile> = [];
+  #stagedFiles: ReadonlyArray<DraftFile> = [];
+
+  get #files(): ReadonlyArray<DraftFile> {
+    return this.#stagedFiles;
+  }
+
+  /** Every change is saved so a reload restores the staged files. */
+  set #files(files: ReadonlyArray<DraftFile>) {
+    this.#stagedFiles = files;
+    this.#filesTouched = true;
+    void saveDraftFiles(files);
+  }
+
+  #filesTouched = false;
+
+  #restoreFiles() {
+    void loadDraftFiles().then((saved) => {
+      if (this.#filesTouched || saved.length === 0) return;
+
+      this.#stagedFiles = saved;
+      this.requestUpdate();
+    });
+  }
 
   /** Attachment validation error shown inline inside the composer card. */
   #attachError: string | null = null;
@@ -2586,6 +2604,7 @@ export class UpkeepChat extends LitElement {
     this.#isWide = this.#wideQuery.matches;
     this.#wideQuery.addEventListener("change", this.#onWideChange);
     window.addEventListener("keydown", this.#onWindowKeydown);
+    this.#restoreFiles();
     this.#stopFilling = fillWindow(this);
     this.#stopLinks = hostLinkTabs();
     this.#syncLiveSubscription();

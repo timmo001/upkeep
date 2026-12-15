@@ -67,6 +67,7 @@ const SnapSchema = Schema.Struct({
   pageErrors: Schema.Array(Schema.String),
   composerVisible: Schema.Boolean,
   switcherText: Schema.String,
+  metaGap: Schema.NullOr(Schema.Number),
   switcherOpen: Schema.Boolean,
   sessionTree: Schema.Array(SessionTreeNodeSchema),
   assistantTexts: Schema.Array(Schema.String),
@@ -137,12 +138,23 @@ const coordSummary: Api.ChatSessionSummary = {
   working: false,
   archived: false,
   isCoordinator: true,
-  modelName: null,
+  modelName: "Gemini 4 Neon",
   createdAt: 1000,
   updatedAt: 3000,
   costUsd: null,
   messageCount: 1,
-  context: emptyContext,
+  context: {
+    usedTokens: null,
+    inputTokens: null,
+    windowTokens: null,
+    inputLimitTokens: null,
+    percent: 28,
+    inputPercent: null,
+    pressurePercent: 28,
+    limitingBudget: null,
+    pressure: "below-threshold",
+    reason: null,
+  },
 };
 
 const workerSummary: Api.ChatSessionSummary = {
@@ -768,7 +780,17 @@ const ui = browser<void, UiAction, Snap>({
       const toolSpinnerEl = deepQuery(".work-toggle gw-spinner");
       const spinnerRect = toolSpinnerEl?.getBoundingClientRect();
 
+      const metaChip = deepQuery(".session-context-chip");
+      const metaModel = deepQuery(".session-meta-model");
+
+      const metaGap =
+        metaChip !== null && metaModel !== null
+          ? metaModel.getBoundingClientRect().left -
+            metaChip.getBoundingClientRect().right
+          : null;
+
       return {
+        metaGap,
         toolGroupPresent: toolGroup !== null,
         toolGroupOpen: toolGroup?.getAttribute("aria-expanded") === "true",
         toolRowPresent: toolRow !== null,
@@ -1077,6 +1099,12 @@ export default test<Action, Ref, { ui: typeof ui }>({
     const snap = decodeSnap(w.snapshots.ui);
 
     expect(snap.pageErrors, "no-page-errors").toEqual([]);
+
+    if (snap.metaGap !== null) {
+      expect(snap.metaGap >= 6, "context-badge-clear-of-model-label").toEqual(
+        true,
+      );
+    }
 
     // 1. Streaming deltas, part end and turn end never trigger a full GET /api/chat reload
     if (w.state.chatGetCountAtStreamStart !== null) {
