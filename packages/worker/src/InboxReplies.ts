@@ -346,6 +346,7 @@ export const follow = Effect.gen(function* () {
       coordinators: ReadonlyArray<Watch.CoordinatorSession>,
       settings: Settings.Settings["checkIns"],
       now: number,
+      servicePid: number | null,
     ) {
       const { turn } = due;
       const label = turn.title ?? turn.session;
@@ -361,6 +362,7 @@ export const follow = Effect.gen(function* () {
         now,
         settings,
         home,
+        servicePid,
       );
 
       if (verdict === null) {
@@ -784,6 +786,10 @@ export const follow = Effect.gen(function* () {
             coordinators,
             checkInSettings,
             now,
+            serviceOpt.pipe(
+              Option.map((service) => service.pid),
+              Option.getOrNull,
+            ),
           ),
         );
       }

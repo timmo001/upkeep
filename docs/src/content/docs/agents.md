@@ -183,7 +183,12 @@ another runs.
   tool denied) reads its newest messages and answers in one line whether it's
   fine or stuck: looping, a tool that's hung, waiting on something that won't
   come, or nothing done since the last check-in. A session waiting on a
-  question or permission prompt is stuck without asking a model. The line
+  question or permission prompt is stuck without asking a model. Nor is one
+  queued on a shared `flock` lock, such as the browser Tear lock, asked about:
+  a waiter is waiting, never stuck, and its line says its place in the queue.
+  Only the holder can be stuck, past the `timeout` in its own command or
+  using no CPU, and it has held the lock since its command started, not since
+  it began waiting. The line
   becomes the summary of the task the session is linked to, or shows on the
   session in the dashboard when it has none. Only a stuck turn wakes anyone:
   its task's coordinator, else you, under Needs you, until it's fine again or

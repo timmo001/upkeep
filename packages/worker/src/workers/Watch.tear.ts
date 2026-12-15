@@ -29,6 +29,7 @@ import {
   evaluate,
   idlePatienceMillis,
   nudgeVerifyMillis,
+  restartIdlePrompt,
   routeWorkerWakes,
   runningTurnsOf,
   sessionKey,
@@ -131,9 +132,16 @@ interface App {
   }>;
   lastPersistedBeforeDown: ReadonlyArray<string>;
   lastCheckIns: ReadonlyArray<CheckInSeen>;
+  /** OpenCode came back on this step, so the pass sees a restart. */
+  cameBack: boolean;
 }
 
 interface Snap {
+  readonly cameBack: boolean;
+  readonly lastNudgePrompts: ReadonlyArray<{
+    readonly key: string;
+    readonly prompt: string;
+  }>;
   readonly now: number;
   readonly openCodeUp: boolean;
   readonly workerState: ObservedState;
@@ -468,8 +476,11 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
     lastWakePrompts: [],
     lastPersistedBeforeDown: [],
     lastCheckIns: [],
+    cameBack: false,
   }),
   act: (app, a) => {
+    app.cameBack = a.op === "serviceUp" && !app.openCodeUp;
+
     switch (a.op) {
       case "setWorker":
         // A turn that starts again starts a new check-in schedule
@@ -561,6 +572,11 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
     }
   },
   observe: (app) => ({
+    cameBack: app.cameBack,
+    lastNudgePrompts: app.lastNudges.map((item) => ({
+      key: item.key,
+      prompt: item.prompt,
+    })),
     now: app.now,
     openCodeUp: app.openCodeUp,
     workerState: app.workerState,
@@ -828,8 +844,16 @@ export default test<WorkerOp, State, { watcher: typeof watcher }>({
         "no-double-nudge-pending",
         `nudged ${key} while already pending`,
       );
+
+      // Except the check-in after a restart, which killed its background runs
+      const restartCheckIn =
+        snap.cameBack &&
+        snap.lastNudgePrompts.some(
+          (each) => each.key === key && each.prompt === restartIdlePrompt,
+        );
+
       assert(
-        !w.state.prevFailed.includes(key),
+        !w.state.prevFailed.includes(key) || restartCheckIn,
         "no-double-nudge-failed",
         `nudged ${key} while already in failed set`,
       );

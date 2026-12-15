@@ -5,12 +5,15 @@
  * back its one-line verdict. The throwaway session is marked so nothing
  * checks in on it or lists it, and it's archived once it has answered. A
  * session waiting on a question or a permission prompt needs no model: it's
- * stuck on the person, and its check-in says what it waits on.
+ * stuck on the person, and its check-in says what it waits on. Nor does one
+ * queued on a shared `flock` lock: a waiter is waiting, with its place in the
+ * queue, and only the holder can be stuck (`Locks`).
  */
 import { Domain } from "@upkeep/api";
 import { Effect, Schema } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import type * as Settings from "../settings";
+import { lockVerdict, readLocks, type LockQueue } from "./Locks";
 import {
   blockedOn,
   checkInPrompt,
@@ -220,6 +223,7 @@ export const checkIn = Effect.fnUntraced(function* (
   now: number,
   settings: Settings.Settings["checkIns"],
   home: string,
+  servicePid: number | null,
 ) {
   const { turn } = due;
   const session = encodeURIComponent(turn.session);
@@ -247,6 +251,19 @@ export const checkIn = Effect.fnUntraced(function* (
     waiting === null ? null : { stuck: true, status: `Blocked, ${waiting}` };
 
   if (blocked !== null) return blocked;
+
+  // A turn queued on a shared lock is waiting, not stuck; only its holder can be
+  const queues =
+    servicePid === null || turn.directory === null
+      ? []
+      : yield* readLocks(servicePid).pipe(
+          Effect.orElseSucceed((): ReadonlyArray<LockQueue> => []),
+        );
+
+  const queued =
+    turn.directory === null ? null : lockVerdict(queues, turn.directory, now);
+
+  if (queued !== null) return queued;
 
   const { data } = yield* client
     .get(`/api/session/${session}/message`, {
