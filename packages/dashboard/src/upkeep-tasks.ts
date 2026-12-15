@@ -148,11 +148,13 @@ export const githubOf = (kind: "issue" | "pull", value: string) => {
     : { repo: full[1], url: trimmed, label: `${full[1]}#${full[2]}` };
 };
 
-/** The command that brings a Herdr pane to the front, on its machine. */
+/**
+ * The command that brings a Herdr pane to the front, run on its machine.
+ * A pane on another machine has none: `herdr --machine` takes Herdr's own
+ * name for it, which only that machine's worker can look up.
+ */
 const focusCommand = (pane: string, machine: string | null) =>
-  machine === null || machine === ""
-    ? `herdr agent focus ${pane}`
-    : `herdr --machine ${machine} agent focus ${pane}`;
+  machine === null || machine === "" ? `herdr agent focus ${pane}` : null;
 
 /**
  * A published Inbox to open a thread in: the one on the link's machine, or
@@ -1060,7 +1062,7 @@ export class UpkeepTask extends LitElement {
           const key = `pane:${link.ref}`;
 
           return html`<span class="command"
-              ><code title=${cmd}
+              ><code title=${cmd ?? nothing}
                 >${link.ref}${
                   link.machine === null ? "" : ` · ${link.machine}`
                 }</code
@@ -1080,18 +1082,21 @@ export class UpkeepTask extends LitElement {
                     machine: link.machine,
                   })}
                 >Bring to front</gw-button
-              >
-              <gw-button
-                size="xs"
-                appearance="plain"
-                variant="neutral"
-                labels="hide"
-                label="Copy focus command"
-                icon=${phCopy}
-                title=${cmd}
-                @click=${(event: Event) => copyTextWithFlash(event, cmd)}
-                >Copy</gw-button
-              ></span
+              >${
+                cmd === null
+                  ? nothing
+                  : html`<gw-button
+                      size="xs"
+                      appearance="plain"
+                      variant="neutral"
+                      labels="hide"
+                      label="Copy focus command"
+                      icon=${phCopy}
+                      title=${cmd}
+                      @click=${(event: Event) => copyTextWithFlash(event, cmd)}
+                      >Copy</gw-button
+                    >`
+              }</span
             >${this.#tracker.status(key)}`;
         },
         phTerminalWindow,
