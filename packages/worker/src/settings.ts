@@ -709,20 +709,6 @@ export const Settings = Schema.Struct({
       devvm: Schema.optionalKey(Schema.String),
     }),
   ),
-  /**
-   * Tell you in the Plannotator Inbox, in a line each, about the Needs you
-   * items only you can settle, such as a permission prompt. Give it to one
-   * worker only.
-   */
-  needs: Schema.optionalKey(
-    Schema.Struct({
-      /**
-       * The folder the Inbox files the lines under: `assist.project`, or
-       * else the folder the worker runs in.
-       */
-      project: Schema.optionalKey(Schema.String),
-    }),
-  ),
 });
 
 export type Settings = typeof Settings.Type;

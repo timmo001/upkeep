@@ -27,7 +27,7 @@ const Sent = Schema.fromJsonString(
 
 /** The folder the Inbox files Upkeep's own threads under. */
 export const projectOf = (settings: Settings.Settings) =>
-  settings.needs?.project ?? settings.assist?.project ?? process.cwd();
+  settings.assist?.project ?? process.cwd();
 
 /**
  * Post the message, leaving its thread open. Fails when it can't be sent,

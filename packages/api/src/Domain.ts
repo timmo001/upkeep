@@ -2356,12 +2356,6 @@ export const Entry = Schema.Struct({
   ask: Schema.NullOr(Schema.String).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
-  /** For something that needs a person: the Inbox thread kept for it, and the worker that keeps it. */
-  inbox: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Struct({ thread: Schema.String, worker: Schema.String }),
-    ),
-  ),
   /** Only routine changes, or moved there, so it's folded away. */
   routine: Schema.Boolean,
   /** Who decided `routine`. */
@@ -2380,24 +2374,6 @@ export const Entry = Schema.Struct({
 });
 
 export interface Entry extends Schema.Schema.Type<typeof Entry> {}
-
-/**
- * A Needs you item as the worker that keeps its Plannotator Inbox thread
- * reads it: the entry, the thread its agent opened or replied in, that
- * agent's session and the folder it ran in, whether the item has settled and
- * whether the thread has been archived since.
- */
-export const NeedsThread = Schema.Struct({
-  entry: Entry,
-  key: Schema.String,
-  thread: Schema.NullOr(Schema.String),
-  session: Schema.NullOr(Schema.String),
-  directory: Schema.NullOr(Schema.String),
-  settled: Schema.Boolean,
-  archived: Schema.Boolean,
-});
-
-export interface NeedsThread extends Schema.Schema.Type<typeof NeedsThread> {}
 
 /** The prefix of an item that's a fix Upkeep pushed, such as for a release. */
 export const fixPrefix = "Fixed: ";
@@ -2485,8 +2461,6 @@ export const NeedsYou = Schema.Struct({
    * `jobs/<id>`, `skills`, `releases/<owner>/<name>`, or empty for the inbox.
    */
   path: Schema.String,
-  /** A link to its Plannotator Inbox thread, when it has one and its worker's Inbox is published. */
-  inbox: Schema.optionalKey(Schema.String),
   at: Schema.Finite,
 });
 

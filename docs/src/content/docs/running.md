@@ -148,36 +148,6 @@ button pressed, as `notify-send --wait` does. Closed without an answer, the
 question comes back in half an hour, and one answered on another machine or
 the dashboard stops being asked. Without `ask`, `command` tells you once.
 
-### Needs you in the Inbox
-
-What only you can settle reaches the Plannotator Inbox as one line, with no
-question: an agent waiting on a permission prompt, a job that keeps failing on
-one machine, or a heal that left a fix or a question with no agent of its own
-asking it. The worker with `needs` in its config file posts them. Once a
-minute it reads the items from the server and posts each new one in a thread
-of its own: its title, then a link to open the agent's session, or to its page
-in Upkeep. A permission prompt is answered in its session: only a session the
-Inbox started itself gets an answer card in the Inbox, and that card allows
-once, never always. Once the item settles, however it settled, the worker archives the
-thread, and an item that comes back gets a new line.
-
-The rest stay on the dashboard and post nothing: a parked job runs again by
-itself (see [Heals](#heals)), a failed run is healed, and a heal
-whose agent asks you does so in its own thread. The status keeps counting each
-item until it settles.
-
-```json
-{
-  "needs": {
-    "project": "/path/to/a/folder"
-  }
-}
-```
-
-`project` is the folder the Inbox files the lines under: `assist.project` by
-default, or else the folder the worker runs in. Give `needs` to one worker
-only. A line that couldn't be posted is tried again after an hour.
-
 ## Dashboard
 
 The server serves the dashboard at its root, such as
@@ -203,9 +173,7 @@ parked Jobs, each linking to its detail page, plus **Issues**, **Catch up** and
 counts, each opening in a sheet over the chat), and **Inbox** (connected
 Plannotator Inboxes with **Connect** and **Unlink**, and their threads). On
 narrower desktop windows and phones, the chat takes the full width and one
-button in the bar opens the whole panel in a right-edge drawer. What needs you
-also gets a line in the Plannotator Inbox when only you can settle it (see
-[Needs you in the Inbox](#needs-you-in-the-inbox)).
+button in the bar opens the whole panel in a right-edge drawer.
 
 The quick search counts what waits on each page: Attention's items that need
 you and its review queue, Shepherd's and Skills' waits, the releases due by

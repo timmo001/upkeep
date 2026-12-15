@@ -1496,33 +1496,17 @@ export const status = Effect.fn("status")(function* () {
           ? `no live worker runs ${unrun.length === 1 ? (unrun[0] ?? "") : `${unrun.slice(0, -1).join(", ")} or ${unrun.at(-1) ?? ""}`}`
           : null;
 
-  // Where each worker's Inbox is published, for links to the threads it keeps
-  const inboxes = new Map(
-    (yield* store.agents()).flatMap(({ worker, inbox }) =>
-      inbox === null ? [] : [[worker, inbox] as const],
-    ),
-  );
-
-  const entries: ReadonlyArray<Domain.NeedsYou> = needing.map((entry) => {
-    const inbox =
-      entry.inbox == null ? undefined : inboxes.get(entry.inbox.worker);
-
-    return {
-      kind: "needs",
-      title: entry.title,
-      path:
-        entry.run !== null
-          ? `runs/${encodeURIComponent(entry.run)}`
-          : entry.job !== null
-            ? `jobs/${encodeURIComponent(entry.job)}`
-            : "",
-      ...(inbox !== undefined &&
-        entry.inbox != null && {
-          inbox: Domain.inboxThreadUrl(inbox, entry.inbox.thread),
-        }),
-      at: entry.lastAt,
-    };
-  });
+  const entries: ReadonlyArray<Domain.NeedsYou> = needing.map((entry) => ({
+    kind: "needs",
+    title: entry.title,
+    path:
+      entry.run !== null
+        ? `runs/${encodeURIComponent(entry.run)}`
+        : entry.job !== null
+          ? `jobs/${encodeURIComponent(entry.job)}`
+          : "",
+    at: entry.lastAt,
+  }));
 
   // A note an agent flagged as out of date waits for you to keep or drop it
   const staleNotes: ReadonlyArray<Domain.NeedsYou> = (yield* store.notes(true))
@@ -2294,22 +2278,6 @@ const WorkHandlers = HttpApiBuilder.group(
       assistDraft: ({ params }) =>
         store
           .assistDraft(params.id)
-          .pipe(Effect.catchTag("StoreError", Effect.die)),
-      needsThreads: Effect.fn(function* () {
-        const worker = yield* Api.CurrentWorker;
-
-        return yield* store.needsThreads(worker.name).pipe(Effect.orDie);
-      }),
-      needsThread: Effect.fn(function* ({ params, payload }) {
-        const worker = yield* Api.CurrentWorker;
-
-        yield* store
-          .setNeedsThread(params.id, worker.name, payload)
-          .pipe(Effect.catchTag("StoreError", Effect.die));
-      }),
-      needsArchived: ({ params, payload }) =>
-        store
-          .setNeedsArchived(params.id, payload.archived)
           .pipe(Effect.catchTag("StoreError", Effect.die)),
       assistDraftThread: ({ params, payload }) =>
         store
