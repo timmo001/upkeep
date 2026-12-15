@@ -123,10 +123,22 @@ const waitingHere = Effect.fnUntraced(function* (
 const plannotatorResumed = "PLANNOTATOR_INBOX_LAUNCHED_SESSION";
 
 /**
+ * The variable on Plannotator's shared OpenCode server (since 0.29.32), naming
+ * the file that lists the sessions it runs, instead of one session.
+ */
+const plannotatorWatchList = "PLANNOTATOR_INBOX_LAUNCHED_WATCH";
+
+/** That file: `{ "sessions": [...] }`, rewritten as sessions join and leave. */
+const WatchList = Schema.fromJsonString(
+  Schema.Struct({ sessions: Schema.Array(Schema.String) }),
+);
+
+/**
  * Whether a process here already runs the session: one naming it in its
  * arguments, such as `opencode run --session <id>` in a terminal, or one
- * Plannotator's Resume button started for it. Two at once would interleave in
- * one session. Without a /proc to read, it can't tell, and says no.
+ * Plannotator's Resume button started for it, alone or on its shared server.
+ * Two at once would interleave in one session. Without a /proc to read, it
+ * can't tell, and says no.
  */
 export const runningHere = (session: string) =>
   Effect.gen(function* () {
@@ -150,7 +162,22 @@ export const runningHere = (session: string) =>
         .readFileString(`/proc/${pid}/environ`)
         .pipe(Effect.orElseSucceed(() => ""));
 
-      return env.split("\0").includes(`${plannotatorResumed}=${session}`);
+      const vars = env.split("\0");
+
+      if (vars.includes(`${plannotatorResumed}=${session}`)) return true;
+
+      const list = vars
+        .find((line) => line.startsWith(`${plannotatorWatchList}=`))
+        ?.slice(plannotatorWatchList.length + 1);
+
+      if (list === undefined || list === "") return false;
+
+      // A list gone or unreadable lists nothing: its server has ended
+      return yield* fs.readFileString(list).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(WatchList)),
+        Effect.map(({ sessions }) => sessions.includes(session)),
+        Effect.orElseSucceed(() => false),
+      );
     });
 
     const found = yield* Effect.forEach(

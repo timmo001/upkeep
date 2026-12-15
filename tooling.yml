@@ -4,7 +4,7 @@
 # up with beyond releases, for the sources job.
 tools:
   - repo: backnotprop/plannotator
-    reviewed: v0.29.31
+    reviewed: v0.29.32
     review: >-
       The worker resumes heal sessions you answer in the Plannotator Inbox
       (packages/worker/src/InboxReplies.ts), reading each session's threads
@@ -16,7 +16,9 @@ tools:
       (backnotprop/plannotator#4186), which only starts on a press, and the
       worker skips a session already running, finding the one that button
       started by its `PLANNOTATOR_INBOX_LAUNCHED_SESSION` environment
-      variable. Check that variable still names the session.
+      variable, or, since v0.29.32, on the Inbox's shared OpenCode server by
+      the watch list its `PLANNOTATOR_INBOX_LAUNCHED_WATCH` names. Check
+      those still name the session.
       backnotprop/plannotator#3938, which would resume by default, was
       closed. Check whether the release lets the Inbox resume an ended
       OpenCode session by itself. Once it does, running both would
