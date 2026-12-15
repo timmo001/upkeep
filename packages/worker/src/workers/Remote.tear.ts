@@ -51,6 +51,8 @@ import {
   type PersistedState,
   type SessionOutcome,
   remoteSessionKey,
+  sessionKey,
+  taskForSession,
   type WatcherMemory,
 } from "./Watch";
 import { type Worker, WorkerFailed, type Workers } from "./Workers";
@@ -116,6 +118,9 @@ interface App {
   };
   lastWakes: ReadonlyArray<{ key: string; to: ObservedState }>;
   lastNudges: ReadonlyArray<string>;
+  lastHandovers: ReadonlyArray<string>;
+  /** The task the watcher counted `caller` a worker of on its last pass. */
+  callerTask: string | null;
   passes: number;
 }
 
@@ -135,6 +140,8 @@ interface Snap {
   readonly started: number;
   readonly lastWakes: ReadonlyArray<{ key: string; to: ObservedState }>;
   readonly lastNudges: ReadonlyArray<string>;
+  readonly lastHandovers: ReadonlyArray<string>;
+  readonly callerTask: string | null;
   readonly sessions: ReadonlyArray<{
     readonly key: string;
     readonly machine: string;
@@ -292,6 +299,27 @@ const notify = (
     Queue.offerUnsafe(listener, { type, session });
 };
 
+/**
+ * A worker of the coordinator's own task that starts workers of its own, as
+ * a live check does: it's the first link on the task it started them for.
+ */
+const caller = "ses_caller";
+
+/** The coordinator's own task, which `caller` works on. */
+const mainTask: Domain.Task = {
+  id: "01TASKMAIN",
+  title: "The coordinator's own work",
+  state: "working",
+  summary: null,
+  links: [
+    { kind: "session", ref: "ses_coord", machine: null, at: 1 },
+    { kind: "session", ref: caller, machine: null, at: 2 },
+  ],
+  createdAt: 1,
+  updatedAt: 1,
+  endedAt: null,
+};
+
 const taskOf = (
   links: ReadonlyArray<{ machine: string; session: string }>,
 ): Domain.Task => ({
@@ -300,12 +328,12 @@ const taskOf = (
   state: "working",
   summary: null,
   links: [
-    { kind: "session", ref: "ses_coord", machine: null, at: 1 },
-    ...links.map(({ machine, session }) => ({
+    { kind: "session", ref: caller, machine: null, at: 3 },
+    ...links.map(({ machine, session }, index) => ({
       kind: "session" as const,
       ref: session,
       machine,
-      at: 1,
+      at: 4 + index,
     })),
   ],
   createdAt: 1,
@@ -414,6 +442,8 @@ const openApp = async (): Promise<App> => {
     follower,
     lastWakes: [],
     lastNudges: [],
+    lastHandovers: [],
+    callerTask: null,
     passes: 0,
   };
 };
@@ -592,7 +622,8 @@ const remoteApp = host<App, Act, Reply, Snap>({
       }
 
       case "pass": {
-        const tasks = [taskOf(app.links)];
+        // The task it started comes first, so the watcher has to tell them apart
+        const tasks = [taskOf(app.links), mainTask];
 
         await run(app.follower.follow(Remote.linkedByMachine(tasks)));
         await caughtUp(app);
@@ -614,9 +645,25 @@ const remoteApp = host<App, Act, Reply, Snap>({
                 outcome: "succeeded",
               },
             ],
-            workers: [...views].flatMap(([machine, view]) =>
-              view.reachable ? fromRemote(machine, view.workers, tasks) : [],
-            ),
+            workers: [
+              {
+                key: sessionKey(caller),
+                mode: "headless",
+                session: caller,
+                pane: null,
+                name: null,
+                machine: null,
+                title: "Live check",
+                directory: "/work",
+                state: "working",
+                outcome: null,
+                waitingOn: null,
+                task: taskForSession(tasks, caller),
+              },
+              ...[...views].flatMap(([machine, view]) =>
+                view.reachable ? fromRemote(machine, view.workers, tasks) : [],
+              ),
+            ],
             openCodeSessions: new Map(),
             reachableMachines: new Set([null]),
             turns: [],
@@ -638,6 +685,12 @@ const remoteApp = host<App, Act, Reply, Snap>({
           to: update.to,
         }));
         app.lastNudges = result.nudges.map((nudge) => nudge.key);
+        app.lastHandovers = result.handovers.map(
+          (handover) =>
+            `${handover.worker.key}: ${handover.from} -> ${handover.to}`,
+        );
+        app.callerTask =
+          result.memory.lastWorkers.get(sessionKey(caller))?.task?.id ?? null;
 
         return {};
       }
@@ -657,6 +710,8 @@ const remoteApp = host<App, Act, Reply, Snap>({
       ),
     lastWakes: app.lastWakes,
     lastNudges: app.lastNudges,
+    lastHandovers: app.lastHandovers,
+    callerTask: app.callerTask,
     sessions: app.links.map(({ machine, session }) => ({
       key: remoteSessionKey(machine, session),
       machine,
@@ -820,6 +875,17 @@ export default test<
     w.state = { ...w.state, seen, seeded: true };
   },
   check(w) {
+    const snap = w.snapshots.remote;
+
+    // Starting workers on another machine for a task of its own doesn't take
+    // a worker from its coordinator's task, nor hand it to a worker elsewhere
+    expect(snap.lastHandovers, "no-handover-from-starting-workers").toEqual([]);
+
+    if (snap.passes > 0)
+      expect(snap.callerTask, "starter-stays-its-coordinators-worker").toEqual(
+        mainTask.id,
+      );
+
     // Another machine's watcher nudges its own workers, never this one
     for (const key of w.snapshots.remote.lastNudges)
       assert(

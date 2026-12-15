@@ -572,15 +572,7 @@ export const taskForRemoteSession = (
   tasks: ReadonlyArray<Domain.Task>,
   machine: string,
   session: string,
-): Domain.Task | null =>
-  tasks.find((task) =>
-    task.links.some(
-      (link) =>
-        link.kind === "session" &&
-        link.ref === session &&
-        link.machine === machine,
-    ),
-  ) ?? null;
+): Domain.Task | null => taskOfLinked(tasks, session, machine);
 
 /**
  * Another machine's headless workers that belong to open tasks here, started
@@ -622,19 +614,37 @@ export const fromRemote = (
         ];
   });
 
-/** Match a headless session to its open task, if linked. */
-export const taskForSession = (
+/**
+ * The open task a session works on, by its link on `machine`. A session that
+ * started workers for a task is that task's first session link
+ * (`worker_start` and `swarm_start` link the caller first), so where it's
+ * linked to several, the one it's a worker of wins over one it started.
+ */
+const taskOfLinked = (
   tasks: ReadonlyArray<Domain.Task>,
   session: string,
-): Domain.Task | null =>
-  tasks.find((task) =>
+  machine: string | null,
+): Domain.Task | null => {
+  const linked = tasks.filter((task) =>
     task.links.some(
       (link) =>
         link.kind === "session" &&
         link.ref === session &&
-        link.machine === null,
+        link.machine === machine,
     ),
-  ) ?? null;
+  );
+
+  const started = (task: Domain.Task) =>
+    task.links.find((link) => link.kind === "session")?.ref === session;
+
+  return linked.find((task) => !started(task)) ?? linked[0] ?? null;
+};
+
+/** Match a headless session to its open task, if linked. */
+export const taskForSession = (
+  tasks: ReadonlyArray<Domain.Task>,
+  session: string,
+): Domain.Task | null => taskOfLinked(tasks, session, null);
 
 /** Match a pane worker to its open task, if linked. */
 export const taskForPane = (
@@ -1009,7 +1019,10 @@ export interface Handover {
 
 /**
  * The coordinator that follows a worker under its task, when it isn't one
- * here: the newest session linked to the task that isn't a worker.
+ * here: the newest session linked to the task that isn't a worker. A session
+ * linked on another machine is always a worker, started or taken on there,
+ * even before this watcher has read it: a coordinator links itself with no
+ * machine.
  */
 const otherOwner = (
   worker: ObservedWorker,
@@ -1019,6 +1032,7 @@ const otherOwner = (
     .filter(
       (link) =>
         link.kind === "session" &&
+        link.machine === null &&
         link.ref !== worker.session &&
         !workerSessions.has(link.ref),
     )
