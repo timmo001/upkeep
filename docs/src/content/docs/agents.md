@@ -228,8 +228,8 @@ archived, and a pane's workspace is closed.
 
 ## Moving a session to another machine
 
-**Move to** in a session's menu in the dashboard moves it to another machine
-with an OpenCode, with no agent involved. It takes everything under it on its
+**Move to another machine** in a session's actions in the dashboard moves it to
+the machine you pick, any other with an OpenCode, with no agent involved. It takes everything under it on its
 machine at once: a coordinator's workers there (the sessions linked to its open
 tasks) and every subagent, parents first.
 
