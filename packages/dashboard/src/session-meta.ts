@@ -1,7 +1,8 @@
 /**
- * Shared formatting helpers and the full session metadata view (`<upkeep-session-details>`
- * sheet + inline body renderer for worker rows) for OpenCode sessions across
- * the chat header, session tree and task sheet.
+ * Shared formatting helpers and the session metadata views for OpenCode
+ * sessions: the full `<upkeep-session-details>` sheet and its body renderer
+ * (also inline in worker rows), and the compact `<upkeep-session-summary>`
+ * block docked in the chat's side panel when it has room.
  */
 import { ContextConsumer } from "@lit/context";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
@@ -76,7 +77,91 @@ export interface SessionDetailsData {
   readonly taskId: string | null;
   readonly taskTitle: string | null;
   readonly context: Api.SessionContext;
+  /** Coordinator, Worker, Subagent or Session, when the caller knows it. */
+  readonly kind?: string;
+  /** Subagent sessions started from this one, when the caller knows them. */
+  readonly subagents?: number;
+  /** Worker sessions this coordinator started through tasks, when the caller knows them. */
+  readonly workers?: number;
 }
+
+type ChatSession = NonNullable<Api.Chat["session"]>;
+
+/** What a chat session is, from where Upkeep's session summary places it. */
+const sessionKind = (session: ChatSession) =>
+  session.isCoordinator
+    ? "Coordinator"
+    : session.workerOf !== null
+      ? "Worker"
+      : session.parentID !== null
+        ? "Subagent"
+        : "Session";
+
+const detailsCache = new WeakMap<
+  ChatSession,
+  {
+    readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+    readonly data: SessionDetailsData;
+  }
+>();
+
+/**
+ * The details fields for the chat's current session, shared by the rail
+ * block and the sheet. Memoised on the session record and the session list,
+ * so either only rebuilds when one of them changes.
+ */
+export const chatSessionDetails = (
+  session: ChatSession,
+  sessions: ReadonlyArray<Api.ChatSessionSummary>,
+): SessionDetailsData => {
+  const cached = detailsCache.get(session);
+
+  if (cached?.sessions === sessions) return cached.data;
+
+  const findTitle = (id: string | null) =>
+    id === null
+      ? null
+      : (sessions.find((item) => item.id === id)?.title ?? null);
+
+  const data: SessionDetailsData = {
+    id: session.id,
+    title: session.title,
+    state: session.state,
+    stateSince: session.stateSince,
+    archived: session.archived,
+    agent: session.agent,
+    model: session.model,
+    modelName: session.modelName,
+    project: session.project,
+    directory: session.directory,
+    branch: session.branch,
+    messageCount: session.messageCount,
+    costUsd: session.costUsd,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    parentID: session.parentID,
+    parentTitle: findTitle(session.parentID),
+    workerOf: session.workerOf,
+    workerOfTitle: findTitle(session.workerOf),
+    taskId: session.taskId,
+    taskTitle: session.taskTitle,
+    context: session.context,
+    kind: sessionKind(session),
+    subagents: sessions.filter((item) => item.parentID === session.id).length,
+    workers: sessions.filter((item) => item.workerOf === session.id).length,
+  };
+
+  detailsCache.set(session, { sessions, data });
+
+  return data;
+};
+
+/** A long directory cut to its last two folders, such as `…/repos/upkeep`. */
+export const shortDirectory = (directory: string) => {
+  const parts = directory.split("/").filter((part) => part !== "");
+
+  return parts.length <= 2 ? directory : `…/${parts.slice(-2).join("/")}`;
+};
 
 export interface SessionDetailsHandlers {
   readonly onSelectSession?: (id: string) => void;
@@ -243,6 +328,13 @@ export const renderSessionDetailsContent = (
         }
       </dd>
 
+      ${
+        data.kind === undefined
+          ? nothing
+          : html`<dt>Kind</dt>
+              <dd>${data.kind}</dd>`
+      }
+
       <dt>Model</dt>
       <dd>
         ${
@@ -252,6 +344,16 @@ export const renderSessionDetailsContent = (
         }
       </dd>
 
+      ${
+        data.model === undefined || data.model.providerID === ""
+          ? nothing
+          : html`<dt>Provider</dt>
+              <dd>
+                <span class="session-meta-mono"
+                  >${data.model.providerID}/${data.model.id}</span
+                >
+              </dd>`
+      }
       ${
         data.agent === null || data.agent === ""
           ? nothing
@@ -360,6 +462,18 @@ export const renderSessionDetailsContent = (
                 }
               </dd>`
       }
+      ${
+        data.subagents === undefined || data.subagents === 0
+          ? nothing
+          : html`<dt>Subagents</dt>
+              <dd>${data.subagents}</dd>`
+      }
+      ${
+        data.workers === undefined || data.workers === 0
+          ? nothing
+          : html`<dt>Workers</dt>
+              <dd>${data.workers}</dd>`
+      }
 
       <dt>Session ID</dt>
       <dd>
@@ -417,11 +531,6 @@ export class UpkeepSessionDetails extends LitElement {
     const session = this.#sessionCtx.value ?? null;
     const sessions = (this.#metaCtx.value ?? emptyMeta).sessions;
 
-    const findTitle = (id: string | null) =>
-      id === null
-        ? null
-        : (sessions.find((item) => item.id === id)?.title ?? null);
-
     return html`<gw-sheet
       side="auto"
       wide-side="end"
@@ -433,54 +542,28 @@ export class UpkeepSessionDetails extends LitElement {
       ${
         session === null
           ? html`<p class="muted">No active session yet.</p>`
-          : renderSessionDetailsContent(
-              {
-                id: session.id,
-                title: session.title,
-                state: session.state,
-                stateSince: session.stateSince,
-                archived: session.archived,
-                agent: session.agent,
-                model: session.model,
-                modelName: session.modelName,
-                project: session.project,
-                directory: session.directory,
-                branch: session.branch,
-                messageCount: session.messageCount,
-                costUsd: session.costUsd,
-                createdAt: session.createdAt,
-                updatedAt: session.updatedAt,
-                parentID: session.parentID,
-                parentTitle: findTitle(session.parentID),
-                workerOf: session.workerOf,
-                workerOfTitle: findTitle(session.workerOf),
-                taskId: session.taskId,
-                taskTitle: session.taskTitle,
-                context: session.context,
+          : renderSessionDetailsContent(chatSessionDetails(session, sessions), {
+              onSelectSession: (id) => {
+                this.close();
+                this.dispatchEvent(
+                  new CustomEvent<{ readonly id: string }>("select-session", {
+                    detail: { id },
+                    bubbles: true,
+                    composed: true,
+                  }),
+                );
               },
-              {
-                onSelectSession: (id) => {
-                  this.close();
-                  this.dispatchEvent(
-                    new CustomEvent<{ readonly id: string }>("select-session", {
-                      detail: { id },
-                      bubbles: true,
-                      composed: true,
-                    }),
-                  );
-                },
-                onOpenTask: (taskId) => {
-                  this.close();
-                  this.dispatchEvent(
-                    new CustomEvent<{ readonly id: string }>("open-task", {
-                      detail: { id: taskId },
-                      bubbles: true,
-                      composed: true,
-                    }),
-                  );
-                },
+              onOpenTask: (taskId) => {
+                this.close();
+                this.dispatchEvent(
+                  new CustomEvent<{ readonly id: string }>("open-task", {
+                    detail: { id: taskId },
+                    bubbles: true,
+                    composed: true,
+                  }),
+                );
               },
-            )
+            })
       }
     </gw-sheet>`;
   }
@@ -488,3 +571,205 @@ export class UpkeepSessionDetails extends LitElement {
 
 if (!customElements.get("upkeep-session-details"))
   customElements.define("upkeep-session-details", UpkeepSessionDetails);
+
+/**
+ * The current chat session at a glance, docked at the foot of the side panel
+ * when it has room: title, state, model and variant, agent, project, branch,
+ * path and task. "All details" asks for the full sheet with
+ * `open-session-details`. Reads the same contexts as the sheet, so streamed
+ * tokens never wake it, and renders nothing without a session.
+ */
+export class UpkeepSessionSummary extends LitElement {
+  static override styles = [
+    shared,
+    sessionDetailsStyles,
+    css`
+      :host {
+        display: block;
+        min-inline-size: 0;
+      }
+
+      .block {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-2);
+      }
+
+      .block-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--gw-space-2);
+      }
+
+      .block-head h2 {
+        margin: 0;
+        font-size: var(--gw-font-size-xs);
+        font-weight: var(--gw-font-weight-strong);
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        color: var(--gw-color-text-secondary);
+      }
+
+      .summary-title {
+        margin: 0;
+        font-size: var(--gw-font-size-s);
+        font-weight: var(--gw-font-weight-strong);
+        color: var(--gw-color-text-strong);
+        line-height: 1.3;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+
+      .session-meta-list {
+        grid-template-columns: minmax(4.5rem, auto) minmax(0, 1fr);
+        gap: var(--gw-space-1) var(--gw-space-3);
+      }
+
+      .session-meta-list dd {
+        flex-wrap: nowrap;
+        font-size: var(--gw-font-size-s);
+      }
+
+      .clip {
+        min-inline-size: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    `,
+  ];
+
+  #sessionCtx = new ContextConsumer(this, {
+    context: sessionMetaContext,
+    subscribe: true,
+  });
+
+  #metaCtx = new ContextConsumer(this, {
+    context: chatMetaContext,
+    subscribe: true,
+  });
+
+  #emit(type: string, detail?: { readonly id: string }) {
+    this.dispatchEvent(
+      new CustomEvent(type, { detail, bubbles: true, composed: true }),
+    );
+  }
+
+  override render() {
+    const session = this.#sessionCtx.value ?? null;
+
+    if (session === null) return nothing;
+
+    const data = chatSessionDetails(
+      session,
+      (this.#metaCtx.value ?? emptyMeta).sessions,
+    );
+
+    const model = data.modelName ?? data.model?.id ?? null;
+    const variant = data.model?.variant?.trim() ?? "";
+    const taskId = data.taskId;
+
+    return html`<section class="block" aria-label="Current session">
+      <div class="block-head">
+        <h2>Session</h2>
+        <gw-button
+          class="all-details"
+          size="xs"
+          appearance="plain"
+          variant="neutral"
+          title="Context use, cost, times, session ID and the rest"
+          @click=${() => this.#emit("open-session-details")}
+          >All details</gw-button
+        >
+      </div>
+      <p class="summary-title" title=${data.title}>${data.title}</p>
+      <dl class="session-meta-list">
+        <dt>State</dt>
+        <dd>
+          <gw-badge size="small" tone=${sessionStateTone(data.state)}
+            >${sessionStateLabel(data.state)}</gw-badge
+          >
+        </dd>
+        <dt>Model</dt>
+        <dd>
+          ${
+            model === null || model === ""
+              ? html`<span class="muted">Default</span>`
+              : html`<span class="clip" title=${model}>${model}</span>`
+          }
+        </dd>
+        ${
+          variant === ""
+            ? nothing
+            : html`<dt>Variant</dt>
+                <dd>${variant}</dd>`
+        }
+        ${
+          data.agent === null || data.agent === ""
+            ? nothing
+            : html`<dt>Agent</dt>
+                <dd>${data.agent}</dd>`
+        }
+        ${
+          data.project === null && data.branch === null
+            ? nothing
+            : html`<dt>Project</dt>
+                <dd>
+                  <span class="clip"
+                    >${data.project ?? html`<span class="muted">General</span>`}</span
+                  >
+                  ${
+                    data.branch === null
+                      ? nothing
+                      : html`<gw-chip
+                          class="clip"
+                          size="xs"
+                          tone="neutral"
+                          title=${data.branch}
+                          >${data.branch}</gw-chip
+                        >`
+                  }
+                </dd>`
+        }
+        ${
+          data.directory === null || data.directory === ""
+            ? nothing
+            : html`<dt>Path</dt>
+                <dd>
+                  <span class="session-meta-mono clip" title=${data.directory}
+                    >${shortDirectory(data.directory)}</span
+                  >
+                </dd>`
+        }
+        ${
+          taskId === null
+            ? nothing
+            : html`<dt>Task</dt>
+                <dd>
+                  <button
+                    type="button"
+                    class="session-meta-link clip"
+                    title=${data.taskTitle ?? taskId}
+                    @click=${() => this.#emit("open-task", { id: taskId })}
+                  >
+                    ${data.taskTitle ?? taskId}
+                  </button>
+                </dd>`
+        }
+      </dl>
+    </section>`;
+  }
+}
+
+if (!customElements.get("upkeep-session-summary"))
+  customElements.define("upkeep-session-summary", UpkeepSessionSummary);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "upkeep-session-details": UpkeepSessionDetails;
+    "upkeep-session-summary": UpkeepSessionSummary;
+  }
+}

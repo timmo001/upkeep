@@ -16,6 +16,10 @@
  *   spinner, manual toggles winning, and folding again once it completes.
  * - The rail's Upkeep status block listing every row, Shepherd at 0 included,
  *   while another row has a count.
+ * - The current session's details docked at the foot of the wide rail and
+ *   following the session, with "Session details" out of the session menu,
+ *   and back in the menu with no block on a narrow viewport; "All details"
+ *   and the menu item both opening the full sheet.
  */
 import {
   assert,
@@ -43,7 +47,13 @@ type UiAction =
   | { kind: "closeLinkTab"; label: string }
   | { kind: "toggleToolGroup" }
   | { kind: "toggleToolRow" }
+  | { kind: "resize"; narrow: boolean }
+  | { kind: "openAllDetails" }
+  | { kind: "pickMenuDetails" }
   | { kind: "closeSheet" };
+
+const wideViewport = { width: 1280, height: 800 };
+const narrowViewport = { width: 800, height: 800 };
 
 type Action =
   | { readonly ui: UiAction }
@@ -92,11 +102,20 @@ const SnapSchema = Schema.Struct({
   statusRows: Schema.Array(
     Schema.Struct({ label: Schema.String, text: Schema.String }),
   ),
+  headerTitle: Schema.String,
+  railSessionTitle: Schema.NullOr(Schema.String),
+  menuItems: Schema.Array(Schema.Struct({ label: Schema.String })),
+  detailsSheetOpen: Schema.Boolean,
+  detailsSheetHeading: Schema.NullOr(Schema.String),
 });
 
 type Snap = typeof SnapSchema.Type;
 
 const decodeSnap = Schema.decodeUnknownSync(SnapSchema);
+
+/** The session actions menu offers "Session details". */
+const hasDetailsItem = (snap: Snap) =>
+  snap.menuItems.some((item) => item.label === "Session details");
 
 interface Ref {
   readonly startedSse: ReadonlyArray<string>;
@@ -111,6 +130,10 @@ interface Ref {
   readonly groupPin: boolean | null;
   readonly rowPin: boolean | null;
   readonly toolPinsStale: boolean;
+  /** The viewport is narrow, so the side panel is a drawer. */
+  readonly narrow: boolean;
+  /** "All details" or the menu's "Session details" opened the sheet. */
+  readonly detailsOpened: boolean;
 }
 
 const emptyContext: Api.SessionContext = {
@@ -525,7 +548,7 @@ const ui = browser<void, UiAction, Snap>({
   dir: new URL("../dist/", import.meta.url),
   spa: true,
   failOnPageError: false,
-  viewport: { width: 1280, height: 800 },
+  viewport: wideViewport,
   initScript: (ctx) =>
     `const errors = [];
      const recordError = (msg) => {
@@ -654,6 +677,35 @@ const ui = browser<void, UiAction, Snap>({
 
       case "toggleToolRow":
         await page.locator("button.tool-row").first().dispatchEvent("click");
+
+        return;
+
+      case "resize":
+        await page.setViewportSize(
+          action.narrow ? narrowViewport : wideViewport,
+        );
+
+        return;
+
+      case "openAllDetails":
+        await page
+          .locator("upkeep-session-summary gw-button.all-details")
+          .dispatchEvent("click");
+
+        return;
+
+      case "pickMenuDetails":
+        await page
+          .locator('gw-menu-button[label="Session actions"]')
+          .evaluate((element) =>
+            element.dispatchEvent(
+              new CustomEvent("select", {
+                detail: { value: "details" },
+                bubbles: true,
+                composed: true,
+              }),
+            ),
+          );
 
         return;
 
@@ -838,7 +890,37 @@ const ui = browser<void, UiAction, Snap>({
               text: deepText(row).replaceAll(/\s+/g, " ").trim(),
             }));
 
+      const railSessionHost = deepQuery("upkeep-session-summary");
+
+      const railSessionEl =
+        railSessionHost === null
+          ? null
+          : deepQuery(".summary-title", railSessionHost);
+      const sessionMenu = deepQuery('gw-menu-button[label="Session actions"]');
+
+      const menuItems: ReadonlyArray<{ readonly label: string }> =
+        sessionMenu !== null &&
+        "items" in sessionMenu &&
+        Array.isArray(sessionMenu.items)
+          ? sessionMenu.items
+          : [];
+
+      const detailsHost = deepQuery("upkeep-session-details");
+
+      const detailsSheet =
+        detailsHost === null ? null : deepQuery("gw-sheet", detailsHost);
+
       return {
+        headerTitle: (
+          deepQuery(".session-switcher-title")?.textContent ?? ""
+        ).trim(),
+        railSessionTitle:
+          railSessionEl === null
+            ? null
+            : (railSessionEl.textContent ?? "").trim(),
+        menuItems,
+        detailsSheetOpen: isOpen(detailsSheet),
+        detailsSheetHeading: detailsSheet?.getAttribute("heading") ?? null,
         statusRows,
         metaGap,
         toolGroupPresent: toolGroup !== null,
@@ -890,6 +972,8 @@ export default test<Action, Ref, { ui: typeof ui }>({
     groupPin: null,
     rowPin: null,
     toolPinsStale: false,
+    narrow: false,
+    detailsOpened: false,
   }),
   choices(w): Choice<Action>[] {
     const snap = decodeSnap(w.snapshots.ui);
@@ -969,7 +1053,9 @@ export default test<Action, Ref, { ui: typeof ui }>({
     }
 
     // 5. User actions on the dashboard
-    if (snap.taskSheetOpen) {
+    if (snap.detailsSheetOpen) {
+      out.push(choice<Action>({ ui: { kind: "closeSheet" } }));
+    } else if (snap.taskSheetOpen) {
       if (snap.workerOpenButtonVisible) {
         out.push(choice<Action>({ ui: { kind: "openWorkerFromTask" } }, 3));
       } else if (snap.taskFoldVisible) {
@@ -1033,6 +1119,18 @@ export default test<Action, Ref, { ui: typeof ui }>({
       if (snap.toolRowPresent) {
         out.push(choice<Action>({ ui: { kind: "toggleToolRow" } }, 2));
       }
+
+      out.push(
+        choice<Action>({ ui: { kind: "resize", narrow: !w.state.narrow } }, 2),
+      );
+
+      if (snap.railSessionTitle !== null) {
+        out.push(choice<Action>({ ui: { kind: "openAllDetails" } }, 2));
+      }
+
+      if (hasDetailsItem(snap)) {
+        out.push(choice<Action>({ ui: { kind: "pickMenuDetails" } }, 2));
+      }
     }
 
     return out;
@@ -1081,11 +1179,19 @@ export default test<Action, Ref, { ui: typeof ui }>({
         };
       } else if (uiAction.kind === "pickInboxChoice") {
         w.state = { ...w.state, pickedInboxChoice: uiAction.label };
+      } else if (uiAction.kind === "resize") {
+        w.state = { ...w.state, narrow: uiAction.narrow };
+      } else if (
+        uiAction.kind === "openAllDetails" ||
+        uiAction.kind === "pickMenuDetails"
+      ) {
+        w.state = { ...w.state, detailsOpened: true };
       } else if (uiAction.kind === "closeSheet") {
         w.state = {
           ...w.state,
           pickedInboxChoice: null,
           inboxRefreshed: false,
+          detailsOpened: false,
         };
       } else if (uiAction.kind === "openLink") {
         const label =
@@ -1171,6 +1277,31 @@ export default test<Action, Ref, { ui: typeof ui }>({
         snap.statusRows.find((row) => row.label === "Shepherd")?.text,
         "rail-status-shepherd-at-zero",
       ).toEqual("Shepherd 0");
+    }
+
+    // 0b. Session details live in one place: docked in the wide rail for the
+    // session open in the chat (the 800px-tall viewport has room), with no
+    // "Session details" menu item; on a narrow viewport there's no block and
+    // the menu item is back
+    if (snap.composerVisible && snap.menuItems.length > 0) {
+      expect(
+        snap.railSessionTitle,
+        w.state.narrow
+          ? "no-session-block-when-narrow"
+          : "session-block-follows-current-session",
+      ).toEqual(w.state.narrow ? null : snap.headerTitle);
+      expect(
+        hasDetailsItem(snap),
+        "session-details-menu-item-only-without-block",
+      ).toEqual(snap.railSessionTitle === null);
+    }
+
+    // 0c. "All details" and the menu item open the full sheet for that session
+    if (w.state.detailsOpened) {
+      expect(snap.detailsSheetOpen, "details-sheet-opens").toEqual(true);
+      expect(snap.detailsSheetHeading, "details-sheet-for-session").toEqual(
+        snap.headerTitle,
+      );
     }
 
     // 1. Streaming deltas, part end and turn end never trigger a full GET /api/chat reload

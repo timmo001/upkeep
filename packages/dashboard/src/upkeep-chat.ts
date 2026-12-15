@@ -281,6 +281,9 @@ const sessionKey = "upkeep.chat.session";
 
 const railKey = "upkeep.chat.railCollapsed";
 
+/** The rail height the session block needs beside Status, Tasks and Inbox. */
+const railRoomRem = 36;
+
 /** A user message queued locally while waiting for server confirmation. */
 interface PendingMessage {
   readonly text: string;
@@ -1228,17 +1231,35 @@ export class UpkeepChat extends LitElement {
         }
 
         .shell.rail-open .rail-column {
-          display: block;
+          display: flex;
+          flex-direction: column;
           min-block-size: 0;
-          overflow-y: auto;
-          overscroll-behavior: contain;
-          padding: var(--gw-space-4);
+          overflow: hidden;
           border-inline-start: var(--gw-border-width) solid
             var(--gw-color-border-quiet);
           background: var(
             --gw-color-surface-lower,
             var(--gw-color-surface-default)
           );
+        }
+
+        .rail-scroll {
+          flex: 1 1 auto;
+          min-block-size: 0;
+          overflow-y: auto;
+          overscroll-behavior: contain;
+          padding: var(--gw-space-4);
+        }
+
+        /* The current session, docked under the rail's blocks while it has room */
+        .rail-session {
+          flex: none;
+          max-block-size: 50%;
+          overflow-y: auto;
+          overscroll-behavior: contain;
+          padding: var(--gw-space-3) var(--gw-space-4) var(--gw-space-4);
+          border-block-start: var(--gw-border-width) solid
+            var(--gw-color-border-quiet);
         }
       }
 
@@ -2412,6 +2433,48 @@ export class UpkeepChat extends LitElement {
 
   #isWide = this.#wideQuery.matches;
 
+  /**
+   * Whether the shown rail is tall enough to dock the current session under
+   * its blocks, measured live on the rail column (zero while it's hidden).
+   */
+  #railRoom = false;
+
+  readonly #railSize = new ResizeObserver((entries) => {
+    const height = entries.at(-1)?.contentRect.height ?? 0;
+
+    const rem = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
+    );
+
+    const room = height >= railRoomRem * (Number.isFinite(rem) ? rem : 16);
+
+    if (room !== this.#railRoom) {
+      this.#railRoom = room;
+      this.requestUpdate();
+    }
+  });
+
+  #railColumn: Element | undefined;
+
+  readonly #bindRailColumn = (element: Element | undefined) => {
+    if (element === this.#railColumn) return;
+
+    this.#railSize.disconnect();
+    this.#railColumn = element;
+
+    if (element !== undefined) this.#railSize.observe(element);
+  };
+
+  /** The session block shows in the rail: wide, rail open, room, and a session. */
+  get #sessionInRail() {
+    return (
+      this.#isWide &&
+      !this.#railCollapsed &&
+      this.#railRoom &&
+      this.#meta.value.session !== null
+    );
+  }
+
   /** Pending user message while waiting for server confirmation. */
   #pending: PendingMessage | null = null;
 
@@ -2681,6 +2744,8 @@ export class UpkeepChat extends LitElement {
     this.#stopLinks?.();
     this.#grown.disconnect();
     this.#observed = undefined;
+    this.#railSize.disconnect();
+    this.#railColumn = undefined;
     this.#unsubscribeLive?.();
     this.#unsubscribeLive = undefined;
     this.#liveAtom = undefined;
@@ -4123,16 +4188,22 @@ export class UpkeepChat extends LitElement {
     </div>`;
   }
 
+  /** Session actions; "Session details" only while the rail isn't showing them. */
   #sessionMenuItems(
     session: NonNullable<Api.Chat["session"]>,
+    detailsInRail: boolean,
   ): ReadonlyArray<MenuItem> {
     return [
-      {
-        value: "details",
-        label: "Session details",
-        description: "Context use, model, branch, cost and session ID",
-        icon: phCpu,
-      },
+      ...(detailsInRail
+        ? []
+        : [
+            {
+              value: "details",
+              label: "Session details",
+              description: "Context use, model, branch, cost and session ID",
+              icon: phCpu,
+            },
+          ]),
       {
         value: "rename",
         label: "Rename session",
@@ -4524,6 +4595,7 @@ export class UpkeepChat extends LitElement {
     readonly unavailable: string | null;
   }) {
     const session = this.#meta.value.session;
+    const sessionInRail = this.#sessionInRail;
     const sendFailed = this.#sending.value;
     const drawerCount = this.#drawerBadgeCount();
 
@@ -4696,7 +4768,7 @@ export class UpkeepChat extends LitElement {
                       heading="Session"
                       icon=${phDotsThreeVertical}
                       title="Rename, open in OpenCode or archive this session"
-                      .items=${this.#sessionMenuItems(session)}
+                      .items=${this.#sessionMenuItems(session, sessionInRail)}
                       @select=${(event: Event) => {
                         const action = chosen(event);
 
@@ -4801,10 +4873,25 @@ export class UpkeepChat extends LitElement {
           </div>
         </section>
 
-        <aside class="rail-column" aria-label="Upkeep, tasks and Inbox">
+        <aside
+          class="rail-column"
+          aria-label="Upkeep, tasks and Inbox"
+          ${ref(this.#bindRailColumn)}
+        >
           ${
             this.#isWide && !this.#railCollapsed
-              ? html`<upkeep-rail></upkeep-rail>`
+              ? html`<div class="rail-scroll">
+                    <upkeep-rail></upkeep-rail>
+                  </div>
+                  ${
+                    sessionInRail
+                      ? html`<upkeep-session-summary
+                          class="rail-session"
+                          @open-session-details=${() =>
+                            this.#sessionDetails?.show()}
+                        ></upkeep-session-summary>`
+                      : nothing
+                  }`
               : nothing
           }
         </aside>

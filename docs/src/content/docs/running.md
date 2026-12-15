@@ -1251,6 +1251,14 @@ archived and former sessions so any past session can be read and continued.
 **New** starts a new self-contained project session or coordinator session with
 a standard title, and the rename button renames the active session.
 
+When the side panel is open and tall enough, the open session sits at its
+foot: its title, state, model and variant, agent, project and branch, folder
+and linked task. **All details** there, or the context chip in the header,
+opens the full details sheet, which adds context use, cost, message count,
+times, provider, parent or coordinator, subagents, workers and the session ID.
+When the panel is hidden, a drawer, or too short, the session menu's **Session
+details** opens the same sheet instead.
+
 Assistant turns stream live with collapsible reasoning rows and grouped tool
 calls (expandable to each tool's input, output and errors). The composer
 supports pasting, dropping and picking images and files up to 20 MB, switching
