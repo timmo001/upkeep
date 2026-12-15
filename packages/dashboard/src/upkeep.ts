@@ -54,6 +54,12 @@ export const token = Atom.kvs({
   defaultValue: () => "",
 });
 
+const apiBaseOverride = (): string | undefined => {
+  const value = sessionStorage.getItem("upkeep-api-base");
+
+  return value !== null && value !== "" ? value : undefined;
+};
+
 export class UpkeepApi extends AtomHttpApi.Service<UpkeepApi>()(
   "@upkeep/dashboard/UpkeepApi",
   {
@@ -72,7 +78,10 @@ export class UpkeepApi extends AtomHttpApi.Service<UpkeepApi>()(
         HttpApiMiddleware.layerClient(Api.WorkerAuthorization, bearer),
       );
     },
-    baseUrl: new URL(".", document.baseURI).href.replace(/\/$/, ""),
+    baseUrl: (apiBaseOverride() ?? new URL(".", document.baseURI).href).replace(
+      /\/$/,
+      "",
+    ),
     // Covers the server restarting, so a poll doesn't show an error.
     transformClient: (http) =>
       HttpClient.retryTransient(versioned(http), {

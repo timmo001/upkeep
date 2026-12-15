@@ -269,16 +269,20 @@ Desktop as Omarchy with the theme's name. It's never the default; while it's
 picked, the dashboard follows each switch on the desktop. The server keeps the
 latest one sent, at `GET /api/theme`. A worker without Omarchy sends nothing.
 
-### Real-world tests
+### Tear tests
 
-`mise run test:real` runs the end-to-end browser suite in `packages/e2e/` against
-the compiled `dist/upkeep` binary, a throwaway SQLite database and data
-directories, a sandboxed `opencode2 serve` backed by a local stub model, and a
-throwaway Plannotator Inbox where the Inbox is involved. It drives the dashboard
-in headless Chromium at desktop and phone sizes without touching real sessions,
-tasks, threads or GitHub. It stays local rather than in CI because it needs
-`opencode2`, Chromium and optionally `plannotator`. Any change to what the
-dashboard, server or worker does should add or update a scenario there.
+`mise run test:tear` runs the Tear model and browser system tests across
+`packages/server` (`Store.tear.ts`, `Heal.tear.ts`, `WaitingHeals.tear.ts`,
+`Tasks.tear.ts`), `packages/worker` (`workers/Watch.tear.ts`,
+`Notify.tear.ts`) and `packages/dashboard` (`ActionTracker.tear.ts` and
+`Dashboard.system.ts`). The dashboard system test drives the built dashboard
+in headless Chromium through `@anomaly/tear-browser` with Tear's deterministic
+clock and in-band stand-in API/SSE service, so failures shrink to minimal
+steps and replay from a `tpbt1_` token. Stateless invariants use Tear property
+tests (`@anomaly/tear/pbt/bun`) inside `mise run test`. `test:tear` stays
+local rather than in CI because it is slower and needs Chromium for the
+browser host. Any change to what the dashboard, server or worker does should
+add or update a Tear model or property test.
 
 ## Tokens
 

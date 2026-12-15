@@ -160,15 +160,9 @@ depends = ["install"]
 run = "bun run --filter './packages/*' test"
 
 [tasks."test:tear"]
-description = "Run the Tear models of the run lifecycle and action tracker; slower than test, so not in CI"
+description = "Run the Tear models across server, worker and dashboard; slower than test, so not in CI"
 depends = ["install"]
 run = "bun run --filter './packages/*' test:tear"
-
-[tasks."test:real"]
-description = "Run real-world browser tests against the built server, sandboxed OpenCode and throwaway Inbox"
-depends = ["build"]
-dir = "packages/e2e"
-run = "bun run test:real"
 
 [tasks.lint]
 description = "Lint every package with the shared Oxlint rules"

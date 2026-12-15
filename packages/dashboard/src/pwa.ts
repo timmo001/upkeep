@@ -12,7 +12,8 @@ import { prefillFromShare } from "./capture.ts";
 import { captureHref, captureSheetRequest, navigate } from "./upkeep.ts";
 
 export const pwa = connectPwa(config, {
-  embedded: underIngress(),
+  embedded:
+    underIngress() || sessionStorage.getItem("upkeep-api-base") !== null,
   onShare: (share) => {
     const prefill = prefillFromShare(share);
 

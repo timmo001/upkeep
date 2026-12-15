@@ -1,0 +1,999 @@
+/**
+ * A Tear browser system test of the built Upkeep dashboard (`<upkeep-app>`) in
+ * headless Chromium under `@anomaly/tear-browser`, with Tear's `api` stand-in
+ * service answering HTTP and SSE endpoints deterministically in band.
+ *
+ * Covers:
+ * - Streaming chat deltas and local part promotion without triggering full
+ *   `GET /api/chat` reloads or dropping earlier turns.
+ * - Opening a coordinator task sheet, jumping into its linked worker in chat,
+ *   and switching sessions through the Sessions & subagents tree (with workers
+ *   nested under their coordinator).
+ * - Opening a Plannotator Inbox thread sheet, picking an answer choice, and
+ *   preserving the unsent draft pick across live `InboxChange` SSE refreshes.
+ * - Opening, deduplicating and closing in-app link tabs.
+ */
+import {
+  assert,
+  choice,
+  expect,
+  reply,
+  test,
+  type Choice,
+  type OpenCall,
+  type ReplyPart,
+} from "@anomaly/tear/mbt";
+import { browser } from "@anomaly/tear-browser";
+import { Api, type Domain } from "@upkeep/api";
+import { Schema } from "effect";
+
+type UiAction =
+  | { kind: "openTask" }
+  | { kind: "expandTaskWorkers" }
+  | { kind: "openWorkerFromTask" }
+  | { kind: "openSwitcher" }
+  | { kind: "pickSession"; session: "ses_coord" | "ses_worker" }
+  | { kind: "openInboxThread" }
+  | { kind: "pickInboxChoice"; label: "Local" | "Server" }
+  | { kind: "openLink"; id: "link-issue" | "link-pr" }
+  | { kind: "closeLinkTab"; label: string }
+  | { kind: "closeSheet" };
+
+type Action =
+  | { readonly ui: UiAction }
+  | { readonly api: { readonly call: string; readonly part: ReplyPart } };
+
+const apiAction = (call: string, part: ReplyPart): Action => ({
+  api: { call, part },
+});
+
+interface SessionTreeNode {
+  readonly value: string;
+  readonly children?: ReadonlyArray<SessionTreeNode>;
+}
+
+const SessionTreeNodeSchema: Schema.Codec<SessionTreeNode> = Schema.Struct({
+  value: Schema.String,
+  children: Schema.optionalKey(
+    Schema.Array(Schema.suspend(() => SessionTreeNodeSchema)),
+  ),
+});
+
+const SnapSchema = Schema.Struct({
+  pageErrors: Schema.Array(Schema.String),
+  composerVisible: Schema.Boolean,
+  switcherText: Schema.String,
+  switcherOpen: Schema.Boolean,
+  sessionTree: Schema.Array(SessionTreeNodeSchema),
+  assistantTexts: Schema.Array(Schema.String),
+  taskLinkVisible: Schema.Boolean,
+  taskSheetOpen: Schema.Boolean,
+  taskFoldVisible: Schema.Boolean,
+  workerOpenButtonVisible: Schema.Boolean,
+  inboxThreadLinkVisible: Schema.Boolean,
+  inboxSheetOpen: Schema.Boolean,
+  inboxCheckedChoice: Schema.NullOr(Schema.String),
+  linkTabs: Schema.Array(Schema.String),
+});
+
+type Snap = typeof SnapSchema.Type;
+
+const decodeSnap = Schema.decodeUnknownSync(SnapSchema);
+
+interface Ref {
+  readonly startedSse: ReadonlyArray<string>;
+  readonly chatGetCount: number;
+  readonly chatGetCountAtStreamStart: number | null;
+  readonly streamStep: number;
+  readonly streamPromoted: boolean;
+  readonly activeSession: "ses_coord" | "ses_worker";
+  readonly pickedInboxChoice: string | null;
+  readonly openLinks: ReadonlyArray<string>;
+  readonly inboxRefreshed: boolean;
+}
+
+const coordSummary: Api.ChatSessionSummary = {
+  id: "ses_coord",
+  parentID: null,
+  workerOf: null,
+  taskTitle: null,
+  title: "Coordinator: auth",
+  agent: "coordinator",
+  directory: "/repo",
+  projectID: "proj_1",
+  project: "upkeep",
+  working: false,
+  archived: false,
+  isCoordinator: true,
+  updatedAt: 3000,
+};
+
+const workerSummary: Api.ChatSessionSummary = {
+  id: "ses_worker",
+  parentID: null,
+  workerOf: "ses_coord",
+  taskTitle: "Fix login flow",
+  title: "Worker: fix auth",
+  agent: "general",
+  directory: "/repo/worktree",
+  projectID: "proj_1",
+  project: "upkeep",
+  working: false,
+  archived: false,
+  isCoordinator: false,
+  updatedAt: 2000,
+};
+
+const taskFixture: Domain.Task = {
+  id: "01TASK00000000000000000001",
+  title: "Fix login flow",
+  state: "working",
+  summary: "Investigating auth regression",
+  links: [
+    { kind: "session", ref: "ses_coord", machine: null, at: 1000 },
+    { kind: "session", ref: "ses_worker", machine: null, at: 1500 },
+  ],
+  createdAt: 1000,
+  updatedAt: 2000,
+  endedAt: null,
+};
+
+const taskSessionsFixture: ReadonlyArray<Api.TaskSession> = [
+  {
+    id: "ses_coord",
+    title: "Coordinator: auth",
+    agent: "coordinator",
+    model: null,
+    parentID: null,
+    state: "idle",
+    startedAt: 1000,
+    endedAt: null,
+    updatedAt: 3000,
+  },
+  {
+    id: "ses_worker",
+    title: "Worker: fix auth",
+    agent: "general",
+    model: null,
+    parentID: null,
+    state: "running",
+    startedAt: 1500,
+    endedAt: null,
+    updatedAt: 2000,
+  },
+];
+
+const pairingFixture: Api.InboxPairing = {
+  id: "ibx_1",
+  name: "station",
+  door: null,
+  local: true,
+  device: "dev_1",
+  createdAt: 1000,
+  state: "online",
+  window: null,
+};
+
+const inboxThreadsFixture: Api.InboxThreads = {
+  sections: [
+    {
+      id: "waiting",
+      label: "Waiting on you",
+      threads: [
+        {
+          id: "msg_01",
+          subject: "Sync conflict",
+          project: "upkeep",
+          section: "waiting",
+          unread: true,
+          waitingOnYou: true,
+          preview: "Where should the losing edit go?",
+          lastAt: 2000,
+        },
+      ],
+    },
+  ],
+};
+
+const inboxThreadDetailFixture = {
+  row: { unread: true, waiting_on_person: true, section: "waiting" },
+  thread: {
+    thread_id: "msg_01",
+    subject: "Sync conflict",
+    thread_name: "Sync conflict",
+    project: { id: "proj_1", name: "upkeep" },
+    messages: [
+      {
+        id: "msg_01",
+        thread_id: "msg_01",
+        author: { kind: "agent", name: "opencode" },
+        subject: "Sync conflict",
+        body: "Pick where losing edits should go.",
+        created_at: "2026-12-14T10:00:00Z",
+        seq: 1,
+        questions: [
+          {
+            key: "q-1",
+            kind: "single",
+            prompt: "Where should the losing edit go?",
+            state: "open",
+            revision: 1,
+            message_id: "msg_01",
+            choices: [
+              { label: "Local", description: "Purged after 30 days" },
+              { label: "Server", description: "Needs retention policy" },
+            ],
+          },
+        ],
+      },
+    ],
+  },
+};
+
+const chatFixtureFor = (sessionId: string | null): Api.Chat => {
+  const isWorker = sessionId === "ses_worker";
+  const summary = isWorker ? workerSummary : coordSummary;
+
+  return {
+    session: {
+      id: summary.id,
+      title: summary.title,
+      agent: summary.agent,
+      directory: summary.directory,
+      projectID: summary.projectID,
+      project: summary.project,
+      archived: false,
+      isCoordinator: summary.isCoordinator,
+    },
+    working: false,
+    messages: [
+      {
+        id: isWorker ? "m_w1" : "m_c1",
+        role: "assistant",
+        time: 2000,
+        parts: [
+          {
+            kind: "text",
+            id: isWorker ? "m_w1:0" : "m_c1:0",
+            text: isWorker ? "Worker auth check" : "Coordinator ready",
+          },
+        ],
+      },
+    ],
+    sessions: [coordSummary, workerSummary],
+    projects: [{ id: "proj_1", name: "upkeep", directory: "/repo" }],
+  };
+};
+
+const isSsePath = (pathname: string): boolean =>
+  pathname === "/api/chat/events" ||
+  pathname === "/api/inbox/events" ||
+  pathname === "/api/status/changes";
+
+const answerOneShot = (call: OpenCall): ReplyPart => {
+  const url = new URL(call.path, "http://api.tear.localhost");
+  const { pathname, searchParams } = url;
+
+  if (pathname === "/api/version")
+    return reply.json(200, { version: "0.0.0-tear" });
+
+  if (pathname === "/api/theme") return reply.json(200, { theme: null });
+
+  if (pathname === "/api/status")
+    return reply.json(200, {
+      health: "ok",
+      needs: [],
+      parked: [],
+      workers: 1,
+    });
+
+  if (pathname === "/api/jobs") return reply.json(200, []);
+
+  if (pathname === "/api/jobs/agents") return reply.json(200, []);
+
+  if (pathname === "/api/jobs/here") return reply.json(200, { worker: null });
+
+  if (pathname === "/api/runs") return reply.json(200, []);
+
+  if (pathname === "/api/repos") return reply.json(200, []);
+
+  if (pathname === "/api/attention")
+    return reply.json(200, {
+      items: [],
+      comments: [],
+      rules: [],
+      changes: [],
+      releases: [],
+      since: null,
+      collectedAt: null,
+      refreshAt: null,
+      workTime: true,
+      staleDays: 14,
+    });
+
+  if (pathname === "/api/skills")
+    return reply.json(200, { snapshot: null, changes: [] });
+
+  if (pathname === "/api/proposals") return reply.json(200, []);
+
+  if (pathname === "/api/releases") return reply.json(200, { repos: [] });
+
+  if (pathname === "/api/shepherd")
+    return reply.json(200, { prs: [], repos: [] });
+
+  if (pathname === "/api/tasks") return reply.json(200, [taskFixture]);
+
+  if (pathname === "/api/tasks/sessions")
+    return reply.json(200, taskSessionsFixture);
+
+  if (pathname.startsWith("/api/tasks/")) return reply.json(200, taskFixture);
+
+  if (pathname === "/api/chat" && call.method === "GET")
+    return reply.json(200, chatFixtureFor(searchParams.get("session")));
+
+  if (pathname === "/api/chat/sessions")
+    return reply.json(200, [coordSummary, workerSummary]);
+
+  if (pathname === "/api/chat/models") return reply.json(200, []);
+
+  if (pathname === "/api/chat/messages")
+    return {
+      kind: "respond",
+      text: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    };
+
+  if (pathname === "/api/inbox/pairings")
+    return reply.json(200, [pairingFixture]);
+
+  if (pathname === "/api/inbox/pairings/ibx_1/threads")
+    return reply.json(200, inboxThreadsFixture);
+
+  if (pathname === "/api/inbox/pairings/ibx_1/threads/msg_01")
+    return reply.json(200, inboxThreadDetailFixture);
+
+  if (pathname.startsWith("/api/inbox/")) return reply.json(200, { ok: true });
+
+  if (pathname === "/api/links/framing")
+    return reply.json(200, { frameable: false });
+
+  return reply.json(200, {});
+};
+
+const hasNestedChild = (
+  nodes: ReadonlyArray<SessionTreeNode>,
+  parentId: string,
+  childId: string,
+): boolean => {
+  const find = (
+    items: ReadonlyArray<SessionTreeNode>,
+    id: string,
+  ): SessionTreeNode | undefined => {
+    for (const item of items) {
+      if (item.value === id) return item;
+
+      if (item.children !== undefined) {
+        const nested = find(item.children, id);
+
+        if (nested !== undefined) return nested;
+      }
+    }
+
+    return undefined;
+  };
+
+  const parent = find(nodes, parentId);
+
+  if (parent === undefined || parent.children === undefined) return false;
+
+  return find(parent.children, childId) !== undefined;
+};
+
+const streamEvents: ReadonlyArray<Api.ChatEvent> = [
+  Api.ChatWorking.make({ working: true }),
+  Api.ChatDelta.make({ message: "m_stream", part: 0, text: "Streamed " }),
+  Api.ChatDelta.make({ message: "m_stream", part: 0, text: "reply" }),
+  Api.ChatEnded.make({ message: "m_stream", part: 0 }),
+  Api.ChatWorking.make({ working: false }),
+];
+
+const ui = browser<void, UiAction, Snap>({
+  dir: new URL("../dist/", import.meta.url),
+  spa: true,
+  failOnPageError: false,
+  viewport: { width: 1280, height: 800 },
+  initScript: (ctx) =>
+    `const errors = [];
+     const recordError = (msg) => {
+       errors.push(String(msg));
+       if (document.documentElement) {
+         document.documentElement.dataset["tearPageErrors"] = JSON.stringify(errors);
+       }
+     };
+     window.addEventListener("error", (event) => {
+       if (typeof event.message === "string" && event.message.startsWith("ResizeObserver loop")) {
+         event.stopImmediatePropagation();
+         event.preventDefault();
+         return;
+       }
+       recordError(event.message ?? event.error);
+     }, true);
+     window.addEventListener("unhandledrejection", (event) => {
+       recordError(event.reason);
+     });
+     if (location.protocol === "http:" || location.protocol === "https:") {
+       localStorage.setItem("upkeep-admin-token", JSON.stringify("tear-token"));
+       sessionStorage.setItem("upkeep-api-base", ${JSON.stringify(ctx.urls["api"] ?? "")});
+     }
+     window.addEventListener("DOMContentLoaded", () => {
+       for (const [id, href] of [
+         ["link-issue", "https://github.com/timmo001/upkeep/issues/122"],
+         ["link-pr", "https://github.com/timmo001/upkeep/pull/10"],
+       ]) {
+         const anchor = document.createElement("a");
+         anchor.id = id;
+         anchor.href = href;
+         anchor.target = "_blank";
+         anchor.textContent = id;
+         anchor.style.position = "fixed";
+         anchor.style.insetBlockEnd = "0";
+         anchor.style.insetInlineStart = "0";
+         anchor.style.opacity = "0.01";
+         document.body.append(anchor);
+       }
+     });`,
+  act: async (page, action) => {
+    switch (action.kind) {
+      case "openTask":
+        await page
+          .locator("aside.rail-column li.task-item a")
+          .filter({ hasText: "Fix login flow" })
+          .first()
+          .click({ force: true });
+
+        return;
+
+      case "expandTaskWorkers":
+        await page
+          .locator("gw-sheet.task button.fold-toggle")
+          .first()
+          .click({ force: true });
+
+        return;
+
+      case "openWorkerFromTask":
+        await page
+          .locator("gw-sheet.task li.worker-row")
+          .filter({ hasText: "Worker: fix auth" })
+          .first()
+          .locator('gw-button[label="Open in chat"]')
+          .dispatchEvent("click");
+
+        return;
+
+      case "openSwitcher":
+        await page.locator("button.session-switcher").dispatchEvent("click");
+
+        return;
+
+      case "pickSession": {
+        const label =
+          action.session === "ses_worker"
+            ? "Worker: fix auth"
+            : "Coordinator: auth";
+
+        await page
+          .locator('gw-option-list[label="Sessions and subagents"]')
+          .getByText(label, { exact: true })
+          .first()
+          .dispatchEvent("click");
+
+        return;
+      }
+
+      case "openInboxThread":
+        await page
+          .locator('aside.rail-column section[aria-label="Plannotator Inbox"]')
+          .getByText("Sync conflict", { exact: false })
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
+      case "pickInboxChoice":
+        await page
+          .locator("upkeep-inbox-thread .choice-btn")
+          .filter({ hasText: action.label })
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
+      case "openLink":
+        await page.locator(`a#${action.id}`).dispatchEvent("click");
+
+        return;
+
+      case "closeLinkTab":
+        await page
+          .locator(
+            `gw-sheet.links upkeep-link-tabs gw-button[label="Close ${action.label}"]`,
+          )
+          .dispatchEvent("click");
+
+        return;
+
+      case "closeSheet":
+        await page.keyboard.press("Escape");
+
+        return;
+    }
+  },
+  observe: (page) =>
+    page.evaluate(() => {
+      const deepQueryAll = (
+        root: Document | ShadowRoot | Element,
+        selector: string,
+      ): Array<Element> => {
+        const out: Array<Element> = [];
+
+        if (root instanceof Element && root.shadowRoot !== null) {
+          out.push(...deepQueryAll(root.shadowRoot, selector));
+        }
+
+        out.push(...root.querySelectorAll(selector));
+
+        for (const element of root.querySelectorAll("*")) {
+          if (element.shadowRoot !== null) {
+            out.push(...deepQueryAll(element.shadowRoot, selector));
+          }
+        }
+
+        return out;
+      };
+
+      const deepQuery = (
+        selector: string,
+        root: Document | ShadowRoot | Element = document,
+      ): Element | null => deepQueryAll(root, selector)[0] ?? null;
+
+      const composer = deepQuery('textarea[aria-label="Message the agent"]');
+      const switcher = deepQuery("button.session-switcher");
+
+      const optionList = deepQuery(
+        'gw-option-list[label="Sessions and subagents"]',
+      );
+
+      const sessionTree: ReadonlyArray<SessionTreeNode> =
+        optionList !== null &&
+        "options" in optionList &&
+        Array.isArray(optionList.options)
+          ? optionList.options
+          : [];
+
+      const deepText = (node: Node): string => {
+        if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
+
+        let text = "";
+
+        if (node instanceof Element && node.shadowRoot !== null) {
+          text += deepText(node.shadowRoot);
+        }
+
+        for (const child of node.childNodes) {
+          text += deepText(child);
+        }
+
+        return text;
+      };
+
+      const assistantTexts = deepQueryAll(
+        document,
+        "article.message.assistant",
+      ).map((element) => deepText(element).trim());
+
+      const rail = deepQuery("aside.rail-column");
+
+      const taskLinks =
+        rail === null ? [] : deepQueryAll(rail, "li.task-item a");
+
+      const isOpen = (element: Element | null | undefined): boolean => {
+        if (element === null || element === undefined) return false;
+
+        if ("open" in element && element.open === true) return true;
+
+        if (element.hasAttribute("open")) return true;
+
+        try {
+          if (element.matches(":popover-open")) return true;
+        } catch {
+          // ignore
+        }
+
+        return false;
+      };
+
+      const taskSheet = deepQuery("gw-sheet.task");
+      const taskSheetOpen = isOpen(taskSheet);
+
+      const taskFoldVisible =
+        taskSheet !== null && taskSheetOpen
+          ? deepQueryAll(taskSheet, "button.fold-toggle").length > 0
+          : false;
+
+      const workerOpenBtn =
+        taskSheet !== null && taskSheetOpen
+          ? deepQueryAll(taskSheet, "li.worker-row").some(
+              (row) =>
+                (row.textContent ?? "").includes("Worker: fix auth") &&
+                deepQuery('gw-button[label="Open in chat"]', row) !== null,
+            )
+          : false;
+
+      const inboxSection =
+        rail === null
+          ? null
+          : deepQuery('section[aria-label="Plannotator Inbox"]', rail);
+
+      const inboxThreadLinkVisible =
+        inboxSection !== null &&
+        (inboxSection.textContent ?? "").includes("Sync conflict");
+
+      const inboxThread = deepQuery("upkeep-inbox-thread");
+      const inboxSheet = deepQuery("gw-sheet.thread");
+
+      const inboxSheetOpen =
+        inboxThread !== null && (inboxSheet === null || isOpen(inboxSheet));
+
+      const checkedChoiceEl =
+        inboxThread === null
+          ? null
+          : deepQuery(
+              '.choice-btn[aria-checked="true"] .choice-label',
+              inboxThread,
+            );
+
+      const linkTabsHost = deepQuery("upkeep-link-tabs");
+      const linksSheet = deepQuery("gw-sheet.links");
+
+      const linkTabs =
+        linkTabsHost !== null && (linksSheet === null || isOpen(linksSheet))
+          ? deepQueryAll(linkTabsHost, '[role="tab"]').map((element) =>
+              (element.textContent ?? "").trim(),
+            )
+          : [];
+
+      const popover = optionList?.closest("gw-popover");
+
+      const switcherOpen =
+        optionList !== null &&
+        (popover === null || popover === undefined ? true : isOpen(popover));
+
+      const rawErrors: unknown = JSON.parse(
+        document.documentElement.dataset["tearPageErrors"] ?? "[]",
+      );
+
+      const pageErrors = Array.isArray(rawErrors)
+        ? rawErrors.map((item) => String(item))
+        : [];
+
+      return {
+        pageErrors,
+        composerVisible: composer !== null,
+        switcherText: (switcher?.textContent ?? "").trim(),
+        switcherOpen,
+        sessionTree,
+        assistantTexts,
+        taskLinkVisible: taskLinks.some((element) =>
+          (element.textContent ?? "").includes("Fix login flow"),
+        ),
+        taskSheetOpen,
+        taskFoldVisible,
+        workerOpenButtonVisible: workerOpenBtn,
+        inboxThreadLinkVisible,
+        inboxSheetOpen,
+        inboxCheckedChoice: checkedChoiceEl?.textContent?.trim() ?? null,
+        linkTabs,
+      };
+    }),
+});
+
+export default test<Action, Ref, { ui: typeof ui }>({
+  id: "dashboard-flows",
+  maxSteps: 50,
+  horizonMs: 60,
+  services: ["api"],
+  links: { ui: ["api"] },
+  hosts: { ui },
+  state: (): Ref => ({
+    startedSse: [],
+    chatGetCount: 0,
+    chatGetCountAtStreamStart: null,
+    streamStep: 0,
+    streamPromoted: false,
+    activeSession: "ses_coord",
+    pickedInboxChoice: null,
+    openLinks: [],
+    inboxRefreshed: false,
+  }),
+  choices(w): Choice<Action>[] {
+    const snap = decodeSnap(w.snapshots.ui);
+
+    // 1. Drain unanswered one-shot API requests first so boot & fetches settle
+    const pendingOneShot = w.calls.filter((call) => {
+      const pathname = new URL(call.path, "http://api.tear.localhost").pathname;
+
+      return !isSsePath(pathname);
+    });
+
+    if (pendingOneShot.length > 0) {
+      return pendingOneShot.map((call) =>
+        choice<Action>(apiAction(call.id, answerOneShot(call)), 4),
+      );
+    }
+
+    // 2. Open any unstarted SSE streams with their SSE headers
+    const unstartedSse = w.calls.filter((call) => {
+      const pathname = new URL(call.path, "http://api.tear.localhost").pathname;
+
+      return isSsePath(pathname) && !w.state.startedSse.includes(call.id);
+    });
+
+    if (unstartedSse.length > 0) {
+      return unstartedSse.map((call) =>
+        choice<Action>(apiAction(call.id, reply.sseHead()), 4),
+      );
+    }
+
+    const out: Array<Choice<Action>> = [];
+
+    // 3. Stream chat deltas on the open /api/chat/events SSE connection
+    const chatSse = w.calls.find((call) => {
+      const pathname = new URL(call.path, "http://api.tear.localhost").pathname;
+
+      return (
+        pathname === "/api/chat/events" && w.state.startedSse.includes(call.id)
+      );
+    });
+
+    if (
+      chatSse !== undefined &&
+      w.state.activeSession === "ses_coord" &&
+      w.state.streamStep < streamEvents.length
+    ) {
+      const event = streamEvents[w.state.streamStep];
+
+      if (event !== undefined) {
+        out.push(
+          choice<Action>(apiAction(chatSse.id, reply.sseJson(event)), 3),
+        );
+      }
+    }
+
+    // 4. Push live InboxChange SSE refresh while an Inbox draft pick is held
+    const inboxSse = w.calls.find((call) => {
+      const pathname = new URL(call.path, "http://api.tear.localhost").pathname;
+
+      return (
+        pathname === "/api/inbox/events" && w.state.startedSse.includes(call.id)
+      );
+    });
+
+    if (
+      inboxSse !== undefined &&
+      snap.inboxSheetOpen &&
+      w.state.pickedInboxChoice !== null &&
+      !w.state.inboxRefreshed
+    ) {
+      out.push(
+        choice<Action>(
+          apiAction(inboxSse.id, reply.sseJson({ pairing: "ibx_1" })),
+          3,
+        ),
+      );
+    }
+
+    // 5. User actions on the dashboard
+    if (snap.taskSheetOpen) {
+      if (snap.workerOpenButtonVisible) {
+        out.push(choice<Action>({ ui: { kind: "openWorkerFromTask" } }, 3));
+      } else if (snap.taskFoldVisible) {
+        out.push(choice<Action>({ ui: { kind: "expandTaskWorkers" } }, 3));
+      }
+
+      out.push(choice<Action>({ ui: { kind: "closeSheet" } }));
+    } else if (snap.inboxSheetOpen) {
+      if (w.state.pickedInboxChoice === null) {
+        out.push(
+          choice<Action>(
+            { ui: { kind: "pickInboxChoice", label: "Local" } },
+            3,
+          ),
+        );
+      }
+
+      out.push(choice<Action>({ ui: { kind: "closeSheet" } }));
+    } else if (snap.linkTabs.length > 0) {
+      if (!w.state.openLinks.includes("timmo001/upkeep#10")) {
+        out.push(
+          choice<Action>({ ui: { kind: "openLink", id: "link-pr" } }, 2),
+        );
+      }
+
+      for (const tab of snap.linkTabs) {
+        out.push(
+          choice<Action>({ ui: { kind: "closeLinkTab", label: tab } }, 2),
+        );
+      }
+    } else if (snap.switcherOpen) {
+      out.push(
+        choice<Action>(
+          { ui: { kind: "pickSession", session: "ses_coord" } },
+          2,
+        ),
+        choice<Action>(
+          { ui: { kind: "pickSession", session: "ses_worker" } },
+          2,
+        ),
+      );
+    } else if (snap.composerVisible) {
+      if (snap.taskLinkVisible) {
+        out.push(choice<Action>({ ui: { kind: "openTask" } }, 2));
+      }
+
+      out.push(choice<Action>({ ui: { kind: "openSwitcher" } }, 2));
+
+      if (snap.inboxThreadLinkVisible) {
+        out.push(choice<Action>({ ui: { kind: "openInboxThread" } }, 2));
+      }
+
+      out.push(
+        choice<Action>({ ui: { kind: "openLink", id: "link-issue" } }, 2),
+      );
+    }
+
+    return out;
+  },
+  act(w, action) {
+    if ("ui" in action) {
+      const uiAction = action.ui;
+
+      if (uiAction.kind === "openWorkerFromTask") {
+        w.state = {
+          ...w.state,
+          activeSession: "ses_worker",
+          streamStep: 0,
+          streamPromoted: false,
+          chatGetCountAtStreamStart: null,
+        };
+      } else if (uiAction.kind === "pickSession") {
+        w.state = {
+          ...w.state,
+          activeSession: uiAction.session,
+          streamStep: 0,
+          streamPromoted: false,
+          chatGetCountAtStreamStart: null,
+        };
+      } else if (uiAction.kind === "pickInboxChoice") {
+        w.state = { ...w.state, pickedInboxChoice: uiAction.label };
+      } else if (uiAction.kind === "closeSheet") {
+        w.state = {
+          ...w.state,
+          pickedInboxChoice: null,
+          inboxRefreshed: false,
+        };
+      } else if (uiAction.kind === "openLink") {
+        const label =
+          uiAction.id === "link-issue"
+            ? "timmo001/upkeep#122"
+            : "timmo001/upkeep#10";
+
+        if (!w.state.openLinks.includes(label)) {
+          w.state = { ...w.state, openLinks: [...w.state.openLinks, label] };
+        }
+      } else if (uiAction.kind === "closeLinkTab") {
+        w.state = {
+          ...w.state,
+          openLinks: w.state.openLinks.filter(
+            (item) => item !== uiAction.label,
+          ),
+        };
+      }
+
+      w.hosts["ui"]?.send(uiAction);
+
+      return;
+    }
+
+    const entry = action.api;
+    const call = w.calls.find((item) => item.id === entry.call);
+
+    const pathname =
+      call === undefined
+        ? ""
+        : new URL(call.path, "http://api.tear.localhost").pathname;
+
+    const wasStarted = w.state.startedSse.includes(entry.call);
+
+    if (isSsePath(pathname) && !wasStarted) {
+      w.state = {
+        ...w.state,
+        startedSse: [...w.state.startedSse, entry.call],
+      };
+    } else if (pathname === "/api/chat" && call?.method === "GET") {
+      w.state = { ...w.state, chatGetCount: w.state.chatGetCount + 1 };
+    } else if (pathname === "/api/chat/events" && wasStarted) {
+      const nextStep = w.state.streamStep + 1;
+
+      w.state = {
+        ...w.state,
+        streamStep: nextStep,
+        chatGetCountAtStreamStart:
+          w.state.streamStep === 0
+            ? w.state.chatGetCount
+            : w.state.chatGetCountAtStreamStart,
+        streamPromoted: nextStep >= streamEvents.length,
+      };
+    } else if (pathname === "/api/inbox/events" && wasStarted) {
+      w.state = { ...w.state, inboxRefreshed: true };
+    }
+
+    w.services["api"]?.reply(entry.call, entry.part);
+  },
+  check(w) {
+    const snap = decodeSnap(w.snapshots.ui);
+
+    expect(snap.pageErrors, "no-page-errors").toEqual([]);
+
+    // 1. Streaming deltas, part end and turn end never trigger a full GET /api/chat reload
+    if (w.state.chatGetCountAtStreamStart !== null) {
+      expect(w.state.chatGetCount, "no-full-chat-reload-on-deltas").toEqual(
+        w.state.chatGetCountAtStreamStart,
+      );
+    }
+
+    // 2. Promoted streamed assistant text stays in the transcript without losing earlier messages
+    if (
+      w.state.streamPromoted &&
+      w.state.activeSession === "ses_coord" &&
+      snap.composerVisible
+    ) {
+      const joined = snap.assistantTexts.join("\n");
+
+      assert(
+        joined.includes("Coordinator ready"),
+        "earlier-turn-preserved",
+        `lost earlier turn after promotion: ${JSON.stringify(snap.assistantTexts)}`,
+      );
+      assert(
+        joined.includes("Streamed reply"),
+        "streamed-text-promoted",
+        `promoted text missing from transcript: ${JSON.stringify(snap.assistantTexts)}`,
+      );
+    }
+
+    // 3. Sessions & subagents tree nests worker under coordinator
+    if (snap.switcherOpen && snap.sessionTree.length > 0) {
+      assert(
+        hasNestedChild(snap.sessionTree, "ses_coord", "ses_worker"),
+        "worker-nested-under-coordinator",
+        `ses_worker not nested under ses_coord: ${JSON.stringify(snap.sessionTree)}`,
+      );
+    }
+
+    // 4. Unsent Inbox draft pick survives live InboxChange SSE refreshes
+    if (snap.inboxSheetOpen && w.state.pickedInboxChoice !== null) {
+      expect(
+        snap.inboxCheckedChoice,
+        "draft-pick-preserved-across-refresh",
+      ).toEqual(w.state.pickedInboxChoice);
+    }
+
+    // 5. In-app link tabs match opened minus closed, with no duplicates
+    if (snap.linkTabs.length > 0) {
+      expect(snap.linkTabs.length, "unique-link-tabs").toEqual(
+        new Set(snap.linkTabs).size,
+      );
+      expect(snap.linkTabs, "link-tabs-match-state").toEqual(w.state.openLinks);
+    }
+  },
+});
