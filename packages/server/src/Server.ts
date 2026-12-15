@@ -3473,7 +3473,7 @@ const ChatHandlers = HttpApiBuilder.group(
     return handlers.handleAll({
       get: ({ query }) =>
         Effect.flatMap(chats.on(query.machine), (chat) =>
-          chat.get(query.session),
+          chat.get(query.session, query.limit),
         ),
       moves: () => moves.list,
       move: ({ payload }) => moves.start(payload),
@@ -3516,14 +3516,7 @@ const ChatHandlers = HttpApiBuilder.group(
         Effect.flatMap(chats.on(payload.machine), (chat) =>
           chat.stop(payload.session),
         ),
-      events: ({ query }) =>
-        Effect.map(chats.on(query.machine), (chat) =>
-          chat.events(query.session),
-        ).pipe(
-          Effect.catchTag("ChatUnavailable", () =>
-            Effect.succeed(Stream.empty),
-          ),
-        ),
+      events: ({ query }) => Effect.succeed(chats.events(query.targets)),
     });
   }),
 );

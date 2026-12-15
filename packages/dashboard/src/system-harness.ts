@@ -103,10 +103,21 @@ export const fixedRailWidth = 336;
 
 export type Action =
   | { readonly ui: UiAction }
-  | { readonly api: { readonly call: string; readonly part: ReplyPart } };
+  | {
+      readonly api: {
+        readonly call: string;
+        readonly part: ReplyPart;
+        /** For an event on the chat events stream, the chat it's for. */
+        readonly chat?: string;
+      };
+    };
 
-export const apiAction = (call: string, part: ReplyPart): Action => ({
-  api: { call, part },
+export const apiAction = (
+  call: string,
+  part: ReplyPart,
+  chat?: string,
+): Action => ({
+  api: { call, part, ...(chat !== undefined && { chat }) },
 });
 
 export interface SessionTreeNode {
@@ -354,8 +365,11 @@ export interface Ref {
   /** Steps taken since the task drawer last closed, and since it opened. */
   readonly sinceTaskClosed: number;
   readonly sinceTaskOpened: number;
-  /** The worker preview's events call the streamed parts went to, and how many. */
-  readonly workerCall: string | null;
+  /**
+   * The worker preview's latest read has answered, and how many of its parts
+   * have streamed since, on the page's one chat events call.
+   */
+  readonly workerRead: boolean;
   readonly workerStep: number;
   /** The worker preview is expanded. */
   readonly previewExpanded: boolean;
@@ -2707,10 +2721,47 @@ export type CheckWorld = World<DeepReadonly<Ref>, Hosts>;
 const pathOf = (call: OpenCall) =>
   new URL(call.path, "http://api.tear.localhost").pathname;
 
-/** The chat session a call is for: "" for the default coordinator. */
+/** The chat session a read is for: "" for the default coordinator. */
 const sessionOf = (call: OpenCall) =>
   new URL(call.path, "http://api.tear.localhost").searchParams.get("session") ??
   "";
+
+/** A chat read with a limit is a preview's, of its latest few messages. */
+const isPreviewRead = (call: OpenCall) =>
+  pathOf(call) === "/api/chat" &&
+  call.method === "GET" &&
+  new URL(call.path, "http://api.tear.localhost").searchParams.has("limit");
+
+const decodeTargets = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Api.ChatTarget)),
+);
+
+/** The chats a chat events call follows, as the page named them. */
+export const targetsOf = (call: OpenCall): ReadonlyArray<Api.ChatTarget> =>
+  Option.getOrElse(
+    decodeTargets(
+      new URL(call.path, "http://api.tear.localhost").searchParams.get(
+        "targets",
+      ),
+    ),
+    () => [],
+  );
+
+const isChatEvents = (call: OpenCall) => pathOf(call) === "/api/chat/events";
+
+/**
+ * An event for one of a chat events call's chats, with the chat as the call
+ * first named it: the main chat's, as it follows before any preview.
+ */
+const chatFrame = (call: OpenCall, session: string, event: Api.ChatEvent) => {
+  const target = targetsOf(call).find((each) => each.session === session);
+
+  return reply.sseJson({
+    session,
+    machine: target?.machine ?? "",
+    event,
+  });
+};
 
 const initialRef = (unpaired: boolean): Ref => ({
   startedSse: [],
@@ -2752,7 +2803,7 @@ const initialRef = (unpaired: boolean): Ref => ({
   taskOpen: false,
   sinceTaskClosed: 0,
   sinceTaskOpened: 0,
-  workerCall: null,
+  workerRead: false,
   workerStep: 0,
   previewExpanded: false,
   askedMove: null,
@@ -2791,39 +2842,63 @@ const serviceChoices = (w: DashboardWorld): Array<Choice<Action>> => {
 
 /**
  * The open, started SSE stream at `pathname`, if the page has one; for the
- * chat's events, the one for `session`, as previews open their own.
+ * chat's events, the newest that follows `session`, as the page hands over to
+ * a new one whenever the chats it follows change.
  */
 const startedStream = (w: DashboardWorld, pathname: string, session = "") =>
-  w.calls.find(
+  w.calls.findLast(
     (call) =>
       pathOf(call) === pathname &&
-      (pathname !== "/api/chat/events" || sessionOf(call) === session) &&
+      (pathname !== "/api/chat/events" ||
+        targetsOf(call).some((target) => target.session === session)) &&
       w.state.startedSse.includes(call.id),
   );
 
-/** The running worker's own chat events, which its preview opens, if open. */
+/** The page's chat events while they carry the running worker's preview. */
 export const workerStream = (w: DashboardWorld) =>
   w.state.mainKey === "ses_worker"
     ? undefined
     : startedStream(w, "/api/chat/events", "ses_worker");
 
-/** The next part streamed to the running worker's preview, until all are sent. */
+/** The worker preview is reading its chat afresh, so its streamed parts start again after. */
+const workerReadPending = (w: DashboardWorld) =>
+  w.calls.some(
+    (call) => isPreviewRead(call) && sessionOf(call) === "ses_worker",
+  );
+
+/** The next part streamed to the running worker's preview once it's read, until all are sent. */
 export const workerStreamChoices = (
   w: DashboardWorld,
 ): Array<Choice<Action>> => {
   const workerSse = workerStream(w);
+  const event = workerEvents[w.state.workerStep];
 
-  if (workerSse === undefined) return [];
-
-  const step = workerSse.id === w.state.workerCall ? w.state.workerStep : 0;
-  const event = workerEvents[step];
-
-  return event === undefined
+  return workerSse === undefined ||
+    event === undefined ||
+    !w.state.workerRead ||
+    workerReadPending(w)
     ? []
-    : [choice<Action>(apiAction(workerSse.id, reply.sseJson(event)), 3)];
+    : [
+        choice<Action>(
+          apiAction(
+            workerSse.id,
+            chatFrame(workerSse, "ses_worker", event),
+            "ses_worker",
+          ),
+          3,
+        ),
+      ];
 };
 
-/** The next chat event on the main chat's `/api/chat/events`, while the coordinator's chat is open. */
+/** The worker preview's parts have all streamed since its latest read. */
+export const workerStreamed = (w: CheckWorld | DashboardWorld) =>
+  w.state.workerRead &&
+  w.state.workerStep >= workerEvents.length &&
+  !w.calls.some(
+    (call) => isPreviewRead(call) && sessionOf(call) === "ses_worker",
+  );
+
+/** The next chat event for the main chat, while the coordinator's chat is open. */
 export const streamChoices = (
   w: DashboardWorld,
   snap: Snap,
@@ -2835,7 +2910,16 @@ export const streamChoices = (
     event !== undefined &&
     snap.composerVisible &&
     w.state.activeSession === "ses_coord"
-    ? [choice<Action>(apiAction(chatSse.id, reply.sseJson(event)), 3)]
+    ? [
+        choice<Action>(
+          apiAction(
+            chatSse.id,
+            chatFrame(chatSse, w.state.mainKey, event),
+            w.state.mainKey,
+          ),
+          3,
+        ),
+      ]
     : [];
 };
 
@@ -3167,6 +3251,11 @@ const act = (w: DashboardWorld, action: Action) => {
       ...w.state,
       sentCancel: decodeURIComponent(pathname.slice("/api/chat/moves/".length)),
     };
+  } else if (call !== undefined && isPreviewRead(call)) {
+    // A preview reads its own few messages, apart from the main chat: the
+    // worker's parts stream to it afresh after
+    if (sessionOf(call) === "ses_worker")
+      w.state = { ...w.state, workerRead: true, workerStep: 0 };
   } else if (pathname === "/api/chat" && call?.method === "GET") {
     // The default chat answers as the coordinator's session
     const session =
@@ -3174,12 +3263,10 @@ const act = (w: DashboardWorld, action: Action) => {
         "session",
       ) ?? "ses_coord";
 
-    // Only the main chat's reads count; a preview of another session reads its own
-    const mainRead = sessionOf(call) === w.state.mainKey;
-
     w.state = {
       ...w.state,
-      chatGetCount: w.state.chatGetCount + (mainRead ? 1 : 0),
+      chatGetCount:
+        w.state.chatGetCount + (sessionOf(call) === w.state.mainKey ? 1 : 0),
       openedSessions: w.state.openedSessions.includes(session)
         ? w.state.openedSessions
         : [...w.state.openedSessions, session],
@@ -3197,15 +3284,11 @@ const act = (w: DashboardWorld, action: Action) => {
   } else if (
     pathname === "/api/chat/events" &&
     wasStarted &&
-    call !== undefined &&
-    sessionOf(call) !== w.state.mainKey
+    entry.chat !== w.state.mainKey
   ) {
-    // A preview's own stream: only the running worker's carries parts
-    if (sessionOf(call) === "ses_worker") {
-      const step = entry.call === w.state.workerCall ? w.state.workerStep : 0;
-
-      w.state = { ...w.state, workerCall: entry.call, workerStep: step + 1 };
-    }
+    // A part for a preview: only the running worker's streams any
+    if (entry.chat === "ses_worker")
+      w.state = { ...w.state, workerStep: w.state.workerStep + 1 };
   } else if (pathname === "/api/chat/events" && wasStarted) {
     const nextStep = w.state.streamStep + 1;
 
@@ -3223,6 +3306,19 @@ const act = (w: DashboardWorld, action: Action) => {
   }
 
   w.services["api"]?.reply(entry.call, entry.part);
+
+  // A chat events call carries each of its chats from the start, as the
+  // server says with each one's first `Changed`
+  if (call !== undefined && isChatEvents(call) && !wasStarted)
+    for (const target of targetsOf(call))
+      w.services["api"]?.reply(
+        entry.call,
+        reply.sseJson({
+          session: target.session,
+          machine: target.machine,
+          event: Api.ChatChanged.make({}),
+        }),
+      );
 };
 
 /** The invariants that hold whichever area a suite drives. */
@@ -3246,23 +3342,39 @@ const checkEverywhere = (w: CheckWorld, snap: Snap) => {
     );
   }
 
-  // A task drawer's previews read their sessions' chat events only while it's
-  // open: once it has closed, the only chat stream left is the main chat's
-  if (!w.state.taskOpen && w.state.sinceTaskClosed >= 2) {
+  // Every chat on the page, the main one and each live preview, follows one
+  // chat events connection, so they never use up the browser's few
+  // connections to the server; a second is open only while it takes over
+  const chatStreams = w.calls.filter(isChatEvents);
+
+  assert(
+    chatStreams.filter((call) => w.state.startedSse.includes(call.id)).length <=
+      1 && chatStreams.length <= 2,
+    "one-chat-events-stream",
+    `chat events calls: ${JSON.stringify(chatStreams.map((call) => ({ targets: targetsOf(call), started: w.state.startedSse.includes(call.id) })))}`,
+  );
+
+  // A task drawer's previews follow their chats only while it's open: once
+  // it has closed and the stream has been handed over, only the main chat's
+  // is followed
+  if (
+    !w.state.taskOpen &&
+    w.state.sinceTaskClosed >= 2 &&
+    chatStreams.every((call) => w.state.startedSse.includes(call.id))
+  ) {
     expect(
-      w.calls
-        .filter((call) => pathOf(call) === "/api/chat/events")
-        .map(sessionOf)
+      chatStreams
+        .flatMap(targetsOf)
+        .map((target) => target.session)
         .filter((session) => session !== "" && session !== w.state.mainKey),
       "closing-drawer-stops-preview-streams",
     ).toEqual([]);
   }
 
-  // A finished worker's preview reads its chat once and never streams
+  // A finished worker's preview reads its chat once and never follows it
   expect(
-    w.calls.some(
-      (call) =>
-        pathOf(call) === "/api/chat/events" && sessionOf(call) === "ses_done",
+    chatStreams.some((call) =>
+      targetsOf(call).some((target) => target.session === "ses_done"),
     ),
     "finished-worker-preview-never-streams",
   ).toEqual(false);

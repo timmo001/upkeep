@@ -1370,10 +1370,12 @@ session is on the server's own OpenCode shows a preview of its chat under its
 row: its latest few messages and the step it's on, drawn as the chat draws them
 and updating as it streams. **Show more** opens more of the conversation,
 scrolled inside the sheet, so you can follow a worker without leaving the chat
-you're in; **Chat** still takes it over. A preview reads that session's own
-chat events only while it's on screen, and lets go when it scrolls away or the
-sheet closes; a finished worker has nothing new to stream, so its preview
-reads the chat once. Workers in panes on other machines show their row alone.
+you're in; **Chat** still takes it over. A preview reads only the latest few
+messages (`GET /api/chat` with a `limit`), and follows the chat while the sheet
+is open, on the page's one chat events connection beside the main chat, so
+however many workers are running the page holds one connection for its chats.
+A finished worker has nothing new to stream, so its preview reads the chat once.
+Workers in panes on other machines show their row alone.
 
 **Issues** in the chat bar (and **Launch an issue** in the quick search menu and
 empty-state starters) opens a sheet listing open GitHub issues across all

@@ -40,6 +40,11 @@ type Action =
   | { readonly ui: UiAction }
   | { readonly api: { readonly call: string; readonly part: ReplyPart } };
 
+/** The chats a chat events call follows. */
+const decodeTargets = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Array(Api.ChatTarget)),
+);
+
 const apiAction = (call: string, part: ReplyPart): Action => ({
   api: { call, part },
 });
@@ -493,6 +498,11 @@ export default test<Action, Ref, { ui: typeof ui }>({
     const entry = action.api;
     const call = w.calls.find((item) => item.id === entry.call);
 
+    const starting =
+      call !== undefined &&
+      urlOf(call).pathname === "/api/chat/events" &&
+      !w.state.startedSse.includes(call.id);
+
     if (call !== undefined && isSsePath(urlOf(call).pathname)) {
       if (!w.state.startedSse.includes(call.id))
         w.state = { ...w.state, startedSse: [...w.state.startedSse, call.id] };
@@ -502,6 +512,21 @@ export default test<Action, Ref, { ui: typeof ui }>({
     }
 
     w.services["api"]?.reply(entry.call, entry.part);
+
+    // The stream carries each chat it follows from the start, as the server
+    // says with each one's first `Changed`
+    if (starting)
+      for (const target of decodeTargets(
+        urlOf(call).searchParams.get("targets"),
+      ))
+        w.services["api"]?.reply(
+          entry.call,
+          reply.sseJson({
+            session: target.session,
+            machine: target.machine,
+            event: Api.ChatChanged.make({}),
+          }),
+        );
   },
   check(w) {
     const snap = decodeSnap(w.snapshots.ui);

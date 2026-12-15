@@ -4,17 +4,18 @@
  * row showing the machine it runs on, the coordinator under its own heading
  * and never under Workers, every worker as its own row with the finished ones
  * after the running ones and no fold to open, each worker's preview showing
- * its latest messages and the parts streamed on its own chat events, Show
- * more expanding it, and jumping from a worker row into that worker's chat.
+ * its latest messages and the parts streamed for it on the page's one chat
+ * events stream, Show more expanding it, and jumping from a worker row into
+ * that worker's chat.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
   dashboardTest,
   latestMessageOf,
   type Action,
-  workerEvents,
   workerStream,
   workerStreamChoices,
+  workerStreamed,
 } from "./system-harness.ts";
 
 /** Steps a task drawer stays open for, at least, so its previews can load. */
@@ -30,12 +31,7 @@ export default dashboardTest({
     if (snap.taskSheetOpen) {
       // Stay until the previews have loaded and the running worker's parts
       // have all streamed, then leave
-      const worker = workerStream(w);
-
-      const streaming =
-        worker !== undefined &&
-        (worker.id !== w.state.workerCall ||
-          w.state.workerStep < workerEvents.length);
+      const streaming = workerStream(w) !== undefined && !workerStreamed(w);
 
       const settled =
         w.state.sinceTaskOpened >= previewSettleSteps && !streaming;
@@ -107,11 +103,11 @@ export default dashboardTest({
 
     expect(snap.taskFoldVisible, "no-finished-workers-fold").toEqual(false);
 
-    // A preview on screen that's had time to load has loaded; one scrolled
-    // out of the drawer's view rightly waits until it's seen
+    // Every preview in an open drawer loads, on screen or scrolled out of
+    // view, as they all follow together
     if (w.state.taskOpen && w.state.sinceTaskOpened >= previewSettleSteps) {
       assert(
-        snap.previews.every((each) => !each.onScreen || !each.loading),
+        snap.previews.every((each) => !each.loading),
         "preview-loads",
         `previews still loading: ${JSON.stringify(snap.previews)}`,
       );
@@ -138,12 +134,7 @@ export default dashboardTest({
         w.state.previewExpanded,
       );
 
-      const streamedHere =
-        w.state.workerCall !== null &&
-        w.calls.some((call) => call.id === w.state.workerCall) &&
-        w.state.workerStep >= workerEvents.length;
-
-      if (streamedHere) {
+      if (workerStream(w) !== undefined && workerStreamed(w)) {
         assert(
           preview.text.includes("Preview live"),
           "preview-shows-streamed-parts",

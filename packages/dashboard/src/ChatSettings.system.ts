@@ -40,6 +40,10 @@ const apiAction = (call: string, part: ReplyPart): Action => ({
   api: { call, part },
 });
 
+/** An event on the chat events stream for the default chat, the only one followed here. */
+const defaultChatEvent = (event: Api.ChatEvent) =>
+  reply.sseJson({ session: "", machine: "", event });
+
 const SnapSchema = Schema.Struct({
   settingsOpen: Schema.Boolean,
   toolsChecked: Schema.NullOr(Schema.Boolean),
@@ -416,7 +420,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
 
       if (event !== undefined)
         out.push(
-          choice<Action>(apiAction(chatSse.id, reply.sseJson(event)), 3),
+          choice<Action>(apiAction(chatSse.id, defaultChatEvent(event)), 3),
         );
     }
 
@@ -545,6 +549,11 @@ export default test<Action, Ref, { ui: typeof ui }>({
     const entry = action.api;
     const call = w.calls.find((item) => item.id === entry.call);
 
+    const starting =
+      call !== undefined &&
+      pathOf(call) === "/api/chat/events" &&
+      !w.state.startedSse.includes(call.id);
+
     if (call !== undefined && isSsePath(pathOf(call))) {
       if (!w.state.startedSse.includes(call.id)) {
         w.state = { ...w.state, startedSse: [...w.state.startedSse, call.id] };
@@ -589,6 +598,14 @@ export default test<Action, Ref, { ui: typeof ui }>({
     }
 
     w.services["api"]?.reply(entry.call, entry.part);
+
+    // The stream carries the default chat from the start, as the server says
+    // with its first `Changed`
+    if (starting)
+      w.services["api"]?.reply(
+        entry.call,
+        defaultChatEvent(Api.ChatChanged.make({})),
+      );
   },
   check(w) {
     const snap = decodeSnap(w.snapshots.ui);

@@ -6,9 +6,13 @@
 import { BrowserKeyValueStore } from "@effect/platform-browser";
 import { Api, type Domain } from "@upkeep/api";
 import {
+  Cause,
   Data,
+  Deferred,
   Duration,
   Effect,
+  FiberHandle,
+  FiberMap,
   Layer,
   Match,
   Option,
@@ -860,6 +864,256 @@ const withChatMessages = (
 });
 
 /**
+ * A preview's chat key: its target, and how many of the latest messages of
+ * each kind it reads, so a preview reads a few messages and nothing else.
+ */
+export const chatPreviewKey = (target: string, limit: number) =>
+  `${target}\u0001${limit}`;
+
+/** Split a chat key into its target and, for a preview, its message limit. */
+const parseChatKey = (
+  key: string,
+): { readonly target: string; readonly limit: number | undefined } => {
+  const split = key.indexOf("\u0001");
+
+  return split === -1
+    ? { target: key, limit: undefined }
+    : { target: key.slice(0, split), limit: Number(key.slice(split + 1)) };
+};
+
+/** How long a dropped events connection waits before trying again. */
+const followRetry = Duration.seconds(3);
+
+/** One chat atom following a target's events. */
+interface ChatFollower {
+  readonly target: string;
+  /** Whether the connection carries the target yet. */
+  covered: boolean;
+  readonly ready: Deferred.Deferred<void, ChatLoadError>;
+  readonly queue: Queue.Queue<Api.ChatEvent, ChatLoadError | Cause.Done>;
+}
+
+/** One `/api/chat/events` connection, for one set of targets. */
+interface ChatConnection {
+  readonly id: number;
+  readonly targets: ReadonlySet<string>;
+  /** The targets whose first `Changed` it has sent. */
+  readonly seen: Set<string>;
+  /** Targets handed over from the connection before it, whose followers missed nothing. */
+  readonly quiet: ReadonlySet<string>;
+}
+
+/**
+ * The page's one chat events connection, which every chat it shows follows:
+ * the main chat and each worker preview, so a browser's few connections per
+ * host aren't spent on chats. Chats start and stop following together (a
+ * drawer's previews as it opens or closes), and when the set changes it opens
+ * a connection for the new set and hands over once that one is carrying
+ * events, so nothing is missed and nobody reads again. When a connection
+ * drops, the next one's `Changed` has each follower read again.
+ */
+const chatEvents = Atom.keepAlive(
+  UpkeepApi.runtime.atom(
+    UpkeepApi.use((client) =>
+      Effect.gen(function* () {
+        const followers = new Set<ChatFollower>();
+        const connections = yield* FiberMap.make<number>();
+        const runConnection = yield* FiberMap.runtime(connections)();
+        const runLater = yield* FiberHandle.makeRuntime<never>();
+        let active: ChatConnection | null = null;
+        let next: ChatConnection | null = null;
+        let ids = 0;
+
+        const stop = (connection: ChatConnection | null) => {
+          if (connection !== null)
+            Effect.runFork(FiberMap.remove(connections, connection.id));
+        };
+
+        const deliver = (
+          connection: ChatConnection,
+          frame: Api.ChatStreamEvent,
+        ) => {
+          // The new connection carries events now, so the old one goes
+          if (connection === next) {
+            stop(active);
+            active = connection;
+            next = null;
+          }
+
+          if (connection !== active) return;
+
+          const target = chatTargetKey(frame.session, frame.machine);
+
+          if (
+            Predicate.isTagged(frame.event, "Changed") &&
+            !connection.seen.has(target)
+          ) {
+            connection.seen.add(target);
+
+            for (const follower of followers) {
+              if (follower.target !== target) continue;
+
+              if (!follower.covered) {
+                follower.covered = true;
+                Deferred.doneUnsafe(follower.ready, Effect.void);
+              } else if (!connection.quiet.has(target))
+                Queue.offerUnsafe(follower.queue, frame.event);
+            }
+
+            return;
+          }
+
+          for (const follower of followers)
+            if (follower.target === target && follower.covered)
+              Queue.offerUnsafe(follower.queue, frame.event);
+        };
+
+        /** Open a connection for the targets followed now, unless the latest already has them. */
+        const reconcile = () => {
+          const wanted = new Set([...followers].map((each) => each.target));
+          const latest = next ?? active;
+
+          if (
+            latest !== null &&
+            latest.targets.size === wanted.size &&
+            [...wanted].every((target) => latest.targets.has(target))
+          )
+            return;
+
+          stop(next);
+          next = null;
+
+          if (wanted.size === 0) {
+            stop(active);
+            active = null;
+
+            return;
+          }
+
+          const previous = active;
+
+          const connection: ChatConnection = {
+            id: ids++,
+            targets: wanted,
+            seen: new Set(),
+            quiet: new Set(
+              [...(previous?.seen ?? [])].filter((target) =>
+                wanted.has(target),
+              ),
+            ),
+          };
+
+          if (previous === null) active = connection;
+          else next = connection;
+
+          runConnection(
+            connection.id,
+            client.chat
+              .events({
+                query: { targets: [...wanted].map(parseChatTarget) },
+              })
+              .pipe(
+                Effect.flatMap((stream) =>
+                  Stream.runForEach(stream, (frame) =>
+                    Effect.sync(() => deliver(connection, frame)),
+                  ),
+                ),
+                Effect.catchTag("Unauthorized", (error) =>
+                  Effect.sync(() => refuse(connection, error)),
+                ),
+                Effect.catchCause(() => Effect.void),
+                Effect.andThen(Effect.sync(() => lost(connection))),
+              ),
+          );
+        };
+
+        // Chats that start or stop following together, such as a drawer's
+        // previews as it opens or closes, change the connection once
+        let settling = false;
+
+        const settle = () => {
+          if (settling) return;
+
+          settling = true;
+
+          queueMicrotask(() => {
+            settling = false;
+            reconcile();
+          });
+        };
+
+        /** A connection ended: try again shortly, and have the next one's `Changed` read everything again. */
+        const lost = (connection: ChatConnection) => {
+          if (connection === next) next = null;
+          else if (connection === active) active = null;
+          else return;
+
+          runLater(
+            Effect.sleep(followRetry).pipe(
+              Effect.andThen(Effect.sync(reconcile)),
+            ),
+          );
+        };
+
+        /** The server refused the token: every follower fails with that, as its own read would. */
+        const refuse = (
+          connection: ChatConnection,
+          error: Api.Unauthorized,
+        ) => {
+          if (connection !== active && connection !== next) return;
+
+          for (const follower of followers) {
+            Deferred.doneUnsafe(follower.ready, Effect.fail(error));
+            Queue.failCauseUnsafe(follower.queue, Cause.fail(error));
+          }
+
+          stop(active);
+          stop(next);
+          active = null;
+          next = null;
+        };
+
+        /**
+         * Follow `target`'s events for as long as the scope lasts. Ready once
+         * the connection carries them, so a read after it misses nothing.
+         */
+        const follow = Effect.fnUntraced(function* (target: string) {
+          const follower: ChatFollower = {
+            target,
+            covered: active?.seen.has(target) ?? false,
+            ready: yield* Deferred.make<void, ChatLoadError>(),
+            queue: yield* Queue.unbounded<
+              Api.ChatEvent,
+              ChatLoadError | Cause.Done
+            >(),
+          };
+
+          if (follower.covered)
+            Deferred.doneUnsafe(follower.ready, Effect.void);
+
+          followers.add(follower);
+
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              followers.delete(follower);
+              settle();
+            }),
+          );
+
+          settle();
+
+          yield* Deferred.await(follower.ready);
+
+          return Stream.fromQueue(follower.queue);
+        });
+
+        return { follow };
+      }),
+    ),
+  ),
+);
+
+/**
  * One session's chat view as read from the server, keyed by session ID
  * (empty string = default coordinator session), kept up incrementally:
  * - Text, reasoning and tool deltas are batched per animation frame.
@@ -869,18 +1123,20 @@ const withChatMessages = (
  *   coalesced and merged to preserve object identity for unchanged turns.
  */
 const chatLoaded = Atom.family((targetKey: string) =>
-  UpkeepApi.runtime.atom(
+  UpkeepApi.runtime.atom((get) =>
     Stream.unwrap(
       UpkeepApi.use((client) =>
         Effect.gen(function* () {
           const reactivity = yield* Reactivity.Reactivity;
+          const { target, limit } = parseChatKey(targetKey);
 
           const { session: sessionId, machine: targetMachine } =
-            parseChatTarget(targetKey);
+            parseChatTarget(target);
 
           const query = {
             ...(sessionId !== "" && { session: sessionId }),
             ...(targetMachine !== "" && { machine: targetMachine }),
+            ...(limit !== undefined && { limit }),
           };
 
           const load = (before: ChatView | null) =>
@@ -913,8 +1169,9 @@ const chatLoaded = Atom.family((targetKey: string) =>
               ),
             );
 
-          // Connected before the first read, so nothing said between is missed
-          const events = yield* client.chat.events({ query });
+          // Followed before the first read, so nothing said between is missed
+          const { follow } = yield* get.result(chatEvents);
+          const events = yield* follow(target);
           const cached = chatCache.get(targetKey) ?? null;
 
           return Stream.callback<ChatView, ChatLoadError>((queue) =>
@@ -1030,9 +1287,6 @@ const chatLoaded = Atom.family((targetKey: string) =>
                   ),
                 ),
               );
-
-              // Skip the immediate `server.connected` frame right after initial load
-              let seenFirstConnect = false;
 
               const onEvent = (event: Api.ChatEvent) => {
                 Match.value(event).pipe(
@@ -1192,15 +1446,8 @@ const chatLoaded = Atom.family((targetKey: string) =>
                         activeTool: null,
                       });
                     },
-                    Changed: () => {
-                      if (!seenFirstConnect) {
-                        seenFirstConnect = true;
-
-                        return;
-                      }
-
-                      requestReload();
-                    },
+                    // The connection dropped and came back, or a message was delivered
+                    Changed: requestReload,
                   }),
                 );
               };
@@ -1208,10 +1455,7 @@ const chatLoaded = Atom.family((targetKey: string) =>
               // Local mutations (rename, archive, model switch, new session) trigger a coalesced reload
               const cancelReactivity = reactivity.registerUnsafe(
                 chatKey,
-                () => {
-                  seenFirstConnect = true;
-                  requestReload();
-                },
+                requestReload,
               );
 
               // Optimistic local append when this tab sends a message
@@ -1436,15 +1680,22 @@ export const chatSessionMeta = Atom.family((sessionId: string) =>
 );
 
 /**
- * One read of a session's chat with no events stream, for a finished worker's
- * preview: nothing new arrives, so there's nothing to follow.
+ * One read of a preview's chat (keyed by `chatPreviewKey`) with no events, for
+ * a finished worker: nothing new arrives, so there's nothing to follow.
  */
-export const chatSnapshot = Atom.family((sessionId: string) =>
-  UpkeepApi.query("chat", "get", {
-    query: { session: sessionId },
+export const chatSnapshot = Atom.family((key: string) => {
+  const { target, limit } = parseChatKey(key);
+  const { session, machine } = parseChatTarget(target);
+
+  return UpkeepApi.query("chat", "get", {
+    query: {
+      session,
+      ...(machine !== "" && { machine }),
+      ...(limit !== undefined && { limit }),
+    },
     reactivityKeys: chatKey,
-  }),
-);
+  });
+});
 
 /** Available chat models and their variants from a machine's OpenCode service. */
 export const chatModels = Atom.family((machine: string) =>

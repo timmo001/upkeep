@@ -23,10 +23,11 @@ import {
   Match,
   Option,
   Path,
+  PubSub,
+  RcRef,
   Ref,
-  Result,
-  Schedule,
   Schema,
+  Scope,
   Semaphore,
   Stream,
 } from "effect";
@@ -1708,9 +1709,14 @@ type ChatService = Chat["Service"];
 export class Chat extends Context.Service<
   Chat,
   {
-    /** The active session, whether it's working, its latest messages, open sessions and projects. */
+    /**
+     * The active session, whether it's working, its latest messages, open
+     * sessions and projects. With `limit`, only the latest `limit` of each kind
+     * of the session's messages, with no session details, sessions or projects.
+     */
     readonly get: (
       session?: string,
+      limit?: number,
     ) => Effect.Effect<Api.Chat, Api.ChatUnavailable>;
     /** List sessions (top-level and child subagents) filtered by project, search text, or including archived ones. */
     readonly listSessions: (filter: {
@@ -1764,10 +1770,16 @@ export class Chat extends Context.Service<
       ids: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyArray<Api.TaskSession>>;
     /**
-     * What happens in the session, until it's interrupted. It reconnects
-     * by itself, so it never fails.
+     * What happens in each of `sessions` (`""` for the current coordinator
+     * session), until it's interrupted, from the machine's one connection to
+     * OpenCode's events. Each session's first `Changed` comes once that
+     * connection is open; a later one says it reconnected, so something may
+     * have been missed. It never fails.
      */
-    readonly events: (session?: string) => Stream.Stream<Api.ChatEvent>;
+    readonly events: (sessions: ReadonlyArray<string>) => Stream.Stream<{
+      readonly session: string;
+      readonly event: Api.ChatEvent;
+    }>;
   }
 >()("@upkeep/server/Chat") {
   /** The chat on the server's own machine. */
@@ -1803,6 +1815,15 @@ export class Chats extends Context.Service<
       readonly includeArchived?: boolean;
       readonly search?: string;
     }) => Effect.Effect<Api.ChatSessionsResponse>;
+    /**
+     * Every target's events on one stream, each tagged with its target as it
+     * was asked for, from one OpenCode connection per machine. A machine that
+     * can't be reached sends each of its targets one `Changed`, so the page
+     * reads them and finds out why.
+     */
+    readonly events: (
+      targets: ReadonlyArray<Api.ChatTarget>,
+    ) => Stream.Stream<Api.ChatStreamEvent>;
   }
 >()("@upkeep/server/Chats") {
   static readonly layer = Layer.effect(
@@ -1812,6 +1833,8 @@ export class Chats extends Context.Service<
       const opencodes = yield* OpenCodes;
       const store = yield* Store;
       const context = yield* Effect.context<ChatDependencies>();
+      // Each machine's chat holds its OpenCode events connection for as long as the server runs
+      const scope = yield* Scope.Scope;
       const built = yield* Ref.make(new Map<string, ChatService>());
       const lock = yield* Semaphore.make(1);
 
@@ -1826,6 +1849,7 @@ export class Chats extends Context.Service<
             if (found !== undefined) return found;
 
             const made = yield* make(machine).pipe(
+              Scope.provide(scope),
               Effect.provideContext(context),
               Effect.orDie,
             );
@@ -1927,7 +1951,37 @@ export class Chats extends Context.Service<
         },
       );
 
-      return Chats.of({ on, listAllSessions });
+      const events = (
+        targets: ReadonlyArray<Api.ChatTarget>,
+      ): Stream.Stream<Api.ChatStreamEvent> => {
+        const byMachine = new Map<string, Array<string>>();
+
+        for (const { machine, session } of targets)
+          byMachine.set(machine, [...(byMachine.get(machine) ?? []), session]);
+
+        return Stream.mergeAll(
+          [...byMachine].map(([machine, sessions]) =>
+            Stream.unwrap(
+              Effect.map(on(machine === "" ? undefined : machine), (chat) =>
+                chat.events(sessions),
+              ),
+            ).pipe(
+              Stream.catch(() =>
+                Stream.fromIterable(
+                  sessions.map((session) => ({
+                    session,
+                    event: Api.ChatChanged.make({}),
+                  })),
+                ),
+              ),
+              Stream.map(({ session, event }) => ({ session, machine, event })),
+            ),
+          ),
+          { concurrency: "unbounded" },
+        );
+      };
+
+      return Chats.of({ on, listAllSessions, events });
     }),
   );
 }
@@ -2250,9 +2304,11 @@ const make = (machine: string) =>
       return created.id;
     });
 
+    /** A session's latest messages: `limit` of each kind, or the chat's whole pages. */
     const messages = Effect.fnUntraced(function* (
       client: HttpClient.HttpClient,
       id: string,
+      limit?: number,
     ) {
       const url = `/api/session/${encodeURIComponent(id)}/message`;
 
@@ -2269,7 +2325,10 @@ const make = (machine: string) =>
         );
 
       const [users, replies] = yield* Effect.all(
-        [page("user", userPage), page("assistant", assistantPage)],
+        [
+          page("user", limit ?? userPage),
+          page("assistant", limit ?? assistantPage),
+        ],
         { concurrency: 2 },
       );
 
@@ -2307,6 +2366,41 @@ const make = (machine: string) =>
           Exit.isSuccess(exit) ? Duration.seconds(2) : Duration.zero,
       },
     );
+
+    /**
+     * A session's latest few messages by `session\nlimit`, for previews. The
+     * events connection forgets a session's whenever one of its messages
+     * settles, and all of them when it reconnects, so a read is never staler
+     * than what streamed.
+     */
+    const recentCache = yield* Cache.makeWith<
+      string,
+      ReadonlyArray<Api.ChatMessage>,
+      Api.ChatUnavailable
+    >(
+      (key) => {
+        const [id = "", limit = ""] = key.split("\n");
+
+        return service.pipe(
+          Effect.flatMap((client) => messages(client, id, Number(limit))),
+        );
+      },
+      {
+        capacity: 64,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) ? Duration.minutes(5) : Duration.zero,
+      },
+    );
+
+    /** The limits previews have asked for, so a session's every cached read can be forgotten. */
+    const recentLimits = new Set<number>();
+
+    const forgetRecent = (id: string) =>
+      Effect.forEach(
+        recentLimits,
+        (limit) => Cache.invalidate(recentCache, `${id}\n${limit}`),
+        { discard: true },
+      );
 
     const projectsCache = yield* Cache.makeWith<
       string,
@@ -2691,8 +2785,35 @@ const make = (machine: string) =>
         ),
     });
 
-    const get = Effect.fn("Chat.get")(function* (requested?: string) {
+    const get = Effect.fn("Chat.get")(function* (
+      requested?: string,
+      limit?: number,
+    ) {
       const pane = paneIdOf(requested);
+      const id = requested?.trim() ?? "";
+
+      // A preview's read: the session's latest few messages and nothing else
+      if (limit !== undefined && pane === null && id !== "") {
+        const size = Math.min(Math.max(1, limit), assistantPage);
+
+        recentLimits.add(size);
+
+        const [latest, activeData] = yield* Effect.all(
+          [
+            Cache.get(recentCache, `${id}\n${size}`),
+            Cache.get(activeCache, ""),
+          ],
+          { concurrency: 2 },
+        );
+
+        return {
+          session: null,
+          working: Object.hasOwn(activeData, id),
+          messages: latest,
+          sessions: [],
+          projects: [],
+        } satisfies Api.Chat;
+      }
 
       if (pane !== null) {
         const read = yield* readPaneAgent(machine, pane).pipe(
@@ -3224,75 +3345,162 @@ const make = (machine: string) =>
         ? incoming.data.sessionID
         : undefined;
 
-    /** One connection to the service's events for `requested` (or the current session). */
-    const connectionFor = (requested: string | undefined) =>
-      Stream.unwrap(
+    /** A message settled into the session's history, so its cached reads are stale. */
+    const settledSessionId = (incoming: Incoming): string | undefined =>
+      incoming.type === "session.text.ended" ||
+      incoming.type === "session.reasoning.ended" ||
+      incoming.type === "session.tool.success" ||
+      incoming.type === "session.tool.failed"
+        ? incoming.data.sessionID
+        : lifecycleSessionId(incoming);
+
+    /**
+     * What the machine's one OpenCode events connection hands each follower:
+     * an event, or none when the connection has just opened.
+     */
+    type Upstream = Option.Option<Incoming>;
+
+    /** Read OpenCode's events into `pubsub` until they stop, keeping the caches in step. */
+    const readUpstream = (
+      pubsub: PubSub.PubSub<Upstream>,
+      open: Ref.Ref<boolean>,
+      opening: Semaphore.Semaphore,
+    ) =>
+      Effect.gen(function* () {
+        const client = yield* service;
+
+        const response = yield* client
+          .get("/api/event", {
+            urlParams: followed.map((type) => ["types", type] as const),
+          })
+          .pipe(Effect.mapError(unreachable("OpenCode's events stopped")));
+
+        yield* response.stream.pipe(
+          Stream.decodeText(),
+          Stream.pipeThroughChannel(Sse.decode()),
+          Stream.runForEach((event) =>
+            Effect.gen(function* () {
+              const decoded = decodeIncoming(event.data);
+
+              if (Option.isNone(decoded)) return;
+
+              const incoming = decoded.value;
+
+              // Whatever happened while it was closed is unknown, so every cached read goes
+              if (incoming.type === "server.connected") {
+                yield* Cache.invalidateAll(recentCache);
+
+                // Each follower hears it opened once: here, or when it subscribes
+                yield* opening.withPermits(1)(
+                  Effect.andThen(
+                    Ref.set(open, true),
+                    PubSub.publish(pubsub, Option.none()),
+                  ),
+                );
+
+                return;
+              }
+
+              const lifecycleId = lifecycleSessionId(incoming);
+
+              if (lifecycleId !== undefined)
+                yield* invalidateSessionCaches(lifecycleId);
+
+              const settledId = settledSessionId(incoming);
+
+              if (settledId !== undefined) yield* forgetRecent(settledId);
+
+              yield* PubSub.publish(pubsub, Option.some(incoming));
+            }),
+          ),
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.catchCause((cause) =>
+          Effect.logDebug("The chat's events from OpenCode stopped", cause),
+        ),
+        Effect.ensuring(Ref.set(open, false)),
+        Effect.andThen(Effect.sleep("3 seconds")),
+        Effect.forever,
+      );
+
+    /**
+     * The machine's one connection to OpenCode's events, shared by every page
+     * and session following it, opened by the first and closed a while after
+     * the last lets go.
+     */
+    const upstream = yield* RcRef.make({
+      acquire: Effect.gen(function* () {
+        const pubsub = yield* PubSub.unbounded<Upstream>();
+        const open = yield* Ref.make(false);
+        const opening = yield* Semaphore.make(1);
+
+        yield* Effect.forkScoped(readUpstream(pubsub, open, opening));
+
+        return { pubsub, open, opening };
+      }),
+      idleTimeToLive: Duration.seconds(30),
+    });
+
+    const changedFor = (sessions: ReadonlyArray<string>) =>
+      sessions.map((session) => ({
+        session,
+        event: Api.ChatChanged.make({}),
+      }));
+
+    const events = (sessions: ReadonlyArray<string>) => {
+      // A pane agent has no events: its one `Changed` has the page read it
+      const panes = sessions.filter((session) => paneIdOf(session) !== null);
+      const chats = sessions.filter((session) => paneIdOf(session) === null);
+
+      if (chats.length === 0)
+        return Stream.fromIterable(changedFor(panes)).pipe(
+          Stream.concat(Stream.never),
+        );
+
+      const live = Stream.unwrap(
         Effect.gen(function* () {
-          const client = yield* service;
+          const { pubsub, open, opening } = yield* RcRef.get(upstream);
 
-          const pinned =
-            requested !== undefined && requested.trim() !== ""
-              ? Option.some(requested.trim())
-              : Option.none<string>();
+          // Subscribed and looked at once, so it hears the connection open exactly once
+          const [subscription, connected] = yield* opening.withPermits(1)(
+            Effect.all([PubSub.subscribe(pubsub), Ref.get(open)]),
+          );
 
-          if (Option.isNone(pinned) && Option.isNone(yield* Ref.get(current)))
-            yield* resolveTarget(client, undefined);
+          if (chats.includes("") && Option.isNone(yield* Ref.get(current)))
+            yield* service.pipe(
+              Effect.flatMap((client) => resolveTarget(client, undefined)),
+              Effect.ignore,
+            );
 
-          const response = yield* client
-            .get("/api/event", {
-              urlParams: followed.map((type) => ["types", type] as const),
-            })
-            .pipe(Effect.mapError(unreachable("OpenCode's events stopped")));
+          const framesOf = (item: Upstream) =>
+            Option.match(item, {
+              onNone: () => Effect.succeed(changedFor(chats)),
+              onSome: (incoming) =>
+                Effect.map(Ref.get(current), (now) =>
+                  chats.flatMap((session) =>
+                    Option.toArray(
+                      frameOf(
+                        incoming,
+                        session === "" ? now : Option.some(session),
+                      ),
+                    ).map((event) => ({ session, event })),
+                  ),
+                ),
+            });
 
-          return response.stream.pipe(
-            Stream.decodeText(),
-            Stream.pipeThroughChannel(Sse.decode()),
-            Stream.filterMapEffect((event) =>
-              Effect.gen(function* () {
-                const decoded = decodeIncoming(event.data);
-
-                if (Option.isNone(decoded)) return Result.failVoid;
-
-                const incoming = decoded.value;
-
-                const lifecycleId = lifecycleSessionId(incoming);
-
-                if (lifecycleId !== undefined)
-                  yield* invalidateSessionCaches(lifecycleId);
-
-                const session = Option.isSome(pinned)
-                  ? pinned
-                  : yield* Ref.get(current);
-
-                return Option.match(frameOf(incoming, session), {
-                  onNone: () => Result.failVoid,
-                  onSome: Result.succeed,
-                });
-              }),
+          return Stream.fromIterable(connected ? changedFor(chats) : []).pipe(
+            Stream.concat(
+              Stream.fromSubscription(subscription).pipe(
+                Stream.mapEffect(framesOf),
+                Stream.flatMap(Stream.fromIterable),
+              ),
             ),
           );
         }),
-      ).pipe(
-        Stream.catchCause((cause) =>
-          Stream.fromEffect(
-            Effect.logDebug("The chat's events from OpenCode stopped", cause),
-          ).pipe(Stream.drain),
-        ),
       );
 
-    const events = (requested?: string) => {
-      if (paneIdOf(requested) !== null) {
-        return Stream.make(Api.ChatChanged.make({})).pipe(
-          Stream.concat(Stream.never),
-        );
-      }
-
-      return connectionFor(requested).pipe(
-        Stream.concat(
-          Stream.fromEffect(Effect.sleep("3 seconds")).pipe(Stream.drain),
-        ),
-        Stream.repeat(Schedule.forever),
-      );
+      return Stream.fromIterable(changedFor(panes)).pipe(Stream.concat(live));
     };
 
     return Chat.of({

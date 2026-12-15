@@ -3342,6 +3342,33 @@ export const ChatEvent = Schema.Union([
 
 export type ChatEvent = Schema.Schema.Type<typeof ChatEvent>;
 
+/**
+ * A chat the events stream follows: a session on a machine, as the page names
+ * it. An empty session is the machine's current coordinator session, and an
+ * empty machine is the server's own.
+ */
+export const ChatTarget = Schema.Struct({
+  session: Schema.String,
+  machine: Schema.String,
+});
+
+export interface ChatTarget extends Schema.Schema.Type<typeof ChatTarget> {}
+
+/**
+ * One of the events stream's events, with the target it belongs to as the
+ * page asked for it. Each target's first `Changed` says the stream now carries
+ * it; a later one says it may have missed something and should read again.
+ */
+export const ChatStreamEvent = Schema.Struct({
+  session: Schema.String,
+  machine: Schema.String,
+  event: ChatEvent,
+});
+
+export interface ChatStreamEvent extends Schema.Schema.Type<
+  typeof ChatStreamEvent
+> {}
+
 export const ChatSendInput = Schema.Struct({
   machine: Schema.optionalKey(Schema.String),
   session: Schema.optionalKey(Schema.String),
@@ -3362,11 +3389,17 @@ export interface ChatSendInput extends Schema.Schema.Type<
 
 export class ChatGroup extends HttpApiGroup.make("chat")
   .add(
-    /** The active session, its latest messages, open sessions, and known projects. */
+    /**
+     * The active session, its latest messages, open sessions, and known
+     * projects. With `limit`, only the latest `limit` of each kind of a
+     * session's messages, and no session details, sessions or projects: what a
+     * preview shows.
+     */
     HttpApiEndpoint.get("get", "/", {
       query: {
         session: Schema.optional(Schema.String),
         machine: Schema.optional(Schema.String),
+        limit: Schema.optional(Schema.Int),
       },
       success: Chat,
       error: ChatUnavailable,
@@ -3481,16 +3514,16 @@ export class ChatGroup extends HttpApiGroup.make("chat")
       error: ChatUnavailable,
     }),
     /**
-     * The chat's events as server-sent events, as they happen, until the
-     * page goes. It reconnects to OpenCode by itself.
+     * The events of every chat in `targets` as server-sent events, as they
+     * happen, until the page goes, so a page needs one connection however many
+     * chats it follows. It reconnects to OpenCode by itself.
      */
     HttpApiEndpoint.get("events", "/events", {
       query: {
-        session: Schema.optional(Schema.String),
-        machine: Schema.optional(Schema.String),
+        targets: Schema.fromJsonString(Schema.Array(ChatTarget)),
       },
       success: HttpApiSchema.StreamSse({
-        data: ChatEvent,
+        data: ChatStreamEvent,
         keepAlive: "25 seconds",
       }),
     }),

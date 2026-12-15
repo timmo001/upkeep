@@ -7,7 +7,7 @@
 import type { Domain } from "@upkeep/api";
 import { BunServices } from "@effect/platform-bun";
 import { describe, expect, test } from "bun:test";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Stream } from "effect";
 import { Chat, Chats } from "./Chat.ts";
 import { GitHubApp } from "./GitHubApp.ts";
 import {
@@ -280,6 +280,7 @@ describe("Issues.launch", () => {
               on: (machine) => Effect.succeed(chat(machine)),
               listAllSessions: () =>
                 Effect.succeed({ sessions: [], machines: [] }),
+              events: () => Stream.empty,
             }),
           ),
           Layer.succeed(

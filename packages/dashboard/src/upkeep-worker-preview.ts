@@ -5,12 +5,12 @@
  * on; expanded it scrolls through more of the conversation inside the drawer.
  *
  * It draws with the main chat's `TurnRenderer` and live leaves, and reads the
- * same per-session atoms (`chatTranscript`, `chatLive`, `chatStatus`), so a
- * worker's stream is the chat's own and is shared with the main chat when
- * that's on the same session. It subscribes only while it's on screen, and
- * lets go when it scrolls away or leaves the page, which closes the stream.
- * A finished worker (`live` off) has nothing new to stream, so its preview
- * reads the chat once, with no events stream at all.
+ * same chat atoms (`chatTranscript`, `chatLive`, `chatStatus`) under a
+ * preview key, so it reads only the session's latest few messages and follows
+ * its events on the page's one chat events connection, beside the main chat's.
+ * It follows while its drawer is open and lets go when it closes. A finished
+ * worker (`live` off) has nothing new to stream, so its preview reads the chat
+ * once and follows nothing.
  */
 import { ContextConsumer, ContextProvider } from "@lit/context";
 import { type Api, Domain } from "@upkeep/api";
@@ -41,6 +41,7 @@ import { phCaretDown, phCaretUp } from "./icons.ts";
 import { shared } from "./ui.ts";
 import {
   chatLive,
+  chatPreviewKey,
   chatSnapshot,
   chatStatus,
   chatTranscript,
@@ -50,6 +51,14 @@ import "@timmo001/groundwork-ui/define/gw-button.ts";
 /** How many of the latest messages each state shows. */
 const folded = 3;
 const unfolded = 40;
+
+/**
+ * How many of the session's latest messages of each kind each state reads,
+ * each of the agent's steps counting as one, so a preview never reads the
+ * whole chat.
+ */
+const foldedRead = 12;
+const unfoldedRead = 80;
 
 /** How near the bottom counts as following the newest, in pixels. */
 const nearBottom = 32;
@@ -232,22 +241,38 @@ export class UpkeepWorkerPreview extends LitElement {
 
   #release: Array<() => void> = [];
 
-  #onScreen = false;
+  /** The session the feed shows, so a read for more of it keeps it on screen meanwhile. */
+  #feedSession = "";
 
-  readonly #seen = new IntersectionObserver((entries) => {
-    const onScreen = entries.at(-1)?.isIntersecting ?? false;
+  /** Show a read of the feed, keeping what's shown of the same session while more loads. */
+  #showFeed(next: Feed) {
+    if (
+      next.kind === "loading" &&
+      this.#feedState.kind === "ready" &&
+      this.#feedSession === this.sessionId
+    )
+      return;
 
-    if (onScreen === this.#onScreen) return;
+    this.#feedState = next;
+    this.#feedSession = this.sessionId;
+    this.requestUpdate();
+  }
 
-    this.#onScreen = onScreen;
-    this.#follow();
-  });
-
-  /** Hold the session's atoms while on screen, and nothing otherwise. */
+  /**
+   * Hold the session's atoms while the preview is on the page, which is while
+   * its drawer is open: every preview in the drawer follows at once, so
+   * scrolling it never changes what the page's events stream carries.
+   */
   #follow() {
     const session = this.sessionId;
-    const shown = this.#onScreen && session !== "";
-    const want = shown ? `${this.live ? "live" : "once"}:${session}` : null;
+    const shown = this.isConnected && session !== "";
+
+    const key = chatPreviewKey(
+      session,
+      this.expanded ? unfoldedRead : foldedRead,
+    );
+
+    const want = shown ? `${this.live ? "live" : "once"}:${key}` : null;
 
     if (want === this.#subscribed) return;
 
@@ -259,40 +284,36 @@ export class UpkeepWorkerPreview extends LitElement {
 
     if (!this.live) {
       // Finished: one read of the chat, no events stream
-      const snapshot = chatSnapshot(session);
+      const snapshot = chatSnapshot(key);
 
       this.#release = [
-        registry.subscribe(snapshot, (value) => {
-          this.#feedState = feedOf(value, fromChat);
-          this.requestUpdate();
-        }),
+        registry.subscribe(snapshot, (value) =>
+          this.#showFeed(feedOf(value, fromChat)),
+        ),
       ];
-      this.#feedState = feedOf(registry.get(snapshot), fromChat);
+      this.#showFeed(feedOf(registry.get(snapshot), fromChat));
       this.#liveProvider.setValue([]);
       this.#statusProvider.setValue(emptyStatus);
-      this.requestUpdate();
 
       return;
     }
 
-    const transcript = chatTranscript(session);
-    const live = chatLive(session);
-    const status = chatStatus(session);
+    const transcript = chatTranscript(key);
+    const live = chatLive(key);
+    const status = chatStatus(key);
 
     this.#release = [
-      registry.subscribe(transcript, (value) => {
-        this.#feedState = feedOf(value, fromTranscript);
-        this.requestUpdate();
-      }),
+      registry.subscribe(transcript, (value) =>
+        this.#showFeed(feedOf(value, fromTranscript)),
+      ),
       registry.subscribe(live, (parts) => this.#liveProvider.setValue(parts)),
       registry.subscribe(status, (slice) =>
         this.#statusProvider.setValue(slice),
       ),
     ];
-    this.#feedState = feedOf(registry.get(transcript), fromTranscript);
+    this.#showFeed(feedOf(registry.get(transcript), fromTranscript));
     this.#liveProvider.setValue(registry.get(live));
     this.#statusProvider.setValue(registry.get(status));
-    this.requestUpdate();
   }
 
   #letGo() {
@@ -336,21 +357,24 @@ export class UpkeepWorkerPreview extends LitElement {
 
   override connectedCallback() {
     super.connectedCallback();
-    this.#seen.observe(this);
+    this.#follow();
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    this.#seen.disconnect();
     this.#grown.disconnect();
     this.#feed = undefined;
-    this.#onScreen = false;
     this.#letGo();
     this.#hold.clear();
   }
 
   override willUpdate(changed: PropertyValues<this>) {
-    if (changed.has("sessionId") || changed.has("live")) this.#follow();
+    if (
+      changed.has("sessionId") ||
+      changed.has("live") ||
+      changed.has("expanded")
+    )
+      this.#follow();
 
     if (changed.has("expanded")) this.#pinned = true;
 
