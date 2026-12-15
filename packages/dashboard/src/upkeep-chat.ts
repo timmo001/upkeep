@@ -1110,13 +1110,12 @@ const workBlockStyles = css`
     gap: var(--gw-space-1);
   }
 
+  /* An open thought grows to its full height; only the transcript scrolls */
   .reasoning-body {
     font-size: var(--gw-font-size-s);
     color: var(--gw-color-text-secondary);
     white-space: pre-wrap;
     line-height: 1.5;
-    max-block-size: 18rem;
-    overflow-y: auto;
   }
 
   .tool-item {
@@ -1502,12 +1501,13 @@ class UpkeepChatStatus extends LitElement {
         aspect-ratio: 1 / 1;
       }
 
+      /* The same gap above the message box as between the dock's rows */
       .status-lane {
         display: flex;
         align-items: center;
         gap: var(--gw-space-2);
         min-block-size: 1.5rem;
-        margin-block-end: var(--gw-space-1);
+        margin-block-end: var(--gw-space-3);
         font-size: var(--gw-font-size-xs);
         color: var(--gw-color-text-secondary);
         font-variant-numeric: tabular-nums;
@@ -1648,7 +1648,12 @@ export class UpkeepChat extends LitElement {
           );
         }
 
+        /* Each scroller is the containing block of what's inside it, so a
+           Groundwork element's hidden label, placed absolutely where it
+           falls, is clipped here rather than stretching the page under the
+           window */
         .rail-scroll {
+          position: relative;
           flex: 1 1 auto;
           min-block-size: 0;
           overflow-y: auto;
@@ -1658,6 +1663,7 @@ export class UpkeepChat extends LitElement {
 
         /* The current session, docked under the rail's blocks while it has room */
         .rail-session {
+          position: relative;
           flex: none;
           max-block-size: 50%;
           overflow-y: auto;
@@ -1894,7 +1900,9 @@ export class UpkeepChat extends LitElement {
         min-block-size: 0;
       }
 
+      /* The containing block of what's inside it, like the rail's scrollers */
       .log {
+        position: relative;
         block-size: 100%;
         overflow-y: auto;
         overscroll-behavior: contain;
@@ -2160,8 +2168,7 @@ export class UpkeepChat extends LitElement {
       }
 
       .work-toggle gw-spinner,
-      .tool-status gw-spinner,
-      .status-lane gw-spinner {
+      .tool-status gw-spinner {
         flex: none;
         aspect-ratio: 1 / 1;
       }
@@ -2199,13 +2206,12 @@ export class UpkeepChat extends LitElement {
         gap: var(--gw-space-1);
       }
 
+      /* An open thought grows to its full height; only the transcript scrolls */
       .reasoning-body {
         font-size: var(--gw-font-size-s);
         color: var(--gw-color-text-secondary);
         white-space: pre-wrap;
         line-height: 1.5;
-        max-block-size: 18rem;
-        overflow-y: auto;
       }
 
       .tool-item {
@@ -2317,18 +2323,6 @@ export class UpkeepChat extends LitElement {
         border-radius: var(--gw-radius-control);
         background: var(--gw-color-surface-raised);
         box-shadow: var(--gw-shadow-m, var(--gw-shadow-s));
-      }
-
-      /* Reserved-height live status lane */
-      .status-lane {
-        display: flex;
-        align-items: center;
-        gap: var(--gw-space-2);
-        min-block-size: 1.5rem;
-        margin-block-end: var(--gw-space-1);
-        font-size: var(--gw-font-size-xs);
-        color: var(--gw-color-text-secondary);
-        font-variant-numeric: tabular-nums;
       }
 
       /* Integrated Groundwork composer panel */
