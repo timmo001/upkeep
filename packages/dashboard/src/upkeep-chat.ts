@@ -434,6 +434,16 @@ const buildBlocks = (
   return blocks;
 };
 
+/**
+ * Whether a tool or tool group is open: a manual toggle wins, otherwise it
+ * is open only while running, so finished items fold back to compact rows.
+ */
+const toolOpen = (
+  manual: ReadonlyMap<string, boolean>,
+  id: string,
+  running: boolean,
+): boolean => manual.get(id) ?? running;
+
 /** One-line label for a folded group of tool calls, e.g. `Used 3 tools · 4s`. */
 const toolGroupSummary = (tools: ReadonlyArray<Api.ChatToolPart>) => {
   const running = tools.findLast(
@@ -687,6 +697,12 @@ const workBlockStyles = css`
     block-size: var(--gw-space-4);
   }
 
+  .work-toggle gw-spinner,
+  .tool-status gw-spinner {
+    flex: none;
+    aspect-ratio: 1 / 1;
+  }
+
   .shimmer {
     animation: pulse-text 1.6s var(--gw-motion-easing) infinite;
   }
@@ -855,8 +871,8 @@ class UpkeepChatLive extends LitElement {
     subscribe: true,
   });
 
-  readonly #expandedGroups = new Set<string>();
-  readonly #expandedTools = new Set<string>();
+  readonly #expandedGroups = new Map<string, boolean>();
+  readonly #expandedTools = new Map<string, boolean>();
   readonly #expandedReasoning = new Set<string>();
 
   #renderReasoning(block: Extract<TurnBlock, { readonly kind: "reasoning" }>) {
@@ -888,8 +904,8 @@ class UpkeepChatLive extends LitElement {
   }
 
   #renderToolRow(tool: Api.ChatToolPart) {
-    const open = this.#expandedTools.has(tool.id);
     const running = tool.status === "streaming" || tool.status === "running";
+    const open = toolOpen(this.#expandedTools, tool.id, running);
 
     const elapsed =
       tool.completedAt !== undefined
@@ -912,9 +928,7 @@ class UpkeepChatLive extends LitElement {
         @click=${() => {
           if (!hasDetails) return;
 
-          if (open) this.#expandedTools.delete(tool.id);
-          else this.#expandedTools.add(tool.id);
-
+          this.#expandedTools.set(tool.id, !open);
           this.requestUpdate();
         }}
       >
@@ -965,11 +979,11 @@ class UpkeepChatLive extends LitElement {
   }
 
   #renderToolGroup(block: Extract<TurnBlock, { readonly kind: "tools" }>) {
-    const open = this.#expandedGroups.has(block.id);
-
     const active = block.tools.some(
       (tool) => tool.status === "streaming" || tool.status === "running",
     );
+
+    const open = toolOpen(this.#expandedGroups, block.id, active);
 
     return html`<div class="block-work">
       <button
@@ -977,9 +991,7 @@ class UpkeepChatLive extends LitElement {
         class="work-toggle"
         aria-expanded=${String(open)}
         @click=${() => {
-          if (open) this.#expandedGroups.delete(block.id);
-          else this.#expandedGroups.add(block.id);
-
+          this.#expandedGroups.set(block.id, !open);
           this.requestUpdate();
         }}
       >
@@ -1054,6 +1066,11 @@ class UpkeepChatStatus extends LitElement {
   static override styles = [
     shared,
     css`
+      .status-lane gw-spinner {
+        flex: none;
+        aspect-ratio: 1 / 1;
+      }
+
       .status-lane {
         display: flex;
         align-items: center;
@@ -1656,6 +1673,13 @@ export class UpkeepChat extends LitElement {
         flex: none;
         inline-size: var(--gw-space-4);
         block-size: var(--gw-space-4);
+      }
+
+      .work-toggle gw-spinner,
+      .tool-status gw-spinner,
+      .status-lane gw-spinner {
+        flex: none;
+        aspect-ratio: 1 / 1;
       }
 
       .shimmer {
@@ -2331,10 +2355,10 @@ export class UpkeepChat extends LitElement {
 
   #lastScrollTop = 0;
 
-  /** Expanded disclosure IDs for work groups, tools, reasoning, and long user bubbles. */
-  readonly #expandedGroups = new Set<string>();
+  /** Manual disclosure choices for work groups and tools; unset follows running state. */
+  readonly #expandedGroups = new Map<string, boolean>();
 
-  readonly #expandedTools = new Set<string>();
+  readonly #expandedTools = new Map<string, boolean>();
 
   readonly #expandedReasoning = new Set<string>();
 
@@ -3289,9 +3313,9 @@ export class UpkeepChat extends LitElement {
   }
 
   #renderToolRow(messageId: string, tool: Api.ChatToolPart) {
-    const open = this.#expandedTools.has(tool.id);
-
     const running = tool.status === "streaming" || tool.status === "running";
+
+    const open = toolOpen(this.#expandedTools, tool.id, running);
 
     const elapsed =
       tool.completedAt !== undefined
@@ -3314,9 +3338,7 @@ export class UpkeepChat extends LitElement {
         @click=${() => {
           if (!hasDetails) return;
 
-          if (open) this.#expandedTools.delete(tool.id);
-          else this.#expandedTools.add(tool.id);
-
+          this.#expandedTools.set(tool.id, !open);
           this.#bumpMessage(messageId);
         }}
       >
@@ -3370,11 +3392,11 @@ export class UpkeepChat extends LitElement {
     messageId: string,
     block: Extract<TurnBlock, { readonly kind: "tools" }>,
   ) {
-    const open = this.#expandedGroups.has(block.id);
-
     const active = block.tools.some(
       (tool) => tool.status === "streaming" || tool.status === "running",
     );
+
+    const open = toolOpen(this.#expandedGroups, block.id, active);
 
     return html`<div class="block-work">
       <button
@@ -3382,9 +3404,7 @@ export class UpkeepChat extends LitElement {
         class="work-toggle"
         aria-expanded=${String(open)}
         @click=${() => {
-          if (open) this.#expandedGroups.delete(block.id);
-          else this.#expandedGroups.add(block.id);
-
+          this.#expandedGroups.set(block.id, !open);
           this.#bumpMessage(messageId);
         }}
       >

@@ -12,6 +12,8 @@
  * - Opening a Plannotator Inbox thread sheet, picking an answer choice, and
  *   preserving the unsent draft pick across live `InboxChange` SSE refreshes.
  * - Opening, deduplicating and closing in-app link tabs.
+ * - A running tool opening its group and row by default with a square
+ *   spinner, manual toggles winning, and folding again once it completes.
  */
 import {
   assert,
@@ -37,6 +39,8 @@ type UiAction =
   | { kind: "pickInboxChoice"; label: "Local" | "Server" }
   | { kind: "openLink"; id: "link-issue" | "link-pr" }
   | { kind: "closeLinkTab"; label: string }
+  | { kind: "toggleToolGroup" }
+  | { kind: "toggleToolRow" }
   | { kind: "closeSheet" };
 
 type Action =
@@ -74,6 +78,14 @@ const SnapSchema = Schema.Struct({
   inboxSheetOpen: Schema.Boolean,
   inboxCheckedChoice: Schema.NullOr(Schema.String),
   linkTabs: Schema.Array(Schema.String),
+  toolGroupPresent: Schema.Boolean,
+  toolGroupOpen: Schema.Boolean,
+  toolRowPresent: Schema.Boolean,
+  toolRowOpen: Schema.Boolean,
+  toolDetailVisible: Schema.Boolean,
+  toolSpinner: Schema.NullOr(
+    Schema.Struct({ width: Schema.Number, height: Schema.Number }),
+  ),
 });
 
 type Snap = typeof SnapSchema.Type;
@@ -90,6 +102,9 @@ interface Ref {
   readonly pickedInboxChoice: string | null;
   readonly openLinks: ReadonlyArray<string>;
   readonly inboxRefreshed: boolean;
+  readonly groupPin: boolean | null;
+  readonly rowPin: boolean | null;
+  readonly toolPinsStale: boolean;
 }
 
 const emptyContext: Api.SessionContext = {
@@ -428,11 +443,33 @@ const hasNestedChild = (
   return find(parent.children, childId) !== undefined;
 };
 
+const longToolSummary = `ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 station ${"systemctl --user status upkeep-server ".repeat(8)}`;
+
+/** Index of `streamEvents` after which the tool is running, then completed. */
+const toolRunningStep = 5;
+
 const streamEvents: ReadonlyArray<Api.ChatEvent> = [
   Api.ChatWorking.make({ working: true }),
   Api.ChatDelta.make({ message: "m_stream", part: 0, text: "Streamed " }),
   Api.ChatDelta.make({ message: "m_stream", part: 0, text: "reply" }),
   Api.ChatEnded.make({ message: "m_stream", part: 0 }),
+  Api.ChatToolUpdate.make({
+    message: "m_stream",
+    id: "tool_stream",
+    name: "shell",
+    status: "running",
+    summary: longToolSummary,
+    input: "ssh station systemctl --user status upkeep-server",
+    output: "streaming output",
+    at: 4000,
+  }),
+  Api.ChatToolUpdate.make({
+    message: "m_stream",
+    id: "tool_stream",
+    status: "completed",
+    output: "done",
+    at: 5000,
+  }),
   Api.ChatWorking.make({ working: false }),
 ];
 
@@ -559,6 +596,16 @@ const ui = browser<void, UiAction, Snap>({
             `gw-sheet.links upkeep-link-tabs gw-button[label="Close ${action.label}"]`,
           )
           .dispatchEvent("click");
+
+        return;
+
+      case "toggleToolGroup":
+        await page.locator(".work-toggle").first().dispatchEvent("click");
+
+        return;
+
+      case "toggleToolRow":
+        await page.locator("button.tool-row").first().dispatchEvent("click");
 
         return;
 
@@ -716,7 +763,21 @@ const ui = browser<void, UiAction, Snap>({
         ? rawErrors.map((item) => String(item))
         : [];
 
+      const toolGroup = deepQuery(".work-toggle");
+      const toolRow = deepQuery("button.tool-row");
+      const toolSpinnerEl = deepQuery(".work-toggle gw-spinner");
+      const spinnerRect = toolSpinnerEl?.getBoundingClientRect();
+
       return {
+        toolGroupPresent: toolGroup !== null,
+        toolGroupOpen: toolGroup?.getAttribute("aria-expanded") === "true",
+        toolRowPresent: toolRow !== null,
+        toolRowOpen: toolRow?.getAttribute("aria-expanded") === "true",
+        toolDetailVisible: deepQuery(".tool-detail") !== null,
+        toolSpinner:
+          spinnerRect === undefined
+            ? null
+            : { width: spinnerRect.width, height: spinnerRect.height },
         pageErrors,
         composerVisible: composer !== null,
         switcherText: (switcher?.textContent ?? "").trim(),
@@ -754,6 +815,9 @@ export default test<Action, Ref, { ui: typeof ui }>({
     pickedInboxChoice: null,
     openLinks: [],
     inboxRefreshed: false,
+    groupPin: null,
+    rowPin: null,
+    toolPinsStale: false,
   }),
   choices(w): Choice<Action>[] {
     const snap = decodeSnap(w.snapshots.ui);
@@ -889,6 +953,14 @@ export default test<Action, Ref, { ui: typeof ui }>({
       out.push(
         choice<Action>({ ui: { kind: "openLink", id: "link-issue" } }, 2),
       );
+
+      if (snap.toolGroupPresent) {
+        out.push(choice<Action>({ ui: { kind: "toggleToolGroup" } }, 2));
+      }
+
+      if (snap.toolRowPresent) {
+        out.push(choice<Action>({ ui: { kind: "toggleToolRow" } }, 2));
+      }
     }
 
     return out;
@@ -896,6 +968,28 @@ export default test<Action, Ref, { ui: typeof ui }>({
   act(w, action) {
     if ("ui" in action) {
       const uiAction = action.ui;
+
+      const toolRunning = w.state.streamStep === toolRunningStep;
+
+      if (uiAction.kind === "toggleToolGroup") {
+        w.state = {
+          ...w.state,
+          groupPin: !(w.state.groupPin ?? toolRunning),
+        };
+      } else if (uiAction.kind === "toggleToolRow") {
+        w.state = { ...w.state, rowPin: !(w.state.rowPin ?? toolRunning) };
+      } else if (
+        uiAction.kind === "openWorkerFromTask" ||
+        uiAction.kind === "pickSession"
+      ) {
+        w.state = {
+          ...w.state,
+          toolPinsStale:
+            w.state.toolPinsStale ||
+            w.state.groupPin !== null ||
+            w.state.rowPin !== null,
+        };
+      }
 
       if (uiAction.kind === "openWorkerFromTask") {
         w.state = {
@@ -1034,6 +1128,44 @@ export default test<Action, Ref, { ui: typeof ui }>({
         new Set(snap.linkTabs).size,
       );
       expect(snap.linkTabs, "link-tabs-match-state").toEqual(w.state.openLinks);
+    }
+
+    // 6. A running tool opens its group and row with a square spinner; manual
+    // toggles win, and an unpinned one folds again once it completes
+    const toolStarted = w.state.streamStep >= toolRunningStep;
+    const toolRunning = w.state.streamStep === toolRunningStep;
+
+    if (
+      toolStarted &&
+      w.state.activeSession === "ses_coord" &&
+      !w.state.toolPinsStale &&
+      snap.toolGroupPresent &&
+      snap.composerVisible
+    ) {
+      if (toolRunning && snap.toolSpinner !== null) {
+        assert(
+          snap.toolSpinner.width > 0 &&
+            Math.abs(snap.toolSpinner.width - snap.toolSpinner.height) < 0.5,
+          "running-tool-spinner-square",
+          `spinner is ${snap.toolSpinner.width}x${snap.toolSpinner.height}`,
+        );
+      }
+
+      expect(
+        snap.toolGroupOpen,
+        "tool-group-open-follows-running-unless-pinned",
+      ).toEqual(w.state.groupPin ?? toolRunning);
+
+      if (snap.toolGroupOpen) {
+        expect(
+          snap.toolRowOpen,
+          "tool-row-open-follows-running-unless-pinned",
+        ).toEqual(w.state.rowPin ?? toolRunning);
+
+        expect(snap.toolDetailVisible, "tool-detail-matches-row").toEqual(
+          snap.toolRowOpen,
+        );
+      }
     }
   },
 });
