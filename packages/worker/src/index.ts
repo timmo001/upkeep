@@ -34,6 +34,12 @@ export * as Worker from "./Worker";
 /** The workers the coordinator agent starts, headless or in Herdr panes. */
 export * as Workers from "./workers/Workers";
 
+/** Headless workers on other machines, and the order that picks where each starts. */
+export * as Remote from "./workers/Remote";
+
+/** How this machine's watcher reads its own headless workers, for one elsewhere. */
+export { observeHere } from "./workers/Watch";
+
 /** `Workers` with Herdr as its pane connector. */
 export const workersLayer = WorkersService.layer.pipe(
   Layer.provide(herdrLayer),

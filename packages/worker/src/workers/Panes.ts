@@ -20,7 +20,8 @@ export type WorkerKind = typeof WorkerKind.Type;
 /**
  * Where a worker is: `working` on a turn, `blocked` on a question or
  * permission, `idle` or `done` waiting for its next prompt, `unknown` when
- * its connector can't tell, and `gone` once it's stopped or closed.
+ * its connector can't tell, `unreachable` while the machine it runs on isn't
+ * connected, and `gone` once it's stopped or closed.
  */
 export const WorkerState = Schema.Literals([
   "working",
@@ -28,6 +29,7 @@ export const WorkerState = Schema.Literals([
   "idle",
   "done",
   "unknown",
+  "unreachable",
   "gone",
 ]);
 

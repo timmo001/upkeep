@@ -6,7 +6,16 @@
  * is how they're listed.
  */
 import { homedir } from "node:os";
-import { Cause, Context, Effect, FileSystem, Layer, Schema } from "effect";
+import { Channel } from "@upkeep/api";
+import {
+  Cause,
+  Context,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Schema,
+} from "effect";
 import { ChildProcessSpawner } from "effect/process";
 import { CommandFailed, run } from "../Command";
 import { reason } from "../Failure";
@@ -22,6 +31,8 @@ const Marked = Schema.Struct({
 });
 
 export const isMarked = Schema.is(Marked);
+
+const decodePlacement = Schema.decodeUnknownOption(Channel.PlacementMetadata);
 
 const Info = Schema.Struct({
   id: Schema.String,
@@ -146,6 +157,13 @@ export class Headless extends Context.Service<
     ) => Effect.Effect<void, WorkerFailed>;
     /** Interrupt its turn and archive it. */
     readonly stop: (session: string) => Effect.Effect<void, WorkerFailed>;
+    /**
+     * Where a session on this service runs and where its workers start, from
+     * its metadata, or null when it has none, such as one made before orders.
+     */
+    readonly placement: (
+      session: string,
+    ) => Effect.Effect<Channel.Placement | null, WorkerFailed>;
     /** The ids of every session on the service whose agent is running a turn. */
     readonly running: () => Effect.Effect<ReadonlyArray<string>, WorkerFailed>;
     /**
@@ -314,6 +332,18 @@ export class Headless extends Context.Service<
             Effect.provideContext(context),
           ),
         send,
+        placement: (session) =>
+          api("get", `/api/session/${session}`).pipe(
+            Effect.flatMap(decode(One)),
+            Effect.map(({ data }) =>
+              Option.getOrNull(
+                Option.map(decodePlacement(data.metadata), Channel.placementOf),
+              ),
+            ),
+            unlessMissing(null),
+            failing(`read session ${session}`),
+            Effect.provideContext(context),
+          ),
         running: () =>
           Effect.map(activeSessions, (active) => [...active]).pipe(
             failing("list OpenCode's running sessions"),

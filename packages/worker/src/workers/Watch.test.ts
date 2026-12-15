@@ -101,6 +101,7 @@ const baseSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
   openCodeSessions: new Map(),
   reachableMachines: new Set([null]),
   turns: [],
+  reachableWorkerMachines: new Set(),
   ...overrides,
 });
 

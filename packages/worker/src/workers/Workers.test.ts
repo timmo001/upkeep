@@ -60,7 +60,7 @@ const workerGen = gen
     session: one.session ?? null,
     pane: one.headless ? null : (one.pane ?? null),
     name: null,
-    machine: one.headless ? null : (one.machine ?? null),
+    machine: one.machine ?? null,
     directory: null,
     title: null,
     state: "working",
@@ -87,12 +87,26 @@ propTest(
       else expect(links.some((link) => link.ref === "ses_coord")).toBe(false);
 
       for (const worker of workers) {
-        if (worker.mode === "headless" && worker.session !== null)
-          expect(links).toContainEqual({
-            kind: "session",
-            ref: worker.session,
-          });
-        else if (worker.pane !== null) {
+        if (worker.mode === "headless" && worker.session !== null) {
+          // The first link for a session wins: the caller's own, else the
+          // first headless worker's, with its machine when it's on another
+          const first = workers.find(
+            (other) =>
+              other.mode === "headless" && other.session === worker.session,
+          );
+
+          expect(links).toContainEqual(
+            worker.session === caller ||
+              first?.machine === null ||
+              first?.machine === undefined
+              ? { kind: "session", ref: worker.session }
+              : {
+                  kind: "session",
+                  ref: worker.session,
+                  machine: first.machine,
+                },
+          );
+        } else if (worker.pane !== null) {
           // A task keeps one link per kind and ref, so the first worker in a pane gives its machine
           const first = workers.find(
             (other) => other.mode === "pane" && other.pane === worker.pane,
@@ -128,7 +142,10 @@ test("a worktree with anything not committed and pushed is kept", () => {
 });
 
 test("a target names exactly one of a session or a pane", () => {
-  expect(targetOf({ session: "ses_1" })).toEqual({ session: "ses_1" });
+  expect(targetOf({ session: "ses_1" })).toEqual({
+    session: "ses_1",
+    machine: null,
+  });
   expect(targetOf({ pane: "upkeep-1a2b3c4d" })).toEqual({
     pane: "upkeep-1a2b3c4d",
     machine: null,
@@ -141,10 +158,11 @@ test("a target names exactly one of a session or a pane", () => {
   expect(targetOf({ session: "ses_1", pane: "w1:p2" })).toBeInstanceOf(
     WorkerFailed,
   );
-  // Headless workers only run here, so a machine with a session is a mistake
-  expect(targetOf({ session: "ses_1", machine: "other" })).toBeInstanceOf(
-    WorkerFailed,
-  );
+  // A headless worker on another machine is found there
+  expect(targetOf({ session: "ses_1", machine: "other" })).toEqual({
+    session: "ses_1",
+    machine: "other",
+  });
 });
 
 test("a headless worker waiting on an answer reads as blocked, even mid-turn", () => {

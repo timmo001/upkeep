@@ -4,7 +4,10 @@
  * registration for each, so the password never leaves the machine and nothing
  * here listens on the network. Requests under `Channel.panesPrefix` are
  * answered from this machine's local Herdr instead, so Claude Code, Pi and
- * Codex panes on this machine can be listed, read and typed into. An answer's
+ * Codex panes on this machine can be listed, read and typed into, and those
+ * under `Channel.workersPrefix` from this machine's own `Workers`, so a
+ * coordinator on another machine can start and follow headless workers here,
+ * in worktrees of this machine's checkouts. An answer's
  * head goes first, then its body in chunks as they arrive, so an event stream
  * is relayed as it happens. The channel reconnects with backoff, since the
  * server restarts for upgrades.
@@ -176,13 +179,50 @@ const answerPane = Effect.fnUntraced(function* (
   return yield* sendJson(request.id, 404, { error: "Not found" }, send);
 });
 
+/**
+ * Answers a coordinator's call to this machine's headless workers: the
+ * operation, from the path after `Channel.workersPrefix`, and its JSON body,
+ * answered with JSON. It never fails: a call that can't be done answers why.
+ */
+export type WorkersAnswer = (op: string, body: string) => Effect.Effect<string>;
+
+/** Answer a `/_upkeep/workers/<op>` request from this machine's own workers. */
+const answerWorkers = Effect.fnUntraced(function* (
+  request: Channel.Request,
+  send: (frame: Channel.FromWorker) => Effect.Effect<void>,
+  workers: WorkersAnswer | undefined,
+) {
+  const op = request.path.slice(Channel.workersPrefix.length + 1);
+
+  if (workers === undefined || request.method !== "POST" || op === "")
+    return yield* sendJson(request.id, 404, { error: "Not found" }, send);
+
+  const json = yield* workers(op, request.body ?? "{}");
+
+  yield* send(
+    Channel.FromWorker.cases.Head.make({
+      id: request.id,
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }),
+  );
+  yield* send(
+    Channel.FromWorker.cases.Chunk.make({ id: request.id, data: json }),
+  );
+  yield* send(Channel.FromWorker.cases.End.make({ id: request.id }));
+});
+
 /** Answer one request, sending its head, its body as chunks, then its end. */
 const answer = Effect.fnUntraced(function* (
   request: Channel.Request,
   send: (frame: Channel.FromWorker) => Effect.Effect<void>,
+  workers: WorkersAnswer | undefined,
 ) {
   if (request.path.startsWith(Channel.panesPrefix))
     return yield* answerPane(request, send);
+
+  if (request.path.startsWith(`${Channel.workersPrefix}/`))
+    return yield* answerWorkers(request, send, workers);
 
   const client = yield* Channel.localOpenCode;
 
@@ -222,11 +262,13 @@ const answer = Effect.fnUntraced(function* (
 /**
  * Serve the server's requests over `socket` until it ends. Each request runs
  * on its own fiber, so a long event stream doesn't hold up the rest, and a
- * `Cancel` stops it. `onOpen` runs once the channel is up.
+ * `Cancel` stops it. `onOpen` runs once the channel is up. `workers` answers
+ * calls to this machine's headless workers; without it they're not found.
  */
 export const serve = Effect.fn("Relay.serve")(function* (
   socket: Socket.Socket,
   onOpen: Effect.Effect<void> = Effect.void,
+  workers?: WorkersAnswer,
 ) {
   const pull = yield* Socket.readerString(socket);
   const writer = yield* socket.writer;
@@ -242,7 +284,7 @@ export const serve = Effect.fn("Relay.serve")(function* (
   yield* onOpen;
 
   const handle = (request: Channel.Request) =>
-    answer(request, send).pipe(
+    answer(request, send, workers).pipe(
       Effect.scoped,
       Effect.catchCause((cause) =>
         send(
@@ -307,6 +349,8 @@ export const maintain = (options: {
   readonly token: Redacted.Redacted;
   readonly initial?: Duration.Input;
   readonly longest?: Duration.Input;
+  /** Answers calls to this machine's headless workers. */
+  readonly workers?: WorkersAnswer;
 }) =>
   Effect.gen(function* () {
     const url = `${options.server.replace(/\/+$/, "").replace(/^http/, "ws")}${Channel.channelPath}`;
@@ -328,6 +372,7 @@ export const maintain = (options: {
           Ref.set(wait, initial),
           Effect.logInfo("Connected to the server for its OpenCode requests"),
         ),
+        options.workers,
       );
     }).pipe(
       Effect.scoped,

@@ -1,7 +1,9 @@
 /**
  * Watches the coordinator agents' own sessions and the workers they started
- * (headless on this machine's OpenCode service, or in Herdr panes here and on
- * other machines). It keeps its own persisted list of working sessions so an
+ * or took on (headless on this machine's OpenCode service or another
+ * machine's, or in Herdr panes here and on other machines). Another machine's
+ * headless workers are followed through `Follow` and nudged by that machine's
+ * own watcher. It keeps its own persisted list of working sessions so an
  * OpenCode restart doesn't leave them stranded, nudges idle-but-unfinished
  * workers in place in their own session (never starting a new one), tells you
  * when a nudge doesn't take, and wakes a coordinator over OpenCode's API when
@@ -23,7 +25,8 @@ import {
 } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { isMarked } from "./Headless";
-import type { PaneWorker, WorkerState } from "./Panes";
+import { type PaneWorker, WorkerFailed, type WorkerState } from "./Panes";
+import { SessionOutcome } from "./Shapes";
 
 /** How long a worker stays idle before it's nudged as stuck. */
 export const idlePatienceMillis = 30_000;
@@ -45,13 +48,7 @@ const ServiceRegistration = Schema.fromJsonString(
   }),
 );
 
-export const SessionOutcome = Schema.Literals([
-  "succeeded",
-  "failed",
-  "interrupted",
-]);
-
-export type SessionOutcome = typeof SessionOutcome.Type;
+export { SessionOutcome };
 
 const SessionInfo = Schema.Struct({
   id: Schema.String,
@@ -513,10 +510,20 @@ export interface Snapshot {
   readonly reachableMachines: ReadonlySet<string | null>;
   /** Turns running on this machine's OpenCode service that may get a check-in. */
   readonly turns: ReadonlyArray<RunningTurn>;
+  /**
+   * Other machines whose headless workers were read through their channel.
+   * One missing here is unreachable, so its workers keep their last states
+   * rather than going.
+   */
+  readonly reachableWorkerMachines: ReadonlySet<string>;
 }
 
 /** Stable key for a headless session. */
 export const sessionKey = (session: string) => `session:${session}`;
+
+/** Stable key for a headless session on another machine. */
+export const remoteSessionKey = (machine: string, session: string) =>
+  `session:${machine}:${session}`;
 
 /** Stable key for a pane worker. */
 export const paneKey = (machine: string | null, ref: string) =>
@@ -559,6 +566,61 @@ export const remoteMachines = (
     ),
   ),
 ];
+
+/** Match a headless session on another machine to its open task, if linked. */
+export const taskForRemoteSession = (
+  tasks: ReadonlyArray<Domain.Task>,
+  machine: string,
+  session: string,
+): Domain.Task | null =>
+  tasks.find((task) =>
+    task.links.some(
+      (link) =>
+        link.kind === "session" &&
+        link.ref === session &&
+        link.machine === machine,
+    ),
+  ) ?? null;
+
+/**
+ * Another machine's headless workers that belong to open tasks here, started
+ * there or taken on, as the watcher sees its own. Its other sessions belong
+ * to someone else.
+ */
+export const fromRemote = (
+  machine: string,
+  observed: ReadonlyArray<{
+    readonly session: string;
+    readonly title: string | null;
+    readonly directory: string | null;
+    readonly state: ObservedState;
+    readonly outcome: SessionOutcome | null;
+    readonly waitingOn: string | null;
+  }>,
+  tasks: ReadonlyArray<Domain.Task>,
+): ReadonlyArray<ObservedWorker> =>
+  observed.flatMap((each) => {
+    const task = taskForRemoteSession(tasks, machine, each.session);
+
+    return task === null
+      ? []
+      : [
+          {
+            key: remoteSessionKey(machine, each.session),
+            mode: "headless" as const,
+            session: each.session,
+            pane: null,
+            name: null,
+            machine,
+            title: each.title,
+            directory: each.directory,
+            state: each.state,
+            outcome: each.outcome,
+            waitingOn: each.waitingOn,
+            task,
+          },
+        ];
+  });
 
 /** Match a headless session to its open task, if linked. */
 export const taskForSession = (
@@ -1240,7 +1302,11 @@ export const evaluate = (
 
       const wentIdleFromWorking = prev?.state === "working";
 
+      // Another machine's watcher nudges its own headless workers in place
+      const nudgedThere = worker.mode === "headless" && worker.machine !== null;
+
       const shouldNudge =
+        !nudgedThere &&
         !taskWaitingOnPerson &&
         (taskWorking || interruptedHeadless || wentIdleFromWorking);
 
@@ -1321,9 +1387,11 @@ export const evaluate = (
     if (workersByKey.has(key)) continue;
 
     const reachable =
-      prev.mode === "headless"
-        ? snapshot.openCodeUp
-        : snapshot.reachableMachines.has(prev.machine);
+      prev.mode === "pane"
+        ? snapshot.reachableMachines.has(prev.machine)
+        : prev.machine === null
+          ? snapshot.openCodeUp
+          : snapshot.reachableWorkerMachines.has(prev.machine);
 
     if (!reachable) {
       // Keep last known state while its host/service isn't reachable
@@ -1369,8 +1437,10 @@ export const evaluate = (
     }
 
     for (const worker of snapshot.workers) {
+      // Only this machine's sessions stop when its OpenCode restarts
       if (
         worker.mode === "headless" &&
+        worker.machine === null &&
         worker.session !== null &&
         worker.state === "working"
       ) {
@@ -1575,21 +1645,25 @@ export const coordinatorsOf = (
 
 /**
  * The sessions watched as workers: every one marked as an Upkeep worker, plus
- * any local session linked to an open task. A coordinator is never a worker:
- * `worker_start` links the coordinator that called it to the task too, and
- * would otherwise be reported to itself as a worker of each task it started.
+ * any local session linked to an open task, or in `linked`, the ones a
+ * coordinator on another machine follows here. A coordinator is never a
+ * worker: `worker_start` links the coordinator that called it to the task
+ * too, and would otherwise be reported to itself as a worker of each task it
+ * started.
  */
 export const workerSessionsOf = (
   sessions: ReadonlyArray<SessionInfo>,
   tasks: ReadonlyArray<Domain.Task>,
+  linked: ReadonlyArray<string> = [],
 ) => {
-  const linkedSessionIds = new Set(
-    tasks.flatMap((task) =>
+  const linkedSessionIds = new Set([
+    ...linked,
+    ...tasks.flatMap((task) =>
       task.links.flatMap((link) =>
         link.kind === "session" && link.machine === null ? [link.ref] : [],
       ),
     ),
-  );
+  ]);
 
   return sessions.filter(
     (info) =>
@@ -1600,11 +1674,13 @@ export const workerSessionsOf = (
 
 /**
  * Read the coordinator sessions, headless workers and active session map from
- * this machine's OpenCode background service.
+ * this machine's OpenCode background service, with `linked` sessions read as
+ * workers too.
  */
 export const readOpenCode = (
   client: HttpClient.HttpClient,
   tasks: ReadonlyArray<Domain.Task>,
+  linked: ReadonlyArray<string> = [],
 ) =>
   Effect.gen(function* () {
     const getJson = <S extends Schema.Constraint>(
@@ -1630,7 +1706,7 @@ export const readOpenCode = (
 
     const active = new Set(Object.keys(activeRaw.data));
     const coordinators = coordinatorsOf(listed.data, active);
-    const workerInfos = workerSessionsOf(listed.data, tasks);
+    const workerInfos = workerSessionsOf(listed.data, tasks, linked);
 
     // Read every waiting permission prompt once, not one session at a time
     const prompts = yield* permissionRequests(client).pipe(
@@ -1735,6 +1811,47 @@ export const runningTurnsOf = (
       },
     ];
   });
+
+/**
+ * This machine's headless workers as its watcher reads them, with `linked`,
+ * sessions here that a coordinator's open tasks link to, such as ones it took
+ * on, for that coordinator's watcher on another machine, which asks through
+ * the server.
+ */
+export const observeHere = Effect.fn("Watch.observeHere")(
+  function* (linked: ReadonlyArray<string>) {
+    const service = yield* openCodeService;
+
+    if (Option.isNone(service))
+      return yield* new WorkerFailed({
+        message: "OpenCode's service isn't running on this machine",
+      });
+
+    const { workers } = yield* readOpenCode(service.value.client, [], linked);
+
+    return workers.flatMap((worker) =>
+      worker.session === null
+        ? []
+        : [
+            {
+              session: worker.session,
+              title: worker.title,
+              directory: worker.directory,
+              state: worker.state,
+              outcome: worker.outcome,
+              waitingOn: worker.waitingOn,
+            },
+          ],
+    );
+  },
+  Effect.mapError((error) =>
+    error instanceof WorkerFailed
+      ? error
+      : new WorkerFailed({
+          message: `Couldn't read this machine's workers: ${String(error)}`,
+        }),
+  ),
+);
 
 /** Convert a `PaneWorker` into an `ObservedWorker`, matching its open task if linked. */
 export const fromPaneWorker = (

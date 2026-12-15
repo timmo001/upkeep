@@ -3,12 +3,14 @@
  * task, either headless on this machine's OpenCode service or in a terminal
  * pane through a pane connector, here or on another machine. One call makes
  * the worktree, starts the agent and sends its prompt; the rest list, read,
- * prompt and stop them. These aren't Upkeep's own worker, which runs jobs.
+ * prompt and stop them. A headless worker on another machine is that
+ * machine's own, started and driven there through `Remote`. These aren't
+ * Upkeep's own worker, which runs jobs.
  */
 import { homedir } from "node:os";
 import { GitHub } from "@timmo001/effect-gh";
 import { Gh } from "@timmo001/effect-gh/cli";
-import type { Api, Domain } from "@upkeep/api";
+import type { Api, Channel, Domain } from "@upkeep/api";
 import {
   Cause,
   Clock,
@@ -27,6 +29,7 @@ import { defaultBranch } from "../jobs/worktree-agent";
 import { RunLog } from "../RunLog";
 import * as Worktrees from "../Worktrees";
 import { Headless, type HeadlessWorker } from "./Headless";
+import { Inspection, StartInput, StopResult, Worker } from "./Shapes";
 import {
   type PaneTarget,
   type PaneWorker,
@@ -38,45 +41,7 @@ import {
 
 export { WorkerFailed, WorkerKind, WorkerState };
 
-export const Worker = Schema.Struct({
-  mode: Schema.Literals(["headless", "pane"]),
-  /** Null for a pane whose agent has quit, or one Upkeep has no kind for. */
-  kind: Schema.NullOr(WorkerKind),
-  /** The OpenCode session, or the pane agent's own session where known. */
-  session: Schema.NullOr(Schema.String),
-  pane: Schema.NullOr(Schema.String),
-  /** The pane agent's name, `upkeep-<id>`. */
-  name: Schema.NullOr(Schema.String),
-  /** The machine's label in the pane connector, or null for this one. */
-  machine: Schema.NullOr(Schema.String),
-  directory: Schema.NullOr(Schema.String),
-  title: Schema.NullOr(Schema.String),
-  state: WorkerState,
-});
-
-export interface Worker extends Schema.Schema.Type<typeof Worker> {}
-
-export const StartInput = Schema.Struct({
-  kind: WorkerKind,
-  prompt: Schema.String.check(Schema.isMinLength(1)),
-  /** In a pane rather than headless. */
-  pane: Schema.optionalKey(Schema.Boolean),
-  /** `owner/name`, to work in a new worktree of its checkout here. */
-  repo: Schema.optionalKey(Schema.String),
-  /** An absolute path to work in as it is, with no worktree. */
-  directory: Schema.optionalKey(Schema.String),
-  /** The new worktree's branch, `upkeep/worker-<id>` by default. */
-  branch: Schema.optionalKey(Schema.String),
-  machine: Schema.optionalKey(Schema.String),
-  title: Schema.optionalKey(Schema.String),
-  /** A headless worker's model, as `provider/model`. */
-  model: Schema.optionalKey(Schema.String),
-  variant: Schema.optionalKey(Schema.String),
-  /** More arguments for a pane agent's command. */
-  args: Schema.optionalKey(Schema.Array(Schema.String)),
-});
-
-export interface StartInput extends Schema.Schema.Type<typeof StartInput> {}
+export { Inspection, StartInput, StopResult, Worker };
 
 /** One part of a split swarm: its own title, prompt and optionally model, always in a worktree of its own. */
 export const SwarmPart = Schema.Struct({
@@ -190,8 +155,8 @@ export const swarmStarts = (
 /**
  * The links that tie started workers to their task: the calling session
  * first, when it's known, so the dashboard nests the workers under it, then
- * each worker by its headless session, or its pane with its machine. A
- * repeated kind and ref is left out.
+ * each worker by its headless session or its pane, with its machine when
+ * it's on another. A repeated kind and ref is left out.
  */
 export const taskLinksOf = (
   workers: ReadonlyArray<Worker>,
@@ -201,7 +166,13 @@ export const taskLinksOf = (
     ...(caller === null ? [] : [{ kind: "session" as const, ref: caller }]),
     ...workers.flatMap((worker): ReadonlyArray<Api.TaskLinkInput> => {
       if (worker.mode === "headless" && worker.session !== null)
-        return [{ kind: "session", ref: worker.session }];
+        return [
+          {
+            kind: "session",
+            ref: worker.session,
+            ...(worker.machine !== null && { machine: worker.machine }),
+          },
+        ];
 
       if (worker.pane === null) return [];
 
@@ -223,29 +194,15 @@ export const taskLinksOf = (
   );
 };
 
-/** One swarm worker next to the others: its state and last words, and what it did in its worktree. */
-export const Inspection = Schema.Struct({
-  worker: Worker,
-  /** Whether it works in a worktree Upkeep made for a worker, the only kind a swarm stops and removes. */
-  ours: Schema.Boolean,
-  text: Schema.String,
-  branch: Schema.NullOr(Schema.String),
-  /** Uncommitted changes, as `git status --porcelain` lines. */
-  changes: Schema.Array(Schema.String),
-  /** Its commits no remote has, newest first, one line each. */
-  commits: Schema.Array(Schema.String),
-  /** `git diff --stat` of everything it changed since it branched. */
-  diff: Schema.String,
-});
-
-export interface Inspection extends Schema.Schema.Type<typeof Inspection> {}
-
 const splitLines = (text: string) =>
   text.split("\n").filter((line) => line.trim() !== "");
 
-/** One worker: a headless one by its session, or one in a pane by its id or agent name. */
+/**
+ * One worker: a headless one by its session, or one in a pane by its id or
+ * agent name, each with its machine when it's on another.
+ */
 export type Target =
-  | { readonly session: string }
+  | { readonly session: string; readonly machine?: string | null | undefined }
   | { readonly pane: string; readonly machine?: string | null | undefined };
 
 /**
@@ -287,12 +244,7 @@ export const targetOf = (input: {
   readonly machine?: string | undefined;
 }): Target | WorkerFailed => {
   if (input.session !== undefined && input.pane === undefined)
-    return input.machine === undefined
-      ? { session: input.session }
-      : new WorkerFailed({
-          message:
-            "Headless workers only run on this machine; give the pane for one on another",
-        });
+    return { session: input.session, machine: input.machine ?? null };
 
   if (input.pane !== undefined && input.session === undefined)
     return { pane: input.pane, machine: input.machine ?? null };
@@ -302,16 +254,6 @@ export const targetOf = (input: {
       "Give one of session, for a headless worker, or pane, its pane id or agent name, with machine for one on another machine",
   });
 };
-
-export const StopResult = Schema.Struct({
-  worker: Worker,
-  /** What became of its worktree: removed, kept, or none to speak of. */
-  worktree: Schema.Literals(["removed", "kept", "none"]),
-  /** Why a worktree was kept, when it was. */
-  note: Schema.NullOr(Schema.String),
-});
-
-export interface StopResult extends Schema.Schema.Type<typeof StopResult> {}
 
 export const RestartResult = Schema.Struct({
   /** Whether the restart was scheduled; it runs a few seconds after. */
@@ -503,6 +445,13 @@ export class Workers extends Context.Service<
       },
     ) => Effect.Effect<StopResult, WorkerFailed>;
     /**
+     * Where a session on this machine runs and the order its workers start
+     * in, or null when it has none.
+     */
+    readonly placement: (
+      session: string,
+    ) => Effect.Effect<Channel.Placement | null, WorkerFailed>;
+    /**
      * Restart the OpenCode service once no session but the caller's own is
      * running a turn, since a restart stops their tools. Polls every
      * `pollSeconds` for up to `timeoutSeconds`; on timeout nothing restarts
@@ -636,10 +585,11 @@ export class Workers extends Context.Service<
             message: `Only OpenCode runs headless; pass pane: true to start ${input.kind} in a Herdr pane`,
           });
 
+        // Another machine's Upkeep starts a headless worker there, so this one
+        // only ever starts its own
         if (!inPane && machine !== null)
           return yield* new WorkerFailed({
-            message:
-              "Headless workers only run on this machine; pass pane: true to start one in a pane on another",
+            message: `A headless worker on ${machine} starts through ${machine}'s own Upkeep, not this one`,
           });
 
         if (
@@ -1017,6 +967,7 @@ export class Workers extends Context.Service<
           return yield* get(target);
         }),
         stop,
+        placement: headless.placement,
         restart: (options) => restartWhenIdle(headless, options),
       });
     }),

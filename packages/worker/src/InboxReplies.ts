@@ -7,7 +7,9 @@
  * One watcher handles both:
  * - Every 15 seconds it reads this machine's OpenCode service, Herdr panes
  *   (here, and on remote machines linked to open tasks) and the server's open
- *   tasks. It persists which OpenCode sessions were working so a restart
+ *   tasks, and takes what it last heard of headless workers on other
+ *   machines, which it follows by their events through the server rather
+ *   than reading them. It persists which OpenCode sessions were working so a restart
  *   doesn't leave them stranded, nudges idle-but-unfinished workers in place
  *   in their own session (never starting a new one), tells you in the Inbox
  *   when a nudge doesn't take, and prompts a coordinator session over
@@ -19,7 +21,7 @@
  *   (heals, changes and other agent runs) whose session worked here, resuming
  *   them in their worktree when you replied.
  */
-import { Client, type Domain } from "@upkeep/api";
+import { Api, Client, type Domain } from "@upkeep/api";
 import {
   Clock,
   Config,
@@ -38,7 +40,9 @@ import { run } from "./jobs/bump";
 import * as Settings from "./settings";
 import * as CheckIns from "./workers/CheckIns";
 import { layer as herdrLayer } from "./workers/Herdr";
+import * as Follow from "./workers/Follow";
 import { Panes, type PaneWorker } from "./workers/Panes";
+import * as Remote from "./workers/Remote";
 import * as Watch from "./workers/Watch";
 
 /** How far back runs left for you are looked at. */
@@ -433,6 +437,26 @@ export const follow = Effect.gen(function* () {
     yield* Ref.set(sentCheckIns, key);
   });
 
+  // The coordinators' headless workers on other machines, started there or
+  // taken on, followed by their events through the server rather than read
+  // on every pass
+  const remote = Remote.remote((machine, op, body) =>
+    client.work
+      .machineWorkers({ params: { machine, op }, payload: { body } })
+      .pipe(
+        Effect.map((answer) => answer.body),
+        Effect.mapError((error) => ({
+          message: error.message,
+          offline: error instanceof Api.MachineUnavailable && error.offline,
+        })),
+      ),
+  );
+
+  const others = yield* Follow.make({
+    events: (machine) => client.work.machineEvents({ params: { machine } }),
+    observe: remote.observe,
+  });
+
   const persistIfChanged = Effect.fnUntraced(function* (
     before: Watch.PersistedState,
     after: Watch.PersistedState,
@@ -694,6 +718,23 @@ export const follow = Effect.gen(function* () {
       result.workers.map((worker) => Watch.fromPaneWorker(worker, tasks)),
     );
 
+    // Likewise only the coordinator's machine follows headless workers on others
+    yield* others.follow(
+      coordinators.length === 0 ? new Map() : Remote.linkedByMachine(tasks),
+    );
+
+    const views = yield* others.views;
+
+    const reachableWorkerMachines = new Set(
+      [...views].flatMap(([machine, view]) =>
+        view.reachable ? [machine] : [],
+      ),
+    );
+
+    const remoteWorkers = [...views].flatMap(([machine, view]) =>
+      view.reachable ? Watch.fromRemote(machine, view.workers, tasks) : [],
+    );
+
     const beforeMemory = yield* Ref.get(memoryRef);
     const beforePersisted = yield* Ref.get(persistedRef);
 
@@ -710,13 +751,14 @@ export const follow = Effect.gen(function* () {
         openCodeUp,
         serviceUrl: openCodeUp ? openCodeRead.value.url : null,
         coordinators,
-        workers: [...headlessWorkers, ...paneWorkers],
+        workers: [...headlessWorkers, ...remoteWorkers, ...paneWorkers],
         openCodeSessions: openCodeUp
           ? openCodeRead.value.openCodeSessions
           : new Map(),
         reachableMachines,
         // Check-ins switched off leave no turn to check in on
         turns: checkInSettings?.off === true ? [] : turns,
+        reachableWorkerMachines,
       },
       now,
       {

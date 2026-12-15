@@ -51,6 +51,7 @@ import { framing } from "./Framing";
 import { GitHubApp } from "./GitHubApp";
 import { Inbox } from "./Inbox";
 import { Issues } from "./Issues";
+import * as Machines from "./Machines";
 import { Restart } from "./Restart";
 import * as RunStates from "./RunStates";
 import { Store, type NewRun, workerLiveMs } from "./Store";
@@ -1689,6 +1690,7 @@ const WorkHandlers = HttpApiBuilder.group(
     const bot = yield* Bot;
     const inbox = yield* Inbox;
     const fs = yield* FileSystem.FileSystem;
+    const opencodes = yield* OpenCodes;
 
     return handlers.handleAll({
       binary: Effect.fn(function* ({ query }) {
@@ -2466,6 +2468,16 @@ const WorkHandlers = HttpApiBuilder.group(
           `Shepherd: ${payload.answer} for ${params.id}, from a notification`,
         ).pipe(Effect.annotateLogs({ worker: worker.name }));
       }),
+      machineWorkers: ({ params, payload }) =>
+        Machines.call(params.machine, params.op, payload.body).pipe(
+          Effect.provideService(OpenCodes, opencodes),
+        ),
+      machineEvents: ({ params }) =>
+        Effect.succeed(
+          Machines.events(params.machine).pipe(
+            Stream.provideService(OpenCodes, opencodes),
+          ),
+        ),
     });
   }),
 );
@@ -3510,6 +3522,27 @@ const ChatHandlers = HttpApiBuilder.group(
   }),
 );
 
+/** Which machines are online, and a coordinator's headless workers on each. */
+const MachinesHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "machines",
+  Effect.fn(function* (handlers) {
+    const opencodes = yield* OpenCodes;
+
+    return handlers.handleAll({
+      online: () =>
+        Effect.map(opencodes.online, (online) => ({
+          local: opencodes.local,
+          online,
+        })),
+      workers: ({ params, payload }) =>
+        Machines.call(params.machine, params.op, payload.body).pipe(
+          Effect.provideService(OpenCodes, opencodes),
+        ),
+    });
+  }),
+);
+
 /** Open GitHub issues across tracked repositories, and launching one in the general agent. */
 const IssuesHandlers = HttpApiBuilder.group(
   Api.Api,
@@ -3943,6 +3976,7 @@ const apiRoutes = (
       NotesHandlers,
       TasksHandlers,
       ChatHandlers,
+      MachinesHandlers,
       IssuesHandlers,
       InboxHandlers,
       WikiHandlers,

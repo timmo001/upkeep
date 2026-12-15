@@ -590,6 +590,15 @@ for it fail at once saying so. Every session the chat API returns carries its
 a session id is never ambiguous. For OpenCode to be there for its worker to
 reach, run it as a login service on each machine, such as `opencode2 service`.
 
+The same channel carries a coordinator's calls to the headless workers on a
+machine, which its own worker answers: it makes their worktrees from its own
+checkouts and runs them on its own OpenCode. `GET /api/machines` lists the
+machines online, and `POST /api/machines/{machine}/workers/{op}` starts, reads,
+prompts or stops one there (`/api/work/machines/...` for workers, with
+`GET /api/work/machines/{machine}/events`, the machine's session events, which
+the coordinator's watcher follows). A worker too old to answer is told apart
+from one that's offline.
+
 ### Worktrees
 
 The jobs that change repositories work in Git worktrees rather than clones of
@@ -1260,15 +1269,30 @@ upkeep tasks delete <task>
 
 A worker is an agent session the coordinator starts for part of a task, through
 the `worker_*` tools. These are a different thing from Upkeep's own worker,
-which runs jobs. A worker runs headless on this machine's OpenCode service, or
-in a Herdr pane, which can also be on another machine Herdr has saved. Only
-OpenCode runs headless; in a pane it can be `opencode`, `pi`, `claude` or
-`codex`. Given a repository, a worker gets a new worktree of its checkout here,
-on a branch of its own from the default branch; given a directory, it works
-there as it is. On another machine it needs the directory.
+which runs jobs. A worker runs headless on an OpenCode service, on the
+coordinator's machine or another machine whose Upkeep worker is connected to
+the server, or in a Herdr pane, which can also be on another machine Herdr has
+saved. Only OpenCode runs headless; in a pane it can be `opencode`, `pi`,
+`claude` or `codex`. Given a repository, a worker gets a new worktree of the
+checkout on the machine it runs on, on a branch of its own from the default
+branch; given a directory, it works there as it is. A pane worker on another
+machine needs the directory.
+
+A coordinator made with **New** keeps the machine it runs on and an order of
+machines for its workers. Each new headless worker starts on the first machine
+in that order that's online, its own always counting as online, unless
+`worker_start` is given a `machine`, which wins. Offline machines are skipped,
+and when none in the order is online nothing starts and the result says so.
+A swarm's headless workers all start where its first would. A worker on
+another machine is started and driven by that machine's own Upkeep worker,
+through the server and the machine's channel, and the coordinator's watcher
+follows it by that machine's session events rather than asking it over and
+over. While its machine is offline it reads as `unreachable`, never gone, and
+that machine's own watcher nudges it when it stalls. The coordinator itself
+stays on its machine.
 
 A headless worker is found by its OpenCode session, a pane worker by its pane
-ID or agent name, with its machine label when it's elsewhere. Given `task`,
+ID or agent name, each with its machine when it's elsewhere. Given `task`,
 `worker_start` links that to the task along with the calling session, so the
 dashboard shows the worker under the coordinator in Sessions & subagents;
 `swarm_start` does the same for each of its workers. When the caller's session
@@ -1352,7 +1376,8 @@ The server reads open issues from GitHub's GraphQL search API with the GitHub
 App's token (falling back to `gh auth token` when no App is configured) and
 caches results in memory for 2 minutes unless refreshed. The API is
 `GET /api/chat` (with optional `?session=`), `GET /api/chat/sessions`,
-`POST /api/chat/sessions`, `PATCH` and `DELETE /api/chat/sessions/{id}`,
+`POST /api/chat/sessions` (with the `machine` it runs on and the `machines`
+order its workers start in), `PATCH` and `DELETE /api/chat/sessions/{id}`,
 `GET /api/chat/models`, `POST /api/chat/messages`, `POST /api/chat/model`,
 `POST /api/chat/compact`, `POST /api/chat/stop`, `GET /api/chat/events`,
 `GET /api/tasks/sessions` for resolved task workers, and `GET /api/issues`

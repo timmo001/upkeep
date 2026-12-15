@@ -261,6 +261,7 @@ const buildSnapshot = (app: App): Snapshot => {
       openCodeSessions: new Map(),
       reachableMachines: new Set([null]),
       turns: [],
+      reachableWorkerMachines: new Set(),
     };
   }
 
@@ -309,6 +310,7 @@ const buildSnapshot = (app: App): Snapshot => {
     ),
     reachableMachines: new Set([null]),
     turns: [],
+    reachableWorkerMachines: new Set(),
   };
 };
 

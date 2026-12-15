@@ -6,12 +6,15 @@ import {
   ghLayer,
   handlers,
   Lookups,
+  observeHere,
   Outages,
   Relay,
+  Remote,
   RunLog,
   selfUpdate,
   ShepherdPullRequests,
   Worker,
+  Workers,
   workersLayer,
 } from "@upkeep/worker";
 import {
@@ -24,12 +27,13 @@ import {
   FileSystem,
   Layer,
   Option,
+  Path,
   Runtime,
   Schema,
   Stream,
 } from "effect";
 import { Argument, CliError, Command, Flag } from "effect/cli";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { call, manifest } from "./agent";
 import { adminClient, workerClient } from "./clients";
@@ -292,10 +296,21 @@ let drained = false;
 const worker = Command.make("worker", { server }, (input) =>
   Effect.gen(function* () {
     // The server reaches this machine's OpenCode through a channel the worker
-    // opens, which stays up for as long as the worker does
+    // opens, which stays up for as long as the worker does, and a coordinator
+    // on another machine starts and follows headless workers here through it
+    const ownWorkers = yield* Workers.Workers;
+
+    const here = yield* Effect.context<
+      FileSystem.FileSystem | Path.Path | HttpClient.HttpClient
+    >();
+
+    const observe = (linked: ReadonlyArray<string>) =>
+      observeHere(linked).pipe(Effect.provideContext(here));
+
     yield* Relay.maintain({
       server: input.server,
       token: yield* Config.Redacted("UPKEEP_WORKER_TOKEN"),
+      workers: Remote.answer(ownWorkers, observe),
     }).pipe(
       Effect.provide([
         BunSocket.layerWebSocketConstructor,

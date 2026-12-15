@@ -307,6 +307,7 @@ const buildSnapshot = (app: App): Snapshot => {
     ),
     reachableMachines: new Set([null]),
     turns: [],
+    reachableWorkerMachines: new Set(),
   };
 };
 

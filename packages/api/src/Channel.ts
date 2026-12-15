@@ -14,6 +14,66 @@ export const channelPath = "/api/channel";
 /** Reserved path prefix on the worker channel for local Herdr pane agents. */
 export const panesPrefix = "/_upkeep/panes";
 
+/**
+ * Reserved path prefix on the worker channel for the coordinator's headless
+ * workers on that machine: `POST <prefix>/<op>` with a JSON body, answered by
+ * the machine's own Upkeep worker, which makes the worktree and drives its
+ * own OpenCode, so a coordinator elsewhere can start and follow them.
+ */
+export const workersPrefix = "/_upkeep/workers";
+
+/**
+ * Where a session runs and where its workers start, as kept in its OpenCode
+ * metadata when **New** makes it: `machine` is its own, `machines` the order
+ * its workers start in, the first online one taking each. OpenCode keeps only
+ * flat values there, so the order is kept comma-separated.
+ */
+export interface Placement {
+  readonly machine: string;
+  readonly machines: ReadonlyArray<string>;
+}
+
+/** A session's OpenCode metadata as far as its placement goes. */
+export const PlacementMetadata = Schema.Struct({
+  upkeep: Schema.Struct({ machine: Schema.String, machines: Schema.String }),
+});
+
+export interface PlacementMetadata extends Schema.Schema.Type<
+  typeof PlacementMetadata
+> {}
+
+/** A session's metadata for `placement`. */
+export const placementMetadata = (placement: Placement): PlacementMetadata => ({
+  upkeep: {
+    machine: placement.machine,
+    machines: placement.machines.join(","),
+  },
+});
+
+/** A session's placement from its metadata, decoded with `PlacementMetadata`. */
+export const placementOf = (metadata: PlacementMetadata): Placement => ({
+  machine: metadata.upkeep.machine,
+  machines: metadata.upkeep.machines
+    .split(",")
+    .map((machine) => machine.trim())
+    .filter((machine) => machine !== ""),
+});
+
+/**
+ * The OpenCode events that change a headless worker's state, which a
+ * coordinator on another machine follows through the channel.
+ */
+export const workerEventTypes: ReadonlyArray<string> = [
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "form.created",
+  "form.replied",
+  "session.archived",
+  "session.deleted",
+];
+
 /** Non-OpenCode coding agents shown from Herdr panes. */
 export const PaneAgentKind = Schema.Literals(["claude", "pi", "codex"]);
 

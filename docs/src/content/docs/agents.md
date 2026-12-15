@@ -73,7 +73,8 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 `status`, `runs`, `log`, `run`, `cancel`, `retry`, `dismiss`, `unpark`, `pause`, `resume` and the `schedule`, `note`, `task`, `wiki`, `proposal` and `shepherd` operations talk to the server in `UPKEEP_SERVER` as the admin in
 `UPKEEP_ADMIN_TOKEN`, from the environment or `~/.config/upkeep/admin.env`.
 `jobs` and the `worker` operations run on the machine that calls them, so they
-need no server.
+need no server, except for a headless worker on another machine, which is
+reached through the server and that machine's channel.
 `run` with the `assist` job also takes `url`, `ask` and optionally `agent`, to
 have an agent draft a comment that waits for your approval in the Inbox; see
 [Assist](/running#assist).
@@ -133,9 +134,12 @@ marks a task done or failed, the plugin queues a compaction to run once its
 turn ends, so the session stays small as work finishes.
 
 Upkeep's worker also watches every coordinator session and the workers they
-started (headless on this machine's OpenCode service, or in Herdr panes here
-and on other machines). A worker is a session marked as one or linked to an
-open task. A top-level `coordinator` session is never a worker, though
+started (headless on this machine's OpenCode service or another machine's, or
+in Herdr panes here and on other machines). A worker is a session marked as
+one or linked to an open task. Headless workers on other machines, started
+there or taken on, are followed by their machine's session events through the
+server, and nudged by that machine's own watcher; while their machine is
+offline they keep their last state rather than counting as gone. A top-level `coordinator` session is never a worker, though
 `worker_start` and `swarm_start` link it to the task too: that link makes it
 the task's own coordinator, the one woken about that task. When a task has
 more than one, the newest-linked one that isn't archived is woken. A task with

@@ -7,7 +7,10 @@
  * checks that requests and their bodies are relayed, that an event stream
  * arrives event by event and stops at the OpenCode when the reader goes, that
  * a dropped channel comes back by itself, and that while the machine is
- * offline requests fail at once naming it.
+ * offline requests fail at once naming it. A coordinator's call to the
+ * machine's headless workers goes through the server's real `Machines.call`
+ * to the worker's own answer, and while it's offline fails at once as
+ * offline, so its workers read as unreachable rather than gone.
  */
 import {
   assert,
@@ -18,7 +21,7 @@ import {
   type Choice,
 } from "@anomaly/tear/mbt";
 import { BunServices } from "@effect/platform-bun";
-import { OpenCodes } from "@upkeep/server";
+import { Machines, OpenCodes } from "@upkeep/server";
 import { Relay } from "@upkeep/worker";
 import {
   ConfigProvider,
@@ -41,6 +44,7 @@ import { join } from "node:path";
 type Act =
   | { op: "get"; path: "/api/session" | "/api/session/ses_1/message" }
   | { op: "post"; text: string }
+  | { op: "workers"; session: string }
   | { op: "stream"; events: number }
   | { op: "drop" }
   | { op: "accept"; accepting: boolean };
@@ -302,6 +306,9 @@ const channelHost = host<App, Act, Reply, Snap>({
         token: Redacted.make("tok"),
         initial: "10 millis",
         longest: "40 millis",
+        // The machine's own workers, answering with what they were asked
+        workers: (op, body) =>
+          Effect.succeed(JSON.stringify({ ok: { op, body } })),
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -360,6 +367,30 @@ const channelHost = host<App, Act, Reply, Snap>({
             ),
           ),
         );
+
+      case "workers": {
+        const answer = await app.runtime.runPromise(
+          Machines.call(
+            "desk",
+            "get",
+            JSON.stringify({ session: a.session }),
+          ).pipe(
+            Effect.map((called) => ({ ok: true, body: called.body })),
+            Effect.catchTag("MachineUnavailable", (error) =>
+              Effect.succeed({
+                ok: false,
+                body: `${error.offline ? "offline" : "failed"}: ${error.message}`,
+              }),
+            ),
+          ),
+        );
+
+        return {
+          ...answer,
+          ms: performance.now() - started,
+          online: await isOnline(app),
+        };
+      }
 
       case "stream": {
         const received: Array<string> = [];
@@ -488,6 +519,7 @@ export default test<Act, State, { channel: typeof channelHost }>({
         { op: "post", text: `{"text":"héllo ${w.state.linkUp}"}` },
         2,
       ),
+      choice<Act>({ op: "workers", session: "ses_worker" }, 2),
       choice<Act>({ op: "stream", events: 3 }, 2),
       choice<Act>({ op: "drop" }, 2),
       choice<Act>({ op: "accept", accepting: !w.state.accepting }, 2),
@@ -518,6 +550,13 @@ export default test<Act, State, { channel: typeof channelHost }>({
 
     if (!w.state.linkUp) {
       assert(!reply.ok, "offline-fails", "a request got through while offline");
+
+      if (action.op === "workers")
+        assert(
+          reply.body.startsWith("offline:"),
+          "workers-offline-is-unreachable",
+          `a worker call to an offline machine didn't fail as offline: ${reply.body}`,
+        );
       assert(
         reply.body.includes("desk"),
         "offline-names-machine",
@@ -545,6 +584,13 @@ export default test<Act, State, { channel: typeof channelHost }>({
         ),
         "get-relayed",
         `unexpected body ${reply.body}`,
+      );
+
+    if (action.op === "workers")
+      expect(reply.body, "workers-call-relayed").toEqual(
+        JSON.stringify({
+          ok: { op: "get", body: JSON.stringify({ session: action.session }) },
+        }),
       );
 
     if (action.op === "post")

@@ -5,7 +5,7 @@
 import { BunStdio } from "@effect/platform-bun";
 import { Api, Client, Domain } from "@upkeep/api";
 import { version } from "@upkeep/server";
-import { Workers } from "@upkeep/worker";
+import { Remote, Workers } from "@upkeep/worker";
 import { Config, Duration, Effect, Layer, Option, Schema } from "effect";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import { adminClientFromEnv } from "./clients";
@@ -436,7 +436,7 @@ const TaskDelete = Tool.make("task_delete", {
   .annotate(Tool.Idempotent, false);
 
 const workerAbout =
-  "A worker is an agent session the coordinator starts for part of a task, or takes on with `worker_take`: headless on this machine's OpenCode service, which only OpenCode can do, or in a Herdr pane, as opencode, pi, claude or codex, on this machine or one of Herdr's saved machines. A worker is found by `session`, a headless one's OpenCode session id, or by `pane`, its Herdr pane id or agent name, with `machine`, the Herdr machine label, for one on another machine.";
+  "A worker is an agent session the coordinator starts for part of a task, or takes on with `worker_take`: headless on an OpenCode service, which only OpenCode can do, on this machine or another machine running Upkeep, or in a Herdr pane, as opencode, pi, claude or codex, on this machine or one of Herdr's saved machines. A worker is found by `session`, a headless one's OpenCode session id, or by `pane`, its Herdr pane id or agent name, with `machine` for one on another machine: the machine its start or take named. A headless one whose machine isn't connected is `unreachable`, not gone.";
 
 const targetFields = {
   session: Schema.optionalKey(Schema.String),
@@ -445,7 +445,7 @@ const targetFields = {
 };
 
 const WorkerStart = Tool.make("worker_start", {
-  description: `Start a worker on part of a task and send it its prompt, returning once the prompt is queued or typed, not when the worker finishes. Give exactly one of \`repo\`, owner/name, to work in a new worktree of this machine's checkout on \`branch\` (upkeep/worker-<id> by default) from the default branch, or \`directory\`, an absolute path to work in as it is. Headless unless \`pane\` is true; only \`kind\` opencode runs headless, where \`model\` (provider/model) and \`variant\` pick its model. On another \`machine\`, which needs pane: true, give \`directory\`, a checkout's path there. \`args\` go to a pane agent's command, \`title\` names its workspace or session. Always give \`task\`, the id of the task it works on: once it starts, its session (or its pane and machine) and your own session are linked to that task, so it shows under you on the dashboard and its updates and the task's Inbox replies wake you, not another coordinator. When your session isn't known, only the worker is linked and \`note\` says so; when linking fails, the worker still runs and \`note\` says why. ${workerAbout}`,
+  description: `Start a worker on part of a task and send it its prompt, returning once the prompt is queued or typed, not when the worker finishes. Give exactly one of \`repo\`, owner/name, to work in a new worktree of the machine's own checkout on \`branch\` (upkeep/worker-<id> by default) from the default branch, or \`directory\`, an absolute path on that machine to work in as it is. Headless unless \`pane\` is true; only \`kind\` opencode runs headless, where \`model\` (provider/model) and \`variant\` pick its model. A headless worker starts on the first machine in your session's machine order that's online (set when the session was made), or on \`machine\` when you give it; when none of them is online nothing starts and the call says so. The result's \`machine\` says where it landed, null for this machine. A pane worker starts here, or in Herdr on \`machine\`, its saved machine label, where it needs \`directory\`, a checkout's path there. \`args\` go to a pane agent's command, \`title\` names its workspace or session. Always give \`task\`, the id of the task it works on: once it starts, its session (or its pane) with its machine and your own session are linked to that task, so it shows under you on the dashboard and its updates and the task's Inbox replies wake you, not another coordinator. When your session isn't known, only the worker is linked and \`note\` says so; when linking fails, the worker still runs and \`note\` says why. ${workerAbout}`,
   parameters: Schema.Struct({
     ...Workers.StartInput.fields,
     task: Schema.optionalKey(Schema.String),
@@ -462,7 +462,7 @@ const WorkerStart = Tool.make("worker_start", {
   .annotate(Tool.Idempotent, false);
 
 const WorkersTool = Tool.make("workers", {
-  description: `The workers Upkeep started and those taken on, those sessions and panes linked to an open task, with each one's \`state\`: working, blocked on a question or permission, idle or done waiting for a prompt, unknown, or gone. Headless ones and those in panes on this machine, and in panes on each of \`machines\`, by Herdr machine label; a machine that couldn't be asked is in \`unreachable\` with why. ${workerAbout}`,
+  description: `The workers Upkeep started and those taken on, those sessions and panes linked to an open task, with each one's \`state\`: working, blocked on a question or permission, idle or done waiting for a prompt, unknown, unreachable while its machine isn't connected, or gone. Headless ones and those in panes on this machine, and the headless ones and those in panes on each of \`machines\` and on every machine an open task links a session on; a machine that couldn't be asked either way is in \`unreachable\` with why. ${workerAbout}`,
   parameters: Schema.Struct({
     machines: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
@@ -527,7 +527,7 @@ const WorkerTake = Tool.make("worker_take", {
   .annotate(Tool.Idempotent, true);
 
 const WorkerFocus = Tool.make("worker_focus", {
-  description: `Bring a worker to the front in Herdr: a pane worker is focused with \`herdr agent focus\` (through \`herdr --machine\` when remote), and a headless worker gets a pane attached to \`opencode --session <id>\` and focused. ${workerAbout}`,
+  description: `Bring a worker to the front in Herdr: a pane worker is focused with \`herdr agent focus\` (through \`herdr --machine\` when remote), and a headless worker on this machine gets a pane attached to \`opencode --session <id>\` and focused; one on another machine is opened from the dashboard's session list instead. ${workerAbout}`,
   parameters: Schema.Struct(targetFields),
   success: Workers.Worker,
   failure: UpkeepError,
@@ -574,7 +574,7 @@ const swarmAbout =
   "A swarm is the workers started for a task together, found by the session and pane links on the task that work in a worktree Upkeep made for a worker. It runs several workers, never agents talking to each other: you compare or merge what they did.";
 
 const SwarmStart = Tool.make("swarm_start", {
-  description: `Start several workers for a task at once, each in a worktree of its own, and link them and your own session to it, so their updates and the task's Inbox replies wake you, not another coordinator. Either split it: \`parts\`, two or more independent pieces, each with its \`title\`, \`prompt\`, \`repo\` and optionally \`model\`, \`variant\`, \`kind\` and \`pane\`. Or run the same task to compare: \`prompt\` and \`repo\` run \`runs\` times (2 to 5; "x3" is 3), each on its entry of \`models\` (provider/model and optional variant) when given, otherwise on the default model. Compare runs are told not to push or merge, so you can read them with \`swarm\` and choose. A part that fails to start is in \`failed\`; the others still run. ${swarmAbout}`,
+  description: `Start several workers for a task at once, each in a worktree of its own, and link them and your own session to it, so their updates and the task's Inbox replies wake you, not another coordinator. Headless ones all start on the first machine in your session's machine order that's online, as worker_start's do; when none is online, nothing starts. Either split it: \`parts\`, two or more independent pieces, each with its \`title\`, \`prompt\`, \`repo\` and optionally \`model\`, \`variant\`, \`kind\` and \`pane\`. Or run the same task to compare: \`prompt\` and \`repo\` run \`runs\` times (2 to 5; "x3" is 3), each on its entry of \`models\` (provider/model and optional variant) when given, otherwise on the default model. Compare runs are told not to push or merge, so you can read them with \`swarm\` and choose. A part that fails to start is in \`failed\`; the others still run. ${swarmAbout}`,
   parameters: Schema.Struct({
     task: Schema.String,
     ...Workers.SwarmInput.fields,
@@ -942,22 +942,281 @@ export const toolsLayer = Tools.toLayer(
     const jobs = yield* Jobs;
     const workers = yield* Workers.Workers;
 
+    /** The calling session, from $OPENCODE_SESSION_ID, which the OpenCode plugin sets on each call. */
+    const callerSession = Config.String("OPENCODE_SESSION_ID").pipe(
+      Config.withDefault(""),
+      Effect.orElseSucceed(() => ""),
+      Effect.map((session) => (session === "" ? null : session)),
+    );
+
+    /** Headless workers on other machines, asked through the server. */
+    const remote = Remote.remote((machine, op, body) =>
+      Client.use((client) =>
+        client.machines.workers({
+          params: { machine, op },
+          payload: { body },
+        }),
+      ).pipe(
+        Effect.map((answer) => answer.body),
+        Effect.provide(adminClientFromEnv),
+        Effect.mapError((error) => ({
+          message: error.message,
+          offline: error instanceof Api.MachineUnavailable && error.offline,
+        })),
+      ),
+    );
+
     /**
-     * Link started workers to a task, with the calling session, from
-     * $OPENCODE_SESSION_ID (the OpenCode plugin sets it on each call), so the
+     * Where the caller's next headless worker starts: `explicit`, else the
+     * first online machine in its session's order, else here.
+     */
+    const pick = Effect.fnUntraced(function* (explicit: string | undefined) {
+      const caller = yield* callerSession;
+
+      const placement =
+        caller === null
+          ? null
+          : yield* workers
+              .placement(caller)
+              .pipe(Effect.orElseSucceed(() => null));
+
+      const online = Remote.needsOnline({ explicit, placement })
+        ? yield* Client.use((client) => client.machines.online()).pipe(
+            Effect.provide(adminClientFromEnv),
+            Effect.map((found) => found.online),
+            Effect.mapError(
+              (error) =>
+                new Workers.WorkerFailed({
+                  message: `Couldn't ask the server which machines are online, so nothing was started: ${error.message}`,
+                }),
+            ),
+          )
+        : [];
+
+      return Remote.pickMachine({ explicit, placement, online });
+    });
+
+    /** Start one worker where `picked` says, a pane one always as asked. */
+    const startAt = Effect.fnUntraced(function* (
+      input: Workers.StartInput,
+      picked: Remote.Pick,
+    ) {
+      if (input.pane === true) return yield* workers.start(input);
+
+      const { machine: _asked, ...rest } = input;
+
+      if (picked.kind === "none")
+        return yield* new Workers.WorkerFailed({ message: picked.message });
+
+      return picked.kind === "here"
+        ? yield* workers.start(rest)
+        : yield* remote.start(picked.machine, rest);
+    });
+
+    /** Start one worker, picking its machine for itself. */
+    const start = Effect.fnUntraced(function* (input: Workers.StartInput) {
+      return yield* startAt(
+        input,
+        input.pane === true ? { kind: "here" } : yield* pick(input.machine),
+      );
+    });
+
+    /** A headless worker's machine when it's on another, else null. */
+    const remoteOf = (target: Workers.Target) =>
+      "session" in target && target.machine != null ? target.machine : null;
+
+    const get = (target: Workers.Target) => {
+      const machine = remoteOf(target);
+
+      return machine === null || !("session" in target)
+        ? workers.get(target)
+        : remote.get(machine, target.session);
+    };
+
+    const read = (
+      target: Workers.Target,
+      lines: number | undefined,
+    ): Effect.Effect<
+      { readonly worker: Workers.Worker; readonly text: string },
+      Workers.WorkerFailed
+    > => {
+      const machine = remoteOf(target);
+
+      return machine === null || !("session" in target)
+        ? workers.read(target, { lines })
+        : remote.read(machine, target.session, lines);
+    };
+
+    const send = (target: Workers.Target, text: string) => {
+      const machine = remoteOf(target);
+
+      return machine === null || !("session" in target)
+        ? workers.send(target, text)
+        : remote.send(machine, target.session, text);
+    };
+
+    const stop = (
+      target: Workers.Target,
+      options: {
+        readonly removeWorktree?: boolean | undefined;
+        readonly discard?: boolean | undefined;
+        readonly taken?: boolean | undefined;
+      },
+    ) => {
+      const machine = remoteOf(target);
+
+      return machine === null || !("session" in target)
+        ? workers.stop(target, options)
+        : remote.stop(machine, target.session, options);
+    };
+
+    const inspect = (target: Workers.Target) => {
+      const machine = remoteOf(target);
+
+      return machine === null || !("session" in target)
+        ? workers.inspect(target)
+        : remote.inspect(machine, target.session);
+    };
+
+    const focus = (target: Workers.Target) => {
+      const machine = remoteOf(target);
+
+      return machine === null
+        ? workers.focus(target)
+        : Effect.fail(
+            new Workers.WorkerFailed({
+              message: `That worker runs headless on ${machine}; open it from the dashboard's session list there`,
+            }),
+          );
+    };
+
+    /**
+     * Whether a worker was taken on rather than started by Upkeep, so it's
+     * Upkeep's to stop all the same: an open task links it, by its session on
+     * its machine, or as this machine's own worker.
+     */
+    const takenFor = Effect.fnUntraced(function* (
+      target: Workers.Target,
+      tasks: ReadonlyArray<Domain.Task>,
+    ) {
+      const machine = remoteOf(target);
+
+      if (machine !== null && "session" in target)
+        return Remote.linkedOn(tasks, machine).includes(target.session);
+
+      return Workers.isTaken(
+        Workers.takenOf(tasks),
+        yield* workers.get(target),
+      );
+    });
+
+    /**
+     * The workers here, on `machines` and on every machine an open task links
+     * a session on: their panes through Herdr and their headless ones,
+     * started or taken on, through their own Upkeep. A machine is
+     * unreachable only when neither could be read.
+     */
+    const list = Effect.fnUntraced(function* (
+      machines: ReadonlyArray<string> | undefined,
+      tasks: ReadonlyArray<Domain.Task>,
+    ) {
+      const asked = [...new Set(machines ?? [])];
+
+      const headlessOn = [
+        ...new Set([...asked, ...Remote.linkedMachines(tasks)]),
+      ];
+
+      const [found, headless] = yield* Effect.all(
+        [
+          workers.list({ machines: asked, taken: Workers.takenOf(tasks) }),
+          Effect.forEach(
+            headlessOn,
+            (machine) =>
+              remote.observe(machine, Remote.linkedOn(tasks, machine)).pipe(
+                Effect.map((observed) => ({
+                  machine,
+                  workers: observed.map((each): Workers.Worker => ({
+                    mode: "headless",
+                    kind: "opencode",
+                    session: each.session,
+                    pane: null,
+                    name: null,
+                    machine,
+                    directory: each.directory,
+                    title: each.title,
+                    state: each.state === "failed" ? "done" : each.state,
+                  })),
+                  reason: null,
+                })),
+                Effect.catch((error) =>
+                  Effect.succeed({
+                    machine,
+                    // Its linked workers are still there, only out of reach
+                    workers:
+                      error instanceof Remote.MachineOffline
+                        ? Remote.linkedOn(tasks, machine).map(
+                            (session): Workers.Worker => ({
+                              mode: "headless",
+                              kind: "opencode",
+                              session,
+                              pane: null,
+                              name: null,
+                              machine,
+                              directory: null,
+                              title: null,
+                              state: "unreachable",
+                            }),
+                          )
+                        : [],
+                    reason: error.message,
+                  }),
+                ),
+              ),
+            { concurrency: "unbounded" },
+          ),
+        ],
+        { concurrency: 2 },
+      );
+
+      const panesFailed = new Map(
+        found.unreachable.map((each) => [each.machine, each.reason] as const),
+      );
+
+      return {
+        workers: [
+          ...found.workers,
+          ...headless.flatMap((each) => each.workers),
+        ],
+        unreachable: [
+          ...found.unreachable.filter((each) => each.machine === null),
+          // A machine asked for both is unreachable only when neither answered
+          ...headless.flatMap(({ machine, reason }) => {
+            if (reason === null) return [];
+
+            if (!asked.includes(machine)) return [{ machine, reason }];
+
+            const panes = panesFailed.get(machine);
+
+            return panes === undefined
+              ? []
+              : [{ machine, reason: `${panes}; ${reason}` }];
+          }),
+        ],
+      };
+    });
+
+    /**
+     * Link started workers to a task, with the calling session, so the
      * dashboard nests them under it. Whether the caller was known.
      */
     const linkToTask = Effect.fnUntraced(function* (
       task: string,
       started: ReadonlyArray<Workers.Worker>,
     ) {
-      const caller = yield* Config.String("OPENCODE_SESSION_ID").pipe(
-        Config.withDefault(""),
-        Effect.orElseSucceed(() => ""),
-      );
+      const caller = yield* callerSession;
 
       yield* Effect.forEach(
-        Workers.taskLinksOf(started, caller === "" ? null : caller),
+        Workers.taskLinksOf(started, caller),
         (payload) =>
           Client.use((client) =>
             client.tasks.link({ params: { id: task }, payload }),
@@ -965,7 +1224,7 @@ export const toolsLayer = Tools.toLayer(
         { discard: true },
       );
 
-      return caller !== "";
+      return caller !== null;
     });
 
     /** A task's swarm: its linked workers that work in a worktree Upkeep made for one. */
@@ -976,7 +1235,8 @@ export const toolsLayer = Tools.toLayer(
 
       const targets = found.links.flatMap(
         (link): ReadonlyArray<Workers.Target> => {
-          if (link.kind === "session") return [{ session: link.ref }];
+          if (link.kind === "session")
+            return [{ session: link.ref, machine: link.machine }];
 
           if (link.kind === "pane")
             return [{ pane: link.ref, machine: link.machine }];
@@ -986,7 +1246,7 @@ export const toolsLayer = Tools.toLayer(
       );
 
       const inspected = yield* Effect.forEach(targets, (target) =>
-        workers.inspect(target).pipe(
+        inspect(target).pipe(
           Effect.map((inspection) => ({ target, inspection })),
           // A link to a worker that's gone from OpenCode or Herdr isn't in the swarm
           Effect.catch(() => Effect.succeed(null)),
@@ -1376,7 +1636,7 @@ export const toolsLayer = Tools.toLayer(
         ...input
       }: Workers.StartInput & { readonly task?: string | undefined }) =>
         task === undefined
-          ? locally(workers.start(input))
+          ? locally(start(input))
           : onServer(
               Effect.gen(function* () {
                 // A task that isn't there fails before anything starts
@@ -1384,7 +1644,7 @@ export const toolsLayer = Tools.toLayer(
                   client.tasks.get({ params: { id: task } }),
                 );
 
-                const worker = yield* workers.start(input);
+                const worker = yield* start(input);
 
                 const note = yield* linkToTask(task, [worker]).pipe(
                   Effect.map((callerKnown) =>
@@ -1424,14 +1684,11 @@ export const toolsLayer = Tools.toLayer(
               client.tasks.list({ query: {} }),
             );
 
-            return yield* workers.list({
-              machines: input.machines,
-              taken: Workers.takenOf(tasks),
-            });
+            return yield* list(input.machines, tasks);
           }),
         ),
       worker: (input: WorkerTargetInput) =>
-        locally(Effect.flatMap(workerTarget(input), workers.get)),
+        locally(Effect.flatMap(workerTarget(input), get)),
       worker_take: ({
         task,
         ...input
@@ -1444,10 +1701,7 @@ export const toolsLayer = Tools.toLayer(
                   "Give one of session, an OpenCode session id, or pane, a Herdr pane id, with machine for one on another machine",
               });
 
-            const caller = yield* Config.String("OPENCODE_SESSION_ID").pipe(
-              Config.withDefault(""),
-              Effect.orElseSucceed(() => ""),
-            );
+            const caller = (yield* callerSession) ?? "";
 
             const taken = yield* Client.use((client) =>
               client.tasks.take({
@@ -1476,21 +1730,17 @@ export const toolsLayer = Tools.toLayer(
         ...input
       }: WorkerTargetInput & { readonly lines?: number | undefined }) =>
         locally(
-          Effect.flatMap(workerTarget(input), (target) =>
-            workers.read(target, { lines }),
-          ),
+          Effect.flatMap(workerTarget(input), (target) => read(target, lines)),
         ),
       worker_send: ({
         text,
         ...input
       }: WorkerTargetInput & { readonly text: string }) =>
         locally(
-          Effect.flatMap(workerTarget(input), (target) =>
-            workers.send(target, text),
-          ),
+          Effect.flatMap(workerTarget(input), (target) => send(target, text)),
         ),
       worker_focus: (input: WorkerTargetInput) =>
-        locally(Effect.flatMap(workerTarget(input), workers.focus)),
+        locally(Effect.flatMap(workerTarget(input), focus)),
       worker_stop: ({
         removeWorktree,
         ...input
@@ -1500,15 +1750,14 @@ export const toolsLayer = Tools.toLayer(
         onServer(
           Effect.gen(function* () {
             const target = yield* workerTarget(input);
-            const worker = yield* workers.get(target);
 
             const tasks = yield* Client.use((client) =>
               client.tasks.list({ query: {} }),
             );
 
-            return yield* workers.stop(target, {
+            return yield* stop(target, {
               removeWorktree,
-              taken: Workers.isTaken(Workers.takenOf(tasks), worker),
+              taken: yield* takenFor(target, tasks),
             });
           }),
         ),
@@ -1518,13 +1767,8 @@ export const toolsLayer = Tools.toLayer(
       }) =>
         locally(
           Effect.gen(function* () {
-            const session = yield* Config.String("OPENCODE_SESSION_ID").pipe(
-              Config.withDefault(""),
-              Effect.orElseSucceed(() => ""),
-            );
-
             return yield* workers.restart({
-              session: session === "" ? null : session,
+              session: yield* callerSession,
               timeoutSeconds: input.timeoutSeconds ?? 600,
               pollSeconds: input.pollSeconds ?? 5,
             });
@@ -1544,15 +1788,27 @@ export const toolsLayer = Tools.toLayer(
 
             if (starts instanceof Workers.WorkerFailed) return yield* starts;
 
+            // Every headless part goes to the same machine, the first online
+            // in the session's order; none online starts nothing
+            const picked = yield* pick(undefined);
+
+            if (
+              picked.kind === "none" &&
+              starts.some((each) => each.pane !== true)
+            )
+              return yield* new Workers.WorkerFailed({
+                message: picked.message,
+              });
+
             // One at a time: each makes a worktree in the same checkout
-            const results = yield* Effect.forEach(starts, (start) =>
-              workers.start(start).pipe(
+            const results = yield* Effect.forEach(starts, (each) =>
+              startAt(each, picked).pipe(
                 Effect.map((worker) => ({ worker, failed: null })),
                 Effect.catch((error) =>
                   Effect.succeed({
                     worker: null,
                     failed: {
-                      title: start.title ?? "",
+                      title: each.title ?? "",
                       message: error.message,
                     },
                   }),
@@ -1605,7 +1861,7 @@ export const toolsLayer = Tools.toLayer(
             ];
 
             const stopped = yield* Effect.forEach(rest, ({ target }) =>
-              workers.stop(target, { removeWorktree: true, discard }),
+              stop(target, { removeWorktree: true, discard }),
             );
 
             return {

@@ -83,6 +83,15 @@ export class OpenCodes extends Context.Service<
     readonly client: (
       machine?: string,
     ) => Effect.Effect<HttpClient.HttpClient, Api.ChatUnavailable>;
+    /**
+     * A client for a machine's Upkeep worker over its channel, the server's
+     * own machine included, for what only the worker answers, such as
+     * `Channel.workersPrefix`. Fails at once, naming the machine, when its
+     * worker isn't connected.
+     */
+    readonly worker: (
+      machine: string,
+    ) => Effect.Effect<HttpClient.HttpClient, Api.ChatUnavailable>;
     /** The machines reachable right now, this one included. */
     readonly online: Effect.Effect<ReadonlyArray<string>>;
     /**
@@ -351,10 +360,27 @@ export class OpenCodes extends Context.Service<
         return relay(channel);
       });
 
+      const worker = Effect.fnUntraced(function* (machine: string) {
+        const channel = (yield* Ref.get(open)).get(machine);
+
+        if (channel === undefined)
+          return yield* new Api.ChatUnavailable({
+            message: `${machine} is offline: its worker isn't connected to the server`,
+          });
+
+        return relay(channel);
+      });
+
       return OpenCodes.of({
         local,
         client,
-        online: Ref.get(open).pipe(Effect.map((map) => [local, ...map.keys()])),
+        worker,
+        online: Ref.get(open).pipe(
+          Effect.map((map) => [
+            local,
+            ...[...map.keys()].filter((machine) => machine !== local),
+          ]),
+        ),
         attach,
       });
     }),

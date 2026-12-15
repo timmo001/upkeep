@@ -236,6 +236,56 @@ export class ChatUnavailable extends Schema.TaggedError<ChatUnavailable>()(
 ) {}
 
 /**
+ * Another machine's Upkeep worker couldn't be asked about its headless
+ * workers: it isn't connected to the server, it's too old to answer, or it
+ * answered with why it couldn't. `offline` is true when it isn't connected,
+ * so a caller can say the machine is unreachable rather than the worker gone.
+ */
+export class MachineUnavailable extends Schema.TaggedError<MachineUnavailable>()(
+  "MachineUnavailable",
+  { message: Schema.String, offline: Schema.Boolean },
+  { httpApiStatus: 503 },
+) {}
+
+/**
+ * One call to a machine's headless workers, `op` one of the worker's own
+ * (start, get, read, send, stop, inspect, observe), with its input and answer
+ * as JSON text: the server only carries them down the machine's channel, and
+ * the worker on each end reads them with its own schemas.
+ */
+export const MachineCall = Schema.Struct({ body: Schema.String });
+
+export interface MachineCall extends Schema.Schema.Type<typeof MachineCall> {}
+
+/**
+ * Something happened to a session on a machine that may change a headless
+ * worker's state: a turn started or ended, a question was asked or answered,
+ * or it was archived. `Connected` comes first, once the machine's events are
+ * flowing.
+ */
+export const MachineEvent = Schema.Struct({
+  type: Schema.String,
+  session: Schema.NullOr(Schema.String),
+});
+
+export interface MachineEvent extends Schema.Schema.Type<typeof MachineEvent> {}
+
+/** What can be asked of a machine's headless workers. */
+export const MachineOp = Schema.Literals([
+  "start",
+  "get",
+  "read",
+  "send",
+  "stop",
+  "inspect",
+  "observe",
+]);
+
+export type MachineOp = typeof MachineOp.Type;
+
+const machineCallParams = { machine: Schema.String, op: MachineOp };
+
+/**
  * Open issues couldn't be read from GitHub: no GitHub token is configured on
  * the server, or GitHub's GraphQL API didn't answer.
  */
@@ -2385,6 +2435,28 @@ export class WorkGroup extends HttpApiGroup.make("work")
       payload: ShepherdSettle,
       success: HttpApiSchema.NoContent,
     }),
+    /**
+     * Ask another machine's worker about the headless workers it runs for a
+     * coordinator here, as the watcher does, through the machine's channel.
+     */
+    HttpApiEndpoint.post("machineWorkers", "/machines/:machine/workers/:op", {
+      params: machineCallParams,
+      payload: MachineCall,
+      success: MachineCall,
+      error: MachineUnavailable,
+    }),
+    /**
+     * The events on a machine that may change its headless workers' states,
+     * as they happen, through its channel, until it goes offline. The
+     * watcher follows these rather than asking the machine over and over.
+     */
+    HttpApiEndpoint.get("machineEvents", "/machines/:machine/events", {
+      params: { machine: Schema.String },
+      success: HttpApiSchema.StreamSse({
+        data: MachineEvent,
+        keepAlive: "25 seconds",
+      }),
+    }),
   )
   .middleware(WorkerAuthorization)
   .prefix("/api/work")
@@ -3092,7 +3164,13 @@ export interface ChatSessionsResponse extends Schema.Schema.Type<
 
 /** Parameters for starting a new self-contained project session or coordinator session. */
 export const ChatSessionCreate = Schema.Struct({
+  /** The machine it runs on, the server's own by default. */
   machine: Schema.optionalKey(Schema.String),
+  /**
+   * The machines its workers start on, in order: each new one starts on the
+   * first that's online. Its own machine alone by default.
+   */
+  machines: Schema.optionalKey(Schema.Array(Schema.String)),
   title: Schema.optionalKey(Schema.String),
   directory: Schema.optionalKey(Schema.String),
   repo: Schema.optionalKey(Schema.String),
@@ -3980,8 +4058,47 @@ export class SystemGroup extends HttpApiGroup.make("system").add(
   }),
 ) {}
 
+/** Which machines' workers are connected to the server right now. */
+export const MachinesOnline = Schema.Struct({
+  /** The server's own machine. */
+  local: Schema.String,
+  /** Every machine reachable now, the server's own first. */
+  online: Schema.Array(Schema.String),
+});
+
+export interface MachinesOnline extends Schema.Schema.Type<
+  typeof MachinesOnline
+> {}
+
+/**
+ * Your machines as the coordinator's tools see them: which are online, so a
+ * worker starts on the first one in its session's order that is, and the
+ * headless workers each runs, asked through its channel.
+ */
+export class MachinesGroup extends HttpApiGroup.make("machines")
+  .add(
+    HttpApiEndpoint.get("online", "/", { success: MachinesOnline }),
+    /** Start, read, prompt or stop a headless worker on a machine. */
+    HttpApiEndpoint.post("workers", "/:machine/workers/:op", {
+      params: machineCallParams,
+      payload: MachineCall,
+      success: MachineCall,
+      error: MachineUnavailable,
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/machines")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Machines",
+      description:
+        "Which machines are online, and the headless workers each runs for a coordinator",
+    }),
+  ) {}
+
 /** The Upkeep server's HTTP API. */
 export class Api extends HttpApi.make("upkeep")
+  .add(MachinesGroup)
   .add(JobsGroup)
   .add(RunsGroup)
   .add(ActivityGroup)
