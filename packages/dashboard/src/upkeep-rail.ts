@@ -63,7 +63,6 @@ import {
   activityHref,
   attention,
   attentionHref,
-  inboxLive,
   inboxThreads,
   jobs,
   jobsHref,
@@ -228,7 +227,20 @@ const threadStyles = css`
 
 const linkCommand = "plannotator inbox link --offer --tailscale";
 
-/** Compact sub-element that reads one connected Inbox's threads via its own atom. */
+/**
+ * What an Inbox that isn't online shows instead of its threads, which aren't
+ * read until it is: the server would only answer that it's away.
+ */
+const awayNote: Record<Exclude<Api.InboxPairing["state"], "online">, string> = {
+  connecting: "Connecting to this Inbox…",
+  offline: "Inbox is offline.",
+  revoked: "Unlinked on that machine.",
+};
+
+/**
+ * Compact sub-element that reads one online Inbox's threads via its own atom,
+ * read again when the server says that Inbox changed.
+ */
 class UpkeepInboxThreads extends LitElement {
   static override properties = {
     pairing: { attribute: false },
@@ -275,23 +287,11 @@ class UpkeepInboxThreads extends LitElement {
 
   declare pairing: Api.InboxPairing;
 
-  readonly #threads = new AtomController(
-    this,
-    () => inboxThreads(this.pairing.id),
-    always,
+  readonly #threads = new AtomController(this, () =>
+    inboxThreads(this.pairing.id),
   );
 
   override render() {
-    if (this.pairing.state === "offline" || this.pairing.state === "revoked") {
-      return html`<p class="empty-note">
-        ${
-          this.pairing.state === "revoked"
-            ? "Unlinked on that machine."
-            : "Inbox is offline."
-        }
-      </p>`;
-    }
-
     const result = this.#threads.value;
 
     if (AsyncResult.isFailure(result)) {
@@ -741,11 +741,6 @@ export class UpkeepRail extends LitElement {
 
   readonly #pairing = new AtomController(this, () => pairInbox);
 
-  // Keeps the Inbox SSE stream live while the rail is mounted
-  readonly #inboxLive = new AtomController(this, () => inboxLive, undefined, {
-    digest: false,
-  });
-
   /** Memoised sorted tasks list, rebuilt only when the task slice or toggle changes. */
   #sortedTasksCache:
     | {
@@ -1167,19 +1162,9 @@ export class UpkeepRail extends LitElement {
         })
       : null;
 
-    const liveDisconnected =
-      AsyncResult.isSuccess(this.#inboxLive.value) &&
-      !this.#inboxLive.value.value;
-
     return html`<section class="block" aria-label="Plannotator Inbox">
       <div class="block-head">
-        <h2>
-          Inbox${
-            liveDisconnected
-              ? html` <span class="muted">(reconnecting)</span>`
-              : nothing
-          }
-        </h2>
+        <h2>Inbox</h2>
         <gw-button
           size="xs"
           appearance="plain"
@@ -1241,9 +1226,15 @@ export class UpkeepRail extends LitElement {
                         >Unlink</gw-button
                       >
                     </div>
-                    <upkeep-inbox-threads
-                      .pairing=${pairing}
-                    ></upkeep-inbox-threads>
+                    ${
+                      pairing.state === "online"
+                        ? html`<upkeep-inbox-threads
+                            .pairing=${pairing}
+                          ></upkeep-inbox-threads>`
+                        : html`<p class="empty-muted">
+                            ${awayNote[pairing.state]}
+                          </p>`
+                    }
                   </div>`,
               )
       }

@@ -17,8 +17,8 @@
  *   Path or Variant row, its Model line carrying the variant, and the sheet
  *   still shows the directory.
  * - Opening a Plannotator Inbox thread from the rail's list, picking an
- *   answer choice, and keeping the unsent draft pick across live
- *   `InboxChange` SSE refreshes.
+ *   answer choice, and keeping the unsent draft pick across live changes to
+ *   that Inbox on the server's changes stream.
  * - The Inbox list showing only Stopped, Holding, Waiting and New, in that
  *   order, never Sent or Quiet.
  * - A task card's summary showing whole while the card is hovered or holds
@@ -327,7 +327,7 @@ export default dashboardTest({
         false,
       );
 
-    // An unsent Inbox draft pick survives live InboxChange SSE refreshes
+    // An unsent Inbox draft pick survives live changes to that Inbox
     if (snap.inboxSheetOpen && w.state.pickedInboxChoice !== null) {
       expect(
         snap.inboxCheckedChoice,

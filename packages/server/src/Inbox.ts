@@ -6,8 +6,10 @@
  * an Inbox as a linked machine, from the link `plannotator inbox link
  * --offer` prints there, and answers through that Inbox's door
  * (`/api/inbox/device/*`) with the token it gave, which stays in the store.
- * Each connected Inbox's event stream is followed, so the dashboard hears of
- * a change there and reads again.
+ * Each connected Inbox's event stream is followed, and what it says is
+ * announced on the server's own changes, so the dashboard hears of a change
+ * there and reads again without a connection of its own. The same line tells
+ * which Inboxes are online, so a read of one that isn't answers at once.
  */
 import { Api } from "@upkeep/api";
 import {
@@ -18,7 +20,6 @@ import {
   Layer,
   Option,
   Predicate,
-  PubSub,
   Ref,
   Result,
   Schema,
@@ -34,7 +35,7 @@ import {
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Store, type InboxPairingRow } from "./Store";
 
-/** How long a request to a door may take. */
+/** How long a request to a door may take, and its event line to answer. */
 const requestTimeout = Duration.seconds(15);
 
 /** A door sends a heartbeat every 15 seconds; this long with nothing means its line is dead. */
@@ -192,6 +193,13 @@ export const waitingIn = (
 
 type State = Api.InboxPairing["state"];
 
+/** Why an Inbox that isn't online isn't asked, after its name. */
+const away: Record<Exclude<State, "online">, string> = {
+  connecting: "is still connecting",
+  offline: "is offline",
+  revoked: "no longer knows Upkeep: connect it again",
+};
+
 export class Inbox extends Context.Service<
   Inbox,
   {
@@ -207,7 +215,11 @@ export class Inbox extends Context.Service<
     readonly unpair: (
       id: string,
     ) => Effect.Effect<{ readonly told: boolean }, Api.InboxPairingNotFound>;
-    /** A connected Inbox's threads that need the person, by its own sections. */
+    /**
+     * A connected Inbox's threads that need the person, by its own sections.
+     * Like `read` and `write`, it answers unavailable at once while the
+     * Inbox isn't online.
+     */
     readonly threads: (
       id: string,
     ) => Effect.Effect<
@@ -236,8 +248,6 @@ export class Inbox extends Context.Service<
       action: typeof Api.InboxAgentAction.Type,
       args: Schema.JsonObject,
     ) => Effect.Effect<Schema.Json, Api.InboxUnavailable | Api.InboxRefused>;
-    /** Changes in the connected Inboxes, from when it's read until it's interrupted. */
-    readonly events: Stream.Stream<Api.InboxChange>;
     /** Threads waiting on you across the connected Inboxes that answer. */
     readonly waiting: Effect.Effect<ReadonlyArray<Api.InboxWaiting>>;
   }
@@ -248,12 +258,15 @@ export class Inbox extends Context.Service<
       const store = yield* Store;
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const http = yield* HttpClient.HttpClient;
-      const changes = yield* PubSub.unbounded<Api.InboxChange>();
       const states = yield* Ref.make(new Map<string, State>());
       const followers = yield* FiberMap.make<string>();
 
       const changed = (pairing: string | null) =>
-        PubSub.publish(changes, { pairing });
+        store.announce(
+          pairing === null
+            ? { topic: "plannotator" }
+            : { topic: "plannotator", pairing },
+        );
 
       const setState = (id: string, state: State) =>
         Ref.modify(states, (had) =>
@@ -408,11 +421,27 @@ export class Inbox extends Context.Service<
         return yield* answer(response);
       });
 
+      /**
+       * A pairing whose event line is online. Any other is answered at once,
+       * since its door is away, refused Upkeep or hasn't answered yet, and a
+       * request to it would only hold its caller until the timeout.
+       */
+      const online = Effect.fnUntraced(function* (id: string) {
+        const pairing = yield* pairingRow(id);
+        const state = (yield* Ref.get(states)).get(id) ?? "connecting";
+
+        if (state === "online") return pairing;
+
+        return yield* new Api.InboxUnavailable({
+          message: `${pairing.name}'s Inbox ${away[state]}`,
+        });
+      });
+
       const read = Effect.fn("Inbox.read")(function* (
         id: string,
         path: string,
       ) {
-        return yield* door(yield* pairingRow(id), HttpClientRequest.get(path));
+        return yield* door(yield* online(id), HttpClientRequest.get(path));
       });
 
       const write = Effect.fn("Inbox.write")(function* (
@@ -420,7 +449,7 @@ export class Inbox extends Context.Service<
         path: string,
         body: Schema.JsonObject,
       ) {
-        const pairing = yield* pairingRow(id);
+        const pairing = yield* online(id);
 
         const keyed: Schema.JsonObject = Predicate.isString(
           body["idempotency_key"],
@@ -462,13 +491,19 @@ export class Inbox extends Context.Service<
             Effect.gen(function* () {
               const base = yield* baseOf(pairing.value);
 
-              const response = yield* http.execute(
-                HttpClientRequest.get(`${base}${doorPath}/events`).pipe(
-                  HttpClientRequest.bearerToken(pairing.value.token),
-                  HttpClientRequest.setHeaders(
-                    last === undefined ? {} : { "Last-Event-ID": last },
-                  ),
-                ),
+              const response = yield* (
+                http
+                  .execute(
+                    HttpClientRequest.get(`${base}${doorPath}/events`).pipe(
+                      HttpClientRequest.bearerToken(pairing.value.token),
+                      HttpClientRequest.setHeaders(
+                        last === undefined ? {} : { "Last-Event-ID": last },
+                      ),
+                    ),
+                  )
+                  // A door that's away can leave the connection unanswered for
+                  // minutes, which would show it as connecting all that time
+                  .pipe(Effect.timeout(requestTimeout))
               );
 
               if (response.status === 401) return "revoked" as const;
@@ -856,15 +891,11 @@ export class Inbox extends Context.Service<
         );
       });
 
-      const events = Stream.succeed<Api.InboxChange>({ pairing: null }).pipe(
-        Stream.concat(Stream.fromPubSub(changes)),
-      );
-
       const waiting = Effect.gen(function* () {
         const rows = yield* pairings;
 
         const found = yield* Effect.forEach(
-          rows.filter((row) => row.state !== "revoked"),
+          rows.filter((row) => row.state === "online"),
           (row) =>
             threads(row.id).pipe(
               Effect.map((list) => waitingIn(row.id, list)),
@@ -884,7 +915,6 @@ export class Inbox extends Context.Service<
         read,
         write,
         agent,
-        events,
         waiting,
       });
     }),

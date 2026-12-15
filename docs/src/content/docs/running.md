@@ -1446,10 +1446,15 @@ stands. `GET /api/inbox/pairings/{id}/threads` gives its threads by section, and
 `GET …/threads/{thread}` gives one thread as its door has it.
 `POST …/threads/{thread}/seen` and `POST …/messages/{message}/picks`,
 `/reply` and `/resolve` pass their bodies on as you, with an
-`idempotency_key` added when there's none. `DELETE /api/inbox/pairings/{id}`
+`idempotency_key` added when there's none. These reads and writes reach only
+an Inbox whose line is online: one that's offline, still connecting or
+unlinked answers 503 at once, rather than holding the request until its door
+times out. `DELETE /api/inbox/pairings/{id}`
 unlinks: that Inbox is told to forget Upkeep, and Upkeep forgets it either
 way, saying `told: false` when it couldn't be reached. The server follows each
-connected Inbox's events, and `GET /api/inbox/events` says when one changed.
+connected Inbox's events and says when one changed on
+`GET /api/status/changes`, as the `plannotator` topic with the Inbox's id as
+`pairing`.
 
 A door serves only its own machine's threads, so answering a thread kept on
 another machine needs a connection to that machine's Inbox too.

@@ -150,9 +150,7 @@ const stateOf = (machine: string): Api.ChatMachineState =>
     : { machine, online: true, error: null };
 
 const isSsePath = (pathname: string) =>
-  pathname === "/api/chat/events" ||
-  pathname === "/api/inbox/events" ||
-  pathname === "/api/status/changes";
+  pathname === "/api/chat/events" || pathname === "/api/status/changes";
 
 const urlOf = (call: OpenCall) =>
   new URL(call.path, "http://api.tear.localhost");

@@ -2249,11 +2249,11 @@ export const inboxPairings = UpkeepApi.query("inbox", "pairings", {
   reactivityKeys: inboxPairingsKey,
 });
 
-/** Threads in one connected Plannotator Inbox, by section. */
+/** Threads in one connected Plannotator Inbox, by section, read again when that Inbox changes. */
 export const inboxThreads = Atom.family((id: string) =>
   UpkeepApi.query("inbox", "threads", {
     params: { id },
-    reactivityKeys: [...inboxThreadsKey, ...inboxPairingsKey],
+    reactivityKeys: [...inboxThreadsKey, `inbox-threads:${id}`],
   }),
 );
 
@@ -2265,7 +2265,7 @@ export const inboxThread = Atom.family((key: string) => {
 
   return UpkeepApi.query("inbox", "thread", {
     params: { id, target },
-    reactivityKeys: [...inboxThreadKey, ...inboxPairingsKey],
+    reactivityKeys: [...inboxThreadKey, `inbox-thread:${id}`],
   });
 });
 
@@ -2381,48 +2381,6 @@ export const unpairInbox = UpkeepApi.runtime.fn((id: string) =>
   ),
 );
 
-/**
- * Live changes from connected Plannotator Inboxes: invalidates pairings,
- * thread lists and open thread views whenever a connected Inbox changes or
- * reconnects.
- */
-export const inboxLive = UpkeepApi.runtime.atom(
-  Stream.suspend(() =>
-    Stream.unwrap(
-      UpkeepApi.use((client) =>
-        client.inbox.events().pipe(
-          Effect.map((changes) =>
-            changes.pipe(
-              Stream.tap((change) =>
-                Reactivity.invalidate(
-                  change.pairing === null
-                    ? [
-                        ...inboxPairingsKey,
-                        ...inboxThreadsKey,
-                        ...inboxThreadKey,
-                      ]
-                    : [
-                        ...inboxThreadsKey,
-                        ...inboxThreadKey,
-                        ...inboxPairingsKey,
-                      ],
-                ),
-              ),
-              Stream.as(true),
-            ),
-          ),
-        ),
-      ),
-    ).pipe(
-      Stream.catchCause(() => Stream.make(false)),
-      Stream.concat(
-        Stream.fromEffect(Effect.sleep("5 seconds")).pipe(Stream.drain),
-      ),
-      Stream.repeat(Schedule.forever),
-    ),
-  ),
-);
-
 export const run = Atom.family((id: string) =>
   UpkeepApi.query("runs", "get", {
     params: { id },
@@ -2511,12 +2469,25 @@ const touched = (change: Domain.StateChange) => {
       return shepherdKey;
     case "tasks":
       return tasksKey;
+    case "plannotator":
+      // One Inbox's change reads its own threads again, and the pairings for
+      // its state; a change to which Inboxes are connected reads them all
+      return change.pairing === undefined
+        ? [...inboxPairingsKey, ...inboxThreadsKey, ...inboxThreadKey]
+        : [
+            ...inboxPairingsKey,
+            `inbox-threads:${change.pairing}`,
+            `inbox-thread:${change.pairing}`,
+          ];
   }
 };
 
 const everything = [
   ...shepherdKey,
   ...tasksKey,
+  ...inboxPairingsKey,
+  ...inboxThreadsKey,
+  ...inboxThreadKey,
   ...runsKey,
   ...inboxKey,
   ...attentionKey,

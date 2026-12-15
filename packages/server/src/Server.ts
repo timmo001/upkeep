@@ -3604,7 +3604,6 @@ const InboxHandlers = HttpApiBuilder.group(
           payload,
         ),
       agent: ({ params, payload }) => inbox.agent(params.action, payload),
-      events: () => Effect.succeed(inbox.events),
     });
   }),
 );

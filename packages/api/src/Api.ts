@@ -3706,16 +3706,6 @@ export const InboxThreads = Schema.Struct({
 
 export interface InboxThreads extends Schema.Schema.Type<typeof InboxThreads> {}
 
-/**
- * Something changed in a connected Inbox (`pairing` names it), or in the
- * connected Inboxes themselves (`pairing` is null), for the page to read again.
- */
-export const InboxChange = Schema.Struct({
-  pairing: Schema.NullOr(Schema.String),
-});
-
-export interface InboxChange extends Schema.Schema.Type<typeof InboxChange> {}
-
 /** What the general agent can do in the Inbox through `plannotator inbox call`. */
 export const InboxAgentAction = Schema.Literals([
   "read_thread",
@@ -3762,7 +3752,10 @@ export class InboxGroup extends HttpApiGroup.make("inbox")
       success: Schema.Struct({ told: Schema.Boolean }),
       error: InboxPairingNotFound,
     }),
-    /** A connected Inbox's threads, as its own list has them. */
+    /**
+     * A connected Inbox's threads, as its own list has them. An Inbox that
+     * isn't online, by its pairing's `state`, answers unavailable at once.
+     */
     HttpApiEndpoint.get("threads", "/pairings/:id/threads", {
       params: inboxPairingParams,
       success: InboxThreads,
@@ -3793,16 +3786,6 @@ export class InboxGroup extends HttpApiGroup.make("inbox")
       payload: Schema.JsonObject,
       success: Schema.Json,
       error: [InboxUnavailable, InboxRefused],
-    }),
-    /**
-     * Changes in the connected Inboxes as server-sent events, one when the
-     * stream connects and then as they happen, until the page goes.
-     */
-    HttpApiEndpoint.get("events", "/events", {
-      success: HttpApiSchema.StreamSse({
-        data: InboxChange,
-        keepAlive: "25 seconds",
-      }),
     }),
   )
   .middleware(AdminAuthorization)

@@ -156,9 +156,7 @@ const holdStreamEvents: ReadonlyArray<Api.ChatEvent> = [
 ];
 
 const isSsePath = (pathname: string) =>
-  pathname === "/api/chat/events" ||
-  pathname === "/api/inbox/events" ||
-  pathname === "/api/status/changes";
+  pathname === "/api/chat/events" || pathname === "/api/status/changes";
 
 const pathOf = (call: OpenCall) =>
   new URL(call.path, "http://api.tear.localhost").pathname;

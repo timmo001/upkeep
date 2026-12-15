@@ -2693,11 +2693,13 @@ export interface RunSchedules extends Schema.Schema.Type<typeof RunSchedules> {}
  * Activity page, `schedules` the schedules on agents' sessions,
  * `catch-up` what the Catch up page keeps of its own, `shepherd` the pull
  * requests Shepherd looks after, `attention-detail` an Attention item's
- * page and `tasks` the coordinator's tasks.
+ * page, `tasks` the coordinator's tasks and `plannotator` the connected
+ * Plannotator Inboxes.
  */
 export const Topic = Schema.Literals([
   "shepherd",
   "tasks",
+  "plannotator",
   "runs",
   "log",
   "inbox",
@@ -2718,11 +2720,12 @@ export type Topic = typeof Topic.Type;
 /**
  * Something changed on the server, for the dashboard to fetch again and a
  * worker waiting on work or a cancel to look again. `run` is the one run it
- * was about, when it was about one.
+ * was about, when it was about one, and `pairing` the one connected Inbox.
  */
 export const StateChange = Schema.Struct({
   topic: Topic,
   run: Schema.optionalKey(Schema.String),
+  pairing: Schema.optionalKey(Schema.String),
 });
 
 export interface StateChange extends Schema.Schema.Type<typeof StateChange> {}

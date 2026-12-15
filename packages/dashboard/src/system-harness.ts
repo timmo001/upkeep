@@ -587,6 +587,22 @@ const pairingFixture: Api.InboxPairing = {
   window: null,
 };
 
+/**
+ * An Inbox that has forgotten Upkeep, listed beside the online one: the page
+ * shows it as such and never reads its threads, as the server would only
+ * answer that it's away.
+ */
+const awayPairingFixture: Api.InboxPairing = {
+  id: "ibx_away",
+  name: "laptop",
+  door: "https://laptop.example.ts.net:8443",
+  local: false,
+  device: "dev_2",
+  createdAt: 2000,
+  state: "revoked",
+  window: null,
+};
+
 /** The tab label of the Inbox thread link the page offers. */
 export const inboxLinkLabel = "Inbox msg_01";
 
@@ -1065,9 +1081,7 @@ const chatFixtureFor = (sessionId: string | null): Api.Chat => {
 };
 
 export const isSsePath = (pathname: string): boolean =>
-  pathname === "/api/chat/events" ||
-  pathname === "/api/inbox/events" ||
-  pathname === "/api/status/changes";
+  pathname === "/api/chat/events" || pathname === "/api/status/changes";
 
 const answerOneShot = (
   call: OpenCall,
@@ -1239,7 +1253,10 @@ const answerOneShot = (
     };
 
   if (pathname === "/api/inbox/pairings")
-    return reply.json(200, unpaired ? [] : [pairingFixture]);
+    return reply.json(
+      200,
+      unpaired ? [] : [pairingFixture, awayPairingFixture],
+    );
 
   if (pathname === "/api/inbox/pairings/ibx_1/threads")
     return reply.json(200, inboxThreadsFixture);
@@ -2923,20 +2940,23 @@ export const streamChoices = (
     : [];
 };
 
-/** A live `InboxChange` refresh while an Inbox draft pick is held. */
+/** A live change to the connected Inbox, on the server's changes, while an Inbox draft pick is held. */
 export const inboxRefreshChoices = (
   w: DashboardWorld,
   snap: Snap,
 ): Array<Choice<Action>> => {
-  const inboxSse = startedStream(w, "/api/inbox/events");
+  const changesSse = startedStream(w, "/api/status/changes");
 
-  return inboxSse !== undefined &&
+  return changesSse !== undefined &&
     snap.inboxSheetOpen &&
     w.state.pickedInboxChoice !== null &&
     !w.state.inboxRefreshed
     ? [
         choice<Action>(
-          apiAction(inboxSse.id, reply.sseJson({ pairing: "ibx_1" })),
+          apiAction(
+            changesSse.id,
+            reply.sseJson({ topic: "plannotator", pairing: "ibx_1" }),
+          ),
           3,
         ),
       ]
@@ -3301,7 +3321,8 @@ const act = (w: DashboardWorld, action: Action) => {
           : w.state.chatGetCountAtStreamStart,
       streamPromoted: nextStep >= streamEvents.length,
     };
-  } else if (pathname === "/api/inbox/events" && wasStarted) {
+  } else if (pathname === "/api/status/changes" && wasStarted) {
+    // The only change a suite sends there is the Inbox's
     w.state = { ...w.state, inboxRefreshed: true };
   }
 
@@ -3352,6 +3373,25 @@ const checkEverywhere = (w: CheckWorld, snap: Snap) => {
       1 && chatStreams.length <= 2,
     "one-chat-events-stream",
     `chat events calls: ${JSON.stringify(chatStreams.map((call) => ({ targets: targetsOf(call), started: w.state.startedSse.includes(call.id) })))}`,
+  );
+
+  // Beside that, the server's changes are the page's only long-lived
+  // connection, carrying the Inboxes' changes too; and an Inbox that isn't
+  // online is never read, so no read waits on one that's away
+  const held = w.calls.filter((call) => isSsePath(pathOf(call)));
+
+  assert(
+    held.length <= chatStreams.length + 1,
+    "one-changes-stream",
+    `long-lived calls: ${JSON.stringify(held.map(pathOf))}`,
+  );
+
+  assert(
+    !w.calls.some((call) =>
+      pathOf(call).startsWith(`/api/inbox/pairings/${awayPairingFixture.id}/`),
+    ),
+    "away-inbox-never-read",
+    `calls: ${JSON.stringify(w.calls.map(pathOf))}`,
   );
 
   // A task drawer's previews follow their chats only while it's open: once
