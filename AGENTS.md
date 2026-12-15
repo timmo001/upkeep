@@ -70,6 +70,12 @@ is how it gathers debt, so:
   live as Tear property tests (`@anomaly/tear/pbt/bun`) inside `mise run test`.
   Any change to what the dashboard, server or worker does adds or updates a
   Tear model or property test.
+- The dashboard's browser tests are one suite per area, `Chat`, `Rail`,
+  `TaskDrawer`, `Links`, `Header`, `Sessions` and `ChatSettings`
+  (`packages/dashboard/src/<Area>.system.ts`), sharing
+  `src/system-harness.ts`. Put a new check in its area's suite, or in the
+  harness's `checkEverywhere` when it must hold in every area, and run only
+  that suite: `mise run test:tear:dashboard <Area>`.
 
 ## Rollout
 

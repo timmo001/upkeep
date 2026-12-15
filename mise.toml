@@ -164,6 +164,16 @@ description = "Run the Tear models across server, worker and dashboard; slower t
 depends = ["install"]
 run = "bun run --filter './packages/*' test:tear"
 
+[tasks."test:tear:dashboard"]
+description = "Build the dashboard and run one area's browser suite, 5 runs: Chat, Rail, TaskDrawer, Links, Header, Sessions or ChatSettings"
+depends = ["install"]
+dir = "packages/dashboard"
+usage = '''
+arg "<suite>" help="The suite's file name before .system.ts, such as Chat"
+flag "--runs <runs>" default="5" help="Runs of the suite"
+'''
+run = "bun run build && bunx tear test src/${usage_suite}.system.ts --runs ${usage_runs}"
+
 [tasks.lint]
 description = "Lint every package with the shared Oxlint rules"
 depends = ["install"]

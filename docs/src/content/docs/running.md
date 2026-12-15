@@ -249,11 +249,27 @@ latest one sent, at `GET /api/theme`. A worker without Omarchy sends nothing.
 `mise run test:tear` runs the Tear model and browser system tests across
 `packages/server` (`Store.tear.ts`, `Heal.tear.ts`, `WaitingHeals.tear.ts`,
 `Tasks.tear.ts`), `packages/worker` (`workers/Watch.tear.ts`,
-`Notify.tear.ts`) and `packages/dashboard` (`ActionTracker.tear.ts` and
-`Dashboard.system.ts`). The dashboard system test drives the built dashboard
+`Notify.tear.ts`) and `packages/dashboard` (`ActionTracker.tear.ts` and the
+browser system tests). The dashboard's system tests drive the built dashboard
 in headless Chromium through `@anomaly/tear-browser` with Tear's deterministic
 clock and in-band stand-in API/SSE service, so failures shrink to minimal
-steps and replay from a `tpbt1_` token. Stateless invariants use Tear property
+steps and replay from a `tpbt1_` token. They're one suite per area, sharing
+the page setup, stand-in service, fixtures and the checks that hold
+everywhere in `src/system-harness.ts`:
+
+| Suite                    | Covers                                                                |
+| ------------------------ | --------------------------------------------------------------------- |
+| `Chat.system.ts`         | Streaming, thoughts and tool items, autoscroll and Jump to latest     |
+| `Rail.system.ts`         | Status block, task counts, docked session details, Inbox list, layout |
+| `TaskDrawer.system.ts`   | A task's coordinator and workers, opening a worker in chat            |
+| `Links.system.ts`        | In-app link tabs and Inbox thread links                               |
+| `Header.system.ts`       | App bar menu and Capture, version drawer, session header              |
+| `Sessions.system.ts`     | Sessions across machines, switching, offline machines                 |
+| `ChatSettings.system.ts` | Chat display settings, saved and synced                               |
+
+A change to one area runs only that area's suite, 5 runs, with
+`mise run test:tear:dashboard Chat` (add `--runs 20` for more).
+Stateless invariants use Tear property
 tests (`@anomaly/tear/pbt/bun`) inside `mise run test`. `test:tear` stays
 local rather than in CI because it is slower and needs Chromium for the
 browser host. Any change to what the dashboard, server or worker does should

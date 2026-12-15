@@ -1,0 +1,175 @@
+/**
+ * The dashboard's chat transcript under Tear in headless Chromium, on the
+ * shared harness in `system-harness.ts`:
+ * - Streaming chat deltas and local part promotion without triggering full
+ *   `GET /api/chat` reloads or dropping earlier turns.
+ * - A running tool opening its group and row by default with a square
+ *   spinner, manual toggles winning, and folding again once it completes.
+ * - Autoscroll staying pinned to the bottom across streaming text, tool
+ *   expand/collapse, resizes and session switches, detaching only on genuine
+ *   upward user scroll, and never showing "Jump to latest" when at the bottom
+ *   or when the transcript fits in the viewport.
+ */
+import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
+import {
+  dashboardTest,
+  streamChoices,
+  tool2RunningStep,
+  toolInputGrownStep,
+  toolRunningStep,
+  type Action,
+} from "./system-harness.ts";
+
+export default dashboardTest({
+  id: "dashboard-chat",
+  maxSteps: 60,
+  choices(w, snap) {
+    const out: Array<Choice<Action>> = [...streamChoices(w, snap)];
+
+    if (snap.switcherOpen) {
+      out.push(
+        choice<Action>(
+          { ui: { kind: "pickSession", session: "ses_coord" } },
+          3,
+        ),
+        choice<Action>({ ui: { kind: "pickSession", session: "ses_worker" } }),
+      );
+    } else if (snap.composerVisible) {
+      if (snap.toolGroupPresent)
+        out.push(choice<Action>({ ui: { kind: "toggleToolGroup" } }, 2));
+
+      if (snap.toolRowPresent)
+        out.push(choice<Action>({ ui: { kind: "toggleToolRow" } }, 2));
+
+      if (
+        snap.logScrollHeight > snap.logClientHeight + 80 &&
+        !w.state.userScrolledUp
+      )
+        out.push(choice<Action>({ ui: { kind: "scrollUp" } }, 2));
+
+      if (snap.jumpToLatestVisible)
+        out.push(
+          choice<Action>({ ui: { kind: "clickJumpToLatest" } }, 3),
+          choice<Action>({ ui: { kind: "scrollToBottom" } }, 2),
+        );
+
+      out.push(
+        choice<Action>({ ui: { kind: "resize", narrow: !w.state.narrow } }),
+        choice<Action>({ ui: { kind: "openSwitcher" } }),
+      );
+    }
+
+    return out;
+  },
+  check(w, snap) {
+    // Streaming deltas, part end and turn end never trigger a full GET /api/chat reload
+    if (w.state.chatGetCountAtStreamStart !== null) {
+      expect(w.state.chatGetCount, "no-full-chat-reload-on-deltas").toEqual(
+        w.state.chatGetCountAtStreamStart,
+      );
+    }
+
+    // Promoted streamed assistant text stays in the transcript without losing earlier messages
+    if (
+      w.state.streamPromoted &&
+      w.state.activeSession === "ses_coord" &&
+      snap.composerVisible
+    ) {
+      const joined = snap.assistantTexts.join("\n");
+
+      assert(
+        joined.includes("Coordinator ready"),
+        "earlier-turn-preserved",
+        `lost earlier turn after promotion: ${JSON.stringify(snap.assistantTexts)}`,
+      );
+      assert(
+        joined.includes("Streamed reply"),
+        "streamed-text-promoted",
+        `promoted text missing from transcript: ${JSON.stringify(snap.assistantTexts)}`,
+      );
+    }
+
+    // A running tool opens its group and row with a square spinner; manual
+    // toggles win, and an unpinned one folds again once it completes
+    const toolStarted = w.state.streamStep >= toolRunningStep;
+
+    const firstRowRunning =
+      w.state.streamStep === toolRunningStep ||
+      w.state.streamStep === toolInputGrownStep;
+
+    const groupActive =
+      firstRowRunning || w.state.streamStep === tool2RunningStep;
+
+    if (
+      toolStarted &&
+      w.state.activeSession === "ses_coord" &&
+      !w.state.toolPinsStale &&
+      snap.toolGroupPresent &&
+      snap.composerVisible
+    ) {
+      if (groupActive && snap.toolSpinner !== null) {
+        assert(
+          snap.toolSpinner.width > 0 &&
+            Math.abs(snap.toolSpinner.width - snap.toolSpinner.height) < 0.5,
+          "running-tool-spinner-square",
+          `spinner is ${snap.toolSpinner.width}x${snap.toolSpinner.height}`,
+        );
+      }
+
+      expect(
+        snap.toolGroupOpen,
+        "tool-group-open-follows-running-unless-pinned",
+      ).toEqual(w.state.groupPin ?? groupActive);
+
+      if (snap.toolGroupOpen) {
+        expect(
+          snap.toolRowOpen,
+          "tool-row-open-follows-running-unless-pinned",
+        ).toEqual(w.state.rowPin ?? firstRowRunning);
+
+        if (w.state.streamStep < tool2RunningStep) {
+          expect(snap.toolDetailVisible, "tool-detail-matches-row").toEqual(
+            snap.toolRowOpen,
+          );
+        }
+      }
+    }
+
+    // Autoscroll:
+    // - Never show "Jump to latest" when at the bottom (or when content fits)
+    // - While pinned (user has not scrolled up), streaming and tool
+    //   expand/collapse keep the transcript pinned at the bottom with
+    //   "Jump to latest" hidden
+    // - Genuine upward scroll detaches and shows "Jump to latest"
+    if (snap.composerVisible && snap.logClientHeight > 0) {
+      const distanceFromBottom = Math.max(
+        0,
+        snap.logScrollHeight - snap.logScrollTop - snap.logClientHeight,
+      );
+
+      const isOverflowing = snap.logScrollHeight > snap.logClientHeight + 1;
+      const atBottom = distanceFromBottom <= 32;
+
+      if (atBottom) {
+        expect(snap.jumpToLatestVisible, "jump-hidden-at-bottom").toEqual(
+          false,
+        );
+      }
+
+      if (!w.state.userScrolledUp) {
+        assert(
+          atBottom,
+          "pinned-stays-at-bottom",
+          `expected pinned at bottom, got distance=${distanceFromBottom} (top=${snap.logScrollTop}, height=${snap.logScrollHeight}, client=${snap.logClientHeight}, streamStep=${w.state.streamStep})`,
+        );
+        expect(snap.jumpToLatestVisible, "jump-hidden-while-pinned").toEqual(
+          false,
+        );
+      } else if (isOverflowing && !atBottom) {
+        expect(snap.jumpToLatestVisible, "jump-shown-when-scrolled-up").toEqual(
+          true,
+        );
+      }
+    }
+  },
+});
