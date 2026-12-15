@@ -1660,6 +1660,8 @@ export class UpkeepChat extends LitElement {
 
   #renamePopover: GwPopover | undefined;
 
+  #movePopover: GwPopover | undefined;
+
   #lightboxDialog: GwDialog | undefined;
 
   #stopFilling: (() => void) | undefined;
@@ -3339,6 +3341,7 @@ export class UpkeepChat extends LitElement {
         description: "Bring this session to the front in Herdr",
         icon: phTerminalWindow,
       },
+      ...this.#moveItem(session),
       ...(isPane || session.archived
         ? []
         : [
@@ -3364,16 +3367,9 @@ export class UpkeepChat extends LitElement {
     const items = this.#sessionMenuItems(session, detailsInRail);
     const fits = this.#actionSlots;
 
-    // "Move to" lists a machine each, so it always sits in ⋮ under its heading
-    const moves = this.#moveItems(session);
-
     // ⋮ takes a slot of its own once anything overflows
-    const inline =
-      items.length <= fits && moves.length === 0
-        ? items
-        : items.slice(0, fits - 1);
-
-    const overflow = [...items.slice(inline.length), ...moves];
+    const inline = items.length <= fits ? items : items.slice(0, fits - 1);
+    const overflow = items.slice(inline.length);
 
     return html`<div class="session-actions" ${ref(this.#bindSessionActions)}>
       ${inline.map(
@@ -3386,6 +3382,7 @@ export class UpkeepChat extends LitElement {
             label=${item.label}
             icon=${item.icon ?? ""}
             title=${item.description ?? item.label}
+            ?disabled=${item.disabled === true}
             @click=${(event: Event) =>
               this.#sessionAction(item.value, session, event.currentTarget)}
             >${item.label}</gw-button
@@ -3449,8 +3446,9 @@ export class UpkeepChat extends LitElement {
       }
     } else if (action === "archive") {
       this.#archiveSession(session.id, session.machine);
-    } else if (action.startsWith("move:")) {
-      this.#moveTo(session, action.slice("move:".length));
+    } else if (action === "move") {
+      this.requestUpdate();
+      this.#movePopover?.show(target instanceof Element ? target : undefined);
     }
   }
 
@@ -3479,13 +3477,8 @@ export class UpkeepChat extends LitElement {
     );
   }
 
-  /**
-   * "Move to" each other machine with an OpenCode: greyed out while the
-   * session's own machine is off, and to one that's off it waits.
-   */
-  #moveItems(
-    session: NonNullable<Api.Chat["session"]>,
-  ): ReadonlyArray<MenuItem> {
+  /** The machines a session can move to, none for a pane, a subagent or an archived one. */
+  #moveTargets(session: NonNullable<Api.Chat["session"]>) {
     if (
       session.pane !== undefined ||
       session.archived ||
@@ -3494,27 +3487,69 @@ export class UpkeepChat extends LitElement {
     )
       return [];
 
-    const online = this.#onlineMachines();
+    return this.#moves.value.value.targets.filter(
+      (target) => target !== session.machine,
+    );
+  }
+
+  /**
+   * "Move to another machine", which opens the machines to pick from:
+   * greyed out while the session's own machine is off or it's moving.
+   */
+  #moveItem(
+    session: NonNullable<Api.Chat["session"]>,
+  ): ReadonlyArray<MenuItem> {
+    if (this.#moveTargets(session).length === 0) return [];
+
     const here = session.machine;
     const moving = this.#moveOf(session.id, here) !== undefined;
+    const off = !this.#onlineMachines().has(here);
 
-    return this.#moves.value.value.targets
-      .filter((target) => target !== here)
-      .map((target, index) => ({
-        value: `move:${target}`,
-        label: capitalise(target),
-        group: "Move to",
+    return [
+      {
+        value: "move",
+        label: "Move to another machine",
         icon: phArrowsLeftRight,
-        separator: index === 0,
-        disabled: moving || !online.has(here),
+        disabled: moving || off,
         description: moving
           ? "It's already moving"
-          : !online.has(here)
+          : off
             ? `${capitalise(here)} is off, so it can move once it's back`
-            : online.has(target)
-              ? "Stops a running turn, then moves it with its workers, subagents and changes"
-              : `${capitalise(target)} is off: it waits on Station and lands when it's back`,
-      }));
+            : "Stops a running turn, then moves it with its workers, subagents and changes",
+      },
+    ];
+  }
+
+  /** The machines to move the open session to, each saying what happens. */
+  #renderMovePopover() {
+    const session = this.#meta.value.session;
+    const targets = session === null ? [] : this.#moveTargets(session);
+    const online = this.#onlineMachines();
+
+    return html`<gw-popover
+      heading="Move to another machine"
+      ${ref((element) => {
+        this.#movePopover = element instanceof GwPopover ? element : undefined;
+      })}
+    >
+      <gw-option-list
+        label="Machines"
+        .options=${targets.map((target) => ({
+          value: target,
+          label: capitalise(target),
+          description: online.has(target)
+            ? "Lands there now, then the originals here are archived"
+            : `${capitalise(target)} is off: it waits on Station and lands when it's back`,
+        }))}
+        @pick=${(event: Event) => {
+          const to = chosen(event);
+
+          if (session !== null && to !== "") this.#moveTo(session, to);
+
+          this.#movePopover?.close();
+        }}
+      ></gw-option-list>
+    </gw-popover>`;
   }
 
   #moveTo(session: NonNullable<Api.Chat["session"]>, to: string) {
@@ -3595,8 +3630,8 @@ export class UpkeepChat extends LitElement {
   }
 
   /**
-   * "Move all to Station": one per other machine that's on and has sessions
-   * from the last day, for the end of the day.
+   * "Move all to Station": one per other machine that's on and has sessions,
+   * which moves the ones it used in the last day, for the end of the day.
    */
   #renderMoveAll(sessions: ReadonlyArray<Api.ChatSessionSummary>) {
     if (!AsyncResult.isSuccess(this.#moves.value)) return nothing;
@@ -3607,8 +3642,8 @@ export class UpkeepChat extends LitElement {
     if (home === undefined) return nothing;
 
     const online = this.#onlineMachines();
-    const since = Date.now() - 24 * 60 * 60 * 1000;
 
+    // Which of its sessions are from the last day is the server's to say
     const from = [
       ...new Set(
         sessions.flatMap((each) =>
@@ -3616,7 +3651,6 @@ export class UpkeepChat extends LitElement {
           each.pane === undefined &&
           each.parentID === null &&
           !each.archived &&
-          each.updatedAt >= since &&
           online.has(each.machine) &&
           targets.includes(each.machine)
             ? [each.machine]
@@ -4500,7 +4534,8 @@ export class UpkeepChat extends LitElement {
       </div>
 
       ${this.#renderSessionsPopover()} ${this.#renderRenamePopover()}
-      ${this.#renderNewSessionPopover()} ${this.#renderModelPopover()}
+      ${this.#renderMovePopover()} ${this.#renderNewSessionPopover()}
+      ${this.#renderModelPopover()}
 
       <gw-sheet
         class="rail-drawer"

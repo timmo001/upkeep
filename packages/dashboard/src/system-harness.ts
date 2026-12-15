@@ -40,6 +40,10 @@ export type UiAction =
   | { kind: "openSwitcher" }
   | { kind: "pickSession"; session: "ses_coord" | "ses_worker" | "ses_desktop" }
   | { kind: "sendDesktopMessage" }
+  | { kind: "openMove" }
+  | { kind: "pickMoveTarget"; to: "station" | "desktop" | "laptop" }
+  | { kind: "cancelMove" }
+  | { kind: "moveAll" }
   | { kind: "openInboxThread" }
   | { kind: "pickInboxChoice"; label: "Local" | "Server" }
   | {
@@ -246,6 +250,18 @@ const SnapSchema = Schema.Struct({
   railGap: Schema.Number,
   sessionActionsInline: Schema.Number,
   sessionMoreVisible: Schema.Boolean,
+  /** The machine picker "Move to another machine" opens, and its machines. */
+  movePopoverOpen: Schema.Boolean,
+  moveTargets: Schema.Array(
+    Schema.Struct({ label: Schema.String, description: Schema.String }),
+  ),
+  /** The open session's move, above the transcript, and its Cancel. */
+  moveStrip: Schema.NullOr(Schema.String),
+  moveCancelVisible: Schema.Boolean,
+  /** Whether "Move to another machine" is greyed out, or null without it. */
+  moveItemDisabled: Schema.NullOr(Schema.Boolean),
+  /** The Sessions list's "Move all" buttons. */
+  moveAllButtons: Schema.Array(Schema.String),
   previews: Schema.Array(
     Schema.Struct({
       session: Schema.String,
@@ -339,6 +355,15 @@ export interface Ref {
   readonly workerStep: number;
   /** The worker preview is expanded. */
   readonly previewExpanded: boolean;
+  /** The move last picked in the dashboard, and the one its request asked for. */
+  readonly askedMove: MoveAsk | null;
+  readonly sentMove: MoveAsk | null;
+  /** The move whose Cancel was pressed, and the one the request cancelled. */
+  readonly askedCancel: string | null;
+  readonly sentCancel: string | null;
+  /** What "Move all" was pressed for, and what its request asked. */
+  readonly askedMoveAll: { readonly from: string; readonly to: string } | null;
+  readonly sentMoveAll: { readonly from: string; readonly to: string } | null;
 }
 
 /** The viewer's login and the tracked repositories the Issues panel is built from. */
@@ -844,6 +869,56 @@ const laptopOffline: Api.ChatMachineState = {
   error: "laptop is offline: its worker isn't connected to the server",
 };
 
+/** The Desktop session's move to the Laptop, in `state`. */
+const desktopMove = (
+  id: string,
+  state: Api.SessionMoveState,
+  message: string,
+): Api.SessionMove => ({
+  id,
+  session: "ses_desktop",
+  title: "Desktop: build",
+  from: "desktop",
+  to: "laptop",
+  state,
+  sessions: ["ses_desktop"],
+  message,
+  createdAt: 1,
+  updatedAt: 1,
+});
+
+/** The Desktop session, waiting to move to the Laptop while it's off. */
+export const waitingMove = desktopMove(
+  "mv_1_ses_desktop",
+  "waiting",
+  "Waiting for Laptop to come back; held on Station till then",
+);
+
+/** The machines a session can move to, the server's own first. */
+export const moveTargets = ["station", "desktop", "laptop"] as const;
+
+/** The machine each of the suites' sessions is on. */
+export const machineOfSession = {
+  ses_coord: "station",
+  ses_worker: "station",
+  ses_desktop: "desktop",
+} as const;
+
+/** A move as the dashboard asks for it. */
+export interface MoveAsk {
+  readonly session: string;
+  readonly from: string;
+  readonly to: string;
+}
+
+const MoveAskSchema = Schema.Struct({
+  session: Schema.String,
+  from: Schema.String,
+  to: Schema.String,
+});
+
+const MoveAllSchema = Schema.Struct({ from: Schema.String, to: Schema.String });
+
 const workersFixture: ReadonlyArray<Domain.WorkerAgents> = [
   {
     worker: "station",
@@ -1071,6 +1146,21 @@ const answerOneShot = (
 
   if (pathname === "/api/chat" && call.method === "GET")
     return reply.json(200, chatFixtureFor(searchParams.get("session")));
+
+  if (pathname === "/api/chat/moves" && call.method === "GET")
+    return reply.json(200, { moves: [waitingMove], targets: moveTargets });
+
+  if (pathname === "/api/chat/moves/all" && call.method === "POST")
+    return reply.json(200, []);
+
+  if (pathname === "/api/chat/moves" && call.method === "POST")
+    return reply.json(200, desktopMove("mv_2", "moving", "Moving"));
+
+  if (pathname.startsWith("/api/chat/moves/") && call.method === "DELETE")
+    return reply.json(
+      200,
+      desktopMove(waitingMove.id, "cancelled", "Cancelled"),
+    );
 
   if (pathname === "/api/chat/sessions") {
     const machine = searchParams.get("machine");
@@ -1427,6 +1517,61 @@ export const ui = browser<void, UiAction, Snap>({
 
         return;
       }
+
+      case "openMove": {
+        // "Move to another machine" is a header button while it fits, else in ⋮
+        const inline = page.locator(
+          'div.session-actions > gw-button[label="Move to another machine"]',
+        );
+
+        if ((await inline.count()) > 0) {
+          await inline.first().dispatchEvent("click");
+
+          return;
+        }
+
+        await page
+          .locator('gw-menu-button[label="Session actions"]')
+          .evaluate((element) =>
+            element.dispatchEvent(
+              new CustomEvent("select", {
+                detail: { value: "move" },
+                bubbles: true,
+                composed: true,
+              }),
+            ),
+          );
+
+        return;
+      }
+
+      case "pickMoveTarget":
+        await page
+          .locator('gw-option-list[label="Machines"]')
+          .getByText(
+            `${action.to.slice(0, 1).toUpperCase()}${action.to.slice(1)}`,
+            { exact: true },
+          )
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
+      case "cancelMove":
+        await page
+          .locator('.move-strip gw-button:has-text("Cancel move")')
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
+      case "moveAll":
+        await page
+          .locator('gw-button:has-text("Move Desktop\'s to Station")')
+          .first()
+          .dispatchEvent("click");
+
+        return;
 
       case "openInboxThread":
         await page
@@ -2316,7 +2461,59 @@ export const ui = browser<void, UiAction, Snap>({
       const sessionMore =
         sessionActions?.querySelector(":scope > gw-menu-button") ?? null;
 
+      const movePopover = deepQuery(
+        'gw-popover[heading="Move to another machine"]',
+      );
+
+      const moveList =
+        movePopover === null
+          ? null
+          : deepQuery('gw-option-list[label="Machines"]', movePopover);
+
+      // The picker's options, as the page gave them; the snapshot's schema reads them
+      const moveOptions =
+        moveList !== null &&
+        "options" in moveList &&
+        Array.isArray(moveList.options)
+          ? moveList.options
+          : [];
+
+      const moveStripAlert = deepQuery(".move-strip gw-alert");
+
+      const moveInline =
+        sessionActions?.querySelector(
+          ':scope > gw-button[label="Move to another machine"]',
+        ) ?? null;
+
+      const moveMenuItem =
+        sessionMore !== null &&
+        "items" in sessionMore &&
+        Array.isArray(sessionMore.items)
+          ? sessionMore.items.find((item) => item?.value === "move")
+          : undefined;
+
       return {
+        movePopoverOpen: isOpen(movePopover),
+        moveTargets: isOpen(movePopover) ? moveOptions : [],
+        moveStrip:
+          moveStripAlert === null
+            ? null
+            : deepText(moveStripAlert).replaceAll(/\s+/g, " ").trim(),
+        moveCancelVisible:
+          moveStripAlert !== null &&
+          deepQueryAll(document, ".move-strip gw-button").length > 0,
+        moveItemDisabled:
+          moveInline !== null
+            ? moveInline.hasAttribute("disabled")
+            : moveMenuItem === undefined
+              ? null
+              : moveMenuItem.disabled === true,
+        moveAllButtons: deepQueryAll(
+          document,
+          "gw-popover.wide-popover gw-button",
+        )
+          .map((button) => deepText(button).replaceAll(/\s+/g, " ").trim())
+          .filter((text) => text.startsWith("Move ")),
         issuesListed: issuesList !== null,
         issuesOwner:
           issuesOwnerSelect !== undefined && "value" in issuesOwnerSelect
@@ -2524,6 +2721,12 @@ const initialRef = (unpaired: boolean): Ref => ({
   workerCall: null,
   workerStep: 0,
   previewExpanded: false,
+  askedMove: null,
+  sentMove: null,
+  askedCancel: null,
+  sentCancel: null,
+  askedMoveAll: null,
+  sentMoveAll: null,
 });
 
 /**
@@ -2745,6 +2948,22 @@ const act = (w: DashboardWorld, action: Action) => {
       };
     } else if (uiAction.kind === "pickInboxChoice") {
       w.state = { ...w.state, pickedInboxChoice: uiAction.label };
+    } else if (uiAction.kind === "pickMoveTarget") {
+      w.state = {
+        ...w.state,
+        askedMove: {
+          session: w.state.activeSession,
+          from: machineOfSession[w.state.activeSession],
+          to: uiAction.to,
+        },
+      };
+    } else if (uiAction.kind === "cancelMove") {
+      w.state = { ...w.state, askedCancel: waitingMove.id };
+    } else if (uiAction.kind === "moveAll") {
+      w.state = {
+        ...w.state,
+        askedMoveAll: { from: "desktop", to: "station" },
+      };
     } else if (uiAction.kind === "resize") {
       w.state = {
         ...w.state,
@@ -2864,6 +3083,32 @@ const act = (w: DashboardWorld, action: Action) => {
         onNone: () => "",
         onSome: (value) => value.machine ?? "",
       }),
+    };
+  } else if (pathname === "/api/chat/moves" && call?.method === "POST") {
+    w.state = {
+      ...w.state,
+      sentMove: Option.getOrNull(
+        Schema.decodeUnknownOption(
+          Schema.Union([MoveAskSchema, Schema.fromJsonString(MoveAskSchema)]),
+        )(call.body),
+      ),
+    };
+  } else if (pathname === "/api/chat/moves/all" && call?.method === "POST") {
+    w.state = {
+      ...w.state,
+      sentMoveAll: Option.getOrNull(
+        Schema.decodeUnknownOption(
+          Schema.Union([MoveAllSchema, Schema.fromJsonString(MoveAllSchema)]),
+        )(call.body),
+      ),
+    };
+  } else if (
+    pathname.startsWith("/api/chat/moves/") &&
+    call?.method === "DELETE"
+  ) {
+    w.state = {
+      ...w.state,
+      sentCancel: decodeURIComponent(pathname.slice("/api/chat/moves/".length)),
     };
   } else if (pathname === "/api/chat" && call?.method === "GET") {
     // The default chat answers as the coordinator's session
