@@ -91,6 +91,7 @@ import {
   phArchive,
   phArrowDown,
   phArrowsLeftRight,
+  phArrowsOutLineVertical,
   phArrowSquareOut,
   phArrowsInLineVertical,
   phArrowUp,
@@ -250,6 +251,46 @@ const draftKey = "upkeep.chat.draft";
 const railKey = "upkeep.chat.railCollapsed";
 
 const sessionsKey = "upkeep.chat.sessionsHidden";
+
+/** The Sessions & subagents branches folded away, by their options' values. */
+const sessionFoldsKey = "upkeep.chat.sessionFolds";
+
+/** How many folds are kept, so sessions long gone don't pile up. */
+const maxSessionFolds = 200;
+
+const decodeSessionFolds = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
+
+const branchCache = new WeakMap<
+  ReadonlyArray<OptionItem>,
+  ReadonlyArray<string>
+>();
+
+/** The values of the options with children, which fold, memoised per tree. */
+const branchValues = (
+  options: ReadonlyArray<OptionItem>,
+): ReadonlyArray<string> => {
+  const cached = branchCache.get(options);
+
+  if (cached !== undefined) return cached;
+
+  const values: Array<string> = [];
+
+  const walk = (items: ReadonlyArray<OptionItem>) => {
+    for (const item of items) {
+      if (item.children !== undefined && item.children.length > 0) {
+        values.push(item.value);
+        walk(item.children);
+      }
+    }
+  };
+
+  walk(options);
+  branchCache.set(options, values);
+
+  return values;
+};
 
 /** The Sessions & subagents panel's width, docked or over the chat. */
 const sessionsPanelRem = 22;
@@ -746,6 +787,14 @@ export class UpkeepChat extends LitElement {
         padding: var(--gw-space-2) var(--gw-space-3);
         border-block-end: var(--gw-border-width) solid
           var(--gw-color-border-quiet);
+      }
+
+      .session-filter-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--gw-space-2);
       }
 
       .session-loading {
@@ -1616,6 +1665,18 @@ export class UpkeepChat extends LitElement {
   }
 
   #sessionsSheet: GwSheet | undefined;
+
+  /** The Sessions & subagents branches folded away, remembered in localStorage. */
+  #sessionFolds: ReadonlyArray<string> = Option.getOrElse(
+    decodeSessionFolds(localStorage.getItem(sessionFoldsKey)),
+    () => [],
+  );
+
+  #setSessionFolds(folds: ReadonlyArray<string>) {
+    this.#sessionFolds = [...new Set(folds)].slice(-maxSessionFolds);
+    localStorage.setItem(sessionFoldsKey, JSON.stringify(this.#sessionFolds));
+    this.requestUpdate();
+  }
 
   /**
    * Whether the shown rail is tall enough to dock the current session under
@@ -3984,17 +4045,50 @@ export class UpkeepChat extends LitElement {
         : nothing;
 
     const moveAll = this.#renderMoveAll(list);
+    const branches = branchValues(options);
+    const folds = this.#sessionFolds;
+    const anyOpen = branches.some((value) => !folds.includes(value));
+    const foldLabel = anyOpen ? "Collapse all" : "Expand all";
+
+    // Acts on the folds kept, whatever a search has unfolded for a while
+    const foldAll =
+      branches.length === 0
+        ? nothing
+        : html`<gw-button
+            class="fold-all"
+            size="small"
+            appearance="plain"
+            variant="neutral"
+            label=${foldLabel}
+            title=${foldLabel}
+            icon=${anyOpen ? phArrowsInLineVertical : phArrowsOutLineVertical}
+            @click=${() =>
+              this.#setSessionFolds(
+                anyOpen
+                  ? [...folds, ...branches]
+                  : folds.filter((value) => !branches.includes(value)),
+              )}
+            >${foldLabel}</gw-button
+          >`;
 
     return html`<div class="sessions-panel">
       <gw-option-list
         class="sessions-list"
         search
+        foldable
         ${ref(this.#bindSessionsList)}
         label="Sessions and subagents"
         placeholder="Search sessions & subagents…"
         no-match-label="No matching sessions"
         .value=${activeValue}
         .options=${options}
+        .folded=${folds}
+        @fold=${(event: Event) => {
+          const target = event.currentTarget;
+
+          if (target instanceof GwOptionList)
+            this.#setSessionFolds(target.folded);
+        }}
         @pick=${(event: Event) => {
           const picked = chosen(event);
 
@@ -4056,17 +4150,20 @@ export class UpkeepChat extends LitElement {
                   })}
                 </div>`
           }
-          <gw-checkbox
-            label="Include archived / former sessions"
-            ?checked=${this.#showArchived}
-            @change=${(event: Event) => {
-              const target = event.currentTarget;
+          <div class="session-filter-row">
+            <gw-checkbox
+              label="Include archived / former sessions"
+              ?checked=${this.#showArchived}
+              @change=${(event: Event) => {
+                const target = event.currentTarget;
 
-              this.#showArchived =
-                target instanceof GwCheckbox ? target.checked : false;
-              this.requestUpdate();
-            }}
-          ></gw-checkbox>
+                this.#showArchived =
+                  target instanceof GwCheckbox ? target.checked : false;
+                this.requestUpdate();
+              }}
+            ></gw-checkbox>
+            ${foldAll}
+          </div>
         </div>
       </gw-option-list>
       ${

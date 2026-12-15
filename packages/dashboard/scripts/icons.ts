@@ -20,6 +20,7 @@ const names = [
   "arrow-up",
   "arrows-in-line-vertical",
   "arrows-left-right",
+  "arrows-out-line-vertical",
   "bell",
   "binoculars",
   "book-bookmark",

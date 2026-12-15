@@ -45,6 +45,9 @@ export type UiAction =
   | { kind: "pickMoveTarget"; to: "station" | "desktop" | "laptop" }
   | { kind: "cancelMove" }
   | { kind: "moveAll" }
+  | { kind: "foldBranch"; value: string; searching: boolean }
+  | { kind: "foldAll"; branches: ReadonlyArray<string> }
+  | { kind: "searchSessions"; query: string }
   | { kind: "openInboxThread" }
   | { kind: "pickInboxChoice"; label: "Local" | "Server" }
   | {
@@ -159,6 +162,14 @@ const SnapSchema = Schema.Struct({
   /** The side panel is open in its drawer over the chat. */
   railDrawerOpen: Schema.Boolean,
   sessionTree: Schema.Array(SessionTreeNodeSchema),
+  /** The Sessions & subagents branches the list holds folded. */
+  sessionsFolded: Schema.Array(Schema.String),
+  /** The folded branches the browser keeps, or null before any are kept. */
+  savedSessionFolds: Schema.NullOr(Schema.Array(Schema.String)),
+  /** The collapse or expand all button's label, or null when it isn't drawn. */
+  foldAllLabel: Schema.NullOr(Schema.String),
+  /** What's typed in the Sessions & subagents search. */
+  sessionsSearch: Schema.String,
   assistantTexts: Schema.Array(Schema.String),
   taskLinkVisible: Schema.Boolean,
   taskSheetOpen: Schema.Boolean,
@@ -401,6 +412,8 @@ export interface Ref {
   readonly sessionsOverlay: boolean;
   /** The side panel is open in its drawer over the chat. */
   readonly railDrawer: boolean;
+  /** The Sessions & subagents branches folded away, as the browser keeps them. */
+  readonly sessionFolds: ReadonlyArray<string>;
 }
 
 /**
@@ -1654,6 +1667,45 @@ export const ui = browser<void, UiAction, Snap>({
 
         return;
 
+      case "foldBranch":
+        await page
+          .locator('gw-option-list[label="Sessions and subagents"]')
+          .evaluate((list, value) => {
+            const fold = [
+              ...(list.shadowRoot?.querySelectorAll("button.fold") ?? []),
+            ].find(
+              (button) =>
+                button instanceof HTMLElement &&
+                button.dataset["value"] === value,
+            );
+
+            if (fold instanceof HTMLElement) fold.click();
+          }, action.value);
+
+        return;
+
+      case "foldAll":
+        await page
+          .locator('gw-option-list[label="Sessions and subagents"]')
+          .locator("gw-button.fold-all")
+          .dispatchEvent("click");
+
+        return;
+
+      case "searchSessions":
+        await page
+          .locator('gw-option-list[label="Sessions and subagents"]')
+          .evaluate((list, query) => {
+            const input = list.shadowRoot?.querySelector("input");
+
+            if (input === null || input === undefined) return;
+
+            input.value = query;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          }, action.query);
+
+        return;
+
       case "openInboxThread":
         await page
           .locator('aside.rail-column section[aria-label="Plannotator Inbox"]')
@@ -2748,6 +2800,25 @@ export const ui = browser<void, UiAction, Snap>({
           optionList.querySelector(".session-loading") !== null,
         railDrawerOpen: isOpen(deepQuery("gw-sheet.rail-drawer")),
         sessionTree,
+        sessionsFolded:
+          optionList !== null &&
+          "folded" in optionList &&
+          Array.isArray(optionList.folded)
+            ? optionList.folded
+            : [],
+        savedSessionFolds: ((): ReadonlyArray<string> | null => {
+          const saved: unknown = JSON.parse(
+            localStorage.getItem("upkeep.chat.sessionFolds") ?? "null",
+          );
+
+          return Array.isArray(saved) ? saved : null;
+        })(),
+        foldAllLabel:
+          optionList
+            ?.querySelector("gw-button.fold-all")
+            ?.getAttribute("label") ?? null,
+        sessionsSearch:
+          optionList?.shadowRoot?.querySelector("input")?.value ?? "",
         assistantTexts,
         taskLinkVisible: taskLinks.some((element) =>
           (element.textContent ?? "").includes("Fix login flow"),
@@ -2873,6 +2944,7 @@ const initialRef = (unpaired: boolean): Ref => ({
   railHidden: false,
   sessionsOverlay: false,
   railDrawer: false,
+  sessionFolds: [],
 });
 
 /**
@@ -3085,6 +3157,27 @@ const act = (w: DashboardWorld, action: Action) => {
       w.state = { ...w.state, sessionsOverlay: false, railDrawer: false };
     } else if (uiAction.kind === "pickSession" || uiAction.kind === "moveAll") {
       w.state = { ...w.state, sessionsOverlay: false };
+    } else if (uiAction.kind === "foldBranch") {
+      // Folding during a search lasts only as long as it, so nothing's kept
+      if (!uiAction.searching)
+        w.state = {
+          ...w.state,
+          sessionFolds: w.state.sessionFolds.includes(uiAction.value)
+            ? w.state.sessionFolds.filter((value) => value !== uiAction.value)
+            : [...w.state.sessionFolds, uiAction.value],
+        };
+    } else if (uiAction.kind === "foldAll") {
+      // Folds every branch while any is open, else unfolds them all, going by
+      // the folds kept rather than what a search shows
+      const { branches } = uiAction;
+      const folds = w.state.sessionFolds;
+
+      w.state = {
+        ...w.state,
+        sessionFolds: branches.some((value) => !folds.includes(value))
+          ? [...new Set([...folds, ...branches])]
+          : folds.filter((value) => !branches.includes(value)),
+      };
     }
 
     const remountsChat =
@@ -3218,6 +3311,7 @@ const act = (w: DashboardWorld, action: Action) => {
         issuesOwner: w.state.issuesOwner,
         sessionsHidden: w.state.sessionsHidden,
         railHidden: w.state.railHidden,
+        sessionFolds: w.state.sessionFolds,
       };
     } else if (uiAction.kind === "reloadWithAttachment") {
       w.state = {
@@ -3227,6 +3321,7 @@ const act = (w: DashboardWorld, action: Action) => {
         issuesOwner: w.state.issuesOwner,
         sessionsHidden: w.state.sessionsHidden,
         railHidden: w.state.railHidden,
+        sessionFolds: w.state.sessionFolds,
         reloadPhase: 1,
       };
     } else if (uiAction.kind === "sendRestored") {

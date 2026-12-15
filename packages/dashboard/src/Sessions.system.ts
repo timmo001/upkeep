@@ -6,7 +6,10 @@
  * time) and closing on Esc or a pick, each panel's hidden state kept across a
  * reload; the tree nesting workers under their coordinator, a worker on
  * another machine as well as one on the coordinator's own, labelling each
- * session by its machine and showing offline machines, a long turn's
+ * session by its machine and showing offline machines, its branches folding
+ * one at a time or all at once and staying folded across a reload (a search
+ * shows matches in folded branches without changing what's kept), a long
+ * turn's
  * check-in as its session's second line with a warning chip while it looks
  * stuck, switching sessions (whose loading skeletons the shared checks
  * cover), and a message sent in another machine's session going to that
@@ -26,7 +29,20 @@ import {
   sessionsRoom,
   waitingMove,
   type Action,
+  type SessionTreeNode,
 } from "./system-harness.ts";
+
+/** The values of the tree's options with children, which fold. */
+const branchesOf = (
+  nodes: ReadonlyArray<SessionTreeNode>,
+): ReadonlyArray<string> =>
+  nodes.flatMap((node) =>
+    node.children !== undefined && node.children.length > 0
+      ? [node.value, ...branchesOf(node.children)]
+      : [],
+  );
+
+const sorted = (values: ReadonlyArray<string>) => [...values].toSorted();
 
 export default dashboardTest({
   id: "dashboard-sessions",
@@ -35,20 +51,61 @@ export default dashboardTest({
   choices(w, snap) {
     const out: Array<Choice<Action>> = [];
 
-    const picks = [
-      choice<Action>({ ui: { kind: "pickSession", session: "ses_coord" } }, 2),
-      choice<Action>({ ui: { kind: "pickSession", session: "ses_worker" } }, 2),
-      choice<Action>(
-        { ui: { kind: "pickSession", session: "ses_desktop" } },
-        3,
-      ),
-    ];
+    // A session can be picked while its row shows: not during a search, and
+    // the worker only while its coordinator is unfolded
+    const coordFolded = snap.sessionsFolded.includes("station\0ses_coord");
+
+    const picks =
+      snap.sessionsSearch === ""
+        ? [
+            choice<Action>(
+              { ui: { kind: "pickSession", session: "ses_coord" } },
+              2,
+            ),
+            ...(coordFolded
+              ? []
+              : [
+                  choice<Action>(
+                    { ui: { kind: "pickSession", session: "ses_worker" } },
+                    2,
+                  ),
+                ]),
+            choice<Action>(
+              { ui: { kind: "pickSession", session: "ses_desktop" } },
+              3,
+            ),
+          ]
+        : [];
 
     const moveAll =
       w.state.askedMoveAll === null &&
       snap.moveAllButtons.includes("Move Desktop's to Station")
         ? [choice<Action>({ ui: { kind: "moveAll" } }, 3)]
         : [];
+
+    // Folding a branch, folding or unfolding them all, and a search that
+    // shows matches in folded branches, once every machine's sessions are in
+    const branches = branchesOf(snap.sessionTree);
+    const searching = snap.sessionsSearch !== "";
+
+    const folds = snap.sessionsLoading
+      ? []
+      : [
+          ...snap.sessionTree
+            .filter((node) => branches.includes(node.value))
+            .map((node) =>
+              choice<Action>(
+                { ui: { kind: "foldBranch", value: node.value, searching } },
+                2,
+              ),
+            ),
+          ...(snap.foldAllLabel === null
+            ? []
+            : [choice<Action>({ ui: { kind: "foldAll", branches } }, 2)]),
+          choice<Action>({
+            ui: { kind: "searchSessions", query: searching ? "" : "auth" },
+          }),
+        ];
 
     if (snap.movePopoverOpen) {
       const here = machineOfSession[w.state.activeSession];
@@ -62,12 +119,13 @@ export default dashboardTest({
       out.push(
         ...moveAll,
         ...picks,
+        ...folds,
         choice<Action>({ ui: { kind: "closeSheet" } }),
       );
     } else if (snap.railDrawerOpen) {
       out.push(choice<Action>({ ui: { kind: "closeSheet" } }));
     } else if (snap.composerVisible) {
-      if (snap.sessionsDocked) out.push(...moveAll, ...picks);
+      if (snap.sessionsDocked) out.push(...moveAll, ...picks, ...folds);
 
       if (
         w.state.activeSession === "ses_desktop" &&
@@ -112,6 +170,31 @@ export default dashboardTest({
         !(snap.switcherOpen && snap.railDrawerOpen),
         "one-panel-over-the-chat",
         "Sessions & subagents and the side panel are both open over the chat",
+      );
+
+      // The browser keeps the folded branches, across reloads too
+      expect(
+        sorted(snap.savedSessionFolds ?? []),
+        "session-folds-saved",
+      ).toEqual(sorted(w.state.sessionFolds));
+    }
+
+    if (snap.switcherOpen || snap.sessionsDocked) {
+      // The tree holds the folds kept, whatever a search shows for a while
+      expect(sorted(snap.sessionsFolded), "session-folds-held").toEqual(
+        sorted(w.state.sessionFolds),
+      );
+
+      // One button folds every branch while any is open and unfolds them all
+      // once they're folded, saying which, and isn't there without branches
+      const branches = branchesOf(snap.sessionTree);
+
+      expect(snap.foldAllLabel, "fold-all-says-what-it-does").toEqual(
+        branches.length === 0
+          ? null
+          : branches.some((value) => !w.state.sessionFolds.includes(value))
+            ? "Collapse all"
+            : "Expand all",
       );
     }
 
