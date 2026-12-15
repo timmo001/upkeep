@@ -1762,6 +1762,67 @@ export const renameChatSession = UpkeepApi.runtime.fn(
     ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(chatKey))),
 );
 
+/**
+ * The sessions moving to another machine or just moved, and the machines a
+ * session can move to. A move's changes come as `workers`.
+ */
+export const sessionMoves = UpkeepApi.query("chat", "moves", {
+  reactivityKeys: workersKey,
+});
+
+/** What came of asking for a move: the moves started, or why it couldn't. */
+export type MoveAnswer =
+  | { readonly kind: "started"; readonly moves: ReadonlyArray<Api.SessionMove> }
+  | { readonly kind: "refused"; readonly message: string };
+
+const moveAnswer = <R>(
+  effect: Effect.Effect<
+    ReadonlyArray<Api.SessionMove>,
+    | Api.MoveRefused
+    | Api.Unauthorized
+    | HttpClientError.HttpClientError
+    | Schema.SchemaError,
+    R
+  >,
+) =>
+  effect.pipe(
+    Effect.map((moves): MoveAnswer => ({ kind: "started", moves })),
+    Effect.catchTag("MoveRefused", (error) =>
+      Effect.succeed<MoveAnswer>({ kind: "refused", message: error.message }),
+    ),
+    asDefects,
+    Effect.ensuring(Reactivity.invalidate([...workersKey, ...chatKey])),
+  );
+
+/** Move a session and everything under it to another machine. */
+export const moveSession = UpkeepApi.runtime.fn(
+  (payload: {
+    readonly session: string;
+    readonly from: string;
+    readonly to: string;
+  }) =>
+    moveAnswer(
+      UpkeepApi.use((client) => client.chat.move({ payload })).pipe(
+        Effect.map((move) => [move]),
+      ),
+    ),
+);
+
+/** Move every session a machine used in the last day to another. */
+export const moveAllSessions = UpkeepApi.runtime.fn(
+  (payload: { readonly from: string; readonly to: string }) =>
+    moveAnswer(UpkeepApi.use((client) => client.chat.moveAll({ payload }))),
+);
+
+/** Cancel a move that's waiting for its machine. */
+export const cancelMove = UpkeepApi.runtime.fn((id: string) =>
+  moveAnswer(
+    UpkeepApi.use((client) => client.chat.cancelMove({ params: { id } })).pipe(
+      Effect.map((move) => [move]),
+    ),
+  ),
+);
+
 /** Archive an OpenCode session on its machine. */
 export const archiveChatSession = UpkeepApi.runtime.fn(
   ({ id, machine }: { readonly id: string; readonly machine?: string }) =>

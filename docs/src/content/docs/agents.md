@@ -226,6 +226,47 @@ doesn't make a session your worker. `worker_stop` on a taken-on worker stops it
 as it would one Upkeep started: an OpenCode session is interrupted and
 archived, and a pane's workspace is closed.
 
+## Moving a session to another machine
+
+**Move to** in a session's menu in the dashboard moves it to another machine
+with an OpenCode, with no agent involved. It takes everything under it on its
+machine at once: a coordinator's workers there (the sessions linked to its open
+tasks) and every subagent, parents first.
+
+1. A running turn is stopped, since only a stopped session can move.
+2. Each session is exported from its machine's OpenCode, and that machine's
+   Upkeep worker packs each folder: a Git checkout's commit, its commits on no
+   remote as a bundle, and its uncommitted changes, untracked files included,
+   as a patch. The checkout itself isn't changed.
+3. The new machine's Upkeep worker makes a fresh worktree of the same
+   repository at that commit, on the same branch when it's free there, with the
+   changes applied. A folder that isn't a checkout is found again by where it
+   sits in the home folder.
+4. The sessions are imported there, keeping their IDs, and their tasks' links
+   follow them, so a coordinator still finds its workers.
+5. Each is sent a handoff saying where it is now and what came with it. The
+   moved session starts a turn on it and carries on by itself; a worker does too
+   if it was mid-turn, else it reads it when it's next prompted.
+6. The originals are archived.
+
+To a machine that's off, the move waits on the server, holding the copy, and
+shows as waiting on the session, where it can be cancelled. It lands once that
+machine's worker connects again. If you keep using the original meanwhile, the
+copy is taken again as it is when it lands. From a machine that's off, Move is
+greyed out until it's back. If the original's machine goes off as the copy
+lands, the originals are archived once it's back; one that changed after the
+copy was taken is left there unarchived, so nothing you typed is lost.
+
+In **Sessions & subagents**, a button per machine moves every session it used in
+the last day to the server's own machine, each with what's under it, for the end
+of the day. Only OpenCode sessions move: agents in Herdr panes stay where they
+are, and so do workers on other machines. A machine whose worker only keeps
+itself current, such as the NAS, isn't a move target.
+
+OpenCode's export and import routes are experimental, so the `session-moves`
+Tear model (`packages/server/src/Moves.tear.ts`) pins how Move behaves against
+them.
+
 Its TUI part is Solid JSX, which OpenCode only compiles outside
 `node_modules`, so it loads from a built `dist/tui.js` rather than straight
 from GitHub. Run `mise run build` in a checkout, again after each pull, and add

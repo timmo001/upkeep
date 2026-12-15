@@ -21,7 +21,7 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import { GwSortable } from "@timmo001/groundwork-ui/gw-sortable.ts";
-import { type Api, Domain } from "@upkeep/api";
+import { Api, Domain } from "@upkeep/api";
 import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing, type PropertyValues } from "lit";
@@ -81,6 +81,7 @@ import {
 import {
   phArchive,
   phArrowDown,
+  phArrowsLeftRight,
   phArrowSquareOut,
   phArrowsInLineVertical,
   phArrowUp,
@@ -125,6 +126,7 @@ import {
   agents,
   archiveChatSession,
   attention,
+  cancelMove,
   chatHref,
   chatLive,
   chatMeta,
@@ -139,11 +141,15 @@ import {
   here,
   inboxPairings,
   issuesSheetRequest,
+  moveAllSessions,
+  type MoveAnswer,
+  moveSession,
   navigate,
   openSession,
   renameChatSession,
   repos,
   sendChat,
+  sessionMoves,
   setChatModel,
   status,
   stopChat,
@@ -1304,6 +1310,17 @@ export class UpkeepChat extends LitElement {
   readonly #creatingSession = new AtomController(this, () => createChatSession);
 
   readonly #renamingSession = new AtomController(this, () => renameChatSession);
+
+  readonly #moves = new AtomController(this, () => sessionMoves, always);
+
+  readonly #moving = new AtomController(this, () => moveSession);
+
+  readonly #movingAll = new AtomController(this, () => moveAllSessions);
+
+  readonly #cancellingMove = new AtomController(this, () => cancelMove);
+
+  /** The move the open session is following to its new machine, once it's started. */
+  #following: string | null = null;
 
   /** Fine-grained Lit context providers shared down to live area, status, rail and task sheet. */
   readonly #sessionIdProvider = new ContextProvider(this, {
@@ -2637,6 +2654,21 @@ export class UpkeepChat extends LitElement {
       this.#selectSession(created.id, created.machine);
     }
 
+    // A session moved from here opens on its new machine once it has landed
+    if (this.#following !== null && AsyncResult.isSuccess(this.#moves.value)) {
+      const following = this.#following;
+
+      const move = this.#moves.value.value.moves.find(
+        (each) => `${each.session}\0${each.from}` === following,
+      );
+
+      if (move !== undefined && Api.moveEnded(move.state)) {
+        this.#following = null;
+
+        if (move.state === "done") this.#selectSession(move.session, move.to);
+      }
+    }
+
     const result = this.#transcript.value;
     const pending = this.#pending;
 
@@ -3332,9 +3364,16 @@ export class UpkeepChat extends LitElement {
     const items = this.#sessionMenuItems(session, detailsInRail);
     const fits = this.#actionSlots;
 
+    // "Move to" lists a machine each, so it always sits in ⋮ under its heading
+    const moves = this.#moveItems(session);
+
     // ⋮ takes a slot of its own once anything overflows
-    const inline = items.length <= fits ? items : items.slice(0, fits - 1);
-    const overflow = items.slice(inline.length);
+    const inline =
+      items.length <= fits && moves.length === 0
+        ? items
+        : items.slice(0, fits - 1);
+
+    const overflow = [...items.slice(inline.length), ...moves];
 
     return html`<div class="session-actions" ${ref(this.#bindSessionActions)}>
       ${inline.map(
@@ -3410,7 +3449,198 @@ export class UpkeepChat extends LitElement {
       }
     } else if (action === "archive") {
       this.#archiveSession(session.id, session.machine);
+    } else if (action.startsWith("move:")) {
+      this.#moveTo(session, action.slice("move:".length));
     }
+  }
+
+  /** Which machines are online, as the Sessions list last found them. */
+  #onlineMachines(): ReadonlySet<string> {
+    const merged = AsyncResult.isSuccess(this.#allSessions.value)
+      ? this.#allSessions.value.value
+      : null;
+
+    return new Set(
+      (merged?.machines ?? [])
+        .filter((each) => each.online)
+        .map((each) => each.machine),
+    );
+  }
+
+  /** The open move a session is part of, if any. */
+  #moveOf(id: string, machine: string): Api.SessionMove | undefined {
+    if (!AsyncResult.isSuccess(this.#moves.value)) return undefined;
+
+    return this.#moves.value.value.moves.find(
+      (each) =>
+        !Api.moveEnded(each.state) &&
+        each.from === machine &&
+        each.sessions.includes(id),
+    );
+  }
+
+  /**
+   * "Move to" each other machine with an OpenCode: greyed out while the
+   * session's own machine is off, and to one that's off it waits.
+   */
+  #moveItems(
+    session: NonNullable<Api.Chat["session"]>,
+  ): ReadonlyArray<MenuItem> {
+    if (
+      session.pane !== undefined ||
+      session.archived ||
+      session.parentID !== null ||
+      !AsyncResult.isSuccess(this.#moves.value)
+    )
+      return [];
+
+    const online = this.#onlineMachines();
+    const here = session.machine;
+    const moving = this.#moveOf(session.id, here) !== undefined;
+
+    return this.#moves.value.value.targets
+      .filter((target) => target !== here)
+      .map((target, index) => ({
+        value: `move:${target}`,
+        label: capitalise(target),
+        group: "Move to",
+        icon: phArrowsLeftRight,
+        separator: index === 0,
+        disabled: moving || !online.has(here),
+        description: moving
+          ? "It's already moving"
+          : !online.has(here)
+            ? `${capitalise(here)} is off, so it can move once it's back`
+            : online.has(target)
+              ? "Stops a running turn, then moves it with its workers, subagents and changes"
+              : `${capitalise(target)} is off: it waits on Station and lands when it's back`,
+      }));
+  }
+
+  #moveTo(session: NonNullable<Api.Chat["session"]>, to: string) {
+    this.#following = `${session.id}\0${session.machine}`;
+    registry.set(moveSession, {
+      session: session.id,
+      from: session.machine,
+      to,
+    });
+  }
+
+  /** What the last move asked for answered, when it was refused. */
+  #moveRefusal(): string | null {
+    for (const answer of [
+      this.#moving.value,
+      this.#movingAll.value,
+      this.#cancellingMove.value,
+    ]) {
+      if (AsyncResult.isSuccess(answer) && !AsyncResult.isWaiting(answer)) {
+        const value: MoveAnswer = answer.value;
+
+        if (value.kind === "refused") return value.message;
+      }
+    }
+
+    return null;
+  }
+
+  /** The open session's move, or why one couldn't start, above the transcript. */
+  #renderMoveStrip(session: NonNullable<Api.Chat["session"]> | null) {
+    const move =
+      session === null ? undefined : this.#moveOf(session.id, session.machine);
+
+    const refusal = this.#moveRefusal();
+
+    if (move !== undefined)
+      return html`<div class="unavailable-wrap move-strip">
+        <gw-alert tone=${move.state === "waiting" ? "warning" : "info"}>
+          ${move.message ?? `Moving to ${capitalise(move.to)}`}
+          ${
+            move.state === "waiting"
+              ? html`<gw-button
+                  slot="actions"
+                  size="small"
+                  appearance="outlined"
+                  variant="neutral"
+                  @click=${() => registry.set(cancelMove, move.id)}
+                  >Cancel move</gw-button
+                >`
+              : nothing
+          }
+        </gw-alert>
+      </div>`;
+
+    if (refusal !== null)
+      return html`<div class="unavailable-wrap move-strip">
+        <gw-alert tone="warning">${refusal}</gw-alert>
+      </div>`;
+
+    const failed =
+      session === null || !AsyncResult.isSuccess(this.#moves.value)
+        ? undefined
+        : this.#moves.value.value.moves.find(
+            (each) =>
+              each.state === "failed" &&
+              each.session === session.id &&
+              each.from === session.machine,
+          );
+
+    return failed === undefined
+      ? nothing
+      : html`<div class="unavailable-wrap move-strip">
+          <gw-alert tone="danger"
+            >Moving to ${capitalise(failed.to)} failed:
+            ${failed.message ?? "it stopped"}</gw-alert
+          >
+        </div>`;
+  }
+
+  /**
+   * "Move all to Station": one per other machine that's on and has sessions
+   * from the last day, for the end of the day.
+   */
+  #renderMoveAll(sessions: ReadonlyArray<Api.ChatSessionSummary>) {
+    if (!AsyncResult.isSuccess(this.#moves.value)) return nothing;
+
+    const { targets } = this.#moves.value.value;
+    const [home] = targets;
+
+    if (home === undefined) return nothing;
+
+    const online = this.#onlineMachines();
+    const since = Date.now() - 24 * 60 * 60 * 1000;
+
+    const from = [
+      ...new Set(
+        sessions.flatMap((each) =>
+          each.machine !== home &&
+          each.pane === undefined &&
+          each.parentID === null &&
+          !each.archived &&
+          each.updatedAt >= since &&
+          online.has(each.machine) &&
+          targets.includes(each.machine)
+            ? [each.machine]
+            : [],
+        ),
+      ),
+    ];
+
+    return from.map(
+      (machine) =>
+        html`<gw-button
+          slot="actions"
+          size="small"
+          appearance="plain"
+          variant="neutral"
+          icon=${phArrowsLeftRight}
+          title="Moves every session ${capitalise(machine)} used today to ${capitalise(home)}, each with its workers, subagents and changes"
+          @click=${() => {
+            registry.set(moveAllSessions, { from: machine, to: home });
+            this.#sessionsPopover?.close();
+          }}
+          >Move ${capitalise(machine)}'s to ${capitalise(home)}</gw-button
+        >`,
+    );
   }
 
   #archiveSession(id: string, machine?: string) {
@@ -3566,6 +3796,7 @@ export class UpkeepChat extends LitElement {
             >`
           : nothing
       }
+      ${this.#renderMoveAll(list)}
     </gw-popover>`;
   }
 
@@ -4185,6 +4416,7 @@ export class UpkeepChat extends LitElement {
             </div>
           </header>
 
+          ${this.#renderMoveStrip(session)}
           ${
             AsyncResult.isSuccess(transcript) &&
             transcript.value.unavailable !== null
