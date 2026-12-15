@@ -1,19 +1,27 @@
 /**
  * Tests `Issues`'s pure helpers: search query chunking by length and owner,
  * task-to-issue link matching across short refs and full GitHub URLs, and
- * launch prompt / task title formatting.
+ * launch prompt / task title formatting, and which chat a launch prompts and
+ * links.
  */
 import type { Domain } from "@upkeep/api";
+import { BunServices } from "@effect/platform-bun";
 import { describe, expect, test } from "bun:test";
+import { Effect, Layer } from "effect";
+import { Chat, Chats } from "./Chat.ts";
+import { GitHubApp } from "./GitHubApp.ts";
 import {
   buildSearchQueries,
   formatLaunchPrompt,
+  Issues,
   linkTasksToIssues,
   matchesIssueLink,
   reposOfOwner,
   type RawIssue,
   taskTitleForIssue,
 } from "./Issues.ts";
+import { OpenCodes } from "./OpenCodes.ts";
+import { Store } from "./Store.ts";
 
 describe("reposOfOwner", () => {
   const repos = ["me-owner/a", "Acme-Org/b", "acme-org/c"];
@@ -226,5 +234,128 @@ describe("formatLaunchPrompt & taskTitleForIssue", () => {
     expect(prompt).toContain("Guidance: Start with the server endpoint first");
     expect(prompt).toContain("worker_start");
     expect(prompt).toContain("task: 01TASK00000000000000000000");
+  });
+});
+
+describe("Issues.launch", () => {
+  const launchWith = (input: { session?: string; machine?: string }) =>
+    Effect.gen(function* () {
+      const sent: Array<{ machine: string | undefined; session?: string }> = [];
+
+      const chat = (machine?: string) =>
+        Chat.of({
+          get: () => Effect.die("unused"),
+          listSessions: () => Effect.succeed([]),
+          createSession: () => Effect.die("unused"),
+          renameSession: () => Effect.die("unused"),
+          archiveSession: () => Effect.void,
+          models: Effect.succeed([]),
+          send: (payload) =>
+            Effect.sync(() => {
+              sent.push({
+                machine,
+                ...(payload.session !== undefined && {
+                  session: payload.session,
+                }),
+              });
+
+              return payload.session ?? "ses_default";
+            }),
+          setModel: () => Effect.void,
+          compact: () => Effect.void,
+          stop: () => Effect.void,
+          resolveSessions: () => Effect.succeed([]),
+          events: () => {
+            throw new Error("unused");
+          },
+        });
+
+      const layer = Issues.layer.pipe(
+        Layer.provideMerge(Store.layerFile(":memory:")),
+        Layer.provide([
+          GitHubApp.none,
+          Layer.succeed(
+            Chats,
+            Chats.of({
+              on: (machine) => Effect.succeed(chat(machine)),
+              listAllSessions: () =>
+                Effect.succeed({ sessions: [], machines: [] }),
+            }),
+          ),
+          Layer.succeed(
+            OpenCodes,
+            OpenCodes.of({
+              local: "station",
+              client: () => Effect.die("unused"),
+              worker: () => Effect.die("unused"),
+              online: Effect.succeed([]),
+              attach: () => Effect.void,
+            }),
+          ),
+          BunServices.layer,
+        ]),
+      );
+
+      return yield* Effect.gen(function* () {
+        const issues = yield* Issues;
+
+        const launched = yield* issues.launch({
+          repo: "timmo001/groundwork",
+          number: 152,
+          title: "An issue",
+          url: "https://github.com/timmo001/groundwork/issues/152",
+          ...input,
+        });
+
+        return { sent, launched };
+      }).pipe(Effect.provide(layer));
+    });
+
+  const sessionLinks = (task: Domain.Task) =>
+    task.links.filter((link) => link.kind === "session");
+
+  test("prompts and links the chat it was launched from", async () => {
+    const result = await Effect.runPromise(
+      launchWith({ session: "ses_groundwork" }),
+    );
+
+    expect(result.sent).toEqual([
+      { machine: undefined, session: "ses_groundwork" },
+    ]);
+    expect(result.launched.sessionId).toBe("ses_groundwork");
+    expect(
+      sessionLinks(result.launched.task).map(({ ref, machine }) => ({
+        ref,
+        machine,
+      })),
+    ).toEqual([{ ref: "ses_groundwork", machine: null }]);
+  });
+
+  test("asks another machine's chat and links it there", async () => {
+    const result = await Effect.runPromise(
+      launchWith({ session: "pane:1", machine: "desktop" }),
+    );
+
+    expect(result.sent).toEqual([{ machine: "desktop", session: "pane:1" }]);
+    expect(
+      sessionLinks(result.launched.task).map(({ ref, machine }) => ({
+        ref,
+        machine,
+      })),
+    ).toEqual([{ ref: "pane:1", machine: "desktop" }]);
+  });
+
+  test("keeps the server's own machine unmarked on the link", async () => {
+    const result = await Effect.runPromise(
+      launchWith({ session: "ses_groundwork", machine: "station" }),
+    );
+
+    expect(sessionLinks(result.launched.task)[0]?.machine).toBeNull();
+  });
+
+  test("falls back to the default coordinator without a session", async () => {
+    const result = await Effect.runPromise(launchWith({}));
+
+    expect(result.sent).toEqual([{ machine: undefined }]);
   });
 });

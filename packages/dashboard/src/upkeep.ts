@@ -29,6 +29,7 @@ import { AsyncResult, Atom, AtomHttpApi, Reactivity } from "effect/reactivity";
 import {
   emptyCapturePrefill,
   parseCaptureQuery,
+  selectedChat,
   type CapturePrefill,
 } from "./capture.ts";
 import {
@@ -1945,10 +1946,17 @@ export const refreshTrackedIssues = UpkeepApi.runtime.fn(
     ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(issuesKey))),
 );
 
-/** Hand an open GitHub issue to the general agent: creates a task and prompts the coordinator. */
+/**
+ * Hand an open GitHub issue to the general agent: creates a task and prompts
+ * the coordinator chat that's selected, which the task links.
+ */
 export const launchIssue = UpkeepApi.runtime.fn(
   (payload: Api.IssueLaunchInput) =>
-    UpkeepApi.use((client) => client.issues.launch({ payload })).pipe(
+    UpkeepApi.use((client) =>
+      client.issues.launch({
+        payload: Object.assign({}, selectedChat(), payload),
+      }),
+    ).pipe(
       asDefects,
       Effect.ensuring(
         Reactivity.invalidate([...tasksKey, ...chatKey, ...issuesKey]),

@@ -3549,6 +3549,9 @@ export const IssueLaunchInput = Schema.Struct({
   title: Schema.NonEmptyString,
   url: Schema.NonEmptyString,
   ask: Schema.optionalKey(Schema.String),
+  /** The chat session to prompt, and the machine it's on; the default coordinator when absent. */
+  session: Schema.optionalKey(Schema.String),
+  machine: Schema.optionalKey(Schema.String),
 });
 
 export interface IssueLaunchInput extends Schema.Schema.Type<

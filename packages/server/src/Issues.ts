@@ -26,8 +26,9 @@ import {
   HttpClientRequest,
   HttpClientResponse,
 } from "effect/http";
-import { Chat } from "./Chat";
+import { Chats } from "./Chat";
 import { GitHubApp } from "./GitHubApp";
+import { OpenCodes } from "./OpenCodes";
 import { Store } from "./Store";
 
 /** How long a fetched issue snapshot stays warm in memory unless refreshed. */
@@ -326,7 +327,8 @@ export class Issues extends Context.Service<
     Effect.gen(function* () {
       const store = yield* Store;
       const githubApp = yield* GitHubApp;
-      const chat = yield* Chat;
+      const chats = yield* Chats;
+      const opencodes = yield* OpenCodes;
       const gh = yield* GhCli.Gh;
 
       const http = (yield* HttpClient.HttpClient).pipe(
@@ -522,8 +524,13 @@ export class Issues extends Context.Service<
           })
           .pipe(Effect.orDie);
 
-        const sessionId = yield* chat
-          .send({ text: formatLaunchPrompt(input, created) })
+        const target = yield* chats.on(input.machine);
+
+        const sessionId = yield* target
+          .send({
+            ...(input.session !== undefined && { session: input.session }),
+            text: formatLaunchPrompt(input, created),
+          })
           .pipe(
             Effect.onError(() =>
               store.removeTask(created.id).pipe(Effect.ignore),
@@ -531,7 +538,14 @@ export class Issues extends Context.Service<
           );
 
         const linked = yield* store
-          .linkTask(created.id, { kind: "session", ref: sessionId })
+          .linkTask(created.id, {
+            kind: "session",
+            ref: sessionId,
+            machine:
+              input.machine === undefined || input.machine === opencodes.local
+                ? null
+                : input.machine,
+          })
           .pipe(Effect.orElseSucceed(() => created));
 
         return { task: linked, sessionId };

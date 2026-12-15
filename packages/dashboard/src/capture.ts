@@ -13,6 +13,17 @@ export const chatSessionKey = "upkeep.chat.session";
 /** Where the chat remembers the active session's machine across reloads. */
 export const chatMachineKey = "upkeep.chat.machine";
 
+/** The chat session and machine the chat has selected, for what launches into it; none for the default coordinator. */
+export const selectedChat = () => {
+  const session = localStorage.getItem(chatSessionKey) ?? "";
+  const machine = localStorage.getItem(chatMachineKey) ?? "";
+
+  return {
+    ...(session !== "" && { session }),
+    ...(session !== "" && machine !== "" && { machine }),
+  };
+};
+
 /** Fired on `window` when a capture started a session the chat should switch to. */
 export const captureLaunchedEvent = "upkeep-capture-launched";
 

@@ -66,6 +66,7 @@ export type UiAction =
   | { kind: "clickJumpToLatest" }
   | { kind: "openIssues" }
   | { kind: "pickIssuesOwner"; value: string }
+  | { kind: "launchIssue" }
   | { kind: "reloadPage" }
   | { kind: "reloadWithAttachment" }
   | { kind: "sendRestored" }
@@ -343,6 +344,9 @@ export interface Ref {
   readonly issuesOpened: boolean;
   /** An Issues panel answer was just sent, so the page hasn't drawn it yet. */
   readonly issuesFresh: boolean;
+  /** The session the chat had selected when an issue was launched, and what the launch request named. */
+  readonly askedLaunch: keyof typeof machineOfSession | null;
+  readonly sentLaunch: IssueLaunchAsk | null;
   /** The session the main chat reads: "" for the default coordinator. */
   readonly mainKey: string;
   /** The task drawer is open. */
@@ -919,6 +923,17 @@ const MoveAskSchema = Schema.Struct({
 
 const MoveAllSchema = Schema.Struct({ from: Schema.String, to: Schema.String });
 
+/** The chat an issue launch names; neither when it leaves it to the default coordinator. */
+export interface IssueLaunchAsk {
+  readonly session?: string | undefined;
+  readonly machine?: string | undefined;
+}
+
+const IssueLaunchAskSchema = Schema.Struct({
+  session: Schema.optionalKey(Schema.String),
+  machine: Schema.optionalKey(Schema.String),
+});
+
 const workersFixture: ReadonlyArray<Domain.WorkerAgents> = [
   {
     worker: "station",
@@ -1111,6 +1126,9 @@ const answerOneShot = (
       })),
     );
   }
+
+  if (pathname === "/api/issues/launch" && call.method === "POST")
+    return reply.json(200, { task: taskFixture, sessionId: activeSession });
 
   if (pathname === "/api/attention")
     return reply.json(200, {
@@ -1981,6 +1999,20 @@ export const ui = browser<void, UiAction, Snap>({
 
         return;
 
+      case "launchIssue":
+        await page
+          .locator('gw-option-list[label="Open issues"]')
+          .getByText(/^Issue in /)
+          .first()
+          .dispatchEvent("click");
+        await page
+          .locator("gw-button")
+          .filter({ hasText: "Launch in coordinator" })
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
       case "settleIssues":
         return;
 
@@ -2714,6 +2746,8 @@ const initialRef = (unpaired: boolean): Ref => ({
   issuesOwner: "",
   issuesOpened: false,
   issuesFresh: false,
+  askedLaunch: null,
+  sentLaunch: null,
   mainKey: "",
   taskOpen: false,
   sinceTaskClosed: 0,
@@ -2980,6 +3014,8 @@ const act = (w: DashboardWorld, action: Action) => {
       w.state = { ...w.state, versionOpened: true };
     } else if (uiAction.kind === "openIssues") {
       w.state = { ...w.state, issuesOpened: true, issuesFresh: true };
+    } else if (uiAction.kind === "launchIssue") {
+      w.state = { ...w.state, askedLaunch: w.state.activeSession };
     } else if (uiAction.kind === "settleIssues") {
       w.state = { ...w.state, issuesFresh: false };
     } else if (uiAction.kind === "pickIssuesOwner") {
@@ -3083,6 +3119,27 @@ const act = (w: DashboardWorld, action: Action) => {
         onNone: () => "",
         onSome: (value) => value.machine ?? "",
       }),
+    };
+  } else if (pathname === "/api/issues/launch" && call?.method === "POST") {
+    // A launched issue opens the session it names (the active one) in the main chat
+    const switched = w.state.mainKey !== w.state.activeSession;
+
+    w.state = {
+      ...w.state,
+      mainKey: w.state.activeSession,
+      ...(switched && {
+        streamStep: 0,
+        streamPromoted: false,
+        chatGetCountAtStreamStart: null,
+      }),
+      sentLaunch: Option.getOrNull(
+        Schema.decodeUnknownOption(
+          Schema.Union([
+            IssueLaunchAskSchema,
+            Schema.fromJsonString(IssueLaunchAskSchema),
+          ]),
+        )(call.body),
+      ),
     };
   } else if (pathname === "/api/chat/moves" && call?.method === "POST") {
     w.state = {
