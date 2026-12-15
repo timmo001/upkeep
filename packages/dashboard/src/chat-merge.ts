@@ -136,6 +136,20 @@ const sameSessionContext = (a: Api.SessionContext, b: Api.SessionContext) =>
     a.pressure === b.pressure &&
     a.reason === b.reason);
 
+const sameCheckIn = (
+  a: Api.ChatSessionSummary["checkIn"],
+  b: Api.ChatSessionSummary["checkIn"],
+) =>
+  (a ?? null) === (b ?? null) ||
+  (a !== undefined &&
+    a !== null &&
+    b !== undefined &&
+    b !== null &&
+    a.at === b.at &&
+    a.status === b.status &&
+    a.stuck === b.stuck &&
+    a.needsYou === b.needsYou);
+
 const sameSessionSummary = (
   a: Api.ChatSessionSummary,
   b: Api.ChatSessionSummary,
@@ -163,7 +177,8 @@ const sameSessionSummary = (
     a.updatedAt === b.updatedAt &&
     a.costUsd === b.costUsd &&
     a.messageCount === b.messageCount &&
-    sameSessionContext(a.context, b.context));
+    sameSessionContext(a.context, b.context) &&
+    sameCheckIn(a.checkIn, b.checkIn));
 
 const mergeSessionSummaries = (
   prev: ReadonlyArray<Api.ChatSessionSummary>,

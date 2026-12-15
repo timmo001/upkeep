@@ -6,10 +6,16 @@
  */
 import { ContextConsumer } from "@lit/context";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
-import type { Api } from "@upkeep/api";
+import type { Api, Domain } from "@upkeep/api";
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
-import { chatMetaContext, emptyMeta, sessionMetaContext } from "./contexts.ts";
+import {
+  chatMetaContext,
+  chatSessionsContext,
+  emptyChatSessions,
+  emptyMeta,
+  sessionMetaContext,
+} from "./contexts.ts";
 import { phCheck, phCopy } from "./icons.ts";
 import {
   formatContextPercent,
@@ -85,6 +91,8 @@ export interface SessionDetailsData {
   readonly subagents?: number;
   /** Worker sessions this coordinator started through tasks, when the caller knows them. */
   readonly workers?: number;
+  /** The latest check-in on its long turn, while that turn runs and no task takes it. */
+  readonly checkIn?: Domain.CheckIn | null;
 }
 
 type ChatSession = NonNullable<Api.Chat["session"]>;
@@ -103,22 +111,26 @@ const detailsCache = new WeakMap<
   ChatSession,
   {
     readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+    readonly allSessions: ReadonlyArray<Api.ChatSessionSummary>;
     readonly data: SessionDetailsData;
   }
 >();
 
 /**
  * The details fields for the chat's current session, shared by the rail
- * block and the sheet. Memoised on the session record and the session list,
- * so either only rebuilds when one of them changes.
+ * block and the sheet. Its check-in comes from the merged sessions list
+ * (`allSessions`), the only one that carries them. Memoised on the session
+ * record and both lists, so either only rebuilds when one of them changes.
  */
 export const chatSessionDetails = (
   session: ChatSession,
   sessions: ReadonlyArray<Api.ChatSessionSummary>,
+  allSessions: ReadonlyArray<Api.ChatSessionSummary>,
 ): SessionDetailsData => {
   const cached = detailsCache.get(session);
 
-  if (cached?.sessions === sessions) return cached.data;
+  if (cached?.sessions === sessions && cached.allSessions === allSessions)
+    return cached.data;
 
   const findTitle = (id: string | null) =>
     id === null
@@ -152,9 +164,13 @@ export const chatSessionDetails = (
     kind: sessionKind(session),
     subagents: sessions.filter((item) => item.parentID === session.id).length,
     workers: sessions.filter((item) => item.workerOf === session.id).length,
+    checkIn:
+      allSessions.find(
+        (item) => item.id === session.id && item.machine === session.machine,
+      )?.checkIn ?? null,
   };
 
-  detailsCache.set(session, { sessions, data });
+  detailsCache.set(session, { sessions, allSessions, data });
 
   return data;
 };
@@ -331,6 +347,22 @@ export const renderSessionDetailsContent = (
         }
       </dd>
 
+      ${
+        data.checkIn === undefined || data.checkIn === null
+          ? nothing
+          : html`<dt>Check-in</dt>
+              <dd class="session-meta-check-in">
+                ${
+                  data.checkIn.stuck
+                    ? html`<gw-badge size="small" tone="warning"
+                        >Looks stuck</gw-badge
+                      >`
+                    : nothing
+                }
+                <span>${data.checkIn.status}</span>
+                <span class="muted">${time(data.checkIn.at)}</span>
+              </dd>`
+      }
       ${
         data.kind === undefined
           ? nothing
@@ -518,6 +550,11 @@ export class UpkeepSessionDetails extends LitElement {
     subscribe: true,
   });
 
+  #sessionsCtx = new ContextConsumer(this, {
+    context: chatSessionsContext,
+    subscribe: true,
+  });
+
   #sheetEl: GwSheet | undefined;
 
   show() {
@@ -535,6 +572,7 @@ export class UpkeepSessionDetails extends LitElement {
   override render() {
     const session = this.#sessionCtx.value ?? null;
     const sessions = (this.#metaCtx.value ?? emptyMeta).sessions;
+    const allSessions = (this.#sessionsCtx.value ?? emptyChatSessions).sessions;
 
     return html`<gw-sheet
       side="auto"
@@ -547,28 +585,31 @@ export class UpkeepSessionDetails extends LitElement {
       ${
         session === null
           ? html`<p class="muted">No active session yet.</p>`
-          : renderSessionDetailsContent(chatSessionDetails(session, sessions), {
-              onSelectSession: (id) => {
-                this.close();
-                this.dispatchEvent(
-                  new CustomEvent<{ readonly id: string }>("select-session", {
-                    detail: { id },
-                    bubbles: true,
-                    composed: true,
-                  }),
-                );
+          : renderSessionDetailsContent(
+              chatSessionDetails(session, sessions, allSessions),
+              {
+                onSelectSession: (id) => {
+                  this.close();
+                  this.dispatchEvent(
+                    new CustomEvent<{ readonly id: string }>("select-session", {
+                      detail: { id },
+                      bubbles: true,
+                      composed: true,
+                    }),
+                  );
+                },
+                onOpenTask: (taskId) => {
+                  this.close();
+                  this.dispatchEvent(
+                    new CustomEvent<{ readonly id: string }>("open-task", {
+                      detail: { id: taskId },
+                      bubbles: true,
+                      composed: true,
+                    }),
+                  );
+                },
               },
-              onOpenTask: (taskId) => {
-                this.close();
-                this.dispatchEvent(
-                  new CustomEvent<{ readonly id: string }>("open-task", {
-                    detail: { id: taskId },
-                    bubbles: true,
-                    composed: true,
-                  }),
-                );
-              },
-            })
+            )
       }
     </gw-sheet>`;
   }
@@ -579,10 +620,11 @@ if (!customElements.get("upkeep-session-details"))
 
 /**
  * The current chat session at a glance, docked at the foot of the side panel
- * when it has room: title, state, model and variant, agent, project, branch,
- * path and task. "All details" asks for the full sheet with
- * `open-session-details`. Reads the same contexts as the sheet, so streamed
- * tokens never wake it, and renders nothing without a session.
+ * when it has room: title, state, a long turn's latest check-in, model and
+ * variant, agent, project, branch, path and task. "All details" asks for the
+ * full sheet with `open-session-details`. Reads the same contexts as the
+ * sheet, so streamed tokens never wake it, and renders nothing without a
+ * session.
  */
 export class UpkeepSessionSummary extends LitElement {
   static override styles = [
@@ -657,6 +699,11 @@ export class UpkeepSessionSummary extends LitElement {
     subscribe: true,
   });
 
+  #sessionsCtx = new ContextConsumer(this, {
+    context: chatSessionsContext,
+    subscribe: true,
+  });
+
   #emit(type: string, detail?: { readonly id: string }) {
     this.dispatchEvent(
       new CustomEvent(type, { detail, bubbles: true, composed: true }),
@@ -671,11 +718,13 @@ export class UpkeepSessionSummary extends LitElement {
     const data = chatSessionDetails(
       session,
       (this.#metaCtx.value ?? emptyMeta).sessions,
+      (this.#sessionsCtx.value ?? emptyChatSessions).sessions,
     );
 
     const model = data.modelName ?? data.model?.id ?? null;
     const variant = data.model?.variant?.trim() ?? "";
     const taskId = data.taskId;
+    const checkIn = data.checkIn ?? null;
 
     return html`<section class="block" aria-label="Current session">
       <div class="block-head">
@@ -698,6 +747,23 @@ export class UpkeepSessionSummary extends LitElement {
             >${sessionStateLabel(data.state)}</gw-badge
           >
         </dd>
+        ${
+          checkIn === null
+            ? nothing
+            : html`<dt>Check-in</dt>
+                <dd class="session-meta-check-in">
+                  ${
+                    checkIn.stuck
+                      ? html`<gw-badge size="small" tone="warning"
+                          >Looks stuck</gw-badge
+                        >`
+                      : nothing
+                  }
+                  <span class="clip" title=${checkIn.status}
+                    >${checkIn.status}</span
+                  >
+                </dd>`
+        }
         <dt>Model</dt>
         <dd>
           ${

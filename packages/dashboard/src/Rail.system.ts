@@ -8,19 +8,23 @@
  *   following the session, with "Session details" out of the session menu,
  *   and back in the menu with no block on a narrow viewport; "All details"
  *   and the menu item both opening the full sheet, each showing the machine
- *   the session runs on.
+ *   the session runs on, and a Check-in row, "Looks stuck" while it looked
+ *   stuck, on the one session with a long turn's check-in.
  * - Opening a Plannotator Inbox thread from the rail's list, picking an
  *   answer choice, and keeping the unsent draft pick across live
  *   `InboxChange` SSE refreshes.
  * - The Inbox list showing only Stopped, Holding, Waiting and New, in that
  *   order, never Sent or Quiet.
  */
-import { choice, expect, type Choice } from "@anomaly/tear/mbt";
+import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
   dashboardTest,
+  desktopCheckIn,
+  desktopSummary,
   hasDetailsItem,
   inboxRefreshChoices,
   inboxSectionsShown,
+  isSsePath,
   statusRowLabels,
   type Action,
 } from "./system-harness.ts";
@@ -133,6 +137,38 @@ export default dashboardTest({
       expect(snap.detailsMachine, "sheet-shows-session-machine").toEqual(
         expectedMachine,
       );
+
+    // A long turn's check-in shows on its own session in the rail block and
+    // the sheet, with "Looks stuck" when it looked stuck, and never on
+    // sessions without one. It comes from the merged sessions list, so it's
+    // only required once every read has answered
+    const settled = !w.calls.some(
+      (call) =>
+        !isSsePath(new URL(call.path, "http://api.tear.localhost").pathname),
+    );
+
+    const checkInShows = (text: string | null) =>
+      text !== null &&
+      text.includes(desktopCheckIn.status) &&
+      text.includes("Looks stuck");
+
+    for (const [where, title, text] of [
+      ["rail", snap.railSessionTitle, snap.railCheckIn],
+      [
+        "sheet",
+        snap.detailsSheetOpen ? snap.detailsSheetHeading : null,
+        snap.detailsCheckIn,
+      ],
+    ] as const) {
+      if (title !== desktopSummary.title)
+        expect(text, `${where}-no-check-in-without-one`).toEqual(null);
+      else if (settled)
+        assert(
+          checkInShows(text),
+          `${where}-shows-session-check-in`,
+          `${where} check-in reads ${text}`,
+        );
+    }
 
     // "All details" and the menu item open the full sheet for that session
     if (w.state.detailsOpened) {

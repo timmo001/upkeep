@@ -4,7 +4,8 @@
  * coordinator-started workers under their `workerOf` coordinator session.
  * Every session is labelled by its machine, option values encode
  * `(machine, id)` so IDs never collide across machines, and offline machines
- * appear as disabled rows under `"Offline"`.
+ * appear as disabled rows under `"Offline"`. A long turn's latest check-in
+ * takes a session's second line, with a warning chip when it looks stuck.
  */
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import type { Api } from "@upkeep/api";
@@ -115,15 +116,23 @@ export const buildSessionTreeOptions = (
 
     const modelLabel = formatModelLabel(item.modelName, item.model);
     const pct = formatContextPercent(item.context);
+    const checkIn = item.checkIn ?? null;
 
-    const description = [
-      machineLabel,
-      ...(role !== null && role !== "" ? [role] : []),
-      ...(modelLabel !== null ? [modelLabel] : []),
-      ...(context !== null ? [context] : []),
-      ...(isPane ? [`pane ${item.pane}`] : []),
-      ...(!isPane && item.updatedAt > 0 ? [formatAgo(item.updatedAt)] : []),
-    ].join(" · ");
+    // While a long turn runs, its latest check-in says more than the metadata
+    const description = (
+      checkIn !== null
+        ? [machineLabel, `Check-in: ${checkIn.status}`]
+        : [
+            machineLabel,
+            ...(role !== null && role !== "" ? [role] : []),
+            ...(modelLabel !== null ? [modelLabel] : []),
+            ...(context !== null ? [context] : []),
+            ...(isPane ? [`pane ${item.pane}`] : []),
+            ...(!isPane && item.updatedAt > 0
+              ? [formatAgo(item.updatedAt)]
+              : []),
+          ]
+    ).join(" · ");
 
     const rawChildren = (childrenByParent.get(key) ?? [])
       .filter(
@@ -147,6 +156,15 @@ export const buildSessionTreeOptions = (
           ...number,
           chipTone: "danger",
           chipLabel: `Blocked${used}`,
+        };
+      }
+
+      if (checkIn?.stuck === true) {
+        return {
+          chipIcons: [phWarningCircle, ...gauge],
+          ...number,
+          chipTone: "warning",
+          chipLabel: `Looks stuck${used}`,
         };
       }
 
@@ -205,6 +223,7 @@ export const buildSessionTreeOptions = (
         ...(item.branch !== null ? [item.branch] : []),
         ...(item.taskTitle !== null ? [item.taskTitle] : []),
         ...(item.directory !== null ? [item.directory] : []),
+        ...(checkIn?.stuck === true ? ["stuck"] : []),
       ],
       ...chip,
       ...(children.length > 0 && { children }),

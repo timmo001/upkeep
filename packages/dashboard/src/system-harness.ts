@@ -75,6 +75,7 @@ export interface SessionTreeNode {
   readonly description?: string;
   readonly group?: string;
   readonly chip?: string;
+  readonly chipTone?: string;
   readonly disabled?: boolean;
   readonly children?: ReadonlyArray<SessionTreeNode>;
 }
@@ -85,6 +86,7 @@ const SessionTreeNodeSchema: Schema.Codec<SessionTreeNode> = Schema.Struct({
   description: Schema.optionalKey(Schema.String),
   group: Schema.optionalKey(Schema.String),
   chip: Schema.optionalKey(Schema.String),
+  chipTone: Schema.optionalKey(Schema.String),
   disabled: Schema.optionalKey(Schema.Boolean),
   children: Schema.optionalKey(
     Schema.Array(Schema.suspend(() => SessionTreeNodeSchema)),
@@ -133,6 +135,8 @@ const SnapSchema = Schema.Struct({
   detailsSheetHeading: Schema.NullOr(Schema.String),
   railMachine: Schema.NullOr(Schema.String),
   detailsMachine: Schema.NullOr(Schema.String),
+  railCheckIn: Schema.NullOr(Schema.String),
+  detailsCheckIn: Schema.NullOr(Schema.String),
   workerSubs: Schema.Array(Schema.String),
   taskWorkerPill: Schema.NullOr(Schema.String),
   taskSections: Schema.Array(
@@ -586,7 +590,22 @@ const coordinatorHistory: ReadonlyArray<Api.ChatMessage> = [
   },
 ];
 
-const desktopSummary: Api.ChatSessionSummary = {
+/**
+ * A long turn on the desktop that the latest check-in found stuck. It's linked
+ * to no task, so the session itself shows the check-in.
+ */
+export const desktopCheckIn: Domain.CheckIn = {
+  session: "ses_desktop",
+  title: "Desktop: build",
+  directory: "/home/dev/frontend",
+  task: null,
+  status: "Rerunning the same failing build for the third time",
+  stuck: true,
+  needsYou: true,
+  at: 2400,
+};
+
+export const desktopSummary: Api.ChatSessionSummary = {
   id: "ses_desktop",
   machine: "desktop",
   parentID: null,
@@ -610,6 +629,7 @@ const desktopSummary: Api.ChatSessionSummary = {
   costUsd: null,
   messageCount: 1,
   context: emptyContext,
+  checkIn: desktopCheckIn,
 };
 
 const laptopOffline: Api.ChatMachineState = {
@@ -1518,6 +1538,15 @@ export const ui = browser<void, UiAction, Snap>({
           : text.trim();
       };
 
+      const checkInOf = (host: Element | null) => {
+        const row =
+          host === null ? null : deepQuery(".session-meta-check-in", host);
+
+        return row === null
+          ? null
+          : deepText(row).replaceAll(/\s+/g, " ").trim();
+      };
+
       const workerSubs =
         taskSheet !== null && taskSheetOpen
           ? deepQueryAll(taskSheet, "li.worker-row .worker-sub").map((each) =>
@@ -1619,6 +1648,8 @@ export const ui = browser<void, UiAction, Snap>({
         taskSections,
         railMachine: machineOf(railSessionHost),
         detailsMachine: isOpen(detailsSheet) ? machineOf(detailsHost) : null,
+        railCheckIn: checkInOf(railSessionHost),
+        detailsCheckIn: isOpen(detailsSheet) ? checkInOf(detailsHost) : null,
         workerSubs,
         headerTitle: (
           deepQuery(".session-switcher-title")?.textContent ?? ""

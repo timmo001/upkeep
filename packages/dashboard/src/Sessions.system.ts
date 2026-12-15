@@ -2,13 +2,15 @@
  * The dashboard's sessions across machines under Tear in headless Chromium,
  * on the shared harness in `system-harness.ts`: the Sessions & subagents tree
  * nesting workers under their coordinator, labelling each session by its
- * machine and showing offline machines, switching sessions (whose loading
- * skeletons the shared checks cover), and a message sent in another
- * machine's session going to that machine.
+ * machine and showing offline machines, a long turn's check-in as its
+ * session's second line with a warning chip while it looks stuck, switching
+ * sessions (whose loading skeletons the shared checks cover), and a message
+ * sent in another machine's session going to that machine.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
   dashboardTest,
+  desktopCheckIn,
   hasNestedChild,
   type Action,
 } from "./system-harness.ts";
@@ -84,7 +86,25 @@ export default dashboardTest({
           "desktop-session-labelled-by-machine",
           `Desktop session missing machine label: ${JSON.stringify(desktopNode)}`,
         );
+        // Its long turn's check-in is its second line, with a warning chip
+        // while it looks stuck
+        assert(
+          desktopNode.description?.includes(
+            `Check-in: ${desktopCheckIn.status}`,
+          ) === true,
+          "session-row-shows-check-in",
+          `Desktop session missing its check-in: ${JSON.stringify(desktopNode)}`,
+        );
+        expect(desktopNode.chipTone, "stuck-check-in-chip-warns").toEqual(
+          "warning",
+        );
       }
+
+      assert(
+        stationNode?.description?.includes("Check-in") !== true,
+        "no-check-in-row-without-one",
+        `Station session shows a check-in: ${JSON.stringify(stationNode)}`,
+      );
 
       if (offlineNode !== undefined) {
         expect(offlineNode.group, "offline-machine-group").toEqual("Offline");
