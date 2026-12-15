@@ -1235,7 +1235,8 @@ export const ui = browser<void, UiAction, Snap>({
        // Sheets open in place, as the test's clock doesn't run their slide in,
        // which would leave what's inside them off screen
        const still = document.createElement("style");
-       still.textContent = "gw-sheet { --gw-motion-normal: 0ms; }";
+       still.textContent =
+         ":root { --gw-motion-normal: 0ms; --gw-motion-fast: 0ms; --gw-motion-slow: 0ms; }";
        document.head.append(still);
        for (const [id, href] of [
          ["link-issue", "https://github.com/timmo001/upkeep/issues/122"],
