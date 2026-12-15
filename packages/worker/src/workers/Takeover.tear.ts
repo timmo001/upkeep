@@ -243,6 +243,7 @@ const buildSnapshot = (app: App): Snapshot => {
       outcome: info.outcome ?? null,
     }),
     outcome: info.outcome ?? null,
+    waitingOn: null,
     task: taskForSession(tasks, info.id),
   }));
 
@@ -281,6 +282,7 @@ const buildSnapshot = (app: App): Snapshot => {
             directory: "/repo",
             state: remoteState,
             outcome: outcomeOf(remoteState),
+            waitingOn: null,
             task:
               tasks.find((task) =>
                 task.links.some(
@@ -304,6 +306,7 @@ const buildSnapshot = (app: App): Snapshot => {
       ]),
     ),
     reachableMachines: new Set([null]),
+    turns: [],
   };
 };
 
