@@ -116,10 +116,16 @@ export default dashboardTest({
     }
 
     // The Sessions & subagents tree nests worker under coordinator, labels
-    // sessions from multiple machines, and shows offline machines
+    // sessions from multiple machines, and shows offline machines, once
+    // every machine's sessions have come
     if (
       (snap.switcherOpen || snap.sessionsDocked) &&
-      snap.sessionTree.length > 0
+      !snap.sessionsLoading &&
+      snap.sessionTree.some(
+        (node) =>
+          node.value.startsWith("desktop\0") ||
+          node.value.startsWith("offline:"),
+      )
     ) {
       assert(
         hasNestedChild(

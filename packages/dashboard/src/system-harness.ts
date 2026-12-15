@@ -154,6 +154,8 @@ const SnapSchema = Schema.Struct({
   switcherOpen: Schema.Boolean,
   /** Sessions & subagents is docked beside the chat. */
   sessionsDocked: Schema.Boolean,
+  /** Sessions & subagents is still loading another machine's sessions. */
+  sessionsLoading: Schema.Boolean,
   /** The side panel is open in its drawer over the chat. */
   railDrawerOpen: Schema.Boolean,
   sessionTree: Schema.Array(SessionTreeNodeSchema),
@@ -2741,6 +2743,9 @@ export const ui = browser<void, UiAction, Snap>({
         switcherText: (switcher?.textContent ?? "").trim(),
         switcherOpen,
         sessionsDocked,
+        sessionsLoading:
+          optionList !== null &&
+          optionList.querySelector(".session-loading") !== null,
         railDrawerOpen: isOpen(deepQuery("gw-sheet.rail-drawer")),
         sessionTree,
         assistantTexts,
