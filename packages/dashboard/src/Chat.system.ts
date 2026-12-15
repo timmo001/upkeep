@@ -4,7 +4,8 @@
  * - Streaming chat deltas and local part promotion without triggering full
  *   `GET /api/chat` reloads or dropping earlier turns.
  * - A running tool opening its group and row by default with a square
- *   spinner, manual toggles winning, and folding again once it completes.
+ *   spinner, staying open through its post-finish hold (default 30s) before
+ *   easing closed, and manual toggles winning at any point.
  * - Autoscroll staying pinned to the bottom across streaming text, tool
  *   expand/collapse, resizes and session switches, detaching only on genuine
  *   upward user scroll, and never showing "Jump to latest" when at the bottom
@@ -89,8 +90,9 @@ export default dashboardTest({
       );
     }
 
-    // A running tool opens its group and row with a square spinner; manual
-    // toggles win, and an unpinned one folds again once it completes
+    // A running tool opens its group and row with a square spinner, stays open
+    // through its 30s hold after completing (so it doesn't snap shut), and
+    // manual toggles always win
     const toolStarted = w.state.streamStep >= toolRunningStep;
 
     const firstRowRunning =
@@ -118,14 +120,14 @@ export default dashboardTest({
 
       expect(
         snap.toolGroupOpen,
-        "tool-group-open-follows-running-unless-pinned",
-      ).toEqual(w.state.groupPin ?? groupActive);
+        "tool-group-stays-open-while-running-and-held-unless-pinned",
+      ).toEqual(w.state.groupPin ?? true);
 
       if (snap.toolGroupOpen) {
         expect(
           snap.toolRowOpen,
-          "tool-row-open-follows-running-unless-pinned",
-        ).toEqual(w.state.rowPin ?? firstRowRunning);
+          "tool-row-stays-open-while-running-and-held-unless-pinned",
+        ).toEqual(w.state.rowPin ?? true);
 
         if (w.state.streamStep < tool2RunningStep) {
           expect(snap.toolDetailVisible, "tool-detail-matches-row").toEqual(

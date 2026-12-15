@@ -1526,7 +1526,8 @@ export const ui = browser<void, UiAction, Snap>({
         toolGroupOpen: toolGroup?.getAttribute("aria-expanded") === "true",
         toolRowPresent: toolRow !== null,
         toolRowOpen: toolRow?.getAttribute("aria-expanded") === "true",
-        toolDetailVisible: deepQuery(".tool-detail") !== null,
+        toolDetailVisible:
+          deepQuery(".work-collapse.open .tool-detail") !== null,
         toolSpinner:
           spinnerRect === undefined
             ? null
@@ -1669,13 +1670,6 @@ const act = (w: DashboardWorld, action: Action) => {
   if ("ui" in action) {
     const uiAction = action.ui;
 
-    const firstRowRunning =
-      w.state.streamStep === toolRunningStep ||
-      w.state.streamStep === toolInputGrownStep;
-
-    const groupActive =
-      firstRowRunning || w.state.streamStep === tool2RunningStep;
-
     if (uiAction.kind === "openCaptureFromMenu") {
       w.state = { ...w.state, captureOpens: w.state.captureOpens + 1 };
     }
@@ -1704,12 +1698,12 @@ const act = (w: DashboardWorld, action: Action) => {
     if (uiAction.kind === "toggleToolGroup") {
       w.state = {
         ...w.state,
-        groupPin: !(w.state.groupPin ?? groupActive),
+        groupPin: !(w.state.groupPin ?? true),
       };
     } else if (uiAction.kind === "toggleToolRow") {
       w.state = {
         ...w.state,
-        rowPin: !(w.state.rowPin ?? firstRowRunning),
+        rowPin: !(w.state.rowPin ?? true),
       };
     } else if (uiAction.kind === "scrollUp") {
       w.state = { ...w.state, userScrolledUp: true };

@@ -2503,6 +2503,12 @@ export const DesktopTheme = Schema.Struct({
 
 export interface DesktopTheme extends Schema.Schema.Type<typeof DesktopTheme> {}
 
+/** Seconds a finished chat item stays open, at most. */
+export const maxChatHoldSeconds = 120;
+
+/** Milliseconds a finished chat item takes to close, at most. */
+export const maxChatCloseMs = 3000;
+
 /**
  * How the chat shows the agent's work, kept on the server so every device
  * agrees. Every key falls back to its default, so an older or missing record
@@ -2517,6 +2523,14 @@ export const ChatSettings = Schema.Struct({
   openTools: Schema.Boolean.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(true)),
   ),
+  /** Seconds a finished item stays open before it closes. */
+  holdSeconds: Schema.Finite.check(
+    Schema.isBetween({ minimum: 0, maximum: maxChatHoldSeconds }),
+  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed(30))),
+  /** Milliseconds a closing item takes to fold away. */
+  closeMs: Schema.Finite.check(
+    Schema.isBetween({ minimum: 0, maximum: maxChatCloseMs }),
+  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed(500))),
 });
 
 export type ChatSettings = Schema.Schema.Type<typeof ChatSettings>;
@@ -2525,6 +2539,8 @@ export type ChatSettings = Schema.Schema.Type<typeof ChatSettings>;
 export const defaultChatSettings: ChatSettings = {
   openThinking: true,
   openTools: true,
+  holdSeconds: 30,
+  closeMs: 500,
 };
 
 const decodeChatSettingsJson = Schema.decodeUnknownOption(

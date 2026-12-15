@@ -7,7 +7,7 @@
  * open tasks with resolved live workers, and connected Plannotator Inboxes.
  * Tasks and Catch up open in sheets over the chat so nothing interrupts it.
  */
-import { ContextConsumer, ContextProvider } from "@lit/context";
+import { ContextConsumer, ContextProvider, createContext } from "@lit/context";
 import { fillWindow } from "@timmo001/groundwork-ui/fill.ts";
 import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import { GwDialog } from "@timmo001/groundwork-ui/gw-dialog.ts";
@@ -473,16 +473,344 @@ const buildBlocks = (
   return blocks;
 };
 
+const reducedMotionQuery = window.matchMedia(
+  "(prefers-reduced-motion: reduce)",
+);
+
+/** Resolved display state for one collapsible work block (thinking, tool group or tool row). */
+interface WorkDisclosureState {
+  readonly open: boolean;
+  readonly mounted: boolean;
+  readonly closing: boolean;
+}
+
 /**
- * Whether a tool or tool group is open: a manual toggle wins, otherwise it
- * is open only while running, so finished items fold back to compact rows.
+ * Shared hold-and-close timer for collapsible work blocks (thinking blocks,
+ * tool groups and tool rows) across both the live streaming turn and the
+ * settled transcript. Uses a single `setTimeout` scheduled for the next
+ * earliest deadline (no per-row intervals).
  */
-const toolOpen = (
-  manual: ReadonlyMap<string, boolean>,
-  id: string,
-  running: boolean,
-  openTools: boolean,
-): boolean => manual.get(id) ?? (running && openTools);
+class WorkHoldController {
+  /** Manual user toggles (always win over running/hold state). */
+  readonly #manual = new Map<string, boolean>();
+
+  /** Items that were auto-opened while active. */
+  readonly #autoOpened = new Set<string>();
+
+  /** Timestamp when an auto-opened item finished (waiting out `holdSeconds`). */
+  readonly #finishedAt = new Map<string, number>();
+
+  /** Deadline when a closing animation finishes and its body can unmount. */
+  readonly #closingUntil = new Map<string, number>();
+
+  /** Settled message ID owning each item, so expiration only wakes that message. */
+  readonly #owners = new Map<string, string>();
+
+  readonly #liveListeners = new Set<() => void>();
+
+  #holdMs = Domain.defaultChatSettings.holdSeconds * 1000;
+  #closeMs = Domain.defaultChatSettings.closeMs;
+  #timer: number | undefined;
+
+  readonly #onExpire: (
+    messageIds: ReadonlySet<string>,
+    liveAffected: boolean,
+  ) => void;
+
+  constructor(
+    onExpire: (messageIds: ReadonlySet<string>, liveAffected: boolean) => void,
+  ) {
+    this.#onExpire = onExpire;
+  }
+
+  /** Subscribe a live-turn view to hold/close expirations. */
+  subscribeLive(listener: () => void): () => void {
+    this.#liveListeners.add(listener);
+
+    return () => {
+      this.#liveListeners.delete(listener);
+    };
+  }
+
+  /** Update timing settings from `chatSettingsContext` and reschedule the single timer. */
+  configure(holdSeconds: number, closeMs: number) {
+    const nextHold = Math.max(0, holdSeconds * 1000);
+    const nextClose = Math.max(0, closeMs);
+
+    if (nextHold === this.#holdMs && nextClose === this.#closeMs) return;
+
+    this.#holdMs = nextHold;
+    this.#closeMs = nextClose;
+    this.#tick();
+  }
+
+  /**
+   * Resolve whether a work item is open and whether its body should stay
+   * mounted (open or mid-close animation).
+   */
+  resolve(
+    key: string,
+    active: boolean,
+    autoOpen: boolean,
+    messageId: string | null,
+  ): WorkDisclosureState {
+    if (messageId !== null) this.#owners.set(key, messageId);
+
+    const now = Date.now();
+    const manual = this.#manual.get(key);
+
+    if (manual !== undefined) {
+      if (manual) {
+        this.#closingUntil.delete(key);
+
+        return { open: true, mounted: true, closing: false };
+      }
+
+      const closing = this.#isClosing(key, now);
+
+      return { open: false, mounted: closing, closing };
+    }
+
+    if (!autoOpen) {
+      const wasOpen =
+        this.#autoOpened.delete(key) || this.#finishedAt.delete(key);
+
+      if (wasOpen) this.#startClosing(key, now);
+
+      const closing = this.#isClosing(key, now);
+
+      return { open: false, mounted: closing, closing };
+    }
+
+    if (active) {
+      this.#autoOpened.add(key);
+      this.#finishedAt.delete(key);
+      this.#closingUntil.delete(key);
+
+      return { open: true, mounted: true, closing: false };
+    }
+
+    if (this.#autoOpened.has(key)) {
+      if (!this.#finishedAt.has(key)) {
+        if (this.#holdMs <= 0) {
+          this.#autoOpened.delete(key);
+          this.#startClosing(key, now);
+          const closing = this.#isClosing(key, now);
+
+          return { open: false, mounted: closing, closing };
+        }
+
+        this.#finishedAt.set(key, now);
+        this.#schedule();
+
+        return { open: true, mounted: true, closing: false };
+      }
+
+      const started = this.#finishedAt.get(key) ?? now;
+
+      if (now < started + this.#holdMs) {
+        this.#schedule();
+
+        return { open: true, mounted: true, closing: false };
+      }
+
+      this.#finishedAt.delete(key);
+      this.#autoOpened.delete(key);
+      this.#startClosing(key, now);
+      const closing = this.#isClosing(key, now);
+
+      return { open: false, mounted: closing, closing };
+    }
+
+    const closing = this.#isClosing(key, now);
+
+    return { open: false, mounted: closing, closing };
+  }
+
+  /** Record an explicit user toggle; cancels any pending auto-close hold. */
+  toggle(key: string, currentlyOpen: boolean, messageId: string | null) {
+    if (messageId !== null) this.#owners.set(key, messageId);
+
+    const next = !currentlyOpen;
+
+    this.#manual.set(key, next);
+    this.#autoOpened.delete(key);
+    this.#finishedAt.delete(key);
+
+    if (next) {
+      this.#closingUntil.delete(key);
+    } else {
+      this.#startClosing(key, Date.now());
+    }
+
+    this.#schedule();
+  }
+
+  /** Clear all state and pending timer (on disconnect or session switch). */
+  clear() {
+    if (this.#timer !== undefined) {
+      window.clearTimeout(this.#timer);
+      this.#timer = undefined;
+    }
+
+    this.#manual.clear();
+    this.#autoOpened.clear();
+    this.#finishedAt.clear();
+    this.#closingUntil.clear();
+    this.#owners.clear();
+  }
+
+  #effectiveCloseMs(): number {
+    return reducedMotionQuery.matches ? 0 : this.#closeMs;
+  }
+
+  #startClosing(key: string, now: number) {
+    const duration = this.#effectiveCloseMs();
+
+    if (duration <= 0) {
+      this.#closingUntil.delete(key);
+
+      return;
+    }
+
+    this.#closingUntil.set(key, now + duration);
+    this.#schedule();
+  }
+
+  #isClosing(key: string, now: number): boolean {
+    const until = this.#closingUntil.get(key);
+
+    if (until === undefined) return false;
+
+    if (now >= until) {
+      this.#closingUntil.delete(key);
+
+      return false;
+    }
+
+    return true;
+  }
+
+  #tick() {
+    const now = Date.now();
+    const affectedMessages = new Set<string>();
+    let liveAffected = false;
+
+    const markAffected = (key: string) => {
+      const owner = this.#owners.get(key);
+
+      if (owner === undefined) liveAffected = true;
+      else affectedMessages.add(owner);
+    };
+
+    for (const [key, finishedAt] of this.#finishedAt) {
+      if (now >= finishedAt + this.#holdMs) {
+        this.#finishedAt.delete(key);
+        this.#autoOpened.delete(key);
+        this.#startClosing(key, now);
+        markAffected(key);
+      }
+    }
+
+    for (const [key, until] of this.#closingUntil) {
+      if (now >= until) {
+        this.#closingUntil.delete(key);
+        markAffected(key);
+      }
+    }
+
+    this.#schedule();
+
+    if (liveAffected) {
+      for (const listener of this.#liveListeners) listener();
+    }
+
+    if (affectedMessages.size > 0 || liveAffected) {
+      this.#onExpire(affectedMessages, liveAffected);
+    }
+  }
+
+  #schedule() {
+    if (this.#timer !== undefined) {
+      window.clearTimeout(this.#timer);
+      this.#timer = undefined;
+    }
+
+    let earliest = Number.POSITIVE_INFINITY;
+
+    for (const finishedAt of this.#finishedAt.values()) {
+      const deadline = finishedAt + this.#holdMs;
+
+      if (deadline < earliest) earliest = deadline;
+    }
+
+    for (const until of this.#closingUntil.values()) {
+      if (until < earliest) earliest = until;
+    }
+
+    if (!Number.isFinite(earliest)) return;
+
+    const delay = Math.max(0, earliest - Date.now());
+
+    this.#timer = window.setTimeout(() => {
+      this.#timer = undefined;
+      this.#tick();
+    }, delay);
+  }
+}
+
+const workHoldContext = createContext<WorkHoldController>(
+  Symbol("upkeep:work-hold"),
+);
+
+/** Render a collapsible work body with a smooth grid-row + opacity transition. */
+const renderWorkCollapse = (
+  state: WorkDisclosureState,
+  content: TemplateResult,
+) =>
+  state.mounted
+    ? html`<div
+        class="work-collapse ${state.open ? "open" : ""}"
+        ?data-closing=${state.closing}
+        aria-hidden=${state.open ? nothing : "true"}
+      >
+        <div class="work-collapse-inner">${content}</div>
+      </div>`
+    : nothing;
+
+/** Smooth CSS grid-row + opacity collapse shared by live and settled work blocks. */
+const workCollapseStyles = css`
+  .work-collapse {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows var(--work-close-ms, 500ms)
+        var(--gw-motion-easing, ease),
+      opacity var(--work-close-ms, 500ms) var(--gw-motion-easing, ease);
+  }
+
+  .work-collapse.open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transition:
+      grid-template-rows var(--gw-motion-fast, 160ms)
+        var(--gw-motion-easing, ease),
+      opacity var(--gw-motion-fast, 160ms) var(--gw-motion-easing, ease);
+  }
+
+  .work-collapse-inner {
+    overflow: hidden;
+    min-block-size: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .work-collapse,
+    .work-collapse.open {
+      transition: none;
+    }
+  }
+`;
 
 /** One-line label for a folded group of tool calls, e.g. `Used 3 tools · 4s`. */
 const toolGroupSummary = (tools: ReadonlyArray<Api.ChatToolPart>) => {
@@ -894,6 +1222,7 @@ class UpkeepChatLive extends LitElement {
   static override styles = [
     shared,
     workBlockStyles,
+    workCollapseStyles,
     css`
       :host {
         display: block;
@@ -916,43 +1245,72 @@ class UpkeepChatLive extends LitElement {
     subscribe: true,
   });
 
-  readonly #expandedGroups = new Map<string, boolean>();
-  readonly #expandedTools = new Map<string, boolean>();
-  readonly #expandedReasoning = new Map<string, boolean>();
-
   readonly #settings = new ContextConsumer(this, {
     context: chatSettingsContext,
     subscribe: true,
   });
 
+  readonly #fallbackHold = new WorkHoldController(() => this.requestUpdate());
+
+  #unsubscribeHold: (() => void) | undefined;
+
+  readonly #holdConsumer = new ContextConsumer(this, {
+    context: workHoldContext,
+    subscribe: true,
+    callback: (controller) => {
+      this.#unsubscribeHold?.();
+      this.#unsubscribeHold = controller.subscribeLive(() =>
+        this.requestUpdate(),
+      );
+    },
+  });
+
+  get #hold() {
+    return this.#holdConsumer.value ?? this.#fallbackHold;
+  }
+
   get #display() {
     return this.#settings.value ?? Domain.defaultChatSettings;
   }
 
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.#unsubscribeHold?.();
+    this.#unsubscribeHold = undefined;
+    this.#fallbackHold.clear();
+  }
+
   #renderReasoning(block: Extract<TurnBlock, { readonly kind: "reasoning" }>) {
-    const open =
-      this.#expandedReasoning.get(block.id) ??
-      (this.#display.openThinking && block.streaming);
+    const key = `reasoning:${block.id}`;
+
+    const state = this.#hold.resolve(
+      key,
+      block.streaming,
+      this.#display.openThinking,
+      null,
+    );
 
     return html`<div class="block-work">
       <button
         type="button"
         class="work-toggle"
-        aria-expanded=${String(open)}
+        aria-expanded=${String(state.open)}
         @click=${() => {
-          this.#expandedReasoning.set(block.id, !open);
-
+          this.#hold.toggle(key, state.open, null);
           this.requestUpdate();
         }}
       >
-        ${icon(open ? phCaretDown : phCaretRight)} ${icon(phBrain)}
+        ${icon(state.open ? phCaretDown : phCaretRight)} ${icon(phBrain)}
         <span class="work-label shimmer">Thinking…</span>
       </button>
       ${
-        open && block.text.trim() !== ""
-          ? html`<div class="work-rail">
-              <div class="reasoning-body">${block.text}</div>
-            </div>`
+        block.text.trim() !== ""
+          ? renderWorkCollapse(
+              state,
+              html`<div class="work-rail">
+                <div class="reasoning-body">${block.text}</div>
+              </div>`,
+            )
           : nothing
       }
     </div>`;
@@ -960,12 +1318,13 @@ class UpkeepChatLive extends LitElement {
 
   #renderToolRow(tool: Api.ChatToolPart) {
     const running = tool.status === "streaming" || tool.status === "running";
+    const key = `tool:${tool.id}`;
 
-    const open = toolOpen(
-      this.#expandedTools,
-      tool.id,
+    const state = this.#hold.resolve(
+      key,
       running,
       this.#display.openTools,
+      null,
     );
 
     const elapsed =
@@ -984,12 +1343,12 @@ class UpkeepChatLive extends LitElement {
       <button
         type="button"
         class="tool-row"
-        aria-expanded=${String(open)}
+        aria-expanded=${String(state.open)}
         ?disabled=${!hasDetails}
         @click=${() => {
           if (!hasDetails) return;
 
-          this.#expandedTools.set(tool.id, !open);
+          this.#hold.toggle(key, state.open, null);
           this.requestUpdate();
         }}
       >
@@ -1007,33 +1366,36 @@ class UpkeepChatLive extends LitElement {
         <span class="tool-duration">${elapsed}</span>
       </button>
       ${
-        open && hasDetails
-          ? html`<div class="tool-detail">
-              ${
-                tool.input === undefined
-                  ? nothing
-                  : html`<div>
-                      <p class="tool-detail-label">Input</p>
-                      <pre>${tool.input}</pre>
-                    </div>`
-              }
-              ${
-                tool.error === undefined
-                  ? nothing
-                  : html`<div>
-                      <p class="tool-detail-label">Error</p>
-                      <pre class="error">${tool.error}</pre>
-                    </div>`
-              }
-              ${
-                tool.output === undefined
-                  ? nothing
-                  : html`<div>
-                      <p class="tool-detail-label">Output</p>
-                      <pre>${tool.output}</pre>
-                    </div>`
-              }
-            </div>`
+        hasDetails
+          ? renderWorkCollapse(
+              state,
+              html`<div class="tool-detail">
+                ${
+                  tool.input === undefined
+                    ? nothing
+                    : html`<div>
+                        <p class="tool-detail-label">Input</p>
+                        <pre>${tool.input}</pre>
+                      </div>`
+                }
+                ${
+                  tool.error === undefined
+                    ? nothing
+                    : html`<div>
+                        <p class="tool-detail-label">Error</p>
+                        <pre class="error">${tool.error}</pre>
+                      </div>`
+                }
+                ${
+                  tool.output === undefined
+                    ? nothing
+                    : html`<div>
+                        <p class="tool-detail-label">Output</p>
+                        <pre>${tool.output}</pre>
+                      </div>`
+                }
+              </div>`,
+            )
           : nothing
       }
     </div>`;
@@ -1044,24 +1406,26 @@ class UpkeepChatLive extends LitElement {
       (tool) => tool.status === "streaming" || tool.status === "running",
     );
 
-    const open = toolOpen(
-      this.#expandedGroups,
-      block.id,
+    const key = `group:${block.id}`;
+
+    const state = this.#hold.resolve(
+      key,
       active,
       this.#display.openTools,
+      null,
     );
 
     return html`<div class="block-work">
       <button
         type="button"
         class="work-toggle"
-        aria-expanded=${String(open)}
+        aria-expanded=${String(state.open)}
         @click=${() => {
-          this.#expandedGroups.set(block.id, !open);
+          this.#hold.toggle(key, state.open, null);
           this.requestUpdate();
         }}
       >
-        ${icon(open ? phCaretDown : phCaretRight)}
+        ${icon(state.open ? phCaretDown : phCaretRight)}
         ${
           active
             ? html`<gw-spinner size="xs" label="Running tool"></gw-spinner>`
@@ -1071,17 +1435,16 @@ class UpkeepChatLive extends LitElement {
           >${toolGroupSummary(block.tools)}</span
         >
       </button>
-      ${
-        open
-          ? html`<div class="work-rail">
-              ${repeat(
-                block.tools,
-                (tool) => tool.id,
-                (tool) => this.#renderToolRow(tool),
-              )}
-            </div>`
-          : nothing
-      }
+      ${renderWorkCollapse(
+        state,
+        html`<div class="work-rail">
+          ${repeat(
+            block.tools,
+            (tool) => tool.id,
+            (tool) => this.#renderToolRow(tool),
+          )}
+        </div>`,
+      )}
     </div>`;
   }
 
@@ -1229,6 +1592,7 @@ export class UpkeepChat extends LitElement {
 
   static override styles = [
     shared,
+    workCollapseStyles,
     css`
       :host {
         display: block;
@@ -2233,6 +2597,10 @@ export class UpkeepChat extends LitElement {
     super();
     this.taskId = "";
     this.threadId = "";
+    new ContextProvider(this, {
+      context: workHoldContext,
+      initialValue: this.#workHold,
+    });
   }
 
   /** Selected session ID, persisted in localStorage (empty = Station's main coordinator). */
@@ -2471,9 +2839,9 @@ export class UpkeepChat extends LitElement {
     )
       return "";
 
-    const { openThinking, openTools } = this.#display;
+    const { openThinking, openTools, holdSeconds, closeMs } = this.#display;
 
-    return `${openThinking}:${openTools}`;
+    return `${openThinking}:${openTools}:${holdSeconds}:${closeMs}`;
   }
 
   #messageVersion(messageId: string) {
@@ -2594,12 +2962,14 @@ export class UpkeepChat extends LitElement {
 
   #intentResetFrame: number | undefined;
 
-  /** Manual disclosure choices for work groups and tools; unset follows running state. */
-  readonly #expandedGroups = new Map<string, boolean>();
+  /** Shared hold-and-close timer for all collapsible work blocks across live and settled turns. */
+  readonly #workHold = new WorkHoldController((messageIds) => {
+    for (const id of messageIds) {
+      this.#messageVersions.set(id, (this.#messageVersions.get(id) ?? 0) + 1);
+    }
 
-  readonly #expandedTools = new Map<string, boolean>();
-
-  readonly #expandedReasoning = new Map<string, boolean>();
+    if (messageIds.size > 0) this.requestUpdate();
+  });
 
   readonly #chatSettings = new AtomController(this, () => chatSettings);
 
@@ -2691,6 +3061,9 @@ export class UpkeepChat extends LitElement {
 
     if (this.#settingsProvider.value !== display)
       this.#settingsProvider.setValue(display);
+
+    this.#workHold.configure(display.holdSeconds, display.closeMs);
+    this.style.setProperty("--work-close-ms", `${display.closeMs}ms`);
 
     if (this.#sessionIdProvider.value !== this.#sessionId)
       this.#sessionIdProvider.setValue(this.#sessionId);
@@ -2864,6 +3237,7 @@ export class UpkeepChat extends LitElement {
 
     this.#onWindowPointerEnd();
     this.#resized.disconnect();
+    this.#workHold.clear();
     this.#observed = undefined;
     this.#railSize.disconnect();
     this.#railColumn = undefined;
@@ -3422,6 +3796,7 @@ export class UpkeepChat extends LitElement {
     this.#scrollbarDragging = false;
     this.#lastScrollTop = 0;
     this.#lastScrollHeight = 0;
+    this.#workHold.clear();
     this.#historyIndex = -1;
     this.#sessionsPopover?.close();
     this.requestUpdate();
@@ -3733,9 +4108,14 @@ export class UpkeepChat extends LitElement {
     messageId: string,
     block: Extract<TurnBlock, { readonly kind: "reasoning" }>,
   ) {
-    const open =
-      this.#expandedReasoning.get(block.id) ??
-      (this.#display.openThinking && block.streaming);
+    const key = `reasoning:${block.id}`;
+
+    const state = this.#workHold.resolve(
+      key,
+      block.streaming,
+      this.#display.openThinking,
+      messageId,
+    );
 
     const seconds =
       block.startedAt !== undefined && block.completedAt !== undefined
@@ -3752,23 +4132,25 @@ export class UpkeepChat extends LitElement {
       <button
         type="button"
         class="work-toggle"
-        aria-expanded=${String(open)}
+        aria-expanded=${String(state.open)}
         @click=${() => {
-          this.#expandedReasoning.set(block.id, !open);
-
+          this.#workHold.toggle(key, state.open, messageId);
           this.#bumpMessage(messageId);
         }}
       >
-        ${icon(open ? phCaretDown : phCaretRight)} ${icon(phBrain)}
+        ${icon(state.open ? phCaretDown : phCaretRight)} ${icon(phBrain)}
         <span class="work-label ${block.streaming ? "shimmer" : ""}"
           >${label}</span
         >
       </button>
       ${
-        open && block.text.trim() !== ""
-          ? html`<div class="work-rail">
-              <div class="reasoning-body">${block.text}</div>
-            </div>`
+        block.text.trim() !== ""
+          ? renderWorkCollapse(
+              state,
+              html`<div class="work-rail">
+                <div class="reasoning-body">${block.text}</div>
+              </div>`,
+            )
           : nothing
       }
     </div>`;
@@ -3776,12 +4158,13 @@ export class UpkeepChat extends LitElement {
 
   #renderToolRow(messageId: string, tool: Api.ChatToolPart) {
     const running = tool.status === "streaming" || tool.status === "running";
+    const key = `tool:${tool.id}`;
 
-    const open = toolOpen(
-      this.#expandedTools,
-      tool.id,
+    const state = this.#workHold.resolve(
+      key,
       running,
       this.#display.openTools,
+      messageId,
     );
 
     const elapsed =
@@ -3800,12 +4183,12 @@ export class UpkeepChat extends LitElement {
       <button
         type="button"
         class="tool-row"
-        aria-expanded=${String(open)}
+        aria-expanded=${String(state.open)}
         ?disabled=${!hasDetails}
         @click=${() => {
           if (!hasDetails) return;
 
-          this.#expandedTools.set(tool.id, !open);
+          this.#workHold.toggle(key, state.open, messageId);
           this.#bumpMessage(messageId);
         }}
       >
@@ -3823,33 +4206,36 @@ export class UpkeepChat extends LitElement {
         <span class="tool-duration">${elapsed}</span>
       </button>
       ${
-        open && hasDetails
-          ? html`<div class="tool-detail">
-              ${
-                tool.input === undefined
-                  ? nothing
-                  : html`<div>
-                      <p class="tool-detail-label">Input</p>
-                      <pre>${tool.input}</pre>
-                    </div>`
-              }
-              ${
-                tool.error === undefined
-                  ? nothing
-                  : html`<div>
-                      <p class="tool-detail-label">Error</p>
-                      <pre class="error">${tool.error}</pre>
-                    </div>`
-              }
-              ${
-                tool.output === undefined
-                  ? nothing
-                  : html`<div>
-                      <p class="tool-detail-label">Output</p>
-                      <pre>${tool.output}</pre>
-                    </div>`
-              }
-            </div>`
+        hasDetails
+          ? renderWorkCollapse(
+              state,
+              html`<div class="tool-detail">
+                ${
+                  tool.input === undefined
+                    ? nothing
+                    : html`<div>
+                        <p class="tool-detail-label">Input</p>
+                        <pre>${tool.input}</pre>
+                      </div>`
+                }
+                ${
+                  tool.error === undefined
+                    ? nothing
+                    : html`<div>
+                        <p class="tool-detail-label">Error</p>
+                        <pre class="error">${tool.error}</pre>
+                      </div>`
+                }
+                ${
+                  tool.output === undefined
+                    ? nothing
+                    : html`<div>
+                        <p class="tool-detail-label">Output</p>
+                        <pre>${tool.output}</pre>
+                      </div>`
+                }
+              </div>`,
+            )
           : nothing
       }
     </div>`;
@@ -3863,24 +4249,26 @@ export class UpkeepChat extends LitElement {
       (tool) => tool.status === "streaming" || tool.status === "running",
     );
 
-    const open = toolOpen(
-      this.#expandedGroups,
-      block.id,
+    const key = `group:${block.id}`;
+
+    const state = this.#workHold.resolve(
+      key,
       active,
       this.#display.openTools,
+      messageId,
     );
 
     return html`<div class="block-work">
       <button
         type="button"
         class="work-toggle"
-        aria-expanded=${String(open)}
+        aria-expanded=${String(state.open)}
         @click=${() => {
-          this.#expandedGroups.set(block.id, !open);
+          this.#workHold.toggle(key, state.open, messageId);
           this.#bumpMessage(messageId);
         }}
       >
-        ${icon(open ? phCaretDown : phCaretRight)}
+        ${icon(state.open ? phCaretDown : phCaretRight)}
         ${
           active
             ? html`<gw-spinner size="xs" label="Running tool"></gw-spinner>`
@@ -3890,17 +4278,16 @@ export class UpkeepChat extends LitElement {
           >${toolGroupSummary(block.tools)}</span
         >
       </button>
-      ${
-        open
-          ? html`<div class="work-rail">
-              ${repeat(
-                block.tools,
-                (tool) => tool.id,
-                (tool) => this.#renderToolRow(messageId, tool),
-              )}
-            </div>`
-          : nothing
-      }
+      ${renderWorkCollapse(
+        state,
+        html`<div class="work-rail">
+          ${repeat(
+            block.tools,
+            (tool) => tool.id,
+            (tool) => this.#renderToolRow(messageId, tool),
+          )}
+        </div>`,
+      )}
     </div>`;
   }
 

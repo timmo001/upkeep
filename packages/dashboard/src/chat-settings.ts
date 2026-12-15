@@ -14,7 +14,10 @@ const cacheKey = "upkeep:chat-settings";
 
 /** Whether two settings hold the same values. */
 export const sameSettings = (a: Domain.ChatSettings, b: Domain.ChatSettings) =>
-  a.openThinking === b.openThinking && a.openTools === b.openTools;
+  a.openThinking === b.openThinking &&
+  a.openTools === b.openTools &&
+  a.holdSeconds === b.holdSeconds &&
+  a.closeMs === b.closeMs;
 
 /** The one atom the chat reads its display settings from. */
 export const chatSettings = Atom.make(
