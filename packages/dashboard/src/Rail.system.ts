@@ -5,7 +5,9 @@
  *   another row has a count.
  * - A task's worker count leaving out its coordinator.
  * - On a 2000px window the panel growing past its old fixed width with its
- *   sections side by side, and stacking them at 1280px.
+ *   sections side by side, packed as masonry so no section sits further
+ *   below the one above it in its column than the gap, and stacking them at
+ *   1280px.
  * - The current session's details docked at the foot of the wide rail and
  *   following the session, with "Session details" out of the session menu,
  *   and back in the menu with no block on a narrow viewport; "All details"
@@ -174,6 +176,20 @@ export default dashboardTest({
       else
         expect(snap.railColumns, "narrow-rail-stacks-its-sections").toEqual(1);
     }
+
+    // From two columns up the sections pack as masonry: each sits straight
+    // under the one above it in its column, its sections being of different
+    // heights, so nothing leaves more than the gap (--gw-space-4) and a pixel
+    // of rounding above the next one
+    if (
+      snap.composerVisible &&
+      snap.railColumns >= 2 &&
+      new Set(snap.railSectionHeights).size > 1
+    )
+      expect(
+        snap.railStackGaps.filter((gap) => gap > snap.railGap + 1),
+        "wide-rail-packs-sections-as-masonry",
+      ).toEqual([]);
 
     // Where a session runs shows beside its directory, as the machine's name
     // capitalised ("Station" or "Desktop"), in the rail block and the sheet

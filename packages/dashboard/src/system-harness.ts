@@ -235,6 +235,15 @@ const SnapSchema = Schema.Struct({
   issuesRepoOptions: Schema.Array(Schema.String),
   railWidth: Schema.Number,
   railColumns: Schema.Number,
+  /**
+   * The space above each of the side panel's sections in its column: from
+   * the panel's top for the first, from the bottom of the one above after.
+   */
+  railStackGaps: Schema.Array(Schema.Number),
+  /** The heights of the side panel's sections, in reading order. */
+  railSectionHeights: Schema.Array(Schema.Number),
+  /** The gap between stacked sections (--gw-space-4), in pixels. */
+  railGap: Schema.Number,
   sessionActionsInline: Schema.Number,
   sessionMoreVisible: Schema.Boolean,
   previews: Schema.Array(
@@ -2246,6 +2255,53 @@ export const ui = browser<void, UiAction, Snap>({
         ),
       ).size;
 
+      // The panel grid's own items (its sections and the slotted session),
+      // grouped into columns by left edge and stacked by top edge
+      const railGrid = rail === null ? null : deepQuery("upkeep-rail", rail);
+
+      const railBox =
+        railGrid?.shadowRoot?.querySelector("div.sections") ?? null;
+
+      const railItems =
+        railBox === null
+          ? []
+          : [...railBox.children]
+              .flatMap((child) =>
+                child instanceof HTMLSlotElement
+                  ? child.assignedElements()
+                  : child.localName === "section"
+                    ? [child]
+                    : [],
+              )
+              .flatMap((item) =>
+                shows(item) ? [item.getBoundingClientRect()] : [],
+              );
+
+      // The gap the panel leaves between stacked sections, --gw-space-4,
+      // resolved here as the theme's density scales it
+      const gapProbe = document.createElement("div");
+      gapProbe.style.inlineSize = "var(--gw-space-4)";
+      document.body.append(gapProbe);
+      const railGap = gapProbe.getBoundingClientRect().width;
+      gapProbe.remove();
+
+      const railStacks = new Map<number, Array<DOMRect>>();
+
+      for (const box of railItems) {
+        const left = Math.round(box.left);
+        railStacks.set(left, [...(railStacks.get(left) ?? []), box]);
+      }
+
+      const railTop = railBox?.getBoundingClientRect().top ?? 0;
+
+      const railStackGaps = [...railStacks.values()].flatMap((stack) =>
+        stack
+          .toSorted((a, b) => a.top - b.top)
+          .map((box, index, sorted) =>
+            Math.round(box.top - (sorted[index - 1]?.bottom ?? railTop)),
+          ),
+      );
+
       const sessionActions = deepQuery("div.session-actions");
 
       const inlineActions =
@@ -2274,6 +2330,9 @@ export const ui = browser<void, UiAction, Snap>({
         ),
         railWidth: rail?.getBoundingClientRect().width ?? 0,
         railColumns,
+        railStackGaps,
+        railSectionHeights: railItems.map((box) => Math.round(box.height)),
+        railGap,
         sessionActionsInline,
         sessionMoreVisible: shows(sessionMore),
         brandText: (deepQuery("a.brand")?.textContent ?? "")

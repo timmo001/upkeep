@@ -8,7 +8,8 @@
  * Plannotator Inbox (connected Inboxes with Connect/Unlink controls and the
  * threads that need you, by the Inbox's own Stopped, Holding, Waiting and New
  * sections). The sections sit side by side in a grid while the panel is wide
- * enough for two, and stack otherwise.
+ * enough for two, packed as masonry so each one sits straight under the one
+ * above it in its column, and stack otherwise.
  */
 import { ContextConsumer } from "@lit/context";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
@@ -105,6 +106,17 @@ const railSectionMinRem = 16;
  * section minimums and the column gap between them (`--gw-space-6`).
  */
 export const railGridMinRem = 2 * railSectionMinRem + 1.5;
+
+/**
+ * How much shorter, in rem, the tallest column must get before the panel
+ * moves sections between columns: smaller changes keep each section where it
+ * is, so the panel doesn't jump while tasks and threads update.
+ */
+const railRebalanceRem = 8;
+
+/** The column with the least in it so far, the leftmost on a tie. */
+const shortestColumn = (heights: ReadonlyArray<number>) =>
+  heights.indexOf(Math.min(...heights));
 
 interface StatusRow {
   readonly label: string;
@@ -406,7 +418,9 @@ export class UpkeepRail extends LitElement {
         min-inline-size: 0;
       }
 
-      /* Sections side by side while two or more fit, else one column */
+      /* Sections side by side while two or more fit, else one column.
+         Sections keep their own height (align-items: start), so the packing
+         below never changes the sizes it measures */
       .sections {
         display: grid;
         grid-template-columns: repeat(
@@ -415,6 +429,20 @@ export class UpkeepRail extends LitElement {
         );
         gap: var(--gw-space-4) var(--gw-space-6);
         align-items: start;
+      }
+
+      /* Masonry from two columns up: one-pixel rows, each section spanning
+         its own height plus the gap (as its bottom margin) in the column
+         #pack gives it, so it sits straight under the one above */
+      .sections.masonry {
+        grid-auto-rows: 1px;
+        grid-auto-flow: row dense;
+        row-gap: 0;
+      }
+
+      .sections.masonry > section,
+      .sections.masonry > slot::slotted(*) {
+        margin-block-end: var(--gw-space-4);
       }
 
       /* Dividers only part the sections while they stack: 2 × the section
@@ -1350,16 +1378,196 @@ export class UpkeepRail extends LitElement {
     </section>`;
   }
 
+  #grid: HTMLElement | undefined;
+
+  /** The column each section was given, kept while the column count holds. */
+  #columnOf = new Map<Element, number>();
+
+  #columnCount = 0;
+
+  /**
+   * Watches the grid's width (its column count) and each section's height.
+   * #pack only sets where sections go, never their size, so what it writes
+   * can't make this fire again with anything new.
+   */
+  readonly #packer = new ResizeObserver(() => this.#pack());
+
+  readonly #watched = new Set<Element>();
+
+  readonly #bindGrid = (element: Element | undefined) => {
+    this.#grid = element instanceof HTMLElement ? element : undefined;
+  };
+
+  override connectedCallback() {
+    super.connectedCallback();
+
+    if (this.hasUpdated) this.#watch();
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.#packer.disconnect();
+    this.#watched.clear();
+  }
+
+  override updated() {
+    // A render can swap a section's element (its loading and loaded shapes
+    // are different templates), so follow whichever ones are there now
+    this.#watch();
+  }
+
+  /** The grid's items in reading order: the sections, then the session. */
+  #items(): Array<HTMLElement> {
+    const grid = this.#grid;
+
+    if (grid === undefined) return [];
+
+    return [...grid.children].flatMap((child) =>
+      child instanceof HTMLSlotElement
+        ? child.assignedElements().filter((item) => item instanceof HTMLElement)
+        : child instanceof HTMLElement && child.localName === "section"
+          ? [child]
+          : [],
+    );
+  }
+
+  #watch() {
+    const grid = this.#grid;
+
+    if (grid === undefined) return;
+
+    const targets = new Set<Element>([grid, ...this.#items()]);
+
+    for (const target of this.#watched) {
+      if (!targets.has(target)) {
+        this.#packer.unobserve(target);
+        this.#watched.delete(target);
+        this.#columnOf.delete(target);
+      }
+    }
+
+    // Observing a new target reports its size once, which packs it in
+    for (const target of targets) {
+      if (!this.#watched.has(target)) {
+        this.#packer.observe(target);
+        this.#watched.add(target);
+      }
+    }
+  }
+
+  /**
+   * Masonry from two columns up: each section goes in a column and spans
+   * one-pixel rows for its height and the gap under it, so it sits straight
+   * under the one above. New sections and a new column count take the
+   * shortest column in reading order, which keeps the first sections across
+   * the top; otherwise each keeps its column unless moving them would make
+   * the tallest column clearly shorter. One column is the plain grid.
+   */
+  #pack() {
+    const grid = this.#grid;
+
+    if (grid === undefined) return;
+
+    const items = this.#items();
+
+    // The tracks the grid's auto-fit makes, from its width: its computed
+    // tracks would count the implicit columns a section's old placement
+    // made, and keep the panel in columns after it narrows
+    const style = getComputedStyle(grid);
+
+    const rem = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
+    );
+
+    const gap = Number.parseFloat(style.columnGap) || 0;
+    const width = grid.clientWidth;
+
+    // Hidden (a closed drawer): nothing to lay out until it shows
+    if (width === 0) return;
+
+    const columns = Math.max(
+      1,
+      Math.floor(
+        (width + gap) / (Math.min(width, railSectionMinRem * rem) + gap),
+      ),
+    );
+
+    if (columns < 2) {
+      grid.classList.remove("masonry");
+
+      for (const item of items) {
+        item.style.removeProperty("grid-column");
+        item.style.removeProperty("grid-row-end");
+      }
+
+      this.#columnOf.clear();
+      this.#columnCount = columns;
+
+      return;
+    }
+
+    grid.classList.add("masonry");
+
+    const sizes = items.map(
+      (item) =>
+        [
+          item,
+          Math.ceil(
+            item.getBoundingClientRect().height +
+              Number.parseFloat(getComputedStyle(item).marginBlockEnd),
+          ),
+        ] as const,
+    );
+
+    const place = (keep: boolean) => {
+      const heights = Array.from({ length: columns }, () => 0);
+      const columnOf = new Map<Element, number>();
+
+      for (const [item, height] of sizes) {
+        const kept = keep ? this.#columnOf.get(item) : undefined;
+
+        const column =
+          kept !== undefined && kept < columns ? kept : shortestColumn(heights);
+
+        columnOf.set(item, column);
+        heights[column] = (heights[column] ?? 0) + height;
+      }
+
+      return { columnOf, tallest: Math.max(...heights) };
+    };
+
+    const fresh = place(false);
+    const kept = place(true);
+
+    const chosen =
+      columns === this.#columnCount &&
+      kept.tallest - fresh.tallest < railRebalanceRem * rem
+        ? kept
+        : fresh;
+
+    this.#columnOf = chosen.columnOf;
+    this.#columnCount = columns;
+
+    for (const [item, height] of sizes) {
+      const column = `${(chosen.columnOf.get(item) ?? 0) + 1}`;
+      const span = `span ${Math.max(1, height)}`;
+
+      if (item.style.gridColumn !== column) item.style.gridColumn = column;
+
+      if (item.style.gridRowEnd !== span) item.style.gridRowEnd = span;
+    }
+  }
+
   override render() {
     // The current session joins the grid as a section of its own when the
     // chat slots it in, while the panel lays its sections out side by side
-    return html`<div class="sections">
+    return html`<div class="sections" ${ref(this.#bindGrid)}>
       ${this.#renderStatus()}
       <gw-divider></gw-divider>
       ${this.#renderTasks()}
       <gw-divider></gw-divider>
       ${this.#renderInbox()}
-      <slot name="session"></slot>
+      <slot name="session" @slotchange=${() => this.#watch()}></slot>
     </div>`;
   }
 }
