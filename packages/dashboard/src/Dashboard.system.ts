@@ -47,14 +47,15 @@ import {
 } from "@anomaly/tear/mbt";
 import { browser } from "@anomaly/tear-browser";
 import { Api, type Domain } from "@upkeep/api";
-import { Schema } from "effect";
+import { Match, Option, Schema } from "effect";
 
 type UiAction =
   | { kind: "openTask" }
   | { kind: "expandTaskWorkers" }
   | { kind: "openWorkerFromTask" }
   | { kind: "openSwitcher" }
-  | { kind: "pickSession"; session: "ses_coord" | "ses_worker" }
+  | { kind: "pickSession"; session: "ses_coord" | "ses_worker" | "ses_desktop" }
+  | { kind: "sendDesktopMessage" }
   | { kind: "openInboxThread" }
   | { kind: "pickInboxChoice"; label: "Local" | "Server" }
   | { kind: "openLink"; id: "link-issue" | "link-pr" | "link-inbox" }
@@ -86,11 +87,21 @@ const apiAction = (call: string, part: ReplyPart): Action => ({
 
 interface SessionTreeNode {
   readonly value: string;
+  readonly label?: string;
+  readonly description?: string;
+  readonly group?: string;
+  readonly chip?: string;
+  readonly disabled?: boolean;
   readonly children?: ReadonlyArray<SessionTreeNode>;
 }
 
 const SessionTreeNodeSchema: Schema.Codec<SessionTreeNode> = Schema.Struct({
   value: Schema.String,
+  label: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+  group: Schema.optionalKey(Schema.String),
+  chip: Schema.optionalKey(Schema.String),
+  disabled: Schema.optionalKey(Schema.Boolean),
   children: Schema.optionalKey(
     Schema.Array(Schema.suspend(() => SessionTreeNodeSchema)),
   ),
@@ -177,7 +188,8 @@ interface Ref {
   readonly chatGetCountAtStreamStart: number | null;
   readonly streamStep: number;
   readonly streamPromoted: boolean;
-  readonly activeSession: "ses_coord" | "ses_worker";
+  readonly activeSession: "ses_coord" | "ses_worker" | "ses_desktop";
+  readonly desktopMessageMachine: string | null;
   readonly pickedInboxChoice: string | null;
   readonly openLinks: ReadonlyArray<string>;
   readonly inboxRefreshed: boolean;
@@ -523,29 +535,118 @@ const coordinatorHistory: ReadonlyArray<Api.ChatMessage> = [
   },
 ];
 
+const desktopSummary: Api.ChatSessionSummary = {
+  id: "ses_desktop",
+  machine: "desktop",
+  parentID: null,
+  workerOf: null,
+  taskId: null,
+  taskTitle: null,
+  title: "Desktop: build",
+  agent: "build",
+  directory: "/home/dev/frontend",
+  branch: "main",
+  projectID: "proj_2",
+  project: "frontend",
+  state: "idle",
+  stateSince: 1800,
+  working: false,
+  archived: false,
+  isCoordinator: false,
+  modelName: null,
+  createdAt: 1800,
+  updatedAt: 2500,
+  costUsd: null,
+  messageCount: 1,
+  context: emptyContext,
+};
+
+const laptopOffline: Api.ChatMachineState = {
+  machine: "laptop",
+  online: false,
+  error: "laptop is offline: its worker isn't connected to the server",
+};
+
+const workersFixture: ReadonlyArray<Domain.WorkerAgents> = [
+  {
+    worker: "station",
+    decisions: null,
+    agents: [],
+    launch: true,
+    resume: true,
+    review: false,
+    catchUp: null,
+    inbox: null,
+    at: Date.now(),
+  },
+  {
+    worker: "desktop",
+    decisions: null,
+    agents: [],
+    launch: true,
+    resume: true,
+    review: false,
+    catchUp: null,
+    inbox: null,
+    at: Date.now(),
+  },
+  {
+    worker: "laptop",
+    decisions: null,
+    agents: [],
+    launch: false,
+    resume: false,
+    review: false,
+    catchUp: null,
+    inbox: null,
+    at: 0,
+  },
+];
+
 const chatFixtureFor = (sessionId: string | null): Api.Chat => {
   const isWorker = sessionId === "ses_worker";
-  const summary = isWorker ? workerSummary : coordSummary;
+  const isDesktop = sessionId === "ses_desktop";
+
+  const summary = isDesktop
+    ? desktopSummary
+    : isWorker
+      ? workerSummary
+      : coordSummary;
 
   return {
     session: summary,
     working: false,
-    messages: isWorker
+    messages: isDesktop
       ? [
           {
-            id: "m_w1",
+            id: "m_d1",
             role: "assistant",
             time: 2000,
             parts: [
               {
                 kind: "text",
-                id: "m_w1:0",
-                text: "Worker auth check",
+                id: "m_d1:0",
+                text: "Desktop session ready",
               },
             ],
           },
         ]
-      : coordinatorHistory,
+      : isWorker
+        ? [
+            {
+              id: "m_w1",
+              role: "assistant",
+              time: 2000,
+              parts: [
+                {
+                  kind: "text",
+                  id: "m_w1:0",
+                  text: "Worker auth check",
+                },
+              ],
+            },
+          ]
+        : coordinatorHistory,
     sessions: [coordSummary, workerSummary],
     projects: [{ id: "proj_1", name: "upkeep", directory: "/repo" }],
   };
@@ -558,7 +659,7 @@ const isSsePath = (pathname: string): boolean =>
 
 const answerOneShot = (
   call: OpenCall,
-  activeSession: "ses_coord" | "ses_worker",
+  activeSession: "ses_coord" | "ses_worker" | "ses_desktop",
 ): ReplyPart => {
   const url = new URL(call.path, "http://api.tear.localhost");
   const { pathname, searchParams } = url;
@@ -583,7 +684,7 @@ const answerOneShot = (
 
   if (pathname === "/api/jobs") return reply.json(200, []);
 
-  if (pathname === "/api/jobs/agents") return reply.json(200, []);
+  if (pathname === "/api/jobs/agents") return reply.json(200, workersFixture);
 
   if (pathname === "/api/jobs/here") return reply.json(200, { worker: null });
 
@@ -625,8 +726,36 @@ const answerOneShot = (
   if (pathname === "/api/chat" && call.method === "GET")
     return reply.json(200, chatFixtureFor(searchParams.get("session")));
 
-  if (pathname === "/api/chat/sessions")
-    return reply.json(200, [coordSummary, workerSummary]);
+  if (pathname === "/api/chat/sessions") {
+    const machine = searchParams.get("machine");
+
+    if (machine === "station")
+      return reply.json(200, {
+        sessions: [coordSummary, workerSummary],
+        machines: [{ machine: "station", online: true, error: null }],
+      });
+
+    if (machine === "desktop")
+      return reply.json(200, {
+        sessions: [desktopSummary],
+        machines: [{ machine: "desktop", online: true, error: null }],
+      });
+
+    if (machine === "laptop")
+      return reply.json(200, {
+        sessions: [],
+        machines: [laptopOffline],
+      });
+
+    return reply.json(200, {
+      sessions: [coordSummary, desktopSummary, workerSummary],
+      machines: [
+        { machine: "station", online: true, error: null },
+        { machine: "desktop", online: true, error: null },
+        laptopOffline,
+      ],
+    });
+  }
 
   if (pathname === "/api/chat/models") return reply.json(200, []);
 
@@ -838,14 +967,28 @@ const ui = browser<void, UiAction, Snap>({
         return;
 
       case "pickSession": {
-        const label =
-          action.session === "ses_worker"
-            ? "Worker: fix auth"
-            : "Coordinator: auth";
+        const label = Match.value(action.session).pipe(
+          Match.when("ses_desktop", () => "Desktop: build"),
+          Match.when("ses_worker", () => "Worker: fix auth"),
+          Match.when("ses_coord", () => "Coordinator: auth"),
+          Match.exhaustive,
+        );
 
         await page
           .locator('gw-option-list[label="Sessions and subagents"]')
           .getByText(label, { exact: true })
+          .first()
+          .dispatchEvent("click");
+
+        return;
+      }
+
+      case "sendDesktopMessage": {
+        const input = page.locator("textarea.composer-input").first();
+
+        await input.fill("ping desktop");
+        await page
+          .locator('gw-button[label="Send message"]')
           .first()
           .dispatchEvent("click");
 
@@ -1449,6 +1592,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
     streamStep: 0,
     streamPromoted: false,
     activeSession: "ses_coord",
+    desktopMessageMachine: null,
     pickedInboxChoice: null,
     openLinks: [],
     inboxRefreshed: false,
@@ -1607,8 +1751,19 @@ export default test<Action, Ref, { ui: typeof ui }>({
           { ui: { kind: "pickSession", session: "ses_worker" } },
           2,
         ),
+        choice<Action>(
+          { ui: { kind: "pickSession", session: "ses_desktop" } },
+          3,
+        ),
       );
     } else if (snap.composerVisible) {
+      if (
+        w.state.activeSession === "ses_desktop" &&
+        w.state.desktopMessageMachine === null
+      ) {
+        out.push(choice<Action>({ ui: { kind: "sendDesktopMessage" } }, 4));
+      }
+
       if (snap.taskLinkVisible) {
         out.push(choice<Action>({ ui: { kind: "openTask" } }, 2));
       }
@@ -1823,6 +1978,27 @@ export default test<Action, Ref, { ui: typeof ui }>({
       };
     } else if (pathname === "/api/tasks/capture" && call?.method === "POST") {
       w.state = { ...w.state, captureRequests: w.state.captureRequests + 1 };
+    } else if (
+      pathname === "/api/chat/messages" &&
+      call?.method === "POST" &&
+      w.state.activeSession === "ses_desktop"
+    ) {
+      const BodyStruct = Schema.Struct({
+        machine: Schema.optionalKey(Schema.String),
+        session: Schema.optionalKey(Schema.String),
+      });
+
+      const parsed = Schema.decodeUnknownOption(
+        Schema.Union([BodyStruct, Schema.fromJsonString(BodyStruct)]),
+      )(call.body);
+
+      w.state = {
+        ...w.state,
+        desktopMessageMachine: Option.match(parsed, {
+          onNone: () => "",
+          onSome: (value) => value.machine ?? "",
+        }),
+      };
     } else if (pathname === "/api/chat" && call?.method === "GET") {
       // The default chat answers as the coordinator's session
       const session =
@@ -2012,14 +2188,19 @@ export default test<Action, Ref, { ui: typeof ui }>({
     }
 
     // 0b2. Where a session runs shows beside its directory, as the machine's
-    // name capitalised ("Station"), in the rail block, the sheet and the
-    // task drawer's worker rows (from the session, as the task link has none)
+    // name capitalised ("Station" or "Desktop"), in the rail block, the sheet
+    // and the task drawer's worker rows
+    const expectedMachine =
+      w.state.activeSession === "ses_desktop" ? "Desktop" : "Station";
+
     if (snap.railSessionTitle !== null)
-      expect(snap.railMachine, "rail-shows-session-machine").toEqual("Station");
+      expect(snap.railMachine, "rail-shows-session-machine").toEqual(
+        expectedMachine,
+      );
 
     if (snap.detailsSheetOpen)
       expect(snap.detailsMachine, "sheet-shows-session-machine").toEqual(
-        "Station",
+        expectedMachine,
       );
 
     for (const sub of snap.workerSubs)
@@ -2092,13 +2273,58 @@ export default test<Action, Ref, { ui: typeof ui }>({
       );
     }
 
-    // 3. Sessions & subagents tree nests worker under coordinator
+    // 3. Sessions & subagents tree nests worker under coordinator, labels
+    // sessions from multiple machines, and shows offline machines
     if (snap.switcherOpen && snap.sessionTree.length > 0) {
       assert(
-        hasNestedChild(snap.sessionTree, "ses_coord", "ses_worker"),
+        hasNestedChild(
+          snap.sessionTree,
+          "station\0ses_coord",
+          "station\0ses_worker",
+        ),
         "worker-nested-under-coordinator",
         `ses_worker not nested under ses_coord: ${JSON.stringify(snap.sessionTree)}`,
       );
+
+      const stationNode = snap.sessionTree.find(
+        (node) => node.value === "station\0ses_coord",
+      );
+
+      const desktopNode = snap.sessionTree.find(
+        (node) => node.value === "desktop\0ses_desktop",
+      );
+
+      const offlineNode = snap.sessionTree.find(
+        (node) => node.value === "offline:laptop",
+      );
+
+      assert(
+        stationNode?.description?.includes("Station") === true,
+        "station-session-labelled-by-machine",
+        `Station session missing machine label: ${JSON.stringify(stationNode)}`,
+      );
+
+      if (desktopNode !== undefined) {
+        assert(
+          desktopNode.description?.includes("Desktop") === true,
+          "desktop-session-labelled-by-machine",
+          `Desktop session missing machine label: ${JSON.stringify(desktopNode)}`,
+        );
+      }
+
+      if (offlineNode !== undefined) {
+        expect(offlineNode.group, "offline-machine-group").toEqual("Offline");
+        expect(offlineNode.chip, "offline-machine-chip").toEqual("Offline");
+        expect(offlineNode.disabled, "offline-machine-disabled").toEqual(true);
+      }
+    }
+
+    // 3b. Sending a message in a Desktop session targets Desktop
+    if (w.state.desktopMessageMachine !== null) {
+      expect(
+        w.state.desktopMessageMachine,
+        "desktop-action-goes-to-desktop",
+      ).toEqual("desktop");
     }
 
     // 4. Unsent Inbox draft pick survives live InboxChange SSE refreshes

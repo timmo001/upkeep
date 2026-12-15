@@ -7,7 +7,11 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import type { Api } from "@upkeep/api";
-import { buildSessionTreeOptions } from "./session-tree.ts";
+import {
+  buildSessionTreeOptions,
+  decodeSessionOption,
+  encodeSessionOption,
+} from "./session-tree.ts";
 import { phArchive, phGauge, phWarningCircle } from "./icons.ts";
 
 const emptyContext: Api.SessionContext = {
@@ -89,15 +93,17 @@ describe("buildSessionTreeOptions", () => {
     );
 
     expect(options).toHaveLength(1);
-    expect(options[0]?.value).toBe("ses_coord");
+    expect(options[0]?.value).toBe(encodeSessionOption("station", "ses_coord"));
     expect(options[0]?.group).toBe("Coordinator");
 
     const worker = options[0]?.children?.[0];
 
-    expect(worker?.value).toBe("ses_worker");
-    expect(worker?.description).toBe("Worker · upkeep · 1m ago");
+    expect(worker?.value).toBe(encodeSessionOption("station", "ses_worker"));
+    expect(worker?.description).toBe("Station · Worker · upkeep · 1m ago");
     expect(worker?.description).not.toContain("upkeep-agent-worker");
     expect(worker?.keywords).toContain("worker");
+    expect(worker?.keywords).toContain("station");
+    expect(worker?.keywords).toContain("Station");
     expect(worker?.keywords).toContain("Coordinator epic");
     expect(worker?.chip).toBeUndefined();
     expect(worker?.chipBusy).toBe(true);
@@ -105,8 +111,75 @@ describe("buildSessionTreeOptions", () => {
 
     const subagent = worker?.children?.[0];
 
-    expect(subagent?.value).toBe("ses_sub");
-    expect(subagent?.description).toBe("explore · upkeep · 1m ago");
+    expect(subagent?.value).toBe(encodeSessionOption("station", "ses_sub"));
+    expect(subagent?.description).toBe("Station · explore · upkeep · 1m ago");
+  });
+
+  test("labels sessions from multiple machines, includes pane agents and lists offline machines", () => {
+    const options = buildSessionTreeOptions(
+      [
+        summary({
+          id: "ses_station",
+          machine: "station",
+          title: "Coordinator",
+          agent: "coordinator",
+          isCoordinator: true,
+          updatedAt: 3000,
+        }),
+        summary({
+          id: "ses_desktop",
+          machine: "desktop",
+          title: "Frontend work",
+          agent: "build",
+          project: "frontend",
+          updatedAt: 2000,
+        }),
+        summary({
+          id: "pane:w1:p2",
+          machine: "desktop",
+          kind: "claude",
+          pane: "w1:p2",
+          title: "Refactor auth",
+          agent: "Claude Code",
+          project: "upkeep",
+          updatedAt: 1000,
+        }),
+      ],
+      stubAgo,
+      [
+        { machine: "station", online: true, error: null },
+        { machine: "desktop", online: true, error: null },
+        {
+          machine: "laptop",
+          online: false,
+          error: "laptop is offline: its worker isn't connected to the server",
+        },
+      ],
+    );
+
+    expect(options).toHaveLength(4);
+    expect(options[0]?.description).toContain("Station");
+    expect(options[1]?.value).toBe(
+      encodeSessionOption("desktop", "ses_desktop"),
+    );
+    expect(options[1]?.description).toBe("Desktop · build · frontend · 1m ago");
+
+    const paneOpt = options[2];
+
+    expect(paneOpt?.value).toBe(encodeSessionOption("desktop", "pane:w1:p2"));
+    expect(paneOpt?.description).toBe(
+      "Desktop · Claude Code · upkeep · pane w1:p2",
+    );
+    expect(paneOpt?.keywords).toContain("claude");
+    expect(paneOpt?.keywords).toContain("w1:p2");
+
+    const offlineOpt = options[3];
+
+    expect(offlineOpt?.group).toBe("Offline");
+    expect(offlineOpt?.label).toBe("Laptop");
+    expect(offlineOpt?.chip).toBe("Offline");
+    expect(offlineOpt?.disabled).toBe(true);
+    expect(offlineOpt?.description).toContain("laptop is offline");
   });
 
   test("falls back to task title when a worker has no project and promotes orphaned workers to root", () => {
@@ -124,9 +197,13 @@ describe("buildSessionTreeOptions", () => {
     );
 
     expect(options).toHaveLength(1);
-    expect(options[0]?.value).toBe("ses_worker");
+    expect(options[0]?.value).toBe(
+      encodeSessionOption("station", "ses_worker"),
+    );
     expect(options[0]?.group).toBe("Sessions");
-    expect(options[0]?.description).toBe("Worker · Follow-up task · 1m ago");
+    expect(options[0]?.description).toBe(
+      "Station · Worker · Follow-up task · 1m ago",
+    );
   });
 
   const ids = ["s0", "s1", "s2", "s3", "s4"] as const;
@@ -279,12 +356,14 @@ describe("buildSessionTreeOptions", () => {
 
       // Every nested child matches its parentID ?? workerOf
       for (const entry of flat) {
-        const item = byId.get(entry.id);
+        const item = byId.get(decodeSessionOption(entry.id).id);
 
         expect(item).toBeDefined();
 
         if (entry.parent !== null && item !== undefined) {
-          expect(item.parentID ?? item.workerOf).toBe(entry.parent);
+          expect(item.parentID ?? item.workerOf).toBe(
+            decodeSessionOption(entry.parent).id,
+          );
         }
       }
 
@@ -292,7 +371,7 @@ describe("buildSessionTreeOptions", () => {
       let seenNonActiveCoord = false;
 
       for (const root of options) {
-        const item = byId.get(root.value);
+        const item = byId.get(decodeSessionOption(root.value).id);
 
         const activeCoord =
           item !== undefined && item.isCoordinator && !item.archived;

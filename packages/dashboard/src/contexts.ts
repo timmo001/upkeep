@@ -31,6 +31,13 @@ export interface ChatMetaSlice {
   readonly unavailable: string | null;
 }
 
+/** Merged sessions across every machine, with per-machine reachability and loading states. */
+export interface ChatSessionsSlice {
+  readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+  readonly machines: ReadonlyArray<Api.ChatMachineState>;
+  readonly loadingMachines: ReadonlyArray<string>;
+}
+
 /** Open and all coordinator tasks, provided once and shared by the rail and linker. */
 export interface TasksSlice {
   readonly open: ReadonlyArray<Domain.Task>;
@@ -60,6 +67,11 @@ export const chatMetaContext = createContext<ChatMetaSlice>(
 /** Active session's own metadata (context pressure, model, state, branch, cost, messages). */
 export const sessionMetaContext = createContext<Api.Chat["session"]>(
   Symbol("upkeep:session-meta"),
+);
+
+/** Merged multi-machine sessions list, offline machine states, and machines still loading. */
+export const chatSessionsContext = createContext<ChatSessionsSlice>(
+  Symbol("upkeep:chat-sessions"),
 );
 
 /** Open and complete coordinator task lists, or null while they first load. */
@@ -110,6 +122,12 @@ export const emptyMeta: ChatMetaSlice = {
   sessions: [],
   projects: [],
   unavailable: null,
+};
+
+export const emptyChatSessions: ChatSessionsSlice = {
+  sessions: [],
+  machines: [],
+  loadingMachines: [],
 };
 
 export const emptyTasks: TasksSlice = { open: [], all: [] };

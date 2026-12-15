@@ -1270,14 +1270,21 @@ service isn't running here, and comes back by itself once it is. Other
 machines' OpenCode is reached through their workers, as
 [OpenCode on every machine](#opencode-on-every-machine) says.
 
-By default the chat opens on the session `UPKEEP_COORDINATOR_SESSION` names, or
-else the most recently updated unarchived top-level `coordinator` session (with
-none, your first message starts one named `Coordinator`). The session switcher
-in the header opens a searchable tree of open sessions and their child subagents
-with the coordinator pinned first, project filter chips, and a toggle to include
+By default the chat opens on Station's coordinator session
+(`UPKEEP_COORDINATOR_SESSION` if set, or else the most recently updated
+unarchived top-level `coordinator` session; with none, your first message starts
+one named `Coordinator`). The session switcher in the header opens one
+searchable tree of every session across every machine, labelled by machine, with
+coordinators pinned first, project filter chips, and a toggle to include
 archived and former sessions so any past session can be read and continued.
-**New** starts a new self-contained project session or coordinator session with
-a standard title, and the rename button renames the active session.
+Each machine's sessions arrive as its worker answers, and a machine whose worker
+is offline appears under **Offline** without holding up the rest. Claude Code,
+Pi and Codex running in Herdr panes on any machine appear in the same list too,
+and can be read and typed into directly. Every action (chat, stop, compact,
+model switch, rename, archive and Bring to front) goes to the machine the active
+session lives on. **New** starts a new self-contained project session or
+coordinator session with a standard title, and the rename button renames the
+active session.
 
 When the side panel is open and tall enough, the open session sits at its
 foot: its title, state, model and variant, agent, project and branch, folder

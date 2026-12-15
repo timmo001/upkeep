@@ -86,7 +86,8 @@ const answerOneShot = (call: OpenCall, server: Domain.ChatSettings) => {
       projects: [],
     });
 
-  if (pathname === "/api/chat/sessions") return reply.json(200, []);
+  if (pathname === "/api/chat/sessions")
+    return reply.json(200, { sessions: [], machines: [] });
 
   if (pathname === "/api/chat/models") return reply.json(200, []);
 

@@ -10,6 +10,9 @@ export const maxCaptureLength = 12_000;
 /** Where the chat remembers its session, so a capture can pick it before the chat mounts. */
 export const chatSessionKey = "upkeep.chat.session";
 
+/** Where the chat remembers the active session's machine across reloads. */
+export const chatMachineKey = "upkeep.chat.machine";
+
 /** Fired on `window` when a capture started a session the chat should switch to. */
 export const captureLaunchedEvent = "upkeep-capture-launched";
 

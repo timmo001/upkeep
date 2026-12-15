@@ -38,15 +38,18 @@ import { repeat } from "lit/directives/repeat.js";
 import { always, AtomController, registry } from "./AtomController.ts";
 import {
   captureLaunchedEvent,
+  chatMachineKey as machineKey,
   chatSessionKey as sessionKey,
 } from "./capture.ts";
 import { chatSettings, followChatSettings } from "./chat-settings.ts";
 import { hostLinkTabs, linkSheetRequest, linkTabCount } from "./link-tabs.ts";
 import {
   chatLiveContext,
-  chatSettingsContext,
   chatMetaContext,
+  chatSessionsContext,
+  chatSettingsContext,
   chatStatusContext,
+  emptyChatSessions,
   emptyLinker,
   emptyMeta,
   emptyStatus,
@@ -99,10 +102,15 @@ import {
   phXCircle,
 } from "./icons.ts";
 import { firstMachine, hereOf, liveMachines } from "./machines.ts";
-import { buildSessionTreeOptions } from "./session-tree.ts";
+import {
+  buildSessionTreeOptions,
+  decodeSessionOption,
+  encodeSessionOption,
+} from "./session-tree.ts";
 import { attentionCounts, failuresWaiting } from "./summary.ts";
 import {
   ago,
+  capitalise,
   chosen,
   icon,
   readFileAsDataUrl,
@@ -123,6 +131,7 @@ import {
   chatSessions,
   chatSessionsKey,
   chatStatus,
+  chatTargetKey,
   chatTranscript,
   compactChat,
   createChatSession,
@@ -606,22 +615,27 @@ const memoBuildBlocks = (parts: ReadonlyArray<Api.ChatPart>) => {
 
 const sessionTreeCache = new WeakMap<
   ReadonlyArray<Api.ChatSessionSummary>,
-  ReadonlyArray<OptionItem>
+  {
+    readonly machines: ReadonlyArray<Api.ChatMachineState>;
+    readonly options: ReadonlyArray<OptionItem>;
+  }
 >();
 
-/** Memoised session tree options, rebuilt only when the session list reference changes. */
+/** Memoised session tree options, rebuilt only when sessions or machine states change. */
 const memoSessionTreeOptions = (
   sessions: ReadonlyArray<Api.ChatSessionSummary>,
+  machines: ReadonlyArray<Api.ChatMachineState>,
 ) => {
   const cached = sessionTreeCache.get(sessions);
 
-  if (cached !== undefined) return cached;
+  if (cached !== undefined && cached.machines === machines)
+    return cached.options;
 
-  const built = buildSessionTreeOptions(sessions, ago);
+  const options = buildSessionTreeOptions(sessions, ago, machines);
 
-  sessionTreeCache.set(sessions, built);
+  sessionTreeCache.set(sessions, { machines, options });
 
-  return built;
+  return options;
 };
 
 const modelOptionsCache = new WeakMap<
@@ -1414,6 +1428,29 @@ export class UpkeepChat extends LitElement {
           var(--gw-color-border-quiet);
       }
 
+      .session-loading {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--gw-space-1-5);
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+      }
+
+      .pane-output {
+        margin: 0;
+        padding: var(--gw-space-3);
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-panel);
+        background: var(--gw-color-surface-sunken, var(--gw-color-surface));
+        color: var(--gw-color-text-primary);
+        font-family: var(--gw-font-mono);
+        font-size: var(--gw-font-size-s);
+        line-height: 1.45;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        overflow-x: auto;
+      }
+
       .project-chips {
         display: flex;
         flex-wrap: wrap;
@@ -2198,8 +2235,34 @@ export class UpkeepChat extends LitElement {
     this.threadId = "";
   }
 
-  /** Selected OpenCode session ID, persisted in localStorage (empty = default Coordinator). */
+  /** Selected session ID, persisted in localStorage (empty = Station's main coordinator). */
   #sessionId = localStorage.getItem(sessionKey) ?? "";
+
+  /** Selected session's machine, persisted in localStorage (empty = Station). */
+  #sessionMachine = localStorage.getItem(machineKey) ?? "";
+
+  #targetKey() {
+    return chatTargetKey(this.#sessionId, this.#sessionMachine);
+  }
+
+  #knownMachines(): ReadonlyArray<string> {
+    const names = new Set<string>();
+    const activeMachine = this.#meta.value.session?.machine;
+
+    if (activeMachine !== undefined && activeMachine !== "")
+      names.add(activeMachine);
+
+    if (AsyncResult.isSuccess(this.#workers.value)) {
+      for (const each of this.#workers.value.value) names.add(each.worker);
+    }
+
+    if (names.size === 0) return [];
+
+    const hasStation = names.delete("station");
+    const rest = [...names].toSorted((a, b) => a.localeCompare(b));
+
+    return hasStation ? ["station", ...rest] : rest;
+  }
 
   /** Filters inside the session switcher popover. */
   #sessionProject = "";
@@ -2226,35 +2289,44 @@ export class UpkeepChat extends LitElement {
 
   readonly #transcript = new AtomController(
     this,
-    () => chatTranscript(this.#sessionId),
+    () => chatTranscript(this.#targetKey()),
     undefined,
     { digest: false },
   );
 
   readonly #meta = new AtomController(
     this,
-    () => chatMeta(this.#sessionId),
+    () => chatMeta(this.#targetKey()),
     undefined,
     { digest: false },
   );
 
   readonly #statusSlice = new AtomController(
     this,
-    () => chatStatus(this.#sessionId),
+    () => chatStatus(this.#targetKey()),
     undefined,
     { digest: false },
   );
 
-  readonly #filteredSessions = new AtomController(
+  readonly #allSessions = new AtomController(
     this,
     () =>
       chatSessions(
-        chatSessionsKey(this.#sessionProject, this.#showArchived, ""),
+        chatSessionsKey(
+          this.#sessionProject,
+          this.#showArchived,
+          "",
+          this.#knownMachines(),
+        ),
       ),
     always,
   );
 
-  readonly #models = new AtomController(this, () => chatModels, always);
+  readonly #models = new AtomController(
+    this,
+    () => chatModels(this.#activeSessionMachine() ?? ""),
+    always,
+  );
 
   readonly #issuesSheetReq = new AtomController(this, () => issuesSheetRequest);
 
@@ -2322,6 +2394,11 @@ export class UpkeepChat extends LitElement {
   readonly #sessionMetaProvider = new ContextProvider(this, {
     context: sessionMetaContext,
     initialValue: null,
+  });
+
+  readonly #sessionsProvider = new ContextProvider(this, {
+    context: chatSessionsContext,
+    initialValue: emptyChatSessions,
   });
 
   #sessionDetails: UpkeepSessionDetails | undefined;
@@ -2593,7 +2670,7 @@ export class UpkeepChat extends LitElement {
   readonly #resized = new ResizeObserver(() => this.#onLayoutResize());
 
   #syncLiveSubscription() {
-    const atom = chatLive(this.#sessionId);
+    const atom = chatLive(this.#targetKey());
 
     if (atom === this.#liveAtom) return;
 
@@ -2630,6 +2707,13 @@ export class UpkeepChat extends LitElement {
 
     if (this.#sessionMetaProvider.value !== metaSlice.session)
       this.#sessionMetaProvider.setValue(metaSlice.session);
+
+    const sessionsSlice = AsyncResult.isSuccess(this.#allSessions.value)
+      ? this.#allSessions.value.value
+      : emptyChatSessions;
+
+    if (this.#sessionsProvider.value !== sessionsSlice)
+      this.#sessionsProvider.setValue(sessionsSlice);
 
     const open = AsyncResult.isSuccess(this.#openTasks.value)
       ? this.#openTasks.value.value
@@ -3145,7 +3229,19 @@ export class UpkeepChat extends LitElement {
     if (Option.isSome(id)) {
       this.#taskSheet?.close();
       this.#railDrawer?.close();
-      this.#selectSession(id.value);
+
+      const fromAll = AsyncResult.isSuccess(this.#allSessions.value)
+        ? this.#allSessions.value.value.sessions.find(
+            (each) => each.id === id.value,
+          )?.machine
+        : undefined;
+
+      const fromTasks = AsyncResult.isSuccess(this.#taskSessions.value)
+        ? this.#taskSessions.value.value.find((each) => each.id === id.value)
+            ?.machine
+        : undefined;
+
+      this.#selectSession(id.value, fromAll ?? fromTasks ?? "");
     }
   };
 
@@ -3306,11 +3402,19 @@ export class UpkeepChat extends LitElement {
     }
   };
 
-  #selectSession(id: string) {
+  #selectSession(id: string, machine = "") {
     this.#sessionId = id;
+    this.#sessionMachine = id === "" ? "" : machine;
 
-    if (id === "") localStorage.removeItem(sessionKey);
-    else localStorage.setItem(sessionKey, id);
+    if (id === "") {
+      localStorage.removeItem(sessionKey);
+      localStorage.removeItem(machineKey);
+    } else {
+      localStorage.setItem(sessionKey, id);
+
+      if (machine === "") localStorage.removeItem(machineKey);
+      else localStorage.setItem(machineKey, machine);
+    }
 
     this.#pending = null;
     this.#pinned = true;
@@ -3334,9 +3438,22 @@ export class UpkeepChat extends LitElement {
     );
   }
 
+  #activeSessionMachine() {
+    return (
+      this.#meta.value.session?.machine ??
+      (this.#sessionMachine === "" ? undefined : this.#sessionMachine)
+    );
+  }
+
   #stop() {
     this.#stoppedAt = Date.now();
-    registry.set(stopChat, this.#activeSessionId());
+    const session = this.#activeSessionId();
+    const machine = this.#activeSessionMachine();
+
+    registry.set(stopChat, {
+      ...(session !== undefined && { session }),
+      ...(machine !== undefined && { machine }),
+    });
     this.requestUpdate();
   }
 
@@ -3363,16 +3480,20 @@ export class UpkeepChat extends LitElement {
     const delivery = working ? (overrideDelivery ?? this.#delivery) : undefined;
 
     const targetSession = this.#activeSessionId();
+    const targetMachine = this.#activeSessionMachine();
+    const isPane = this.#meta.value.session?.pane !== undefined;
 
-    this.#pending = {
-      text,
-      files: files.map((file) => ({
-        name: file.name,
-        mime: file.mime,
-        dataUrl: file.dataUrl,
-      })),
-      before,
-    };
+    this.#pending = isPane
+      ? null
+      : {
+          text,
+          files: files.map((file) => ({
+            name: file.name,
+            mime: file.mime,
+            dataUrl: file.dataUrl,
+          })),
+          before,
+        };
 
     this.#setDraft("");
     this.#files = [];
@@ -3385,14 +3506,16 @@ export class UpkeepChat extends LitElement {
 
     registry.set(sendChat, {
       ...(targetSession !== undefined && { session: targetSession }),
+      ...(targetMachine !== undefined && { machine: targetMachine }),
       text,
-      ...(files.length > 0 && {
-        files: files.map((file) => ({
-          uri: file.dataUrl,
-          name: file.name,
-        })),
-      }),
-      ...(delivery !== undefined && { delivery }),
+      ...(!isPane &&
+        files.length > 0 && {
+          files: files.map((file) => ({
+            uri: file.dataUrl,
+            name: file.name,
+          })),
+        }),
+      ...(!isPane && delivery !== undefined && { delivery }),
     });
 
     this.requestUpdate();
@@ -3521,7 +3644,10 @@ export class UpkeepChat extends LitElement {
       this.#awaitingNewSession = false;
       this.#newTitle = "";
       this.#newSessionPopover?.close();
-      this.#selectSession(this.#creatingSession.value.value.id);
+
+      const created = this.#creatingSession.value.value;
+
+      this.#selectSession(created.id, created.machine);
     }
 
     const result = this.#transcript.value;
@@ -3885,6 +4011,29 @@ export class UpkeepChat extends LitElement {
 
   #renderMessages(messages: ReadonlyArray<Api.ChatMessage>) {
     const linker = this.#linkerValue;
+    const session = this.#meta.value.session;
+
+    if (session?.pane !== undefined) {
+      const output = messages
+        .flatMap((each) =>
+          each.parts.flatMap((part) =>
+            part.kind === "text" ? [part.text] : [],
+          ),
+        )
+        .join("\n")
+        .trim();
+
+      return html`<div class="column" ${ref(this.#bindMessages)}>
+        ${
+          output === ""
+            ? html`<p class="welcome-sub">
+                No terminal output yet from ${session.agent ?? "this pane"} on
+                ${capitalise(session.machine)}.
+              </p>`
+            : html`<pre class="pane-output">${output}</pre>`
+        }
+      </div>`;
+    }
 
     const isEmpty =
       messages.length === 0 &&
@@ -4049,10 +4198,14 @@ export class UpkeepChat extends LitElement {
                     : model.variants[0];
 
               const targetSession = this.#activeSessionId();
+              const targetMachine = this.#activeSessionMachine();
 
               registry.set(setChatModel, {
                 ...(targetSession !== undefined && {
                   session: targetSession,
+                }),
+                ...(targetMachine !== undefined && {
+                  machine: targetMachine,
                 }),
                 model: {
                   providerID: model.providerID,
@@ -4088,10 +4241,14 @@ export class UpkeepChat extends LitElement {
                       return;
 
                     const targetSession = this.#activeSessionId();
+                    const targetMachine = this.#activeSessionMachine();
 
                     registry.set(setChatModel, {
                       ...(targetSession !== undefined && {
                         session: targetSession,
+                      }),
+                      ...(targetMachine !== undefined && {
+                        machine: targetMachine,
                       }),
                       model: {
                         providerID: active.providerID,
@@ -4209,9 +4366,11 @@ export class UpkeepChat extends LitElement {
         rows="1"
         aria-label="Message the agent"
         placeholder=${
-          statusState.working
-            ? "Steer or queue a follow-up…"
-            : "Message the agent…"
+          meta.session?.pane !== undefined
+            ? `Type into ${meta.session.agent ?? "pane"} on ${capitalise(meta.session.machine)}…`
+            : statusState.working
+              ? "Steer or queue a follow-up…"
+              : "Message the agent…"
         }
         ?disabled=${unavailable}
         .value=${live(this.#draft)}
@@ -4253,55 +4412,68 @@ export class UpkeepChat extends LitElement {
       />
       <div class="composer-toolbar">
         <div class="toolbar-left">
-          <gw-button
-            size="small"
-            appearance="plain"
-            variant="neutral"
-            labels="hide"
-            label="Attach files"
-            icon=${phPaperclip}
-            ?disabled=${unavailable}
-            title="Attach images, PDFs or code files (up to 20 MB)"
-            @click=${() => this.#fileInput?.click()}
-            >Attach</gw-button
-          >
-          <button
-            type="button"
-            class="model-btn"
-            ?disabled=${unavailable}
-            title="Switch model or reasoning variant"
-            @click=${(event: Event) =>
-              this.#openListPopover(
-                this.#modelPopover,
-                event.currentTarget,
-                () => this.#modelList,
-              )}
-          >
-            <span class="model-label">${this.#activeModelLabel()}</span>
-            ${icon(phCaretDown)}
-          </button>
           ${
-            hasSession
-              ? html`<gw-button
-                  size="small"
-                  appearance="plain"
-                  variant="neutral"
-                  labels="hide"
-                  label="Compact session"
-                  icon=${phArrowsInLineVertical}
-                  ?loading=${compacting}
-                  ?disabled=${unavailable}
-                  title="Summarise earlier history to free context"
-                  @click=${() =>
-                    registry.set(compactChat, this.#activeSessionId())}
-                  >Compact</gw-button
-                >`
-              : nothing
+            meta.session?.pane !== undefined
+              ? nothing
+              : html`<gw-button
+                    size="small"
+                    appearance="plain"
+                    variant="neutral"
+                    labels="hide"
+                    label="Attach files"
+                    icon=${phPaperclip}
+                    ?disabled=${unavailable}
+                    title="Attach images, PDFs or code files (up to 20 MB)"
+                    @click=${() => this.#fileInput?.click()}
+                    >Attach</gw-button
+                  >
+                  <button
+                    type="button"
+                    class="model-btn"
+                    ?disabled=${unavailable}
+                    title="Switch model or reasoning variant"
+                    @click=${(event: Event) =>
+                      this.#openListPopover(
+                        this.#modelPopover,
+                        event.currentTarget,
+                        () => this.#modelList,
+                      )}
+                  >
+                    <span class="model-label">${this.#activeModelLabel()}</span>
+                    ${icon(phCaretDown)}
+                  </button>
+                  ${
+                    hasSession
+                      ? html`<gw-button
+                          size="small"
+                          appearance="plain"
+                          variant="neutral"
+                          labels="hide"
+                          label="Compact session"
+                          icon=${phArrowsInLineVertical}
+                          ?loading=${compacting}
+                          ?disabled=${unavailable}
+                          title="Summarise earlier history to free context"
+                          @click=${() => {
+                            const session = this.#activeSessionId();
+                            const machine = this.#activeSessionMachine();
+
+                            registry.set(compactChat, {
+                              ...(session !== undefined && { session }),
+                              ...(machine !== undefined && { machine }),
+                            });
+                          }}
+                          >Compact</gw-button
+                        >`
+                      : nothing
+                  }`
           }
         </div>
         <div class="toolbar-right">
           ${
-            statusState.working && hasContent
+            meta.session?.pane === undefined &&
+            statusState.working &&
+            hasContent
               ? html`<gw-button
                     size="xs"
                     appearance="outlined"
@@ -4376,6 +4548,8 @@ export class UpkeepChat extends LitElement {
     session: NonNullable<Api.Chat["session"]>,
     detailsInRail: boolean,
   ): ReadonlyArray<MenuItem> {
+    const isPane = session.pane !== undefined;
+
     return [
       ...(detailsInRail
         ? []
@@ -4387,19 +4561,23 @@ export class UpkeepChat extends LitElement {
               icon: phCpu,
             },
           ]),
-      {
-        value: "rename",
-        label: "Rename session",
-        description: "Change this session's display title",
-        icon: phPencilSimple,
-      },
+      ...(isPane
+        ? []
+        : [
+            {
+              value: "rename",
+              label: "Rename session",
+              description: "Change this session's display title",
+              icon: phPencilSimple,
+            },
+          ]),
       {
         value: "open",
         label: "Bring to front",
         description: "Bring this session to the front in Herdr",
         icon: phTerminalWindow,
       },
-      ...(session.archived
+      ...(isPane || session.archived
         ? []
         : [
             {
@@ -4413,29 +4591,42 @@ export class UpkeepChat extends LitElement {
     ];
   }
 
-  #archiveSession(id: string) {
-    registry.set(archiveChatSession, id);
+  #archiveSession(id: string, machine?: string) {
+    registry.set(archiveChatSession, {
+      id,
+      ...(machine !== undefined && machine !== "" && { machine }),
+    });
 
     if (id === this.#sessionId) {
       this.#sessionId = "";
+      this.#sessionMachine = "";
       localStorage.removeItem(sessionKey);
+      localStorage.removeItem(machineKey);
     }
   }
 
   #renderSessionsPopover() {
     const meta = this.#meta.value;
     const session = meta.session;
-    const activeId = session?.id ?? "";
+
+    const activeValue =
+      session !== null ? encodeSessionOption(session.machine, session.id) : "";
+
     const projects = meta.projects;
 
-    const hasFilters = this.#sessionProject !== "" || this.#showArchived;
+    const merged = AsyncResult.isSuccess(this.#allSessions.value)
+      ? this.#allSessions.value.value
+      : null;
 
     const list =
-      hasFilters && AsyncResult.isSuccess(this.#filteredSessions.value)
-        ? this.#filteredSessions.value.value
+      merged !== null &&
+      (merged.sessions.length > 0 || merged.machines.length > 0)
+        ? merged.sessions
         : meta.sessions;
 
-    const options = memoSessionTreeOptions(list);
+    const machines = merged?.machines ?? [];
+    const loadingMachines = merged?.loadingMachines ?? [];
+    const options = memoSessionTreeOptions(list, machines);
 
     return html`<gw-popover
       class="wide-popover"
@@ -4451,19 +4642,34 @@ export class UpkeepChat extends LitElement {
           label="Sessions and subagents"
           placeholder="Search sessions & subagents…"
           no-match-label="No matching sessions"
-          .value=${activeId}
+          .value=${activeValue}
           .options=${options}
           ${ref((element) => {
             this.#sessionsList =
               element instanceof GwOptionList ? element : undefined;
           })}
           @pick=${(event: Event) => {
-            const id = chosen(event);
+            const picked = chosen(event);
 
-            if (id !== "") this.#selectSession(id);
+            if (picked === "" || picked.startsWith("offline:")) return;
+
+            const { machine, id } = decodeSessionOption(picked);
+
+            if (id !== "") this.#selectSession(id, machine);
           }}
         >
           <div slot="filters" class="session-filters">
+            ${
+              loadingMachines.length === 0
+                ? nothing
+                : html`<div class="session-loading" role="status">
+                    <gw-spinner size="xs"></gw-spinner>
+                    <span
+                      >Loading
+                      ${loadingMachines.map(capitalise).join(", ")}…</span
+                    >
+                  </div>`
+            }
             ${
               projects.length === 0
                 ? nothing
@@ -4523,7 +4729,7 @@ export class UpkeepChat extends LitElement {
         </gw-option-list>
       </div>
       ${
-        session !== null && !session.archived
+        session !== null && session.pane === undefined && !session.archived
           ? html`<gw-button
               slot="actions"
               size="small"
@@ -4531,7 +4737,7 @@ export class UpkeepChat extends LitElement {
               variant="neutral"
               icon=${phArchive}
               @click=${() => {
-                this.#archiveSession(session.id);
+                this.#archiveSession(session.id, session.machine);
                 this.#sessionsPopover?.close();
               }}
               >Archive current</gw-button
@@ -4565,7 +4771,7 @@ export class UpkeepChat extends LitElement {
           @keydown=${(event: KeyboardEvent) => {
             if (event.key === "Enter" && session !== null) {
               event.preventDefault();
-              this.#submitRename(session.id);
+              this.#submitRename(session.id, session.machine);
             }
           }}
         ></gw-input>
@@ -4586,19 +4792,23 @@ export class UpkeepChat extends LitElement {
         ?loading=${AsyncResult.isWaiting(this.#renamingSession.value)}
         ?disabled=${session === null || this.#renameDraft.trim() === ""}
         @click=${() => {
-          if (session !== null) this.#submitRename(session.id);
+          if (session !== null) this.#submitRename(session.id, session.machine);
         }}
         >Save</gw-button
       >
     </gw-popover>`;
   }
 
-  #submitRename(id: string) {
+  #submitRename(id: string, machine?: string) {
     const title = this.#renameDraft.trim();
 
     if (title === "") return;
 
-    registry.set(renameChatSession, { id, title });
+    registry.set(renameChatSession, {
+      id,
+      title,
+      ...(machine !== undefined && machine !== "" && { machine }),
+    });
     this.#renamePopover?.close();
   }
 
@@ -4781,10 +4991,15 @@ export class UpkeepChat extends LitElement {
   #listedSession() {
     if (this.#sessionId === "") return undefined;
 
-    const listed = this.#filteredSessions.value;
+    const listed = this.#allSessions.value;
 
     return AsyncResult.isSuccess(listed)
-      ? listed.value.find((each) => each.id === this.#sessionId)
+      ? listed.value.sessions.find(
+          (each) =>
+            each.id === this.#sessionId &&
+            (this.#sessionMachine === "" ||
+              each.machine === this.#sessionMachine),
+        )
       : undefined;
   }
 
@@ -4845,6 +5060,16 @@ export class UpkeepChat extends LitElement {
                           session?.title ?? listed?.title ?? "Coordinator"
                         }</span
                       >`
+                }
+                ${
+                  (session ?? listed) != null
+                    ? html`<gw-chip
+                        class="session-machine-chip"
+                        size="xs"
+                        tone="neutral"
+                        >${capitalise((session ?? listed)?.machine ?? "")}</gw-chip
+                      >`
+                    : nothing
                 }
                 ${
                   (session ?? listed)?.project != null
@@ -5020,13 +5245,18 @@ export class UpkeepChat extends LitElement {
                           if (worker !== undefined) {
                             registry.set(openSession(`chat:${session.id}`), {
                               worker,
-                              session: session.id,
-                              directory: session.directory ?? "",
-                              title: session.title,
+                              ...(session.pane !== undefined
+                                ? { pane: session.pane }
+                                : {
+                                    session: session.id,
+                                    directory: session.directory ?? "",
+                                    title: session.title,
+                                  }),
+                              machine: session.machine,
                             });
                           }
                         } else if (action === "archive") {
-                          this.#archiveSession(session.id);
+                          this.#archiveSession(session.id, session.machine);
                         }
                       }}
                     ></gw-menu-button>`

@@ -782,20 +782,39 @@ export interface ChatView {
 type ChatLoadError =
   Api.Unauthorized | HttpClientError.HttpClientError | Schema.SchemaError;
 
+/** Encode a `(session, machine)` pair as the `Atom.family` key for chat atoms. */
+export const chatTargetKey = (session: string, machine = "") =>
+  machine === "" ? session : `${machine}\0${session}`;
+
+/** Decode a chat target key back into `{ session, machine }`. */
+export const parseChatTarget = (
+  key: string,
+): { readonly session: string; readonly machine: string } => {
+  const split = key.indexOf("\0");
+
+  return split === -1
+    ? { machine: "", session: key }
+    : { machine: key.slice(0, split), session: key.slice(split + 1) };
+};
+
 /** Client-side per-session cache so switching sessions shows the cached view at once. */
 const chatCache = new Map<string, ChatView>();
 
-const saveChatCache = (sessionId: string, view: ChatView) => {
-  chatCache.set(sessionId, view);
+const saveChatCache = (targetKey: string, view: ChatView) => {
+  chatCache.set(targetKey, view);
 
-  const resolved = view.chat?.session?.id;
+  const resolved = view.chat?.session;
 
-  if (resolved !== undefined && resolved !== sessionId)
-    chatCache.set(resolved, view);
+  if (resolved !== null && resolved !== undefined) {
+    const resolvedKey = chatTargetKey(resolved.id, resolved.machine);
+
+    if (resolvedKey !== targetKey) chatCache.set(resolvedKey, view);
+  }
 };
 
 interface LocalUserMessage {
   readonly session?: string;
+  readonly machine?: string;
   readonly text: string;
   readonly files: ReadonlyArray<Api.ChatAttachment>;
   readonly at: number;
@@ -841,13 +860,20 @@ const withChatMessages = (
  * - Full reloads run only on initial load, reconnect or explicit mutations,
  *   coalesced and merged to preserve object identity for unchanged turns.
  */
-const chatLoaded = Atom.family((sessionId: string) =>
+const chatLoaded = Atom.family((targetKey: string) =>
   UpkeepApi.runtime.atom(
     Stream.unwrap(
       UpkeepApi.use((client) =>
         Effect.gen(function* () {
           const reactivity = yield* Reactivity.Reactivity;
-          const query = sessionId === "" ? {} : { session: sessionId };
+
+          const { session: sessionId, machine: targetMachine } =
+            parseChatTarget(targetKey);
+
+          const query = {
+            ...(sessionId !== "" && { session: sessionId }),
+            ...(targetMachine !== "" && { machine: targetMachine }),
+          };
 
           const load = (before: ChatView | null) =>
             client.chat.get({ query }).pipe(
@@ -881,7 +907,7 @@ const chatLoaded = Atom.family((sessionId: string) =>
 
           // Connected before the first read, so nothing said between is missed
           const events = yield* client.chat.events({ query });
-          const cached = chatCache.get(sessionId) ?? null;
+          const cached = chatCache.get(targetKey) ?? null;
 
           return Stream.callback<ChatView, ChatLoadError>((queue) =>
             Effect.gen(function* () {
@@ -898,7 +924,7 @@ const chatLoaded = Atom.family((sessionId: string) =>
 
               const emit = (next: ChatView) => {
                 view = next;
-                saveChatCache(sessionId, next);
+                saveChatCache(targetKey, next);
                 Queue.offerUnsafe(queue, next);
               };
 
@@ -1183,11 +1209,21 @@ const chatLoaded = Atom.family((sessionId: string) =>
               // Optimistic local append when this tab sends a message
               const onLocalSent = (sent: LocalUserMessage) => {
                 const target = view.chat?.session?.id ?? sessionId;
+                const machine = view.chat?.session?.machine ?? targetMachine;
+
+                if (target.startsWith("pane:")) return;
 
                 if (
                   sent.session !== undefined &&
                   target !== "" &&
                   sent.session !== target
+                )
+                  return;
+
+                if (
+                  sent.machine !== undefined &&
+                  machine !== "" &&
+                  sent.machine !== machine
                 )
                   return;
 
@@ -1391,32 +1427,293 @@ export const chatSessionMeta = Atom.family((sessionId: string) =>
   Atom.map(chatMeta(sessionId), (slice) => slice.session),
 );
 
-/** Available chat models and their variants from OpenCode's service. */
-export const chatModels = UpkeepApi.query("chat", "models", { query: {} });
+/** Available chat models and their variants from a machine's OpenCode service. */
+export const chatModels = Atom.family((machine: string) =>
+  UpkeepApi.query("chat", "models", {
+    query: machine === "" ? {} : { machine },
+  }),
+);
+
+/** Merged sessions across every machine, with per-machine reachability and loading states. */
+export interface ChatSessionsView {
+  readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+  readonly machines: ReadonlyArray<Api.ChatMachineState>;
+  readonly loadingMachines: ReadonlyArray<string>;
+}
+
+/** Client-side per-machine cache keyed by `filterKey\0machine`, so switching views never reloads everything. */
+const sessionsMachineCache = new Map<
+  string,
+  {
+    readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+    readonly state: Api.ChatMachineState;
+  }
+>();
+
+const mergeMachineSessions = (
+  orderedMachines: ReadonlyArray<string>,
+  byMachine: ReadonlyMap<
+    string,
+    {
+      readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+      readonly state: Api.ChatMachineState;
+    }
+  >,
+  loading: ReadonlySet<string>,
+): ChatSessionsView => {
+  const names =
+    orderedMachines.length > 0 ? orderedMachines : [...byMachine.keys()];
+
+  const sessions = names
+    .flatMap((name) => byMachine.get(name)?.sessions ?? [])
+    .toSorted(
+      (a, b) =>
+        Number(b.isCoordinator && !b.archived) -
+          Number(a.isCoordinator && !a.archived) || b.updatedAt - a.updatedAt,
+    );
+
+  const machines = names.flatMap((name) => {
+    const entry = byMachine.get(name);
+
+    return entry === undefined ? [] : [entry.state];
+  });
+
+  const loadingMachines = names.filter((name) => loading.has(name));
+
+  return { sessions, machines, loadingMachines };
+};
 
 /**
- * Top-level OpenCode sessions filtered by project ID, search text, and
- * whether archived/former sessions are included, keyed as
- * `project\narchived\nsearch`.
+ * Merged sessions across every machine, filtered by project ID, search text,
+ * and whether archived/former sessions are included, keyed as
+ * `project\narchived\nsearch\nmachines`.
+ *
+ * When the known machines list is provided, each machine is fetched
+ * concurrently through `GET /api/chat/sessions?machine=<name>` and merged
+ * incrementally as its response arrives, so a slow or offline machine never
+ * holds up Station's sessions. Cached per machine and invalidated by `chat`
+ * and `workers` events, never polling.
  */
 export const chatSessions = Atom.family((key: string) => {
-  const [project = "", archived = "", search = ""] = key.split("\n");
+  const [project = "", archived = "", search = "", machinesCsv = ""] =
+    key.split("\n");
 
-  return UpkeepApi.query("chat", "sessions", {
-    query: {
-      ...(project !== "" && { project }),
-      ...(archived === "true" && { archived: "true" as const }),
-      ...(search !== "" && { search }),
-    },
-    reactivityKeys: chatKey,
-  });
+  const filterKey = `${project}\n${archived}\n${search}`;
+
+  const knownMachines =
+    machinesCsv === ""
+      ? []
+      : machinesCsv.split(",").filter((each) => each !== "");
+
+  const baseQuery = {
+    ...(project !== "" && { project }),
+    ...(archived === "true" && { archived: "true" as const }),
+    ...(search !== "" && { search }),
+  };
+
+  return UpkeepApi.runtime.atom(
+    Stream.unwrap(
+      UpkeepApi.use((client) =>
+        Effect.gen(function* () {
+          const reactivity = yield* Reactivity.Reactivity;
+
+          return Stream.callback<ChatSessionsView, ChatLoadError>((queue) =>
+            Effect.gen(function* () {
+              const byMachine = new Map<
+                string,
+                {
+                  readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+                  readonly state: Api.ChatMachineState;
+                }
+              >();
+
+              for (const name of knownMachines) {
+                const cached = sessionsMachineCache.get(
+                  `${filterKey}\0${name}`,
+                );
+
+                if (cached !== undefined) byMachine.set(name, cached);
+              }
+
+              const loading = new Set<string>();
+              let generation = 0;
+
+              const emit = () => {
+                Queue.offerUnsafe(
+                  queue,
+                  mergeMachineSessions(knownMachines, byMachine, loading),
+                );
+              };
+
+              const refresh = Effect.gen(function* () {
+                generation += 1;
+                const currentGen = generation;
+
+                if (knownMachines.length === 0) {
+                  const response = yield* client.chat
+                    .sessions({ query: baseQuery })
+                    .pipe(
+                      Effect.catchTag("ChatUnavailable", () =>
+                        Effect.succeed<Api.ChatSessionsResponse>({
+                          sessions: [],
+                          machines: [],
+                        }),
+                      ),
+                    );
+
+                  if (currentGen !== generation) return;
+
+                  byMachine.clear();
+
+                  for (const state of response.machines) {
+                    const entry = {
+                      sessions: response.sessions.filter(
+                        (s) => s.machine === state.machine,
+                      ),
+                      state,
+                    };
+
+                    byMachine.set(state.machine, entry);
+                    sessionsMachineCache.set(
+                      `${filterKey}\0${state.machine}`,
+                      entry,
+                    );
+                  }
+
+                  emit();
+
+                  return;
+                }
+
+                for (const name of knownMachines) {
+                  if (!byMachine.has(name)) loading.add(name);
+                }
+
+                emit();
+
+                yield* Effect.forEach(
+                  knownMachines,
+                  (name) =>
+                    client.chat
+                      .sessions({ query: { ...baseQuery, machine: name } })
+                      .pipe(
+                        Effect.catchTag("ChatUnavailable", (error) =>
+                          Effect.succeed<Api.ChatSessionsResponse>({
+                            sessions: [],
+                            machines: [
+                              {
+                                machine: name,
+                                online: false,
+                                error: error.message,
+                              },
+                            ],
+                          }),
+                        ),
+                        Effect.tap((response) =>
+                          Effect.sync(() => {
+                            if (currentGen !== generation) return;
+
+                            const state = response.machines[0] ?? {
+                              machine: name,
+                              online: true,
+                              error: null,
+                            };
+
+                            const entry = {
+                              sessions: response.sessions,
+                              state,
+                            };
+
+                            byMachine.set(name, entry);
+                            sessionsMachineCache.set(
+                              `${filterKey}\0${name}`,
+                              entry,
+                            );
+                            loading.delete(name);
+                            emit();
+                          }),
+                        ),
+                      ),
+                  { concurrency: "unbounded", discard: true },
+                );
+              }).pipe(
+                Effect.catchTags({
+                  HttpClientError: () =>
+                    Effect.sync(() => {
+                      loading.clear();
+                      emit();
+                    }),
+                  SchemaError: () =>
+                    Effect.sync(() => {
+                      loading.clear();
+                      emit();
+                    }),
+                  Unauthorized: (error) => Queue.fail(queue, error),
+                }),
+              );
+
+              let refreshing = false;
+              let pendingRefresh = false;
+
+              const triggerRefresh = () => {
+                if (refreshing) {
+                  pendingRefresh = true;
+
+                  return;
+                }
+
+                refreshing = true;
+
+                void Effect.runPromise(
+                  refresh.pipe(
+                    Effect.ensuring(
+                      Effect.sync(() => {
+                        refreshing = false;
+
+                        if (pendingRefresh) {
+                          pendingRefresh = false;
+                          triggerRefresh();
+                        }
+                      }),
+                    ),
+                  ),
+                );
+              };
+
+              const cancelChat = reactivity.registerUnsafe(
+                chatKey,
+                triggerRefresh,
+              );
+
+              const cancelWorkers = reactivity.registerUnsafe(
+                workersKey,
+                triggerRefresh,
+              );
+
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => {
+                  generation += 1;
+                  cancelChat();
+                  cancelWorkers();
+                }),
+              );
+
+              triggerRefresh();
+            }),
+          );
+        }),
+      ),
+    ),
+  );
 });
 
 export const chatSessionsKey = (
   project: string,
   includeArchived: boolean,
   search: string,
-) => `${project}\n${includeArchived ? "true" : ""}\n${search}`;
+  machines: ReadonlyArray<string> = [],
+) =>
+  `${project}\n${includeArchived ? "true" : ""}\n${search}\n${machines.join(",")}`;
 
 /** Start a new self-contained project session or coordinator session. */
 export const createChatSession = UpkeepApi.runtime.fn(
@@ -1427,80 +1724,116 @@ export const createChatSession = UpkeepApi.runtime.fn(
     ),
 );
 
-/** Rename an OpenCode session. */
+/** Rename an OpenCode session on its machine. */
 export const renameChatSession = UpkeepApi.runtime.fn(
-  ({ id, title }: { readonly id: string; readonly title: string }) =>
+  ({
+    id,
+    title,
+    machine,
+  }: {
+    readonly id: string;
+    readonly title: string;
+    readonly machine?: string;
+  }) =>
     UpkeepApi.use((client) =>
       client.chat.renameSession({
         params: { id },
-        query: {},
+        query: machine !== undefined && machine !== "" ? { machine } : {},
         payload: { title },
       }),
     ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(chatKey))),
 );
 
-/** Archive an OpenCode session. */
-export const archiveChatSession = UpkeepApi.runtime.fn((id: string) =>
-  UpkeepApi.use((client) =>
-    client.chat.archiveSession({ params: { id }, query: {} }),
-  ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(chatKey))),
+/** Archive an OpenCode session on its machine. */
+export const archiveChatSession = UpkeepApi.runtime.fn(
+  ({ id, machine }: { readonly id: string; readonly machine?: string }) =>
+    UpkeepApi.use((client) =>
+      client.chat.archiveSession({
+        params: { id },
+        query: machine !== undefined && machine !== "" ? { machine } : {},
+      }),
+    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(chatKey))),
 );
 
-/** Send a message (with optional session, files and delivery). */
+/** Send a message (with optional session, machine, files and delivery). */
 export const sendChat = UpkeepApi.runtime.fn((payload: Api.ChatSendInput) =>
   UpkeepApi.use((client) => client.chat.send({ payload })).pipe(
     asDefects,
     Effect.tap(() =>
-      Effect.sync(() => {
-        const files: ReadonlyArray<Api.ChatAttachment> = (
-          payload.files ?? []
-        ).map((file) => {
-          const mime =
-            /^data:([^;,]+)/.exec(file.uri)?.[1] ?? "application/octet-stream";
+      payload.session?.startsWith("pane:") === true
+        ? Reactivity.invalidate(chatKey)
+        : Effect.sync(() => {
+            const files: ReadonlyArray<Api.ChatAttachment> = (
+              payload.files ?? []
+            ).map((file) => {
+              const mime =
+                /^data:([^;,]+)/.exec(file.uri)?.[1] ??
+                "application/octet-stream";
 
-          return {
-            mime,
-            ...(file.name !== undefined && { name: file.name }),
-            ...(file.uri.startsWith("data:") && { dataUrl: file.uri }),
-          };
-        });
+              return {
+                mime,
+                ...(file.name !== undefined && { name: file.name }),
+                ...(file.uri.startsWith("data:") && { dataUrl: file.uri }),
+              };
+            });
 
-        notifyLocalSent({
-          ...(payload.session !== undefined && { session: payload.session }),
-          text: payload.text,
-          files,
-          at: Date.now(),
-        });
-      }),
+            notifyLocalSent({
+              ...(payload.session !== undefined && {
+                session: payload.session,
+              }),
+              ...(payload.machine !== undefined && {
+                machine: payload.machine,
+              }),
+              text: payload.text,
+              files,
+              at: Date.now(),
+            });
+          }),
     ),
   ),
 );
 
-/** Switch the model and optional variant used by a session. */
+/** Switch the model and optional variant used by a session on its machine. */
 export const setChatModel = UpkeepApi.runtime.fn(
-  (payload: { readonly session?: string; readonly model: Api.ChatModelRef }) =>
+  (payload: {
+    readonly machine?: string;
+    readonly session?: string;
+    readonly model: Api.ChatModelRef;
+  }) =>
     UpkeepApi.use((client) => client.chat.setModel({ payload })).pipe(
       asDefects,
       Effect.ensuring(Reactivity.invalidate(chatKey)),
     ),
 );
 
-/** Queue a compaction summary of a session's history. */
-export const compactChat = UpkeepApi.runtime.fn((session?: string) =>
-  UpkeepApi.use((client) =>
-    client.chat.compact({
-      payload: session === undefined ? {} : { session },
-    }),
-  ).pipe(asDefects),
+/** Queue a compaction summary of a session's history on its machine. */
+export const compactChat = UpkeepApi.runtime.fn(
+  (payload: { readonly machine?: string; readonly session?: string }) =>
+    UpkeepApi.use((client) =>
+      client.chat.compact({
+        payload: {
+          ...(payload.machine !== undefined &&
+            payload.machine !== "" && { machine: payload.machine }),
+          ...(payload.session !== undefined &&
+            payload.session !== "" && { session: payload.session }),
+        },
+      }),
+    ).pipe(asDefects),
 );
 
-/** Stop what the agent is doing in a session. */
-export const stopChat = UpkeepApi.runtime.fn((session?: string) =>
-  UpkeepApi.use((client) =>
-    client.chat.stop({
-      payload: session === undefined ? {} : { session },
-    }),
-  ).pipe(asDefects),
+/** Stop what the agent is doing in a session on its machine. */
+export const stopChat = UpkeepApi.runtime.fn(
+  (payload: { readonly machine?: string; readonly session?: string }) =>
+    UpkeepApi.use((client) =>
+      client.chat.stop({
+        payload: {
+          ...(payload.machine !== undefined &&
+            payload.machine !== "" && { machine: payload.machine }),
+          ...(payload.session !== undefined &&
+            payload.session !== "" && { session: payload.session }),
+        },
+      }),
+    ).pipe(asDefects),
 );
 
 /** Open GitHub issues across tracked repositories, or narrowed to one repository. */
