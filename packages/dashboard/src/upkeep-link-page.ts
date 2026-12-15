@@ -1,6 +1,7 @@
 /**
  * `upkeep-link-page`: the page behind one link tab. A pull request or issue
- * Upkeep already reads shows its own view, since GitHub forbids framing. Any
+ * Upkeep already reads shows its own view, since GitHub forbids framing, and
+ * so does a link to an Inbox thread, whichever machine's Inbox it names. Any
  * other page is asked of the server, which can read the headers the browser
  * can't: one that allows framing loads in the tab, and one that forbids it
  * says so instead of showing an empty frame.
@@ -8,10 +9,12 @@
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { AsyncResult } from "effect/reactivity";
+import { Domain } from "@upkeep/api";
 import { css, html, LitElement } from "lit";
 import { AtomController } from "./AtomController.ts";
 import { attention, linkFraming } from "./upkeep.ts";
 import "./upkeep-attention-item.ts";
+import "./upkeep-inbox-thread.ts";
 
 export class UpkeepLinkPage extends LitElement {
   static override properties = {
@@ -63,6 +66,14 @@ export class UpkeepLinkPage extends LitElement {
   readonly #framing = new AtomController(this, () => linkFraming(this.url));
 
   override render() {
+    const threadId = Domain.inboxThreadIdOf(this.url);
+
+    if (threadId !== null) {
+      return html`<div class="scroll">
+        <upkeep-inbox-thread .threadId=${threadId}></upkeep-inbox-thread>
+      </div>`;
+    }
+
     const page = this.#attention.value;
 
     if (

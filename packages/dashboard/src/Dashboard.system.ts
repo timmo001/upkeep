@@ -57,7 +57,7 @@ type UiAction =
   | { kind: "pickSession"; session: "ses_coord" | "ses_worker" }
   | { kind: "openInboxThread" }
   | { kind: "pickInboxChoice"; label: "Local" | "Server" }
-  | { kind: "openLink"; id: "link-issue" | "link-pr" }
+  | { kind: "openLink"; id: "link-issue" | "link-pr" | "link-inbox" }
   | { kind: "closeLinkTab"; label: string }
   | { kind: "toggleToolGroup" }
   | { kind: "toggleToolRow" }
@@ -112,6 +112,7 @@ const SnapSchema = Schema.Struct({
   inboxSheetOpen: Schema.Boolean,
   inboxCheckedChoice: Schema.NullOr(Schema.String),
   linkTabs: Schema.Array(Schema.String),
+  linkThreadText: Schema.NullOr(Schema.String),
   toolGroupPresent: Schema.Boolean,
   toolGroupOpen: Schema.Boolean,
   toolRowPresent: Schema.Boolean,
@@ -353,6 +354,9 @@ const pairingFixture: Api.InboxPairing = {
   state: "online",
   window: null,
 };
+
+/** The tab label of the Inbox thread link the page offers. */
+const inboxLinkLabel = "Inbox msg_01";
 
 const inboxThreadsFixture: Api.InboxThreads = {
   sections: [
@@ -785,6 +789,7 @@ const ui = browser<void, UiAction, Snap>({
        for (const [id, href] of [
          ["link-issue", "https://github.com/timmo001/upkeep/issues/122"],
          ["link-pr", "https://github.com/timmo001/upkeep/pull/10"],
+         ["link-inbox", "https://inbox-a.example.test:38079/#thread=msg_01"],
        ]) {
          const anchor = document.createElement("a");
          anchor.id = id;
@@ -1185,6 +1190,11 @@ const ui = browser<void, UiAction, Snap>({
             )
           : [];
 
+      const linkThread =
+        linkTabsHost !== null && (linksSheet === null || isOpen(linksSheet))
+          ? deepQuery("upkeep-inbox-thread", linkTabsHost)
+          : null;
+
       const popover = optionList?.closest("gw-popover");
 
       const switcherOpen =
@@ -1417,6 +1427,10 @@ const ui = browser<void, UiAction, Snap>({
         inboxSheetOpen,
         inboxCheckedChoice: checkedChoiceEl?.textContent?.trim() ?? null,
         linkTabs,
+        linkThreadText:
+          linkThread === null
+            ? null
+            : deepText(linkThread).replaceAll(/\s+/g, " ").trim(),
       };
     }),
 });
@@ -1572,6 +1586,12 @@ export default test<Action, Ref, { ui: typeof ui }>({
         );
       }
 
+      if (!w.state.openLinks.includes(inboxLinkLabel)) {
+        out.push(
+          choice<Action>({ ui: { kind: "openLink", id: "link-inbox" } }, 2),
+        );
+      }
+
       for (const tab of snap.linkTabs) {
         out.push(
           choice<Action>({ ui: { kind: "closeLinkTab", label: tab } }, 2),
@@ -1601,6 +1621,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
 
       out.push(
         choice<Action>({ ui: { kind: "openLink", id: "link-issue" } }, 2),
+        choice<Action>({ ui: { kind: "openLink", id: "link-inbox" } }, 2),
       );
 
       if (snap.toolGroupPresent) {
@@ -1760,10 +1781,13 @@ export default test<Action, Ref, { ui: typeof ui }>({
           versionOpened: false,
         };
       } else if (uiAction.kind === "openLink") {
-        const label =
-          uiAction.id === "link-issue"
-            ? "timmo001/upkeep#122"
-            : "timmo001/upkeep#10";
+        const labels = {
+          "link-issue": "timmo001/upkeep#122",
+          "link-pr": "timmo001/upkeep#10",
+          "link-inbox": inboxLinkLabel,
+        };
+
+        const label = labels[uiAction.id];
 
         if (!w.state.openLinks.includes(label)) {
           w.state = { ...w.state, openLinks: [...w.state.openLinks, label] };
@@ -2091,6 +2115,17 @@ export default test<Action, Ref, { ui: typeof ui }>({
         new Set(snap.linkTabs).size,
       );
       expect(snap.linkTabs, "link-tabs-match-state").toEqual(w.state.openLinks);
+
+      // A link to an Inbox thread shows Upkeep's own thread view, from
+      // whichever machine's Inbox the link names, never the framing notice
+      if (w.state.openLinks.includes(inboxLinkLabel)) {
+        const text = snap.linkThreadText ?? "";
+
+        expect(
+          /Loading thread|Where should the losing edit go/.test(text),
+          "inbox-link-shows-thread",
+        ).toEqual(true);
+      }
     }
 
     // 6. A running tool opens its group and row with a square spinner; manual

@@ -1,4 +1,5 @@
 /** What a link is called and whether it opens in a tab, with no page to read from. */
+import { Domain } from "@upkeep/api";
 
 /** Whether an address is one the app opens in a tab: a plain web address. */
 export const tabbable = (href: string) => {
@@ -11,11 +12,14 @@ export const tabbable = (href: string) => {
   }
 };
 
-/** A short name for a tab: `owner/repo#12` for GitHub, else the host and path. */
+/** A short name for a tab: `owner/repo#12` for GitHub, `Inbox <id>` for an Inbox thread, else the host and path. */
 export const linkLabel = (href: string) => {
   try {
     const url = new URL(href);
     const parts = url.pathname.split("/").filter((part) => part !== "");
+    const thread = Domain.inboxThreadIdOf(href);
+
+    if (thread !== null) return `Inbox ${thread}`;
 
     if (url.hostname === "github.com" && parts.length >= 4) {
       const [owner, repo, kind, id] = parts;

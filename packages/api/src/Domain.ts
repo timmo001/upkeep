@@ -570,6 +570,21 @@ export const inboxThreadUrl = (inbox: string, thread: string) =>
   `${inbox.replace(/\/?$/, "/")}#thread=${encodeURIComponent(thread)}`;
 
 /**
+ * The thread a link to an Inbox opens, from its `#thread=msg_...` fragment, or
+ * null for any other link. The host is ignored: the Inboxes are linked, so a
+ * thread resolves through whichever Inbox Upkeep is connected to.
+ */
+export const inboxThreadIdOf = (url: string): string | null => {
+  const hash = url.indexOf("#");
+
+  if (hash === -1) return null;
+
+  const id = new URLSearchParams(url.slice(hash + 1)).get("thread");
+
+  return id !== null && id.startsWith("msg_") ? id : null;
+};
+
+/**
  * The `dot up` stages a worker runs, any it runs on a cron of its own,
  * whether it takes no other jobs, keeping only its own machine current, and
  * the other jobs it takes when it takes only some.
