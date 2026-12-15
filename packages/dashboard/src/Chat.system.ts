@@ -10,6 +10,8 @@
  *   expand/collapse, resizes and session switches, detaching only on genuine
  *   upward user scroll, and never showing "Jump to latest" when at the bottom
  *   or when the transcript fits in the viewport.
+ * - An open thought growing to its full height with no scroll of its own,
+ *   and the working line keeping a gap above the message box.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
@@ -20,6 +22,9 @@ import {
   toolRunningStep,
   type Action,
 } from "./system-harness.ts";
+
+/** `--gw-space-3` at the default density, the gap between the dock's rows. */
+const statusGapPx = 12;
 
 export default dashboardTest({
   id: "dashboard-chat",
@@ -41,6 +46,9 @@ export default dashboardTest({
 
       if (snap.toolRowPresent)
         out.push(choice<Action>({ ui: { kind: "toggleToolRow" } }, 2));
+
+      if (snap.thoughtToggle)
+        out.push(choice<Action>({ ui: { kind: "toggleThought" } }, 3));
 
       if (
         snap.logScrollHeight > snap.logClientHeight + 80 &&
@@ -172,6 +180,25 @@ export default dashboardTest({
           true,
         );
       }
+    }
+
+    // An open thought grows to its full height with no scroll of its own
+    for (const thought of snap.openThoughts) {
+      assert(
+        thought.scrollHeight <= thought.clientHeight + 1,
+        "open-thought-has-no-inner-scroll",
+        `an open thought scrolls inside itself: scrollHeight ${thought.scrollHeight}, clientHeight ${thought.clientHeight}`,
+      );
+    }
+
+    // The working line keeps the same gap above the message box as the rows
+    // above it, not sitting on the box's edge
+    if (snap.statusGap !== null) {
+      assert(
+        snap.statusGap >= statusGapPx - 0.5,
+        "working-line-gap",
+        `the working line is ${snap.statusGap}px above the message box, wanted ${statusGapPx}px`,
+      );
     }
   },
 });

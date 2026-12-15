@@ -8,14 +8,16 @@
  * service answering HTTP and SSE endpoints deterministically in band with the
  * fixtures below, every action a suite can take, one snapshot of the page,
  * the model state those actions keep, and the checks that hold in every area:
- * no page errors, loading in parts (the frame at once, skeletons shaped like
- * each part, never one generic card), the chat and rail never redrawn whole,
- * and no skeleton for a session already read in this tab.
+ * no page errors, the page never scrolling or growing past the window, loading
+ * in parts (the frame at once, skeletons shaped like each part, never one
+ * generic card), the chat and rail never redrawn whole, and no skeleton for a
+ * session already read in this tab.
  *
  * A suite is `dashboardTest({ id, choices, check })`: its area's actions and
  * its area's invariants, on top of these.
  */
 import {
+  assert,
   choice,
   expect,
   reply,
@@ -43,6 +45,7 @@ export type UiAction =
   | { kind: "closeLinkTab"; label: string }
   | { kind: "toggleToolGroup" }
   | { kind: "toggleToolRow" }
+  | { kind: "toggleThought" }
   | { kind: "resize"; narrow: boolean }
   | { kind: "openAllDetails" }
   | { kind: "pickMenuDetails" }
@@ -157,6 +160,17 @@ const SnapSchema = Schema.Struct({
   logScrollHeight: Schema.Number,
   logClientHeight: Schema.Number,
   jumpToLatestVisible: Schema.Boolean,
+  docScrollTop: Schema.Number,
+  docScrollHeight: Schema.Number,
+  windowHeight: Schema.Number,
+  statusGap: Schema.NullOr(Schema.Number),
+  thoughtToggle: Schema.Boolean,
+  openThoughts: Schema.Array(
+    Schema.Struct({
+      scrollHeight: Schema.Number,
+      clientHeight: Schema.Number,
+    }),
+  ),
 });
 
 export type Snap = typeof SnapSchema.Type;
@@ -640,6 +654,13 @@ const workersFixture: ReadonlyArray<Domain.WorkerAgents> = [
   },
 ];
 
+/** A thought long enough to pass the old 18rem cap on an open thought. */
+const longThought = Array.from(
+  { length: 24 },
+  (_, index) =>
+    `Step ${index + 1}: checking the auth flow's token refresh and session expiry before changing it.`,
+).join("\n\n");
+
 const chatFixtureFor = (sessionId: string | null): Api.Chat => {
   const isWorker = sessionId === "ses_worker";
   const isDesktop = sessionId === "ses_desktop";
@@ -675,6 +696,13 @@ const chatFixtureFor = (sessionId: string | null): Api.Chat => {
               role: "assistant",
               time: 2000,
               parts: [
+                {
+                  kind: "reasoning",
+                  id: "m_w1:r",
+                  text: longThought,
+                  startedAt: 1000,
+                  completedAt: 15_000,
+                },
                 {
                   kind: "text",
                   id: "m_w1:0",
@@ -1065,7 +1093,18 @@ export const ui = browser<void, UiAction, Snap>({
         return;
 
       case "toggleToolGroup":
-        await page.locator(".work-toggle").first().dispatchEvent("click");
+        await page
+          .locator(".work-toggle", { hasNotText: /Thought|Thinking/ })
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
+      case "toggleThought":
+        await page
+          .locator(".work-toggle", { hasText: "Thought" })
+          .first()
+          .dispatchEvent("click");
 
         return;
 
@@ -1401,12 +1440,29 @@ export const ui = browser<void, UiAction, Snap>({
         ? rawErrors.map((item) => String(item))
         : [];
 
-      const toolGroup = deepQuery(".work-toggle");
+      // A thought shares the work toggle; the tool group is the other one
+      const toolGroup =
+        deepQueryAll(document, ".work-toggle").find(
+          (toggle) => !/Thought|Thinking/.test(toggle.textContent ?? ""),
+        ) ?? null;
+
       const toolRow = deepQuery("button.tool-row");
-      const toolSpinnerEl = deepQuery(".work-toggle gw-spinner");
+
+      const toolSpinnerEl =
+        toolGroup === null ? null : toolGroup.querySelector("gw-spinner");
+
       const spinnerRect = toolSpinnerEl?.getBoundingClientRect();
       const log = deepQuery(".log");
       const jumpPill = deepQuery(".jump-pill");
+      const workingLine = deepQuery('.status-lane[role="status"]');
+      const composerCard = deepQuery(".composer-card");
+
+      // The space between the "Using …" working line and the message box
+      const statusGap =
+        workingLine !== null && composerCard !== null
+          ? composerCard.getBoundingClientRect().top -
+            workingLine.getBoundingClientRect().bottom
+          : null;
 
       const metaChip = deepQuery(".session-context-chip");
       const metaModel = deepQuery(".session-meta-model");
@@ -1604,6 +1660,17 @@ export const ui = browser<void, UiAction, Snap>({
         logScrollHeight: log?.scrollHeight ?? 0,
         logClientHeight: log?.clientHeight ?? 0,
         jumpToLatestVisible: jumpPill !== null,
+        docScrollTop: document.scrollingElement?.scrollTop ?? 0,
+        docScrollHeight: document.scrollingElement?.scrollHeight ?? 0,
+        windowHeight: window.innerHeight,
+        statusGap,
+        thoughtToggle: deepQueryAll(document, "button.work-toggle").some(
+          (toggle) => (toggle.textContent ?? "").includes("Thought"),
+        ),
+        openThoughts: deepQueryAll(document, ".reasoning-body").map((body) => ({
+          scrollHeight: body.scrollHeight,
+          clientHeight: body.clientHeight,
+        })),
         pageErrors,
         composerVisible: composer !== null,
         switcherText: (switcher?.textContent ?? "").trim(),
@@ -1929,6 +1996,23 @@ const act = (w: DashboardWorld, action: Action) => {
 /** The invariants that hold whichever area a suite drives. */
 const checkEverywhere = (w: CheckWorld, snap: Snap) => {
   expect(snap.pageErrors, "no-page-errors").toEqual([]);
+
+  // The one-page chat app never scrolls the page: only the transcript and
+  // the rail scroll, inside their own areas, through streaming, autoscroll,
+  // toggles, sheets and drawers
+  if (snap.chatPresent && !snap.onJobsPage) {
+    assert(
+      snap.docScrollTop === 0,
+      "page-never-scrolls",
+      `the document scrolled to ${snap.docScrollTop} (streamStep=${w.state.streamStep}, narrow=${w.state.narrow})`,
+    );
+
+    assert(
+      snap.docScrollHeight <= snap.windowHeight,
+      "page-fits-window",
+      `the document is ${snap.docScrollHeight}px tall in a ${snap.windowHeight}px window (streamStep=${w.state.streamStep}, narrow=${w.state.narrow})`,
+    );
+  }
 
   // Loading: the real frame draws at once, with a skeleton shaped like each
   // part only where that part's data hasn't arrived, never one whole card
