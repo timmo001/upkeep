@@ -896,6 +896,7 @@ const ui = browser<void, UiAction, Snap>({
         railSessionHost === null
           ? null
           : deepQuery(".summary-title", railSessionHost);
+
       const sessionMenu = deepQuery('gw-menu-button[label="Session actions"]');
 
       const menuItems: ReadonlyArray<{ readonly label: string }> =
