@@ -21,7 +21,7 @@
     "@fontsource-variable/mona-sans": "5.3.1",
     "@lit/context": "1.1.6",
     "@pierre/diffs": "https://github.com/backnotprop/plannotator/raw/73dc0adf973622866fde1fbc45e480481d7eaf0c/vendor/pierre-diffs/pierre-diffs-1.7.2-sem.12.tgz",
-    "@tanstack/lit-virtual": "3.15.11",
+    "@tanstack/lit-virtual": "3.16.0",
     "@timmo001/groundwork-pwa": "0.71.0",
     "@timmo001/groundwork-tokens": "0.71.0",
     "@timmo001/groundwork-ui": "0.71.0",
