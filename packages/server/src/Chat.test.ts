@@ -4,10 +4,13 @@
  * parts and user file attachments.
  */
 import { describe, expect, test } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
 import { Api, type Domain } from "@upkeep/api";
 import { Option } from "effect";
 import {
   chatMessages,
+  computeSessionContext,
   formatProviderName,
   frameOf,
   projectLabelOf,
@@ -86,10 +89,12 @@ describe("workerLinksOf", () => {
 
     expect(links.get("ses_worker_1")).toEqual({
       coordinatorId: "ses_coord",
+      taskId: "t1",
       taskTitle: "Coordinator epic",
     });
     expect(links.get("ses_worker_2")).toEqual({
       coordinatorId: "ses_coord",
+      taskId: "t1",
       taskTitle: "Coordinator epic",
     });
     expect(links.has("ses_coord")).toBe(false);
@@ -355,4 +360,100 @@ describe("frameOf", () => {
       ),
     ).toEqual(Option.none());
   });
+});
+
+describe("computeSessionContext (tear property)", () => {
+  const model: Api.ChatModelRef = {
+    providerID: "github-copilot",
+    id: "claude-sonnet-5.5",
+    variant: "high",
+  };
+
+  propTest(
+    "pressure band, limiting budget and validity gates hold for every token and limit combination",
+    property(
+      gen.int({ min: 0, max: 120 }),
+      gen.int({ min: 0, max: 120 }),
+      gen.int({ min: 0, max: 60 }),
+      gen.int({ min: 0, max: 40 }),
+      gen.int({ min: 10, max: 200 }),
+      gen.option(gen.int({ min: 10, max: 200 })),
+      gen.bool(),
+      gen.bool(),
+      (
+        input,
+        cacheRead,
+        output,
+        reasoning,
+        contextLimit,
+        inputLimit,
+        afterCompaction,
+        reverted,
+      ) => {
+        const catalog = new Map([
+          [
+            "github-copilot/claude-sonnet-5.5",
+            {
+              name: "Claude Sonnet 5.5",
+              context: contextLimit,
+              input: inputLimit ?? null,
+            },
+          ],
+        ]);
+
+        const result = computeSessionContext({
+          model,
+          reverted,
+          catalog,
+          sample: {
+            latestAssistant: {
+              model,
+              created: 1000,
+              tokens: {
+                input,
+                output,
+                reasoning,
+                cache: { read: cacheRead, write: 0 },
+              },
+            },
+            afterCompaction,
+            messageCount: 2,
+            waiting: false,
+          },
+        });
+
+        const total = input + cacheRead + output + reasoning;
+        const usable = afterCompaction && !reverted && total > 0;
+
+        if (!usable) {
+          expect(result.pressure).toBe("unknown");
+          expect(result.pressurePercent).toBeNull();
+          expect(result.usedTokens).toBeNull();
+          expect(result.limitingBudget).toBeNull();
+
+          return;
+        }
+
+        expect(result.usedTokens).toBe(total);
+        expect(result.inputTokens).toBe(input + cacheRead);
+        expect(result.pressurePercent).not.toBeNull();
+
+        const pct = result.pressurePercent ?? 0;
+
+        if (pct >= 100) expect(result.pressure).toBe("at-limit");
+        else if (pct >= 70) expect(result.pressure).toBe("review");
+        else expect(result.pressure).toBe("below-threshold");
+
+        if (
+          result.inputPercent !== null &&
+          result.percent !== null &&
+          result.inputPercent > result.percent
+        ) {
+          expect(result.limitingBudget).toBe("input");
+        } else {
+          expect(result.limitingBudget).toBe("context");
+        }
+      },
+    ),
+  );
 });

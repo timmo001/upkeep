@@ -82,15 +82,42 @@ const Registration = Schema.fromJsonString(
   }),
 );
 
+const RawModelRef = Schema.Struct({
+  providerID: Schema.String,
+  id: Schema.String,
+  variant: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+const normalizeModelRef = (
+  ref: Schema.Schema.Type<typeof RawModelRef> | null | undefined,
+): Api.ChatModelRef | undefined =>
+  ref === undefined || ref === null
+    ? undefined
+    : {
+        providerID: ref.providerID,
+        id: ref.id,
+        ...(ref.variant !== undefined &&
+          ref.variant !== null &&
+          ref.variant !== "" && { variant: ref.variant }),
+      };
+
 const SessionInfo = Schema.Struct({
   id: Schema.String,
   parentID: Schema.optionalKey(Schema.NullOr(Schema.String)),
   projectID: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  agent: Schema.optionalKey(Schema.String),
-  title: Schema.optionalKey(Schema.String),
-  model: Schema.optionalKey(Api.ChatModelRef),
+  agent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  title: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  model: Schema.optionalKey(Schema.NullOr(RawModelRef)),
+  cost: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  revert: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        messageID: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
   outcome: Schema.optionalKey(
-    Schema.Literals(["succeeded", "failed", "interrupted"]),
+    Schema.NullOr(Schema.Literals(["succeeded", "failed", "interrupted"])),
   ),
   location: Schema.optionalKey(
     Schema.Struct({ directory: Schema.optionalKey(Schema.String) }),
@@ -99,9 +126,9 @@ const SessionInfo = Schema.Struct({
     Schema.Struct({
       created: Schema.optionalKey(Schema.Number),
       updated: Schema.optionalKey(Schema.Number),
-      busy: Schema.optionalKey(Schema.Number),
-      idle: Schema.optionalKey(Schema.Number),
-      archived: Schema.optionalKey(Schema.Number),
+      busy: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+      idle: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+      archived: Schema.optionalKey(Schema.NullOr(Schema.Number)),
     }),
   ),
 });
@@ -145,9 +172,46 @@ const ModelEntry = Schema.Struct({
   variants: Schema.optionalKey(
     Schema.Array(Schema.Struct({ id: Schema.String })),
   ),
+  limit: Schema.optionalKey(
+    Schema.Struct({
+      context: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+      input: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+      output: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+    }),
+  ),
 });
 
 interface ModelEntry extends Schema.Schema.Type<typeof ModelEntry> {}
+
+const TokenUsage = Schema.Struct({
+  input: Schema.Number,
+  output: Schema.Number,
+  reasoning: Schema.Number,
+  cache: Schema.Struct({
+    read: Schema.Number,
+    write: Schema.Number,
+  }),
+});
+
+export interface TokenUsage extends Schema.Schema.Type<typeof TokenUsage> {}
+
+const MetaMessage = Schema.Struct({
+  id: Schema.String,
+  type: Schema.String,
+  status: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  model: Schema.optionalKey(Schema.NullOr(RawModelRef)),
+  tokens: Schema.optionalKey(Schema.NullOr(TokenUsage)),
+  time: Schema.Struct({
+    created: Schema.Number,
+    completed: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  }),
+});
+
+const decodeMetaMessage = Schema.decodeUnknownOption(MetaMessage);
+
+const FormList = Schema.Struct({
+  data: Schema.Array(Schema.Unknown),
+});
 
 const ModelList = Schema.Struct({
   data: Schema.Array(Schema.Unknown),
@@ -313,7 +377,12 @@ export const rankChatModels = (
 };
 
 /** A page of messages, each read on its own so an unknown kind is skipped. */
-const MessagePage = Schema.Struct({ data: Schema.Array(Schema.Unknown) });
+const MessagePage = Schema.Struct({
+  data: Schema.Array(Schema.Unknown),
+  cursor: Schema.optionalKey(
+    Schema.Struct({ next: Schema.optionalKey(Schema.NullOr(Schema.String)) }),
+  ),
+});
 
 const Time = Schema.Struct({ created: Schema.Number });
 
@@ -937,8 +1006,322 @@ export const projectLabelOf = (
 /** How a top-level worker session relates to its coordinator through a shared task. */
 export interface WorkerLink {
   readonly coordinatorId: string;
+  readonly taskId: string;
   readonly taskTitle: string;
 }
+
+/** Model display name and token limits from OpenCode's catalogue. */
+export interface ModelCatalogEntry {
+  readonly name: string;
+  readonly context: number | null;
+  readonly input: number | null;
+}
+
+/** Per-session dynamic metadata sampled from OpenCode's recent messages and forms. */
+export interface SessionUsageSample {
+  readonly latestAssistant: {
+    readonly model: Api.ChatModelRef;
+    readonly tokens: TokenUsage;
+    readonly created: number;
+  } | null;
+  readonly afterCompaction: boolean;
+  readonly messageCount: number | null;
+  readonly waiting: boolean;
+}
+
+/** Warning threshold for context pressure, matching `dot session status`. */
+export const contextWarnPercent = 70;
+
+export const emptySessionContext: Api.SessionContext = {
+  usedTokens: null,
+  inputTokens: null,
+  windowTokens: null,
+  inputLimitTokens: null,
+  percent: null,
+  inputPercent: null,
+  pressurePercent: null,
+  limitingBudget: null,
+  pressure: "unknown",
+  reason: null,
+};
+
+const round1 = (value: number) => Math.round(value * 10) / 10;
+
+const sameModelRef = (
+  a: Api.ChatModelRef | undefined,
+  b: Api.ChatModelRef | undefined,
+) =>
+  a !== undefined &&
+  b !== undefined &&
+  a.providerID === b.providerID &&
+  a.id === b.id &&
+  (a.variant ?? "default") === (b.variant ?? "default");
+
+/**
+ * Compute context window pressure from a session's selected model, latest
+ * completed assistant usage and compaction/revert state, matching
+ * `dot session status`.
+ */
+export const computeSessionContext = (input: {
+  readonly model: Api.ChatModelRef | undefined;
+  readonly reverted: boolean;
+  readonly sample: SessionUsageSample | undefined;
+  readonly catalog: ReadonlyMap<string, ModelCatalogEntry>;
+  readonly warnAt?: number;
+}): Api.SessionContext => {
+  const warnAt = input.warnAt ?? contextWarnPercent;
+
+  const selected =
+    input.model !== undefined
+      ? input.catalog.get(modelKey(input.model.providerID, input.model.id))
+      : undefined;
+
+  const windowTokens =
+    selected !== undefined &&
+    selected.context !== null &&
+    Number.isFinite(selected.context) &&
+    selected.context > 0
+      ? selected.context
+      : null;
+
+  const inputLimitTokens =
+    selected !== undefined &&
+    selected.input !== null &&
+    Number.isFinite(selected.input) &&
+    selected.input > 0
+      ? selected.input
+      : null;
+
+  if (input.sample === undefined) {
+    return {
+      usedTokens: null,
+      inputTokens: null,
+      windowTokens,
+      inputLimitTokens,
+      percent: null,
+      inputPercent: null,
+      pressurePercent: null,
+      limitingBudget: null,
+      pressure: "unknown",
+      reason: null,
+    };
+  }
+
+  const latest = input.sample.latestAssistant;
+
+  const inputTokens =
+    latest !== null
+      ? latest.tokens.input +
+        latest.tokens.cache.read +
+        latest.tokens.cache.write
+      : null;
+
+  const usedTokens =
+    latest !== null && inputTokens !== null
+      ? inputTokens + latest.tokens.output + latest.tokens.reasoning
+      : null;
+
+  const sameModel = sameModelRef(input.model, latest?.model);
+
+  const usable =
+    input.sample.afterCompaction &&
+    sameModel &&
+    !input.reverted &&
+    usedTokens !== null &&
+    usedTokens > 0;
+
+  const percent =
+    usable && windowTokens !== null
+      ? round1((usedTokens / windowTokens) * 100)
+      : null;
+
+  const inputPercent =
+    usable && inputTokens !== null && inputLimitTokens !== null
+      ? round1((inputTokens / inputLimitTokens) * 100)
+      : null;
+
+  const pressurePercent =
+    percent === null && inputPercent === null
+      ? null
+      : Math.max(percent ?? 0, inputPercent ?? 0);
+
+  const pressure: Api.SessionContext["pressure"] =
+    pressurePercent === null
+      ? "unknown"
+      : pressurePercent >= 100
+        ? "at-limit"
+        : pressurePercent >= warnAt
+          ? "review"
+          : "below-threshold";
+
+  const limitingBudget: Api.SessionContext["limitingBudget"] =
+    pressurePercent === null
+      ? null
+      : (inputPercent ?? 0) > (percent ?? 0)
+        ? "input"
+        : "context";
+
+  const reason =
+    pressure !== "unknown"
+      ? null
+      : input.reverted
+        ? "Staged revert"
+        : !input.sample.afterCompaction
+          ? "Compacted"
+          : latest === null
+            ? "No completed turns yet"
+            : !sameModel
+              ? "Model changed"
+              : windowTokens === null && inputLimitTokens === null
+                ? "Model limits unavailable"
+                : null;
+
+  return {
+    usedTokens: usable ? usedTokens : null,
+    inputTokens: usable ? inputTokens : null,
+    windowTokens,
+    inputLimitTokens,
+    percent,
+    inputPercent,
+    pressurePercent,
+    limitingBudget,
+    pressure,
+    reason,
+  };
+};
+
+/** Extract latest completed assistant usage, compaction status and message count from newest-first messages. */
+const sampleUsageFromMessages = (
+  rawMessages: ReadonlyArray<unknown>,
+  waiting: boolean,
+): SessionUsageSample => {
+  let latestAssistant: SessionUsageSample["latestAssistant"] = null;
+  let sawCompactionBeforeAssistant = false;
+  let messageCount = 0;
+
+  for (const raw of rawMessages) {
+    const decoded = decodeMetaMessage(raw);
+
+    if (Option.isNone(decoded)) continue;
+
+    const msg = decoded.value;
+
+    if (msg.type === "user" || msg.type === "assistant") messageCount += 1;
+
+    if (
+      latestAssistant === null &&
+      msg.type === "compaction" &&
+      msg.status === "completed"
+    ) {
+      sawCompactionBeforeAssistant = true;
+    }
+
+    if (
+      latestAssistant === null &&
+      msg.type === "assistant" &&
+      msg.time.completed !== undefined &&
+      msg.time.completed !== null &&
+      msg.tokens !== undefined &&
+      msg.tokens !== null
+    ) {
+      const normalizedModel = normalizeModelRef(msg.model);
+
+      if (normalizedModel !== undefined) {
+        latestAssistant = {
+          model: normalizedModel,
+          tokens: msg.tokens,
+          created: msg.time.created,
+        };
+      }
+    }
+  }
+
+  return {
+    latestAssistant,
+    afterCompaction: !sawCompactionBeforeAssistant,
+    messageCount,
+    waiting,
+  };
+};
+
+const modelCatalogOf = (
+  entries: ReadonlyArray<ModelEntry>,
+): ReadonlyMap<string, ModelCatalogEntry> => {
+  const map = new Map<string, ModelCatalogEntry>();
+
+  for (const entry of entries) {
+    map.set(modelKey(entry.providerID, entry.id), {
+      name: entry.name,
+      context: entry.limit?.context ?? null,
+      input: entry.limit?.input ?? null,
+    });
+  }
+
+  return map;
+};
+
+const modelDisplayNameOf = (
+  model: Api.ChatModelRef | undefined,
+  catalog: ReadonlyMap<string, ModelCatalogEntry>,
+): string | null => {
+  if (model === undefined) return null;
+
+  return catalog.get(modelKey(model.providerID, model.id))?.name ?? model.id;
+};
+
+const costOf = (info: SessionInfo): number | null =>
+  info.cost !== undefined &&
+  info.cost !== null &&
+  Number.isFinite(info.cost) &&
+  info.cost > 0
+    ? info.cost
+    : null;
+
+interface ChatSessionStateInfo {
+  readonly state: Api.ChatSessionState;
+  readonly stateSince: number;
+}
+
+const chatSessionStateOf = (
+  info: SessionInfo,
+  active: ActiveMap,
+  waiting: boolean,
+): ChatSessionStateInfo => {
+  const created = info.time?.created ?? info.time?.updated ?? 0;
+
+  if (info.time?.archived !== undefined && info.time.archived !== null) {
+    return {
+      state: "finished",
+      stateSince: info.time.archived,
+    };
+  }
+
+  if (waiting) {
+    return {
+      state: "blocked",
+      stateSince: info.time?.busy ?? info.time?.updated ?? created,
+    };
+  }
+
+  if (Object.hasOwn(active, info.id)) {
+    return {
+      state: "working",
+      stateSince: info.time?.busy ?? info.time?.updated ?? created,
+    };
+  }
+
+  if (info.outcome !== undefined && info.outcome !== null) {
+    return {
+      state: "finished",
+      stateSince: info.time?.idle ?? info.time?.updated ?? created,
+    };
+  }
+
+  return {
+    state: "idle",
+    stateSince: info.time?.idle ?? info.time?.updated ?? created,
+  };
+};
 
 /**
  * Derive which top-level worker sessions belong to a coordinator session from
@@ -952,7 +1335,7 @@ export const workerLinksOf = (
   sessions: ReadonlyArray<{
     readonly id: string;
     readonly parentID?: string | null;
-    readonly agent?: string;
+    readonly agent?: string | null;
   }>,
 ): ReadonlyMap<string, WorkerLink> => {
   const byId = new Map(sessions.map((item) => [item.id, item]));
@@ -992,7 +1375,11 @@ export const workerLinksOf = (
       )
         continue;
 
-      result.set(id, { coordinatorId, taskTitle: task.title });
+      result.set(id, {
+        coordinatorId,
+        taskId: task.id,
+        taskTitle: task.title,
+      });
     }
   }
 
@@ -1077,6 +1464,9 @@ const sessionDisplayTitle = (info: SessionInfo, home: string) => {
 
 const emptyProjects: ReadonlyMap<string, string> = new Map();
 const emptyWorkerLinks: ReadonlyMap<string, WorkerLink> = new Map();
+const emptyCatalog: ReadonlyMap<string, ModelCatalogEntry> = new Map();
+const emptyBranches: ReadonlyMap<string, string | null> = new Map();
+const emptyUsageSamples: ReadonlyMap<string, SessionUsageSample> = new Map();
 
 const sessionSummaryOf = (
   info: SessionInfo,
@@ -1084,24 +1474,54 @@ const sessionSummaryOf = (
   home: string,
   projectNames: ReadonlyMap<string, string> = emptyProjects,
   workerLinks: ReadonlyMap<string, WorkerLink> = emptyWorkerLinks,
+  catalog: ReadonlyMap<string, ModelCatalogEntry> = emptyCatalog,
+  branches: ReadonlyMap<string, string | null> = emptyBranches,
+  usageSamples: ReadonlyMap<string, SessionUsageSample> = emptyUsageSamples,
 ): Api.ChatSessionSummary => {
   const directory = info.location?.directory ?? null;
   const worker = workerLinks.get(info.id);
+  const sample = usageSamples.get(info.id);
+
+  const { state, stateSince } = chatSessionStateOf(
+    info,
+    active,
+    sample?.waiting ?? false,
+  );
+
+  const createdAt = info.time?.created ?? info.time?.updated ?? 0;
+
+  const effectiveModel =
+    normalizeModelRef(info.model) ?? sample?.latestAssistant?.model;
 
   return {
     id: info.id,
     parentID: info.parentID ?? null,
     workerOf: worker?.coordinatorId ?? null,
+    taskId: worker?.taskId ?? null,
     taskTitle: worker?.taskTitle ?? null,
     title: sessionDisplayTitle(info, home),
     agent: info.agent ?? null,
     directory,
+    branch: directory === null ? null : (branches.get(directory) ?? null),
     projectID: info.projectID ?? null,
     project: sessionProjectOf(info, home, projectNames),
-    working: Object.hasOwn(active, info.id),
-    archived: info.time?.archived !== undefined,
+    state,
+    stateSince,
+    working: state === "working" || state === "blocked",
+    archived: info.time?.archived !== undefined && info.time.archived !== null,
     isCoordinator: info.agent === agent,
-    updatedAt: info.time?.updated ?? info.time?.created ?? 0,
+    ...(effectiveModel !== undefined && { model: effectiveModel }),
+    modelName: modelDisplayNameOf(effectiveModel, catalog),
+    createdAt,
+    updatedAt: info.time?.updated ?? createdAt,
+    costUsd: costOf(info),
+    messageCount: sample?.messageCount ?? null,
+    context: computeSessionContext({
+      model: effectiveModel,
+      reverted: info.revert !== undefined && info.revert !== null,
+      sample,
+      catalog,
+    }),
   };
 };
 
@@ -1109,41 +1529,81 @@ const sessionSummaryOf = (
 const resolvedSession = (
   info: SessionInfo,
   active: ActiveMap,
+  home: string,
+  projectNames: ReadonlyMap<string, string> = emptyProjects,
+  catalog: ReadonlyMap<string, ModelCatalogEntry> = emptyCatalog,
+  branches: ReadonlyMap<string, string | null> = emptyBranches,
+  usageSamples: ReadonlyMap<string, SessionUsageSample> = emptyUsageSamples,
 ): Api.TaskSession => {
+  const sample = usageSamples.get(info.id);
+  const isWaiting = sample?.waiting ?? false;
   const isRunning = Object.hasOwn(active, info.id);
 
-  const state: Api.TaskSessionState = isRunning
-    ? "running"
-    : info.time?.archived !== undefined
-      ? "archived"
-      : (info.outcome ?? "idle");
+  const isArchived =
+    info.time?.archived !== undefined && info.time.archived !== null;
 
-  const startedAt = info.time?.busy ?? info.time?.created ?? 0;
+  const state: Api.TaskSessionState = isArchived
+    ? "archived"
+    : isWaiting
+      ? "blocked"
+      : isRunning
+        ? "running"
+        : (info.outcome ?? "idle");
+
+  const createdAt = info.time?.created ?? info.time?.updated ?? 0;
+  const startedAt = info.time?.busy ?? createdAt;
   const updatedAt = info.time?.updated ?? startedAt;
 
-  const endedAt = isRunning
-    ? null
-    : (info.time?.idle ?? info.time?.archived ?? info.time?.updated ?? null);
+  const endedAt =
+    state === "running" || state === "blocked"
+      ? null
+      : (info.time?.idle ?? info.time?.archived ?? info.time?.updated ?? null);
+
+  const stateSince =
+    state === "running" || state === "blocked"
+      ? startedAt
+      : (endedAt ?? updatedAt);
+
+  const effectiveModel =
+    normalizeModelRef(info.model) ?? sample?.latestAssistant?.model;
+
+  const modelName = modelDisplayNameOf(effectiveModel, catalog);
 
   const model =
-    info.model === undefined
+    effectiveModel === undefined
       ? null
-      : info.model.variant === undefined
-        ? info.model.id
-        : `${info.model.id} (${info.model.variant})`;
+      : effectiveModel.variant === undefined
+        ? (modelName ?? effectiveModel.id)
+        : `${modelName ?? effectiveModel.id} (${effectiveModel.variant})`;
 
   const title = info.title?.trim() ?? "";
+  const directory = info.location?.directory ?? null;
 
   return {
     id: info.id,
     title: title === "" ? "Worker session" : title,
     agent: info.agent ?? null,
     model,
+    modelName,
+    ...(effectiveModel !== undefined && { modelRef: effectiveModel }),
     parentID: info.parentID ?? null,
+    directory,
+    project: sessionProjectOf(info, home, projectNames),
+    branch: directory === null ? null : (branches.get(directory) ?? null),
     state,
+    stateSince,
+    createdAt,
     startedAt,
     endedAt,
     updatedAt,
+    costUsd: costOf(info),
+    messageCount: sample?.messageCount ?? null,
+    context: computeSessionContext({
+      model: effectiveModel,
+      reverted: info.revert !== undefined && info.revert !== null,
+      sample,
+      catalog,
+    }),
   };
 };
 
@@ -1691,6 +2151,219 @@ export class Chat extends Context.Service<
         },
       );
 
+      const rawModelsCache = yield* Cache.makeWith<
+        string,
+        ReadonlyArray<ModelEntry>,
+        Api.ChatUnavailable
+      >(
+        () =>
+          service.pipe(
+            Effect.flatMap((client) =>
+              getJson(client, ModelList, "/api/model"),
+            ),
+            Effect.map((list) =>
+              list.data.flatMap((raw) => Option.toArray(decodeModelEntry(raw))),
+            ),
+          ),
+        {
+          capacity: 1,
+          timeToLive: (exit) =>
+            Exit.isSuccess(exit) && exit.value.length > 0
+              ? Duration.seconds(60)
+              : Duration.zero,
+        },
+      );
+
+      const readGitBranch = Effect.fnUntraced(function* (directory: string) {
+        const dotGit = path.join(directory, ".git");
+
+        const headFrom = (gitDir: string) =>
+          fs.readFileString(path.join(gitDir, "HEAD")).pipe(
+            Effect.map((content) => {
+              const line = content.trim();
+
+              if (line.startsWith("ref: ")) {
+                const ref = line.slice(5).trim();
+
+                return ref.startsWith("refs/heads/")
+                  ? ref.slice("refs/heads/".length)
+                  : ref;
+              }
+
+              return /^[0-9a-f]{7,40}$/i.test(line) ? line.slice(0, 7) : null;
+            }),
+            Effect.orElseSucceed(() => null),
+          );
+
+        const direct = yield* headFrom(dotGit);
+
+        if (direct !== null) return direct;
+
+        const pointer = yield* fs
+          .readFileString(dotGit)
+          .pipe(Effect.orElseSucceed(() => ""));
+
+        const match = /^gitdir:\s*(.+)$/m.exec(pointer);
+
+        if (match?.[1] === undefined) return null;
+
+        return yield* headFrom(path.resolve(directory, match[1].trim()));
+      });
+
+      const branchCache = yield* Cache.makeWith<string, string | null>(
+        (directory) => readGitBranch(directory),
+        {
+          capacity: 128,
+          timeToLive: (exit) =>
+            Exit.isSuccess(exit) ? Duration.seconds(30) : Duration.zero,
+        },
+      );
+
+      const sessionMetaCache = yield* Cache.makeWith<
+        string,
+        SessionUsageSample,
+        Api.ChatUnavailable
+      >(
+        (id) =>
+          Effect.gen(function* () {
+            const client = yield* service;
+            const msgUrl = `/api/session/${encodeURIComponent(id)}/message`;
+
+            const [page, forms] = yield* Effect.all(
+              [
+                getJson(client, MessagePage, msgUrl, [
+                  ["limit", "100"],
+                  ["order", "desc"],
+                ]),
+                getJson(
+                  client,
+                  FormList,
+                  `/api/session/${encodeURIComponent(id)}/form`,
+                ).pipe(Effect.orElseSucceed(() => ({ data: [] }))),
+              ],
+              { concurrency: 2 },
+            );
+
+            const sample = sampleUsageFromMessages(
+              page.data,
+              forms.data.length > 0,
+            );
+
+            if (
+              sample.latestAssistant === null &&
+              sample.afterCompaction &&
+              page.cursor?.next !== undefined &&
+              page.cursor.next !== null
+            ) {
+              const fallback = yield* getJson(client, MessagePage, msgUrl, [
+                ["type", "assistant"],
+                ["limit", "10"],
+                ["order", "desc"],
+              ]).pipe(Effect.orElseSucceed(() => ({ data: [] })));
+
+              const retry = sampleUsageFromMessages(
+                fallback.data,
+                sample.waiting,
+              );
+
+              if (retry.latestAssistant !== null) {
+                return {
+                  ...sample,
+                  latestAssistant: retry.latestAssistant,
+                };
+              }
+            }
+
+            return sample;
+          }),
+        {
+          capacity: 256,
+          timeToLive: (exit) =>
+            Exit.isSuccess(exit) && exit.value.latestAssistant !== null
+              ? Duration.seconds(15)
+              : Duration.zero,
+        },
+      );
+
+      /** Fetch cached model catalog, git branches and per-session usage samples for a batch of sessions. */
+      const loadMetadataFor = Effect.fnUntraced(function* (
+        sessions: ReadonlyArray<SessionInfo>,
+        priorityId?: string,
+      ) {
+        const rawModels = yield* Cache.get(rawModelsCache, "").pipe(
+          Effect.orElseSucceed((): ReadonlyArray<ModelEntry> => []),
+        );
+
+        const catalog = modelCatalogOf(rawModels);
+
+        // Cap dynamic per-session lookups to the newest 40 sessions plus any priority session.
+        const sorted = sessions.toSorted(
+          (a, b) =>
+            (b.time?.updated ?? b.time?.created ?? 0) -
+            (a.time?.updated ?? a.time?.created ?? 0),
+        );
+
+        const targetIds: Array<string> = [];
+        const seenIds = new Set<string>();
+
+        if (priorityId !== undefined) {
+          seenIds.add(priorityId);
+          targetIds.push(priorityId);
+        }
+
+        for (const item of sorted) {
+          if (targetIds.length >= 40) break;
+
+          if (seenIds.has(item.id)) continue;
+
+          seenIds.add(item.id);
+          targetIds.push(item.id);
+        }
+
+        const uniqueDirs = [
+          ...new Set(
+            sessions
+              .values()
+              .map((item) => item.location?.directory)
+              .filter(
+                (dir): dir is string => dir !== undefined && dir.trim() !== "",
+              ),
+          ),
+        ];
+
+        const [branchEntries, usageEntries] = yield* Effect.all(
+          [
+            Effect.forEach(
+              uniqueDirs,
+              (dir) =>
+                Cache.get(branchCache, dir).pipe(
+                  Effect.map((branch) => [dir, branch] as const),
+                  Effect.orElseSucceed(() => [dir, null] as const),
+                ),
+              { concurrency: 8 },
+            ),
+            Effect.forEach(
+              targetIds,
+              (id) =>
+                Cache.get(sessionMetaCache, id).pipe(
+                  Effect.map((sample) => Option.some([id, sample] as const)),
+                  Effect.orElseSucceed(() =>
+                    Option.none<readonly [string, SessionUsageSample]>(),
+                  ),
+                ),
+              { concurrency: 6 },
+            ),
+          ],
+          { concurrency: 2 },
+        );
+
+        return {
+          catalog,
+          branches: new Map(branchEntries),
+          usageSamples: new Map(usageEntries.flatMap(Option.toArray)),
+        };
+      });
+
       const sessionListKey = (
         filter: {
           readonly project?: string;
@@ -1706,8 +2379,11 @@ export class Chat extends Context.Service<
             Cache.invalidateAll(sessionsCache),
             Cache.invalidateAll(activeCache),
             ...(id === undefined
-              ? []
-              : [Cache.invalidate(sessionInfoCache, id)]),
+              ? [Cache.invalidateAll(sessionMetaCache)]
+              : [
+                  Cache.invalidate(sessionInfoCache, id),
+                  Cache.invalidate(sessionMetaCache, id),
+                ]),
           ],
           { discard: true },
         );
@@ -1768,7 +2444,8 @@ export class Chat extends Context.Service<
               .filter(
                 (item) =>
                   filter.includeArchived === true ||
-                  item.time?.archived === undefined,
+                  item.time?.archived === undefined ||
+                  item.time.archived === null,
               );
 
             if (extras.length > 0) all = [...listed, ...extras];
@@ -1807,8 +2484,28 @@ export class Chat extends Context.Service<
 
         const found = yield* resolveTarget(client, requested, enriched);
 
+        const allForMeta =
+          Option.isSome(found) &&
+          !enriched.some((each) => each.id === found.value.id)
+            ? [found.value, ...enriched]
+            : enriched;
+
+        const { catalog, branches, usageSamples } = yield* loadMetadataFor(
+          allForMeta,
+          Option.isSome(found) ? found.value.id : undefined,
+        );
+
         const summaries = enriched.map((item) =>
-          sessionSummaryOf(item, activeData, home, projectNames, workerLinks),
+          sessionSummaryOf(
+            item,
+            activeData,
+            home,
+            projectNames,
+            workerLinks,
+            catalog,
+            branches,
+            usageSamples,
+          ),
         );
 
         if (Option.isNone(found))
@@ -1822,32 +2519,50 @@ export class Chat extends Context.Service<
 
         const info = found.value;
         const latest = yield* messages(client, info.id);
-        const directory = info.location?.directory ?? null;
+
+        const activeSummary =
+          summaries.find((each) => each.id === info.id) ??
+          sessionSummaryOf(
+            info,
+            activeData,
+            home,
+            projectNames,
+            workerLinks,
+            catalog,
+            branches,
+            usageSamples,
+          );
 
         const sessions = summaries.some((each) => each.id === info.id)
           ? summaries
-          : [
-              sessionSummaryOf(
-                info,
-                activeData,
-                home,
-                projectNames,
-                workerLinks,
-              ),
-              ...summaries,
-            ];
+          : [activeSummary, ...summaries];
 
         return {
           session: {
-            id: info.id,
-            title: sessionDisplayTitle(info, home),
-            agent: info.agent ?? null,
-            directory,
-            projectID: info.projectID ?? null,
-            project: sessionProjectOf(info, home, projectNames),
-            archived: info.time?.archived !== undefined,
-            isCoordinator: info.agent === agent,
-            ...(info.model !== undefined && { model: info.model }),
+            id: activeSummary.id,
+            parentID: activeSummary.parentID,
+            workerOf: activeSummary.workerOf,
+            taskId: activeSummary.taskId,
+            taskTitle: activeSummary.taskTitle,
+            title: activeSummary.title,
+            agent: activeSummary.agent,
+            directory: activeSummary.directory,
+            branch: activeSummary.branch,
+            projectID: activeSummary.projectID,
+            project: activeSummary.project,
+            state: activeSummary.state,
+            stateSince: activeSummary.stateSince,
+            archived: activeSummary.archived,
+            isCoordinator: activeSummary.isCoordinator,
+            ...(activeSummary.model !== undefined && {
+              model: activeSummary.model,
+            }),
+            modelName: activeSummary.modelName,
+            createdAt: activeSummary.createdAt,
+            updatedAt: activeSummary.updatedAt,
+            costUsd: activeSummary.costUsd,
+            messageCount: activeSummary.messageCount,
+            context: activeSummary.context,
           },
           working: Object.hasOwn(activeData, info.id),
           messages: latest,
@@ -1877,8 +2592,20 @@ export class Chat extends Context.Service<
           filter,
         );
 
+        const { catalog, branches, usageSamples } =
+          yield* loadMetadataFor(enriched);
+
         return enriched.map((item) =>
-          sessionSummaryOf(item, activeData, home, projectNames, workerLinks),
+          sessionSummaryOf(
+            item,
+            activeData,
+            home,
+            projectNames,
+            workerLinks,
+            catalog,
+            branches,
+            usageSamples,
+          ),
         );
       });
 
@@ -1972,9 +2699,9 @@ export class Chat extends Context.Service<
           Effect.gen(function* () {
             const client = yield* service;
 
-            const [list, providers, state] = yield* Effect.all(
+            const [entries, providers, state] = yield* Effect.all(
               [
-                getJson(client, ModelList, "/api/model"),
+                Cache.get(rawModelsCache, ""),
                 getJson(client, ProviderList, "/api/provider").pipe(
                   Effect.orElseSucceed(() => ({ data: [] })),
                 ),
@@ -1989,16 +2716,14 @@ export class Chat extends Context.Service<
                 .map((entry) => [entry.id, entry.name] as const),
             );
 
-            return rankChatModels(
-              list.data.flatMap((raw) => Option.toArray(decodeModelEntry(raw))),
-              providerNames,
-              state,
-            );
+            return rankChatModels(entries, providerNames, state);
           }),
         {
           capacity: 1,
           timeToLive: (exit) =>
-            Exit.isSuccess(exit) ? Duration.seconds(60) : Duration.zero,
+            Exit.isSuccess(exit) && exit.value.length > 0
+              ? Duration.seconds(60)
+              : Duration.zero,
         },
       );
 
@@ -2059,6 +2784,7 @@ export class Chat extends Context.Service<
           `/api/session/${encodeURIComponent(found.value.id)}/compact`,
           {},
         );
+        yield* invalidateSessionCaches(found.value.id);
       });
 
       const stop = Effect.fn("Chat.stop")(function* (requested?: string) {
@@ -2083,25 +2809,50 @@ export class Chat extends Context.Service<
         if (unique.length === 0) return [];
 
         return yield* Effect.gen(function* () {
-          const activeData = yield* Cache.get(activeCache, "").pipe(
-            Effect.orElseSucceed((): ActiveMap => ({})),
-          );
-
-          const fetched = yield* Effect.forEach(
-            unique,
-            (id) =>
-              Cache.get(sessionInfoCache, id).pipe(
-                Effect.map((found) =>
-                  Option.map(found, (data) =>
-                    resolvedSession(data, activeData),
-                  ),
-                ),
-                Effect.orElseSucceed(() => Option.none<Api.TaskSession>()),
+          const [activeData, rawProjects, fetched] = yield* Effect.all(
+            [
+              Cache.get(activeCache, "").pipe(
+                Effect.orElseSucceed((): ActiveMap => ({})),
               ),
-            { concurrency: 8 },
+              Cache.get(projectsCache, "").pipe(
+                Effect.orElseSucceed(
+                  (): ReadonlyArray<
+                    Schema.Schema.Type<typeof ProjectEntry>
+                  > => [],
+                ),
+              ),
+              Effect.forEach(
+                unique,
+                (id) =>
+                  Cache.get(sessionInfoCache, id).pipe(
+                    Effect.orElseSucceed(() => Option.none<SessionInfo>()),
+                  ),
+                { concurrency: 8 },
+              ),
+            ],
+            { concurrency: 3 },
           );
 
-          return fetched.flatMap(Option.toArray);
+          const infos = fetched.flatMap(Option.toArray);
+
+          if (infos.length === 0) return [];
+
+          const projectNames = projectNamesOf(rawProjects, home);
+
+          const { catalog, branches, usageSamples } =
+            yield* loadMetadataFor(infos);
+
+          return infos.map((data) =>
+            resolvedSession(
+              data,
+              activeData,
+              home,
+              projectNames,
+              catalog,
+              branches,
+              usageSamples,
+            ),
+          );
         }).pipe(Effect.orElseSucceed((): ReadonlyArray<Api.TaskSession> => []));
       });
 

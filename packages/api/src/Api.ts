@@ -2652,8 +2652,54 @@ export const TaskEdit = Schema.Struct({
 
 export interface TaskEdit extends Schema.Schema.Type<typeof TaskEdit> {}
 
+/** A model and optional reasoning variant selected on an OpenCode session. */
+export const ChatModelRef = Schema.Struct({
+  providerID: Schema.String,
+  id: Schema.String,
+  variant: Schema.optionalKey(Schema.String),
+});
+
+export interface ChatModelRef extends Schema.Schema.Type<typeof ChatModelRef> {}
+
+/**
+ * Context window pressure computed from a session's latest completed
+ * assistant message after any compaction, compared against the selected
+ * model's context and input limits.
+ */
+export const SessionContext = Schema.Struct({
+  usedTokens: Schema.NullOr(Schema.Number),
+  inputTokens: Schema.NullOr(Schema.Number),
+  windowTokens: Schema.NullOr(Schema.Number),
+  inputLimitTokens: Schema.NullOr(Schema.Number),
+  percent: Schema.NullOr(Schema.Number),
+  inputPercent: Schema.NullOr(Schema.Number),
+  pressurePercent: Schema.NullOr(Schema.Number),
+  limitingBudget: Schema.NullOr(Schema.Literals(["context", "input"])),
+  pressure: Schema.Literals([
+    "unknown",
+    "below-threshold",
+    "review",
+    "at-limit",
+  ]),
+  reason: Schema.NullOr(Schema.String),
+});
+
+export interface SessionContext extends Schema.Schema.Type<
+  typeof SessionContext
+> {}
+
+export const ChatSessionState = Schema.Literals([
+  "working",
+  "blocked",
+  "idle",
+  "finished",
+]);
+
+export type ChatSessionState = Schema.Schema.Type<typeof ChatSessionState>;
+
 export const TaskSessionState = Schema.Literals([
   "running",
+  "blocked",
   "succeeded",
   "failed",
   "interrupted",
@@ -2665,19 +2711,29 @@ export type TaskSessionState = Schema.Schema.Type<typeof TaskSessionState>;
 
 /**
  * A linked OpenCode session resolved from OpenCode's background service on
- * the server's machine, so tasks show each worker's title, model and live
- * state instead of a bare `ses_` ID.
+ * the server's machine, so tasks show each worker's title, model, context
+ * pressure and live state instead of a bare `ses_` ID.
  */
 export const TaskSession = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   agent: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
+  modelName: Schema.NullOr(Schema.String),
+  modelRef: Schema.optionalKey(ChatModelRef),
   parentID: Schema.NullOr(Schema.String),
+  directory: Schema.NullOr(Schema.String),
+  project: Schema.NullOr(Schema.String),
+  branch: Schema.NullOr(Schema.String),
   state: TaskSessionState,
+  stateSince: Schema.Number,
+  createdAt: Schema.Number,
   startedAt: Schema.Number,
   endedAt: Schema.NullOr(Schema.Number),
   updatedAt: Schema.Number,
+  costUsd: Schema.NullOr(Schema.Number),
+  messageCount: Schema.NullOr(Schema.Number),
+  context: SessionContext,
 });
 
 export interface TaskSession extends Schema.Schema.Type<typeof TaskSession> {}
@@ -2754,15 +2810,6 @@ export class TasksGroup extends HttpApiGroup.make("tasks")
         "Work handed to the coordinator agent, where each stands and what belongs to it",
     }),
   ) {}
-
-/** A model and optional reasoning variant selected on the chat session. */
-export const ChatModelRef = Schema.Struct({
-  providerID: Schema.String,
-  id: Schema.String,
-  variant: Schema.optionalKey(Schema.String),
-});
-
-export interface ChatModelRef extends Schema.Schema.Type<typeof ChatModelRef> {}
 
 /** An available chat model from OpenCode's service, with its variants and OpenCode picker state. */
 export const ChatModelInfo = Schema.Struct({
@@ -2890,18 +2937,29 @@ export const ChatSessionSummary = Schema.Struct({
   parentID: Schema.NullOr(Schema.String),
   /** Coordinator session that started this worker via a shared Upkeep task, or null. */
   workerOf: Schema.NullOr(Schema.String),
+  /** ID of the Upkeep task linking this session to its coordinator, or null. */
+  taskId: Schema.NullOr(Schema.String),
   /** Title of the Upkeep task linking this worker to its coordinator, or null. */
   taskTitle: Schema.NullOr(Schema.String),
   title: Schema.String,
   agent: Schema.NullOr(Schema.String),
   directory: Schema.NullOr(Schema.String),
+  branch: Schema.NullOr(Schema.String),
   projectID: Schema.NullOr(Schema.String),
   /** Short project or folder label, or null for a general session in home. */
   project: Schema.NullOr(Schema.String),
+  state: ChatSessionState,
+  stateSince: Schema.Number,
   working: Schema.Boolean,
   archived: Schema.Boolean,
   isCoordinator: Schema.Boolean,
+  model: Schema.optionalKey(ChatModelRef),
+  modelName: Schema.NullOr(Schema.String),
+  createdAt: Schema.Number,
   updatedAt: Schema.Number,
+  costUsd: Schema.NullOr(Schema.Number),
+  messageCount: Schema.NullOr(Schema.Number),
+  context: SessionContext,
 });
 
 export interface ChatSessionSummary extends Schema.Schema.Type<
@@ -2929,14 +2987,27 @@ export const Chat = Schema.Struct({
   session: Schema.NullOr(
     Schema.Struct({
       id: Schema.String,
+      parentID: Schema.NullOr(Schema.String),
+      workerOf: Schema.NullOr(Schema.String),
+      taskId: Schema.NullOr(Schema.String),
+      taskTitle: Schema.NullOr(Schema.String),
       title: Schema.String,
       agent: Schema.NullOr(Schema.String),
       directory: Schema.NullOr(Schema.String),
+      branch: Schema.NullOr(Schema.String),
       projectID: Schema.NullOr(Schema.String),
       project: Schema.NullOr(Schema.String),
+      state: ChatSessionState,
+      stateSince: Schema.Number,
       archived: Schema.Boolean,
       isCoordinator: Schema.Boolean,
       model: Schema.optionalKey(ChatModelRef),
+      modelName: Schema.NullOr(Schema.String),
+      createdAt: Schema.Number,
+      updatedAt: Schema.Number,
+      costUsd: Schema.NullOr(Schema.Number),
+      messageCount: Schema.NullOr(Schema.Number),
+      context: SessionContext,
     }),
   ),
   working: Schema.Boolean,
