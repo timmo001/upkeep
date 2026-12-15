@@ -813,6 +813,9 @@ const saveChatCache = (targetKey: string, view: ChatView) => {
     const resolvedKey = chatTargetKey(resolved.id, resolved.machine);
 
     if (resolvedKey !== targetKey) chatCache.set(resolvedKey, view);
+
+    // Capture opens its session by id alone, so it finds the cache too
+    if (resolved.id !== targetKey) chatCache.set(resolved.id, view);
   }
 };
 
