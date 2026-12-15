@@ -1,32 +1,48 @@
 /**
  * A Tear model of the worker watcher's pure pass evaluation (`Watch.evaluate`):
  * idle patience, in-place nudges, OpenCode outages and restarts, nudge
- * verification timeouts, and coordinator wake updates. Checks that nudges
- * never fire while OpenCode is down, never double-fire for a pending or failed
- * worker, never nudge a worker whose task is waiting on the person, and keep
- * in-flight headless nudges persisted across restarts. Two coordinator
- * sessions stay open, both linked to the worker's task, and take turns as the
- * newest: neither is ever watched as a worker or reported as one.
+ * verification timeouts, coordinator wake updates, permission prompts and
+ * check-ins on long turns. Checks that nudges never fire while OpenCode is
+ * down, never double-fire for a pending or failed worker, never nudge a
+ * worker whose task is waiting on the person, and keep in-flight headless
+ * nudges persisted across restarts. Two coordinator sessions stay open, both
+ * linked to the worker's task, and take turns as the newest: neither is ever
+ * watched as a worker or reported as one.
+ *
+ * A pending permission prompt makes the worker blocked, and its owner's wake
+ * says what the prompt asks. Check-ins fire on each running turn once it has
+ * run the threshold, and again only after each interval; never on a throwaway
+ * check-in session or a worker already reported blocked. With the throwaway
+ * agent's verdict stubbed, a stuck turn wakes its task's coordinator, or
+ * needs you when it has no task, and a fine one wakes nobody.
  */
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
-import type { Domain } from "@upkeep/api";
+import { Domain } from "@upkeep/api";
 import { Option, Schema } from "effect";
 import {
+  blockedOn,
+  checkInOutcome,
+  coordinatorsOf,
+  coordinatorWakePrompt,
   emptyMemory,
   emptyPersisted,
   evaluate,
-  headlessStateOf,
-  coordinatorsOf,
   idlePatienceMillis,
   nudgeVerifyMillis,
+  routeWorkerWakes,
+  runningTurnsOf,
   sessionKey,
+  wakeTarget,
   workerSessionsOf,
+  type CheckInDue,
+  type CheckInPolicy,
   type CoordinatorUpdate,
   type FailedNudge,
   type NudgeAction,
   type ObservedState,
   type ObservedWorker,
   type PersistedState,
+  type RunningTurn,
   type SessionInfo,
   type SessionOutcome,
   type Snapshot,
@@ -36,6 +52,8 @@ import {
 type TaskMode = "working" | "needs-you" | "none";
 
 type CoordWhich = "newest" | "other";
+
+type Checked = "worker" | "free";
 
 type WorkerOp =
   | { op: "setWorker"; state: ObservedState; outcome: SessionOutcome | null }
@@ -47,6 +65,9 @@ type WorkerOp =
       outcome: SessionOutcome | null;
     }
   | { op: "touchOtherCoordinator" }
+  | { op: "setPermission"; waiting: boolean }
+  | { op: "setFree"; running: boolean }
+  | { op: "setVerdict"; who: Checked; stuck: boolean }
   | { op: "serviceDown" }
   | { op: "serviceUp"; newUrl: boolean }
   | { op: "advance"; ms: number }
@@ -65,6 +86,19 @@ interface CoordState {
   working: boolean;
   outcome: SessionOutcome | null;
   updated: number;
+  since: number;
+}
+
+/** A check-in this pass, with what its stubbed verdict led to. */
+interface CheckInSeen {
+  readonly session: string;
+  readonly since: number;
+  readonly stuck: boolean;
+  readonly task: string | null;
+  readonly wake: string | null;
+  readonly needsYou: boolean;
+  /** Who a stuck turn should wake: its task's coordinator, or none for you. */
+  readonly expectedOwner: string | null;
 }
 
 interface App {
@@ -76,6 +110,11 @@ interface App {
   urlCounter: number;
   workerState: ObservedState;
   workerOutcome: SessionOutcome | null;
+  workerSince: number;
+  permission: boolean;
+  freeRunning: boolean;
+  freeSince: number;
+  verdicts: Map<Checked, boolean>;
   taskMode: TaskMode;
   coords: Map<string, CoordState>;
   clock: number;
@@ -83,13 +122,21 @@ interface App {
   lastNudges: ReadonlyArray<NudgeAction>;
   lastFailed: ReadonlyArray<FailedNudge>;
   lastWakes: ReadonlyArray<CoordinatorUpdate>;
+  lastWakePrompts: ReadonlyArray<{
+    readonly session: string;
+    readonly prompt: string;
+  }>;
   lastPersistedBeforeDown: ReadonlyArray<string>;
+  lastCheckIns: ReadonlyArray<CheckInSeen>;
 }
 
 interface Snap {
+  readonly now: number;
   readonly openCodeUp: boolean;
   readonly workerState: ObservedState;
   readonly workerOutcome: SessionOutcome | null;
+  readonly observedWorkerState: ObservedState | null;
+  readonly permission: boolean;
   readonly taskMode: TaskMode;
   readonly pendingKeys: ReadonlyArray<string>;
   readonly failedKeys: ReadonlyArray<string>;
@@ -100,21 +147,48 @@ interface Snap {
     readonly key: string;
     readonly to: ObservedState;
   }>;
+  readonly lastWakePrompts: ReadonlyArray<{
+    readonly session: string;
+    readonly prompt: string;
+  }>;
   readonly lastPersistedBeforeDown: ReadonlyArray<string>;
   readonly coordinator: string | null;
   readonly watchedSessions: ReadonlyArray<string | null>;
   readonly wakeSessions: ReadonlyArray<string | null>;
+  /** The turns the pass could check in on, before the watcher's own filtering. */
+  readonly turns: ReadonlyArray<{
+    readonly session: string;
+    readonly since: number;
+  }>;
+  readonly lastCheckIns: ReadonlyArray<CheckInSeen>;
 }
 
 interface State {
   readonly prevPending: ReadonlyArray<string>;
   readonly prevFailed: ReadonlyArray<string>;
   readonly prevWorkerWakeState: ObservedState | null;
+  /** The model's own record of each turn's last check-in, by session. */
+  readonly checkIns: Readonly<
+    Record<string, { readonly since: number; readonly at: number }>
+  >;
 }
 
 const workerSession = "ses_worker_1";
+const freeSession = "ses_free_1";
+const throwawaySession = "ses_checkin_1";
 const coordSessions = ["ses_coord_1", "ses_coord_2"] as const;
 const workerKey = sessionKey(workerSession);
+
+/** Short check-in times so a run reaches them in a few steps. */
+const policy: CheckInPolicy = { afterMillis: 60_000, everyMillis: 45_000 };
+
+/** The permission prompt the worker waits on while `permission` is set. */
+const prompt = {
+  id: "per_1",
+  sessionID: workerSession,
+  action: "bash",
+  resources: ["git push origin main"],
+};
 
 // worker_start links the calling coordinator to the task too, and either may have started it
 const taskFor = (mode: TaskMode): Domain.Task | null =>
@@ -142,19 +216,12 @@ const taskFor = (mode: TaskMode): Domain.Task | null =>
 const newestCoord = (app: App) =>
   [...app.coords.entries()].toSorted((a, b) => b[1].updated - a[1].updated)[0];
 
-/** Build the pass's snapshot from OpenCode's session list the way `readOpenCode` does. */
-const buildSnapshot = (app: App): Snapshot => {
-  if (!app.openCodeUp) {
-    return {
-      openCodeUp: false,
-      serviceUrl: null,
-      coordinators: [],
-      workers: [],
-      openCodeSessions: new Map(),
-      reachableMachines: new Set([null]),
-    };
-  }
+/** The worker's observed state: a pending permission prompt blocks it. */
+const workerStateOf = (app: App): ObservedState =>
+  app.permission && app.workerState !== "gone" ? "blocked" : app.workerState;
 
+/** Every session on the service, as `GET /api/session` lists them. */
+const sessionsOf = (app: App): ReadonlyArray<SessionInfo> => {
   const sessions: Array<SessionInfo> = [...app.coords.entries()].map(
     ([id, coord]) => ({
       id,
@@ -163,7 +230,7 @@ const buildSnapshot = (app: App): Snapshot => {
       title: `Coordinator ${id}`,
       outcome: coord.outcome,
       location: { directory: "/home" },
-      time: { updated: coord.updated },
+      time: { updated: coord.updated, busy: coord.since },
     }),
   );
 
@@ -175,73 +242,131 @@ const buildSnapshot = (app: App): Snapshot => {
       title: "Worker 1",
       outcome: app.workerOutcome,
       location: { directory: "/repo" },
-      time: { updated: 1 },
+      time: { updated: 1, busy: app.workerSince },
     });
   }
 
-  const tasks = [taskFor(app.taskMode)].filter((task) => task !== null);
-
-  const coordinators = coordinatorsOf(
-    sessions,
-    new Set(
-      [...app.coords].flatMap(([id, coord]) => (coord.working ? [id] : [])),
-    ),
+  sessions.push(
+    {
+      id: freeSession,
+      parentID: null,
+      agent: "build",
+      title: "Someone's own session",
+      outcome: null,
+      location: { directory: "/elsewhere" },
+      time: { updated: 1, busy: app.freeSince },
+    },
+    // A check-in's throwaway session, running from long before the model starts
+    {
+      id: throwawaySession,
+      parentID: null,
+      agent: "plan",
+      title: "Check-in: Worker 1",
+      outcome: null,
+      location: { directory: "/repo" },
+      time: { updated: 1, busy: 0 },
+      metadata: Domain.checkInMetadata,
+    },
   );
+
+  return sessions;
+};
+
+/** The sessions whose agent is running now, as `GET /api/session/active` has them. */
+const activeOf = (app: App) =>
+  new Set<string>([
+    ...[...app.coords].flatMap(([id, coord]) => (coord.working ? [id] : [])),
+    // A turn waiting on a permission prompt is still running
+    ...(app.workerState === "working" ? [workerSession] : []),
+    ...(app.freeRunning ? [freeSession] : []),
+    throwawaySession,
+  ]);
+
+/** Build the pass's snapshot from OpenCode's session list the way `readOpenCode` does. */
+const buildSnapshot = (app: App): Snapshot => {
+  if (!app.openCodeUp) {
+    return {
+      openCodeUp: false,
+      serviceUrl: null,
+      coordinators: [],
+      workers: [],
+      openCodeSessions: new Map(),
+      reachableMachines: new Set([null]),
+      turns: [],
+    };
+  }
+
+  const sessions = sessionsOf(app);
+  const active = activeOf(app);
+  const tasks = [taskFor(app.taskMode)].filter((task) => task !== null);
 
   const workers: ReadonlyArray<ObservedWorker> = workerSessionsOf(
     sessions,
     tasks,
-  ).map((info) => {
-    const coord = app.coords.get(info.id);
-
-    return {
-      key: sessionKey(info.id),
-      mode: "headless",
-      session: info.id,
-      pane: null,
-      name: null,
-      machine: null,
-      title: info.title ?? null,
-      directory: info.location?.directory ?? null,
-      state:
-        coord === undefined
-          ? app.workerState
-          : headlessStateOf({
-              archived: false,
-              active: coord.working,
-              waiting: false,
-              outcome: coord.outcome,
-            }),
-      outcome: info.outcome ?? null,
-      task:
-        tasks.find((task) => task.links.some((link) => link.ref === info.id)) ??
-        null,
-    };
-  });
-
-  const openCodeSessions = new Map<
-    string,
-    { readonly active: boolean; readonly outcome: SessionOutcome | null }
-  >(
-    sessions.map((info) => [
-      info.id,
-      {
-        active:
-          info.id === workerSession
-            ? app.workerState === "working"
-            : (app.coords.get(info.id)?.working ?? false),
-        outcome: info.outcome ?? null,
-      },
-    ]),
-  );
+  ).map((info) => ({
+    key: sessionKey(info.id),
+    mode: "headless",
+    session: info.id,
+    pane: null,
+    name: null,
+    machine: null,
+    title: info.title ?? null,
+    directory: info.location?.directory ?? null,
+    state: workerStateOf(app),
+    outcome: info.outcome ?? null,
+    waitingOn: app.permission
+      ? blockedOn(0, [prompt])
+      : app.workerState === "blocked"
+        ? blockedOn(1, [])
+        : null,
+    task:
+      tasks.find((task) => task.links.some((link) => link.ref === info.id)) ??
+      null,
+  }));
 
   return {
     openCodeUp: true,
     serviceUrl: app.serviceUrl,
-    coordinators,
+    coordinators: coordinatorsOf(sessions, active),
     workers,
-    openCodeSessions,
+    openCodeSessions: new Map(
+      sessions.map((info) => [
+        info.id,
+        { active: active.has(info.id), outcome: info.outcome ?? null },
+      ]),
+    ),
     reachableMachines: new Set([null]),
+    turns: runningTurnsOf(sessions, active, tasks),
+  };
+};
+
+/** Apply the stubbed verdict to a due check-in, as `InboxReplies` does. */
+const seeCheckIn = (
+  app: App,
+  snapshot: Snapshot,
+  due: CheckInDue,
+): CheckInSeen => {
+  const who: Checked = due.turn.session === freeSession ? "free" : "worker";
+  const stuck = app.verdicts.get(who) ?? false;
+
+  const outcome = checkInOutcome(
+    due.turn,
+    { stuck, status: stuck ? "Looping on the same test" : "Running tests" },
+    snapshot.coordinators,
+    app.now,
+  );
+
+  const target = wakeTarget(due.turn.task, snapshot.coordinators);
+
+  return {
+    session: due.turn.session,
+    since: due.turn.since,
+    stuck,
+    task: outcome.checkIn.task,
+    wake: outcome.wake?.session ?? null,
+    needsYou: outcome.checkIn.needsYou,
+    expectedOwner:
+      due.turn.task === null || target === due.turn.session ? null : target,
   };
 };
 
@@ -252,13 +377,26 @@ const runPass = (app: App): PassReply => {
 
   app.lastSnapshot = snapshot;
 
-  const result = evaluate(app.memory, app.persisted, snapshot, app.now);
+  const result = evaluate(app.memory, app.persisted, snapshot, app.now, policy);
 
   app.memory = result.memory;
   app.persisted = result.persisted;
   app.lastNudges = result.nudges;
   app.lastFailed = result.failedNudges;
   app.lastWakes = result.coordinatorUpdates;
+
+  app.lastWakePrompts = routeWorkerWakes(
+    snapshot.coordinators,
+    result.coordinatorUpdates,
+    result.failedNudges.filter((failed) => failed.role === "worker"),
+  ).map((wake) => ({
+    session: wake.session,
+    prompt: coordinatorWakePrompt(wake.updates, wake.failedNudges),
+  }));
+
+  app.lastCheckIns = result.checkIns.map((due) =>
+    seeCheckIn(app, snapshot, due),
+  );
 
   if (!app.openCodeUp) {
     app.lastPersistedBeforeDown = beforeDown;
@@ -284,11 +422,21 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
     urlCounter: 0,
     workerState: "working",
     workerOutcome: null,
+    workerSince: 100_000,
+    permission: false,
+    freeRunning: false,
+    freeSince: 100_000,
+    verdicts: new Map(),
     taskMode: "working",
     coords: new Map(
       coordSessions.map((id, index) => [
         id,
-        { working: false, outcome: "succeeded", updated: index + 1 },
+        {
+          working: false,
+          outcome: "succeeded",
+          updated: index + 1,
+          since: 100_000,
+        },
       ]),
     ),
     clock: coordSessions.length,
@@ -296,11 +444,17 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
     lastNudges: [],
     lastFailed: [],
     lastWakes: [],
+    lastWakePrompts: [],
     lastPersistedBeforeDown: [],
+    lastCheckIns: [],
   }),
   act: (app, a) => {
     switch (a.op) {
       case "setWorker":
+        // A turn that starts again starts a new check-in schedule
+        if (a.state === "working" && app.workerState !== "working")
+          app.workerSince = app.now;
+
         app.workerState = a.state;
         app.workerOutcome = a.outcome;
 
@@ -316,6 +470,8 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
 
         for (const [id, coord] of app.coords) {
           if ((id === newest) === (a.which === "newest")) {
+            if (a.working && !coord.working) coord.since = app.now;
+
             coord.working = a.working;
             coord.outcome = a.outcome;
           }
@@ -336,6 +492,23 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
 
         return runPass(app);
       }
+
+      case "setPermission":
+        app.permission = a.waiting;
+
+        return runPass(app);
+
+      case "setFree":
+        if (a.running && !app.freeRunning) app.freeSince = app.now;
+
+        app.freeRunning = a.running;
+
+        return runPass(app);
+
+      case "setVerdict":
+        app.verdicts.set(a.who, a.stuck);
+
+        return runPass(app);
 
       case "serviceDown":
         app.openCodeUp = false;
@@ -362,9 +535,14 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
     }
   },
   observe: (app) => ({
+    now: app.now,
     openCodeUp: app.openCodeUp,
     workerState: app.workerState,
     workerOutcome: app.workerOutcome,
+    observedWorkerState:
+      app.lastSnapshot?.workers.find((item) => item.key === workerKey)?.state ??
+      null,
+    permission: app.permission,
     taskMode: app.taskMode,
     pendingKeys: [...app.memory.pendingNudges.keys()],
     failedKeys: [...app.memory.nudgeFailed],
@@ -375,12 +553,18 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
       key: item.worker.key,
       to: item.to,
     })),
+    lastWakePrompts: app.lastWakePrompts,
     lastPersistedBeforeDown: app.lastPersistedBeforeDown,
     coordinator: app.lastSnapshot?.coordinators[0]?.session ?? null,
     watchedSessions: (app.lastSnapshot?.workers ?? []).map(
       (item) => item.session,
     ),
     wakeSessions: app.lastWakes.map((item) => item.worker.session),
+    turns: (app.lastSnapshot?.turns ?? []).map((turn: RunningTurn) => ({
+      session: turn.session,
+      since: turn.since,
+    })),
+    lastCheckIns: app.lastCheckIns,
   }),
 });
 
@@ -402,14 +586,65 @@ const decodePassReply = Schema.decodeUnknownOption(
   }),
 );
 
+/**
+ * The check-ins the spec says are due: every turn that has run the threshold
+ * and hasn't had one within the interval, leaving out a worker reported
+ * blocked (the throwaway session never reaches the turns at all).
+ */
+const expectedDue = (snap: Snap, state: State) =>
+  snap.turns
+    .filter(
+      (turn) =>
+        !(
+          turn.session === workerSession &&
+          snap.observedWorkerState === "blocked"
+        ),
+    )
+    .filter((turn) => {
+      const last = state.checkIns[turn.session];
+
+      return (
+        snap.now - turn.since >= policy.afterMillis &&
+        (last === undefined ||
+          last.since !== turn.since ||
+          snap.now - last.at >= policy.everyMillis)
+      );
+    })
+    .map((turn) => turn.session)
+    .toSorted();
+
+/**
+ * The model's own record of each turn's last check-in after a step, as the
+ * spec has it: a turn that's no longer running is forgotten, and nothing
+ * moves while OpenCode is down.
+ */
+const recordCheckIns = (
+  before: State["checkIns"],
+  snap: Snap | undefined,
+): State["checkIns"] => {
+  if (snap === undefined || !snap.openCodeUp) return before;
+
+  const live = new Set(snap.turns.map((turn) => turn.session));
+
+  const kept = Object.fromEntries(
+    Object.entries(before).filter(([session]) => live.has(session)),
+  );
+
+  for (const seen of snap.lastCheckIns)
+    kept[seen.session] = { since: seen.since, at: snap.now };
+
+  return kept;
+};
+
 export default test<WorkerOp, State, { watcher: typeof watcher }>({
   id: "worker-watch",
-  maxSteps: 20,
+  maxSteps: 24,
   hosts: { watcher },
   state: () => ({
     prevPending: [],
     prevFailed: [],
     prevWorkerWakeState: null,
+    checkIns: {},
   }),
   choices(w): Choice<WorkerOp>[] {
     const snap = w.snapshots.watcher;
@@ -432,6 +667,7 @@ export default test<WorkerOp, State, { watcher: typeof watcher }>({
       choice<WorkerOp>({ op: "setWorker", state: "gone", outcome: null }),
       choice<WorkerOp>({ op: "setTask", mode: "working" }),
       choice<WorkerOp>({ op: "setTask", mode: "needs-you" }),
+      choice<WorkerOp>({ op: "setTask", mode: "none" }),
       ...(["newest", "other"] as const).flatMap((which) => [
         choice<WorkerOp>({
           op: "setCoordinator",
@@ -453,6 +689,16 @@ export default test<WorkerOp, State, { watcher: typeof watcher }>({
         }),
       ]),
       choice<WorkerOp>({ op: "touchOtherCoordinator" }, 2),
+      choice<WorkerOp>({
+        op: "setPermission",
+        waiting: snap?.permission !== true,
+      }),
+      choice<WorkerOp>({ op: "setFree", running: true }),
+      choice<WorkerOp>({ op: "setFree", running: false }),
+      ...(["worker", "free"] as const).flatMap((who) => [
+        choice<WorkerOp>({ op: "setVerdict", who, stuck: true }),
+        choice<WorkerOp>({ op: "setVerdict", who, stuck: false }),
+      ]),
       ...(snap?.openCodeUp === false
         ? [
             choice<WorkerOp>({ op: "serviceUp", newUrl: false }, 2),
@@ -467,6 +713,7 @@ export default test<WorkerOp, State, { watcher: typeof watcher }>({
         },
         2,
       ),
+      choice<WorkerOp>({ op: "advance", ms: policy.everyMillis }, 2),
       choice<WorkerOp>({ op: "pass" }),
     ];
   },
@@ -474,9 +721,10 @@ export default test<WorkerOp, State, { watcher: typeof watcher }>({
     const snap = w.snapshots.watcher;
 
     w.state = {
+      ...w.state,
       prevPending: snap?.pendingKeys ?? [],
       prevFailed: snap?.failedKeys ?? [],
-      prevWorkerWakeState: w.state.prevWorkerWakeState,
+      checkIns: recordCheckIns(w.state.checkIns, snap),
     };
     w.hosts.watcher.send(a);
   },
@@ -498,9 +746,11 @@ export default test<WorkerOp, State, { watcher: typeof watcher }>({
         prevWorkerWakeState: workerWake.to,
       };
     } else if (
-      w.snapshots.watcher?.workerState === "working" ||
-      w.snapshots.watcher?.workerState === "idle" ||
-      w.snapshots.watcher?.workerState === "gone"
+      w.snapshots.watcher?.observedWorkerState === "working" ||
+      w.snapshots.watcher?.observedWorkerState === "idle" ||
+      w.snapshots.watcher?.workerState === "gone" ||
+      // Unlinked from its task it isn't watched, so linking it again is a new sighting
+      w.snapshots.watcher?.observedWorkerState === null
     ) {
       w.state = {
         ...w.state,
@@ -563,6 +813,80 @@ export default test<WorkerOp, State, { watcher: typeof watcher }>({
           snap.persistedWorking.includes(id),
           "pending-nudge-persisted",
           `pending headless nudge ${id} missing from persistedWorking ${JSON.stringify(snap.persistedWorking)}`,
+        );
+      }
+    }
+
+    // A pending permission prompt makes a watched worker blocked
+    if (snap.permission && snap.observedWorkerState !== null) {
+      assert(
+        snap.observedWorkerState === "blocked",
+        "permission-prompt-blocks",
+        `worker with a permission prompt observed as ${snap.observedWorkerState}`,
+      );
+    }
+
+    // A worker going blocked on a permission prompt wakes its owner with what it asks
+    if (
+      snap.permission &&
+      snap.lastWakes.some(
+        (wake) => wake.key === workerKey && wake.to === "blocked",
+      )
+    ) {
+      const told = snap.lastWakePrompts.filter((wake) =>
+        wake.prompt.includes("permission prompt (bash: git push origin main)"),
+      );
+
+      assert(
+        told.length === 1,
+        "permission-wake-says-what-it-asks",
+        `blocked wake prompts didn't name the permission prompt once: ${JSON.stringify(snap.lastWakePrompts)}`,
+      );
+    }
+
+    // The throwaway check-in session is never checked in on
+    assert(
+      !snap.lastCheckIns.some((seen) => seen.session === throwawaySession) &&
+        !snap.turns.some((turn) => turn.session === throwawaySession),
+      "no-check-in-of-a-throwaway",
+      `checked in on the throwaway session: ${JSON.stringify(snap.lastCheckIns)}`,
+    );
+
+    // Check-ins fire at the threshold, then not again until the next interval
+    const due = snap.lastCheckIns.map((seen) => seen.session).toSorted();
+    const expected = snap.openCodeUp ? expectedDue(snap, w.state) : [];
+
+    assert(
+      JSON.stringify(due) === JSON.stringify(expected),
+      "check-ins-on-schedule",
+      `at ${snap.now} checked in on ${JSON.stringify(due)}, expected ${JSON.stringify(expected)} (turns ${JSON.stringify(snap.turns)}, last ${JSON.stringify(w.state.checkIns)})`,
+    );
+
+    // A stuck verdict wakes its owner, or needs you without one; a fine one neither
+    for (const seen of snap.lastCheckIns) {
+      if (!seen.stuck) {
+        assert(
+          seen.wake === null && !seen.needsYou,
+          "fine-check-in-wakes-nobody",
+          `a fine check-in on ${seen.session} woke ${seen.wake} (needs you: ${seen.needsYou})`,
+        );
+      } else {
+        assert(
+          seen.wake === seen.expectedOwner &&
+            seen.needsYou === (seen.expectedOwner === null),
+          "stuck-check-in-wakes-its-owner",
+          `a stuck check-in on ${seen.session} (task ${seen.task}) woke ${seen.wake}, needs you ${seen.needsYou}, expected ${seen.expectedOwner}`,
+        );
+      }
+
+      // Only a task-linked session takes a task; a session of nobody's needs you when stuck
+      if (seen.session === freeSession) {
+        assert(
+          seen.task === null &&
+            seen.wake === null &&
+            seen.needsYou === seen.stuck,
+          "untasked-check-in-goes-to-you",
+          `the untasked session's check-in went to ${seen.wake} with task ${seen.task}`,
         );
       }
     }

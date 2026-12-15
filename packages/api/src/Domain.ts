@@ -2559,6 +2559,46 @@ export interface PermissionPrompt extends Schema.Schema.Type<
   typeof PermissionPrompt
 > {}
 
+/**
+ * The latest check-in on a long turn running on a worker's machine: a line on
+ * how it's going, written by a throwaway agent that read its recent messages.
+ */
+export const CheckIn = Schema.Struct({
+  session: Schema.String,
+  /** The session's title, or none when it has none yet. */
+  title: Schema.NullOr(Schema.String),
+  directory: Schema.NullOr(Schema.String),
+  /** The open task the session works on; its summary takes the status. */
+  task: Schema.NullOr(Schema.String),
+  status: Schema.String,
+  /** Whether it looked stuck: blocked, looping, a hung tool or no progress. */
+  stuck: Schema.Boolean,
+  /**
+   * Whether a stuck turn needs you: it has no coordinator to wake, so it's
+   * raised in Needs you until it's no longer stuck or its turn ends.
+   */
+  needsYou: Schema.Boolean,
+  at: Schema.Number,
+});
+
+export interface CheckIn extends Schema.Schema.Type<typeof CheckIn> {}
+
+/**
+ * The metadata marking a throwaway check-in session, so it's never checked
+ * in on, watched as a worker or listed among the sessions.
+ */
+export const checkInMetadata = { upkeep: { checkIn: true } } as const;
+
+/** Whether an OpenCode session's metadata marks it as a throwaway check-in session. */
+export const isCheckInSession = Schema.is(
+  Schema.Struct({ upkeep: Schema.Struct({ checkIn: Schema.Literal(true) }) }),
+);
+
+/** The check-ins on every long turn still running on a worker's machine, replacing the last set. */
+export const CheckIns = Schema.Struct({ checkIns: Schema.Array(CheckIn) });
+
+export interface CheckIns extends Schema.Schema.Type<typeof CheckIns> {}
+
 /** Every prompt waiting on a worker's machine, replacing what it sent last. */
 export const PermissionPrompts = Schema.Struct({
   prompts: Schema.Array(PermissionPrompt),

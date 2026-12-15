@@ -2305,6 +2305,13 @@ const WorkHandlers = HttpApiBuilder.group(
           .putPrompts(worker.name, payload.prompts)
           .pipe(Effect.orDie);
       }),
+      putCheckIns: Effect.fn(function* ({ payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        yield* store
+          .putCheckIns(worker.name, payload.checkIns)
+          .pipe(Effect.orDie);
+      }),
       sessions: Effect.fn(function* () {
         const worker = yield* Api.CurrentWorker;
 

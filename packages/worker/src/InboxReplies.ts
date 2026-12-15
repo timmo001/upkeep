@@ -13,7 +13,8 @@
  *   when a nudge doesn't take, and prompts a coordinator session over
  *   OpenCode's API when a worker moves to blocked, done, failed or gone, or
  *   when you reply in the Inbox: the coordinator linked to that task, else
- *   the newest one.
+ *   the newest one. On each pass it also starts the check-ins due on long
+ *   turns, beside the pass, and sends the server their latest verdicts.
  * - Every minute it also checks Inbox threads for finished runs left for you
  *   (heals, changes and other agent runs) whose session worked here, resuming
  *   them in their worktree when you replied.
@@ -21,6 +22,7 @@
 import { Client, type Domain } from "@upkeep/api";
 import {
   Clock,
+  Config,
   Effect,
   FileSystem,
   Option,
@@ -28,11 +30,13 @@ import {
   Schedule,
   Schema,
 } from "effect";
+import type { HttpClient } from "effect/http";
 import { reason } from "./Failure";
 import * as InboxTell from "./InboxTell";
 import { signed } from "./jobs/agent";
 import { run } from "./jobs/bump";
 import * as Settings from "./settings";
+import * as CheckIns from "./workers/CheckIns";
 import { layer as herdrLayer } from "./workers/Herdr";
 import { Panes, type PaneWorker } from "./workers/Panes";
 import * as Watch from "./workers/Watch";
@@ -317,6 +321,118 @@ export const follow = Effect.gen(function* () {
 
   const lastTasksRef = yield* Ref.make<ReadonlyArray<Domain.Task>>([]);
 
+  // The latest check-in on each long turn, and the set the server last took
+  const checkInsRef = yield* Ref.make<ReadonlyMap<string, Domain.CheckIn>>(
+    new Map(),
+  );
+
+  const sentCheckIns = yield* Ref.make<string | null>(null);
+
+  const home = yield* Config.String("HOME").pipe(Config.withDefault("/"));
+
+  /**
+   * Check in on one long turn, beside the watcher's passes: keep its status,
+   * and wake its owner when it looks stuck, the coordinator, or else you
+   * through Needs you once the check-ins are sent.
+   */
+  const runCheckIn = Effect.fnUntraced(
+    function* (
+      client: HttpClient.HttpClient,
+      due: Watch.CheckInDue,
+      coordinators: ReadonlyArray<Watch.CoordinatorSession>,
+      settings: Settings.Settings["checkIns"],
+      now: number,
+    ) {
+      const { turn } = due;
+      const label = turn.title ?? turn.session;
+      const previous = (yield* Ref.get(checkInsRef)).get(turn.session);
+      const minutes = Math.round((now - turn.since) / 60_000);
+
+      const verdict = yield* CheckIns.checkIn(
+        client,
+        due,
+        previous === undefined
+          ? null
+          : { at: previous.at, status: previous.status },
+        now,
+        settings,
+        home,
+      );
+
+      if (verdict === null) {
+        yield* Effect.logWarning(
+          `Checked in on ${label} (${turn.session}) after ${minutes} minutes, but got no verdict`,
+        );
+
+        return;
+      }
+
+      const { checkIn, wake } = Watch.checkInOutcome(
+        turn,
+        verdict,
+        coordinators,
+        now,
+      );
+
+      yield* Effect.logInfo(
+        `Checked in on ${label} (${turn.session}) after ${minutes} minutes: ${verdict.stuck ? "stuck" : "fine"}, ${verdict.status}`,
+      );
+
+      if (wake !== null) {
+        yield* Watch.promptSession(client, wake.session, wake.prompt).pipe(
+          Effect.tap(() =>
+            Effect.logInfo(
+              `Woke coordinator ${wake.session}: ${turn.session} looks stuck`,
+            ),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `Couldn't wake coordinator ${wake.session} about ${turn.session}: ${reason(cause)}`,
+            ),
+          ),
+        );
+      }
+
+      yield* Ref.update(checkInsRef, (before) =>
+        new Map(before).set(turn.session, checkIn),
+      );
+    },
+    (effect, _client, due) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `Couldn't check in on ${due.turn.session}: ${reason(cause)}`,
+          ),
+        ),
+      ),
+  );
+
+  /**
+   * Send the server the check-ins on the turns still running, when they
+   * changed, so a turn that ended stops showing its status and settles.
+   */
+  const sendCheckIns = Effect.fnUntraced(function* (
+    running: ReadonlyArray<Watch.RunningTurn>,
+  ) {
+    const live = new Set(running.map((turn) => turn.session));
+
+    const kept = yield* Ref.updateAndGet(
+      checkInsRef,
+      (before) => new Map([...before].filter(([session]) => live.has(session))),
+    );
+
+    const checkIns = [...kept.values()];
+
+    const key = JSON.stringify(
+      checkIns.map((one) => `${one.session}@${one.at}`).toSorted(),
+    );
+
+    if ((yield* Ref.get(sentCheckIns)) === key) return;
+
+    yield* client.work.putCheckIns({ payload: { checkIns } });
+    yield* Ref.set(sentCheckIns, key);
+  });
+
   const persistIfChanged = Effect.fnUntraced(function* (
     before: Watch.PersistedState,
     after: Watch.PersistedState,
@@ -581,6 +697,12 @@ export const follow = Effect.gen(function* () {
     const beforeMemory = yield* Ref.get(memoryRef);
     const beforePersisted = yield* Ref.get(persistedRef);
 
+    const checkInSettings = (yield* Settings.load().pipe(
+      Effect.orElseSucceed((): Settings.Settings => ({})),
+    )).checkIns;
+
+    const turns = openCodeUp ? openCodeRead.value.turns : [];
+
     const evaluated = Watch.evaluate(
       beforeMemory,
       beforePersisted,
@@ -593,9 +715,36 @@ export const follow = Effect.gen(function* () {
           ? openCodeRead.value.openCodeSessions
           : new Map(),
         reachableMachines,
+        // Check-ins switched off leave no turn to check in on
+        turns: checkInSettings?.off === true ? [] : turns,
       },
       now,
+      {
+        afterMillis: (checkInSettings?.afterMinutes ?? 30) * 60_000,
+        everyMillis: (checkInSettings?.everyMinutes ?? 30) * 60_000,
+      },
     );
+
+    // Each check-in runs beside the passes: its agent takes a minute or so
+    if (openCodeUp) {
+      for (const due of evaluated.checkIns) {
+        yield* Effect.forkScoped(
+          runCheckIn(
+            openCodeRead.value.client,
+            due,
+            coordinators,
+            checkInSettings,
+            now,
+          ),
+        );
+      }
+
+      yield* sendCheckIns(turns).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logDebug("Couldn't send the check-ins to the server", cause),
+        ),
+      );
+    }
 
     let nextMemory = evaluated.memory;
     let nextPersisted = evaluated.persisted;

@@ -903,7 +903,31 @@ and asks it for the prompts waiting in each place it has loaded. One that's
 waited a minute goes under Needs you, and in `upkeep status`, with the
 session's title, its directory, the worker and what the agent wants to do.
 It settles once the prompt is answered, or gone after a restart. A machine
-without OpenCode running sends nothing.
+without OpenCode running sends nothing. The watcher reads the same prompts to
+mark a worker blocked and wake its coordinator.
+
+Each worker also checks in on its own machine's long turns, as the
+[agents page](/agents) describes. `checkIns` in its config file sets when and
+on what model:
+
+```json
+{
+  "checkIns": {
+    "afterMinutes": 30,
+    "everyMinutes": 30,
+    "agent": { "model": "github-copilot/claude-haiku-5.5" },
+    "as": "plan"
+  }
+}
+```
+
+Those are the defaults. `afterMinutes` is how long a turn runs before its
+first check-in, `everyMinutes` how long between the next ones, `agent` the
+model and variant the throwaway session runs on and `as` the read-only
+OpenCode agent it runs as. `"off": true` turns check-ins off on that worker.
+Each one's verdict is in the worker's journal (`Checked in on …`), and a
+stuck turn with no coordinator to wake shows under Needs you as
+`… looks stuck`.
 
 The decision model and agents go in the worker's config file. The model is
 any TypeSafe System One API at `url`, such as Ollaya or Ollama on the worker,

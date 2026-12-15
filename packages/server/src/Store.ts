@@ -1551,6 +1551,19 @@ const migrationSteps = {
       )
     `;
   }),
+  // The latest check-in on each long turn, as each worker last reported them
+  "0092_check_ins": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE check_ins (
+        session TEXT PRIMARY KEY,
+        worker TEXT NOT NULL,
+        body TEXT NOT NULL
+      )
+    `;
+    yield* sql`CREATE INDEX check_ins_worker ON check_ins (worker)`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -3219,6 +3232,18 @@ export class Store extends Context.Service<
       worker: string,
       prompts: ReadonlyArray<Domain.PermissionPrompt>,
     ): Effect.Effect<void, StoreError>;
+    /**
+     * Keep the check-ins on the long turns running on `worker`'s machine,
+     * replacing what it sent last: a new one on an open task becomes its
+     * summary, one that needs you raises an entry, and the entries of turns
+     * no longer stuck or running settle.
+     */
+    putCheckIns(
+      worker: string,
+      checkIns: ReadonlyArray<Domain.CheckIn>,
+    ): Effect.Effect<void, StoreError>;
+    /** Every machine's latest check-ins on its running turns, by session. */
+    checkIns(): Effect.Effect<ReadonlyMap<string, Domain.CheckIn>, StoreError>;
     /**
      * The agent sessions `worker`'s runs worked in over the last two days,
      * for it to report what's scheduled on them.
@@ -7093,6 +7118,108 @@ export class Store extends Context.Service<
       Effect.mapError(storeError),
     );
 
+    const decodeCheckIns = Schema.decodeUnknownEffect(
+      Schema.Array(Schema.fromJsonString(Domain.CheckIn)),
+    );
+
+    // A stuck turn is raised once while it stays stuck, so one you dismissed
+    // stays dismissed; it settles once it's fine again or its turn ends
+    const putCheckIns = Effect.fn("Store.putCheckIns")(
+      function* (worker: string, checkIns: ReadonlyArray<Domain.CheckIn>) {
+        const now = yield* Clock.currentTimeMillis;
+
+        const needsKey = (session: string) =>
+          `needs:checkin:${worker}:${session}`;
+
+        const before = new Map(
+          (yield* decodeCheckIns(
+            (yield* sql<{ body: string }>`
+              SELECT body FROM check_ins WHERE worker = ${worker}
+            `).map((row) => row.body),
+          )).map((checkIn) => [checkIn.session, checkIn]),
+        );
+
+        yield* sql`DELETE FROM check_ins WHERE worker = ${worker}`;
+
+        for (const checkIn of checkIns) {
+          const previous = before.get(checkIn.session);
+
+          yield* sql`
+            INSERT INTO check_ins (session, worker, body)
+            VALUES (${checkIn.session}, ${worker}, ${JSON.stringify(checkIn)})
+            ON CONFLICT (session) DO UPDATE SET
+              worker = excluded.worker, body = excluded.body
+          `;
+
+          // Only a new check-in moves the task's summary, and never an ended task's
+          if (checkIn.task !== null && previous?.at !== checkIn.at) {
+            yield* sql`
+              UPDATE tasks SET summary = ${checkIn.status}, updated_at = ${now}
+              WHERE id = ${checkIn.task} AND ended_at IS NULL
+            `;
+          }
+
+          if (checkIn.needsYou && previous?.needsYou !== true) {
+            const title = checkIn.title ?? "An agent";
+
+            yield* upsertEntry(
+              {
+                key: needsKey(checkIn.session),
+                kind: "needs",
+                title: `${title} looks stuck`,
+                detail: `${checkIn.status}, in ${checkIn.directory ?? "its folder"} on ${worker}`,
+                url: null,
+                job: null,
+                run: null,
+                routine: false,
+                you: false,
+                at: now,
+                session: {
+                  worker,
+                  session: checkIn.session,
+                  directory: checkIn.directory ?? "",
+                  title,
+                },
+              },
+              true,
+            );
+          }
+        }
+
+        const stillStuck = new Set(
+          checkIns.flatMap((checkIn) =>
+            checkIn.needsYou ? [needsKey(checkIn.session)] : [],
+          ),
+        );
+
+        const settled = [...before.values()].flatMap((checkIn) => {
+          const key = needsKey(checkIn.session);
+
+          return stillStuck.has(key) ? [] : [key];
+        });
+
+        if (settled.length > 0) {
+          yield* sql`
+            UPDATE entries SET dismissed_at = ${now}
+            WHERE ${sql.in("key", settled)} AND dismissed_at IS NULL
+          `;
+        }
+      },
+      sql.withTransaction,
+      Effect.mapError(storeError),
+    );
+
+    const checkIns = Effect.fn("Store.checkIns")(function* () {
+      const rows = yield* sql<{ body: string }>`SELECT body FROM check_ins`;
+
+      return new Map(
+        (yield* decodeCheckIns(rows.map((row) => row.body))).map((checkIn) => [
+          checkIn.session,
+          checkIn,
+        ]),
+      );
+    }, Effect.mapError(storeError));
+
     const workerSessions = Effect.fn("Store.workerSessions")(function* (
       worker: string,
     ) {
@@ -8324,6 +8451,8 @@ export class Store extends Context.Service<
       needs: announce(touches("inbox"), needs),
       settle: announce(touches("inbox"), settle),
       putPrompts: announce(touches("inbox"), putPrompts),
+      putCheckIns: announce(touches("inbox", "tasks"), putCheckIns),
+      checkIns,
       workerSessions,
       putSchedules: announce(touches("schedules"), putSchedules),
       runSchedules,

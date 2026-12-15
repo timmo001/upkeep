@@ -10,7 +10,7 @@
  * service's event stream is followed so replies, thinking and tool calls
  * stream as they arrive.
  */
-import { Api, type Channel, type Domain } from "@upkeep/api";
+import { Api, type Channel, Domain } from "@upkeep/api";
 import {
   Cache,
   Config,
@@ -192,6 +192,7 @@ const SessionInfo = Schema.Struct({
       archived: Schema.optionalKey(Schema.NullOr(Schema.Number)),
     }),
   ),
+  metadata: Schema.optionalKey(Schema.Unknown),
 });
 
 interface SessionInfo extends Schema.Schema.Type<typeof SessionInfo> {}
@@ -270,6 +271,7 @@ const MetaMessage = Schema.Struct({
 
 const decodeMetaMessage = Schema.decodeUnknownOption(MetaMessage);
 
+/** Open questions or pending permission requests; only the count is read. */
 const FormList = Schema.Struct({
   data: Schema.Array(Schema.Unknown),
 });
@@ -1529,6 +1531,8 @@ const emptyCatalog: ReadonlyMap<string, ModelCatalogEntry> = new Map();
 const emptyBranches: ReadonlyMap<string, string | null> = new Map();
 const emptyUsageSamples: ReadonlyMap<string, SessionUsageSample> = new Map();
 
+const emptyCheckIns: ReadonlyMap<string, Domain.CheckIn> = new Map();
+
 const sessionSummaryOf = (
   machine: string,
   info: SessionInfo,
@@ -1539,10 +1543,14 @@ const sessionSummaryOf = (
   catalog: ReadonlyMap<string, ModelCatalogEntry> = emptyCatalog,
   branches: ReadonlyMap<string, string | null> = emptyBranches,
   usageSamples: ReadonlyMap<string, SessionUsageSample> = emptyUsageSamples,
+  checkIns: ReadonlyMap<string, Domain.CheckIn> = emptyCheckIns,
 ): Api.ChatSessionSummary => {
   const directory = info.location?.directory ?? null;
   const worker = workerLinks.get(info.id);
   const sample = usageSamples.get(info.id);
+
+  // A check-in on a session linked to a task shows as the task's summary
+  const checkIn = checkIns.get(info.id);
 
   const { state, stateSince } = chatSessionStateOf(
     info,
@@ -1585,6 +1593,7 @@ const sessionSummaryOf = (
       sample,
       catalog,
     }),
+    ...(checkIn !== undefined && checkIn.task === null && { checkIn }),
   };
 };
 
@@ -2038,11 +2047,14 @@ const make = (machine: string) =>
         (item.parentID === undefined || item.parentID === null) &&
         item.time?.archived === undefined;
 
-      return found.data.toSorted(
-        (a, b) =>
-          Number(isRootCoordinator(b)) - Number(isRootCoordinator(a)) ||
-          (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
-      );
+      // The watcher's throwaway check-in sessions are never listed
+      return found.data
+        .filter((item) => !Domain.isCheckInSession(item.metadata))
+        .toSorted(
+          (a, b) =>
+            Number(isRootCoordinator(b)) - Number(isRootCoordinator(a)) ||
+            (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
+        );
     });
 
     /** Find the newest unarchived top-level coordinator session across pages. */
@@ -2413,7 +2425,8 @@ const make = (machine: string) =>
           const client = yield* service;
           const msgUrl = `/api/session/${encodeURIComponent(id)}/message`;
 
-          const [page, forms] = yield* Effect.all(
+          // An open question or a pending permission prompt both block it
+          const [page, forms, permissions] = yield* Effect.all(
             [
               getJson(client, MessagePage, msgUrl, [
                 ["limit", "100"],
@@ -2424,13 +2437,18 @@ const make = (machine: string) =>
                 FormList,
                 `/api/session/${encodeURIComponent(id)}/form`,
               ).pipe(Effect.orElseSucceed(() => ({ data: [] }))),
+              getJson(
+                client,
+                FormList,
+                `/api/session/${encodeURIComponent(id)}/permission`,
+              ).pipe(Effect.orElseSucceed(() => ({ data: [] }))),
             ],
-            { concurrency: 2 },
+            { concurrency: 3 },
           );
 
           const sample = sampleUsageFromMessages(
             page.data,
-            forms.data.length > 0,
+            forms.data.length > 0 || permissions.data.length > 0,
           );
 
           if (
@@ -2843,15 +2861,23 @@ const make = (machine: string) =>
       readonly includeArchived?: boolean;
       readonly search?: string;
     }) {
-      const [listed, activeData, rawProjects, paneAgents] = yield* Effect.all(
-        [
-          Cache.get(sessionsCache, sessionListKey(filter)),
-          Cache.get(activeCache, ""),
-          Cache.get(projectsCache, ""),
-          Cache.get(panesCache, ""),
-        ],
-        { concurrency: 4 },
-      );
+      const [listed, activeData, rawProjects, paneAgents, checkIns] =
+        yield* Effect.all(
+          [
+            Cache.get(sessionsCache, sessionListKey(filter)),
+            Cache.get(activeCache, ""),
+            Cache.get(projectsCache, ""),
+            Cache.get(panesCache, ""),
+            store
+              .checkIns()
+              .pipe(
+                Effect.orElseSucceed(
+                  (): ReadonlyMap<string, Domain.CheckIn> => new Map(),
+                ),
+              ),
+          ],
+          { concurrency: 5 },
+        );
 
       const projectNames = projectNamesOf(rawProjects, home);
 
@@ -2874,6 +2900,7 @@ const make = (machine: string) =>
           catalog,
           branches,
           usageSamples,
+          checkIns,
         ),
       );
 

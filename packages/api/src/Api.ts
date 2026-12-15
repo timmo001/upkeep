@@ -31,6 +31,8 @@ import {
   CatchUpRules,
   ChatSettings,
   Change,
+  CheckIn,
+  CheckIns,
   Command,
   DesktopTheme,
   GitHubToken,
@@ -2247,6 +2249,16 @@ export class WorkGroup extends HttpApiGroup.make("work")
       success: HttpApiSchema.NoContent,
     }),
     /**
+     * Keep the check-ins on the long turns still running on the worker's
+     * machine, replacing the last set it sent. A new one on a session linked
+     * to a task becomes the task's summary; a stuck one with no coordinator
+     * to wake needs you until it settles.
+     */
+    HttpApiEndpoint.put("putCheckIns", "/check-ins", {
+      payload: CheckIns,
+      success: HttpApiSchema.NoContent,
+    }),
+    /**
      * The sessions this worker's agents ran in lately, for it to report
      * what's scheduled on them.
      */
@@ -3043,6 +3055,11 @@ export const ChatSessionSummary = Schema.Struct({
   costUsd: Schema.NullOr(Schema.Number),
   messageCount: Schema.NullOr(Schema.Number),
   context: SessionContext,
+  /**
+   * The latest check-in on its long turn, while that turn runs. One on a
+   * session linked to a task goes into the task's summary instead.
+   */
+  checkIn: Schema.optionalKey(Schema.NullOr(CheckIn)),
 });
 
 export interface ChatSessionSummary extends Schema.Schema.Type<

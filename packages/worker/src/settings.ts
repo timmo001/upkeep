@@ -709,6 +709,38 @@ export const Settings = Schema.Struct({
       devvm: Schema.optionalKey(Schema.String),
     }),
   ),
+  /**
+   * Check-ins on long turns: once a session on this machine's OpenCode service
+   * has been working this long, a throwaway read-only agent reads its recent
+   * messages and writes a line on how it's going, again at each interval
+   * while the turn runs, and wakes its owner only when it looks stuck.
+   */
+  checkIns: Schema.optionalKey(
+    Schema.Struct({
+      /** How long a turn runs before its first check-in, 30 minutes by default. */
+      afterMinutes: Schema.optionalKey(
+        Schema.Number.check(Schema.isGreaterThan(0)),
+      ),
+      /** How long between check-ins while it keeps running, 30 minutes by default. */
+      everyMinutes: Schema.optionalKey(
+        Schema.Number.check(Schema.isGreaterThan(0)),
+      ),
+      /**
+       * The OpenCode model and variant the throwaway agent runs on, a small,
+       * quick one: `github-copilot/claude-haiku-5.5` by default.
+       */
+      agent: Schema.optionalKey(
+        Schema.Struct({
+          model: Schema.String,
+          variant: Schema.optionalKey(Schema.String),
+        }),
+      ),
+      /** The read-only OpenCode agent it runs as, `plan` by default. */
+      as: Schema.optionalKey(Schema.String),
+      /** Turn check-ins off on this worker. */
+      off: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
 });
 
 export type Settings = typeof Settings.Type;

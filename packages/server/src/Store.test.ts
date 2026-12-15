@@ -2862,6 +2862,89 @@ test("a permission prompt needs you once, until it's answered", () =>
     }),
   ));
 
+test("check-ins move an open task's summary, and a stuck turn with no coordinator needs you once", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const task = yield* store.addTask({ title: "Fix the build" });
+      const ended = yield* store.addTask({ title: "Old work", state: "done" });
+
+      const checkIn = (
+        session: string,
+        over: Partial<Domain.CheckIn> = {},
+      ): Domain.CheckIn => ({
+        session,
+        title: "Fix the build",
+        directory: "/work/a",
+        task: null,
+        status: "Running the tests",
+        stuck: false,
+        needsYou: false,
+        at: 1,
+        ...over,
+      });
+
+      yield* store.putCheckIns("desk", [
+        checkIn("ses_task", { task: task.id }),
+        checkIn("ses_ended", { task: ended.id }),
+        checkIn("ses_free", {
+          stuck: true,
+          needsYou: true,
+          status: "Looping on the same test",
+        }),
+      ]);
+
+      expect((yield* store.task(task.id)).summary).toBe("Running the tests");
+      expect((yield* store.task(ended.id)).summary).toBeNull();
+      expect([...(yield* store.checkIns()).keys()].toSorted()).toEqual([
+        "ses_ended",
+        "ses_free",
+        "ses_task",
+      ]);
+
+      const stuck = (yield* store.needsYou()).filter((entry) =>
+        entry.title.endsWith("looks stuck"),
+      );
+
+      expect(stuck.map((entry) => entry.detail)).toEqual([
+        "Looping on the same test, in /work/a on desk",
+      ]);
+
+      // Dismissed while it stays stuck, it stays dismissed
+      yield* store.dismiss(stuck[0]?.id ?? "");
+      yield* store.putCheckIns("desk", [
+        checkIn("ses_free", { stuck: true, needsYou: true, at: 2 }),
+      ]);
+
+      expect(
+        (yield* store.needsYou()).filter((entry) =>
+          entry.title.endsWith("looks stuck"),
+        ),
+      ).toEqual([]);
+
+      // Fine again, then stuck again, it needs you again; its turn ending settles it
+      yield* store.putCheckIns("desk", [checkIn("ses_free", { at: 3 })]);
+      yield* store.putCheckIns("desk", [
+        checkIn("ses_free", { stuck: true, needsYou: true, at: 4 }),
+      ]);
+
+      expect(
+        (yield* store.needsYou()).filter((entry) =>
+          entry.title.endsWith("looks stuck"),
+        ).length,
+      ).toBe(1);
+
+      yield* store.putCheckIns("desk", []);
+
+      expect(
+        (yield* store.needsYou()).filter((entry) =>
+          entry.title.endsWith("looks stuck"),
+        ),
+      ).toEqual([]);
+      expect((yield* store.checkIns()).size).toBe(0);
+    }),
+  ));
+
 test("tracking a repository again replaces its jobs, ignoring case", () =>
   run(
     Effect.gen(function* () {

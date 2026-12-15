@@ -6,67 +6,18 @@
  * the worker tells the server, which shows it as needing you until it's
  * answered. It sends the whole set each time it changes, so a prompt answered
  * or lost to a restart clears, and a machine without OpenCode sends none.
+ * The watcher reads the same prompts to mark a worker blocked.
  */
 import { Client, type Domain } from "@upkeep/api";
-import {
-  Clock,
-  Config,
-  Effect,
-  FileSystem,
-  Option,
-  Path,
-  Ref,
-  Schedule,
-  Schema,
-} from "effect";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { Clock, Effect, Option, Ref, Schedule, Schema } from "effect";
+import { HttpClientResponse } from "effect/http";
+import * as Watch from "./workers/Watch";
 
 /** How long a prompt waits before it counts as needing you. */
 const patience = 60_000;
 
-/** OpenCode's registration of its background service. */
-const Service = Schema.fromJsonString(
-  Schema.Struct({
-    url: Schema.String,
-    password: Schema.optionalKey(Schema.String),
-  }),
-);
-
-const Locations = Schema.Array(
-  Schema.Struct({
-    directory: Schema.String,
-    workspaceID: Schema.optionalKey(Schema.String),
-  }),
-);
-
-const Requests = Schema.Struct({
-  data: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      sessionID: Schema.String,
-      action: Schema.String,
-      resources: Schema.Array(Schema.String),
-    }),
-  ),
-});
-
 const Session = Schema.Struct({
   data: Schema.Struct({ title: Schema.optionalKey(Schema.String) }),
-});
-
-/** The service's registration, in `$XDG_STATE_HOME`, by default `~/.local/state`. */
-const registration = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
-
-  const stateHome = yield* Config.String("XDG_STATE_HOME").pipe(
-    Config.withDefault(path.join(home, ".local", "state")),
-  );
-
-  return yield* fs
-    .readFileString(path.join(stateHome, "opencode", "service.json"))
-    .pipe(Effect.flatMap(Schema.decodeUnknownEffect(Service)), Effect.option);
 });
 
 /**
@@ -77,7 +28,7 @@ const registration = Effect.gen(function* () {
 const waiting = Effect.fnUntraced(function* (
   seen: Ref.Ref<ReadonlyMap<string, number>>,
 ) {
-  const service = yield* registration;
+  const service = yield* Watch.openCodeService;
 
   if (Option.isNone(service)) {
     yield* Ref.set(seen, new Map());
@@ -85,50 +36,8 @@ const waiting = Effect.fnUntraced(function* (
     return [];
   }
 
-  const { url, password } = service.value;
-
-  const http = (yield* HttpClient.HttpClient).pipe(
-    HttpClient.mapRequest((request) => {
-      const based = HttpClientRequest.prependUrl(request, url);
-
-      return password === undefined
-        ? based
-        : HttpClientRequest.basicAuth(based, "opencode", password);
-    }),
-    HttpClient.filterStatusOk,
-  );
-
-  const get = <S extends Schema.Constraint>(
-    schema: S,
-    path: string,
-    params: Readonly<Record<string, string>> = {},
-  ) =>
-    http
-      .get(path, { urlParams: params })
-      .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)));
-
-  // Prompts live in the places the service has loaded, each asked on its own
-  const locations = yield* get(Locations, "/api/debug/location");
-
-  const requests = (yield* Effect.forEach(
-    locations,
-    (location) =>
-      get(Requests, "/api/permission/request", {
-        "location[directory]": location.directory,
-        ...(location.workspaceID !== undefined && {
-          "location[workspaceID]": location.workspaceID,
-        }),
-      }).pipe(
-        Effect.map(({ data }) =>
-          data.map((request) => ({
-            ...request,
-            directory: location.directory,
-          })),
-        ),
-      ),
-    { concurrency: 4 },
-  )).flat();
-
+  const { client } = service.value;
+  const requests = yield* Watch.permissionRequests(client);
   const now = yield* Clock.currentTimeMillis;
 
   const firstSeen = yield* Ref.updateAndGet(
@@ -144,7 +53,8 @@ const waiting = Effect.fnUntraced(function* (
       (request) => now - (firstSeen.get(request.id) ?? now) >= patience,
     ),
     (request): Effect.Effect<Domain.PermissionPrompt> =>
-      get(Session, `/api/session/${request.sessionID}`).pipe(
+      client.get(`/api/session/${request.sessionID}`).pipe(
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(Session)),
         Effect.map(({ data }) => data.title ?? null),
         Effect.orElseSucceed(() => null),
         Effect.map((title) => ({

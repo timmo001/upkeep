@@ -155,7 +155,25 @@ another runs.
   that was working.
 - When a worker's state changes to `blocked`, `done`, `failed` or `gone`, the
   worker prompts that task's coordinator over OpenCode's API, once per
-  coordinator with only its own updates, and does nothing in between.
+  coordinator with only its own updates, and does nothing in between. A
+  headless worker is `blocked` while it has an open question or a pending
+  permission prompt, and the wake says what it waits on, such as
+  `waiting on a permission prompt (bash: git push origin main)`.
+- Once any top-level session on the machine, a worker or not, has been
+  working on one turn for 30 minutes, the worker checks in on it, and again
+  every 30 minutes while that turn runs. A throwaway session on a small model
+  (`github-copilot/claude-haiku-5.5` as the read-only `plan` agent, with every
+  tool denied) reads its newest messages and answers in one line whether it's
+  fine or stuck: looping, a tool that's hung, waiting on something that won't
+  come, or nothing done since the last check-in. A session waiting on a
+  question or permission prompt is stuck without asking a model. The line
+  becomes the summary of the task the session is linked to, or shows on the
+  session in the dashboard when it has none. Only a stuck turn wakes anyone:
+  its task's coordinator, else you, under Needs you, until it's fine again or
+  its turn ends. Nothing routine is posted in the Inbox. The throwaway session
+  is archived once it has answered; it carries `upkeep.checkIn` metadata, so
+  it's never checked in on, watched as a worker or listed among the
+  sessions. A worker already reported blocked isn't checked in on.
 - When you reply in a thread a coordinator sent in, the worker prompts the
   coordinator of the task that thread is linked to, else the newest
   coordinator that sent in it. A thread only an archived coordinator sent in

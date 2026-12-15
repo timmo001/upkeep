@@ -7,9 +7,11 @@
  * when a nudge doesn't take, and wakes a coordinator over OpenCode's API when
  * a worker moves to blocked, done, failed or gone. Several coordinators can
  * run at once: each wake goes to the coordinator linked to the worker's task,
- * and only to the newest one when the task has none.
+ * and only to the newest one when the task has none. A worker waiting on a
+ * question or a permission prompt is blocked. It also says when a long turn,
+ * of any session, is due a check-in, and where the verdict goes.
  */
-import type { Domain } from "@upkeep/api";
+import { Domain } from "@upkeep/api";
 import {
   Config,
   Effect,
@@ -82,6 +84,87 @@ const ActiveSessions = Schema.Struct({
 
 const Forms = Schema.Struct({ data: Schema.Array(Schema.Unknown) });
 
+/** One pending OpenCode permission request, as `permission.request.list` has it. */
+const PermissionRequest = Schema.Struct({
+  id: Schema.String,
+  sessionID: Schema.String,
+  action: Schema.String,
+  resources: Schema.Array(Schema.String),
+  message: Schema.optionalKey(Schema.String),
+});
+
+export type PermissionRequest = typeof PermissionRequest.Type;
+
+const Permissions = Schema.Struct({ data: Schema.Array(PermissionRequest) });
+
+const Locations = Schema.Array(
+  Schema.Struct({
+    directory: Schema.String,
+    workspaceID: Schema.optionalKey(Schema.String),
+  }),
+);
+
+/**
+ * Every permission prompt waiting on this machine's OpenCode service, each
+ * with the place it waits in. Prompts live in the places the service has
+ * loaded, so each is asked on its own. The watcher reads them for blocked
+ * workers, and `Prompts` for Needs you.
+ */
+export const permissionRequests = (client: HttpClient.HttpClient) =>
+  Effect.gen(function* () {
+    const locations = yield* client
+      .get("/api/debug/location")
+      .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(Locations)));
+
+    return (yield* Effect.forEach(
+      locations,
+      (location) =>
+        client
+          .get("/api/permission/request", {
+            urlParams: {
+              "location[directory]": location.directory,
+              ...(location.workspaceID !== undefined && {
+                "location[workspaceID]": location.workspaceID,
+              }),
+            },
+          })
+          .pipe(
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(Permissions)),
+            Effect.map(({ data }) =>
+              data.map((request) => ({
+                ...request,
+                directory: location.directory,
+              })),
+            ),
+          ),
+      { concurrency: 4 },
+    )).flat();
+  });
+
+/**
+ * What a session waits on the person for, in words for a wake, or none: its
+ * first pending permission request (what it asks to do, such as `bash: git
+ * push`), else an open question. Either makes a worker blocked.
+ */
+export const blockedOn = (
+  questions: number,
+  permissions: ReadonlyArray<PermissionRequest>,
+): string | null => {
+  const [permission] = permissions;
+
+  if (permission !== undefined) {
+    const asked =
+      permission.message?.trim() ||
+      [permission.action, permission.resources.join(", ")]
+        .filter((part) => part !== "")
+        .join(": ");
+
+    return `waiting on a permission prompt (${asked})`;
+  }
+
+  return questions > 0 ? "waiting on a question" : null;
+};
+
 /**
  * The worker state the watcher acts on: every `WorkerState` plus `failed` for
  * a headless OpenCode session whose turn ended with `outcome: "failed"`.
@@ -100,6 +183,8 @@ export interface ObservedWorker {
   readonly directory: string | null;
   readonly state: ObservedState;
   readonly outcome: SessionOutcome | null;
+  /** What a blocked headless worker waits on, from `blockedOn`; none for panes. */
+  readonly waitingOn: string | null;
   readonly task: Domain.Task | null;
 }
 
@@ -200,6 +285,8 @@ export interface WatcherMemory {
   readonly pendingNudges: ReadonlyMap<string, PendingNudge>;
   readonly nudgeFailed: ReadonlySet<string>;
   readonly serviceWasDown: boolean;
+  /** The last check-in of each running turn, by session. */
+  readonly checkIns: ReadonlyMap<string, CheckInRecord>;
 }
 
 export const emptyMemory: WatcherMemory = {
@@ -209,7 +296,193 @@ export const emptyMemory: WatcherMemory = {
   pendingNudges: new Map(),
   nudgeFailed: new Set(),
   serviceWasDown: false,
+  checkIns: new Map(),
 };
+
+/** When a long turn gets its first check-in, and how often after that. */
+export interface CheckInPolicy {
+  readonly afterMillis: number;
+  readonly everyMillis: number;
+}
+
+/** The default check-in policy: 30 minutes into a turn, then every 30 minutes. */
+export const defaultCheckInPolicy: CheckInPolicy = {
+  afterMillis: 30 * 60_000,
+  everyMillis: 30 * 60_000,
+};
+
+/** A turn running on this machine's OpenCode service, which may get a check-in. */
+export interface RunningTurn {
+  readonly session: string;
+  readonly title: string | null;
+  readonly directory: string | null;
+  /** When the turn started (OpenCode's `time.busy`). */
+  readonly since: number;
+  /** The session's open task, none for a coordinator or an unlinked session. */
+  readonly task: Domain.Task | null;
+}
+
+/** When a turn last had a check-in. */
+export interface CheckInRecord {
+  readonly since: number;
+  readonly at: number;
+}
+
+/** A check-in due on this pass, with when the turn's last one ran, if any. */
+export interface CheckInDue {
+  readonly turn: RunningTurn;
+  readonly previousAt: number | null;
+}
+
+/**
+ * The check-ins due on this pass: a turn's first once it has run
+ * `afterMillis`, then one every `everyMillis` while the same turn keeps
+ * running. A new turn starts over, and a turn that ended is forgotten. A
+ * turn in `skip` gets none but keeps its record, so it doesn't get one the
+ * moment it's no longer skipped.
+ */
+export const dueCheckIns = (
+  records: ReadonlyMap<string, CheckInRecord>,
+  turns: ReadonlyArray<RunningTurn>,
+  now: number,
+  policy: CheckInPolicy,
+  skip: ReadonlySet<string> = new Set(),
+) => {
+  const next = new Map<string, CheckInRecord>();
+  const due: Array<CheckInDue> = [];
+
+  for (const turn of turns) {
+    const known = records.get(turn.session);
+    const same = known?.since === turn.since ? known : undefined;
+
+    if (
+      !skip.has(turn.session) &&
+      now - turn.since >= policy.afterMillis &&
+      (same === undefined || now - same.at >= policy.everyMillis)
+    ) {
+      due.push({ turn, previousAt: same?.at ?? null });
+      next.set(turn.session, { since: turn.since, at: now });
+    } else if (same !== undefined) {
+      next.set(turn.session, same);
+    }
+  }
+
+  return { due, records: next };
+};
+
+/** A throwaway agent's verdict on a long turn. */
+export interface CheckInVerdict {
+  readonly stuck: boolean;
+  /** One line on how it's going. */
+  readonly status: string;
+}
+
+/**
+ * Read the throwaway agent's answer: a line starting `FINE:` or `STUCK:`, then
+ * the status. None when it gave neither.
+ */
+export const parseVerdict = (said: string | null): CheckInVerdict | null => {
+  for (const line of (said ?? "").split("\n")) {
+    // Markdown around the verdict, such as **STUCK:**, is allowed
+    const found =
+      /^[\s>*_`-]*(FINE|STUCK)[*_`\s]*:[*_`\s]*(.*?)[*_`\s]*$/i.exec(line);
+
+    const verdict = found?.[1];
+    const status = found?.[2]?.trim() ?? "";
+
+    if (verdict !== undefined && status !== "")
+      return {
+        stuck: verdict.toUpperCase() === "STUCK",
+        status: status.slice(0, 300),
+      };
+  }
+
+  return null;
+};
+
+/**
+ * Who a stuck turn wakes: its task's own coordinator, else the newest one, as
+ * other worker wakes go; the person when it has no task, or when the only
+ * coordinator to wake is the stuck session itself.
+ */
+export const checkInOwner = (
+  turn: RunningTurn,
+  coordinators: ReadonlyArray<CoordinatorSession>,
+): string | null => {
+  if (turn.task === null) return null;
+
+  const owner = wakeTarget(turn.task, coordinators);
+
+  return owner === turn.session ? null : owner;
+};
+
+/**
+ * What a check-in's verdict leads to: the status kept for the turn, and the
+ * coordinator to wake when it looks stuck. A stuck turn with no coordinator
+ * to wake needs you instead; a fine one wakes nobody.
+ */
+export const checkInOutcome = (
+  turn: RunningTurn,
+  verdict: CheckInVerdict,
+  coordinators: ReadonlyArray<CoordinatorSession>,
+  now: number,
+) => {
+  const owner = verdict.stuck ? checkInOwner(turn, coordinators) : null;
+
+  const checkIn: Domain.CheckIn = {
+    session: turn.session,
+    title: turn.title,
+    directory: turn.directory,
+    task: turn.task?.id ?? null,
+    status: verdict.status,
+    stuck: verdict.stuck,
+    needsYou: verdict.stuck && owner === null,
+    at: now,
+  };
+
+  const wake =
+    owner === null
+      ? null
+      : { session: owner, prompt: stuckWakePrompt(turn, verdict.status, now) };
+
+  return { checkIn, wake };
+};
+
+/** What the throwaway agent is asked, with the turn's recent messages. */
+export const checkInPrompt = (input: {
+  readonly turn: RunningTurn;
+  readonly now: number;
+  readonly previous: { readonly at: number; readonly status: string } | null;
+  readonly transcript: string;
+}) => {
+  const minutes = (millis: number) => Math.round(millis / 60_000);
+
+  return [
+    `You're checking on another agent's OpenCode session, "${input.turn.title ?? input.turn.session}", whose current turn has been running for ${minutes(input.now - input.turn.since)} minutes${input.turn.task === null ? "" : `, on the task "${input.turn.task.title}"`}.`,
+    input.previous === null
+      ? "This is its first check-in."
+      : `Its last check-in, ${minutes(input.now - input.previous.at)} minutes ago, said: ${input.previous.status}`,
+    "Its newest messages are below, oldest first. Don't use any tools and don't contact anyone: only read them.",
+    "Judge whether it's stuck: looping on the same step, a tool that has been running far too long, waiting on something that won't come, or nothing done since the last check-in. Slow but making progress is fine.",
+    "Answer with exactly one line, `FINE: <status>` or `STUCK: <status>`, where the status says in under 25 plain words what it's doing now (and, when stuck, why).",
+    "",
+    "<messages>",
+    input.transcript,
+    "</messages>",
+  ].join("\n");
+};
+
+/** Prompt waking a coordinator when a check-in finds one of its workers stuck. */
+export const stuckWakePrompt = (
+  turn: RunningTurn,
+  status: string,
+  now: number,
+) =>
+  [
+    "Worker update:",
+    `- ${turn.title ?? turn.session} (${turn.session}): looks stuck after ${Math.round((now - turn.since) / 60_000)} minutes working: ${status}${turn.task === null ? "" : ` (task ${turn.task.id}: ${turn.task.title})`}`,
+    "Inspect it with `worker_read` or `worker` and help it on or update its task.",
+  ].join("\n");
 
 /** One snapshot of OpenCode, Herdr and open tasks for `evaluate`. */
 export interface Snapshot {
@@ -231,6 +504,8 @@ export interface Snapshot {
    * machine missing here wasn't reachable, so its previous workers are kept.
    */
   readonly reachableMachines: ReadonlySet<string | null>;
+  /** Turns running on this machine's OpenCode service that may get a check-in. */
+  readonly turns: ReadonlyArray<RunningTurn>;
 }
 
 /** Stable key for a headless session. */
@@ -579,7 +854,12 @@ export const coordinatorWakePrompt = (
         ? ""
         : ` (task ${update.worker.task.id}: ${update.worker.task.title})`;
 
-    lines.push(`- ${label}: ${update.to}${taskPart}`);
+    const waitPart =
+      update.to === "blocked" && update.worker.waitingOn !== null
+        ? `, ${update.worker.waitingOn}`
+        : "";
+
+    lines.push(`- ${label}: ${update.to}${waitPart}${taskPart}`);
   }
 
   for (const failed of failedNudges) {
@@ -646,6 +926,7 @@ export interface EvaluationResult {
   readonly failedNudges: ReadonlyArray<FailedNudge>;
   readonly coordinatorUpdates: ReadonlyArray<CoordinatorUpdate>;
   readonly handovers: ReadonlyArray<Handover>;
+  readonly checkIns: ReadonlyArray<CheckInDue>;
 }
 
 /** A worker that moved from one coordinator to another, for the old one to be told. */
@@ -707,13 +988,15 @@ export const routeHandovers = (
 /**
  * Pure pass evaluation: given previous memory, persisted state, the new
  * snapshot and the current time, return the next memory, next persisted state,
- * and every nudge, failed-nudge notice and coordinator wake to perform.
+ * and every nudge, failed-nudge notice, coordinator wake and check-in to
+ * perform.
  */
 export const evaluate = (
   memory: WatcherMemory,
   persisted: PersistedState,
   snapshot: Snapshot,
   now: number,
+  policy: CheckInPolicy = defaultCheckInPolicy,
 ): EvaluationResult => {
   const workersByKey = new Map(
     snapshot.workers.map((worker) => [worker.key, worker] as const),
@@ -1111,6 +1394,20 @@ export const evaluate = (
     nextWorking = [...bySession.values()];
   }
 
+  // 6. Check in on long turns, but not a worker already reported blocked,
+  // whose coordinator was woken for it; kept as they were while OpenCode is down
+  const blocked = new Set(
+    snapshot.workers.flatMap((worker) =>
+      worker.state === "blocked" && worker.session !== null
+        ? [worker.session]
+        : [],
+    ),
+  );
+
+  const checkIns = snapshot.openCodeUp
+    ? dueCheckIns(memory.checkIns, snapshot.turns, now, policy, blocked)
+    : { due: [], records: memory.checkIns };
+
   return {
     memory: {
       seeded: true,
@@ -1119,6 +1416,7 @@ export const evaluate = (
       pendingNudges: nextPending,
       nudgeFailed: nextFailed,
       serviceWasDown: !snapshot.openCodeUp,
+      checkIns: checkIns.records,
     },
     persisted: {
       working: nextWorking,
@@ -1131,6 +1429,7 @@ export const evaluate = (
     failedNudges,
     coordinatorUpdates,
     handovers,
+    checkIns: checkIns.due,
   };
 };
 
@@ -1326,10 +1625,15 @@ export const readOpenCode = (
     const coordinators = coordinatorsOf(listed.data, active);
     const workerInfos = workerSessionsOf(listed.data, tasks);
 
-    const waiting = (session: string) =>
+    // Read every waiting permission prompt once, not one session at a time
+    const prompts = yield* permissionRequests(client).pipe(
+      Effect.orElseSucceed((): ReadonlyArray<PermissionRequest> => []),
+    );
+
+    const questions = (session: string) =>
       getJson(Forms, `/api/session/${encodeURIComponent(session)}/form`).pipe(
-        Effect.map(({ data }) => data.length > 0),
-        Effect.orElseSucceed(() => false),
+        Effect.map(({ data }) => data.length),
+        Effect.orElseSucceed(() => 0),
       );
 
     const workers: ReadonlyArray<ObservedWorker> = yield* Effect.forEach(
@@ -1337,7 +1641,14 @@ export const readOpenCode = (
       (info) =>
         Effect.gen(function* () {
           const archived = info.time?.archived !== undefined;
-          const isWaiting = archived ? false : yield* waiting(info.id);
+
+          const waitingOn = archived
+            ? null
+            : blockedOn(
+                yield* questions(info.id),
+                prompts.filter((prompt) => prompt.sessionID === info.id),
+              );
+
           const outcome = info.outcome ?? null;
 
           return {
@@ -1352,10 +1663,11 @@ export const readOpenCode = (
             state: headlessStateOf({
               archived,
               active: active.has(info.id),
-              waiting: isWaiting,
+              waiting: waitingOn !== null,
               outcome,
             }),
             outcome,
+            waitingOn,
             task: taskForSession(tasks, info.id),
           };
         }),
@@ -1372,7 +1684,49 @@ export const readOpenCode = (
       ),
     );
 
-    return { coordinators, workers, active, openCodeSessions };
+    return {
+      coordinators,
+      workers,
+      active,
+      openCodeSessions,
+      turns: runningTurnsOf(listed.data, active, tasks),
+    };
+  });
+
+/**
+ * The turns running on this machine's OpenCode service that may get a
+ * check-in: every top-level session working now, but never a throwaway
+ * check-in session. A subagent's session is left to the session that started
+ * it. A coordinator's turn has no task: it's linked to every task it started.
+ */
+export const runningTurnsOf = (
+  sessions: ReadonlyArray<SessionInfo>,
+  active: ReadonlySet<string>,
+  tasks: ReadonlyArray<Domain.Task>,
+): ReadonlyArray<RunningTurn> =>
+  sessions.flatMap((info) => {
+    const since = info.time?.busy;
+
+    if (
+      since === undefined ||
+      !active.has(info.id) ||
+      info.time?.archived !== undefined ||
+      (info.parentID !== undefined && info.parentID !== null) ||
+      Domain.isCheckInSession(info.metadata)
+    )
+      return [];
+
+    return [
+      {
+        session: info.id,
+        title: info.title ?? null,
+        directory: info.location?.directory ?? null,
+        since,
+        task: isCoordinatorSession(info)
+          ? null
+          : taskForSession(tasks, info.id),
+      },
+    ];
   });
 
 /** Convert a `PaneWorker` into an `ObservedWorker`, matching its open task if linked. */
@@ -1390,5 +1744,6 @@ export const fromPaneWorker = (
   directory: worker.directory,
   state: worker.state,
   outcome: null,
+  waitingOn: null,
   task: taskForPane(tasks, worker),
 });

@@ -15,6 +15,7 @@ import {
   nudgeVerifyMillis,
   type ObservedWorker,
   paneKey,
+  parseVerdict,
   remoteMachines,
   restartCoordinatorPrompt,
   restartWorkerPrompt,
@@ -57,6 +58,7 @@ const makePaneWorker = (
   directory: "/tmp/repo",
   state: "working",
   outcome: null,
+  waitingOn: null,
   task: null,
   ...overrides,
 });
@@ -75,6 +77,7 @@ const makeHeadlessWorker = (
   directory: "/tmp/repo",
   state: "working",
   outcome: null,
+  waitingOn: null,
   task: null,
   ...overrides,
 });
@@ -94,7 +97,21 @@ const baseSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
   workers: [],
   openCodeSessions: new Map(),
   reachableMachines: new Set([null]),
+  turns: [],
   ...overrides,
+});
+
+test("a check-in's verdict is read from its one line, Markdown or not", () => {
+  expect(parseVerdict("FINE: Running the tests")).toEqual({
+    stuck: false,
+    status: "Running the tests",
+  });
+  expect(
+    parseVerdict("Looked at it.\n**STUCK:** Re-running the same failing test"),
+  ).toEqual({ stuck: true, status: "Re-running the same failing test" });
+  expect(parseVerdict("It seems fine")).toBeNull();
+  expect(parseVerdict("STUCK:")).toBeNull();
+  expect(parseVerdict(null)).toBeNull();
 });
 
 test("pane worker idle on a working task is nudged in place after patience, then cleared when it resumes", () => {

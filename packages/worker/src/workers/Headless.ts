@@ -43,6 +43,7 @@ const Active = Schema.fromJsonString(
   Schema.Struct({ data: Schema.Record(Schema.String, Schema.Unknown) }),
 );
 
+/** A list of open questions or pending permission requests; only the count matters. */
 const Forms = Schema.fromJsonString(
   Schema.Struct({ data: Schema.Array(Schema.Unknown) }),
 );
@@ -196,10 +197,23 @@ export class Headless extends Context.Service<
         Effect.map(({ data }) => new Set(Object.keys(data))),
       );
 
+      // An open question or a pending permission prompt both wait on the person
       const waiting = (session: string) =>
-        api("get", `/api/session/${session}/form`).pipe(
-          Effect.flatMap(decode(Forms)),
-          Effect.map(({ data }) => data.length > 0),
+        Effect.all(
+          [
+            api("get", `/api/session/${session}/form`).pipe(
+              Effect.flatMap(decode(Forms)),
+            ),
+            api("get", `/api/session/${session}/permission`).pipe(
+              Effect.flatMap(decode(Forms)),
+            ),
+          ],
+          { concurrency: 2 },
+        ).pipe(
+          Effect.map(
+            ([forms, permissions]) =>
+              forms.data.length > 0 || permissions.data.length > 0,
+          ),
         );
 
       const workerOf = Effect.fnUntraced(function* (
