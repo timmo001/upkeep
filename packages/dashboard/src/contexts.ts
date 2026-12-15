@@ -85,6 +85,11 @@ export const reposContext = createContext<ReadonlyArray<Domain.TrackedRepo>>(
   Symbol("upkeep:repos"),
 );
 
+/** How the chat shows the agent's work, as the one settings atom has it. */
+export const chatSettingsContext = createContext<Domain.ChatSettings>(
+  Symbol("upkeep:chat-settings"),
+);
+
 /** Memoised mention linker for task and Inbox thread IDs in chat prose. */
 export const linkerContext = createContext<MentionLinker>(
   Symbol("upkeep:linker"),

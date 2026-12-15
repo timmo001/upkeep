@@ -776,6 +776,19 @@ export class UpkeepRail extends LitElement {
               )}
             >Catch up</gw-button
           >
+          <gw-button
+            size="xs"
+            appearance="plain"
+            variant="neutral"
+            @click=${() =>
+              this.dispatchEvent(
+                new CustomEvent("open-settings", {
+                  bubbles: true,
+                  composed: true,
+                }),
+              )}
+            >Settings</gw-button
+          >
         </div>
       </div>
       <div class="status-summary" title=${summaryText}>

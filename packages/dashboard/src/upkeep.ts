@@ -107,6 +107,7 @@ const workersKey = ["workers"];
 
 const themeKey = ["theme"];
 
+const settingsKey = ["settings"];
 const releasesKey = ["releases"];
 
 const timelineKey = ["timeline"];
@@ -174,6 +175,17 @@ export const serverVersion = UpkeepApi.query("system", "version", {});
 export const desktopTheme = UpkeepApi.query("theme", "get", {
   reactivityKeys: themeKey,
 });
+
+/** The chat display settings as the server has them. */
+export const serverChatSettings = UpkeepApi.query("settings", "get", {
+  reactivityKeys: settingsKey,
+});
+
+/** Keep the chat display settings on the server, for every device. */
+export const saveChatSettings = UpkeepApi.runtime.fn(
+  (payload: Domain.ChatSettings) =>
+    UpkeepApi.use((client) => client.settings.put({ payload })).pipe(asDefects),
+);
 
 /** How many runs each list, and each older page of it, holds. */
 export const runsPage = 50;
@@ -1789,6 +1801,8 @@ const touched = (change: Domain.StateChange) => {
       return workersKey;
     case "theme":
       return themeKey;
+    case "settings":
+      return settingsKey;
     case "releases":
       return releasesKey;
     case "timeline":
@@ -1813,6 +1827,7 @@ const everything = [
   ...skillsKey,
   ...workersKey,
   ...themeKey,
+  ...settingsKey,
   ...releasesKey,
   ...timelineKey,
 ];

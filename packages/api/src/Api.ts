@@ -29,6 +29,7 @@ import {
   CatchUp,
   CatchUpPlacement,
   CatchUpRules,
+  ChatSettings,
   Change,
   Command,
   DesktopTheme,
@@ -3714,6 +3715,25 @@ export class ThemeGroup extends HttpApiGroup.make("theme")
     }),
   ) {}
 
+export class SettingsGroup extends HttpApiGroup.make("settings")
+  .add(
+    /** The chat display settings, every key at its default until changed. */
+    HttpApiEndpoint.get("get", "/", { success: ChatSettings }),
+    /** Replace the chat display settings, for every device to follow. */
+    HttpApiEndpoint.put("put", "/", {
+      payload: ChatSettings,
+      success: ChatSettings,
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/settings")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Settings",
+      description: "How the dashboard's chat shows the agent's work",
+    }),
+  ) {}
+
 export class TokensGroup extends HttpApiGroup.make("tokens")
   .add(
     HttpApiEndpoint.get("list", "/:scope", {
@@ -3855,6 +3875,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(SourcesGroup)
   .add(LinksGroup)
   .add(ThemeGroup)
+  .add(SettingsGroup)
   .add(TokensGroup)
   .add(BackupsGroup)
   .add(BackupDownloadsGroup)

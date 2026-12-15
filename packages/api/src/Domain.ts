@@ -3,7 +3,7 @@
  * log, the releases that start them and the inbox of what changed. Times are
  * milliseconds since the Unix epoch.
  */
-import { Effect, Match, Schema } from "effect";
+import { Effect, Match, Option, Schema } from "effect";
 
 /** A job's ID, such as `releases`, used in commands and URLs. */
 export const JobId = Schema.String.check(
@@ -2515,6 +2515,44 @@ export const DesktopTheme = Schema.Struct({
 export interface DesktopTheme extends Schema.Schema.Type<typeof DesktopTheme> {}
 
 /**
+ * How the chat shows the agent's work, kept on the server so every device
+ * agrees. Every key falls back to its default, so an older or missing record
+ * still decodes.
+ */
+export const ChatSettings = Schema.Struct({
+  /** Whether a reasoning block opens while it streams. */
+  openThinking: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(true)),
+  ),
+  /** Whether a tool opens while it runs. */
+  openTools: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(true)),
+  ),
+});
+
+export type ChatSettings = Schema.Schema.Type<typeof ChatSettings>;
+
+/** The chat settings every key at its default. */
+export const defaultChatSettings: ChatSettings = {
+  openThinking: true,
+  openTools: true,
+};
+
+const decodeChatSettingsJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(ChatSettings),
+);
+
+/**
+ * Chat settings read from stored JSON. Keys it lacks take their defaults, and
+ * a missing or unreadable record is all defaults.
+ */
+export const decodeChatSettings = (stored: string | null | undefined) =>
+  Option.getOrElse(
+    decodeChatSettingsJson(stored ?? "{}"),
+    () => defaultChatSettings,
+  );
+
+/**
  * A permission prompt an OpenCode agent on a worker's machine has waited on
  * for a while: the request, its session and what the agent wants to do.
  */
@@ -2605,7 +2643,8 @@ export interface RunSchedules extends Schema.Schema.Type<typeof RunSchedules> {}
  * A part of the server's state that a change touched: `runs` covers runs and
  * jobs, `log` a run's log, `inbox` the inbox and tracked repositories,
  * `workers` what the workers last said they're set up with, `theme` the
- * desktop's Omarchy theme, `releases` the Releases page, `timeline` the
+ * desktop's Omarchy theme, `settings` the chat display settings, `releases`
+ * the Releases page, `timeline` the
  * Activity page, `schedules` the schedules on agents' sessions,
  * `catch-up` what the Catch up page keeps of its own, `shepherd` the pull
  * requests Shepherd looks after, `attention-detail` an Attention item's
@@ -2623,6 +2662,7 @@ export const Topic = Schema.Literals([
   "skills",
   "workers",
   "theme",
+  "settings",
   "releases",
   "timeline",
   "schedules",

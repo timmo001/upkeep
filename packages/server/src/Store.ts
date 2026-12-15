@@ -1528,6 +1528,17 @@ const migrationSteps = {
       )
     `;
   }),
+  // How the chat shows the agent's work, one row at most
+  "0090_chat_settings": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE chat_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        value TEXT NOT NULL
+      )
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -2832,6 +2843,12 @@ export class Store extends Context.Service<
     ): Effect.Effect<void, StoreError>;
     /** The Omarchy theme a worker last sent, or none yet. */
     theme(): Effect.Effect<Domain.DesktopTheme, StoreError>;
+    /** The chat display settings, with defaults for what isn't stored. */
+    chatSettings(): Effect.Effect<Domain.ChatSettings, StoreError>;
+    /** Replace the chat display settings. */
+    putChatSettings(
+      settings: Domain.ChatSettings,
+    ): Effect.Effect<Domain.ChatSettings, StoreError>;
     /**
      * Keep what the attention job found: add new items, update the ones
      * whose fingerprint moved and record what moved, and, for a complete
@@ -5233,6 +5250,28 @@ export class Store extends Context.Service<
       `.pipe(Effect.flatMap(decodeThemes));
 
       return { theme: rows[0] ?? null };
+    }, Effect.mapError(storeError));
+
+    const chatSettings = Effect.fn("Store.chatSettings")(function* () {
+      const rows = yield* sql<{ value: string }>`
+        SELECT value FROM chat_settings WHERE id = 1
+      `;
+
+      return Domain.decodeChatSettings(rows[0]?.value);
+    }, Effect.mapError(storeError));
+
+    const putChatSettings = Effect.fn("Store.putChatSettings")(function* (
+      settings: Domain.ChatSettings,
+    ) {
+      yield* sql`
+        INSERT INTO chat_settings ${sql.insert({
+          id: 1,
+          value: JSON.stringify(settings),
+        })}
+        ON CONFLICT (id) DO UPDATE SET value = excluded.value
+      `;
+
+      return settings;
     }, Effect.mapError(storeError));
 
     const attentionState = Effect.fnUntraced(function* () {
@@ -8216,6 +8255,8 @@ export class Store extends Context.Service<
       reviewRelease: announce(touches("releases"), reviewRelease),
       putTheme: announce(touches("theme"), putTheme),
       theme,
+      chatSettings,
+      putChatSettings: announce(touches("settings"), putChatSettings),
       recordAttention: announce(touches("attention"), recordAttention),
       attention,
       attentionDetail,

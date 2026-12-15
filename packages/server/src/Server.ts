@@ -3764,6 +3764,20 @@ const ThemeHandlers = HttpApiBuilder.group(
   }),
 );
 
+const SettingsHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "settings",
+  Effect.fn(function* (handlers) {
+    const store = yield* Store;
+
+    return handlers
+      .handle("get", () => store.chatSettings().pipe(Effect.orDie))
+      .handle("put", ({ payload }) =>
+        store.putChatSettings(payload).pipe(Effect.orDie),
+      );
+  }),
+);
+
 const TokensHandlers = HttpApiBuilder.group(
   Api.Api,
   "tokens",
@@ -3875,6 +3889,7 @@ const apiRoutes = (
       SourcesHandlers,
       LinksHandlers,
       ThemeHandlers,
+      SettingsHandlers,
       TokensHandlers,
       BackupsHandlers,
       BackupDownloadsHandlers,

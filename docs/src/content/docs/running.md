@@ -191,8 +191,8 @@ page or repository.
 
 The panel brings together **Upkeep** (server status, live worker count, counts
 for Attention, Shepherd, Skills, Proposals, Releases, failed or active Runs and
-parked Jobs, each linking to its detail page, plus **Issues** and **Catch up**
-in sheets), **Tasks & workers** (open coordinator tasks with live running worker
+parked Jobs, each linking to its detail page, plus **Issues**, **Catch up** and
+**Settings** in sheets and a dialog), **Tasks & workers** (open coordinator tasks with live running worker
 counts, each opening in a sheet over the chat), and **Inbox** (connected
 Plannotator Inboxes with **Connect** and **Unlink**, and their threads). On
 narrower desktop windows and phones, the chat takes the full width and one
@@ -1273,6 +1273,12 @@ task linked to the issue, prompts the general agent to take it on and decide how
 many workers it needs, links the coordinator's session to the task and switches
 the chat straight to it. Issues on the Attention page launch through the general
 agent the same way.
+
+**Settings** in the panel's Upkeep block opens a dialog for how the chat shows
+the agent's work: **Open thinking while it streams** and **Open tools while they
+run**, both on by default. A change applies at once, is kept on the server at
+`GET` and `PUT /api/settings`, and reaches every open tab and device live. A
+click on a block still wins over the setting.
 
 The server reads open issues from GitHub's GraphQL search API with the GitHub
 App's token (falling back to `gh auth token` when no App is configured) and

@@ -38,9 +38,11 @@ import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { always, AtomController, registry } from "./AtomController.ts";
 import { type CapturePrefill, emptyCapturePrefill } from "./capture.ts";
+import { chatSettings, followChatSettings } from "./chat-settings.ts";
 import { hostLinkTabs, linkSheetRequest, linkTabCount } from "./link-tabs.ts";
 import {
   chatLiveContext,
+  chatSettingsContext,
   chatMetaContext,
   chatStatusContext,
   emptyLinker,
@@ -146,6 +148,7 @@ import {
   saveDraftFiles,
 } from "./draft-files.ts";
 import { UpkeepCapture } from "./upkeep-capture.ts";
+import { UpkeepChatSettings } from "./upkeep-chat-settings.ts";
 import { UpkeepIssues } from "./upkeep-issues.ts";
 import { inboxFor } from "./upkeep-tasks.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
@@ -439,7 +442,8 @@ const toolOpen = (
   manual: ReadonlyMap<string, boolean>,
   id: string,
   running: boolean,
-): boolean => manual.get(id) ?? running;
+  openTools: boolean,
+): boolean => manual.get(id) ?? (running && openTools);
 
 /** One-line label for a folded group of tool calls, e.g. `Used 3 tools · 4s`. */
 const toolGroupSummary = (tools: ReadonlyArray<Api.ChatToolPart>) => {
@@ -870,10 +874,21 @@ class UpkeepChatLive extends LitElement {
 
   readonly #expandedGroups = new Map<string, boolean>();
   readonly #expandedTools = new Map<string, boolean>();
-  readonly #expandedReasoning = new Set<string>();
+  readonly #expandedReasoning = new Map<string, boolean>();
+
+  readonly #settings = new ContextConsumer(this, {
+    context: chatSettingsContext,
+    subscribe: true,
+  });
+
+  get #display() {
+    return this.#settings.value ?? Domain.defaultChatSettings;
+  }
 
   #renderReasoning(block: Extract<TurnBlock, { readonly kind: "reasoning" }>) {
-    const open = this.#expandedReasoning.has(block.id);
+    const open =
+      this.#expandedReasoning.get(block.id) ??
+      (this.#display.openThinking && block.streaming);
 
     return html`<div class="block-work">
       <button
@@ -881,8 +896,7 @@ class UpkeepChatLive extends LitElement {
         class="work-toggle"
         aria-expanded=${String(open)}
         @click=${() => {
-          if (open) this.#expandedReasoning.delete(block.id);
-          else this.#expandedReasoning.add(block.id);
+          this.#expandedReasoning.set(block.id, !open);
 
           this.requestUpdate();
         }}
@@ -902,7 +916,13 @@ class UpkeepChatLive extends LitElement {
 
   #renderToolRow(tool: Api.ChatToolPart) {
     const running = tool.status === "streaming" || tool.status === "running";
-    const open = toolOpen(this.#expandedTools, tool.id, running);
+
+    const open = toolOpen(
+      this.#expandedTools,
+      tool.id,
+      running,
+      this.#display.openTools,
+    );
 
     const elapsed =
       tool.completedAt !== undefined
@@ -980,7 +1000,12 @@ class UpkeepChatLive extends LitElement {
       (tool) => tool.status === "streaming" || tool.status === "running",
     );
 
-    const open = toolOpen(this.#expandedGroups, block.id, active);
+    const open = toolOpen(
+      this.#expandedGroups,
+      block.id,
+      active,
+      this.#display.openTools,
+    );
 
     return html`<div class="block-work">
       <button
@@ -2308,6 +2333,27 @@ export class UpkeepChat extends LitElement {
     this.requestUpdate();
   }
 
+  get #display() {
+    return this.#chatSettings.value;
+  }
+
+  /**
+   * What a message's disclosures depend on in the settings, so a change
+   * redraws only the messages that hold reasoning or tools.
+   */
+  #displayKey(message: Api.ChatMessage) {
+    if (
+      !message.parts.some(
+        (part) => part.kind === "reasoning" || part.kind === "tool",
+      )
+    )
+      return "";
+
+    const { openThinking, openTools } = this.#display;
+
+    return `${openThinking}:${openTools}`;
+  }
+
   #messageVersion(messageId: string) {
     return this.#messageVersions.get(messageId) ?? 0;
   }
@@ -2379,7 +2425,14 @@ export class UpkeepChat extends LitElement {
 
   readonly #expandedTools = new Map<string, boolean>();
 
-  readonly #expandedReasoning = new Set<string>();
+  readonly #expandedReasoning = new Map<string, boolean>();
+
+  readonly #chatSettings = new AtomController(this, () => chatSettings);
+
+  readonly #settingsProvider = new ContextProvider(this, {
+    context: chatSettingsContext,
+    initialValue: Domain.defaultChatSettings,
+  });
 
   readonly #expandedUser = new Set<string>();
 
@@ -2425,6 +2478,8 @@ export class UpkeepChat extends LitElement {
 
   #catchUpSheet: GwSheet | undefined;
 
+  #settingsDialog: UpkeepChatSettings | undefined;
+
   #railDrawer: GwSheet | undefined;
 
   #modelPopover: GwPopover | undefined;
@@ -2463,6 +2518,13 @@ export class UpkeepChat extends LitElement {
   }
 
   #syncContexts() {
+    followChatSettings();
+
+    const display = this.#chatSettings.value;
+
+    if (this.#settingsProvider.value !== display)
+      this.#settingsProvider.setValue(display);
+
     if (this.#sessionIdProvider.value !== this.#sessionId)
       this.#sessionIdProvider.setValue(this.#sessionId);
 
@@ -2847,6 +2909,11 @@ export class UpkeepChat extends LitElement {
 
   #handleRailOpenIssues = () => {
     this.#openIssuesSheet();
+  };
+
+  #handleRailOpenSettings = () => {
+    this.#railDrawer?.close();
+    this.#settingsDialog?.show();
   };
 
   /** Intercept task and Inbox thread links inside replies to open sheets over the chat. */
@@ -3292,7 +3359,9 @@ export class UpkeepChat extends LitElement {
     messageId: string,
     block: Extract<TurnBlock, { readonly kind: "reasoning" }>,
   ) {
-    const open = this.#expandedReasoning.has(block.id);
+    const open =
+      this.#expandedReasoning.get(block.id) ??
+      (this.#display.openThinking && block.streaming);
 
     const seconds =
       block.startedAt !== undefined && block.completedAt !== undefined
@@ -3311,8 +3380,7 @@ export class UpkeepChat extends LitElement {
         class="work-toggle"
         aria-expanded=${String(open)}
         @click=${() => {
-          if (open) this.#expandedReasoning.delete(block.id);
-          else this.#expandedReasoning.add(block.id);
+          this.#expandedReasoning.set(block.id, !open);
 
           this.#bumpMessage(messageId);
         }}
@@ -3335,7 +3403,12 @@ export class UpkeepChat extends LitElement {
   #renderToolRow(messageId: string, tool: Api.ChatToolPart) {
     const running = tool.status === "streaming" || tool.status === "running";
 
-    const open = toolOpen(this.#expandedTools, tool.id, running);
+    const open = toolOpen(
+      this.#expandedTools,
+      tool.id,
+      running,
+      this.#display.openTools,
+    );
 
     const elapsed =
       tool.completedAt !== undefined
@@ -3416,7 +3489,12 @@ export class UpkeepChat extends LitElement {
       (tool) => tool.status === "streaming" || tool.status === "running",
     );
 
-    const open = toolOpen(this.#expandedGroups, block.id, active);
+    const open = toolOpen(
+      this.#expandedGroups,
+      block.id,
+      active,
+      this.#display.openTools,
+    );
 
     return html`<div class="block-work">
       <button
@@ -3614,8 +3692,14 @@ export class UpkeepChat extends LitElement {
         messages,
         (message) => message.id,
         (message) =>
-          guard([message, linker.key, this.#messageVersion(message.id)], () =>
-            this.#renderMessage(message, linker),
+          guard(
+            [
+              message,
+              linker.key,
+              this.#messageVersion(message.id),
+              this.#displayKey(message),
+            ],
+            () => this.#renderMessage(message, linker),
           ),
       )}
       ${
@@ -4458,6 +4542,7 @@ export class UpkeepChat extends LitElement {
         @select-session=${this.#handleRailSelectSession}
         @open-catch-up=${this.#handleRailOpenCatchUp}
         @open-issues=${this.#handleRailOpenIssues}
+        @open-settings=${this.#handleRailOpenSettings}
       >
         <section class="conversation" @click=${this.#onConversationClick}>
           <header class="chat-bar">
@@ -4741,6 +4826,7 @@ export class UpkeepChat extends LitElement {
         @select-session=${this.#handleRailSelectSession}
         @open-catch-up=${this.#handleRailOpenCatchUp}
         @open-issues=${this.#handleRailOpenIssues}
+        @open-settings=${this.#handleRailOpenSettings}
       >
         ${this.#isWide ? nothing : html`<upkeep-rail></upkeep-rail>`}
       </gw-sheet>
@@ -4933,6 +5019,13 @@ export class UpkeepChat extends LitElement {
       >
         <upkeep-catch-up></upkeep-catch-up>
       </gw-sheet>
+
+      <upkeep-chat-settings
+        ${ref((element) => {
+          this.#settingsDialog =
+            element instanceof UpkeepChatSettings ? element : undefined;
+        })}
+      ></upkeep-chat-settings>
 
       <gw-dialog
         class="lightbox"
