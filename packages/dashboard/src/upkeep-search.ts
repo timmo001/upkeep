@@ -232,23 +232,12 @@ export class UpkeepSearch extends LitElement {
     const argument = args.join(":");
 
     switch (action) {
-      case "capture": {
+      case "capture":
         registry.update(captureSheetRequest, (current) => ({
           seq: current.seq + 1,
           prefill: emptyCapturePrefill,
         }));
-        const current = this.#route.value;
-
-        if (
-          !Predicate.isTagged(current, "Chat") &&
-          !Predicate.isTagged(current, "Capture") &&
-          !Predicate.isTagged(current, "Task") &&
-          !Predicate.isTagged(current, "Thread")
-        )
-          go(chatHref);
-
         break;
-      }
 
       case "issues": {
         registry.set(issuesSheetRequest, true);

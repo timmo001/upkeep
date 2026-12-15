@@ -545,6 +545,22 @@ export const searchOptions = (
       ),
     ),
 
+    // Opens the Capture sheet over the current page rather than going anywhere
+    entry(
+      "pages",
+      {
+        value: "act:capture",
+        label: "Capture",
+        icon: phNotePencil,
+        description:
+          "Capture a note, idea or link as a task for the general agent",
+        keywords: [
+          "capture, note, idea, quick capture, share, research, triage, coordinator",
+        ],
+      },
+      kindWeight.pages,
+    ),
+
     ...data.repos.map((repo) => {
       const name = repoNames.get(repo.repo) ?? repo.repo;
 
@@ -782,20 +798,6 @@ const actions = (
       : `https://github.com/${context.repo}`);
 
   return [
-    entry(
-      "actions",
-      {
-        value: "act:capture",
-        label: "Capture a note",
-        icon: phNotePencil,
-        description:
-          "Quickly capture a note, idea or URL as a task for the general agent",
-        keywords: [
-          "capture, note, idea, quick capture, research, triage, coordinator",
-        ],
-      },
-      kindWeight.actions * (context.page === chatHref ? aboutWeight : 1.25),
-    ),
     entry(
       "actions",
       {

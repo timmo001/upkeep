@@ -7,6 +7,12 @@ import { shareText, type Share } from "@timmo001/groundwork-pwa";
 
 export const maxCaptureLength = 12_000;
 
+/** Where the chat remembers its session, so a capture can pick it before the chat mounts. */
+export const chatSessionKey = "upkeep.chat.session";
+
+/** Fired on `window` when a capture started a session the chat should switch to. */
+export const captureLaunchedEvent = "upkeep-capture-launched";
+
 export interface CapturePrefill {
   readonly text: string;
   readonly title: string;

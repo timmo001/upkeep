@@ -35,6 +35,7 @@ import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-activity.ts";
 import "./upkeep-attention.ts";
 import "./upkeep-attention-item.ts";
+import "./upkeep-capture-sheet.ts";
 import "./upkeep-chat.ts";
 import "./upkeep-job.ts";
 import "./upkeep-overview.ts";
@@ -228,11 +229,7 @@ export class UpkeepApp extends LitElement {
           isOnePage
             ? Route.$match(current, {
                 Chat: () => html`<upkeep-chat></upkeep-chat>`,
-                Capture: (capture) =>
-                  html`<upkeep-chat
-                    .captureOpen=${true}
-                    .capturePrefill=${capture}
-                  ></upkeep-chat>`,
+                Capture: () => html`<upkeep-chat></upkeep-chat>`,
                 Task: ({ id }) =>
                   html`<upkeep-chat .taskId=${id}></upkeep-chat>`,
                 Thread: ({ id }) =>
@@ -300,6 +297,7 @@ export class UpkeepApp extends LitElement {
               </gw-page>`
         }
       </main>
+      <upkeep-capture-sheet></upkeep-capture-sheet>
     `;
   }
 

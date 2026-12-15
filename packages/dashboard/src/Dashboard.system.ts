@@ -20,6 +20,8 @@
  *   following the session, with "Session details" out of the session menu,
  *   and back in the menu with no block on a narrow viewport; "All details"
  *   and the menu item both opening the full sheet.
+ * - Capture opening from the app bar menu over the chat and over another page,
+ *   filing one capture per submit, with no Capture button in the chat header.
  */
 import {
   assert,
@@ -50,6 +52,9 @@ type UiAction =
   | { kind: "resize"; narrow: boolean }
   | { kind: "openAllDetails" }
   | { kind: "pickMenuDetails" }
+  | { kind: "openCaptureFromMenu"; from: "chat" | "jobs" }
+  | { kind: "submitCapture" }
+  | { kind: "goChat" }
   | { kind: "closeSheet" };
 
 const wideViewport = { width: 1280, height: 800 };
@@ -96,6 +101,9 @@ const SnapSchema = Schema.Struct({
   toolRowPresent: Schema.Boolean,
   toolRowOpen: Schema.Boolean,
   toolDetailVisible: Schema.Boolean,
+  captureSheetOpen: Schema.Boolean,
+  captureHeaderButton: Schema.Boolean,
+  onJobsPage: Schema.Boolean,
   toolSpinner: Schema.NullOr(
     Schema.Struct({ width: Schema.Number, height: Schema.Number }),
   ),
@@ -134,6 +142,9 @@ interface Ref {
   readonly narrow: boolean;
   /** "All details" or the menu's "Session details" opened the sheet. */
   readonly detailsOpened: boolean;
+  readonly captureSubmits: number;
+  readonly captureRequests: number;
+  readonly captureOpens: number;
 }
 
 const emptyContext: Api.SessionContext = {
@@ -400,9 +411,15 @@ const isSsePath = (pathname: string): boolean =>
   pathname === "/api/inbox/events" ||
   pathname === "/api/status/changes";
 
-const answerOneShot = (call: OpenCall): ReplyPart => {
+const answerOneShot = (
+  call: OpenCall,
+  activeSession: "ses_coord" | "ses_worker",
+): ReplyPart => {
   const url = new URL(call.path, "http://api.tear.localhost");
   const { pathname, searchParams } = url;
+
+  if (pathname === "/api/tasks/capture" && call.method === "POST")
+    return reply.json(200, { task: taskFixture, sessionId: activeSession });
 
   if (pathname === "/api/version")
     return reply.json(200, { version: "0.0.0-tear" });
@@ -713,6 +730,35 @@ const ui = browser<void, UiAction, Snap>({
 
         return;
 
+      case "openCaptureFromMenu":
+        if (action.from === "jobs") {
+          await page.evaluate(() => {
+            history.pushState(null, "", new URL("jobs", document.baseURI).href);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          });
+        }
+
+        await page.keyboard.press("Control+k");
+        await page.keyboard.type("Capture");
+        await page.keyboard.press("Enter");
+
+        return;
+
+      case "submitCapture":
+        await page
+          .locator('gw-sheet.capture textarea[aria-label="Note"]')
+          .fill("Look into the flaky deploy");
+        await page
+          .locator("gw-sheet.capture upkeep-capture gw-button[variant=primary]")
+          .dispatchEvent("click");
+
+        return;
+
+      case "goChat":
+        await page.locator("a.brand").click();
+
+        return;
+
       case "closeSheet":
         await page.keyboard.press("Escape");
 
@@ -927,6 +973,10 @@ const ui = browser<void, UiAction, Snap>({
         detailsSheetOpen: isOpen(detailsSheet),
         detailsSheetHeading: detailsSheet?.getAttribute("heading") ?? null,
         statusRows,
+        captureSheetOpen: isOpen(deepQuery("gw-sheet.capture")),
+        captureHeaderButton:
+          deepQuery('.chat-bar gw-button[label="Capture"]') !== null,
+        onJobsPage: location.pathname.endsWith("/jobs"),
         metaGap,
         toolGroupPresent: toolGroup !== null,
         toolGroupOpen: toolGroup?.getAttribute("aria-expanded") === "true",
@@ -979,6 +1029,9 @@ export default test<Action, Ref, { ui: typeof ui }>({
     toolPinsStale: false,
     narrow: false,
     detailsOpened: false,
+    captureSubmits: 0,
+    captureRequests: 0,
+    captureOpens: 0,
   }),
   choices(w): Choice<Action>[] {
     const snap = decodeSnap(w.snapshots.ui);
@@ -992,7 +1045,10 @@ export default test<Action, Ref, { ui: typeof ui }>({
 
     if (pendingOneShot.length > 0) {
       return pendingOneShot.map((call) =>
-        choice<Action>(apiAction(call.id, answerOneShot(call)), 4),
+        choice<Action>(
+          apiAction(call.id, answerOneShot(call, w.state.activeSession)),
+          4,
+        ),
       );
     }
 
@@ -1022,6 +1078,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
 
     if (
       chatSse !== undefined &&
+      snap.composerVisible &&
       w.state.activeSession === "ses_coord" &&
       w.state.streamStep < streamEvents.length
     ) {
@@ -1060,6 +1117,11 @@ export default test<Action, Ref, { ui: typeof ui }>({
     // 5. User actions on the dashboard
     if (snap.detailsSheetOpen) {
       out.push(choice<Action>({ ui: { kind: "closeSheet" } }));
+    } else if (snap.captureSheetOpen) {
+      out.push(
+        choice<Action>({ ui: { kind: "submitCapture" } }, 3),
+        choice<Action>({ ui: { kind: "closeSheet" } }),
+      );
     } else if (snap.taskSheetOpen) {
       if (snap.workerOpenButtonVisible) {
         out.push(choice<Action>({ ui: { kind: "openWorkerFromTask" } }, 3));
@@ -1127,6 +1189,8 @@ export default test<Action, Ref, { ui: typeof ui }>({
 
       out.push(
         choice<Action>({ ui: { kind: "resize", narrow: !w.state.narrow } }, 2),
+        choice<Action>({ ui: { kind: "openCaptureFromMenu", from: "chat" } }),
+        choice<Action>({ ui: { kind: "openCaptureFromMenu", from: "jobs" } }),
       );
 
       if (snap.railSessionTitle !== null) {
@@ -1136,6 +1200,14 @@ export default test<Action, Ref, { ui: typeof ui }>({
       if (hasDetailsItem(snap)) {
         out.push(choice<Action>({ ui: { kind: "pickMenuDetails" } }, 2));
       }
+    } else if (snap.onJobsPage) {
+      out.push(
+        choice<Action>(
+          { ui: { kind: "openCaptureFromMenu", from: "jobs" } },
+          2,
+        ),
+        choice<Action>({ ui: { kind: "goChat" } }),
+      );
     }
 
     return out;
@@ -1145,6 +1217,30 @@ export default test<Action, Ref, { ui: typeof ui }>({
       const uiAction = action.ui;
 
       const toolRunning = w.state.streamStep === toolRunningStep;
+
+      if (uiAction.kind === "openCaptureFromMenu") {
+        w.state = { ...w.state, captureOpens: w.state.captureOpens + 1 };
+      }
+
+      const remountsChat =
+        (uiAction.kind === "openCaptureFromMenu" && uiAction.from === "jobs") ||
+        uiAction.kind === "goChat" ||
+        uiAction.kind === "submitCapture";
+
+      if (uiAction.kind === "submitCapture") {
+        w.state = { ...w.state, captureSubmits: w.state.captureSubmits + 1 };
+      }
+
+      // The chat unmounts off its page and starts afresh when it comes back
+      if (remountsChat) {
+        w.state = {
+          ...w.state,
+          streamStep: 0,
+          streamPromoted: false,
+          chatGetCountAtStreamStart: null,
+          toolPinsStale: true,
+        };
+      }
 
       if (uiAction.kind === "toggleToolGroup") {
         w.state = {
@@ -1236,6 +1332,8 @@ export default test<Action, Ref, { ui: typeof ui }>({
         ...w.state,
         startedSse: [...w.state.startedSse, entry.call],
       };
+    } else if (pathname === "/api/tasks/capture" && call?.method === "POST") {
+      w.state = { ...w.state, captureRequests: w.state.captureRequests + 1 };
     } else if (pathname === "/api/chat" && call?.method === "GET") {
       w.state = { ...w.state, chatGetCount: w.state.chatGetCount + 1 };
     } else if (pathname === "/api/chat/events" && wasStarted) {
@@ -1260,6 +1358,27 @@ export default test<Action, Ref, { ui: typeof ui }>({
     const snap = decodeSnap(w.snapshots.ui);
 
     expect(snap.pageErrors, "no-page-errors").toEqual([]);
+
+    // The Capture button left the chat header for the menu
+    expect(
+      snap.captureHeaderButton,
+      "no-capture-button-in-chat-header",
+    ).toEqual(false);
+
+    // The sheet only opens from the menu, on any page, and files each capture once
+    if (snap.captureSheetOpen) {
+      assert(
+        w.state.captureOpens > 0,
+        "capture-opens-from-menu",
+        "the Capture sheet opened without the menu item being picked",
+      );
+    }
+
+    assert(
+      w.state.captureRequests <= w.state.captureSubmits,
+      "capture-filed-once-per-submit",
+      `${w.state.captureRequests} captures filed for ${w.state.captureSubmits} submits`,
+    );
 
     if (snap.metaGap !== null) {
       expect(snap.metaGap >= 6, "context-badge-clear-of-model-label").toEqual(

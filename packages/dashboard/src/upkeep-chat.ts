@@ -20,7 +20,6 @@ import {
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
-import { shortcutKey } from "@timmo001/groundwork-ui/keys.ts";
 import { type Api, Domain } from "@upkeep/api";
 import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
@@ -37,7 +36,10 @@ import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
 import { repeat } from "lit/directives/repeat.js";
 import { always, AtomController, registry } from "./AtomController.ts";
-import { type CapturePrefill, emptyCapturePrefill } from "./capture.ts";
+import {
+  captureLaunchedEvent,
+  chatSessionKey as sessionKey,
+} from "./capture.ts";
 import { chatSettings, followChatSettings } from "./chat-settings.ts";
 import { hostLinkTabs, linkSheetRequest, linkTabCount } from "./link-tabs.ts";
 import {
@@ -84,7 +86,6 @@ import {
   phFile,
   phFolder,
   phGauge,
-  phNotePencil,
   phPaperclip,
   phPencilSimple,
   phPlus,
@@ -114,7 +115,6 @@ import {
   agents,
   archiveChatSession,
   attention,
-  captureSheetRequest,
   chatHref,
   chatLive,
   type ChatLivePart,
@@ -147,7 +147,6 @@ import {
   loadDraftFiles,
   saveDraftFiles,
 } from "./draft-files.ts";
-import { UpkeepCapture } from "./upkeep-capture.ts";
 import { UpkeepChatSettings } from "./upkeep-chat-settings.ts";
 import { UpkeepIssues } from "./upkeep-issues.ts";
 import { inboxFor } from "./upkeep-tasks.ts";
@@ -276,8 +275,6 @@ const stopGuardMs = 500;
 
 /** LocalStorage keys for unsent draft, selected session and rail collapse state. */
 const draftKey = "upkeep.chat.draft";
-
-const sessionKey = "upkeep.chat.session";
 
 const railKey = "upkeep.chat.railCollapsed";
 
@@ -1184,8 +1181,6 @@ export class UpkeepChat extends LitElement {
   static override properties = {
     taskId: { attribute: false },
     threadId: { attribute: false },
-    captureOpen: { attribute: false },
-    capturePrefill: { attribute: false },
   };
 
   static override styles = [
@@ -2092,10 +2087,6 @@ export class UpkeepChat extends LitElement {
         --gw-sheet-width: min(44rem, 100vw);
       }
 
-      gw-sheet.capture {
-        --gw-sheet-width: min(34rem, 100vw);
-      }
-
       gw-sheet.catch-up {
         --gw-sheet-width: min(52rem, 100vw);
       }
@@ -2155,16 +2146,10 @@ export class UpkeepChat extends LitElement {
 
   declare threadId: string;
 
-  declare captureOpen: boolean;
-
-  declare capturePrefill: CapturePrefill;
-
   constructor() {
     super();
     this.taskId = "";
     this.threadId = "";
-    this.captureOpen = false;
-    this.capturePrefill = emptyCapturePrefill;
   }
 
   /** Selected OpenCode session ID, persisted in localStorage (empty = default Coordinator). */
@@ -2226,13 +2211,6 @@ export class UpkeepChat extends LitElement {
   readonly #models = new AtomController(this, () => chatModels, always);
 
   readonly #issuesSheetReq = new AtomController(this, () => issuesSheetRequest);
-
-  readonly #captureSheetReq = new AtomController(
-    this,
-    () => captureSheetRequest,
-  );
-
-  #captureReqSeen = 0;
 
   readonly #linkReq = new AtomController(this, () => linkSheetRequest);
 
@@ -2532,13 +2510,6 @@ export class UpkeepChat extends LitElement {
 
   #issuesPanel: UpkeepIssues | undefined;
 
-  #captureSheet: GwSheet | undefined;
-
-  #capturePanel: UpkeepCapture | undefined;
-
-  /** Queued capture prefill waiting for `<gw-sheet class="capture">` to mount after initial load. */
-  #pendingCapturePrefill: CapturePrefill | null = null;
-
   #catchUpSheet: GwSheet | undefined;
 
   #settingsDialog: UpkeepChatSettings | undefined;
@@ -2710,6 +2681,10 @@ export class UpkeepChat extends LitElement {
     el.style.height = `${Math.min(el.scrollHeight, 224)}px`;
   }
 
+  readonly #onCaptureLaunched = () => {
+    this.#selectSession(localStorage.getItem(sessionKey) ?? "");
+  };
+
   readonly #onWideChange = (event: MediaQueryListEvent) => {
     this.#isWide = event.matches;
 
@@ -2718,18 +2693,11 @@ export class UpkeepChat extends LitElement {
     this.requestUpdate();
   };
 
-  readonly #onWindowKeydown = (event: KeyboardEvent) => {
-    if (shortcutKey(event) === "c") {
-      event.preventDefault();
-      this.#openCaptureSheet();
-    }
-  };
-
   override connectedCallback() {
     super.connectedCallback();
     this.#isWide = this.#wideQuery.matches;
     this.#wideQuery.addEventListener("change", this.#onWideChange);
-    window.addEventListener("keydown", this.#onWindowKeydown);
+    window.addEventListener(captureLaunchedEvent, this.#onCaptureLaunched);
     this.#restoreFiles();
     this.#stopFilling = fillWindow(this);
     this.#stopLinks = hostLinkTabs();
@@ -2739,7 +2707,7 @@ export class UpkeepChat extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.#wideQuery.removeEventListener("change", this.#onWideChange);
-    window.removeEventListener("keydown", this.#onWindowKeydown);
+    window.removeEventListener(captureLaunchedEvent, this.#onCaptureLaunched);
     this.#stopFilling?.();
     this.#stopLinks?.();
     this.#grown.disconnect();
@@ -2813,18 +2781,6 @@ export class UpkeepChat extends LitElement {
       window.requestAnimationFrame(() => {
         window.requestAnimationFrame(() => {
           this.#issuesPanel?.reset();
-        });
-      });
-    });
-  }
-
-  #openCaptureSheet(prefill?: CapturePrefill) {
-    this.#railDrawer?.close();
-    this.#captureSheet?.show();
-    void this.updateComplete.then(() => {
-      window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          this.#capturePanel?.prepare(prefill);
         });
       });
     });
@@ -3305,21 +3261,9 @@ export class UpkeepChat extends LitElement {
       this.#openThreadSheet({ threadId: this.threadId });
     }
 
-    if (
-      (changed.has("captureOpen") || changed.has("capturePrefill")) &&
-      this.captureOpen
-    ) {
-      this.#pendingCapturePrefill = this.capturePrefill;
-    }
-
     if (this.#issuesSheetReq.value) {
       registry.set(issuesSheetRequest, false);
       void this.updateComplete.then(() => this.#openIssuesSheet());
-    }
-
-    if (this.#captureSheetReq.value.seq !== this.#captureReqSeen) {
-      this.#captureReqSeen = this.#captureSheetReq.value.seq;
-      this.#pendingCapturePrefill = this.#captureSheetReq.value.prefill;
     }
 
     if (this.#linkReq.value !== this.#linkReqSeen) {
@@ -3366,16 +3310,6 @@ export class UpkeepChat extends LitElement {
 
   override updated() {
     this.#keepPinned();
-
-    if (
-      this.#pendingCapturePrefill !== null &&
-      this.#captureSheet !== undefined
-    ) {
-      const prefill = this.#pendingCapturePrefill;
-
-      this.#pendingCapturePrefill = null;
-      this.#openCaptureSheet(prefill);
-    }
   }
 
   #copyMessage(event: Event, text: string) {
@@ -4718,18 +4652,6 @@ export class UpkeepChat extends LitElement {
                 variant="neutral"
                 labels="auto"
                 labels-below="44rem"
-                label="Capture"
-                icon=${phNotePencil}
-                title="Capture a note, idea or link for the general agent (c)"
-                @click=${() => this.#openCaptureSheet()}
-                >Capture</gw-button
-              >
-              <gw-button
-                size="small"
-                appearance="plain"
-                variant="neutral"
-                labels="auto"
-                labels-below="44rem"
                 label="Issues"
                 icon=${phWarningCircle}
                 title="Pick an open issue across tracked repositories for the general agent"
@@ -5059,40 +4981,6 @@ export class UpkeepChat extends LitElement {
               element instanceof UpkeepIssues ? element : undefined;
           })}
         ></upkeep-issues>
-      </gw-sheet>
-
-      <gw-sheet
-        class="capture"
-        heading="Capture"
-        wide-side="end"
-        live
-        ${ref((element) => {
-          this.#captureSheet = element instanceof GwSheet ? element : undefined;
-        })}
-        @close=${() => {
-          if (this.captureOpen) navigate(chatHref);
-        }}
-        @task-captured=${(event: Event) => {
-          const detail =
-            event instanceof CustomEvent
-              ? decodeIssueLaunchedDetail(event.detail)
-              : Option.none();
-
-          this.#captureSheet?.close();
-
-          if (this.captureOpen) navigate(chatHref);
-
-          this.#selectSession(
-            Option.isSome(detail) ? (detail.value.sessionId ?? "") : "",
-          );
-        }}
-      >
-        <upkeep-capture
-          ${ref((element) => {
-            this.#capturePanel =
-              element instanceof UpkeepCapture ? element : undefined;
-          })}
-        ></upkeep-capture>
       </gw-sheet>
 
       <gw-sheet
