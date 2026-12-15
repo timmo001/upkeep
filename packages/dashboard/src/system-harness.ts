@@ -10,8 +10,9 @@
  * the model state those actions keep, and the checks that hold in every area:
  * no page errors, the page never scrolling or growing past the window, loading
  * in parts (the frame at once, skeletons shaped like each part, never one
- * generic card), the chat and rail never redrawn whole, and no skeleton for a
- * session already read in this tab.
+ * generic card), the chat and rail never redrawn whole, no skeleton for a
+ * session already read in this tab, and no task drawer's worker preview left
+ * streaming once the drawer has closed.
  *
  * A suite is `dashboardTest({ id, choices, check })`: its area's actions and
  * its area's invariants, on top of these.
@@ -34,7 +35,7 @@ import { Match, Option, Schema } from "effect";
 
 export type UiAction =
   | { kind: "openTask" }
-  | { kind: "expandTaskWorkers" }
+  | { kind: "togglePreview" }
   | { kind: "openWorkerFromTask" }
   | { kind: "openSwitcher" }
   | { kind: "pickSession"; session: "ses_coord" | "ses_worker" | "ses_desktop" }
@@ -228,6 +229,15 @@ const SnapSchema = Schema.Struct({
   railColumns: Schema.Number,
   sessionActionsInline: Schema.Number,
   sessionMoreVisible: Schema.Boolean,
+  previews: Schema.Array(
+    Schema.Struct({
+      session: Schema.String,
+      text: Schema.String,
+      loading: Schema.Boolean,
+      expanded: Schema.Boolean,
+      onScreen: Schema.Boolean,
+    }),
+  ),
 });
 
 export type Snap = typeof SnapSchema.Type;
@@ -299,6 +309,18 @@ export interface Ref {
   readonly issuesOpened: boolean;
   /** An Issues panel answer was just sent, so the page hasn't drawn it yet. */
   readonly issuesFresh: boolean;
+  /** The session the main chat reads: "" for the default coordinator. */
+  readonly mainKey: string;
+  /** The task drawer is open. */
+  readonly taskOpen: boolean;
+  /** Steps taken since the task drawer last closed, and since it opened. */
+  readonly sinceTaskClosed: number;
+  readonly sinceTaskOpened: number;
+  /** The worker preview's events call the streamed parts went to, and how many. */
+  readonly workerCall: string | null;
+  readonly workerStep: number;
+  /** The worker preview is expanded. */
+  readonly previewExpanded: boolean;
 }
 
 /** The viewer's login and the tracked repositories the Issues panel is built from. */
@@ -403,6 +425,7 @@ const taskFixture: Domain.Task = {
   links: [
     { kind: "session", ref: "ses_coord", machine: null, at: 1000 },
     { kind: "session", ref: "ses_worker", machine: null, at: 1500 },
+    { kind: "session", ref: "ses_done", machine: null, at: 1200 },
   ],
   createdAt: 1000,
   updatedAt: 2000,
@@ -464,6 +487,28 @@ const taskSessionsFixture: ReadonlyArray<Api.TaskSession> = [
     startedAt: 1500,
     endedAt: null,
     updatedAt: 2000,
+    costUsd: null,
+    messageCount: 1,
+    context: emptyContext,
+  },
+  {
+    // Finished, so its row shows below the running one with no fold to open
+    id: "ses_done",
+    machine: "station",
+    title: "Worker: tidy docs",
+    agent: "general",
+    model: null,
+    modelName: null,
+    parentID: null,
+    directory: "/repo/docs",
+    project: "upkeep",
+    branch: "docs/tidy",
+    state: "succeeded",
+    stateSince: 1800,
+    createdAt: 1200,
+    startedAt: 1200,
+    endedAt: 1800,
+    updatedAt: 1800,
     costUsd: null,
     messageCount: 1,
     context: emptyContext,
@@ -795,8 +840,16 @@ const longThought = Array.from(
     `Step ${index + 1}: checking the auth flow's token refresh and session expiry before changing it.`,
 ).join("\n\n");
 
+/** Each fixture session's latest message, which its chat and preview show. */
+export const latestMessageOf = new Map([
+  ["ses_coord", "Coordinator ready"],
+  ["ses_worker", "Worker auth check"],
+  ["ses_done", "Docs tidied"],
+]);
+
 const chatFixtureFor = (sessionId: string | null): Api.Chat => {
-  const isWorker = sessionId === "ses_worker";
+  const isDone = sessionId === "ses_done";
+  const isWorker = sessionId === "ses_worker" || isDone;
   const isDesktop = sessionId === "ses_desktop";
 
   const summary = isDesktop
@@ -808,25 +861,19 @@ const chatFixtureFor = (sessionId: string | null): Api.Chat => {
   return {
     session: summary,
     working: false,
-    messages: isDesktop
+    messages: isDone
       ? [
           {
-            id: "m_d1",
+            id: "m_done",
             role: "assistant",
-            time: 2000,
-            parts: [
-              {
-                kind: "text",
-                id: "m_d1:0",
-                text: "Desktop session ready",
-              },
-            ],
+            time: 1800,
+            parts: [{ kind: "text", id: "m_done:0", text: "Docs tidied" }],
           },
         ]
-      : isWorker
+      : isDesktop
         ? [
             {
-              id: "m_w1",
+              id: "m_d1",
               role: "assistant",
               time: 2000,
               parts: [
@@ -839,13 +886,28 @@ const chatFixtureFor = (sessionId: string | null): Api.Chat => {
                 },
                 {
                   kind: "text",
-                  id: "m_w1:0",
-                  text: "Worker auth check",
+                  id: "m_d1:0",
+                  text: "Desktop session ready",
                 },
               ],
             },
           ]
-        : coordinatorHistory,
+        : isWorker
+          ? [
+              {
+                id: "m_w1",
+                role: "assistant",
+                time: 2000,
+                parts: [
+                  {
+                    kind: "text",
+                    id: "m_w1:0",
+                    text: "Worker auth check",
+                  },
+                ],
+              },
+            ]
+          : coordinatorHistory,
     sessions: [coordSummary, workerSummary],
     projects: [{ id: "proj_1", name: "upkeep", directory: "/repo" }],
   };
@@ -1134,6 +1196,13 @@ export const streamEvents: ReadonlyArray<Api.ChatEvent> = [
   Api.ChatWorking.make({ working: false }),
 ];
 
+/** Parts streamed on the running worker's own chat events, read by its preview. */
+export const workerEvents: ReadonlyArray<Api.ChatEvent> = [
+  Api.ChatWorking.make({ working: true }),
+  Api.ChatDelta.make({ message: "m_wlive", part: 0, text: "Preview " }),
+  Api.ChatDelta.make({ message: "m_wlive", part: 0, text: "live" }),
+];
+
 export const ui = browser<void, UiAction, Snap>({
   dir: new URL("../dist/", import.meta.url),
   spa: true,
@@ -1163,6 +1232,11 @@ export const ui = browser<void, UiAction, Snap>({
        sessionStorage.setItem("upkeep-api-base", ${JSON.stringify(ctx.urls["api"] ?? "")});
      }
      window.addEventListener("DOMContentLoaded", () => {
+       // Sheets open in place, as the test's clock doesn't run their slide in,
+       // which would leave what's inside them off screen
+       const still = document.createElement("style");
+       still.textContent = "gw-sheet { --gw-motion-normal: 0ms; }";
+       document.head.append(still);
        for (const [id, href] of [
          ["link-issue", "https://github.com/timmo001/upkeep/issues/122"],
          ["link-pr", "https://github.com/timmo001/upkeep/pull/10"],
@@ -1192,11 +1266,18 @@ export const ui = browser<void, UiAction, Snap>({
 
         return;
 
-      case "expandTaskWorkers":
+      case "togglePreview":
         await page
-          .locator("gw-sheet.task button.fold-toggle")
-          .first()
-          .click({ force: true });
+          .locator("gw-sheet.task upkeep-worker-preview")
+          .evaluateAll((previews) => {
+            const preview = previews.find(
+              (each) => "sessionId" in each && each.sessionId === "ses_worker",
+            );
+
+            preview?.shadowRoot
+              ?.querySelector(".fold gw-button")
+              ?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+          });
 
         return;
 
@@ -1817,6 +1898,30 @@ export const ui = browser<void, UiAction, Snap>({
           : []),
       ];
 
+      const previews =
+        taskSheet !== null && taskSheetOpen
+          ? deepQueryAll(taskSheet, "upkeep-worker-preview").map((element) => {
+              const feed = element.shadowRoot?.querySelector(".feed");
+
+              const text =
+                feed === null || feed === undefined ? "" : deepText(feed);
+
+              const rect = element.getBoundingClientRect();
+
+              return {
+                session:
+                  "sessionId" in element ? String(element.sessionId) : "",
+                text: text.replaceAll(/\s+/g, " ").trim(),
+                loading: text.includes("Loading the chat"),
+                expanded: element.hasAttribute("expanded"),
+                onScreen:
+                  rect.height > 0 &&
+                  rect.top < window.innerHeight &&
+                  rect.bottom > 0,
+              };
+            })
+          : [];
+
       const detailsHost = deepQuery("upkeep-session-details");
 
       const detailsSheet =
@@ -2092,6 +2197,7 @@ export const ui = browser<void, UiAction, Snap>({
           document.documentElement.dataset["tearPassOverGrew"] === undefined
             ? null
             : document.documentElement.dataset["tearPassOverGrew"] === "true",
+        previews,
         pageErrors,
         composerVisible: composer !== null,
         switcherText: (switcher?.textContent ?? "").trim(),
@@ -2127,6 +2233,11 @@ export type CheckWorld = World<DeepReadonly<Ref>, Hosts>;
 const pathOf = (call: OpenCall) =>
   new URL(call.path, "http://api.tear.localhost").pathname;
 
+/** The chat session a call is for: "" for the default coordinator. */
+const sessionOf = (call: OpenCall) =>
+  new URL(call.path, "http://api.tear.localhost").searchParams.get("session") ??
+  "";
+
 const initialRef = (unpaired: boolean): Ref => ({
   startedSse: [],
   chatGetCount: 0,
@@ -2160,6 +2271,13 @@ const initialRef = (unpaired: boolean): Ref => ({
   issuesOwner: "",
   issuesOpened: false,
   issuesFresh: false,
+  mainKey: "",
+  taskOpen: false,
+  sinceTaskClosed: 0,
+  sinceTaskOpened: 0,
+  workerCall: null,
+  workerStep: 0,
+  previewExpanded: false,
 });
 
 /**
@@ -2188,18 +2306,46 @@ const serviceChoices = (w: DashboardWorld): Array<Choice<Action>> => {
     .map((call) => choice<Action>(apiAction(call.id, reply.sseHead()), 4));
 };
 
-/** The open, started SSE stream at `pathname`, if the page has one. */
-const startedStream = (w: DashboardWorld, pathname: string) =>
+/**
+ * The open, started SSE stream at `pathname`, if the page has one; for the
+ * chat's events, the one for `session`, as previews open their own.
+ */
+const startedStream = (w: DashboardWorld, pathname: string, session = "") =>
   w.calls.find(
-    (call) => pathOf(call) === pathname && w.state.startedSse.includes(call.id),
+    (call) =>
+      pathOf(call) === pathname &&
+      (pathname !== "/api/chat/events" || sessionOf(call) === session) &&
+      w.state.startedSse.includes(call.id),
   );
 
-/** The next chat event on `/api/chat/events`, while the coordinator's chat is open. */
+/** The running worker's own chat events, which its preview opens, if open. */
+export const workerStream = (w: DashboardWorld) =>
+  w.state.mainKey === "ses_worker"
+    ? undefined
+    : startedStream(w, "/api/chat/events", "ses_worker");
+
+/** The next part streamed to the running worker's preview, until all are sent. */
+export const workerStreamChoices = (
+  w: DashboardWorld,
+): Array<Choice<Action>> => {
+  const workerSse = workerStream(w);
+
+  if (workerSse === undefined) return [];
+
+  const step = workerSse.id === w.state.workerCall ? w.state.workerStep : 0;
+  const event = workerEvents[step];
+
+  return event === undefined
+    ? []
+    : [choice<Action>(apiAction(workerSse.id, reply.sseJson(event)), 3)];
+};
+
+/** The next chat event on the main chat's `/api/chat/events`, while the coordinator's chat is open. */
 export const streamChoices = (
   w: DashboardWorld,
   snap: Snap,
 ): Array<Choice<Action>> => {
-  const chatSse = startedStream(w, "/api/chat/events");
+  const chatSse = startedStream(w, "/api/chat/events", w.state.mainKey);
   const event = streamEvents[w.state.streamStep];
 
   return chatSse !== undefined &&
@@ -2232,6 +2378,14 @@ export const inboxRefreshChoices = (
 
 /** Keeps the model's state in step with every action any suite takes. */
 const act = (w: DashboardWorld, action: Action) => {
+  // Count steps since the task drawer opened or closed, so previews have had
+  // time to load, and closed streams time to end
+  w.state = {
+    ...w.state,
+    sinceTaskClosed: w.state.taskOpen ? 0 : w.state.sinceTaskClosed + 1,
+    sinceTaskOpened: w.state.taskOpen ? w.state.sinceTaskOpened + 1 : 0,
+  };
+
   if ("ui" in action) {
     const uiAction = action.ui;
 
@@ -2246,6 +2400,28 @@ const act = (w: DashboardWorld, action: Action) => {
             ? "none"
             : null,
     };
+
+    if (uiAction.kind === "openTask") {
+      w.state = {
+        ...w.state,
+        taskOpen: true,
+        sinceTaskOpened: 0,
+        previewExpanded: false,
+      };
+    } else if (
+      uiAction.kind === "closeSheet" ||
+      uiAction.kind === "openWorkerFromTask"
+    ) {
+      w.state = { ...w.state, taskOpen: false, sinceTaskClosed: 0 };
+    } else if (uiAction.kind === "togglePreview") {
+      w.state = { ...w.state, previewExpanded: !w.state.previewExpanded };
+    }
+
+    if (uiAction.kind === "openWorkerFromTask") {
+      w.state = { ...w.state, mainKey: "ses_worker" };
+    } else if (uiAction.kind === "pickSession") {
+      w.state = { ...w.state, mainKey: uiAction.session };
+    }
 
     if (uiAction.kind === "openCaptureFromMenu") {
       w.state = { ...w.state, captureOpens: w.state.captureOpens + 1 };
@@ -2399,7 +2575,19 @@ const act = (w: DashboardWorld, action: Action) => {
       startedSse: [...w.state.startedSse, entry.call],
     };
   } else if (pathname === "/api/tasks/capture" && call?.method === "POST") {
-    w.state = { ...w.state, captureRequests: w.state.captureRequests + 1 };
+    // A filed capture opens the session it names (the active one) in the main chat
+    const switched = w.state.mainKey !== w.state.activeSession;
+
+    w.state = {
+      ...w.state,
+      captureRequests: w.state.captureRequests + 1,
+      mainKey: w.state.activeSession,
+      ...(switched && {
+        streamStep: 0,
+        streamPromoted: false,
+        chatGetCountAtStreamStart: null,
+      }),
+    };
   } else if (
     pathname === "/api/chat/messages" &&
     call?.method === "POST" &&
@@ -2428,9 +2616,12 @@ const act = (w: DashboardWorld, action: Action) => {
         "session",
       ) ?? "ses_coord";
 
+    // Only the main chat's reads count; a preview of another session reads its own
+    const mainRead = sessionOf(call) === w.state.mainKey;
+
     w.state = {
       ...w.state,
-      chatGetCount: w.state.chatGetCount + 1,
+      chatGetCount: w.state.chatGetCount + (mainRead ? 1 : 0),
       openedSessions: w.state.openedSessions.includes(session)
         ? w.state.openedSessions
         : [...w.state.openedSessions, session],
@@ -2445,6 +2636,18 @@ const act = (w: DashboardWorld, action: Action) => {
     w.state = { ...w.state, issuesFresh: true };
   } else if (pathname === "/api/shepherd") {
     w.state = { ...w.state, shepherdAnswered: true };
+  } else if (
+    pathname === "/api/chat/events" &&
+    wasStarted &&
+    call !== undefined &&
+    sessionOf(call) !== w.state.mainKey
+  ) {
+    // A preview's own stream: only the running worker's carries parts
+    if (sessionOf(call) === "ses_worker") {
+      const step = entry.call === w.state.workerCall ? w.state.workerStep : 0;
+
+      w.state = { ...w.state, workerCall: entry.call, workerStep: step + 1 };
+    }
   } else if (pathname === "/api/chat/events" && wasStarted) {
     const nextStep = w.state.streamStep + 1;
 
@@ -2484,6 +2687,27 @@ const checkEverywhere = (w: CheckWorld, snap: Snap) => {
       `the document is ${snap.docScrollHeight}px tall in a ${snap.windowHeight}px window (streamStep=${w.state.streamStep}, narrow=${w.state.narrow})`,
     );
   }
+
+  // A task drawer's previews read their sessions' chat events only while it's
+  // open: once it has closed, the only chat stream left is the main chat's
+  if (!w.state.taskOpen && w.state.sinceTaskClosed >= 2) {
+    expect(
+      w.calls
+        .filter((call) => pathOf(call) === "/api/chat/events")
+        .map(sessionOf)
+        .filter((session) => session !== "" && session !== w.state.mainKey),
+      "closing-drawer-stops-preview-streams",
+    ).toEqual([]);
+  }
+
+  // A finished worker's preview reads its chat once and never streams
+  expect(
+    w.calls.some(
+      (call) =>
+        pathOf(call) === "/api/chat/events" && sessionOf(call) === "ses_done",
+    ),
+    "finished-worker-preview-never-streams",
+  ).toEqual(false);
 
   // Loading: the real frame draws at once, with a skeleton shaped like each
   // part only where that part's data hasn't arrived, never one whole card

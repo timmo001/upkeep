@@ -24,13 +24,7 @@ import { GwSortable } from "@timmo001/groundwork-ui/gw-sortable.ts";
 import { type Api, Domain } from "@upkeep/api";
 import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import {
-  css,
-  html,
-  LitElement,
-  nothing,
-  type PropertyValues,
-} from "lit";
+import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { guard } from "lit/directives/guard.js";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
@@ -2724,23 +2718,24 @@ export class UpkeepChat extends LitElement {
   /** The main chat's additions around each message: attachments, time and Copy. */
   readonly #messageExtras: MessageExtras = {
     attachments: (files) => this.#renderAttachments(files),
-    meta: (message, copyText) => html`<div class="msg-meta">
-      ${time(message.time)}
-      ${
-        copyText === ""
-          ? nothing
-          : html`<gw-button
-              size="xs"
-              appearance="plain"
-              variant="neutral"
-              labels="hide"
-              label=${message.role === "user" ? "Copy message" : "Copy reply"}
-              icon=${phCopy}
-              @click=${(event: Event) => this.#copyMessage(event, copyText)}
-              >Copy</gw-button
-            >`
-      }
-    </div>`,
+    meta: (message, copyText) =>
+      html`<div class="msg-meta">
+        ${time(message.time)}
+        ${
+          copyText === ""
+            ? nothing
+            : html`<gw-button
+                size="xs"
+                appearance="plain"
+                variant="neutral"
+                labels="hide"
+                label=${message.role === "user" ? "Copy message" : "Copy reply"}
+                icon=${phCopy}
+                @click=${(event: Event) => this.#copyMessage(event, copyText)}
+                >Copy</gw-button
+              >`
+        }
+      </div>`,
   };
 
   #renderMessages(messages: ReadonlyArray<Api.ChatMessage>) {

@@ -3,7 +3,8 @@
  * one-page dashboard. Shows its title, summary, state switcher and delete
  * action, its resolved OpenCode workers as two-line rows (status icon,
  * resolved title, state and elapsed time; agent and model below; Open and
- * Copy on hover, finished workers folded under a count), and its linked
+ * Copy on hover, running ones first and finished ones after, with a preview
+ * of each chat the server's OpenCode holds, live while it runs), and its linked
  * Inbox threads, Herdr panes, GitHub issues/pull requests and Upkeep runs.
  */
 import { ContextConsumer } from "@lit/context";
@@ -16,8 +17,6 @@ import { ref } from "lit/directives/ref.js";
 import { ActionTracker } from "./ActionTracker.ts";
 import { always, AtomController, registry } from "./AtomController.ts";
 import {
-  phCaretDown,
-  phCaretRight,
   phChatCircle,
   phCheckCircle,
   phCircleDashed,
@@ -75,6 +74,7 @@ import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
+import "./upkeep-worker-preview.ts";
 
 type Tone = "info" | "warning" | "success" | "danger";
 
@@ -432,24 +432,6 @@ export class UpkeepTask extends LitElement {
         }
       }
 
-      .fold-toggle {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--gw-space-1);
-        padding: var(--gw-space-1) 0;
-        border: 0;
-        background: none;
-        color: var(--gw-color-text-secondary);
-        font: inherit;
-        font-size: var(--gw-font-size-xs);
-        cursor: pointer;
-        text-align: start;
-      }
-
-      .fold-toggle:hover {
-        color: var(--gw-color-text-primary);
-      }
-
       .links {
         display: flex;
         flex-direction: column;
@@ -533,8 +515,6 @@ export class UpkeepTask extends LitElement {
     | undefined;
 
   #deleting: GwPopover | undefined;
-
-  #showFinished = false;
 
   readonly #expandedWorkers = new Set<string>();
 
@@ -806,6 +786,15 @@ export class UpkeepTask extends LitElement {
               </div>`
             : nothing
         }
+        ${
+          // Only sessions the server's own OpenCode resolves can be read
+          resolved === undefined
+            ? nothing
+            : html`<upkeep-worker-preview
+                .sessionId=${link.ref}
+                .live=${!isFinishedWorker(resolved.state)}
+              ></upkeep-worker-preview>`
+        }
       </li>
       ${this.#tracker.status(key)}`;
   }
@@ -845,56 +834,23 @@ export class UpkeepTask extends LitElement {
 
     if (entries.length === 0) return coordinatorSection;
 
-    const active = entries.filter(
-      ({ resolved }) =>
-        resolved === undefined || !isFinishedWorker(resolved.state),
-    );
+    // Every worker shows, those still going first, then the finished ones
+    const finished = (resolved: Api.TaskSession | undefined) =>
+      resolved !== undefined && isFinishedWorker(resolved.state);
 
-    const finished = entries.filter(
-      ({ resolved }) =>
-        resolved !== undefined && isFinishedWorker(resolved.state),
-    );
+    const ordered = [
+      ...entries.filter(({ resolved }) => !finished(resolved)),
+      ...entries.filter(({ resolved }) => finished(resolved)),
+    ];
 
     return html`${coordinatorSection}
       <div class="section">
         <h3 class="section-heading">Workers</h3>
-        ${
-          active.length === 0
-            ? nothing
-            : html`<ul class="workers">
-                ${active.map(({ link, resolved }) =>
-                  this.#workerRow(item, link, resolved),
-                )}
-              </ul>`
-        }
-        ${
-          finished.length === 0
-            ? nothing
-            : html`<button
-                  type="button"
-                  class="fold-toggle"
-                  aria-expanded=${String(this.#showFinished)}
-                  @click=${() => {
-                    this.#showFinished = !this.#showFinished;
-                    this.requestUpdate();
-                  }}
-                >
-                  ${icon(this.#showFinished ? phCaretDown : phCaretRight)}
-                  <span
-                    >${finished.length} finished
-                    ${finished.length === 1 ? "worker" : "workers"}</span
-                  >
-                </button>
-                ${
-                  this.#showFinished
-                    ? html`<ul class="workers">
-                        ${finished.map(({ link, resolved }) =>
-                          this.#workerRow(item, link, resolved),
-                        )}
-                      </ul>`
-                    : nothing
-                }`
-        }
+        <ul class="workers">
+          ${ordered.map(({ link, resolved }) =>
+            this.#workerRow(item, link, resolved),
+          )}
+        </ul>
       </div>`;
   }
 

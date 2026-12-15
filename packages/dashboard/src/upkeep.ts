@@ -1434,6 +1434,17 @@ export const chatSessionMeta = Atom.family((sessionId: string) =>
   Atom.map(chatMeta(sessionId), (slice) => slice.session),
 );
 
+/**
+ * One read of a session's chat with no events stream, for a finished worker's
+ * preview: nothing new arrives, so there's nothing to follow.
+ */
+export const chatSnapshot = Atom.family((sessionId: string) =>
+  UpkeepApi.query("chat", "get", {
+    query: { session: sessionId },
+    reactivityKeys: chatKey,
+  }),
+);
+
 /** Available chat models and their variants from a machine's OpenCode service. */
 export const chatModels = Atom.family((machine: string) =>
   UpkeepApi.query("chat", "models", {

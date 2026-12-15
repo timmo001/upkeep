@@ -1359,6 +1359,18 @@ task or Inbox thread a reply names is a link: a task opens in a sheet over the
 chat with resolved worker titles, live status and one-click attach into the
 chat, and a thread opens in the published Inbox.
 
+In a task's sheet, the coordinator that started it sits under its own
+**Coordinator** heading, and every worker shows under **Workers** as its own
+row, those still going first and the finished ones after. Each one whose
+session is on the server's own OpenCode shows a preview of its chat under its
+row: its latest few messages and the step it's on, drawn as the chat draws them
+and updating as it streams. **Show more** opens more of the conversation,
+scrolled inside the sheet, so you can follow a worker without leaving the chat
+you're in; **Chat** still takes it over. A preview reads that session's own
+chat events only while it's on screen, and lets go when it scrolls away or the
+sheet closes; a finished worker has nothing new to stream, so its preview
+reads the chat once. Workers in panes on other machines show their row alone.
+
 **Issues** in the chat bar (and **Launch an issue** in the quick search menu and
 empty-state starters) opens a sheet listing open GitHub issues across all
 tracked repositories, filterable by repository and searchable by title, number,
