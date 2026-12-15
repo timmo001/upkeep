@@ -47,13 +47,15 @@ export const call = Effect.fn("Machines.call")(function* (
     HttpClientRequest.bodyText(body, "application/json"),
     client.execute,
     Effect.flatMap((each) => each.text),
+    // Any answer at all means it's connected: an older worker passes the call
+    // on to its OpenCode, which refuses it
     Effect.mapError((error) =>
-      error.response?.status === 404
-        ? new Api.MachineUnavailable({
-            message: `${machine}'s Upkeep is too old to run workers; update it there`,
+      error.response === undefined
+        ? offline(`${machine} didn't answer: ${error.message}`)
+        : new Api.MachineUnavailable({
+            message: `${machine}'s Upkeep is too old to run workers (it answered ${error.response.status}); update it there`,
             offline: false,
-          })
-        : offline(`${machine} didn't answer: ${error.message}`),
+          }),
     ),
   );
 
