@@ -2,7 +2,7 @@
  * The chat with the general agent, the dashboard's main view, plus resolving
  * linked OpenCode sessions for tasks. The general agent is an OpenCode
  * session whose agent is `coordinator`, on OpenCode's background service on
- * the server's machine, found from the service's registration file. The
+ * a machine, the server's own by default, reached through `OpenCodes`. The
  * session is the one `$UPKEEP_COORDINATOR_SESSION` names, else the most
  * recently updated unarchived top-level one with that agent; with none, the
  * first message starts one in the home directory. Messages carry structured
@@ -26,15 +26,12 @@ import {
   Result,
   Schedule,
   Schema,
+  Semaphore,
   Stream,
 } from "effect";
 import { Sse } from "effect/encoding";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientRequest,
-  HttpClientResponse,
-} from "effect/http";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { OpenCodes } from "./OpenCodes.ts";
 import { Store } from "./Store.ts";
 
 /** The agent the general agent's session runs. */
@@ -73,14 +70,6 @@ const summaryKeys: ReadonlyArray<string> = [
   "name",
   "command",
 ];
-
-/** OpenCode's registration of its background service. */
-const Registration = Schema.fromJsonString(
-  Schema.Struct({
-    url: Schema.String,
-    password: Schema.optionalKey(Schema.String),
-  }),
-);
 
 const RawModelRef = Schema.Struct({
   providerID: Schema.String,
@@ -1469,6 +1458,7 @@ const emptyBranches: ReadonlyMap<string, string | null> = new Map();
 const emptyUsageSamples: ReadonlyMap<string, SessionUsageSample> = new Map();
 
 const sessionSummaryOf = (
+  machine: string,
   info: SessionInfo,
   active: ActiveMap,
   home: string,
@@ -1495,6 +1485,7 @@ const sessionSummaryOf = (
 
   return {
     id: info.id,
+    machine,
     parentID: info.parentID ?? null,
     workerOf: worker?.coordinatorId ?? null,
     taskId: worker?.taskId ?? null,
@@ -1527,6 +1518,7 @@ const sessionSummaryOf = (
 
 /** Resolve an OpenCode session record into the dashboard's worker shape. */
 const resolvedSession = (
+  machine: string,
   info: SessionInfo,
   active: ActiveMap,
   home: string,
@@ -1581,6 +1573,7 @@ const resolvedSession = (
 
   return {
     id: info.id,
+    machine,
     title: title === "" ? "Worker session" : title,
     agent: info.agent ?? null,
     model,
@@ -1610,6 +1603,9 @@ const resolvedSession = (
 /** A failure to reach the service, as the chat says it. */
 const unreachable = (what: string) => (cause: { readonly message: string }) =>
   new Api.ChatUnavailable({ message: `${what}: ${cause.message}` });
+
+/** The chat on one machine's OpenCode. */
+type ChatService = Chat["Service"];
 
 export class Chat extends Context.Service<
   Chat,
@@ -1676,1273 +1672,1287 @@ export class Chat extends Context.Service<
     readonly events: (session?: string) => Stream.Stream<Api.ChatEvent>;
   }
 >()("@upkeep/server/Chat") {
+  /** The chat on the server's own machine. */
   static readonly layer = Layer.effect(
     Chat,
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const http = yield* HttpClient.HttpClient;
-      const store = yield* Store;
-      const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
+      const opencodes = yield* OpenCodes;
 
-      const stateHome = yield* Config.String("XDG_STATE_HOME").pipe(
-        Config.withDefault(path.join(home, ".local", "state")),
-      );
+      return yield* make(opencodes.local);
+    }),
+  );
+}
 
-      const named = yield* Config.option(
-        Config.String("UPKEEP_COORDINATOR_SESSION"),
-      );
+/**
+ * The chat for any machine, by name. The server's own is `Chat` itself; each
+ * other machine's is built the first time it's asked for, with caches and a
+ * current session of its own.
+ */
+export class Chats extends Context.Service<
+  Chats,
+  {
+    readonly on: (
+      machine?: string,
+    ) => Effect.Effect<ChatService, Api.ChatUnavailable>;
+  }
+>()("@upkeep/server/Chats") {
+  static readonly layer = Layer.effect(
+    Chats,
+    Effect.gen(function* () {
+      const own = yield* Chat;
+      const opencodes = yield* OpenCodes;
+      const context = yield* Effect.context<ChatDependencies>();
+      const built = yield* Ref.make(new Map<string, ChatService>());
+      const lock = yield* Semaphore.make(1);
 
-      const registrationFile = path.join(stateHome, "opencode", "service.json");
+      const on = (machine?: string) => {
+        if (machine === undefined || machine === opencodes.local)
+          return Effect.succeed(own);
 
-      const modelStateFile = path.join(stateHome, "opencode", "model.json");
+        return lock.withPermits(1)(
+          Effect.gen(function* () {
+            const found = (yield* Ref.get(built)).get(machine);
 
-      /** The session last found, which the event stream follows. */
-      const current = yield* Ref.make(Option.none<string>());
+            if (found !== undefined) return found;
 
-      /**
-       * A client for the service as it's registered now, read each time as it
-       * moves to another port when it restarts. One listening on every
-       * address is called on this machine's own.
-       */
-      const service = Effect.gen(function* () {
-        if (
-          !(yield* fs
-            .exists(registrationFile)
-            .pipe(Effect.orElseSucceed(() => false)))
-        )
-          return yield* new Api.ChatUnavailable({
-            message: "OpenCode's service isn't running here",
-          });
+            const made = yield* make(machine).pipe(
+              Effect.provideContext(context),
+              Effect.orDie,
+            );
 
-        const registration = yield* fs
-          .readFileString(registrationFile)
-          .pipe(
-            Effect.flatMap(Schema.decodeUnknownEffect(Registration)),
-            Effect.mapError(
-              unreachable("OpenCode's service registration can't be read"),
-            ),
-          );
+            yield* Ref.update(built, (map) => new Map(map).set(machine, made));
 
-        const url = new URL(registration.url);
-
-        if (url.hostname === "0.0.0.0" || url.hostname === "[::]")
-          url.hostname = "127.0.0.1";
-
-        const base = url.href.replace(/\/$/, "");
-        const { password } = registration;
-
-        return http.pipe(
-          HttpClient.mapRequest((request) => {
-            const based = HttpClientRequest.prependUrl(request, base);
-
-            return password === undefined
-              ? based
-              : HttpClientRequest.basicAuth(based, "opencode", password);
+            return made;
           }),
-          HttpClient.filterStatusOk,
         );
-      });
+      };
 
-      const getJson = <S extends Schema.Constraint>(
-        client: HttpClient.HttpClient,
-        schema: S,
-        url: string,
-        params: ReadonlyArray<readonly [string, string]> = [],
-      ) =>
-        client
-          .get(url, { urlParams: params })
-          .pipe(
-            Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
-            Effect.mapError(unreachable("OpenCode's service didn't answer")),
-          );
+      return Chats.of({ on });
+    }),
+  );
+}
 
-      const postJson = <S extends Schema.Constraint>(
-        client: HttpClient.HttpClient,
-        schema: S,
-        url: string,
-        body: Schema.JsonObject,
-      ) =>
-        HttpClientRequest.post(url).pipe(
-          HttpClientRequest.bodyJsonUnsafe(body),
-          client.execute,
+type ChatDependencies = FileSystem.FileSystem | Path.Path | Store | OpenCodes;
+
+const make = (machine: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const opencodes = yield* OpenCodes;
+    const store = yield* Store;
+    const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
+
+    const stateHome = yield* Config.String("XDG_STATE_HOME").pipe(
+      Config.withDefault(path.join(home, ".local", "state")),
+    );
+
+    const named = yield* Config.option(
+      Config.String("UPKEEP_COORDINATOR_SESSION"),
+    );
+
+    const modelStateFile = path.join(stateHome, "opencode", "model.json");
+
+    /** The session last found, which the event stream follows. */
+    const current = yield* Ref.make(Option.none<string>());
+
+    /** The machine's OpenCode, reached as `OpenCodes` says. */
+    const service = opencodes.client(machine);
+
+    const getJson = <S extends Schema.Constraint>(
+      client: HttpClient.HttpClient,
+      schema: S,
+      url: string,
+      params: ReadonlyArray<readonly [string, string]> = [],
+    ) =>
+      client
+        .get(url, { urlParams: params })
+        .pipe(
           Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
           Effect.mapError(unreachable("OpenCode's service didn't answer")),
         );
 
-      const postEmpty = (
-        client: HttpClient.HttpClient,
-        url: string,
-        body: Schema.JsonObject,
-      ) =>
-        HttpClientRequest.post(url).pipe(
-          HttpClientRequest.bodyJsonUnsafe(body),
-          client.execute,
-          Effect.asVoid,
-          Effect.mapError(unreachable("OpenCode's service didn't answer")),
-        );
+    const postJson = <S extends Schema.Constraint>(
+      client: HttpClient.HttpClient,
+      schema: S,
+      url: string,
+      body: Schema.JsonObject,
+    ) =>
+      HttpClientRequest.post(url).pipe(
+        HttpClientRequest.bodyJsonUnsafe(body),
+        client.execute,
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
+        Effect.mapError(unreachable("OpenCode's service didn't answer")),
+      );
 
-      const patchEmpty = (
-        client: HttpClient.HttpClient,
-        url: string,
-        body: Schema.JsonObject,
-      ) =>
-        HttpClientRequest.patch(url).pipe(
-          HttpClientRequest.bodyJsonUnsafe(body),
-          client.execute,
-          Effect.asVoid,
-          Effect.mapError(unreachable("OpenCode's service didn't answer")),
-        );
+    const postEmpty = (
+      client: HttpClient.HttpClient,
+      url: string,
+      body: Schema.JsonObject,
+    ) =>
+      HttpClientRequest.post(url).pipe(
+        HttpClientRequest.bodyJsonUnsafe(body),
+        client.execute,
+        Effect.asVoid,
+        Effect.mapError(unreachable("OpenCode's service didn't answer")),
+      );
 
-      /** Known OpenCode projects on this machine, excluding temporary folders and worktrees. */
-      const listProjects = Effect.fnUntraced(function* (
-        client: HttpClient.HttpClient,
-      ) {
-        const raw = yield* getJson(client, ProjectList, "/api/project").pipe(
-          Effect.orElseSucceed(() => []),
-        );
+    const patchEmpty = (
+      client: HttpClient.HttpClient,
+      url: string,
+      body: Schema.JsonObject,
+    ) =>
+      HttpClientRequest.patch(url).pipe(
+        HttpClientRequest.bodyJsonUnsafe(body),
+        client.execute,
+        Effect.asVoid,
+        Effect.mapError(unreachable("OpenCode's service didn't answer")),
+      );
 
-        const cleanHome = home.replace(/\/+$/, "");
+    /** Known OpenCode projects on this machine, excluding temporary folders and worktrees. */
+    const listProjects = Effect.fnUntraced(function* (
+      client: HttpClient.HttpClient,
+    ) {
+      const raw = yield* getJson(client, ProjectList, "/api/project").pipe(
+        Effect.orElseSucceed(() => []),
+      );
 
-        return raw
-          .flatMap((item) => Option.toArray(decodeProjectEntry(item)))
-          .filter(
-            (entry) =>
-              !entry.canonical.includes("/.herdr/worktrees/") &&
-              entry.canonical !== "/tmp" &&
-              !entry.canonical.startsWith("/tmp/") &&
-              entry.canonical.replace(/\/+$/, "") !== cleanHome,
-          )
-          .toSorted((a, b) => (b.time?.active ?? 0) - (a.time?.active ?? 0));
-      });
+      const cleanHome = home.replace(/\/+$/, "");
 
-      /** Top-level and child subagent sessions (active, or also archived when `includeArchived` is true). */
-      const listAllSessions = Effect.fnUntraced(function* (
-        client: HttpClient.HttpClient,
-        filter: {
-          readonly project?: string;
-          readonly includeArchived?: boolean;
-          readonly search?: string;
-        } = {},
-      ) {
-        const params: Array<readonly [string, string]> = [
-          ["limit", "100"],
-          ["order", "desc"],
-        ];
+      return raw
+        .flatMap((item) => Option.toArray(decodeProjectEntry(item)))
+        .filter(
+          (entry) =>
+            !entry.canonical.includes("/.herdr/worktrees/") &&
+            entry.canonical !== "/tmp" &&
+            !entry.canonical.startsWith("/tmp/") &&
+            entry.canonical.replace(/\/+$/, "") !== cleanHome,
+        )
+        .toSorted((a, b) => (b.time?.active ?? 0) - (a.time?.active ?? 0));
+    });
 
-        if (filter.includeArchived !== true) params.push(["archived", "false"]);
+    /** Top-level and child subagent sessions (active, or also archived when `includeArchived` is true). */
+    const listAllSessions = Effect.fnUntraced(function* (
+      client: HttpClient.HttpClient,
+      filter: {
+        readonly project?: string;
+        readonly includeArchived?: boolean;
+        readonly search?: string;
+      } = {},
+    ) {
+      const params: Array<readonly [string, string]> = [
+        ["limit", "100"],
+        ["order", "desc"],
+      ];
 
-        if (filter.project !== undefined && filter.project.trim() !== "")
-          params.push(["project", filter.project.trim()]);
+      if (filter.includeArchived !== true) params.push(["archived", "false"]);
 
-        if (filter.search !== undefined && filter.search.trim() !== "")
-          params.push(["search", filter.search.trim()]);
+      if (filter.project !== undefined && filter.project.trim() !== "")
+        params.push(["project", filter.project.trim()]);
 
+      if (filter.search !== undefined && filter.search.trim() !== "")
+        params.push(["search", filter.search.trim()]);
+
+      const found: Schema.Schema.Type<typeof SessionPage> = yield* getJson(
+        client,
+        SessionPage,
+        "/api/session",
+        params,
+      );
+
+      const isRootCoordinator = (item: SessionInfo) =>
+        item.agent === agent &&
+        (item.parentID === undefined || item.parentID === null) &&
+        item.time?.archived === undefined;
+
+      return found.data.toSorted(
+        (a, b) =>
+          Number(isRootCoordinator(b)) - Number(isRootCoordinator(a)) ||
+          (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
+      );
+    });
+
+    /** Find the newest unarchived top-level coordinator session across pages. */
+    const findCoordinator = Effect.fnUntraced(function* (
+      client: HttpClient.HttpClient,
+      firstPage?: ReadonlyArray<SessionInfo>,
+    ) {
+      const fromFirst = firstPage?.find(
+        (item) =>
+          item.agent === agent &&
+          (item.parentID === undefined || item.parentID === null) &&
+          item.time?.archived === undefined,
+      );
+
+      if (fromFirst !== undefined) return Option.some(fromFirst);
+
+      let cursor: string | undefined;
+
+      for (let page = 0; page < sessionPages; page++) {
         const found: Schema.Schema.Type<typeof SessionPage> = yield* getJson(
           client,
           SessionPage,
           "/api/session",
-          params,
+          cursor === undefined
+            ? [
+                ["limit", "100"],
+                ["order", "desc"],
+                ["archived", "false"],
+                ["parentID", "null"],
+              ]
+            : [["cursor", cursor]],
         );
 
-        const isRootCoordinator = (item: SessionInfo) =>
-          item.agent === agent &&
-          (item.parentID === undefined || item.parentID === null) &&
-          item.time?.archived === undefined;
+        const ours = found.data
+          .filter(
+            (item) =>
+              item.agent === agent &&
+              (item.parentID === undefined || item.parentID === null) &&
+              item.time?.archived === undefined,
+          )
+          .toSorted(
+            (a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
+          )[0];
 
-        return found.data.toSorted(
-          (a, b) =>
-            Number(isRootCoordinator(b)) - Number(isRootCoordinator(a)) ||
-            (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
-        );
-      });
+        if (ours !== undefined) return Option.some(ours);
 
-      /** Find the newest unarchived top-level coordinator session across pages. */
-      const findCoordinator = Effect.fnUntraced(function* (
-        client: HttpClient.HttpClient,
-        firstPage?: ReadonlyArray<SessionInfo>,
-      ) {
-        const fromFirst = firstPage?.find(
-          (item) =>
-            item.agent === agent &&
-            (item.parentID === undefined || item.parentID === null) &&
-            item.time?.archived === undefined,
-        );
+        cursor = found.cursor?.next ?? undefined;
 
-        if (fromFirst !== undefined) return Option.some(fromFirst);
+        if (cursor === undefined || found.data.length === 0) break;
+      }
 
-        let cursor: string | undefined;
+      return Option.none<SessionInfo>();
+    });
 
-        for (let page = 0; page < sessionPages; page++) {
-          const found: Schema.Schema.Type<typeof SessionPage> = yield* getJson(
-            client,
-            SessionPage,
-            "/api/session",
-            cursor === undefined
-              ? [
-                  ["limit", "100"],
-                  ["order", "desc"],
-                  ["archived", "false"],
-                  ["parentID", "null"],
-                ]
-              : [["cursor", cursor]],
-          );
+    /** Resolve a requested session ID, env-named session, or the default coordinator session. */
+    const resolveTarget = Effect.fnUntraced(function* (
+      client: HttpClient.HttpClient,
+      requested: string | undefined,
+      existing?: ReadonlyArray<SessionInfo>,
+    ) {
+      const explicit =
+        requested !== undefined && requested.trim() !== ""
+          ? requested.trim()
+          : Option.getOrUndefined(named);
 
-          const ours = found.data
-            .filter(
-              (item) =>
-                item.agent === agent &&
-                (item.parentID === undefined || item.parentID === null) &&
-                item.time?.archived === undefined,
-            )
-            .toSorted(
-              (a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
-            )[0];
+      if (explicit !== undefined) {
+        const fromList = existing?.find((item) => item.id === explicit);
 
-          if (ours !== undefined) return Option.some(ours);
+        if (fromList !== undefined) {
+          yield* Ref.set(current, Option.some(fromList.id));
 
-          cursor = found.cursor?.next ?? undefined;
-
-          if (cursor === undefined || found.data.length === 0) break;
+          return Option.some(fromList);
         }
 
-        return Option.none<SessionInfo>();
-      });
+        const fetched = yield* getJson(
+          client,
+          OneSession,
+          `/api/session/${encodeURIComponent(explicit)}`,
+        ).pipe(
+          Effect.map(({ data }) => Option.some(data)),
+          Effect.orElseSucceed(() => Option.none<SessionInfo>()),
+        );
 
-      /** Resolve a requested session ID, env-named session, or the default coordinator session. */
-      const resolveTarget = Effect.fnUntraced(function* (
-        client: HttpClient.HttpClient,
-        requested: string | undefined,
-        existing?: ReadonlyArray<SessionInfo>,
-      ) {
-        const explicit =
-          requested !== undefined && requested.trim() !== ""
-            ? requested.trim()
-            : Option.getOrUndefined(named);
+        if (Option.isSome(fetched)) {
+          yield* Ref.set(current, Option.some(fetched.value.id));
 
-        if (explicit !== undefined) {
-          const fromList = existing?.find((item) => item.id === explicit);
-
-          if (fromList !== undefined) {
-            yield* Ref.set(current, Option.some(fromList.id));
-
-            return Option.some(fromList);
-          }
-
-          const fetched = yield* getJson(
-            client,
-            OneSession,
-            `/api/session/${encodeURIComponent(explicit)}`,
-          ).pipe(
-            Effect.map(({ data }) => Option.some(data)),
-            Effect.orElseSucceed(() => Option.none<SessionInfo>()),
-          );
-
-          if (Option.isSome(fetched)) {
-            yield* Ref.set(current, Option.some(fetched.value.id));
-
-            return fetched;
-          }
+          return fetched;
         }
+      }
 
-        const coordinator = yield* findCoordinator(client, existing);
+      const coordinator = yield* findCoordinator(client, existing);
 
-        yield* Ref.set(
-          current,
-          Option.map(coordinator, (each) => each.id),
-        );
-
-        return coordinator;
-      });
-
-      /** Match a repository slug (`owner/name`) to a known OpenCode project checkout directory. */
-      const resolveDirectory = Effect.fnUntraced(function* (
-        client: HttpClient.HttpClient,
-        input: Api.ChatSessionCreate,
-      ) {
-        const explicit = input.directory?.trim() ?? "";
-
-        if (explicit !== "") return explicit;
-
-        const repo = input.repo?.trim() ?? "";
-
-        if (repo !== "") {
-          const shortName = (repo.split("/")[1] ?? repo).toLowerCase();
-          const fullSuffix = `/${repo.toLowerCase()}`;
-          const shortSuffix = `/${shortName}`;
-
-          const projects = yield* getJson(
-            client,
-            ProjectList,
-            "/api/project",
-          ).pipe(
-            Effect.map((items) =>
-              items
-                .flatMap((raw) => Option.toArray(decodeProjectEntry(raw)))
-                .filter(
-                  (entry) =>
-                    !entry.canonical.includes("/.herdr/worktrees/") &&
-                    !entry.canonical.startsWith("/tmp/"),
-                )
-                .toSorted(
-                  (a, b) => (b.time?.active ?? 0) - (a.time?.active ?? 0),
-                ),
-            ),
-            Effect.orElseSucceed(() => []),
-          );
-
-          const matched =
-            projects.find((entry) =>
-              entry.canonical.toLowerCase().endsWith(fullSuffix),
-            ) ??
-            projects.find(
-              (entry) =>
-                entry.vcs === "git" &&
-                entry.canonical.toLowerCase().endsWith(shortSuffix),
-            ) ??
-            projects.find((entry) =>
-              entry.canonical.toLowerCase().endsWith(shortSuffix),
-            );
-
-          if (matched !== undefined) return matched.canonical;
-        }
-
-        return home;
-      });
-
-      /** Find or create a coordinator session, returning its ID. */
-      const ensureSession = Effect.fnUntraced(function* (
-        client: HttpClient.HttpClient,
-        requested: string | undefined,
-      ) {
-        const found = yield* resolveTarget(client, requested);
-
-        if (Option.isSome(found)) return found.value.id;
-
-        const created = (yield* postJson(client, OneSession, "/api/session", {
-          title: "Coordinator",
-          agent,
-          ...(home !== "" && { location: { directory: home } }),
-        })).data;
-
-        yield* Ref.set(current, Option.some(created.id));
-
-        return created.id;
-      });
-
-      const messages = Effect.fnUntraced(function* (
-        client: HttpClient.HttpClient,
-        id: string,
-      ) {
-        const url = `/api/session/${encodeURIComponent(id)}/message`;
-
-        const page = (type: "user" | "assistant", limit: number) =>
-          getJson(client, MessagePage, url, [
-            ["limit", String(limit)],
-            ["order", "desc"],
-            ["type", type],
-          ]).pipe(
-            Effect.map(({ data }) => ({
-              full: data.length >= limit,
-              messages: data.flatMap((raw) =>
-                Option.toArray(decodeMessage(raw)),
-              ),
-            })),
-          );
-
-        const [users, replies] = yield* Effect.all(
-          [page("user", userPage), page("assistant", assistantPage)],
-          { concurrency: 2 },
-        );
-
-        // Where a page ran out, older messages of the other kind would show
-        // without what came between, so the chat starts where both have it
-        const oldest = (each: typeof users) =>
-          each.full
-            ? Math.min(...each.messages.map((message) => message.time.created))
-            : 0;
-
-        const from = Math.max(oldest(users), oldest(replies));
-
-        return chatMessages(
-          [...users.messages, ...replies.messages].filter(
-            (message) => message.time.created >= from,
-          ),
-        );
-      });
-
-      const activeCache = yield* Cache.makeWith<
-        string,
-        ActiveMap,
-        Api.ChatUnavailable
-      >(
-        () =>
-          service.pipe(
-            Effect.flatMap((client) =>
-              getJson(client, Active, "/api/session/active"),
-            ),
-            Effect.map(({ data }) => data),
-          ),
-        {
-          capacity: 1,
-          timeToLive: (exit) =>
-            Exit.isSuccess(exit) ? Duration.seconds(2) : Duration.zero,
-        },
+      yield* Ref.set(
+        current,
+        Option.map(coordinator, (each) => each.id),
       );
 
-      const projectsCache = yield* Cache.makeWith<
-        string,
-        ReadonlyArray<Schema.Schema.Type<typeof ProjectEntry>>,
-        Api.ChatUnavailable
-      >(() => service.pipe(Effect.flatMap(listProjects)), {
+      return coordinator;
+    });
+
+    /** Match a repository slug (`owner/name`) to a known OpenCode project checkout directory. */
+    const resolveDirectory = Effect.fnUntraced(function* (
+      client: HttpClient.HttpClient,
+      input: Api.ChatSessionCreate,
+    ) {
+      const explicit = input.directory?.trim() ?? "";
+
+      if (explicit !== "") return explicit;
+
+      const repo = input.repo?.trim() ?? "";
+
+      if (repo !== "") {
+        const shortName = (repo.split("/")[1] ?? repo).toLowerCase();
+        const fullSuffix = `/${repo.toLowerCase()}`;
+        const shortSuffix = `/${shortName}`;
+
+        const projects = yield* getJson(
+          client,
+          ProjectList,
+          "/api/project",
+        ).pipe(
+          Effect.map((items) =>
+            items
+              .flatMap((raw) => Option.toArray(decodeProjectEntry(raw)))
+              .filter(
+                (entry) =>
+                  !entry.canonical.includes("/.herdr/worktrees/") &&
+                  !entry.canonical.startsWith("/tmp/"),
+              )
+              .toSorted(
+                (a, b) => (b.time?.active ?? 0) - (a.time?.active ?? 0),
+              ),
+          ),
+          Effect.orElseSucceed(() => []),
+        );
+
+        const matched =
+          projects.find((entry) =>
+            entry.canonical.toLowerCase().endsWith(fullSuffix),
+          ) ??
+          projects.find(
+            (entry) =>
+              entry.vcs === "git" &&
+              entry.canonical.toLowerCase().endsWith(shortSuffix),
+          ) ??
+          projects.find((entry) =>
+            entry.canonical.toLowerCase().endsWith(shortSuffix),
+          );
+
+        if (matched !== undefined) return matched.canonical;
+      }
+
+      return home;
+    });
+
+    /** Find or create a coordinator session, returning its ID. */
+    const ensureSession = Effect.fnUntraced(function* (
+      client: HttpClient.HttpClient,
+      requested: string | undefined,
+    ) {
+      const found = yield* resolveTarget(client, requested);
+
+      if (Option.isSome(found)) return found.value.id;
+
+      const created = (yield* postJson(client, OneSession, "/api/session", {
+        title: "Coordinator",
+        agent,
+        ...(home !== "" && { location: { directory: home } }),
+      })).data;
+
+      yield* Ref.set(current, Option.some(created.id));
+
+      return created.id;
+    });
+
+    const messages = Effect.fnUntraced(function* (
+      client: HttpClient.HttpClient,
+      id: string,
+    ) {
+      const url = `/api/session/${encodeURIComponent(id)}/message`;
+
+      const page = (type: "user" | "assistant", limit: number) =>
+        getJson(client, MessagePage, url, [
+          ["limit", String(limit)],
+          ["order", "desc"],
+          ["type", type],
+        ]).pipe(
+          Effect.map(({ data }) => ({
+            full: data.length >= limit,
+            messages: data.flatMap((raw) => Option.toArray(decodeMessage(raw))),
+          })),
+        );
+
+      const [users, replies] = yield* Effect.all(
+        [page("user", userPage), page("assistant", assistantPage)],
+        { concurrency: 2 },
+      );
+
+      // Where a page ran out, older messages of the other kind would show
+      // without what came between, so the chat starts where both have it
+      const oldest = (each: typeof users) =>
+        each.full
+          ? Math.min(...each.messages.map((message) => message.time.created))
+          : 0;
+
+      const from = Math.max(oldest(users), oldest(replies));
+
+      return chatMessages(
+        [...users.messages, ...replies.messages].filter(
+          (message) => message.time.created >= from,
+        ),
+      );
+    });
+
+    const activeCache = yield* Cache.makeWith<
+      string,
+      ActiveMap,
+      Api.ChatUnavailable
+    >(
+      () =>
+        service.pipe(
+          Effect.flatMap((client) =>
+            getJson(client, Active, "/api/session/active"),
+          ),
+          Effect.map(({ data }) => data),
+        ),
+      {
         capacity: 1,
         timeToLive: (exit) =>
-          Exit.isSuccess(exit) ? Duration.seconds(30) : Duration.zero,
-      });
+          Exit.isSuccess(exit) ? Duration.seconds(2) : Duration.zero,
+      },
+    );
 
-      const sessionsCache = yield* Cache.makeWith<
-        string,
-        ReadonlyArray<SessionInfo>,
-        Api.ChatUnavailable
-      >(
-        (key) => {
-          const [project = "", includeArchived = "", search = ""] =
-            key.split("\n");
+    const projectsCache = yield* Cache.makeWith<
+      string,
+      ReadonlyArray<Schema.Schema.Type<typeof ProjectEntry>>,
+      Api.ChatUnavailable
+    >(() => service.pipe(Effect.flatMap(listProjects)), {
+      capacity: 1,
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) ? Duration.seconds(30) : Duration.zero,
+    });
 
-          return service.pipe(
-            Effect.flatMap((client) =>
-              listAllSessions(client, {
-                ...(project !== "" && { project }),
-                ...(includeArchived === "true" && { includeArchived: true }),
-                ...(search !== "" && { search }),
-              }),
+    const sessionsCache = yield* Cache.makeWith<
+      string,
+      ReadonlyArray<SessionInfo>,
+      Api.ChatUnavailable
+    >(
+      (key) => {
+        const [project = "", includeArchived = "", search = ""] =
+          key.split("\n");
+
+        return service.pipe(
+          Effect.flatMap((client) =>
+            listAllSessions(client, {
+              ...(project !== "" && { project }),
+              ...(includeArchived === "true" && { includeArchived: true }),
+              ...(search !== "" && { search }),
+            }),
+          ),
+        );
+      },
+      {
+        capacity: 32,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) ? Duration.seconds(5) : Duration.zero,
+      },
+    );
+
+    const sessionInfoCache = yield* Cache.makeWith<
+      string,
+      Option.Option<SessionInfo>,
+      Api.ChatUnavailable
+    >(
+      (id) =>
+        service.pipe(
+          Effect.flatMap((client) =>
+            getJson(
+              client,
+              OneSession,
+              `/api/session/${encodeURIComponent(id)}`,
+            ).pipe(
+              Effect.map(({ data }) => Option.some(data)),
+              Effect.orElseSucceed(() => Option.none<SessionInfo>()),
             ),
-          );
-        },
-        {
-          capacity: 32,
-          timeToLive: (exit) =>
-            Exit.isSuccess(exit) ? Duration.seconds(5) : Duration.zero,
-        },
-      );
+          ),
+        ),
+      {
+        capacity: 256,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) ? Duration.seconds(5) : Duration.zero,
+      },
+    );
 
-      const sessionInfoCache = yield* Cache.makeWith<
-        string,
-        Option.Option<SessionInfo>,
-        Api.ChatUnavailable
-      >(
-        (id) =>
-          service.pipe(
-            Effect.flatMap((client) =>
+    const rawModelsCache = yield* Cache.makeWith<
+      string,
+      ReadonlyArray<ModelEntry>,
+      Api.ChatUnavailable
+    >(
+      () =>
+        service.pipe(
+          Effect.flatMap((client) => getJson(client, ModelList, "/api/model")),
+          Effect.map((list) =>
+            list.data.flatMap((raw) => Option.toArray(decodeModelEntry(raw))),
+          ),
+        ),
+      {
+        capacity: 1,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) && exit.value.length > 0
+            ? Duration.seconds(60)
+            : Duration.zero,
+      },
+    );
+
+    const readGitBranch = Effect.fnUntraced(function* (directory: string) {
+      const dotGit = path.join(directory, ".git");
+
+      const headFrom = (gitDir: string) =>
+        fs.readFileString(path.join(gitDir, "HEAD")).pipe(
+          Effect.map((content) => {
+            const line = content.trim();
+
+            if (line.startsWith("ref: ")) {
+              const ref = line.slice(5).trim();
+
+              return ref.startsWith("refs/heads/")
+                ? ref.slice("refs/heads/".length)
+                : ref;
+            }
+
+            return /^[0-9a-f]{7,40}$/i.test(line) ? line.slice(0, 7) : null;
+          }),
+          Effect.orElseSucceed(() => null),
+        );
+
+      const direct = yield* headFrom(dotGit);
+
+      if (direct !== null) return direct;
+
+      const pointer = yield* fs
+        .readFileString(dotGit)
+        .pipe(Effect.orElseSucceed(() => ""));
+
+      const match = /^gitdir:\s*(.+)$/m.exec(pointer);
+
+      if (match?.[1] === undefined) return null;
+
+      return yield* headFrom(path.resolve(directory, match[1].trim()));
+    });
+
+    const branchCache = yield* Cache.makeWith<string, string | null>(
+      (directory) => readGitBranch(directory),
+      {
+        capacity: 128,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) ? Duration.seconds(30) : Duration.zero,
+      },
+    );
+
+    const sessionMetaCache = yield* Cache.makeWith<
+      string,
+      SessionUsageSample,
+      Api.ChatUnavailable
+    >(
+      (id) =>
+        Effect.gen(function* () {
+          const client = yield* service;
+          const msgUrl = `/api/session/${encodeURIComponent(id)}/message`;
+
+          const [page, forms] = yield* Effect.all(
+            [
+              getJson(client, MessagePage, msgUrl, [
+                ["limit", "100"],
+                ["order", "desc"],
+              ]),
               getJson(
                 client,
-                OneSession,
-                `/api/session/${encodeURIComponent(id)}`,
-              ).pipe(
-                Effect.map(({ data }) => Option.some(data)),
-                Effect.orElseSucceed(() => Option.none<SessionInfo>()),
-              ),
-            ),
-          ),
-        {
-          capacity: 256,
-          timeToLive: (exit) =>
-            Exit.isSuccess(exit) ? Duration.seconds(5) : Duration.zero,
-        },
-      );
-
-      const rawModelsCache = yield* Cache.makeWith<
-        string,
-        ReadonlyArray<ModelEntry>,
-        Api.ChatUnavailable
-      >(
-        () =>
-          service.pipe(
-            Effect.flatMap((client) =>
-              getJson(client, ModelList, "/api/model"),
-            ),
-            Effect.map((list) =>
-              list.data.flatMap((raw) => Option.toArray(decodeModelEntry(raw))),
-            ),
-          ),
-        {
-          capacity: 1,
-          timeToLive: (exit) =>
-            Exit.isSuccess(exit) && exit.value.length > 0
-              ? Duration.seconds(60)
-              : Duration.zero,
-        },
-      );
-
-      const readGitBranch = Effect.fnUntraced(function* (directory: string) {
-        const dotGit = path.join(directory, ".git");
-
-        const headFrom = (gitDir: string) =>
-          fs.readFileString(path.join(gitDir, "HEAD")).pipe(
-            Effect.map((content) => {
-              const line = content.trim();
-
-              if (line.startsWith("ref: ")) {
-                const ref = line.slice(5).trim();
-
-                return ref.startsWith("refs/heads/")
-                  ? ref.slice("refs/heads/".length)
-                  : ref;
-              }
-
-              return /^[0-9a-f]{7,40}$/i.test(line) ? line.slice(0, 7) : null;
-            }),
-            Effect.orElseSucceed(() => null),
+                FormList,
+                `/api/session/${encodeURIComponent(id)}/form`,
+              ).pipe(Effect.orElseSucceed(() => ({ data: [] }))),
+            ],
+            { concurrency: 2 },
           );
 
-        const direct = yield* headFrom(dotGit);
+          const sample = sampleUsageFromMessages(
+            page.data,
+            forms.data.length > 0,
+          );
 
-        if (direct !== null) return direct;
+          if (
+            sample.latestAssistant === null &&
+            sample.afterCompaction &&
+            page.cursor?.next !== undefined &&
+            page.cursor.next !== null
+          ) {
+            const fallback = yield* getJson(client, MessagePage, msgUrl, [
+              ["type", "assistant"],
+              ["limit", "10"],
+              ["order", "desc"],
+            ]).pipe(Effect.orElseSucceed(() => ({ data: [] })));
 
-        const pointer = yield* fs
-          .readFileString(dotGit)
-          .pipe(Effect.orElseSucceed(() => ""));
-
-        const match = /^gitdir:\s*(.+)$/m.exec(pointer);
-
-        if (match?.[1] === undefined) return null;
-
-        return yield* headFrom(path.resolve(directory, match[1].trim()));
-      });
-
-      const branchCache = yield* Cache.makeWith<string, string | null>(
-        (directory) => readGitBranch(directory),
-        {
-          capacity: 128,
-          timeToLive: (exit) =>
-            Exit.isSuccess(exit) ? Duration.seconds(30) : Duration.zero,
-        },
-      );
-
-      const sessionMetaCache = yield* Cache.makeWith<
-        string,
-        SessionUsageSample,
-        Api.ChatUnavailable
-      >(
-        (id) =>
-          Effect.gen(function* () {
-            const client = yield* service;
-            const msgUrl = `/api/session/${encodeURIComponent(id)}/message`;
-
-            const [page, forms] = yield* Effect.all(
-              [
-                getJson(client, MessagePage, msgUrl, [
-                  ["limit", "100"],
-                  ["order", "desc"],
-                ]),
-                getJson(
-                  client,
-                  FormList,
-                  `/api/session/${encodeURIComponent(id)}/form`,
-                ).pipe(Effect.orElseSucceed(() => ({ data: [] }))),
-              ],
-              { concurrency: 2 },
+            const retry = sampleUsageFromMessages(
+              fallback.data,
+              sample.waiting,
             );
 
-            const sample = sampleUsageFromMessages(
-              page.data,
-              forms.data.length > 0,
-            );
-
-            if (
-              sample.latestAssistant === null &&
-              sample.afterCompaction &&
-              page.cursor?.next !== undefined &&
-              page.cursor.next !== null
-            ) {
-              const fallback = yield* getJson(client, MessagePage, msgUrl, [
-                ["type", "assistant"],
-                ["limit", "10"],
-                ["order", "desc"],
-              ]).pipe(Effect.orElseSucceed(() => ({ data: [] })));
-
-              const retry = sampleUsageFromMessages(
-                fallback.data,
-                sample.waiting,
-              );
-
-              if (retry.latestAssistant !== null) {
-                return {
-                  ...sample,
-                  latestAssistant: retry.latestAssistant,
-                };
-              }
+            if (retry.latestAssistant !== null) {
+              return {
+                ...sample,
+                latestAssistant: retry.latestAssistant,
+              };
             }
+          }
 
-            return sample;
-          }),
-        {
-          capacity: 256,
-          timeToLive: (exit) =>
-            Exit.isSuccess(exit) && exit.value.latestAssistant !== null
-              ? Duration.seconds(15)
-              : Duration.zero,
-        },
+          return sample;
+        }),
+      {
+        capacity: 256,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) && exit.value.latestAssistant !== null
+            ? Duration.seconds(15)
+            : Duration.zero,
+      },
+    );
+
+    /** Fetch cached model catalog, git branches and per-session usage samples for a batch of sessions. */
+    const loadMetadataFor = Effect.fnUntraced(function* (
+      sessions: ReadonlyArray<SessionInfo>,
+      priorityId?: string,
+    ) {
+      const rawModels = yield* Cache.get(rawModelsCache, "").pipe(
+        Effect.orElseSucceed((): ReadonlyArray<ModelEntry> => []),
       );
 
-      /** Fetch cached model catalog, git branches and per-session usage samples for a batch of sessions. */
-      const loadMetadataFor = Effect.fnUntraced(function* (
-        sessions: ReadonlyArray<SessionInfo>,
-        priorityId?: string,
-      ) {
-        const rawModels = yield* Cache.get(rawModelsCache, "").pipe(
-          Effect.orElseSucceed((): ReadonlyArray<ModelEntry> => []),
-        );
+      const catalog = modelCatalogOf(rawModels);
 
-        const catalog = modelCatalogOf(rawModels);
+      // Cap dynamic per-session lookups to the newest 40 sessions plus any priority session.
+      const sorted = sessions.toSorted(
+        (a, b) =>
+          (b.time?.updated ?? b.time?.created ?? 0) -
+          (a.time?.updated ?? a.time?.created ?? 0),
+      );
 
-        // Cap dynamic per-session lookups to the newest 40 sessions plus any priority session.
-        const sorted = sessions.toSorted(
-          (a, b) =>
-            (b.time?.updated ?? b.time?.created ?? 0) -
-            (a.time?.updated ?? a.time?.created ?? 0),
-        );
+      const targetIds: Array<string> = [];
+      const seenIds = new Set<string>();
 
-        const targetIds: Array<string> = [];
-        const seenIds = new Set<string>();
+      if (priorityId !== undefined) {
+        seenIds.add(priorityId);
+        targetIds.push(priorityId);
+      }
 
-        if (priorityId !== undefined) {
-          seenIds.add(priorityId);
-          targetIds.push(priorityId);
-        }
+      for (const item of sorted) {
+        if (targetIds.length >= 40) break;
 
-        for (const item of sorted) {
-          if (targetIds.length >= 40) break;
+        if (seenIds.has(item.id)) continue;
 
-          if (seenIds.has(item.id)) continue;
+        seenIds.add(item.id);
+        targetIds.push(item.id);
+      }
 
-          seenIds.add(item.id);
-          targetIds.push(item.id);
-        }
+      const uniqueDirs = [
+        ...new Set(
+          sessions
+            .values()
+            .map((item) => item.location?.directory)
+            .filter(
+              (dir): dir is string => dir !== undefined && dir.trim() !== "",
+            ),
+        ),
+      ];
 
-        const uniqueDirs = [
-          ...new Set(
-            sessions
-              .values()
-              .map((item) => item.location?.directory)
-              .filter(
-                (dir): dir is string => dir !== undefined && dir.trim() !== "",
+      const [branchEntries, usageEntries] = yield* Effect.all(
+        [
+          Effect.forEach(
+            uniqueDirs,
+            (dir) =>
+              Cache.get(branchCache, dir).pipe(
+                Effect.map((branch) => [dir, branch] as const),
+                Effect.orElseSucceed(() => [dir, null] as const),
               ),
+            { concurrency: 8 },
           ),
-        ];
-
-        const [branchEntries, usageEntries] = yield* Effect.all(
-          [
-            Effect.forEach(
-              uniqueDirs,
-              (dir) =>
-                Cache.get(branchCache, dir).pipe(
-                  Effect.map((branch) => [dir, branch] as const),
-                  Effect.orElseSucceed(() => [dir, null] as const),
+          Effect.forEach(
+            targetIds,
+            (id) =>
+              Cache.get(sessionMetaCache, id).pipe(
+                Effect.map((sample) => Option.some([id, sample] as const)),
+                Effect.orElseSucceed(() =>
+                  Option.none<readonly [string, SessionUsageSample]>(),
                 ),
-              { concurrency: 8 },
-            ),
-            Effect.forEach(
-              targetIds,
-              (id) =>
-                Cache.get(sessionMetaCache, id).pipe(
-                  Effect.map((sample) => Option.some([id, sample] as const)),
-                  Effect.orElseSucceed(() =>
-                    Option.none<readonly [string, SessionUsageSample]>(),
-                  ),
-                ),
-              { concurrency: 6 },
-            ),
-          ],
-          { concurrency: 2 },
-        );
+              ),
+            { concurrency: 6 },
+          ),
+        ],
+        { concurrency: 2 },
+      );
 
-        return {
-          catalog,
-          branches: new Map(branchEntries),
-          usageSamples: new Map(usageEntries.flatMap(Option.toArray)),
-        };
-      });
+      return {
+        catalog,
+        branches: new Map(branchEntries),
+        usageSamples: new Map(usageEntries.flatMap(Option.toArray)),
+      };
+    });
 
-      const sessionListKey = (
-        filter: {
-          readonly project?: string;
-          readonly includeArchived?: boolean;
-          readonly search?: string;
-        } = {},
-      ) =>
-        `${filter.project?.trim() ?? ""}\n${filter.includeArchived === true ? "true" : ""}\n${filter.search?.trim() ?? ""}`;
+    const sessionListKey = (
+      filter: {
+        readonly project?: string;
+        readonly includeArchived?: boolean;
+        readonly search?: string;
+      } = {},
+    ) =>
+      `${filter.project?.trim() ?? ""}\n${filter.includeArchived === true ? "true" : ""}\n${filter.search?.trim() ?? ""}`;
 
-      const invalidateSessionCaches = (id?: string) =>
-        Effect.all(
-          [
-            Cache.invalidateAll(sessionsCache),
-            Cache.invalidateAll(activeCache),
-            ...(id === undefined
-              ? [Cache.invalidateAll(sessionMetaCache)]
-              : [
-                  Cache.invalidate(sessionInfoCache, id),
-                  Cache.invalidate(sessionMetaCache, id),
-                ]),
-          ],
-          { discard: true },
-        );
+    const invalidateSessionCaches = (id?: string) =>
+      Effect.all(
+        [
+          Cache.invalidateAll(sessionsCache),
+          Cache.invalidateAll(activeCache),
+          ...(id === undefined
+            ? [Cache.invalidateAll(sessionMetaCache)]
+            : [
+                Cache.invalidate(sessionInfoCache, id),
+                Cache.invalidate(sessionMetaCache, id),
+              ]),
+        ],
+        { discard: true },
+      );
 
-      /** Load tasks, pull in any missing sessions linked to open tasks, and map workers to their coordinator. */
-      const enrichSessions = Effect.fnUntraced(function* (
-        listed: ReadonlyArray<SessionInfo>,
-        filter: {
-          readonly project?: string;
-          readonly includeArchived?: boolean;
-          readonly search?: string;
-        } = {},
-      ) {
-        const tasks = yield* store
-          .tasks(true)
-          .pipe(Effect.orElseSucceed((): ReadonlyArray<Domain.Task> => []));
+    /** Load tasks, pull in any missing sessions linked to open tasks, and map workers to their coordinator. */
+    const enrichSessions = Effect.fnUntraced(function* (
+      listed: ReadonlyArray<SessionInfo>,
+      filter: {
+        readonly project?: string;
+        readonly includeArchived?: boolean;
+        readonly search?: string;
+      } = {},
+    ) {
+      const tasks = yield* store
+        .tasks(true)
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<Domain.Task> => []));
 
-        let all = listed;
+      let all = listed;
 
-        const unfiltered =
-          (filter.project === undefined || filter.project.trim() === "") &&
-          (filter.search === undefined || filter.search.trim() === "");
+      const unfiltered =
+        (filter.project === undefined || filter.project.trim() === "") &&
+        (filter.search === undefined || filter.search.trim() === "");
 
-        if (unfiltered && tasks.length > 0) {
-          const present = new Set(listed.map((item) => item.id));
-          const missing: Array<string> = [];
-          const seen = new Set<string>();
+      if (unfiltered && tasks.length > 0) {
+        const present = new Set(listed.map((item) => item.id));
+        const missing: Array<string> = [];
+        const seen = new Set<string>();
 
-          for (const task of tasks) {
-            if (task.state === "done" || task.state === "failed") continue;
+        for (const task of tasks) {
+          if (task.state === "done" || task.state === "failed") continue;
 
-            for (const link of task.links) {
-              if (link.kind !== "session") continue;
+          for (const link of task.links) {
+            if (link.kind !== "session") continue;
 
-              if (present.has(link.ref) || seen.has(link.ref)) continue;
+            if (present.has(link.ref) || seen.has(link.ref)) continue;
 
-              seen.add(link.ref);
-              missing.push(link.ref);
-
-              if (missing.length >= 20) break;
-            }
+            seen.add(link.ref);
+            missing.push(link.ref);
 
             if (missing.length >= 20) break;
           }
 
-          if (missing.length > 0) {
-            const fetched = yield* Effect.forEach(
-              missing,
+          if (missing.length >= 20) break;
+        }
+
+        if (missing.length > 0) {
+          const fetched = yield* Effect.forEach(
+            missing,
+            (id) =>
+              Cache.get(sessionInfoCache, id).pipe(
+                Effect.orElseSucceed(() => Option.none<SessionInfo>()),
+              ),
+            { concurrency: 8 },
+          );
+
+          const extras = fetched
+            .flatMap(Option.toArray)
+            .filter(
+              (item) =>
+                filter.includeArchived === true ||
+                item.time?.archived === undefined ||
+                item.time.archived === null,
+            );
+
+          if (extras.length > 0) all = [...listed, ...extras];
+        }
+      }
+
+      const workerLinks = workerLinksOf(tasks, all);
+
+      return { sessions: all, workerLinks };
+    });
+
+    const get = Effect.fn("Chat.get")(function* (requested?: string) {
+      const client = yield* service;
+
+      const [listed, activeData, rawProjects] = yield* Effect.all(
+        [
+          Cache.get(sessionsCache, sessionListKey()),
+          Cache.get(activeCache, ""),
+          Cache.get(projectsCache, ""),
+        ],
+        { concurrency: 3 },
+      );
+
+      const projectNames = projectNamesOf(rawProjects, home);
+
+      const projects: ReadonlyArray<Api.ChatProject> = rawProjects.map(
+        (entry) => ({
+          id: entry.id,
+          name: projectLabelOf(entry.canonical, home) ?? entry.canonical,
+          directory: entry.canonical,
+        }),
+      );
+
+      const { sessions: enriched, workerLinks } = yield* enrichSessions(listed);
+
+      const found = yield* resolveTarget(client, requested, enriched);
+
+      const allForMeta =
+        Option.isSome(found) &&
+        !enriched.some((each) => each.id === found.value.id)
+          ? [found.value, ...enriched]
+          : enriched;
+
+      const { catalog, branches, usageSamples } = yield* loadMetadataFor(
+        allForMeta,
+        Option.isSome(found) ? found.value.id : undefined,
+      );
+
+      const summaries = enriched.map((item) =>
+        sessionSummaryOf(
+          machine,
+          item,
+          activeData,
+          home,
+          projectNames,
+          workerLinks,
+          catalog,
+          branches,
+          usageSamples,
+        ),
+      );
+
+      if (Option.isNone(found))
+        return {
+          session: null,
+          working: false,
+          messages: [],
+          sessions: summaries,
+          projects,
+        };
+
+      const info = found.value;
+      const latest = yield* messages(client, info.id);
+
+      const activeSummary =
+        summaries.find((each) => each.id === info.id) ??
+        sessionSummaryOf(
+          machine,
+          info,
+          activeData,
+          home,
+          projectNames,
+          workerLinks,
+          catalog,
+          branches,
+          usageSamples,
+        );
+
+      const sessions = summaries.some((each) => each.id === info.id)
+        ? summaries
+        : [activeSummary, ...summaries];
+
+      return {
+        session: {
+          id: activeSummary.id,
+          machine: activeSummary.machine,
+          parentID: activeSummary.parentID,
+          workerOf: activeSummary.workerOf,
+          taskId: activeSummary.taskId,
+          taskTitle: activeSummary.taskTitle,
+          title: activeSummary.title,
+          agent: activeSummary.agent,
+          directory: activeSummary.directory,
+          branch: activeSummary.branch,
+          projectID: activeSummary.projectID,
+          project: activeSummary.project,
+          state: activeSummary.state,
+          stateSince: activeSummary.stateSince,
+          archived: activeSummary.archived,
+          isCoordinator: activeSummary.isCoordinator,
+          ...(activeSummary.model !== undefined && {
+            model: activeSummary.model,
+          }),
+          modelName: activeSummary.modelName,
+          createdAt: activeSummary.createdAt,
+          updatedAt: activeSummary.updatedAt,
+          costUsd: activeSummary.costUsd,
+          messageCount: activeSummary.messageCount,
+          context: activeSummary.context,
+        },
+        working: Object.hasOwn(activeData, info.id),
+        messages: latest,
+        sessions,
+        projects,
+      };
+    });
+
+    const listSessions = Effect.fn("Chat.listSessions")(function* (filter: {
+      readonly project?: string;
+      readonly includeArchived?: boolean;
+      readonly search?: string;
+    }) {
+      const [listed, activeData, rawProjects] = yield* Effect.all(
+        [
+          Cache.get(sessionsCache, sessionListKey(filter)),
+          Cache.get(activeCache, ""),
+          Cache.get(projectsCache, ""),
+        ],
+        { concurrency: 3 },
+      );
+
+      const projectNames = projectNamesOf(rawProjects, home);
+
+      const { sessions: enriched, workerLinks } = yield* enrichSessions(
+        listed,
+        filter,
+      );
+
+      const { catalog, branches, usageSamples } =
+        yield* loadMetadataFor(enriched);
+
+      return enriched.map((item) =>
+        sessionSummaryOf(
+          machine,
+          item,
+          activeData,
+          home,
+          projectNames,
+          workerLinks,
+          catalog,
+          branches,
+          usageSamples,
+        ),
+      );
+    });
+
+    const createSession = Effect.fn("Chat.createSession")(function* (
+      input: Api.ChatSessionCreate,
+    ) {
+      const client = yield* service;
+
+      const [existing, directory] = yield* Effect.all(
+        [listAllSessions(client), resolveDirectory(client, input)],
+        { concurrency: 2 },
+      );
+
+      const repoShort =
+        input.repo !== undefined && input.repo.trim() !== ""
+          ? (input.repo.trim().split("/")[1] ?? input.repo.trim())
+          : null;
+
+      const project = repoShort ?? projectLabelOf(directory, home);
+      const explicitAgent = input.agent?.trim() ?? "";
+
+      const sessionAgent =
+        explicitAgent !== ""
+          ? explicitAgent
+          : project !== null
+            ? "build"
+            : agent;
+
+      const customTitle = input.title?.trim() ?? "";
+
+      const title =
+        customTitle !== ""
+          ? customTitle
+          : standardSessionTitle(
+              project,
+              existing
+                .filter(
+                  (item) =>
+                    item.parentID === undefined || item.parentID === null,
+                )
+                .map((item) => sessionDisplayTitle(item, home)),
+              sessionAgent,
+            );
+
+      const created = (yield* postJson(client, OneSession, "/api/session", {
+        title,
+        agent: sessionAgent,
+        ...(directory !== "" && { location: { directory } }),
+      })).data;
+
+      yield* Ref.set(current, Option.some(created.id));
+      yield* invalidateSessionCaches(created.id);
+
+      return sessionSummaryOf(machine, created, {}, home);
+    });
+
+    const renameSession = Effect.fn("Chat.renameSession")(function* (
+      id: string,
+      title: string,
+    ) {
+      const client = yield* service;
+
+      yield* patchEmpty(client, `/api/session/${encodeURIComponent(id)}`, {
+        title: title.trim(),
+      });
+      yield* invalidateSessionCaches(id);
+    });
+
+    const archiveSession = Effect.fn("Chat.archiveSession")(function* (
+      id: string,
+    ) {
+      const client = yield* service;
+
+      yield* patchEmpty(client, `/api/session/${encodeURIComponent(id)}`, {
+        archived: true,
+      });
+      yield* invalidateSessionCaches(id);
+    });
+
+    const readModelState = fs.readFileString(modelStateFile).pipe(
+      Effect.flatMap(decodeModelState),
+      Effect.orElseSucceed(() => emptyModelState),
+    );
+
+    const modelsCache = yield* Cache.makeWith<
+      string,
+      ReadonlyArray<Api.ChatModelInfo>,
+      Api.ChatUnavailable
+    >(
+      () =>
+        Effect.gen(function* () {
+          const client = yield* service;
+
+          const [entries, providers, state] = yield* Effect.all(
+            [
+              Cache.get(rawModelsCache, ""),
+              getJson(client, ProviderList, "/api/provider").pipe(
+                Effect.orElseSucceed(() => ({ data: [] })),
+              ),
+              readModelState,
+            ],
+            { concurrency: 3 },
+          );
+
+          const providerNames = new Map(
+            providers.data
+              .flatMap((raw) => Option.toArray(decodeProviderEntry(raw)))
+              .map((entry) => [entry.id, entry.name] as const),
+          );
+
+          return rankChatModels(entries, providerNames, state);
+        }),
+      {
+        capacity: 1,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) && exit.value.length > 0
+            ? Duration.seconds(60)
+            : Duration.zero,
+      },
+    );
+
+    const models = Cache.get(modelsCache, "").pipe(
+      Effect.withSpan("Chat.models"),
+    );
+
+    const send = Effect.fn("Chat.send")(function* (input: Api.ChatSendInput) {
+      const client = yield* service;
+      const id = yield* ensureSession(client, input.session);
+
+      const files = input.files?.map((file) => ({
+        uri: file.uri,
+        source: { type: "inline" as const },
+        ...(file.name !== undefined && { name: file.name }),
+        ...(file.description !== undefined && {
+          description: file.description,
+        }),
+      }));
+
+      yield* postJson(
+        client,
+        Schema.Unknown,
+        `/api/session/${encodeURIComponent(id)}/prompt`,
+        {
+          text: input.text,
+          ...(files !== undefined && files.length > 0 && { files }),
+          ...(input.delivery !== undefined && { delivery: input.delivery }),
+        },
+      );
+
+      return id;
+    });
+
+    const setModel = Effect.fn("Chat.setModel")(function* (
+      model: Api.ChatModelRef,
+      requested?: string,
+    ) {
+      const client = yield* service;
+      const id = yield* ensureSession(client, requested);
+
+      yield* postEmpty(client, `/api/session/${encodeURIComponent(id)}/model`, {
+        model,
+      });
+      yield* invalidateSessionCaches(id);
+    });
+
+    const compact = Effect.fn("Chat.compact")(function* (requested?: string) {
+      const client = yield* service;
+      const found = yield* resolveTarget(client, requested);
+
+      if (Option.isNone(found)) return;
+
+      yield* postEmpty(
+        client,
+        `/api/session/${encodeURIComponent(found.value.id)}/compact`,
+        {},
+      );
+      yield* invalidateSessionCaches(found.value.id);
+    });
+
+    const stop = Effect.fn("Chat.stop")(function* (requested?: string) {
+      const client = yield* service;
+      const found = yield* resolveTarget(client, requested);
+
+      if (Option.isNone(found)) return;
+
+      yield* postEmpty(
+        client,
+        `/api/session/${encodeURIComponent(found.value.id)}/interrupt`,
+        {},
+      );
+      yield* invalidateSessionCaches(found.value.id);
+    });
+
+    const resolveSessions = Effect.fn("Chat.resolveSessions")(function* (
+      ids: ReadonlyArray<string>,
+    ) {
+      const unique = [...new Set(ids.filter((id) => id.trim() !== ""))];
+
+      if (unique.length === 0) return [];
+
+      return yield* Effect.gen(function* () {
+        const [activeData, rawProjects, fetched] = yield* Effect.all(
+          [
+            Cache.get(activeCache, "").pipe(
+              Effect.orElseSucceed((): ActiveMap => ({})),
+            ),
+            Cache.get(projectsCache, "").pipe(
+              Effect.orElseSucceed(
+                (): ReadonlyArray<
+                  Schema.Schema.Type<typeof ProjectEntry>
+                > => [],
+              ),
+            ),
+            Effect.forEach(
+              unique,
               (id) =>
                 Cache.get(sessionInfoCache, id).pipe(
                   Effect.orElseSucceed(() => Option.none<SessionInfo>()),
                 ),
               { concurrency: 8 },
-            );
-
-            const extras = fetched
-              .flatMap(Option.toArray)
-              .filter(
-                (item) =>
-                  filter.includeArchived === true ||
-                  item.time?.archived === undefined ||
-                  item.time.archived === null,
-              );
-
-            if (extras.length > 0) all = [...listed, ...extras];
-          }
-        }
-
-        const workerLinks = workerLinksOf(tasks, all);
-
-        return { sessions: all, workerLinks };
-      });
-
-      const get = Effect.fn("Chat.get")(function* (requested?: string) {
-        const client = yield* service;
-
-        const [listed, activeData, rawProjects] = yield* Effect.all(
-          [
-            Cache.get(sessionsCache, sessionListKey()),
-            Cache.get(activeCache, ""),
-            Cache.get(projectsCache, ""),
+            ),
           ],
           { concurrency: 3 },
         );
 
-        const projectNames = projectNamesOf(rawProjects, home);
+        const infos = fetched.flatMap(Option.toArray);
 
-        const projects: ReadonlyArray<Api.ChatProject> = rawProjects.map(
-          (entry) => ({
-            id: entry.id,
-            name: projectLabelOf(entry.canonical, home) ?? entry.canonical,
-            directory: entry.canonical,
-          }),
-        );
-
-        const { sessions: enriched, workerLinks } =
-          yield* enrichSessions(listed);
-
-        const found = yield* resolveTarget(client, requested, enriched);
-
-        const allForMeta =
-          Option.isSome(found) &&
-          !enriched.some((each) => each.id === found.value.id)
-            ? [found.value, ...enriched]
-            : enriched;
-
-        const { catalog, branches, usageSamples } = yield* loadMetadataFor(
-          allForMeta,
-          Option.isSome(found) ? found.value.id : undefined,
-        );
-
-        const summaries = enriched.map((item) =>
-          sessionSummaryOf(
-            item,
-            activeData,
-            home,
-            projectNames,
-            workerLinks,
-            catalog,
-            branches,
-            usageSamples,
-          ),
-        );
-
-        if (Option.isNone(found))
-          return {
-            session: null,
-            working: false,
-            messages: [],
-            sessions: summaries,
-            projects,
-          };
-
-        const info = found.value;
-        const latest = yield* messages(client, info.id);
-
-        const activeSummary =
-          summaries.find((each) => each.id === info.id) ??
-          sessionSummaryOf(
-            info,
-            activeData,
-            home,
-            projectNames,
-            workerLinks,
-            catalog,
-            branches,
-            usageSamples,
-          );
-
-        const sessions = summaries.some((each) => each.id === info.id)
-          ? summaries
-          : [activeSummary, ...summaries];
-
-        return {
-          session: {
-            id: activeSummary.id,
-            parentID: activeSummary.parentID,
-            workerOf: activeSummary.workerOf,
-            taskId: activeSummary.taskId,
-            taskTitle: activeSummary.taskTitle,
-            title: activeSummary.title,
-            agent: activeSummary.agent,
-            directory: activeSummary.directory,
-            branch: activeSummary.branch,
-            projectID: activeSummary.projectID,
-            project: activeSummary.project,
-            state: activeSummary.state,
-            stateSince: activeSummary.stateSince,
-            archived: activeSummary.archived,
-            isCoordinator: activeSummary.isCoordinator,
-            ...(activeSummary.model !== undefined && {
-              model: activeSummary.model,
-            }),
-            modelName: activeSummary.modelName,
-            createdAt: activeSummary.createdAt,
-            updatedAt: activeSummary.updatedAt,
-            costUsd: activeSummary.costUsd,
-            messageCount: activeSummary.messageCount,
-            context: activeSummary.context,
-          },
-          working: Object.hasOwn(activeData, info.id),
-          messages: latest,
-          sessions,
-          projects,
-        };
-      });
-
-      const listSessions = Effect.fn("Chat.listSessions")(function* (filter: {
-        readonly project?: string;
-        readonly includeArchived?: boolean;
-        readonly search?: string;
-      }) {
-        const [listed, activeData, rawProjects] = yield* Effect.all(
-          [
-            Cache.get(sessionsCache, sessionListKey(filter)),
-            Cache.get(activeCache, ""),
-            Cache.get(projectsCache, ""),
-          ],
-          { concurrency: 3 },
-        );
+        if (infos.length === 0) return [];
 
         const projectNames = projectNamesOf(rawProjects, home);
-
-        const { sessions: enriched, workerLinks } = yield* enrichSessions(
-          listed,
-          filter,
-        );
 
         const { catalog, branches, usageSamples } =
-          yield* loadMetadataFor(enriched);
+          yield* loadMetadataFor(infos);
 
-        return enriched.map((item) =>
-          sessionSummaryOf(
-            item,
+        return infos.map((data) =>
+          resolvedSession(
+            machine,
+            data,
             activeData,
             home,
             projectNames,
-            workerLinks,
             catalog,
             branches,
             usageSamples,
           ),
         );
-      });
+      }).pipe(Effect.orElseSucceed((): ReadonlyArray<Api.TaskSession> => []));
+    });
 
-      const createSession = Effect.fn("Chat.createSession")(function* (
-        input: Api.ChatSessionCreate,
-      ) {
-        const client = yield* service;
+    const lifecycleSessionId = (incoming: Incoming): string | undefined =>
+      incoming.type === "session.execution.started" ||
+      incoming.type === "session.execution.succeeded" ||
+      incoming.type === "session.execution.failed" ||
+      incoming.type === "session.execution.interrupted" ||
+      incoming.type === "session.inbox.delivered"
+        ? incoming.data.sessionID
+        : undefined;
 
-        const [existing, directory] = yield* Effect.all(
-          [listAllSessions(client), resolveDirectory(client, input)],
-          { concurrency: 2 },
-        );
+    /** One connection to the service's events for `requested` (or the current session). */
+    const connectionFor = (requested: string | undefined) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const client = yield* service;
 
-        const repoShort =
-          input.repo !== undefined && input.repo.trim() !== ""
-            ? (input.repo.trim().split("/")[1] ?? input.repo.trim())
-            : null;
+          const pinned =
+            requested !== undefined && requested.trim() !== ""
+              ? Option.some(requested.trim())
+              : Option.none<string>();
 
-        const project = repoShort ?? projectLabelOf(directory, home);
-        const explicitAgent = input.agent?.trim() ?? "";
+          if (Option.isNone(pinned) && Option.isNone(yield* Ref.get(current)))
+            yield* resolveTarget(client, undefined);
 
-        const sessionAgent =
-          explicitAgent !== ""
-            ? explicitAgent
-            : project !== null
-              ? "build"
-              : agent;
+          const response = yield* client
+            .get("/api/event", {
+              urlParams: followed.map((type) => ["types", type] as const),
+            })
+            .pipe(Effect.mapError(unreachable("OpenCode's events stopped")));
 
-        const customTitle = input.title?.trim() ?? "";
+          return response.stream.pipe(
+            Stream.decodeText(),
+            Stream.pipeThroughChannel(Sse.decode()),
+            Stream.filterMapEffect((event) =>
+              Effect.gen(function* () {
+                const decoded = decodeIncoming(event.data);
 
-        const title =
-          customTitle !== ""
-            ? customTitle
-            : standardSessionTitle(
-                project,
-                existing
-                  .filter(
-                    (item) =>
-                      item.parentID === undefined || item.parentID === null,
-                  )
-                  .map((item) => sessionDisplayTitle(item, home)),
-                sessionAgent,
-              );
+                if (Option.isNone(decoded)) return Result.failVoid;
 
-        const created = (yield* postJson(client, OneSession, "/api/session", {
-          title,
-          agent: sessionAgent,
-          ...(directory !== "" && { location: { directory } }),
-        })).data;
+                const incoming = decoded.value;
 
-        yield* Ref.set(current, Option.some(created.id));
-        yield* invalidateSessionCaches(created.id);
+                const lifecycleId = lifecycleSessionId(incoming);
 
-        return sessionSummaryOf(created, {}, home);
-      });
+                if (lifecycleId !== undefined)
+                  yield* invalidateSessionCaches(lifecycleId);
 
-      const renameSession = Effect.fn("Chat.renameSession")(function* (
-        id: string,
-        title: string,
-      ) {
-        const client = yield* service;
+                const session = Option.isSome(pinned)
+                  ? pinned
+                  : yield* Ref.get(current);
 
-        yield* patchEmpty(client, `/api/session/${encodeURIComponent(id)}`, {
-          title: title.trim(),
-        });
-        yield* invalidateSessionCaches(id);
-      });
-
-      const archiveSession = Effect.fn("Chat.archiveSession")(function* (
-        id: string,
-      ) {
-        const client = yield* service;
-
-        yield* patchEmpty(client, `/api/session/${encodeURIComponent(id)}`, {
-          archived: true,
-        });
-        yield* invalidateSessionCaches(id);
-      });
-
-      const readModelState = fs.readFileString(modelStateFile).pipe(
-        Effect.flatMap(decodeModelState),
-        Effect.orElseSucceed(() => emptyModelState),
-      );
-
-      const modelsCache = yield* Cache.makeWith<
-        string,
-        ReadonlyArray<Api.ChatModelInfo>,
-        Api.ChatUnavailable
-      >(
-        () =>
-          Effect.gen(function* () {
-            const client = yield* service;
-
-            const [entries, providers, state] = yield* Effect.all(
-              [
-                Cache.get(rawModelsCache, ""),
-                getJson(client, ProviderList, "/api/provider").pipe(
-                  Effect.orElseSucceed(() => ({ data: [] })),
-                ),
-                readModelState,
-              ],
-              { concurrency: 3 },
-            );
-
-            const providerNames = new Map(
-              providers.data
-                .flatMap((raw) => Option.toArray(decodeProviderEntry(raw)))
-                .map((entry) => [entry.id, entry.name] as const),
-            );
-
-            return rankChatModels(entries, providerNames, state);
-          }),
-        {
-          capacity: 1,
-          timeToLive: (exit) =>
-            Exit.isSuccess(exit) && exit.value.length > 0
-              ? Duration.seconds(60)
-              : Duration.zero,
-        },
-      );
-
-      const models = Cache.get(modelsCache, "").pipe(
-        Effect.withSpan("Chat.models"),
-      );
-
-      const send = Effect.fn("Chat.send")(function* (input: Api.ChatSendInput) {
-        const client = yield* service;
-        const id = yield* ensureSession(client, input.session);
-
-        const files = input.files?.map((file) => ({
-          uri: file.uri,
-          source: { type: "inline" as const },
-          ...(file.name !== undefined && { name: file.name }),
-          ...(file.description !== undefined && {
-            description: file.description,
-          }),
-        }));
-
-        yield* postJson(
-          client,
-          Schema.Unknown,
-          `/api/session/${encodeURIComponent(id)}/prompt`,
-          {
-            text: input.text,
-            ...(files !== undefined && files.length > 0 && { files }),
-            ...(input.delivery !== undefined && { delivery: input.delivery }),
-          },
-        );
-
-        return id;
-      });
-
-      const setModel = Effect.fn("Chat.setModel")(function* (
-        model: Api.ChatModelRef,
-        requested?: string,
-      ) {
-        const client = yield* service;
-        const id = yield* ensureSession(client, requested);
-
-        yield* postEmpty(
-          client,
-          `/api/session/${encodeURIComponent(id)}/model`,
-          { model },
-        );
-        yield* invalidateSessionCaches(id);
-      });
-
-      const compact = Effect.fn("Chat.compact")(function* (requested?: string) {
-        const client = yield* service;
-        const found = yield* resolveTarget(client, requested);
-
-        if (Option.isNone(found)) return;
-
-        yield* postEmpty(
-          client,
-          `/api/session/${encodeURIComponent(found.value.id)}/compact`,
-          {},
-        );
-        yield* invalidateSessionCaches(found.value.id);
-      });
-
-      const stop = Effect.fn("Chat.stop")(function* (requested?: string) {
-        const client = yield* service;
-        const found = yield* resolveTarget(client, requested);
-
-        if (Option.isNone(found)) return;
-
-        yield* postEmpty(
-          client,
-          `/api/session/${encodeURIComponent(found.value.id)}/interrupt`,
-          {},
-        );
-        yield* invalidateSessionCaches(found.value.id);
-      });
-
-      const resolveSessions = Effect.fn("Chat.resolveSessions")(function* (
-        ids: ReadonlyArray<string>,
-      ) {
-        const unique = [...new Set(ids.filter((id) => id.trim() !== ""))];
-
-        if (unique.length === 0) return [];
-
-        return yield* Effect.gen(function* () {
-          const [activeData, rawProjects, fetched] = yield* Effect.all(
-            [
-              Cache.get(activeCache, "").pipe(
-                Effect.orElseSucceed((): ActiveMap => ({})),
-              ),
-              Cache.get(projectsCache, "").pipe(
-                Effect.orElseSucceed(
-                  (): ReadonlyArray<
-                    Schema.Schema.Type<typeof ProjectEntry>
-                  > => [],
-                ),
-              ),
-              Effect.forEach(
-                unique,
-                (id) =>
-                  Cache.get(sessionInfoCache, id).pipe(
-                    Effect.orElseSucceed(() => Option.none<SessionInfo>()),
-                  ),
-                { concurrency: 8 },
-              ),
-            ],
-            { concurrency: 3 },
-          );
-
-          const infos = fetched.flatMap(Option.toArray);
-
-          if (infos.length === 0) return [];
-
-          const projectNames = projectNamesOf(rawProjects, home);
-
-          const { catalog, branches, usageSamples } =
-            yield* loadMetadataFor(infos);
-
-          return infos.map((data) =>
-            resolvedSession(
-              data,
-              activeData,
-              home,
-              projectNames,
-              catalog,
-              branches,
-              usageSamples,
+                return Option.match(frameOf(incoming, session), {
+                  onNone: () => Result.failVoid,
+                  onSome: Result.succeed,
+                });
+              }),
             ),
           );
-        }).pipe(Effect.orElseSucceed((): ReadonlyArray<Api.TaskSession> => []));
-      });
+        }),
+      ).pipe(
+        Stream.catchCause((cause) =>
+          Stream.fromEffect(
+            Effect.logDebug("The chat's events from OpenCode stopped", cause),
+          ).pipe(Stream.drain),
+        ),
+      );
 
-      const lifecycleSessionId = (incoming: Incoming): string | undefined =>
-        incoming.type === "session.execution.started" ||
-        incoming.type === "session.execution.succeeded" ||
-        incoming.type === "session.execution.failed" ||
-        incoming.type === "session.execution.interrupted" ||
-        incoming.type === "session.inbox.delivered"
-          ? incoming.data.sessionID
-          : undefined;
+    const events = (requested?: string) =>
+      connectionFor(requested).pipe(
+        Stream.concat(
+          Stream.fromEffect(Effect.sleep("3 seconds")).pipe(Stream.drain),
+        ),
+        Stream.repeat(Schedule.forever),
+      );
 
-      /** One connection to the service's events for `requested` (or the current session). */
-      const connectionFor = (requested: string | undefined) =>
-        Stream.unwrap(
-          Effect.gen(function* () {
-            const client = yield* service;
-
-            const pinned =
-              requested !== undefined && requested.trim() !== ""
-                ? Option.some(requested.trim())
-                : Option.none<string>();
-
-            if (Option.isNone(pinned) && Option.isNone(yield* Ref.get(current)))
-              yield* resolveTarget(client, undefined);
-
-            const response = yield* client
-              .get("/api/event", {
-                urlParams: followed.map((type) => ["types", type] as const),
-              })
-              .pipe(Effect.mapError(unreachable("OpenCode's events stopped")));
-
-            return response.stream.pipe(
-              Stream.decodeText(),
-              Stream.pipeThroughChannel(Sse.decode()),
-              Stream.filterMapEffect((event) =>
-                Effect.gen(function* () {
-                  const decoded = decodeIncoming(event.data);
-
-                  if (Option.isNone(decoded)) return Result.failVoid;
-
-                  const incoming = decoded.value;
-
-                  const lifecycleId = lifecycleSessionId(incoming);
-
-                  if (lifecycleId !== undefined)
-                    yield* invalidateSessionCaches(lifecycleId);
-
-                  const session = Option.isSome(pinned)
-                    ? pinned
-                    : yield* Ref.get(current);
-
-                  return Option.match(frameOf(incoming, session), {
-                    onNone: () => Result.failVoid,
-                    onSome: Result.succeed,
-                  });
-                }),
-              ),
-            );
-          }),
-        ).pipe(
-          Stream.catchCause((cause) =>
-            Stream.fromEffect(
-              Effect.logDebug("The chat's events from OpenCode stopped", cause),
-            ).pipe(Stream.drain),
-          ),
-        );
-
-      const events = (requested?: string) =>
-        connectionFor(requested).pipe(
-          Stream.concat(
-            Stream.fromEffect(Effect.sleep("3 seconds")).pipe(Stream.drain),
-          ),
-          Stream.repeat(Schedule.forever),
-        );
-
-      return Chat.of({
-        get,
-        listSessions,
-        createSession,
-        renameSession,
-        archiveSession,
-        models,
-        send,
-        setModel,
-        compact,
-        stop,
-        resolveSessions,
-        events,
-      });
-    }),
-  ).pipe(Layer.provide(FetchHttpClient.layer));
-}
+    return Chat.of({
+      get,
+      listSessions,
+      createSession,
+      renameSession,
+      archiveSession,
+      models,
+      send,
+      setModel,
+      compact,
+      stop,
+      resolveSessions,
+      events,
+    });
+  });

@@ -11,7 +11,7 @@ import {
   isPwaFile,
   versionGuard as guardVersion,
 } from "@timmo001/groundwork-pwa/server";
-import { Api, Catalogue, Domain, EventJobs } from "@upkeep/api";
+import { Api, Catalogue, Channel, Domain, EventJobs } from "@upkeep/api";
 import * as Releases from "@upkeep/api/releases";
 import { bundleDashboard } from "@upkeep/dashboard/bundle" with { type: "macro" };
 import {
@@ -44,7 +44,8 @@ import { Addresses } from "./Addresses";
 import * as Backups from "./Backups";
 import { Bot } from "./Bot";
 import { captureTask } from "./Capture";
-import { Chat } from "./Chat";
+import { Chat, Chats } from "./Chat";
+import { OpenCodes } from "./OpenCodes";
 import { Events } from "./Events";
 import { framing } from "./Framing";
 import { GitHubApp } from "./GitHubApp";
@@ -3430,26 +3431,59 @@ const ChatHandlers = HttpApiBuilder.group(
   Api.Api,
   "chat",
   Effect.fn(function* (handlers) {
-    const chat = yield* Chat;
+    const chats = yield* Chats;
 
     return handlers.handleAll({
-      get: ({ query }) => chat.get(query.session),
+      get: ({ query }) =>
+        Effect.flatMap(chats.on(query.machine), (chat) =>
+          chat.get(query.session),
+        ),
       sessions: ({ query }) =>
-        chat.listSessions({
-          ...(query.project !== undefined && { project: query.project }),
-          ...(query.archived === "true" && { includeArchived: true }),
-          ...(query.search !== undefined && { search: query.search }),
-        }),
-      createSession: ({ payload }) => chat.createSession(payload),
-      renameSession: ({ params, payload }) =>
-        chat.renameSession(params.id, payload.title),
-      archiveSession: ({ params }) => chat.archiveSession(params.id),
-      models: () => chat.models,
-      send: ({ payload }) => chat.send(payload).pipe(Effect.asVoid),
-      setModel: ({ payload }) => chat.setModel(payload.model, payload.session),
-      compact: ({ payload }) => chat.compact(payload.session),
-      stop: ({ payload }) => chat.stop(payload.session),
-      events: ({ query }) => Effect.succeed(chat.events(query.session)),
+        Effect.flatMap(chats.on(query.machine), (chat) =>
+          chat.listSessions({
+            ...(query.project !== undefined && { project: query.project }),
+            ...(query.archived === "true" && { includeArchived: true }),
+            ...(query.search !== undefined && { search: query.search }),
+          }),
+        ),
+      createSession: ({ payload }) =>
+        Effect.flatMap(chats.on(payload.machine), (chat) =>
+          chat.createSession(payload),
+        ),
+      renameSession: ({ params, payload, query }) =>
+        Effect.flatMap(chats.on(query.machine), (chat) =>
+          chat.renameSession(params.id, payload.title),
+        ),
+      archiveSession: ({ params, query }) =>
+        Effect.flatMap(chats.on(query.machine), (chat) =>
+          chat.archiveSession(params.id),
+        ),
+      models: ({ query }) =>
+        Effect.flatMap(chats.on(query.machine), (chat) => chat.models),
+      send: ({ payload }) =>
+        Effect.flatMap(chats.on(payload.machine), (chat) =>
+          chat.send(payload),
+        ).pipe(Effect.asVoid),
+      setModel: ({ payload }) =>
+        Effect.flatMap(chats.on(payload.machine), (chat) =>
+          chat.setModel(payload.model, payload.session),
+        ),
+      compact: ({ payload }) =>
+        Effect.flatMap(chats.on(payload.machine), (chat) =>
+          chat.compact(payload.session),
+        ),
+      stop: ({ payload }) =>
+        Effect.flatMap(chats.on(payload.machine), (chat) =>
+          chat.stop(payload.session),
+        ),
+      events: ({ query }) =>
+        Effect.map(chats.on(query.machine), (chat) =>
+          chat.events(query.session),
+        ).pipe(
+          Effect.catchTag("ChatUnavailable", () =>
+            Effect.succeed(Stream.empty),
+          ),
+        ),
     });
   }),
 );
@@ -3901,7 +3935,42 @@ const apiRoutes = (
   );
 
 /** The API's routes, needing a `Store` and `Tokens`. */
-export const routes = apiRoutes(AdminAuthorizationLayer);
+/**
+ * Where a worker opens its channel, upgrading to a WebSocket, so the server
+ * can reach the OpenCode beside it. The worker's token is checked here as the
+ * API's worker endpoints check it.
+ */
+const channelRoute = HttpRouter.add(
+  "GET",
+  Channel.channelPath,
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const tokens = yield* Tokens;
+    const opencodes = yield* OpenCodes;
+    const authorization = request.headers["authorization"] ?? "";
+
+    const worker = yield* tokens
+      .authenticate(
+        "worker",
+        Redacted.make(authorization.replace(/^Bearer\s+/i, "")),
+      )
+      .pipe(Effect.orDie);
+
+    if (Option.isNone(worker)) return HttpServerResponse.empty({ status: 401 });
+
+    const socket = yield* request.upgrade;
+
+    // The channel outlives this request, which has handed the connection over
+    yield* Effect.forkDetach(opencodes.attach(worker.value, socket));
+
+    return HttpServerResponse.empty();
+  }),
+);
+
+export const routes = Layer.merge(
+  apiRoutes(AdminAuthorizationLayer),
+  channelRoute,
+);
 
 /**
  * Admin access for Home Assistant ingress, where Home Assistant has already
@@ -4589,10 +4658,11 @@ export const layer = (options: ServeOptions) =>
       Events.layer,
       GitHubApp.layer,
       Bot.layer,
-      Chat.layer,
+      Chats.layer.pipe(Layer.provideMerge(Chat.layer)),
       Inbox.layer,
       Backups.Backups.layer,
     ]),
+    Layer.provideMerge(OpenCodes.layer),
     Layer.provideMerge(Store.layer),
   );
 

@@ -1,5 +1,5 @@
 /** The Upkeep CLI: every command lives in this tree so help and completions come from one place. */
-import { BunRuntime, BunServices } from "@effect/platform-bun";
+import { BunRuntime, BunServices, BunSocket } from "@effect/platform-bun";
 import { Api, Client, Domain } from "@upkeep/api";
 import { Server, version } from "@upkeep/server";
 import {
@@ -7,6 +7,7 @@ import {
   handlers,
   Lookups,
   Outages,
+  Relay,
   RunLog,
   selfUpdate,
   ShepherdPullRequests,
@@ -289,7 +290,26 @@ const drainedExitCode = 75;
 let drained = false;
 
 const worker = Command.make("worker", { server }, (input) =>
-  Worker.work(handlers, { onOutdated: selfUpdate, drain: hangup }).pipe(
+  Effect.gen(function* () {
+    // The server reaches this machine's OpenCode through a channel the worker
+    // opens, which stays up for as long as the worker does
+    yield* Relay.maintain({
+      server: input.server,
+      token: yield* Config.Redacted("UPKEEP_WORKER_TOKEN"),
+    }).pipe(
+      Effect.provide([
+        BunSocket.layerWebSocketConstructor,
+        FetchHttpClient.layer,
+      ]),
+      Effect.forkScoped,
+    );
+
+    return yield* Worker.work(handlers, {
+      onOutdated: selfUpdate,
+      drain: hangup,
+    });
+  }).pipe(
+    Effect.scoped,
     Effect.provide(workerClient(input.server)),
     // Built once, so a job's runs share what each looked up
     Effect.provide(Lookups.layer),

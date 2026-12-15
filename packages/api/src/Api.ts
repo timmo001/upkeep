@@ -2717,6 +2717,7 @@ export type TaskSessionState = Schema.Schema.Type<typeof TaskSessionState>;
  */
 export const TaskSession = Schema.Struct({
   id: Schema.String,
+  machine: Schema.String,
   title: Schema.String,
   agent: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
@@ -2970,6 +2971,8 @@ export interface ChatProject extends Schema.Schema.Type<typeof ChatProject> {}
 /** One OpenCode session (top-level or child subagent, active or former), for the session tree switcher. */
 export const ChatSessionSummary = Schema.Struct({
   id: Schema.String,
+  /** The machine whose OpenCode holds the session: its worker's name. */
+  machine: Schema.String,
   parentID: Schema.NullOr(Schema.String),
   /** Coordinator session that started this worker via a shared Upkeep task, or null. */
   workerOf: Schema.NullOr(Schema.String),
@@ -3004,6 +3007,7 @@ export interface ChatSessionSummary extends Schema.Schema.Type<
 
 /** Parameters for starting a new self-contained project session or coordinator session. */
 export const ChatSessionCreate = Schema.Struct({
+  machine: Schema.optionalKey(Schema.String),
   title: Schema.optionalKey(Schema.String),
   directory: Schema.optionalKey(Schema.String),
   repo: Schema.optionalKey(Schema.String),
@@ -3023,6 +3027,7 @@ export const Chat = Schema.Struct({
   session: Schema.NullOr(
     Schema.Struct({
       id: Schema.String,
+      machine: Schema.String,
       parentID: Schema.NullOr(Schema.String),
       workerOf: Schema.NullOr(Schema.String),
       taskId: Schema.NullOr(Schema.String),
@@ -3112,6 +3117,7 @@ export const ChatEvent = Schema.Union([
 export type ChatEvent = Schema.Schema.Type<typeof ChatEvent>;
 
 export const ChatSendInput = Schema.Struct({
+  machine: Schema.optionalKey(Schema.String),
   session: Schema.optionalKey(Schema.String),
   text: Schema.String,
   files: Schema.optionalKey(Schema.Array(ChatAttachmentInput)),
@@ -3132,13 +3138,17 @@ export class ChatGroup extends HttpApiGroup.make("chat")
   .add(
     /** The active session, its latest messages, open sessions, and known projects. */
     HttpApiEndpoint.get("get", "/", {
-      query: { session: Schema.optional(Schema.String) },
+      query: {
+        session: Schema.optional(Schema.String),
+        machine: Schema.optional(Schema.String),
+      },
       success: Chat,
       error: ChatUnavailable,
     }),
     /** List top-level sessions, optionally filtered by project, search text, or including archived ones. */
     HttpApiEndpoint.get("sessions", "/sessions", {
       query: {
+        machine: Schema.optional(Schema.String),
         project: Schema.optional(Schema.String),
         archived: Schema.optional(Schema.Literals(["true", "false"])),
         search: Schema.optional(Schema.String),
@@ -3155,6 +3165,7 @@ export class ChatGroup extends HttpApiGroup.make("chat")
     /** Rename a coordinator session to a standard title. */
     HttpApiEndpoint.patch("renameSession", "/sessions/:id", {
       params: { id: Schema.String },
+      query: { machine: Schema.optional(Schema.String) },
       payload: Schema.Struct({ title: Schema.NonEmptyString }),
       success: HttpApiSchema.NoContent,
       error: ChatUnavailable,
@@ -3162,11 +3173,13 @@ export class ChatGroup extends HttpApiGroup.make("chat")
     /** Archive a coordinator session so it leaves the active switcher. */
     HttpApiEndpoint.delete("archiveSession", "/sessions/:id", {
       params: { id: Schema.String },
+      query: { machine: Schema.optional(Schema.String) },
       success: HttpApiSchema.NoContent,
       error: ChatUnavailable,
     }),
     /** The chat models OpenCode's service offers, with their variants. */
     HttpApiEndpoint.get("models", "/models", {
+      query: { machine: Schema.optional(Schema.String) },
       success: Schema.Array(ChatModelInfo),
       error: ChatUnavailable,
     }),
@@ -3183,6 +3196,7 @@ export class ChatGroup extends HttpApiGroup.make("chat")
     /** Switch the model and variant the session uses from its next call on. */
     HttpApiEndpoint.post("setModel", "/model", {
       payload: Schema.Struct({
+        machine: Schema.optionalKey(Schema.String),
         session: Schema.optionalKey(Schema.String),
         model: ChatModelRef,
       }),
@@ -3191,13 +3205,19 @@ export class ChatGroup extends HttpApiGroup.make("chat")
     }),
     /** Queue a compaction summary of the session's history. */
     HttpApiEndpoint.post("compact", "/compact", {
-      payload: Schema.Struct({ session: Schema.optionalKey(Schema.String) }),
+      payload: Schema.Struct({
+        machine: Schema.optionalKey(Schema.String),
+        session: Schema.optionalKey(Schema.String),
+      }),
       success: HttpApiSchema.NoContent,
       error: ChatUnavailable,
     }),
     /** Stop what the agent is doing in the session. */
     HttpApiEndpoint.post("stop", "/stop", {
-      payload: Schema.Struct({ session: Schema.optionalKey(Schema.String) }),
+      payload: Schema.Struct({
+        machine: Schema.optionalKey(Schema.String),
+        session: Schema.optionalKey(Schema.String),
+      }),
       success: HttpApiSchema.NoContent,
       error: ChatUnavailable,
     }),
@@ -3206,7 +3226,10 @@ export class ChatGroup extends HttpApiGroup.make("chat")
      * page goes. It reconnects to OpenCode by itself.
      */
     HttpApiEndpoint.get("events", "/events", {
-      query: { session: Schema.optional(Schema.String) },
+      query: {
+        session: Schema.optional(Schema.String),
+        machine: Schema.optional(Schema.String),
+      },
       success: HttpApiSchema.StreamSse({
         data: ChatEvent,
         keepAlive: "25 seconds",

@@ -29,6 +29,7 @@ const summary = (
     readonly title: string;
   },
 ): Api.ChatSessionSummary => ({
+  machine: "station",
   parentID: null,
   workerOf: null,
   taskId: null,

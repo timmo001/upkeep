@@ -7,6 +7,8 @@ import { Workers as WorkersService } from "./workers/Workers";
 
 export * as RunLog from "./RunLog";
 
+export * as Relay from "./Relay";
+
 export { Reporter } from "./Reporter";
 
 /**

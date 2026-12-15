@@ -3,6 +3,8 @@ export * as Api from "./Api";
 
 export * as Catalogue from "./Catalogue";
 
+export * as Channel from "./Channel";
+
 export { Client, type ClientOptions } from "./Client";
 
 export * as Domain from "./Domain";

@@ -151,6 +151,7 @@ const emptyContext: Api.SessionContext = {
 
 const coordSummary: Api.ChatSessionSummary = {
   id: "ses_coord",
+  machine: "station",
   parentID: null,
   workerOf: null,
   taskId: null,
@@ -187,6 +188,7 @@ const coordSummary: Api.ChatSessionSummary = {
 
 const workerSummary: Api.ChatSessionSummary = {
   id: "ses_worker",
+  machine: "station",
   parentID: null,
   workerOf: "ses_coord",
   taskId: "01TASK00000000000000000001",
@@ -227,6 +229,7 @@ const taskFixture: Domain.Task = {
 const taskSessionsFixture: ReadonlyArray<Api.TaskSession> = [
   {
     id: "ses_coord",
+    machine: "station",
     title: "Coordinator: auth",
     agent: "coordinator",
     model: null,
@@ -247,6 +250,7 @@ const taskSessionsFixture: ReadonlyArray<Api.TaskSession> = [
   },
   {
     id: "ses_worker",
+    machine: "station",
     title: "Worker: fix auth",
     agent: "general",
     model: null,

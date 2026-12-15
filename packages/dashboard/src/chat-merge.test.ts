@@ -280,6 +280,7 @@ describe("mergeChat metadata identity (tear property)", () => {
     branch: string | null,
   ): NonNullable<Api.Chat["session"]> => ({
     id: "ses_1",
+    machine: "station",
     parentID: null,
     workerOf: null,
     taskId: null,

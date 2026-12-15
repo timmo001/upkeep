@@ -580,6 +580,25 @@ GitHub whether anything changed since the last, which costs no rate limit when
 nothing has. Agents are told the same pace for each repository they work on,
 so they don't watch CI every few seconds.
 
+### OpenCode on every machine
+
+The server reaches each machine's OpenCode through the worker beside it. A
+worker opens a WebSocket to `/api/channel` on the server, signed in with its
+own token, and keeps it open for as long as it runs, reconnecting after a drop
+with a wait that doubles from 2 seconds up to a minute. The server sends
+OpenCode's requests down it, and the worker answers from its machine's own
+OpenCode, found from `$XDG_STATE_HOME/opencode/service.json`, relaying an
+event stream as it arrives. So nothing new listens on the network, and
+OpenCode's password never leaves its machine.
+
+The server's own machine is reached directly, as it always was; its name is
+`$UPKEEP_MACHINE`, `station` by default. Any other machine is named by its
+worker. While a machine's channel is down it counts as offline, and requests
+for it fail at once saying so. Every session the chat API returns carries its
+`machine`, and its routes take a `machine` (the server's own when left out), so
+a session id is never ambiguous. For OpenCode to be there for its worker to
+reach, run it as a login service on each machine, such as `opencode2 service`.
+
 ### Worktrees
 
 The jobs that change repositories work in Git worktrees rather than clones of
@@ -1240,7 +1259,9 @@ The dashboard's main view is a chat with the coordinator and any OpenCode
 session (or child subagent) on OpenCode's background service, so it needs that
 service running on the server's machine; the server finds it from
 `$XDG_STATE_HOME/opencode/service.json`. Without it the page says OpenCode's
-service isn't running here, and comes back by itself once it is.
+service isn't running here, and comes back by itself once it is. Other
+machines' OpenCode is reached through their workers, as
+[OpenCode on every machine](#opencode-on-every-machine) says.
 
 By default the chat opens on the session `UPKEEP_COORDINATOR_SESSION` names, or
 else the most recently updated unarchived top-level `coordinator` session (with

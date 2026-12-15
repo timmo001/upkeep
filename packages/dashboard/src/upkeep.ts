@@ -1379,7 +1379,7 @@ export const chatSessionMeta = Atom.family((sessionId: string) =>
 );
 
 /** Available chat models and their variants from OpenCode's service. */
-export const chatModels = UpkeepApi.query("chat", "models", {});
+export const chatModels = UpkeepApi.query("chat", "models", { query: {} });
 
 /**
  * Top-level OpenCode sessions filtered by project ID, search text, and
@@ -1418,14 +1418,18 @@ export const createChatSession = UpkeepApi.runtime.fn(
 export const renameChatSession = UpkeepApi.runtime.fn(
   ({ id, title }: { readonly id: string; readonly title: string }) =>
     UpkeepApi.use((client) =>
-      client.chat.renameSession({ params: { id }, payload: { title } }),
+      client.chat.renameSession({
+        params: { id },
+        query: {},
+        payload: { title },
+      }),
     ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(chatKey))),
 );
 
 /** Archive an OpenCode session. */
 export const archiveChatSession = UpkeepApi.runtime.fn((id: string) =>
   UpkeepApi.use((client) =>
-    client.chat.archiveSession({ params: { id } }),
+    client.chat.archiveSession({ params: { id }, query: {} }),
   ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(chatKey))),
 );
 
