@@ -43,6 +43,7 @@ import { HttpApiBuilder, HttpApiSchema } from "effect/http-api";
 import { Addresses } from "./Addresses";
 import * as Backups from "./Backups";
 import { Bot } from "./Bot";
+import { captureTask } from "./Capture";
 import { Chat } from "./Chat";
 import { Events } from "./Events";
 import { framing } from "./Framing";
@@ -3399,6 +3400,11 @@ const TasksHandlers = HttpApiBuilder.group(
       get: ({ params }) =>
         store.task(params.id).pipe(Effect.catchTag("StoreError", Effect.die)),
       add: ({ payload }) => store.addTask(payload).pipe(Effect.orDie),
+      capture: ({ payload }) =>
+        captureTask(payload).pipe(
+          Effect.provideService(Store, store),
+          Effect.provideService(Chat, chat),
+        ),
       edit: ({ params, payload }) =>
         store
           .editTask(params.id, payload)

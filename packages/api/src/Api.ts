@@ -2738,6 +2738,43 @@ export const TaskSession = Schema.Struct({
 
 export interface TaskSession extends Schema.Schema.Type<typeof TaskSession> {}
 
+/** A file sent with a chat message or capture: a `data:` URL (or `file:`/`media:` URI), up to 20 MB. */
+export const ChatAttachmentInput = Schema.Struct({
+  uri: Schema.String.check(Schema.isMinLength(1)),
+  name: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+});
+
+export interface ChatAttachmentInput extends Schema.Schema.Type<
+  typeof ChatAttachmentInput
+> {}
+
+/** A quick note, URL or idea captured from the dashboard or share sheet for the general agent. */
+export const TaskCaptureInput = Schema.Struct({
+  text: Schema.String.check(Schema.isMaxLength(12_000)),
+  repo: Schema.optionalKey(Schema.String),
+  title: Schema.optionalKey(Schema.String),
+  files: Schema.optionalKey(Schema.Array(ChatAttachmentInput)),
+}).check(
+  Schema.makeFilter(({ text, files }) =>
+    text.trim().length > 0 || (files !== undefined && files.length > 0)
+      ? undefined
+      : "A capture needs text or an attachment",
+  ),
+);
+
+export interface TaskCaptureInput extends Schema.Schema.Type<
+  typeof TaskCaptureInput
+> {}
+
+/** The task created for a capture and the coordinator session that picked it up. */
+export const TaskCaptured = Schema.Struct({
+  task: Task,
+  sessionId: Schema.NullOr(Schema.String),
+});
+
+export interface TaskCaptured extends Schema.Schema.Type<typeof TaskCaptured> {}
+
 export class TasksGroup extends HttpApiGroup.make("tasks")
   .add(
     /**
@@ -2764,6 +2801,15 @@ export class TasksGroup extends HttpApiGroup.make("tasks")
     HttpApiEndpoint.post("add", "/", {
       payload: TaskAdd,
       success: Task,
+    }),
+    /**
+     * Capture a note, idea or link as a coordinator task and immediately hand
+     * it to the general agent to triage and research.
+     */
+    HttpApiEndpoint.post("capture", "/capture", {
+      payload: TaskCaptureInput,
+      success: TaskCaptured,
+      error: ChatUnavailable,
     }),
     /**
      * Change a task's title, state or summary. Moving it to done or failed
@@ -2836,17 +2882,6 @@ export const ChatAttachment = Schema.Struct({
 
 export interface ChatAttachment extends Schema.Schema.Type<
   typeof ChatAttachment
-> {}
-
-/** A file sent with a chat message: a `data:` URL (or `file:`/`media:` URI), up to 20 MB. */
-export const ChatAttachmentInput = Schema.Struct({
-  uri: Schema.String.check(Schema.isMinLength(1)),
-  name: Schema.optionalKey(Schema.String),
-  description: Schema.optionalKey(Schema.String),
-});
-
-export interface ChatAttachmentInput extends Schema.Schema.Type<
-  typeof ChatAttachmentInput
 > {}
 
 /** Whether a message sent while working steers the next model call or queues behind it. */
