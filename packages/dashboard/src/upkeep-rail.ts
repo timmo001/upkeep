@@ -51,6 +51,7 @@ import {
   emptyTasks,
   emptyTaskSessions,
   inboxPairingsContext,
+  isCoordinatorTaskSession,
   tasksContext,
   taskSessionsContext,
   workersContext,
@@ -867,11 +868,17 @@ export class UpkeepRail extends LitElement {
           ? html`<p class="empty-muted">No open tasks.</p>`
           : html`<ul class="task-list">
               ${shown.map((item) => {
-                const runningWorkers = item.links.filter(
-                  (link) =>
-                    link.kind === "session" &&
-                    sessions.get(link.ref)?.state === "running",
-                ).length;
+                const runningWorkers = item.links.filter((link) => {
+                  const session =
+                    link.kind === "session"
+                      ? sessions.get(link.ref)
+                      : undefined;
+
+                  return (
+                    session?.state === "running" &&
+                    !isCoordinatorTaskSession(session)
+                  );
+                }).length;
 
                 return html`<li class="task-item">
                   <a

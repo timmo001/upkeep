@@ -114,6 +114,18 @@ export const emptyTasks: TasksSlice = { open: [], all: [] };
 export const emptyTaskSessions: ReadonlyMap<string, Api.TaskSession> =
   new Map();
 
+/**
+ * Whether a task's session link is a coordinator's own (a top-level session
+ * of the coordinator agent), which `worker_start` adds beside the worker's.
+ * It makes that session the task's coordinator, never one of its workers.
+ */
+export const isCoordinatorTaskSession = (
+  session: Api.TaskSession | undefined,
+) =>
+  session !== undefined &&
+  session.agent === "coordinator" &&
+  session.parentID === null;
+
 export const emptyLinker: MentionLinker = {
   key: "",
   link: () => undefined,

@@ -118,6 +118,13 @@ const SnapSchema = Schema.Struct({
   railMachine: Schema.NullOr(Schema.String),
   detailsMachine: Schema.NullOr(Schema.String),
   workerSubs: Schema.Array(Schema.String),
+  taskWorkerPill: Schema.NullOr(Schema.String),
+  taskSections: Schema.Array(
+    Schema.Struct({
+      heading: Schema.String,
+      rows: Schema.Array(Schema.String),
+    }),
+  ),
 });
 
 type Snap = typeof SnapSchema.Type;
@@ -252,7 +259,8 @@ const taskSessionsFixture: ReadonlyArray<Api.TaskSession> = [
     directory: "/repo",
     project: "upkeep",
     branch: "main",
-    state: "idle",
+    // Running, so a count that took its link for a worker's would say 2
+    state: "running",
     stateSince: 1000,
     createdAt: 1000,
     startedAt: 1000,
@@ -982,7 +990,36 @@ const ui = browser<void, UiAction, Snap>({
             )
           : [];
 
+      const taskItem =
+        rail === null
+          ? undefined
+          : deepQueryAll(rail, "li.task-item").find((each) =>
+              (each.textContent ?? "").includes("Fix login flow"),
+            );
+
+      const pill =
+        taskItem === undefined ? null : deepQuery(".worker-pill", taskItem);
+
+      const taskSections =
+        taskSheet !== null && taskSheetOpen
+          ? deepQueryAll(taskSheet, "div.section")
+              .map((section) => ({
+                heading: (
+                  deepQuery(".section-heading", section)?.textContent ?? ""
+                ).trim(),
+                rows: deepQueryAll(section, "li.worker-row").map((row) =>
+                  (row.textContent ?? "").replaceAll(/\s+/g, " ").trim(),
+                ),
+              }))
+              .filter((section) => section.rows.length > 0)
+          : [];
+
       return {
+        taskWorkerPill:
+          pill === null
+            ? null
+            : (pill.textContent ?? "").replaceAll(/\s+/g, " ").trim(),
+        taskSections,
         railMachine: machineOf(railSessionHost),
         detailsMachine: isOpen(detailsSheet) ? machineOf(detailsHost) : null,
         workerSubs,
@@ -1461,6 +1498,34 @@ export default test<Action, Ref, { ui: typeof ui }>({
         "worker-row-shows-session-machine",
         `worker row says ${sub}`,
       );
+
+    // 0b3. The coordinator's own link on a task (worker_start adds it) makes it
+    // the task's coordinator: the rail counts only the running worker, and the
+    // sheet lists the coordinator under its own heading, never under Workers
+    if (snap.taskWorkerPill !== null)
+      expect(snap.taskWorkerPill, "rail-counts-only-workers").toEqual(
+        "1 worker",
+      );
+
+    if (snap.taskSections.length > 0) {
+      const rowsUnder = (heading: string) =>
+        snap.taskSections
+          .filter((section) => section.heading === heading)
+          .flatMap((section) => section.rows);
+
+      assert(
+        !rowsUnder("Workers").some((row) => row.includes("Coordinator: auth")),
+        "coordinator-not-a-task-worker",
+        `coordinator listed as a worker: ${JSON.stringify(snap.taskSections)}`,
+      );
+      assert(
+        rowsUnder("Coordinator").some((row) =>
+          row.includes("Coordinator: auth"),
+        ),
+        "task-shows-its-coordinator",
+        `no Coordinator section: ${JSON.stringify(snap.taskSections)}`,
+      );
+    }
 
     // 0c. "All details" and the menu item open the full sheet for that session
     if (w.state.detailsOpened) {

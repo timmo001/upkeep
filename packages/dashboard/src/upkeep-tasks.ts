@@ -54,6 +54,7 @@ import {
 import {
   emptyTaskSessions,
   inboxPairingsContext,
+  isCoordinatorTaskSession,
   reposContext,
   taskSessionsContext,
   workersContext,
@@ -805,10 +806,35 @@ export class UpkeepTask extends LitElement {
 
     const map = this.#sessionsCtx.value ?? emptyTaskSessions;
 
-    const entries = sessions.map((link) => ({
+    const linked = sessions.map((link) => ({
       link,
       resolved: map.get(link.ref),
     }));
+
+    // The coordinator that started the task links itself too: it's the task's coordinator, not a worker
+    const coordinators = linked.filter(({ resolved }) =>
+      isCoordinatorTaskSession(resolved),
+    );
+
+    const entries = linked.filter(
+      ({ resolved }) => !isCoordinatorTaskSession(resolved),
+    );
+
+    const coordinatorSection =
+      coordinators.length === 0
+        ? nothing
+        : html`<div class="section">
+            <h3 class="section-heading">
+              ${coordinators.length === 1 ? "Coordinator" : "Coordinators"}
+            </h3>
+            <ul class="workers">
+              ${coordinators.map(({ link, resolved }) =>
+                this.#workerRow(item, link, resolved),
+              )}
+            </ul>
+          </div>`;
+
+    if (entries.length === 0) return coordinatorSection;
 
     const active = entries.filter(
       ({ resolved }) =>
@@ -820,46 +846,47 @@ export class UpkeepTask extends LitElement {
         resolved !== undefined && isFinishedWorker(resolved.state),
     );
 
-    return html`<div class="section">
-      <h3 class="section-heading">Workers</h3>
-      ${
-        active.length === 0
-          ? nothing
-          : html`<ul class="workers">
-              ${active.map(({ link, resolved }) =>
-                this.#workerRow(item, link, resolved),
-              )}
-            </ul>`
-      }
-      ${
-        finished.length === 0
-          ? nothing
-          : html`<button
-                type="button"
-                class="fold-toggle"
-                aria-expanded=${String(this.#showFinished)}
-                @click=${() => {
-                  this.#showFinished = !this.#showFinished;
-                  this.requestUpdate();
-                }}
-              >
-                ${icon(this.#showFinished ? phCaretDown : phCaretRight)}
-                <span
-                  >${finished.length} finished
-                  ${finished.length === 1 ? "worker" : "workers"}</span
+    return html`${coordinatorSection}
+      <div class="section">
+        <h3 class="section-heading">Workers</h3>
+        ${
+          active.length === 0
+            ? nothing
+            : html`<ul class="workers">
+                ${active.map(({ link, resolved }) =>
+                  this.#workerRow(item, link, resolved),
+                )}
+              </ul>`
+        }
+        ${
+          finished.length === 0
+            ? nothing
+            : html`<button
+                  type="button"
+                  class="fold-toggle"
+                  aria-expanded=${String(this.#showFinished)}
+                  @click=${() => {
+                    this.#showFinished = !this.#showFinished;
+                    this.requestUpdate();
+                  }}
                 >
-              </button>
-              ${
-                this.#showFinished
-                  ? html`<ul class="workers">
-                      ${finished.map(({ link, resolved }) =>
-                        this.#workerRow(item, link, resolved),
-                      )}
-                    </ul>`
-                  : nothing
-              }`
-      }
-    </div>`;
+                  ${icon(this.#showFinished ? phCaretDown : phCaretRight)}
+                  <span
+                    >${finished.length} finished
+                    ${finished.length === 1 ? "worker" : "workers"}</span
+                  >
+                </button>
+                ${
+                  this.#showFinished
+                    ? html`<ul class="workers">
+                        ${finished.map(({ link, resolved }) =>
+                          this.#workerRow(item, link, resolved),
+                        )}
+                      </ul>`
+                    : nothing
+                }`
+        }
+      </div>`;
   }
 
   #linkGroup(
