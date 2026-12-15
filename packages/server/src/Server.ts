@@ -3885,12 +3885,17 @@ const BackupDownloadsHandlers = HttpApiBuilder.group(
   }),
 );
 
-const SystemHandlers = HttpApiBuilder.group(Api.Api, "system", (handlers) =>
-  Effect.succeed(
-    handlers
+const SystemHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "system",
+  Effect.fn(function* (handlers) {
+    // The routes are built as the server starts, so this is when it went live
+    const since = yield* Clock.currentTimeMillis;
+
+    return handlers
       .handle("health", () => HttpMiddleware.withLoggerDisabled(Effect.void))
-      .handle("version", () => Effect.succeed({ version })),
-  ),
+      .handle("version", () => Effect.succeed({ version, since }));
+  }),
 );
 
 /** The API's routes with `adminAuthorization`, needing a `Store`, `Tokens`, `Backups`, `Chat` and `Inbox`. */

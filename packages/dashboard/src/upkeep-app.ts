@@ -1,7 +1,8 @@
 /**
  * `upkeep-app`: the dashboard's frame, groundwork's app bar with the brand,
  * which leads to the one-page app where Upkeep opens, the quick search that
- * takes you to every page and what's in it, the theme picker and sign out,
+ * takes you to every page and what's in it, the version and its commits, the
+ * theme picker and sign out,
  * and the page the route picks. In the Home Assistant sidebar it takes the
  * whole screen, with Home Assistant's sidebar a button away in the bar.
  */
@@ -26,7 +27,6 @@ import {
   live,
   Route,
   route,
-  serverVersion,
   toggleHomeAssistantSidebar,
   token,
 } from "./upkeep.ts";
@@ -48,6 +48,7 @@ import "./upkeep-runs-page.ts";
 import "./upkeep-search.ts";
 import "./upkeep-shepherd.ts";
 import "./upkeep-skills.ts";
+import "./upkeep-version.ts";
 import "./upkeep-sources.ts";
 import "./upkeep-proposals.ts";
 import "./upkeep-wiki.ts";
@@ -76,7 +77,7 @@ export class UpkeepApp extends LitElement {
         font-size: var(--gw-font-size-s);
       }
 
-      /* A phone's app bar has no room for the version */
+      /* A phone's app bar has no room for the reconnecting note */
       @media (max-width: 30rem) {
         .brand .muted {
           display: none;
@@ -111,8 +112,6 @@ export class UpkeepApp extends LitElement {
 
   readonly #route = new AtomController(this, () => route);
 
-  readonly #version = new AtomController(this, () => serverVersion);
-
   readonly #desktopTheme = new AtomController(this, () => desktopTheme);
 
   // Keeps the server's changes coming for as long as the dashboard is open
@@ -140,12 +139,6 @@ export class UpkeepApp extends LitElement {
       <gw-app-bar size="wide">
         <a slot="brand" class="brand" href=${chatHref}
           ><img src=${logo} alt="" width="24" height="24" />Upkeep${
-            AsyncResult.isSuccess(this.#version.value)
-              ? html`<span class="muted"
-                  >${this.#version.value.value.version}</span
-                >`
-              : nothing
-          }${
             AsyncResult.isSuccess(this.#live.value) && !this.#live.value.value
               ? html`<span
                   class="muted"
@@ -170,6 +163,7 @@ export class UpkeepApp extends LitElement {
             : nothing
         }
         <upkeep-search slot="actions"></upkeep-search>
+        <upkeep-version slot="actions"></upkeep-version>
         <upkeep-install slot="actions"></upkeep-install>
         <gw-theme-picker
           slot="actions"

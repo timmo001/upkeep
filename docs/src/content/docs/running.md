@@ -189,6 +189,13 @@ collapsible at-a-glance panel (see [Chat](#chat)). The brand in the app bar
 leads back to it, and the quick search (`Ctrl+K` / `Cmd+K`) opens any detail
 page or repository.
 
+The commit button beside the search opens a drawer with the version the server
+runs, the commit it was built from and since when it has run, and the latest
+commits on Upkeep's `main`, newest first. The running commit is marked, and
+any newer one is marked not live yet, so a push still on its way to the server
+shows. The commits are the ones the `watch` job reads for Activity, which a
+push to `main` refreshes. `GET /api/version` gives the version and since when.
+
 The panel brings together **Upkeep** (server status, live worker count, counts
 for Attention, Shepherd, Skills, Proposals, Releases, failed or active Runs and
 parked Jobs, each linking to its detail page, plus **Issues**, **Catch up** and

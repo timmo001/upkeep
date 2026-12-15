@@ -168,7 +168,7 @@ export const status = UpkeepApi.query("status", "get", {
   reactivityKeys: [...runsKey, ...skillsKey, ...releasesKey, ...workersKey],
 });
 
-/** The server's version, shown in the header. */
+/** The server's version and since when it runs it, for the version drawer. */
 export const serverVersion = UpkeepApi.query("system", "version", {});
 
 /** The desktop's Omarchy theme, as a worker last sent it, for the picker. */

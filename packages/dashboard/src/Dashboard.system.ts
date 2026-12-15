@@ -22,6 +22,9 @@
  *   and the menu item both opening the full sheet.
  * - Capture opening from the app bar menu over the chat and over another page,
  *   filing one capture per submit, with no Capture button in the chat header.
+ * - The app bar showing no version text, and its version button opening a
+ *   drawer with the running version and Upkeep's commits, the running one
+ *   marked and a newer one not live yet.
  */
 import {
   assert,
@@ -55,6 +58,7 @@ type UiAction =
   | { kind: "openCaptureFromMenu"; from: "chat" | "jobs" }
   | { kind: "submitCapture" }
   | { kind: "goChat" }
+  | { kind: "openVersion" }
   | { kind: "closeSheet" };
 
 const wideViewport = { width: 1280, height: 800 };
@@ -125,6 +129,13 @@ const SnapSchema = Schema.Struct({
       rows: Schema.Array(Schema.String),
     }),
   ),
+  brandText: Schema.String,
+  versionButton: Schema.Boolean,
+  versionSheetOpen: Schema.Boolean,
+  versionShown: Schema.NullOr(Schema.String),
+  commitRows: Schema.Array(
+    Schema.Struct({ sha: Schema.String, place: Schema.String }),
+  ),
 });
 
 type Snap = typeof SnapSchema.Type;
@@ -155,6 +166,8 @@ interface Ref {
   readonly captureSubmits: number;
   readonly captureRequests: number;
   readonly captureOpens: number;
+  /** The version button opened its drawer, and nothing has closed it. */
+  readonly versionOpened: boolean;
 }
 
 const emptyContext: Api.SessionContext = {
@@ -380,6 +393,54 @@ const proposalFixture: Domain.Proposal = {
   at: 1000,
 };
 
+/** The server's build, from the middle one of `commitsFixture`'s commits. */
+const runningVersion = "0.0.0.r900.gbbbbbbb-1";
+
+const commitFixture = (
+  sha: string,
+  at: number,
+  title: string,
+): Domain.TimelineGroup => {
+  const id = `commit:timmo001/upkeep@${sha}`;
+
+  return {
+    key: id,
+    subject: null,
+    lastAt: at,
+    more: 0,
+    items: [
+      {
+        id,
+        kind: "commit",
+        action: "committed",
+        repo: "timmo001/upkeep",
+        actor: "someone",
+        at,
+        title,
+        url: `https://github.com/timmo001/upkeep/commit/${sha}`,
+        subject: null,
+      },
+    ],
+  };
+};
+
+/** Upkeep's latest commits: one not live yet, the running one, an older one. */
+const commitsFixture: Domain.Timeline = {
+  groups: [
+    commitFixture("c".repeat(40), 3000, "Newest, on its way"),
+    commitFixture("b".repeat(40), 2000, "The running build"),
+    commitFixture("a".repeat(40), 1000, "Already live"),
+  ],
+  next: null,
+};
+
+/** How each commit in the drawer should be marked, by its SHA. */
+const expectedPlaces = new Map([
+  ["c".repeat(40), "pending"],
+  ["b".repeat(40), "running"],
+  ["a".repeat(40), "live"],
+]);
+
 /** The rail's status rows, in their fixed order, every one always shown. */
 const statusRowLabels = [
   "Attention",
@@ -433,7 +494,9 @@ const answerOneShot = (
     return reply.json(200, { task: taskFixture, sessionId: activeSession });
 
   if (pathname === "/api/version")
-    return reply.json(200, { version: "0.0.0-tear" });
+    return reply.json(200, { version: runningVersion, since: 1000 });
+
+  if (pathname === "/api/timeline") return reply.json(200, commitsFixture);
 
   if (pathname === "/api/theme") return reply.json(200, { theme: null });
 
@@ -770,6 +833,15 @@ const ui = browser<void, UiAction, Snap>({
 
         return;
 
+      case "openVersion":
+        await page
+          .locator(
+            'upkeep-version gw-button[label="Version and recent commits"]',
+          )
+          .dispatchEvent("click");
+
+        return;
+
       case "closeSheet":
         await page.keyboard.press("Escape");
 
@@ -1014,7 +1086,37 @@ const ui = browser<void, UiAction, Snap>({
               .filter((section) => section.rows.length > 0)
           : [];
 
+      const versionHost = deepQuery("upkeep-version");
+
+      const versionSheet =
+        versionHost === null ? null : deepQuery("gw-sheet", versionHost);
+
+      const versionSheetOpen = isOpen(versionSheet);
+
       return {
+        brandText: (deepQuery("a.brand")?.textContent ?? "")
+          .replaceAll(/\s+/g, " ")
+          .trim(),
+        versionButton:
+          versionHost !== null &&
+          deepQuery(
+            'gw-button[label="Version and recent commits"]',
+            versionHost,
+          ) !== null,
+        versionSheetOpen,
+        versionShown:
+          versionSheetOpen && versionHost !== null
+            ? (deepQuery("[data-version]", versionHost)?.getAttribute(
+                "data-version",
+              ) ?? null)
+            : null,
+        commitRows:
+          versionSheetOpen && versionHost !== null
+            ? deepQueryAll(versionHost, "li[data-sha]").map((row) => ({
+                sha: row.getAttribute("data-sha") ?? "",
+                place: row.className,
+              }))
+            : [],
         taskWorkerPill:
           pill === null
             ? null
@@ -1093,6 +1195,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
     captureSubmits: 0,
     captureRequests: 0,
     captureOpens: 0,
+    versionOpened: false,
   }),
   choices(w): Choice<Action>[] {
     const snap = decodeSnap(w.snapshots.ui);
@@ -1176,7 +1279,9 @@ export default test<Action, Ref, { ui: typeof ui }>({
     }
 
     // 5. User actions on the dashboard
-    if (snap.detailsSheetOpen) {
+    if (snap.versionSheetOpen) {
+      out.push(choice<Action>({ ui: { kind: "closeSheet" } }));
+    } else if (snap.detailsSheetOpen) {
       out.push(choice<Action>({ ui: { kind: "closeSheet" } }));
     } else if (snap.captureSheetOpen) {
       out.push(
@@ -1254,6 +1359,10 @@ export default test<Action, Ref, { ui: typeof ui }>({
         choice<Action>({ ui: { kind: "openCaptureFromMenu", from: "jobs" } }),
       );
 
+      if (snap.versionButton) {
+        out.push(choice<Action>({ ui: { kind: "openVersion" } }));
+      }
+
       if (snap.railSessionTitle !== null) {
         out.push(choice<Action>({ ui: { kind: "openAllDetails" } }, 2));
       }
@@ -1268,6 +1377,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
           2,
         ),
         choice<Action>({ ui: { kind: "goChat" } }),
+        choice<Action>({ ui: { kind: "openVersion" } }),
       );
     }
 
@@ -1348,12 +1458,15 @@ export default test<Action, Ref, { ui: typeof ui }>({
         uiAction.kind === "pickMenuDetails"
       ) {
         w.state = { ...w.state, detailsOpened: true };
+      } else if (uiAction.kind === "openVersion") {
+        w.state = { ...w.state, versionOpened: true };
       } else if (uiAction.kind === "closeSheet") {
         w.state = {
           ...w.state,
           pickedInboxChoice: null,
           inboxRefreshed: false,
           detailsOpened: false,
+          versionOpened: false,
         };
       } else if (uiAction.kind === "openLink") {
         const label =
@@ -1440,6 +1553,30 @@ export default test<Action, Ref, { ui: typeof ui }>({
       "capture-filed-once-per-submit",
       `${w.state.captureRequests} captures filed for ${w.state.captureSubmits} submits`,
     );
+
+    // The version is a button of its own, never text beside the brand
+    assert(
+      !snap.brandText.includes(runningVersion) &&
+        !snap.brandText.includes("0.0.0"),
+      "no-version-in-app-bar",
+      `the brand reads ${snap.brandText}`,
+    );
+
+    // The button opens the drawer, which shows the running version and
+    // places each commit against it: newer ones not live yet
+    if (w.state.versionOpened) {
+      expect(snap.versionSheetOpen, "version-button-opens-drawer").toEqual(
+        true,
+      );
+      expect(snap.versionShown, "drawer-shows-running-version").toEqual(
+        runningVersion,
+      );
+    }
+
+    for (const row of snap.commitRows)
+      expect(row.place, `commit-${row.sha.slice(0, 7)}-placed`).toEqual(
+        expectedPlaces.get(row.sha) ?? "unknown commit",
+      );
 
     if (snap.metaGap !== null) {
       expect(snap.metaGap >= 6, "context-badge-clear-of-model-label").toEqual(
