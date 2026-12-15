@@ -406,6 +406,9 @@ const datePresets: ReadonlyArray<DatePreset> = [
   { label: "Today", days: 0 },
 ];
 
+/** No rows, the same array each time, for the table while runs load. */
+const noRows: TableRow[] = [];
+
 export class UpkeepRuns extends LitElement {
   static override properties = {
     job: {},
@@ -1023,6 +1026,9 @@ export class UpkeepRuns extends LitElement {
 
   readonly #rowsKept = new Kept<TableRow[]>();
 
+  /** The loading table's columns, kept so its skeleton rows aren't redrawn. */
+  readonly #loadingColumns = new Kept<TableColumn[]>();
+
   /**
    * The columns, the same ones while what they draw is, so a redraw for
    * anything else leaves the rows be. The times they show move on once a
@@ -1182,21 +1188,67 @@ export class UpkeepRuns extends LitElement {
     ];
   }
 
+  /**
+   * The runs' table while they load: its search as it'll be, with skeleton
+   * rows under its columns. Nothing listens for its `more`, and its toolbar
+   * waits for the runs its filters count.
+   */
+  #loadingTable() {
+    const { state } = this;
+
+    return state === ""
+      ? html`<gw-table
+          storage-key=${this.#storageKey}
+          label="Runs"
+          contained
+          ${fillWindow()}
+          row-key="id"
+          search="always"
+          search-label="Search runs"
+          more
+          more-rows="8"
+          .columns=${this.#loadingColumns.of(this.job, () =>
+            this.#columns([], () => false),
+          )}
+          .rows=${noRows}
+        ></gw-table>`
+      : html`<gw-table
+          storage-key=${this.#storageKey}
+          label=${`${stateLabel(state)} runs`}
+          row-key="id"
+          search-label="Search runs"
+          more
+          more-rows="3"
+          .columns=${this.#loadingColumns.of(this.job, () =>
+            this.#columns([], () => false),
+          )}
+          .rows=${noRows}
+        ></gw-table>`;
+  }
+
   override render() {
     const { state } = this;
 
     if (state !== "") {
-      return view(this.#runs.value, (list) => this.#fixedTable(state, list));
+      return view(
+        this.#runs.value,
+        (list) => this.#fixedTable(state, list),
+        this.#loadingTable(),
+      );
     }
 
-    return view(this.#runs.value, (latest) => {
-      const all = this.#merged(latest);
+    return view(
+      this.#runs.value,
+      (latest) => {
+        const all = this.#merged(latest);
 
-      // A day with no runs keeps the table, so its filter can be changed
-      return all.length === 0 && this.#day === ""
-        ? empty(phClockCounterClockwise, "No runs yet.")
-        : this.#table(all, this.#hasMore(latest));
-    });
+        // A day with no runs keeps the table, so its filter can be changed
+        return all.length === 0 && this.#day === ""
+          ? empty(phClockCounterClockwise, "No runs yet.")
+          : this.#table(all, this.#hasMore(latest));
+      },
+      this.#loadingTable(),
+    );
   }
 }
 

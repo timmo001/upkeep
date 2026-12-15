@@ -62,8 +62,10 @@ export const sessionMetaContext = createContext<Api.Chat["session"]>(
   Symbol("upkeep:session-meta"),
 );
 
-/** Open and complete coordinator task lists. */
-export const tasksContext = createContext<TasksSlice>(Symbol("upkeep:tasks"));
+/** Open and complete coordinator task lists, or null while they first load. */
+export const tasksContext = createContext<TasksSlice | null>(
+  Symbol("upkeep:tasks"),
+);
 
 /** Resolved OpenCode worker sessions indexed by session ID. */
 export const taskSessionsContext = createContext<
@@ -75,10 +77,11 @@ export const workersContext = createContext<ReadonlyArray<Domain.WorkerAgents>>(
   Symbol("upkeep:workers"),
 );
 
-/** Connected Plannotator Inbox pairings. */
-export const inboxPairingsContext = createContext<
-  ReadonlyArray<Api.InboxPairing>
->(Symbol("upkeep:inbox-pairings"));
+/** Connected Plannotator Inbox pairings, or null while they first load. */
+export const inboxPairingsContext =
+  createContext<ReadonlyArray<Api.InboxPairing> | null>(
+    Symbol("upkeep:inbox-pairings"),
+  );
 
 /** Tracked repositories across Upkeep. */
 export const reposContext = createContext<ReadonlyArray<Domain.TrackedRepo>>(

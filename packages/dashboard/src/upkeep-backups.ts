@@ -18,7 +18,7 @@ import {
   phTrash,
   phUploadSimple,
 } from "./icons.ts";
-import { shared, time, view } from "./ui.ts";
+import { shared, skeletonRows, time, view } from "./ui.ts";
 import {
   type BackupAction,
   backupAction,
@@ -284,12 +284,15 @@ export class UpkeepBackups extends LitElement {
           />
         </div>
         ${this.#outcome()}
-        ${view(this.#backups.value, (all) =>
-          all.length === 0
-            ? html`<p class="meta">No backups are kept on the server yet.</p>`
-            : html`<ul>
-                ${all.map((backup) => this.#backup(backup))}
-              </ul>`,
+        ${view(
+          this.#backups.value,
+          (all) =>
+            all.length === 0
+              ? html`<p class="meta">No backups are kept on the server yet.</p>`
+              : html`<ul>
+                  ${all.map((backup) => this.#backup(backup))}
+                </ul>`,
+          skeletonRows(3),
         )}
       </gw-stack>
       <gw-popover

@@ -39,6 +39,7 @@ import {
   externalLink,
   repoLink,
   shared,
+  skeletonRows,
   time,
   trackedOf,
   view,
@@ -70,6 +71,7 @@ import {
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
@@ -182,6 +184,14 @@ const stateChip = (pr: Domain.ShepherdPr) =>
 const fact = (label: string, value: string | TemplateResult) =>
   html`<dt>${label}</dt>
     <dd>${value}</dd>`;
+
+/** A pull request's timeline while its events and fixes load. */
+const timelineLoading = html`<gw-section
+  heading="Timeline"
+  storage-key="upkeep.shepherd.section.timeline"
+>
+  ${skeletonRows(4)}
+</gw-section>`;
 
 const hoursLabel: Record<Domain.ShepherdHours, string> = {
   work: "Working hours only",
@@ -733,6 +743,7 @@ export class UpkeepShepherd extends LitElement {
   #prs(
     prs: ReadonlyArray<Domain.ShepherdPr>,
     stacks: ReadonlyArray<ReadonlyArray<Domain.ShepherdPr>>,
+    loading = false,
   ) {
     const byId = new Map(prs.map((pr) => [pr.id, pr]));
 
@@ -821,6 +832,8 @@ export class UpkeepShepherd extends LitElement {
       sort="updated"
       descending
       search-label="Search pull requests"
+      ?more=${loading}
+      more-rows="5"
       .columns=${columns}
       .rows=${prs.map((pr) => ({
         id: pr.id,
@@ -910,84 +923,98 @@ export class UpkeepShepherd extends LitElement {
   }
 
   override render() {
-    return view(this.#page.value, (page) => {
-      const prs = page.prs;
-      const fixing = prs.filter((pr) => pr.state === "fixing").length;
-      const stacks = stacksOf(prs);
+    return view(
+      this.#page.value,
+      (page) => {
+        const prs = page.prs;
+        const fixing = prs.filter((pr) => pr.state === "fixing").length;
+        const stacks = stacksOf(prs);
 
-      return html`<gw-stack gap="l">
-          <gw-page-header
-            heading="Shepherd"
-            description=${
-              prs.length === 0
-                ? "Looks after your pull requests once you push"
-                : `Looking after ${plural(prs.length, "pull request", "pull requests")}${fixing === 0 ? "" : `, fixing ${fixing} now`}`
+        return html`<gw-stack gap="l">
+            <gw-page-header
+              heading="Shepherd"
+              description=${
+                prs.length === 0
+                  ? "Looks after your pull requests once you push"
+                  : `Looking after ${plural(prs.length, "pull request", "pull requests")}${fixing === 0 ? "" : `, fixing ${fixing} now`}`
+              }
+            >
+              <gw-button
+                slot="actions"
+                size="small"
+                appearance="outlined"
+                variant="neutral"
+                icon=${page.paused ? phPlay : phPause}
+                @click=${() => registry.set(pauseShepherd, !page.paused)}
+                >${page.paused ? "Carry on" : "Pause Shepherd"}</gw-button
+              >
+            </gw-page-header>
+            ${
+              page.paused
+                ? html`<gw-alert tone="warning"
+                    >Shepherd is paused: nothing is read or fixed until you
+                    carry on. Your answers to held fixes still go
+                    through.</gw-alert
+                  >`
+                : nothing
             }
+            ${this.#waiting(page)}
+            ${stacks.length === 0 ? nothing : this.#stacks(stacks)}
+            ${
+              prs.length === 0
+                ? empty(
+                    phGitPullRequest,
+                    "Shepherd isn't looking after any pull requests. Hand it one with upkeep shepherd add.",
+                  )
+                : this.#prs(prs, stacks)
+            }
+            ${this.#others(prs)}
+            ${page.repos.length === 0 ? nothing : this.#repos(page.repos)}
+          </gw-stack>
+          <gw-popover
+            heading="Send it back"
+            ${ref((element) => {
+              this.#sendBack =
+                element instanceof GwPopover ? element : undefined;
+            })}
+            @close=${() => this.#sentBack()}
           >
+            <gw-input
+              multiline
+              rows="4"
+              label="What the next fix should do differently"
+              ${ref((element) => {
+                this.#sendBackNote =
+                  element instanceof GwInput ? element : undefined;
+              })}
+            ></gw-input>
             <gw-button
               slot="actions"
               size="small"
-              appearance="outlined"
+              appearance="plain"
               variant="neutral"
-              icon=${page.paused ? phPlay : phPause}
-              @click=${() => registry.set(pauseShepherd, !page.paused)}
-              >${page.paused ? "Carry on" : "Pause Shepherd"}</gw-button
+              value="cancel"
+              >Cancel</gw-button
             >
-          </gw-page-header>
-          ${
-            page.paused
-              ? html`<gw-alert tone="warning"
-                  >Shepherd is paused: nothing is read or fixed until you carry
-                  on. Your answers to held fixes still go through.</gw-alert
-                >`
-              : nothing
-          }
-          ${this.#waiting(page)}
-          ${stacks.length === 0 ? nothing : this.#stacks(stacks)}
-          ${
-            prs.length === 0
-              ? empty(
-                  phGitPullRequest,
-                  "Shepherd isn't looking after any pull requests. Hand it one with upkeep shepherd add.",
-                )
-              : this.#prs(prs, stacks)
-          }
-          ${this.#others(prs)}
-          ${page.repos.length === 0 ? nothing : this.#repos(page.repos)}
-        </gw-stack>
-        <gw-popover
-          heading="Send it back"
-          ${ref((element) => {
-            this.#sendBack = element instanceof GwPopover ? element : undefined;
-          })}
-          @close=${() => this.#sentBack()}
-        >
-          <gw-input
-            multiline
-            rows="4"
-            label="What the next fix should do differently"
-            ${ref((element) => {
-              this.#sendBackNote =
-                element instanceof GwInput ? element : undefined;
-            })}
-          ></gw-input>
-          <gw-button
-            slot="actions"
-            size="small"
-            appearance="plain"
-            variant="neutral"
-            value="cancel"
-            >Cancel</gw-button
-          >
-          <gw-button
-            slot="actions"
-            size="small"
-            value="revise"
-            icon=${phArrowCounterClockwise}
-            >Send back</gw-button
-          >
-        </gw-popover>`;
-    });
+            <gw-button
+              slot="actions"
+              size="small"
+              value="revise"
+              icon=${phArrowCounterClockwise}
+              >Send back</gw-button
+            >
+          </gw-popover>`;
+      },
+      // The header's count and pause button wait for the page; its table's
+      // skeleton rows stand in for the pull requests
+      html`<gw-stack gap="l">
+        <gw-page-header
+          heading="Shepherd"
+          description="Looks after your pull requests once you push"
+        ></gw-page-header>
+        ${this.#prs([], [], true)}
+      </gw-stack>`,
+    );
   }
 }
 
@@ -1139,47 +1166,58 @@ export class UpkeepShepherdPr extends LitElement {
   }
 
   #timeline(pr: Domain.ShepherdPr) {
-    return view(this.#events.value, (events) =>
-      view(this.#fixes.value, (fixes) => {
-        const entries: ReadonlyArray<Entry> = [
-          ...events.map((event) => ({
-            kind: "event" as const,
-            at: event.at,
-            event,
-          })),
-          ...fixes.map((fix) => ({ kind: "fix" as const, at: fix.at, fix })),
-        ].toSorted((a, b) => b.at - a.at);
+    return view(
+      this.#events.value,
+      (events) =>
+        view(
+          this.#fixes.value,
+          (fixes) => {
+            const entries: ReadonlyArray<Entry> = [
+              ...events.map((event) => ({
+                kind: "event" as const,
+                at: event.at,
+                event,
+              })),
+              ...fixes.map((fix) => ({
+                kind: "fix" as const,
+                at: fix.at,
+                fix,
+              })),
+            ].toSorted((a, b) => b.at - a.at);
 
-        const untrusted = events.filter((event) => !event.trusted).length;
+            const untrusted = events.filter((event) => !event.trusted).length;
 
-        return html`<gw-section
-          heading="Timeline"
-          count=${entries.length}
-          storage-key="upkeep.shepherd.section.timeline"
-        >
-          <gw-stack gap="s">
-            ${
-              untrusted === 0
-                ? nothing
-                : html`<p class="muted">
-                    ${plural(untrusted, "comment", "comments")} from people
-                    Shepherd doesn't act on, shown for you to read
-                  </p>`
-            }
-            ${
-              entries.length === 0
-                ? empty(phGitPullRequest, "Nothing noticed on it yet.")
-                : html`<ol class="timeline">
-                    ${entries.map((entry) =>
-                      entry.kind === "event"
-                        ? this.#event(entry.event)
-                        : this.#fix(pr, entry.fix),
-                    )}
-                  </ol>`
-            }
-          </gw-stack>
-        </gw-section>`;
-      }),
+            return html`<gw-section
+              heading="Timeline"
+              count=${entries.length}
+              storage-key="upkeep.shepherd.section.timeline"
+            >
+              <gw-stack gap="s">
+                ${
+                  untrusted === 0
+                    ? nothing
+                    : html`<p class="muted">
+                        ${plural(untrusted, "comment", "comments")} from people
+                        Shepherd doesn't act on, shown for you to read
+                      </p>`
+                }
+                ${
+                  entries.length === 0
+                    ? empty(phGitPullRequest, "Nothing noticed on it yet.")
+                    : html`<ol class="timeline">
+                        ${entries.map((entry) =>
+                          entry.kind === "event"
+                            ? this.#event(entry.event)
+                            : this.#fix(pr, entry.fix),
+                        )}
+                      </ol>`
+                }
+              </gw-stack>
+            </gw-section>`;
+          },
+          timelineLoading,
+        ),
+      timelineLoading,
     );
   }
 
@@ -1398,24 +1436,42 @@ export class UpkeepShepherdPr extends LitElement {
       ></a
     >`;
 
-    return view(this.#page.value, (page) => {
-      const pr = page.prs.find((each) => each.id === this.prId);
+    return html`<gw-stack gap="l">
+      ${back}
+      ${view(
+        this.#page.value,
+        (page) => {
+          const pr = page.prs.find((each) => each.id === this.prId);
 
-      if (pr === undefined)
-        return html`<gw-stack gap="l">
-          ${back}
-          ${empty(phGitPullRequest, "Shepherd isn't looking after this pull request.")}
-        </gw-stack>`;
+          if (pr === undefined)
+            return empty(
+              phGitPullRequest,
+              "Shepherd isn't looking after this pull request.",
+            );
 
-      return html`<gw-stack gap="l">
-        ${back}
-        <gw-page-header
-          heading=${pr.title ?? pr.branch}
-          description=${`${nameOf(pr)}, from ${pr.branch}${pr.base === null ? "" : ` into ${pr.base}`}`}
-        ></gw-page-header>
-        ${this.#detail(pr, page.prs)} ${this.#timeline(pr)}
-      </gw-stack>`;
-    });
+          return html`<gw-page-header
+              heading=${pr.title ?? pr.branch}
+              description=${`${nameOf(pr)}, from ${pr.branch}${pr.base === null ? "" : ` into ${pr.base}`}`}
+            ></gw-page-header>
+            ${this.#detail(pr, page.prs)} ${this.#timeline(pr)}`;
+        },
+        // The pull request's title and description, its facts and timeline
+        html`<gw-skeleton-lines lines="2" aria-busy="true"></gw-skeleton-lines>
+          <gw-facts
+            loading
+            rows="8"
+            .items=${[
+              "On GitHub",
+              "State",
+              "Setting",
+              "Hours",
+              "Session",
+              "Read",
+            ].map((label) => ({ label, value: "" }))}
+          ></gw-facts>
+          ${timelineLoading}`,
+      )}
+    </gw-stack>`;
   }
 }
 

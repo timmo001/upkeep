@@ -14,6 +14,7 @@ import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import { isText, keep, keptAt, textsOf } from "@timmo001/groundwork-ui/kept.ts";
 import type { Domain } from "@upkeep/api";
+import { Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing, render } from "lit";
 import { ref } from "lit/directives/ref.js";
@@ -34,7 +35,15 @@ import {
   phX,
 } from "./icons.ts";
 import { dayOf } from "./entries.ts";
-import { empty, externalLink, icon, shared, time, view } from "./ui.ts";
+import {
+  empty,
+  externalLink,
+  icon,
+  shared,
+  skeletonRows,
+  time,
+  view,
+} from "./ui.ts";
 import {
   olderTimeline,
   olderTimelineKey,
@@ -495,14 +504,10 @@ export class UpkeepActivity extends LitElement {
     render(this.#group(group), target);
   };
 
-  #render(latest: Domain.Timeline) {
-    // Pages loaded for other filters hold the wrong groups
-    if (this.#pagedFor !== this.#key) {
-      this.#resetPages();
-      this.#pagedFor = this.#key;
-    }
-
-    const groups = this.#merged(latest);
+  #render(
+    latest: Domain.Timeline,
+    groups: ReadonlyArray<Domain.TimelineGroup>,
+  ) {
     const next = this.#next(latest);
     const filtered = this.#filters;
 
@@ -511,46 +516,38 @@ export class UpkeepActivity extends LitElement {
       filtered.repos.length > 0 ||
       filtered.who !== "";
 
-    return html`<gw-stack gap="l">
-      <gw-page-header
-        heading="Activity"
-        description="What happened on GitHub over the last 90 days"
-      >
-        ${this.#toolbar(groups)}
-      </gw-page-header>
-      ${
-        groups.length === 0
-          ? empty(
-              phChatCircle,
-              narrowed
-                ? "Nothing matches the filters."
-                : "Nothing yet. The Activity job fills this every 15 minutes.",
-            )
-          : html`<gw-list
-              label="Activity"
-              estimate="120"
-              .items=${groups}
-              .keyOf=${keyOf}
-              .groupOf=${dayKey}
-              .groupLabel=${dayLabel}
-              .draw=${this.#draw}
-            ></gw-list>`
-      }
-      ${
-        next === null
-          ? nothing
-          : html`<div class="end">
-              <gw-button
-                appearance="outlined"
-                variant="neutral"
-                ?loading=${this.#loading()}
-                ${ref((element) => this.#watchEnd(element, next))}
-                @click=${() => this.#loadOlder(next)}
-                >Show older (${timelinePage} more)</gw-button
-              >
-            </div>`
-      }
-    </gw-stack>`;
+    return html`${
+      groups.length === 0
+        ? empty(
+            phChatCircle,
+            narrowed
+              ? "Nothing matches the filters."
+              : "Nothing yet. The Activity job fills this every 15 minutes.",
+          )
+        : html`<gw-list
+            label="Activity"
+            estimate="120"
+            .items=${groups}
+            .keyOf=${keyOf}
+            .groupOf=${dayKey}
+            .groupLabel=${dayLabel}
+            .draw=${this.#draw}
+          ></gw-list>`
+    }
+    ${
+      next === null
+        ? nothing
+        : html`<div class="end">
+            <gw-button
+              appearance="outlined"
+              variant="neutral"
+              ?loading=${this.#loading()}
+              ${ref((element) => this.#watchEnd(element, next))}
+              @click=${() => this.#loadOlder(next)}
+              >Show older (${timelinePage} more)</gw-button
+            >
+          </div>`
+    }`;
   }
 
   #observer: IntersectionObserver | undefined;
@@ -568,7 +565,27 @@ export class UpkeepActivity extends LitElement {
   }
 
   override render() {
-    return view(this.#latest.value, (latest) => this.#render(latest));
+    const result = this.#latest.value;
+    const latest = Option.getOrUndefined(AsyncResult.value(result));
+
+    // Pages loaded for other filters hold the wrong groups
+    if (latest !== undefined && this.#pagedFor !== this.#key) {
+      this.#resetPages();
+      this.#pagedFor = this.#key;
+    }
+
+    const groups = latest === undefined ? [] : this.#merged(latest);
+
+    // The header and its filters don't wait for the timeline; its rows do
+    return html`<gw-stack gap="l">
+      <gw-page-header
+        heading="Activity"
+        description="What happened on GitHub over the last 90 days"
+      >
+        ${this.#toolbar(groups)}
+      </gw-page-header>
+      ${view(result, (loaded) => this.#render(loaded, groups), skeletonRows(6))}
+    </gw-stack>`;
   }
 }
 

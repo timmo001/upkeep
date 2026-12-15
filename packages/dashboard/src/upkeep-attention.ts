@@ -54,6 +54,7 @@ import {
   shared,
   octicon,
   repoLink,
+  skeletonRows,
   time,
   trackedOf,
   view,
@@ -2074,13 +2075,23 @@ export class UpkeepAttention extends LitElement {
     return view(
       this.#attention.value,
       (page) => this.#render(page),
+      // Its pickers, then each section as it shows, its rows in a card
       html`<gw-stack gap="l" aria-busy="true">
         <gw-page-header heading="Attention"></gw-page-header>
-        <gw-card loading lines="2"></gw-card>
+        <div class="filters">
+          <gw-chip loading></gw-chip>
+          <gw-chip loading></gw-chip>
+        </div>
         ${sections.map(
           (section) =>
-            html`<gw-section heading=${section.heading}>
-              <gw-card loading lines="3"></gw-card>
+            html`<gw-section
+              heading=${section.heading}
+              storage-key=${sectionKey(section.id)}
+            >
+              <gw-stack gap="s">
+                <p class="description">${section.description}</p>
+                <gw-card>${skeletonRows(3)}</gw-card>
+              </gw-stack>
             </gw-section>`,
         )}
       </gw-stack>`,

@@ -3,14 +3,15 @@
  * its consumers waiting on the heal limit, how its latest batch is getting
  * on for a job that fans out, and its runs.
  */
-import { Domain } from "@upkeep/api";
+import { Catalogue, Domain } from "@upkeep/api";
 import { GwCheckbox } from "@timmo001/groundwork-ui/gw-checkbox.ts";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
 import { always, AtomController, registry } from "./AtomController.ts";
 import { phArrowLeft, phPlay } from "./icons.ts";
-import { empty, shared, time, view } from "./ui.ts";
+import { empty, jobName, shared, time, view } from "./ui.ts";
 import { assistCommand, jobs, jobsHref, runHref } from "./upkeep.ts";
 import { batchSummary, jobActions } from "./upkeep-overview.ts";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
@@ -189,91 +190,126 @@ export class UpkeepJob extends LitElement {
     </gw-section>`;
   }
 
+  #back() {
+    return html`<gw-button
+      slot="start"
+      href=${jobsHref}
+      appearance="plain"
+      variant="neutral"
+      icon=${phArrowLeft}
+      labels="hide"
+      >Back</gw-button
+    >`;
+  }
+
+  /**
+   * The job while the list loads: its name and description from the
+   * catalogue, as the header shows them.
+   */
+  #loading() {
+    const known = Catalogue.jobs.find((job) => job.id === this.jobId);
+
+    return html`<gw-page-header
+      heading=${known?.name ?? jobName(this.jobId)}
+      description=${known?.description ?? ""}
+      aria-busy="true"
+    >
+      ${this.#back()}
+    </gw-page-header>`;
+  }
+
   override render() {
-    return view(this.#jobs.value, (list) => {
-      const job = list.find((candidate) => candidate.id === this.jobId);
+    const result = this.#jobs.value;
 
-      if (job === undefined) return empty(phArrowLeft, "There's no such job.");
+    // Its runs don't wait for the job, unless it fails or there's no such job
+    const runs =
+      AsyncResult.isFailure(result) ||
+      (AsyncResult.isSuccess(result) &&
+        !result.value.some((job) => job.id === this.jobId))
+        ? nothing
+        : html`<gw-section heading="Runs" storage-key="upkeep.job.section.runs">
+            <upkeep-runs .job=${this.jobId}></upkeep-runs>
+          </gw-section>`;
 
-      return html`
-        <gw-page-header heading=${job.name} description=${job.description}>
-          <gw-button
-            slot="start"
-            href=${jobsHref}
-            appearance="plain"
-            variant="neutral"
-            icon=${phArrowLeft}
-            labels="hide"
-            >Back</gw-button
-          >
-          <div slot="actions">${jobActions(job)}</div>
-        </gw-page-header>
-        ${
-          job.parked === null
-            ? null
-            : html`<gw-alert class="message" tone="warning" heading="Parked">
-                ${job.parked.reason}, ${time(job.parked.at)}.
-                ${
-                  job.parked.issue === null
-                    ? ""
-                    : html`It unparks once its triage issue is resolved.`
-                }
-              </gw-alert>`
-        }
-        ${
-          job.paused === null
-            ? null
-            : html`<gw-alert class="message" tone="neutral" heading="Paused">
-                ${job.paused.by} paused it ${time(job.paused.at)}:
-                ${job.paused.reason}. Nothing queues it until it's resumed, but
-                it can still be run by hand.
-              </gw-alert>`
-        }
-        ${
-          (job.waiting ?? []).length === 0
-            ? null
-            : html`<gw-alert
-                class="message"
-                tone="neutral"
-                heading="Heals waiting"
-              >
-                ${(job.waiting ?? []).map(
-                  (waiting, index) =>
-                    html`${index === 0 ? "" : ", "}<a
-                        href=${runHref(waiting.run)}
-                        >${waiting.repo}</a
-                      >
-                      since ${time(waiting.at)}`,
-                )}.
-                Each used its heals for the last 24 hours, so its heal is queued
-                once one frees up.
-              </gw-alert>`
-        }
-        ${
-          job.batch === undefined || job.batch === null
-            ? null
-            : html`<gw-alert
-                class="message"
-                tone=${job.batch.failed > 0 ? "warning" : "neutral"}
-                heading="Latest batch"
-              >
-                Queued ${time(job.batch.queuedAt)}, one run for each of
-                ${job.batch.total} repositories:
-                ${batchSummary(job.batch)}${
-                  job.batch.finishedAt === null
-                    ? html`, ${job.batch.queued} waiting.`
-                    : html`, the last ended ${time(job.batch.finishedAt)}.`
-                }
-                Other jobs in its lane go first, and its failures share one heal
-                once every run has ended.
-              </gw-alert>`
-        }
-        ${job.id === "assist" ? this.#assistForm() : null}
-        <gw-section heading="Runs" storage-key="upkeep.job.section.runs">
-          <upkeep-runs .job=${job.id}></upkeep-runs>
-        </gw-section>
-      `;
-    });
+    return html`${view(
+      result,
+      (list) => {
+        const job = list.find((candidate) => candidate.id === this.jobId);
+
+        if (job === undefined)
+          return empty(phArrowLeft, "There's no such job.");
+
+        return html`
+          <gw-page-header heading=${job.name} description=${job.description}>
+            ${this.#back()}
+            <div slot="actions">${jobActions(job)}</div>
+          </gw-page-header>
+          ${
+            job.parked === null
+              ? null
+              : html`<gw-alert class="message" tone="warning" heading="Parked">
+                  ${job.parked.reason}, ${time(job.parked.at)}.
+                  ${
+                    job.parked.issue === null
+                      ? ""
+                      : html`It unparks once its triage issue is resolved.`
+                  }
+                </gw-alert>`
+          }
+          ${
+            job.paused === null
+              ? null
+              : html`<gw-alert class="message" tone="neutral" heading="Paused">
+                  ${job.paused.by} paused it ${time(job.paused.at)}:
+                  ${job.paused.reason}. Nothing queues it until it's resumed,
+                  but it can still be run by hand.
+                </gw-alert>`
+          }
+          ${
+            (job.waiting ?? []).length === 0
+              ? null
+              : html`<gw-alert
+                  class="message"
+                  tone="neutral"
+                  heading="Heals waiting"
+                >
+                  ${(job.waiting ?? []).map(
+                    (waiting, index) =>
+                      html`${index === 0 ? "" : ", "}<a
+                          href=${runHref(waiting.run)}
+                          >${waiting.repo}</a
+                        >
+                        since ${time(waiting.at)}`,
+                  )}.
+                  Each used its heals for the last 24 hours, so its heal is
+                  queued once one frees up.
+                </gw-alert>`
+          }
+          ${
+            job.batch === undefined || job.batch === null
+              ? null
+              : html`<gw-alert
+                  class="message"
+                  tone=${job.batch.failed > 0 ? "warning" : "neutral"}
+                  heading="Latest batch"
+                >
+                  Queued ${time(job.batch.queuedAt)}, one run for each of
+                  ${job.batch.total} repositories:
+                  ${batchSummary(job.batch)}${
+                    job.batch.finishedAt === null
+                      ? html`, ${job.batch.queued} waiting.`
+                      : html`, the last ended ${time(job.batch.finishedAt)}.`
+                  }
+                  Other jobs in its lane go first, and its failures share one
+                  heal once every run has ended.
+                </gw-alert>`
+          }
+          ${job.id === "assist" ? this.#assistForm() : null}
+        `;
+      },
+      this.#loading(),
+    )}
+    ${runs}`;
   }
 }
 

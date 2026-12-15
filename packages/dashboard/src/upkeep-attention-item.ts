@@ -64,6 +64,7 @@ import {
   icon,
   octicon,
   shared,
+  skeletonRows,
   time,
   written,
 } from "./ui.ts";
@@ -106,6 +107,13 @@ const checkTones = {
   pending: "pending",
   skipped: "pending",
 } as const;
+
+/**
+ * Its body while its detail loads: the description's card, then rows for
+ * its checks, threads and conversation.
+ */
+const bodyLoading = html`<gw-card loading lines="4"></gw-card>
+  ${skeletonRows(3)}`;
 
 /** A review's state in words, as the conversation shows it. */
 const reviewStates = new Map([
@@ -1924,9 +1932,7 @@ export class UpkeepAttentionItem extends LitElement {
   }
 
   #body(item: Domain.AttentionItem, detail: Domain.AttentionDetail | null) {
-    if (detail === null) {
-      return html`<gw-card loading lines="6"></gw-card>`;
-    }
+    if (detail === null) return bodyLoading;
 
     const parts: Array<TemplateResult | typeof nothing> = [
       detail.body === ""
@@ -1991,11 +1997,25 @@ export class UpkeepAttentionItem extends LitElement {
   override render() {
     const result = this.#attention.value;
 
+    // Its way back, its title and meta lines, then its body
     return AsyncResult.isSuccess(result)
       ? this.#render(result.value)
       : html`<gw-stack gap="l" aria-busy="true">
-          <gw-card loading lines="2"></gw-card>
-          <gw-card loading lines="8"></gw-card>
+          ${
+            this.embedded
+              ? nothing
+              : html`<div class="back">
+                  <a href=${attentionHref}>${icon(phArrowLeft)} Attention</a>
+                </div>`
+          }
+          <gw-stack gap="m" class="header">
+            <h1 class="title"><gw-skeleton-text></gw-skeleton-text></h1>
+            <div class="meta">
+              <gw-skeleton-text></gw-skeleton-text>
+              <gw-skeleton-text></gw-skeleton-text>
+            </div>
+          </gw-stack>
+          ${bodyLoading}
         </gw-stack>`;
   }
 }

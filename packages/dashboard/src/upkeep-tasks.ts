@@ -48,6 +48,7 @@ import {
   icon,
   repoLink,
   shared,
+  skeletonRows,
   time,
   view,
 } from "./ui.ts";
@@ -278,6 +279,12 @@ export class UpkeepTask extends LitElement {
         justify-content: space-between;
         gap: var(--gw-space-2);
         flex-wrap: wrap;
+      }
+
+      /* The state control's place while the task loads, as tall as it is */
+      .controls gw-skeleton {
+        width: min(100%, 24rem);
+        height: 2.5rem;
       }
 
       .times {
@@ -1140,8 +1147,27 @@ export class UpkeepTask extends LitElement {
     </gw-stack>`;
   }
 
+  /** The task while it loads: its header's shape, then rows for what's linked. */
+  #loading() {
+    return html`<gw-stack gap="l" aria-busy="true">
+      <div class="header">
+        <div class="title-row">
+          <h2><gw-skeleton-text></gw-skeleton-text></h2>
+        </div>
+        <p class="summary"><gw-skeleton-lines lines="2"></gw-skeleton-lines></p>
+        <div class="controls"><gw-skeleton></gw-skeleton></div>
+        <p class="times"><gw-skeleton-text></gw-skeleton-text></p>
+      </div>
+      ${skeletonRows(3)}
+    </gw-stack>`;
+  }
+
   override render() {
-    return view(this.#task.value, (item) => this.#render(item));
+    return view(
+      this.#task.value,
+      (item) => this.#render(item),
+      this.#loading(),
+    );
   }
 }
 

@@ -20,7 +20,7 @@ import {
   phTrash,
   phUser,
 } from "./icons.ts";
-import { icon, shared, time, view } from "./ui.ts";
+import { icon, shared, skeletonRows, time, view } from "./ui.ts";
 import {
   addNote,
   dayRange,
@@ -281,20 +281,25 @@ export class UpkeepNotes extends LitElement {
   }
 
   override render() {
-    return html`${view(this.#notes.value, (all) => {
-      const now = Date.now();
-      const scope = this.scope.toLowerCase();
+    return html`<gw-stack gap="s">
+        ${view(
+          this.#notes.value,
+          (all) => {
+            const now = Date.now();
+            const scope = this.scope.toLowerCase();
 
-      const mine = all.filter((note) => note.scope.toLowerCase() === scope);
+            const mine = all.filter(
+              (note) => note.scope.toLowerCase() === scope,
+            );
 
-      return html`<gw-stack gap="s">
-        ${
-          mine.length === 0
-            ? html`<p class="meta">${this.empty}</p>`
-            : html`<ul>
-                ${mine.map((note) => this.#note(note, now))}
-              </ul>`
-        }
+            return mine.length === 0
+              ? html`<p class="meta">${this.empty}</p>`
+              : html`<ul>
+                  ${mine.map((note) => this.#note(note, now))}
+                </ul>`;
+          },
+          skeletonRows(2),
+        )}
         <div class="actions">
           <gw-button
             size="xs"
@@ -305,9 +310,8 @@ export class UpkeepNotes extends LitElement {
             >Add a note</gw-button
           >
         </div>
-      </gw-stack>`;
-    })}
-    ${this.#popoverTemplate()}`;
+      </gw-stack>
+      ${this.#popoverTemplate()}`;
   }
 }
 

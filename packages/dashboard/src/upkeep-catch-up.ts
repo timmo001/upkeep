@@ -14,6 +14,7 @@ import { Domain } from "@upkeep/api";
 import type { MenuItem } from "@timmo001/groundwork-ui/gw-menu-button.ts";
 import { GwDatePicker } from "@timmo001/groundwork-ui/gw-date-picker.ts";
 import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
+import { Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing } from "lit";
 import { AtomController, registry } from "./AtomController.ts";
@@ -244,7 +245,11 @@ export class UpkeepCatchUp extends LitElement {
     return `Since you caught up on work ${mark(page.marks.work)}, personal ${mark(page.marks.personal)}`;
   }
 
-  #header(page: Domain.CatchUp) {
+  /**
+   * The header, its range and Refresh live before the page loads; its
+   * description and Caught up wait for it.
+   */
+  #header(page: Domain.CatchUp | undefined) {
     const contexts: ReadonlyArray<MenuItem> = [
       { value: "work", label: "Work only", icon: phBriefcase },
       { value: "personal", label: "Personal only", icon: phUser },
@@ -253,7 +258,7 @@ export class UpkeepCatchUp extends LitElement {
     return html`<gw-page-header
       heading="Catch up"
       level=${this.embedded ? "2" : nothing}
-      description=${this.#description(page)}
+      description=${page === undefined ? "Since you last caught up" : this.#description(page)}
     >
       <gw-segmented
         slot="actions"
@@ -291,7 +296,7 @@ export class UpkeepCatchUp extends LitElement {
           : nothing
       }
       ${
-        page.sorting
+        page?.sorting === true
           ? html`<gw-chip slot="actions" size="small"
               >Sorting new changes</gw-chip
             >`
@@ -310,8 +315,11 @@ export class UpkeepCatchUp extends LitElement {
           appearance="filled"
           variant="accent"
           icon=${phCheck}
-          @click=${() =>
-            registry.set(caughtUp, { contexts: "both", at: page.at })}
+          ?disabled=${page === undefined}
+          @click=${() => {
+            if (page !== undefined)
+              registry.set(caughtUp, { contexts: "both", at: page.at });
+          }}
           >Caught up</gw-button
         >
         <gw-menu-button
@@ -321,11 +329,15 @@ export class UpkeepCatchUp extends LitElement {
           labels="hide"
           label="Caught up on one"
           heading="Mark caught up"
+          ?disabled=${page === undefined}
           .items=${contexts}
           @select=${(event: Event) => {
             const value = chosen(event);
 
-            if (value === "work" || value === "personal")
+            if (
+              page !== undefined &&
+              (value === "work" || value === "personal")
+            )
               registry.set(caughtUp, { contexts: value, at: page.at });
           }}
         ></gw-menu-button>
@@ -499,27 +511,24 @@ export class UpkeepCatchUp extends LitElement {
   #render(page: Domain.CatchUp) {
     const nothingNew = page.now.length === 0 && page.sections.length === 0;
 
-    return html`<gw-stack gap="l">
-      ${this.#header(page)}
-      ${
-        page.unsorted
-          ? html`<gw-alert tone="neutral"
-              >Nothing is sorted into areas until the catch-up job first runs.
-              Refresh runs it now.</gw-alert
-            >`
-          : nothing
-      }
-      ${
-        nothingNew
-          ? html`${empty(phCheckCircle, "All caught up.")}
-              <p class="meta">
-                What still needs you is on
-                <a href=${attentionHref}>Attention</a>.
-              </p>`
-          : html`${this.#now(page)}
-            ${page.sections.map((section) => this.#section(section))}`
-      }
-    </gw-stack>`;
+    return html`${
+      page.unsorted
+        ? html`<gw-alert tone="neutral"
+            >Nothing is sorted into areas until the catch-up job first runs.
+            Refresh runs it now.</gw-alert
+          >`
+        : nothing
+    }
+    ${
+      nothingNew
+        ? html`${empty(phCheckCircle, "All caught up.")}
+            <p class="meta">
+              What still needs you is on
+              <a href=${attentionHref}>Attention</a>.
+            </p>`
+        : html`${this.#now(page)}
+          ${page.sections.map((section) => this.#section(section))}`
+    }`;
   }
 
   override render() {
@@ -536,7 +545,20 @@ export class UpkeepCatchUp extends LitElement {
     )
       return nothing;
 
-    return view(result, (page) => this.#render(page));
+    return html`<gw-stack gap="l">
+      ${this.#header(Option.getOrUndefined(AsyncResult.value(result)))}
+      ${view(
+        result,
+        (page) => this.#render(page),
+        // Its cards, as the changes and what needs doing show
+        html`<div class="groups" aria-busy="true">
+          ${Array.from(
+            { length: 3 },
+            () => html`<gw-card level="3" loading lines="1"></gw-card>`,
+          )}
+        </div>`,
+      )}
+    </gw-stack>`;
   }
 }
 

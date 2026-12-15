@@ -110,22 +110,40 @@ export class UpkeepSources extends LitElement {
     </li>`;
   }
 
-  override render() {
-    return html`${view(this.#states.value, (states) => {
-      const repos = grouped(states);
+  /** Sources while they load: each a name with its chip and a link's line. */
+  #loading() {
+    return html`<ul aria-busy="true" aria-label="Loading">
+      ${Array.from(
+        { length: 4 },
+        () =>
+          html`<li>
+            <p class="name">
+              <gw-skeleton-text></gw-skeleton-text>
+              <gw-chip size="xs" loading></gw-chip>
+            </p>
+            <p class="link"><gw-skeleton-text></gw-skeleton-text></p>
+          </li>`,
+      )}
+    </ul>`;
+  }
 
-      return html`<gw-stack gap="l">
-        <gw-page-header
-          heading="Sources"
-          description="The specs, design systems and docs each repository follows in its tooling.yml, as last checked"
-        ></gw-page-header>
-        ${
-          repos.size === 0
+  override render() {
+    return html`<gw-stack gap="l">
+      <gw-page-header
+        heading="Sources"
+        description="The specs, design systems and docs each repository follows in its tooling.yml, as last checked"
+      ></gw-page-header>
+      ${view(
+        this.#states.value,
+        (states) => {
+          const repos = grouped(states);
+
+          return repos.size === 0
             ? empty(
                 phBinoculars,
                 "No repository follows any sources yet. Add a sources: list to its tooling.yml.",
               )
-            : [...repos.entries()]
+            : html`${[...repos.entries()]
                 .toSorted(([a], [b]) => a.localeCompare(b))
                 .map(
                   ([repo, sources]) =>
@@ -140,16 +158,17 @@ export class UpkeepSources extends LitElement {
                         )}
                       </ul>
                     </gw-section>`,
-                )
-        }
-        <p class="muted">
-          Checked every six hours by the
-          <a href=${jobHref("sources")}>sources job</a>; each change is read
-          against the repository by a
-          <a href=${jobHref("source-review")}>source review</a>.
-        </p>
-      </gw-stack>`;
-    })}`;
+                )}`;
+        },
+        this.#loading(),
+      )}
+      <p class="muted">
+        Checked every six hours by the
+        <a href=${jobHref("sources")}>sources job</a>; each change is read
+        against the repository by a
+        <a href=${jobHref("source-review")}>source review</a>.
+      </p>
+    </gw-stack>`;
   }
 }
 

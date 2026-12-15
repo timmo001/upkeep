@@ -162,8 +162,11 @@ export class UpkeepOverview extends LitElement {
 
   readonly #workers = new AtomController(this, () => agents, always);
 
-  /** The jobs as a table, grouped by the lane each runs in. */
-  #table(list: ReadonlyArray<Domain.JobStatus>) {
+  /**
+   * The jobs as a table, grouped by the lane each runs in, or skeleton rows
+   * under its columns while `loading`.
+   */
+  #table(list: ReadonlyArray<Domain.JobStatus>, loading = false) {
     const byId = new Map(list.map((job) => [job.id, job]));
 
     // Every column but the job's name has a fixed width, so the columns keep
@@ -278,6 +281,8 @@ export class UpkeepOverview extends LitElement {
       ${fillWindow()}
       row-key="id"
       search="never"
+      ?more=${loading}
+      more-rows="6"
       .columns=${columns}
       .rows=${list.map((job) => ({
         id: job.id,
@@ -293,10 +298,11 @@ export class UpkeepOverview extends LitElement {
   /**
    * Each worker's agents, one row per role, grouped by worker, or one row for
    * a worker that only keeps its own machine current, or a row of the jobs
-   * it takes for a worker that takes only some.
+   * it takes for a worker that takes only some. While `loading`, skeleton
+   * rows stand in under its columns.
    */
-  #agents(list: ReadonlyArray<Domain.WorkerAgents>) {
-    if (list.length === 0)
+  #agents(list: ReadonlyArray<Domain.WorkerAgents>, loading = false) {
+    if (list.length === 0 && !loading)
       return html`<p class="muted">
         No worker has said which agents it has yet.
       </p>`;
@@ -374,6 +380,8 @@ export class UpkeepOverview extends LitElement {
       ${fillWindow()}
       row-key="id"
       search="never"
+      ?more=${loading}
+      more-rows="4"
       .columns=${columns}
       .rows=${rows}
     ></gw-table>`;
@@ -385,7 +393,11 @@ export class UpkeepOverview extends LitElement {
         heading="Jobs"
         description="What Upkeep runs, when, and how each last went"
       ></gw-page-header>
-      ${view(this.#jobs.value, (list) => this.#table(list))}
+      ${view(
+        this.#jobs.value,
+        (list) => this.#table(list),
+        this.#table([], true),
+      )}
       ${
         AsyncResult.isFailure(this.#jobs.value)
           ? null
@@ -394,7 +406,11 @@ export class UpkeepOverview extends LitElement {
                 heading="Agents"
                 storage-key="upkeep.jobs.section.agents"
               >
-                ${view(this.#workers.value, (list) => this.#agents(list))}
+                ${view(
+                  this.#workers.value,
+                  (list) => this.#agents(list),
+                  this.#agents([], true),
+                )}
               </gw-section>
               <gw-section
                 class="section"

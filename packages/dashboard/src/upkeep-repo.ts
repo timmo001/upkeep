@@ -22,7 +22,7 @@ import {
   phGithubLogo,
   phPencilSimple,
 } from "./icons.ts";
-import { shared, view } from "./ui.ts";
+import { shared, skeletonRows, view } from "./ui.ts";
 import { narrowActivityTo } from "./upkeep-activity.ts";
 import { wikiPageHref } from "./hrefs.ts";
 import {
@@ -178,6 +178,34 @@ export class UpkeepRepo extends LitElement {
         >`;
   }
 
+  /** The Activity button, to the Activity page narrowed to it. */
+  #activityButton(repo: string) {
+    return html`<gw-button
+      slot="actions"
+      appearance="outlined"
+      variant="neutral"
+      icon=${phClockCounterClockwise}
+      ><a href=${activityHref} @click=${() => narrowActivityTo(repo)}
+        >Activity</a
+      ></gw-button
+    >`;
+  }
+
+  #githubButton() {
+    return html`<gw-button
+      slot="actions"
+      appearance="outlined"
+      variant="neutral"
+      icon=${phGithubLogo}
+      ><a
+        href=${`https://github.com/${this.repo}`}
+        target="_blank"
+        rel="noopener"
+        >GitHub</a
+      ></gw-button
+    >`;
+  }
+
   #render(tracked: ReadonlyArray<Domain.TrackedRepo>) {
     const name = this.repo.toLowerCase();
     const found = tracked.find((repo) => repo.repo.toLowerCase() === name);
@@ -193,30 +221,8 @@ export class UpkeepRepo extends LitElement {
           }
         >
           ${found === undefined ? nothing : this.#renameButton(found)}
-          <gw-button
-            slot="actions"
-            appearance="outlined"
-            variant="neutral"
-            icon=${phClockCounterClockwise}
-            ><a
-              href=${activityHref}
-              @click=${() => narrowActivityTo(found?.repo ?? this.repo)}
-              >Activity</a
-            ></gw-button
-          >
-          ${this.#wikiButton()}
-          <gw-button
-            slot="actions"
-            appearance="outlined"
-            variant="neutral"
-            icon=${phGithubLogo}
-            ><a
-              href=${`https://github.com/${this.repo}`}
-              target="_blank"
-              rel="noopener"
-              >GitHub</a
-            ></gw-button
-          >
+          ${this.#activityButton(found?.repo ?? this.repo)}
+          ${this.#wikiButton()} ${this.#githubButton()}
         </gw-page-header>
 
         <gw-card heading="Jobs" description="What Upkeep runs on it">
@@ -248,8 +254,41 @@ export class UpkeepRepo extends LitElement {
     `;
   }
 
+  /**
+   * The page while the tracked list loads: its header from the name in the
+   * address, chips for its jobs and rows for its notes.
+   */
+  #loading() {
+    return html`<gw-stack gap="l">
+      <gw-page-header
+        heading=${titleOf(this.repo, new Map())}
+        description=${this.repo}
+      >
+        ${this.#activityButton(this.repo)} ${this.#githubButton()}
+      </gw-page-header>
+      <gw-card heading="Jobs" description="What Upkeep runs on it">
+        <gw-row gap="s" aria-busy="true">
+          ${Array.from(
+            { length: 3 },
+            () => html`<gw-chip size="small" loading></gw-chip>`,
+          )}
+        </gw-row>
+      </gw-card>
+      <gw-card
+        heading="Notes for agents"
+        description="What every agent working on it reads first"
+      >
+        ${skeletonRows(2)}
+      </gw-card>
+    </gw-stack>`;
+  }
+
   override render() {
-    return view(this.#repos.value, (tracked) => this.#render(tracked));
+    return view(
+      this.#repos.value,
+      (tracked) => this.#render(tracked),
+      this.#loading(),
+    );
   }
 }
 

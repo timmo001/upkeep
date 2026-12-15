@@ -61,6 +61,7 @@ import {
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-divider.ts";
+import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/gw-section.ts";
 import "@timmo001/groundwork-ui/define/gw-list.ts";
@@ -161,6 +162,11 @@ const changeTable = (
 const fact = (label: string, value: string | TemplateResult) =>
   html`<dt>${label}</dt>
     <dd>${value}</dd>`;
+
+/** A run's log while it loads, as its lines. */
+const logLoading = html`<div aria-busy="true" aria-label="Loading">
+  <gw-skeleton-lines lines="6"></gw-skeleton-lines>
+</div>`;
 
 const target = (heal: Domain.Heal) => Domain.targetName(heal.target);
 
@@ -720,22 +726,37 @@ export class UpkeepRun extends LitElement {
             : html`<upkeep-schedules run-id=${current.id}></upkeep-schedules>`
         }
         <gw-section heading="Log" storage-key="upkeep.run.section.log">
-          ${view(this.#log.value, (lines) =>
-            lines.length === 0
-              ? html`<p class="muted">
-                  ${going(current.state) ? "Nothing logged yet." : "No log."}
-                </p>`
-              : html`<gw-list
-                  class="log"
-                  label="Log"
-                  contained
-                  estimate="22"
-                  .items=${lines}
-                  .draw=${drawLine}
-                ></gw-list>`,
+          ${view(
+            this.#log.value,
+            (lines) =>
+              lines.length === 0
+                ? html`<p class="muted">
+                    ${going(current.state) ? "Nothing logged yet." : "No log."}
+                  </p>`
+                : html`<gw-list
+                    class="log"
+                    label="Log"
+                    contained
+                    estimate="22"
+                    .items=${lines}
+                    .draw=${drawLine}
+                  ></gw-list>`,
+            logLoading,
           )}
         </gw-section>
       `,
+      // Its heading, its facts and its log, with the run's own labels
+      html`<gw-skeleton-lines lines="1" aria-busy="true"></gw-skeleton-lines>
+        <gw-facts
+          loading
+          rows="6"
+          .items=${["State", "Trigger", "Queued", "Worker", "Took"].map(
+            (label) => ({ label, value: "" }),
+          )}
+        ></gw-facts>
+        <gw-section heading="Log" storage-key="upkeep.run.section.log">
+          ${logLoading}
+        </gw-section>`,
     );
   }
 }

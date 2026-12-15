@@ -833,16 +833,15 @@ const withChatMessages = (
 });
 
 /**
- * One session's chat view, keyed by session ID (empty string = default
- * coordinator session), kept up incrementally:
- * - Switching sessions serves the cached view at once and refreshes in the background.
+ * One session's chat view as read from the server, keyed by session ID
+ * (empty string = default coordinator session), kept up incrementally:
  * - Text, reasoning and tool deltas are batched per animation frame.
  * - Ending a part or finishing a turn promotes streamed parts into the
  *   transcript locally with zero `chat.get` reload.
  * - Full reloads run only on initial load, reconnect or explicit mutations,
  *   coalesced and merged to preserve object identity for unchanged turns.
  */
-export const chat = Atom.family((sessionId: string) =>
+const chatLoaded = Atom.family((sessionId: string) =>
   UpkeepApi.runtime.atom(
     Stream.unwrap(
       UpkeepApi.use((client) =>
@@ -902,9 +901,6 @@ export const chat = Atom.family((sessionId: string) =>
                 saveChatCache(sessionId, next);
                 Queue.offerUnsafe(queue, next);
               };
-
-              // Show cached session immediately on switch before background refresh finishes
-              if (cached !== null) emit(cached);
 
               const initial = yield* load(cached);
 
@@ -1259,6 +1255,23 @@ export const chat = Atom.family((sessionId: string) =>
       Stream.repeat(Schedule.forever),
     ),
   ),
+);
+
+/**
+ * One session's chat view. A session already opened in this tab shows from
+ * the client cache straight away, waiting, while its first read and events
+ * connection catch up in the background, so switching back to it never shows
+ * a skeleton.
+ */
+export const chat = Atom.family((sessionId: string) =>
+  Atom.readable((get) => {
+    const result = get(chatLoaded(sessionId));
+    const cached = chatCache.get(sessionId);
+
+    return AsyncResult.isInitial(result) && cached !== undefined
+      ? AsyncResult.success(cached, { waiting: true })
+      : result;
+  }),
 );
 
 /** Memoised transcript slice: only changes when messages or availability change, never on a streamed token. */

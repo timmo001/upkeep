@@ -51,6 +51,7 @@ import {
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-facts.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-page-header.ts";
 import "@timmo001/groundwork-ui/define/gw-section.ts";
@@ -70,6 +71,54 @@ const isImpact = (value: string): value is Domain.Impact | "auto" =>
 const fact = (label: string, value: string | TemplateResult) =>
   html`<dt>${label}</dt>
     <dd>${value}</dd>`;
+
+/** The list's description before it says how many need a release. */
+const listDescription =
+  "What changed since each repository's last stable release";
+
+/** Back to every repository's comparison, from one's own page. */
+const back = html`<a href=${releasesHref}
+  ><gw-button
+    size="small"
+    appearance="plain"
+    variant="neutral"
+    icon=${phArrowLeft}
+    >Every repository</gw-button
+  ></a
+>`;
+
+/** A comparison's changes and commits while the page loads. */
+const detailTables = html`<gw-section
+    heading="Changes worth a release"
+    storage-key="upkeep.releases.section.changes"
+  >
+    <gw-table
+      label="Changes"
+      contained
+      more
+      more-rows="3"
+      .columns=${[
+        { id: "detail", header: "Change" },
+        { id: "impact", header: "Impact" },
+        { id: "reason", header: "Why", wide: true },
+      ]}
+      .rows=${[]}
+    ></gw-table>
+  </gw-section>
+  <gw-section heading="Commits" storage-key="upkeep.releases.section.commits">
+    <gw-table
+      label="Commits"
+      contained
+      more
+      more-rows="4"
+      .columns=${[
+        { id: "sha", header: "Commit" },
+        { id: "subject", header: "Subject", wide: true },
+        { id: "date", header: "When" },
+      ]}
+      .rows=${[]}
+    ></gw-table>
+  </gw-section>`;
 
 const short = (sha: string) => html`<code>${sha.slice(0, 7)}</code>`;
 
@@ -203,7 +252,11 @@ export class UpkeepReleases extends LitElement {
     ></gw-menu-button>`;
   }
 
-  #table(entries: ReadonlyArray<Domain.ReleaseEntry>, label: string) {
+  #table(
+    entries: ReadonlyArray<Domain.ReleaseEntry>,
+    label: string,
+    loading = false,
+  ) {
     const byRepo = new Map(entries.map((entry) => [entry.repo, entry]));
 
     const draw =
@@ -272,6 +325,8 @@ export class UpkeepReleases extends LitElement {
       sort="suggestion"
       descending
       search-label=${`Search ${label.toLowerCase()}`}
+      ?more=${loading}
+      more-rows="6"
       .columns=${columns}
       .rows=${entries.map((entry) => ({
         id: entry.repo,
@@ -285,6 +340,21 @@ export class UpkeepReleases extends LitElement {
         checked: entry.attemptedAt,
       }))}
     ></gw-table>`;
+  }
+
+  /** The list's header, with Compare all again, which doesn't wait for it. */
+  #listHeader(description: string) {
+    return html`<gw-page-header heading="Releases" description=${description}>
+      <gw-button
+        slot="actions"
+        size="small"
+        appearance="outlined"
+        variant="neutral"
+        icon=${phArrowClockwise}
+        @click=${() => registry.set(runJob, Catalogue.unreleased.id)}
+        >Compare all again</gw-button
+      >
+    </gw-page-header>`;
   }
 
   #list(page: Domain.ReleasesPage) {
@@ -301,24 +371,11 @@ export class UpkeepReleases extends LitElement {
     );
 
     return html`<gw-stack gap="l">
-      <gw-page-header
-        heading="Releases"
-        description=${
-          page.repos.length === 0
-            ? "What changed since each repository's last stable release"
-            : `${needs === 0 ? "No repository has" : `${plural(needs, "repository", "repositories")} ${needs === 1 ? "has" : "have"}`} changes worth a release`
-        }
-      >
-        <gw-button
-          slot="actions"
-          size="small"
-          appearance="outlined"
-          variant="neutral"
-          icon=${phArrowClockwise}
-          @click=${() => registry.set(runJob, Catalogue.unreleased.id)}
-          >Compare all again</gw-button
-        >
-      </gw-page-header>
+      ${this.#listHeader(
+        page.repos.length === 0
+          ? listDescription
+          : `${needs === 0 ? "No repository has" : `${plural(needs, "repository", "repositories")} ${needs === 1 ? "has" : "have"}`} changes worth a release`,
+      )}
       ${
         page.repos.length === 0
           ? empty(
@@ -594,16 +651,6 @@ export class UpkeepReleases extends LitElement {
       (each) => each.repo.toLowerCase() === repo.toLowerCase(),
     );
 
-    const back = html`<a href=${releasesHref}
-      ><gw-button
-        size="small"
-        appearance="plain"
-        variant="neutral"
-        icon=${phArrowLeft}
-        >Every repository</gw-button
-      ></a
-    >`;
-
     if (entry === undefined)
       return html`<gw-stack gap="l">
         ${back}
@@ -740,11 +787,44 @@ export class UpkeepReleases extends LitElement {
     </gw-stack>`;
   }
 
+  /**
+   * The page while it loads: the list's header and its table's skeleton
+   * rows, or a repository's facts, changes and commits.
+   */
+  #loading() {
+    return this.repo === undefined
+      ? html`<gw-stack gap="l">
+          ${this.#listHeader(listDescription)}
+          ${this.#table([], "Repositories", true)}
+        </gw-stack>`
+      : html`<gw-stack gap="l">
+          ${back}
+          <gw-skeleton-lines lines="2" aria-busy="true"></gw-skeleton-lines>
+          <gw-facts
+            loading
+            rows="7"
+            .items=${[
+              "Repository",
+              "Release",
+              "Compared",
+              "Suggests",
+              "Next version",
+              "Numbered by",
+              "Checked",
+            ].map((label) => ({ label, value: "" }))}
+          ></gw-facts>
+          ${detailTables}
+        </gw-stack>`;
+  }
+
   override render() {
-    return view(this.#page.value, (page) =>
-      this.repo === undefined
-        ? this.#list(page)
-        : this.#detail(page, this.repo),
+    return view(
+      this.#page.value,
+      (page) =>
+        this.repo === undefined
+          ? this.#list(page)
+          : this.#detail(page, this.repo),
+      this.#loading(),
     );
   }
 }

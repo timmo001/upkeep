@@ -221,32 +221,15 @@ export class UpkeepApp extends LitElement {
       <main class=${isOnePage ? "one-page" : ""}>
         ${
           isOnePage
-            ? Route.$match(current, {
-                Chat: () => html`<upkeep-chat></upkeep-chat>`,
-                Capture: () => html`<upkeep-chat></upkeep-chat>`,
-                Task: ({ id }) =>
-                  html`<upkeep-chat .taskId=${id}></upkeep-chat>`,
-                Thread: ({ id }) =>
-                  html`<upkeep-chat .threadId=${id}></upkeep-chat>`,
-                Activity: () => nothing,
-                Attention: () => nothing,
-                AttentionItem: () => nothing,
-                Shepherd: () => nothing,
-                ShepherdPr: () => nothing,
-                Skills: () => nothing,
-                Releases: () => nothing,
-                Sources: () => nothing,
-                Proposals: () => nothing,
-                Wiki: () => nothing,
-                WikiPage: () => nothing,
-                Release: () => nothing,
-                Repos: () => nothing,
-                Repo: () => nothing,
-                Jobs: () => nothing,
-                Job: () => nothing,
-                Runs: () => nothing,
-                Run: () => nothing,
-              })
+            ? // One template for every route of the one-page app, so moving
+              // between the chat, a task, a thread and Capture keeps the same
+              // element and only the sheet that changes redraws
+              html`<upkeep-chat
+                .taskId=${Predicate.isTagged(current, "Task") ? current.id : ""}
+                .threadId=${
+                  Predicate.isTagged(current, "Thread") ? current.id : ""
+                }
+              ></upkeep-chat>`
             : html`<gw-page size="wide">
                 ${Route.$match(current, {
                   Chat: () => nothing,

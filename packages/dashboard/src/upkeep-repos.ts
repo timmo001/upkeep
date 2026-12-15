@@ -3,6 +3,8 @@
  * the jobs it's opted into. Each card opens the repository's own page.
  */
 import type { Domain } from "@upkeep/api";
+import { Option } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement } from "lit";
 import { always, AtomController } from "./AtomController.ts";
 import { plural, titlesOf } from "./entries.ts";
@@ -50,51 +52,65 @@ export class UpkeepRepos extends LitElement {
       })
       .toSorted((a, b) => a.title.localeCompare(b.title));
 
-    return html`
-      <gw-stack gap="l">
-        <gw-page-header
-          heading="Repositories"
-          description=${`${plural(tracked.length, "repository", "repositories")} Upkeep looks after`}
-        ></gw-page-header>
-        <gw-input
-          label="Search repositories"
-          label-hidden
-          placeholder="Search repositories"
-          icon=${phMagnifyingGlass}
-          .value=${this.#search}
-          @input=${(event: Event) => {
-            const target = event.currentTarget;
-
-            this.#search = target instanceof GwInput ? target.value : "";
-            this.requestUpdate();
-          }}
-        ></gw-input>
-        ${
-          shown.length === 0
-            ? empty(phMagnifyingGlass, "No repository matches.")
-            : html`<gw-grid>
-                ${shown.map(
-                  ({ repo, title }) =>
-                    html`<gw-card
-                      heading=${title}
-                      description=${repo.repo}
-                      href=${repoHref(repo.repo)}
-                    >
-                      <gw-row gap="s">
-                        <gw-chip size="xs"
-                          >${plural(repo.jobs.length, "job")}</gw-chip
-                        >
-                      </gw-row>
-                    </gw-card>`,
-                )}
-              </gw-grid>`
-        }
-      </gw-stack>
-    `;
+    return shown.length === 0
+      ? empty(phMagnifyingGlass, "No repository matches.")
+      : html`<gw-grid>
+          ${shown.map(
+            ({ repo, title }) =>
+              html`<gw-card
+                heading=${title}
+                description=${repo.repo}
+                href=${repoHref(repo.repo)}
+              >
+                <gw-row gap="s">
+                  <gw-chip size="xs"
+                    >${plural(repo.jobs.length, "job")}</gw-chip
+                  >
+                </gw-row>
+              </gw-card>`,
+          )}
+        </gw-grid>`;
   }
 
   override render() {
-    return view(this.#repos.value, (tracked) => this.#render(tracked));
+    const result = this.#repos.value;
+
+    // The count waits for the list; the rest of the header doesn't
+    const description = Option.match(AsyncResult.value(result), {
+      onNone: () => "Repositories Upkeep looks after",
+      onSome: (tracked) =>
+        `${plural(tracked.length, "repository", "repositories")} Upkeep looks after`,
+    });
+
+    return html`<gw-stack gap="l">
+      <gw-page-header
+        heading="Repositories"
+        description=${description}
+      ></gw-page-header>
+      <gw-input
+        label="Search repositories"
+        label-hidden
+        placeholder="Search repositories"
+        icon=${phMagnifyingGlass}
+        .value=${this.#search}
+        @input=${(event: Event) => {
+          const target = event.currentTarget;
+
+          this.#search = target instanceof GwInput ? target.value : "";
+          this.requestUpdate();
+        }}
+      ></gw-input>
+      ${view(
+        result,
+        (tracked) => this.#render(tracked),
+        html`<gw-grid aria-busy="true">
+          ${Array.from(
+            { length: 6 },
+            () => html`<gw-card loading lines="1"></gw-card>`,
+          )}
+        </gw-grid>`,
+      )}
+    </gw-stack>`;
   }
 }
 

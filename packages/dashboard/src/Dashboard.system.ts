@@ -25,6 +25,11 @@
  * - The app bar showing no version text, and its version button opening a
  *   drawer with the running version and Upkeep's commits, the running one
  *   marked and a newer one not live yet.
+ * - Loading in parts: the first load draws the frame (chat bar, transcript,
+ *   composer, rail) at once with skeletons shaped like the transcript and the
+ *   rail's tasks until each answers, never one generic card; switching
+ *   sessions keeps the same chat and rail drawn and shows only the transcript
+ *   skeleton, and none for a session already read in this tab.
  */
 import {
   assert,
@@ -136,6 +141,14 @@ const SnapSchema = Schema.Struct({
   commitRows: Schema.Array(
     Schema.Struct({ sha: Schema.String, place: Schema.String }),
   ),
+  chatPresent: Schema.Boolean,
+  chatBarVisible: Schema.Boolean,
+  railVisible: Schema.Boolean,
+  transcriptSkeleton: Schema.Boolean,
+  railTaskSkeleton: Schema.Boolean,
+  genericSkeletons: Schema.Number,
+  chatsSeen: Schema.Number,
+  railsSeen: Schema.Number,
 });
 
 type Snap = typeof SnapSchema.Type;
@@ -168,6 +181,18 @@ interface Ref {
   readonly captureOpens: number;
   /** The version button opened its drawer, and nothing has closed it. */
   readonly versionOpened: boolean;
+  /** The viewport has changed size, which draws the rail afresh in its new place. */
+  readonly resized: boolean;
+  /** Another page has been opened, so coming back draws a new chat and rail. */
+  readonly leftChat: boolean;
+  /** Replies sent to `GET /api/tasks`; the rail shows task skeletons before any. */
+  readonly tasksReplies: number;
+  /** Sessions whose chat this tab has read, so switching back shows them at once. */
+  readonly openedSessions: ReadonlyArray<string>;
+  /** Whether the person has switched sessions yet. */
+  readonly switched: boolean;
+  /** Whether `GET /api/shepherd` has answered, so its rail count is known. */
+  readonly shepherdAnswered: boolean;
 }
 
 const emptyContext: Api.SessionContext = {
@@ -1093,6 +1118,38 @@ const ui = browser<void, UiAction, Snap>({
 
       const versionSheetOpen = isOpen(versionSheet);
 
+      // Counts each distinct element ever drawn, by marking the ones seen, so
+      // a redraw that recreates the chat or the rail shows as a second one
+      const seen = (element: Element | null, key: string): number => {
+        const root = document.documentElement;
+        const count = Number(root.dataset[key] ?? "0");
+
+        if (!(element instanceof HTMLElement)) return count;
+
+        if (element.dataset["tearSeen"] === undefined) {
+          element.dataset["tearSeen"] = "1";
+          root.dataset[key] = String(count + 1);
+
+          return count + 1;
+        }
+
+        return count;
+      };
+
+      const chat = deepQuery("upkeep-chat");
+      const railElement = deepQuery("aside.rail-column upkeep-rail");
+      const conversation = deepQuery("section.conversation");
+
+      // A whole-part card skeleton in the chat or the rail would be the old
+      // generic loading state
+      const genericSkeletons = [conversation, rail].reduce(
+        (sum, region) =>
+          region === null
+            ? sum
+            : sum + deepQueryAll(region, "gw-card[loading]").length,
+        0,
+      );
+
       return {
         brandText: (deepQuery("a.brand")?.textContent ?? "")
           .replaceAll(/\s+/g, " ")
@@ -1135,6 +1192,16 @@ const ui = browser<void, UiAction, Snap>({
         menuItems,
         detailsSheetOpen: isOpen(detailsSheet),
         detailsSheetHeading: detailsSheet?.getAttribute("heading") ?? null,
+        chatPresent: chat !== null,
+        chatBarVisible: deepQuery("header.chat-bar") !== null,
+        railVisible: railElement !== null,
+        transcriptSkeleton: deepQuery(".transcript-skeleton") !== null,
+        railTaskSkeleton:
+          rail !== null &&
+          deepQuery('ul.task-list[aria-busy="true"]', rail) !== null,
+        genericSkeletons,
+        chatsSeen: seen(chat, "tearChatsSeen"),
+        railsSeen: seen(railElement, "tearRailsSeen"),
         statusRows,
         captureSheetOpen: isOpen(deepQuery("gw-sheet.capture")),
         captureHeaderButton:
@@ -1196,6 +1263,12 @@ export default test<Action, Ref, { ui: typeof ui }>({
     captureRequests: 0,
     captureOpens: 0,
     versionOpened: false,
+    resized: false,
+    leftChat: false,
+    tasksReplies: 0,
+    openedSessions: [],
+    switched: false,
+    shepherdAnswered: false,
   }),
   choices(w): Choice<Action>[] {
     const snap = decodeSnap(w.snapshots.ui);
@@ -1406,6 +1479,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
       if (remountsChat) {
         w.state = {
           ...w.state,
+          leftChat: true,
           streamStep: 0,
           streamPromoted: false,
           chatGetCountAtStreamStart: null,
@@ -1436,6 +1510,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
       if (uiAction.kind === "openWorkerFromTask") {
         w.state = {
           ...w.state,
+          switched: true,
           activeSession: "ses_worker",
           streamStep: 0,
           streamPromoted: false,
@@ -1444,6 +1519,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
       } else if (uiAction.kind === "pickSession") {
         w.state = {
           ...w.state,
+          switched: true,
           activeSession: uiAction.session,
           streamStep: 0,
           streamPromoted: false,
@@ -1452,7 +1528,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
       } else if (uiAction.kind === "pickInboxChoice") {
         w.state = { ...w.state, pickedInboxChoice: uiAction.label };
       } else if (uiAction.kind === "resize") {
-        w.state = { ...w.state, narrow: uiAction.narrow };
+        w.state = { ...w.state, narrow: uiAction.narrow, resized: true };
       } else if (
         uiAction.kind === "openAllDetails" ||
         uiAction.kind === "pickMenuDetails"
@@ -1509,7 +1585,23 @@ export default test<Action, Ref, { ui: typeof ui }>({
     } else if (pathname === "/api/tasks/capture" && call?.method === "POST") {
       w.state = { ...w.state, captureRequests: w.state.captureRequests + 1 };
     } else if (pathname === "/api/chat" && call?.method === "GET") {
-      w.state = { ...w.state, chatGetCount: w.state.chatGetCount + 1 };
+      // The default chat answers as the coordinator's session
+      const session =
+        new URL(call.path, "http://api.tear.localhost").searchParams.get(
+          "session",
+        ) ?? "ses_coord";
+
+      w.state = {
+        ...w.state,
+        chatGetCount: w.state.chatGetCount + 1,
+        openedSessions: w.state.openedSessions.includes(session)
+          ? w.state.openedSessions
+          : [...w.state.openedSessions, session],
+      };
+    } else if (pathname === "/api/tasks") {
+      w.state = { ...w.state, tasksReplies: w.state.tasksReplies + 1 };
+    } else if (pathname === "/api/shepherd") {
+      w.state = { ...w.state, shepherdAnswered: true };
     } else if (pathname === "/api/chat/events" && wasStarted) {
       const nextStep = w.state.streamStep + 1;
 
@@ -1578,6 +1670,67 @@ export default test<Action, Ref, { ui: typeof ui }>({
         expectedPlaces.get(row.sha) ?? "unknown commit",
       );
 
+    // Loading: the real frame draws at once, with a skeleton shaped like each
+    // part only where that part's data hasn't arrived, never one whole card
+    expect(snap.genericSkeletons, "no-generic-card-skeleton").toEqual(0);
+
+    // A narrow window keeps the rail in its drawer, so its checks hold while
+    // it's wide
+    if (snap.chatPresent) {
+      expect(
+        {
+          chatBar: snap.chatBarVisible,
+          composer: snap.composerVisible,
+          rail: snap.railVisible,
+        },
+        "frame-drawn-while-loading",
+      ).toEqual({ chatBar: true, composer: true, rail: !w.state.narrow });
+
+      if (w.state.chatGetCount === 0) {
+        expect(
+          snap.transcriptSkeleton,
+          "transcript-skeleton-until-first-read",
+        ).toEqual(true);
+      }
+
+      if (w.state.tasksReplies === 0 && !w.state.narrow) {
+        expect(snap.railTaskSkeleton, "rail-task-skeleton-until-read").toEqual(
+          true,
+        );
+      }
+    }
+
+    // Switching sessions keeps the same chat and rail drawn, rather than
+    // redrawing the page, and only the transcript shows a skeleton. Coming
+    // back from another page draws them afresh, so this holds until then
+    if (!w.state.leftChat) {
+      expect(snap.chatsSeen <= 1, "chat-never-redrawn-whole").toEqual(true);
+    }
+
+    // Moving between a wide and a narrow window draws the rail in its new
+    // place, so this holds until the first resize
+    if (!w.state.resized && !w.state.leftChat) {
+      expect(snap.railsSeen <= 1, "rail-never-redrawn-whole").toEqual(true);
+    }
+
+    if (snap.transcriptSkeleton) {
+      // A session already read in this tab shows from the cache at once
+      expect(
+        w.state.openedSessions.includes(w.state.activeSession),
+        "no-skeleton-for-an-opened-session",
+      ).toEqual(false);
+
+      if (w.state.switched && !w.state.narrow) {
+        expect(
+          {
+            railTaskSkeleton: snap.railTaskSkeleton,
+            tasks: snap.taskLinkVisible,
+          },
+          "only-the-transcript-loads-on-switch",
+        ).toEqual({ railTaskSkeleton: false, tasks: true });
+      }
+    }
+
     if (snap.metaGap !== null) {
       expect(snap.metaGap >= 6, "context-badge-clear-of-model-label").toEqual(
         true,
@@ -1595,10 +1748,11 @@ export default test<Action, Ref, { ui: typeof ui }>({
         snap.statusRows.map((row) => row.label),
         "rail-status-shows-every-row",
       ).toEqual(statusRowLabels);
+      // Until Shepherd's own read answers, its count is a chip skeleton
       expect(
         snap.statusRows.find((row) => row.label === "Shepherd")?.text,
         "rail-status-shepherd-at-zero",
-      ).toEqual("Shepherd 0");
+      ).toEqual(w.state.shepherdAnswered ? "Shepherd 0" : "Shepherd");
     }
 
     // 0b. Session details live in one place: docked in the wide rail for the

@@ -327,6 +327,32 @@ const starterPrompts: ReadonlyArray<{
   },
 ];
 
+const noPairings: ReadonlyArray<Api.InboxPairing> = [];
+
+/**
+ * The transcript while a session's chat is on its way: questions as bubbles
+ * at the end and answers as paragraphs across the column, spaced as the real
+ * turns are, so nothing moves when they land.
+ */
+const transcriptSkeleton = html`<div
+  class="column messages transcript-skeleton"
+  aria-busy="true"
+  aria-label="Loading the conversation"
+>
+  <div class="message user">
+    <gw-skeleton class="bubble-skeleton"></gw-skeleton>
+  </div>
+  <div class="message assistant">
+    <gw-skeleton-lines lines="4"></gw-skeleton-lines>
+  </div>
+  <div class="message user">
+    <gw-skeleton class="bubble-skeleton short"></gw-skeleton>
+  </div>
+  <div class="message assistant">
+    <gw-skeleton-lines lines="3"></gw-skeleton-lines>
+  </div>
+</div>`;
+
 const formatBytes = (bytes: number) => {
   if (bytes < 1024) return `${bytes} B`;
 
@@ -1546,6 +1572,18 @@ export class UpkeepChat extends LitElement {
         opacity: 0.65;
       }
 
+      /* transcriptSkeleton: a question's bubble, sized like a short one */
+      .bubble-skeleton {
+        inline-size: 18rem;
+        max-inline-size: 100%;
+        block-size: 2.5rem;
+        --gw-skeleton-radius: var(--gw-radius-panel);
+      }
+
+      .bubble-skeleton.short {
+        inline-size: 11rem;
+      }
+
       .bubble {
         padding: var(--gw-space-2) var(--gw-space-3);
         background: var(--gw-color-fill-neutral-resting);
@@ -2282,7 +2320,7 @@ export class UpkeepChat extends LitElement {
 
   readonly #tasksProvider = new ContextProvider(this, {
     context: tasksContext,
-    initialValue: emptyTasks,
+    initialValue: null,
   });
 
   readonly #taskSessionsProvider = new ContextProvider(this, {
@@ -2297,7 +2335,7 @@ export class UpkeepChat extends LitElement {
 
   readonly #pairingsProvider = new ContextProvider(this, {
     context: inboxPairingsContext,
-    initialValue: [],
+    initialValue: null,
   });
 
   readonly #reposProvider = new ContextProvider(this, {
@@ -2583,7 +2621,16 @@ export class UpkeepChat extends LitElement {
       ? this.#allTasks.value.value
       : emptyTasks.all;
 
-    if (open !== this.#prevOpenTasks || all !== this.#prevAllTasks) {
+    // Stays null, so the rail shows its task skeleton, until both lists first
+    // answer
+    const tasksAnswered =
+      !AsyncResult.isInitial(this.#openTasks.value) &&
+      !AsyncResult.isInitial(this.#allTasks.value);
+
+    if (
+      tasksAnswered &&
+      (open !== this.#prevOpenTasks || all !== this.#prevAllTasks)
+    ) {
       this.#prevOpenTasks = open;
       this.#prevAllTasks = all;
       this.#tasksProvider.setValue({ open, all });
@@ -2609,9 +2656,12 @@ export class UpkeepChat extends LitElement {
       this.#workersProvider.setValue(workersList);
     }
 
+    // A failed first read shows no Inbox rather than a skeleton that never ends
     const pairingsList = AsyncResult.isSuccess(this.#pairings.value)
       ? this.#pairings.value.value
-      : undefined;
+      : AsyncResult.isFailure(this.#pairings.value)
+        ? noPairings
+        : undefined;
 
     if (pairingsList !== undefined && pairingsList !== this.#prevPairings) {
       this.#prevPairings = pairingsList;
@@ -2627,15 +2677,9 @@ export class UpkeepChat extends LitElement {
       this.#reposProvider.setValue(reposList);
     }
 
-    const hasPairing = this.#pairingsProvider.value.some(
-      (each) => each.state !== "revoked",
-    );
-
-    const inbox = inboxFor(
-      this.#workersProvider.value,
-      null,
-      this.#pairingsProvider.value,
-    );
+    const pairings = this.#pairingsProvider.value ?? [];
+    const hasPairing = pairings.some((each) => each.state !== "revoked");
+    const inbox = inboxFor(this.#workersProvider.value, null, pairings);
 
     const taskIdsKey = all.map((item) => item.id).join(",");
     const nextLinkerKey = `${hasPairing ? "1" : "0"}|${inbox ?? ""}|${taskIdsKey}`;
@@ -3252,13 +3296,23 @@ export class UpkeepChat extends LitElement {
     this.#syncLiveSubscription();
     this.#syncContexts();
 
-    if (changed.has("taskId") && this.taskId !== "") {
-      this.#openTask = this.taskId;
-      void this.updateComplete.then(() => this.#taskSheet?.show());
+    // The app keeps this one element across the one-page routes, so leaving
+    // a task or thread route (Back, a link) closes its sheet here
+    if (changed.has("taskId")) {
+      if (this.taskId !== "") {
+        this.#openTask = this.taskId;
+        void this.updateComplete.then(() => this.#taskSheet?.show());
+      } else if (changed.get("taskId")) {
+        this.#taskSheet?.close();
+      }
     }
 
-    if (changed.has("threadId") && this.threadId !== "") {
-      this.#openThreadSheet({ threadId: this.threadId });
+    if (changed.has("threadId")) {
+      if (this.threadId !== "") {
+        this.#openThreadSheet({ threadId: this.threadId });
+      } else if (changed.get("threadId")) {
+        this.#threadSheet?.close();
+      }
     }
 
     if (this.#issuesSheetReq.value) {
@@ -4524,12 +4578,34 @@ export class UpkeepChat extends LitElement {
     </gw-popover>`;
   }
 
-  #render(transcript: {
-    readonly messages: ReadonlyArray<Api.ChatMessage>;
-    readonly unavailable: string | null;
-  }) {
+  /**
+   * What the header shows for a session whose chat hasn't arrived yet: its
+   * entry in the session list when the list has it, so the title stays put
+   * while only the transcript loads.
+   */
+  #listedSession() {
+    if (this.#sessionId === "") return undefined;
+
+    const listed = this.#filteredSessions.value;
+
+    return AsyncResult.isSuccess(listed)
+      ? listed.value.find((each) => each.id === this.#sessionId)
+      : undefined;
+  }
+
+  override render() {
+    // The frame always draws; only the parts whose data is still on its way
+    // show a skeleton shaped like them
+    const transcript = this.#transcript.value;
+
+    const loading = AsyncResult.isInitial(transcript);
+
     const session = this.#meta.value.session;
     const sessionInRail = this.#sessionInRail;
+
+    const listed =
+      loading && session === null ? this.#listedSession() : undefined;
+
     const sendFailed = this.#sending.value;
     const drawerCount = this.#drawerBadgeCount();
 
@@ -4564,16 +4640,24 @@ export class UpkeepChat extends LitElement {
                     () => this.#sessionsList,
                   )}
               >
-                <span class="session-switcher-title"
-                  >${session === null ? "Coordinator" : session.title}</span
-                >
                 ${
-                  session?.project != null
+                  loading && session === null && listed === undefined
+                    ? html`<gw-skeleton-text
+                        class="session-switcher-title"
+                      ></gw-skeleton-text>`
+                    : html`<span class="session-switcher-title"
+                        >${
+                          session?.title ?? listed?.title ?? "Coordinator"
+                        }</span
+                      >`
+                }
+                ${
+                  (session ?? listed)?.project != null
                     ? html`<gw-chip
                         class="session-project-chip"
                         size="xs"
                         tone="neutral"
-                        >${session.project}</gw-chip
+                        >${(session ?? listed)?.project}</gw-chip
                       >`
                     : nothing
                 }
@@ -4587,7 +4671,18 @@ export class UpkeepChat extends LitElement {
                 ${icon(phCaretDown)}
               </button>
               ${(() => {
-                if (session === null) return nothing;
+                // The context chip's shape holds its place while the
+                // session's details are on their way
+                if (session === null)
+                  return loading
+                    ? html`<span class="session-meta-trigger" aria-busy="true"
+                        ><gw-chip
+                          class="session-context-chip"
+                          size="xs"
+                          loading
+                        ></gw-chip
+                      ></span>`
+                    : nothing;
 
                 const pct = formatContextPercent(session.context);
 
@@ -4681,7 +4776,18 @@ export class UpkeepChat extends LitElement {
               >
               ${
                 session === null
-                  ? nothing
+                  ? loading
+                    ? html`<gw-button
+                        size="small"
+                        appearance="plain"
+                        variant="neutral"
+                        labels="hide"
+                        label="Session actions"
+                        icon=${phDotsThreeVertical}
+                        disabled
+                        >Session actions</gw-button
+                      >`
+                    : nothing
                   : html`<gw-menu-button
                       size="small"
                       appearance="plain"
@@ -4753,19 +4859,24 @@ export class UpkeepChat extends LitElement {
           </header>
 
           ${
-            transcript.unavailable === null
-              ? nothing
-              : html`<div class="unavailable-wrap">
+            AsyncResult.isSuccess(transcript) &&
+            transcript.value.unavailable !== null
+              ? html`<div class="unavailable-wrap">
                   <gw-alert tone="warning"
-                    >${transcript.unavailable}. The chat comes back by itself
-                    once it's running.</gw-alert
+                    >${transcript.value.unavailable}. The chat comes back by
+                    itself once it's running.</gw-alert
                   >
                 </div>`
+              : nothing
           }
 
           <div class="log-frame">
             <div class="log" ${ref(this.#bindLog)} @scroll=${this.#onScroll}>
-              ${this.#renderMessages(transcript.messages)}
+              ${view(
+                transcript,
+                ({ messages }) => this.#renderMessages(messages),
+                transcriptSkeleton,
+              )}
             </div>
           </div>
 
@@ -4786,7 +4897,7 @@ export class UpkeepChat extends LitElement {
               }
               ${
                 AsyncResult.isFailure(sendFailed)
-                  ? view(sendFailed, () => html``)
+                  ? view(sendFailed, () => html``, html``)
                   : nothing
               }
               <upkeep-chat-status></upkeep-chat-status>
@@ -5024,12 +5135,6 @@ export class UpkeepChat extends LitElement {
               />`
         }
       </gw-dialog>`;
-  }
-
-  override render() {
-    return view(this.#transcript.value, (transcript) =>
-      this.#render(transcript),
-    );
   }
 }
 

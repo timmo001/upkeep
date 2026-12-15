@@ -14,7 +14,7 @@ import {
   phPencilSimple,
   phXCircle,
 } from "./icons.ts";
-import { empty, shared, time, view, written } from "./ui.ts";
+import { empty, shared, skeletonRows, time, view, written } from "./ui.ts";
 import { runsHref } from "./hrefs.ts";
 import { answerProposal, proposalsPage } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
@@ -215,47 +215,59 @@ export class UpkeepProposals extends LitElement {
   }
 
   override render() {
-    return html`${view(this.#proposals.value, (all) => {
-      const waiting = all.filter((each) => each.state === "waiting");
+    return html`<gw-stack gap="l">
+      <gw-page-header
+        heading="Proposals"
+        description="What reviews against the sources each repository follows propose it should change, waiting for your answer"
+      ></gw-page-header>
+      ${view(
+        this.#proposals.value,
+        (all) => {
+          const waiting = all.filter((each) => each.state === "waiting");
 
-      const going = all.filter(
-        (each) => each.state === "building" || each.state === "applying",
-      );
+          const going = all.filter(
+            (each) => each.state === "building" || each.state === "applying",
+          );
 
-      const later = all.filter((each) => each.state === "later");
+          const later = all.filter((each) => each.state === "later");
 
-      const decided = all.filter(
-        (each) =>
-          !["waiting", "building", "applying", "later"].includes(each.state),
-      );
+          const decided = all.filter(
+            (each) =>
+              !["waiting", "building", "applying", "later"].includes(
+                each.state,
+              ),
+          );
 
-      return html`<gw-stack gap="l">
-        <gw-page-header
-          heading="Proposals"
-          description="What reviews against the sources each repository follows propose it should change, waiting for your answer"
-        ></gw-page-header>
-        ${
-          waiting.length === 0
-            ? empty(phLightbulb, "No proposals are waiting for you.")
-            : this.#section("Waiting", "waiting", waiting)
-        }
-        ${going.length === 0 ? nothing : this.#section("Being made", "going", going)}
-        ${
-          later.length === 0
-            ? nothing
-            : this.#section("Not now", "later", later, true)
-        }
-        ${
-          decided.length === 0
-            ? nothing
-            : this.#section("Decided lately", "decided", decided, true)
-        }
-        <p class="muted">
-          Each answer but Request changes is filed in the wiki's decisions. The
-          <a href=${runsHref}>runs</a> show each proposal being made.
-        </p>
-      </gw-stack>`;
-    })}`;
+          return html`${
+            waiting.length === 0
+              ? empty(phLightbulb, "No proposals are waiting for you.")
+              : this.#section("Waiting", "waiting", waiting)
+          }
+          ${going.length === 0 ? nothing : this.#section("Being made", "going", going)}
+          ${
+            later.length === 0
+              ? nothing
+              : this.#section("Not now", "later", later, true)
+          }
+          ${
+            decided.length === 0
+              ? nothing
+              : this.#section("Decided lately", "decided", decided, true)
+          }`;
+        },
+        // The waiting proposals' rows, each a title with its state's chip
+        html`<gw-section
+          heading="Waiting"
+          storage-key="upkeep.proposals.section.waiting"
+        >
+          ${skeletonRows(3)}
+        </gw-section>`,
+      )}
+      <p class="muted">
+        Each answer but Request changes is filed in the wiki's decisions. The
+        <a href=${runsHref}>runs</a> show each proposal being made.
+      </p>
+    </gw-stack>`;
   }
 }
 

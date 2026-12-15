@@ -38,8 +38,9 @@ import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-badge.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
-import "@timmo001/groundwork-ui/define/gw-card.ts";
+import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-markdown.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "./upkeep-sign-in.ts";
 
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger";
@@ -191,6 +192,31 @@ export const shared = css`
 
   .action-status.failed {
     color: var(--gw-color-text-primary);
+  }
+
+  /* skeletonRows: the shape of a list's rows while it loads */
+  .skeleton-rows {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gw-space-3);
+    margin: 0;
+    padding: var(--gw-space-2) 0;
+    list-style: none;
+  }
+
+  .skeleton-rows li {
+    display: flex;
+    align-items: center;
+    gap: var(--gw-space-2);
+  }
+
+  .skeleton-rows gw-skeleton-text {
+    flex: 1;
+    --gw-skeleton-width: 100%;
+  }
+
+  .skeleton-rows li:nth-child(even) gw-skeleton-text {
+    --gw-skeleton-width: 70%;
   }
 `;
 
@@ -519,20 +545,33 @@ const renderError = (error: Option.Option<ApiError>) => {
       </gw-alert>`;
 };
 
-/** A card of skeleton lines, for content still loading. */
-export const skeleton = html`<div aria-busy="true">
-  <gw-card loading lines="4"></gw-card>
-</div>`;
+/**
+ * Rows standing in for a list still loading, each an icon, a line of text
+ * and a chip, the shape most of the dashboard's lists take, so nothing moves
+ * when the real rows land.
+ */
+export const skeletonRows = (rows = 3) =>
+  html`<ul class="skeleton-rows" aria-busy="true" aria-label="Loading">
+    ${Array.from(
+      { length: rows },
+      () =>
+        html`<li>
+          <gw-skeleton-icon></gw-skeleton-icon>
+          <gw-skeleton-text></gw-skeleton-text>
+          <gw-chip size="xs" loading></gw-chip>
+        </li>`,
+    )}
+  </ul>`;
 
 /**
- * A request's result: a skeleton until it first loads, shaped like the page
- * where `loading` is given, then its value, kept while it refreshes, or what
+ * A request's result: `loading` until it first loads, a skeleton shaped like
+ * the part it stands in for, then its value, kept while it refreshes, or what
  * went wrong.
  */
 export const view = <A>(
   result: AsyncResult.AsyncResult<A, ApiError>,
   render: (value: A) => TemplateResult,
-  loading: TemplateResult = skeleton,
+  loading: TemplateResult,
 ) => {
   if (AsyncResult.isFailure(result)) {
     return renderError(AsyncResult.error(result));

@@ -45,6 +45,7 @@ import {
   icon,
   Kept,
   shared,
+  skeletonRows,
   time,
   trackedOf,
   view,
@@ -541,21 +542,23 @@ export class UpkeepWiki extends LitElement {
       this._headings = next;
   };
 
-  #side(
-    pages: ReadonlyArray<Domain.WikiPage>,
-    groups: ReadonlyArray<WikiGroup>,
-    gaps: number,
-  ) {
-    return html`<div slot="side" class="side">
-      <gw-input
+  /**
+   * Keeps the search box, one callback for the loading and loaded wiki, so
+   * the box that's left behind as the pages land doesn't clear the new one.
+   */
+  readonly #bindSearch = (element?: Element) => {
+    this.#search = element instanceof GwInput ? element : undefined;
+  };
+
+  /** The search box and its switch, which don't wait for the pages. */
+  #searchControls() {
+    return html`<gw-input
         label="Search the wiki"
         label-hidden
         placeholder="Search the wiki  /"
         icon=${phMagnifyingGlass}
         .value=${this._query}
-        ${ref((element) => {
-          this.#search = element instanceof GwInput ? element : undefined;
-        })}
+        ${ref(this.#bindSearch)}
         @input=${(event: Event) => {
           if (event.currentTarget instanceof GwInput)
             this._query = event.currentTarget.value;
@@ -579,7 +582,16 @@ export class UpkeepWiki extends LitElement {
             event.currentTarget.checked;
           this._asked = this._meaning ? this._query : "";
         }}
-      ></gw-switch>
+      ></gw-switch>`;
+  }
+
+  #side(
+    pages: ReadonlyArray<Domain.WikiPage>,
+    groups: ReadonlyArray<WikiGroup>,
+    gaps: number,
+  ) {
+    return html`<div slot="side" class="side">
+      ${this.#searchControls()}
       <gw-nav-list
         label="Wiki"
         storage-key="upkeep.wiki.nav"
@@ -863,15 +875,18 @@ export class UpkeepWiki extends LitElement {
 
   #sentView() {
     return html`<h2 class="heading">Sent</h2>
-      ${view(this.#entries.value, (entries) =>
-        entries.length === 0
-          ? empty(
-              phBooks,
-              "Nothing has been sent for the wiki yet. Agents send entries with wiki_add.",
-            )
-          : html`<gw-stack gap="s">
-              ${entries.map((entry) => this.#entry(entry))}
-            </gw-stack>`,
+      ${view(
+        this.#entries.value,
+        (entries) =>
+          entries.length === 0
+            ? empty(
+                phBooks,
+                "Nothing has been sent for the wiki yet. Agents send entries with wiki_add.",
+              )
+            : html`<gw-stack gap="s">
+                ${entries.map((entry) => this.#entry(entry))}
+              </gw-stack>`,
+        skeletonRows(4),
       )}`;
   }
 
@@ -899,32 +914,40 @@ export class UpkeepWiki extends LitElement {
             )}`;
 
     return html`${jump}
-    ${view(this.#hits.value, (hits) => {
-      const byPath = new Map(pages.map((page) => [page.path, page]));
+    ${view(
+      this.#hits.value,
+      (hits) => {
+        const byPath = new Map(pages.map((page) => [page.path, page]));
 
-      const found = hits.flatMap((hit) => {
-        const page = byPath.get(hit.path);
+        const found = hits.flatMap((hit) => {
+          const page = byPath.get(hit.path);
 
-        return page === undefined || shown.has(page.path)
-          ? []
-          : [wikiRow(page, hit.snippet, titlesOf(this.#titles, pages))];
-      });
+          return page === undefined || shown.has(page.path)
+            ? []
+            : [wikiRow(page, hit.snippet, titlesOf(this.#titles, pages))];
+        });
 
-      return html`<h2 class="heading">
+        return html`<h2 class="heading">
+            ${named.length === 0 ? "Matching pages" : "Mentioned in"}
+            <gw-chip size="small">${found.length}</gw-chip>
+          </h2>
+          ${
+            found.length === 0
+              ? empty(
+                  phMagnifyingGlass,
+                  named.length === 0
+                    ? `No page mentions ${query}.`
+                    : `No other page mentions ${query}.`,
+                )
+              : wikiRows(found)
+          }`;
+      },
+      html`<h2 class="heading">
           ${named.length === 0 ? "Matching pages" : "Mentioned in"}
-          <gw-chip size="small">${found.length}</gw-chip>
+          <gw-chip size="small" loading></gw-chip>
         </h2>
-        ${
-          found.length === 0
-            ? empty(
-                phMagnifyingGlass,
-                named.length === 0
-                  ? `No page mentions ${query}.`
-                  : `No other page mentions ${query}.`,
-              )
-            : wikiRows(found)
-        }`;
-    })}`;
+        ${skeletonRows(4)}`,
+    )}`;
   }
 
   #content(
@@ -966,31 +989,70 @@ export class UpkeepWiki extends LitElement {
     }
   }
 
+  /**
+   * The wiki while its pages load: the search as it'll be, rows for the nav,
+   * and the shape of what the page shows, its cards, a page's text or rows.
+   */
+  #loading() {
+    const content =
+      this.path !== ""
+        ? html`<gw-skeleton-lines lines="8"></gw-skeleton-lines>`
+        : this.tab === "pages" && this.group === ""
+          ? html`<p class="counts"><gw-skeleton-text></gw-skeleton-text></p>
+              <h2 class="heading">Repositories</h2>
+              <div class="cards">
+                ${Array.from(
+                  { length: 4 },
+                  () =>
+                    html`<div class="card">
+                      <gw-skeleton-text></gw-skeleton-text>
+                      <gw-skeleton-lines lines="2"></gw-skeleton-lines>
+                      <span class="chips"
+                        ><gw-chip size="xs" loading></gw-chip
+                        ><gw-chip size="xs" loading></gw-chip
+                      ></span>
+                    </div>`,
+                )}
+              </div>`
+          : skeletonRows(6);
+
+    return html`<gw-side-layout label="Wiki" aria-busy="true">
+      <div slot="side" class="side">
+        ${this.#searchControls()} ${skeletonRows(8)}
+      </div>
+      ${content}
+    </gw-side-layout>`;
+  }
+
   override render() {
     return html`<gw-stack gap="l">
       <gw-page-header
         heading="Wiki"
         description="What's known about each codebase and everything it's built on"
       ></gw-page-header>
-      ${view(this.#pages.value, (pages) => {
-        const groups = groupsOf(pages);
+      ${view(
+        this.#pages.value,
+        (pages) => {
+          const groups = groupsOf(pages);
 
-        const gaps = gapsOf(pages).reduce(
-          (total, each) => total + each.length,
-          0,
-        );
+          const gaps = gapsOf(pages).reduce(
+            (total, each) => total + each.length,
+            0,
+          );
 
-        return html`<gw-side-layout
-          label="Wiki"
-          ${ref((element) => {
-            this.#layout =
-              element instanceof GwSideLayout ? element : undefined;
-          })}
-        >
-          ${this.#side(pages, groups, gaps)}
-          ${this.#content(pages, groups, gaps)}
-        </gw-side-layout>`;
-      })}
+          return html`<gw-side-layout
+            label="Wiki"
+            ${ref((element) => {
+              this.#layout =
+                element instanceof GwSideLayout ? element : undefined;
+            })}
+          >
+            ${this.#side(pages, groups, gaps)}
+            ${this.#content(pages, groups, gaps)}
+          </gw-side-layout>`;
+        },
+        this.#loading(),
+      )}
       <p class="muted">
         The <a href=${jobHref("wiki")}>wiki job</a> files what's sent into the
         wiki's pages in the notes vault, the

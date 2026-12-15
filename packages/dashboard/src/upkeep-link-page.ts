@@ -5,8 +5,8 @@
  * can't: one that allows framing loads in the tab, and one that forbids it
  * says so instead of showing an empty frame.
  */
-import "@timmo001/groundwork-ui/define/gw-card.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement } from "lit";
 import { AtomController } from "./AtomController.ts";
@@ -41,6 +41,18 @@ export class UpkeepLinkPage extends LitElement {
       min-height: 0;
       overflow: auto;
     }
+
+    /* The frame's place while the server says whether it can be framed */
+    .loading {
+      display: flex;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+
+    .loading gw-skeleton {
+      flex: 1 1 auto;
+      --gw-skeleton-radius: var(--gw-radius-panel);
+    }
   `;
 
   declare url: string;
@@ -68,7 +80,9 @@ export class UpkeepLinkPage extends LitElement {
     const framing = this.#framing.value;
 
     if (!AsyncResult.isSuccess(framing)) {
-      return html`<gw-card loading lines="4"></gw-card>`;
+      return html`<div class="loading" aria-busy="true" aria-label="Loading">
+        <gw-skeleton></gw-skeleton>
+      </div>`;
     }
 
     return framing.value.frameable

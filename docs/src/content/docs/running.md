@@ -1287,6 +1287,14 @@ times, provider, parent or coordinator, subagents, workers and the session ID.
 When the panel is hidden, a drawer, or too short, the session menu's **Session
 details** opens the same sheet instead.
 
+The page draws straight away and loads in parts: the chat bar, composer and
+panel show at once, and each part still waiting on the server holds its place
+with a placeholder shaped like it, such as message bubbles for the
+conversation and rows for tasks and threads. Switching sessions, or opening a
+task, thread or Capture over the chat, redraws only what changes: a session
+first opened shows placeholders in the conversation alone, and one already
+opened in the tab shows at once while it refreshes in the background.
+
 Assistant turns stream live with collapsible reasoning rows and grouped tool
 calls (expandable to each tool's input, output and errors). The composer
 supports pasting, dropping and picking images and files up to 20 MB, switching

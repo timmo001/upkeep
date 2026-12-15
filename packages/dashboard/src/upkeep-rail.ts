@@ -48,7 +48,6 @@ import {
 } from "./summary.ts";
 import { icon, shared, time } from "./ui.ts";
 import {
-  emptyTasks,
   emptyTaskSessions,
   inboxPairingsContext,
   isCoordinatorTaskSession,
@@ -92,6 +91,7 @@ import "@timmo001/groundwork-ui/define/gw-divider.ts";
 import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 
 interface StatusRow {
@@ -99,10 +99,108 @@ interface StatusRow {
   readonly href: string;
   readonly icon: string;
   readonly count: number;
+  /** Its count hasn't first answered yet, so a chip skeleton holds its place. */
+  readonly loading: boolean;
   readonly tone:
     "neutral" | "accent" | "info" | "success" | "warning" | "danger";
   readonly detail?: string;
 }
+
+/** A task card's shape while the tasks first load: a title and a state badge. */
+const taskSkeleton = html`<li class="task-item" aria-hidden="true">
+  <span class="skeleton-card">
+    <gw-skeleton-text class="task-title"></gw-skeleton-text>
+    <span class="task-meta"><gw-badge size="small" loading></gw-badge></span>
+  </span>
+</li>`;
+
+/** A thread row's shape while an Inbox's threads first load. */
+const threadSkeleton = html`<li aria-hidden="true">
+  <span class="thread-row">
+    <span class="thread-top"
+      ><gw-skeleton-text class="thread-subject"></gw-skeleton-text
+    ></span>
+    <span class="thread-meta"
+      ><gw-skeleton-text class="thread-preview"></gw-skeleton-text
+    ></span>
+  </span>
+</li>`;
+
+/** Thread rows, shared by the threads list and the rail's Inbox skeleton. */
+const threadStyles = css`
+  .threads {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .thread-row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gw-space-0-5);
+    padding: var(--gw-space-2);
+    color: inherit;
+    text-decoration: none;
+    border-radius: var(--gw-radius-control);
+    border: var(--gw-border-width) solid transparent;
+    transition: background var(--gw-motion-instant) var(--gw-motion-easing);
+  }
+
+  a.thread-row:hover {
+    background: var(--gw-color-fill-neutral-resting);
+    border-color: var(--gw-color-border-quiet);
+  }
+
+  .thread-top {
+    display: flex;
+    align-items: center;
+    gap: var(--gw-space-1);
+    min-inline-size: 0;
+  }
+
+  .thread-subject {
+    flex: 1;
+    min-inline-size: 0;
+    font-size: var(--gw-font-size-s);
+    color: var(--gw-color-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .thread-row.attention .thread-subject {
+    font-weight: var(--gw-font-weight-strong);
+    color: var(--gw-color-text-strong);
+  }
+
+  .thread-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--gw-space-1);
+    font-size: var(--gw-font-size-xs);
+    color: var(--gw-color-text-secondary);
+    min-inline-size: 0;
+  }
+
+  .thread-preview {
+    flex: 1;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  gw-skeleton-text.thread-subject {
+    --gw-skeleton-width: 80%;
+  }
+
+  gw-skeleton-text.thread-preview {
+    --gw-skeleton-width: 55%;
+  }
+`;
 
 const linkCommand = "plannotator inbox link --offer --tailscale";
 
@@ -114,72 +212,8 @@ class UpkeepInboxThreads extends LitElement {
 
   static override styles = [
     shared,
+    threadStyles,
     css`
-      .threads {
-        display: flex;
-        flex-direction: column;
-        gap: 0.25rem;
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-
-      .thread-row {
-        display: flex;
-        flex-direction: column;
-        gap: var(--gw-space-0-5);
-        padding: var(--gw-space-2);
-        color: inherit;
-        text-decoration: none;
-        border-radius: var(--gw-radius-control);
-        border: var(--gw-border-width) solid transparent;
-        transition: background var(--gw-motion-instant) var(--gw-motion-easing);
-      }
-
-      .thread-row:hover {
-        background: var(--gw-color-fill-neutral-resting);
-        border-color: var(--gw-color-border-quiet);
-      }
-
-      .thread-top {
-        display: flex;
-        align-items: center;
-        gap: var(--gw-space-1);
-        min-inline-size: 0;
-      }
-
-      .thread-subject {
-        flex: 1;
-        min-inline-size: 0;
-        font-size: var(--gw-font-size-s);
-        color: var(--gw-color-text-primary);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .thread-row.attention .thread-subject {
-        font-weight: var(--gw-font-weight-strong);
-        color: var(--gw-color-text-strong);
-      }
-
-      .thread-meta {
-        display: flex;
-        align-items: center;
-        gap: var(--gw-space-1);
-        font-size: var(--gw-font-size-xs);
-        color: var(--gw-color-text-secondary);
-        min-inline-size: 0;
-      }
-
-      .thread-preview {
-        flex: 1;
-        min-inline-size: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
       .empty-note {
         margin: 0;
         font-size: var(--gw-font-size-xs);
@@ -214,7 +248,13 @@ class UpkeepInboxThreads extends LitElement {
     }
 
     if (!AsyncResult.isSuccess(result)) {
-      return html`<p class="empty-note">Loading threads…</p>`;
+      return html`<ul
+        class="threads"
+        aria-busy="true"
+        aria-label="Loading threads"
+      >
+        ${threadSkeleton} ${threadSkeleton} ${threadSkeleton}
+      </ul>`;
     }
 
     const all = result.value.sections.flatMap((section) => section.threads);
@@ -307,7 +347,21 @@ customElements.define("upkeep-inbox-threads", UpkeepInboxThreads);
 export class UpkeepRail extends LitElement {
   static override styles = [
     shared,
+    threadStyles,
     css`
+      /* The status summary's live dot and its line, while it first loads */
+      .dot-skeleton {
+        --gw-icon-size: 0.5rem;
+      }
+
+      .summary-skeleton {
+        --gw-skeleton-width: 12rem;
+      }
+
+      gw-skeleton-text.task-title {
+        --gw-skeleton-width: 75%;
+      }
+
       :host {
         display: flex;
         flex-direction: column;
@@ -425,7 +479,8 @@ export class UpkeepRail extends LitElement {
         list-style: none;
       }
 
-      .task-item a {
+      .task-item a,
+      .task-item .skeleton-card {
         display: flex;
         flex-direction: column;
         gap: var(--gw-space-1);
@@ -664,12 +719,15 @@ export class UpkeepRail extends LitElement {
       ? jobsHeld(this.#jobs.value.value)
       : { parked: 0, paused: 0 };
 
+    const first = AsyncResult.isInitial;
+
     return [
       {
         label: "Attention",
         href: attentionHref,
         icon: phBell,
         count: attentionTotal,
+        loading: first(this.#attention.value),
         tone: (att?.needsYou ?? 0) > 0 ? "danger" : "accent",
         ...(att !== null &&
           att.needsYou > 0 && { detail: `${att.needsYou} need you` }),
@@ -679,6 +737,7 @@ export class UpkeepRail extends LitElement {
         href: shepherdHref,
         icon: phGitMerge,
         count: shepherdCount > 0 ? shepherdCount : shepherdFixing,
+        loading: first(this.#shepherd.value),
         tone: shepherdCount > 0 ? "accent" : "info",
         ...(shepherdCount > 0
           ? { detail: "waiting" }
@@ -691,6 +750,7 @@ export class UpkeepRail extends LitElement {
         href: skillsHref,
         icon: phPuzzlePiece,
         count: skillsCount,
+        loading: first(this.#skills.value),
         tone: "accent",
       },
       {
@@ -698,6 +758,7 @@ export class UpkeepRail extends LitElement {
         href: proposalsHref,
         icon: phLightbulb,
         count: proposalsCount,
+        loading: first(this.#proposals.value),
         tone: "accent",
       },
       {
@@ -705,6 +766,7 @@ export class UpkeepRail extends LitElement {
         href: releasesHref,
         icon: phRocketLaunch,
         count: releasesCount,
+        loading: first(this.#releases.value),
         tone: releasesList.some((b) => b.tone === "danger")
           ? "danger"
           : "warning",
@@ -714,6 +776,10 @@ export class UpkeepRail extends LitElement {
         href: failedRuns > 0 ? runsHref : `${runsHref}?state=running`,
         icon: phPlayCircle,
         count: failedRuns > 0 ? failedRuns : runningCount + waitingQueue,
+        loading:
+          first(this.#status.value) ||
+          first(this.#running.value) ||
+          first(this.#queued.value),
         tone: failedRuns > 0 ? "danger" : runningCount > 0 ? "info" : "neutral",
         ...(failedRuns > 0
           ? { detail: "failed" }
@@ -728,6 +794,7 @@ export class UpkeepRail extends LitElement {
         href: jobsHref,
         icon: phBriefcase,
         count: held.parked,
+        loading: first(this.#jobs.value),
         tone: "warning",
         ...(held.parked > 0 && { detail: "parked" }),
       },
@@ -740,7 +807,7 @@ export class UpkeepRail extends LitElement {
 
     const summaryText = AsyncResult.isSuccess(statusResult)
       ? `${statusResult.value.summary} · ${plural(statusResult.value.workers.length, "worker")}`
-      : "Checking status…";
+      : "Couldn't check the status";
 
     const liveWorkers = AsyncResult.isSuccess(statusResult)
       ? statusResult.value.workers.length
@@ -792,13 +859,20 @@ export class UpkeepRail extends LitElement {
           >
         </div>
       </div>
-      <div class="status-summary" title=${summaryText}>
-        <gw-dot
-          tone=${liveWorkers > 0 ? "success" : "warning"}
-          label=${liveWorkers > 0 ? "Workers live" : "No workers live"}
-        ></gw-dot>
-        <span>${summaryText}</span>
-      </div>
+      ${
+        AsyncResult.isInitial(statusResult)
+          ? html`<div class="status-summary" aria-busy="true">
+              <gw-skeleton-icon class="dot-skeleton"></gw-skeleton-icon>
+              <gw-skeleton-text class="summary-skeleton"></gw-skeleton-text>
+            </div>`
+          : html`<div class="status-summary" title=${summaryText}>
+              <gw-dot
+                tone=${liveWorkers > 0 ? "success" : "warning"}
+                label=${liveWorkers > 0 ? "Workers live" : "No workers live"}
+              ></gw-dot>
+              <span>${summaryText}</span>
+            </div>`
+      }
       <ul class="status-list">
         ${rows.map(
           (row) =>
@@ -807,13 +881,15 @@ export class UpkeepRail extends LitElement {
                 ${icon(row.icon)}
                 <span class="label">${row.label}</span>
                 ${
-                  row.count > 0
-                    ? html`<gw-chip size="xs" tone=${row.tone}
-                        >${row.count}${
-                          row.detail === undefined ? "" : ` ${row.detail}`
-                        }</gw-chip
-                      >`
-                    : html`<span class="muted">0</span>`
+                  row.loading
+                    ? html`<gw-chip size="xs" loading></gw-chip>`
+                    : row.count > 0
+                      ? html`<gw-chip size="xs" tone=${row.tone}
+                          >${row.count}${
+                            row.detail === undefined ? "" : ` ${row.detail}`
+                          }</gw-chip
+                        >`
+                      : html`<span class="muted">0</span>`
                 }
               </a>
             </li>`,
@@ -829,7 +905,18 @@ export class UpkeepRail extends LitElement {
   }
 
   #renderTasks() {
-    const { open, all } = this.#tasksCtx.value ?? emptyTasks;
+    const tasks = this.#tasksCtx.value;
+
+    if (tasks === null || tasks === undefined) {
+      return html`<section class="block" aria-label="Tasks and workers">
+        <div class="block-head"><h2>Tasks & workers</h2></div>
+        <ul class="task-list" aria-busy="true" aria-label="Loading tasks">
+          ${taskSkeleton} ${taskSkeleton}
+        </ul>
+      </section>`;
+    }
+
+    const { open, all } = tasks;
     const doneCount = Math.max(0, all.length - open.length);
     const sessions = this.#sessionsCtx.value ?? emptyTaskSessions;
     const source = this.#showDoneTasks ? all : open;
@@ -969,7 +1056,7 @@ export class UpkeepRail extends LitElement {
   }
 
   #renderInbox() {
-    const pairings = this.#pairingsCtx.value ?? [];
+    const pairings = this.#pairingsCtx.value;
 
     const pairError = AsyncResult.isFailure(this.#pairing.value)
       ? Option.match(AsyncResult.error(this.#pairing.value), {
@@ -1006,47 +1093,57 @@ export class UpkeepRail extends LitElement {
         >
       </div>
       ${
-        pairings.length === 0
-          ? html`<p class="empty-muted">
-              No Inbox connected. Connect one to see threads here.
-            </p>`
-          : pairings.map(
-              (pairing) =>
-                html`<div class="pairing-card">
-                  <div class="pairing-head">
-                    <gw-dot
-                      tone=${this.#pairingTone(pairing.state)}
-                      label=${pairing.state}
-                    ></gw-dot>
-                    <span class="pairing-name" title=${pairing.name}
-                      >${pairing.name}</span
-                    >
-                    <span class="pairing-state">${pairing.state}</span>
-                    <gw-button
-                      size="xs"
-                      appearance="plain"
-                      variant="neutral"
-                      labels="hide"
-                      label="Unlink Inbox"
-                      icon=${phLinkBreak}
-                      title="Unlink this Inbox"
-                      @click=${(event: Event) => {
-                        this.#unlinkTarget = pairing;
-                        this.requestUpdate();
-                        this.#unlinkPopover?.show(
-                          event.currentTarget instanceof Element
-                            ? event.currentTarget
-                            : undefined,
-                        );
-                      }}
-                      >Unlink</gw-button
-                    >
-                  </div>
-                  <upkeep-inbox-threads
-                    .pairing=${pairing}
-                  ></upkeep-inbox-threads>
-                </div>`,
-            )
+        pairings === null || pairings === undefined
+          ? html`<div class="pairing-card" aria-busy="true">
+              <div class="pairing-head">
+                <gw-skeleton-icon class="dot-skeleton"></gw-skeleton-icon>
+                <gw-skeleton-text class="pairing-name"></gw-skeleton-text>
+              </div>
+              <ul class="threads">
+                ${threadSkeleton} ${threadSkeleton}
+              </ul>
+            </div>`
+          : pairings.length === 0
+            ? html`<p class="empty-muted">
+                No Inbox connected. Connect one to see threads here.
+              </p>`
+            : pairings.map(
+                (pairing) =>
+                  html`<div class="pairing-card">
+                    <div class="pairing-head">
+                      <gw-dot
+                        tone=${this.#pairingTone(pairing.state)}
+                        label=${pairing.state}
+                      ></gw-dot>
+                      <span class="pairing-name" title=${pairing.name}
+                        >${pairing.name}</span
+                      >
+                      <span class="pairing-state">${pairing.state}</span>
+                      <gw-button
+                        size="xs"
+                        appearance="plain"
+                        variant="neutral"
+                        labels="hide"
+                        label="Unlink Inbox"
+                        icon=${phLinkBreak}
+                        title="Unlink this Inbox"
+                        @click=${(event: Event) => {
+                          this.#unlinkTarget = pairing;
+                          this.requestUpdate();
+                          this.#unlinkPopover?.show(
+                            event.currentTarget instanceof Element
+                              ? event.currentTarget
+                              : undefined,
+                          );
+                        }}
+                        >Unlink</gw-button
+                      >
+                    </div>
+                    <upkeep-inbox-threads
+                      .pairing=${pairing}
+                    ></upkeep-inbox-threads>
+                  </div>`,
+              )
       }
 
       <gw-popover

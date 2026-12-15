@@ -38,6 +38,7 @@ import {
   externalLink,
   sessionCommand,
   shared,
+  skeletonRows,
   time,
   view,
   written,
@@ -604,97 +605,113 @@ export class UpkeepSkills extends LitElement {
       >`;
   }
 
+  #searchInput() {
+    return html`<gw-input
+      class="search"
+      label="Search skills"
+      label-hidden
+      placeholder="Search skills"
+      icon=${phMagnifyingGlass}
+      .value=${this.#search}
+      @input=${(event: Event) => {
+        const target = event.currentTarget;
+
+        this.#search = target instanceof GwInput ? target.value : "";
+        this.requestUpdate();
+      }}
+    ></gw-input>`;
+  }
+
   #render(page: Domain.SkillsPage) {
     const search = this.#search.trim().toLowerCase();
     const held = page.changes.filter(open);
     const ended = page.changes.filter((change) => !open(change));
 
     return html`
-      <gw-stack gap="l">
+      <gw-section
+        heading="Changes"
+        count=${held.length}
+        storage-key="upkeep.skills.section.changes"
+      >
+        ${
+          held.length === 0
+            ? empty(phCheck, "No skill changes are waiting.")
+            : html`<gw-stack gap="s">
+                ${held.map((change) => this.#change(change, page.workers))}
+              </gw-stack>`
+        }
+      </gw-section>
+      ${
+        ended.length === 0
+          ? nothing
+          : html`<gw-section
+              heading="Ended lately"
+              count=${ended.length}
+              collapsed
+              storage-key="upkeep.skills.ended"
+            >
+              <gw-stack gap="s">
+                ${ended.map((change) => this.#change(change, page.workers))}
+              </gw-stack>
+            </gw-section>`
+      }
+      ${this.#searchInput()}
+      ${
+        page.repos.length === 0
+          ? empty(
+              phPuzzlePiece,
+              "No skills yet: they show once skill-updates has run.",
+            )
+          : page.repos.map((snapshot) => {
+              const shown = snapshot.skills.filter(
+                (skill) =>
+                  search === "" ||
+                  skill.name.toLowerCase().includes(search) ||
+                  skill.description.toLowerCase().includes(search),
+              );
+
+              return html`<gw-section
+                heading=${snapshot.repo}
+                count=${snapshot.skills.length}
+                storage-key=${`upkeep.skills.section.repo.${snapshot.repo}`}
+              >
+                <gw-stack gap="s">
+                  <span class="muted">Read ${time(snapshot.checkedAt)}</span>
+                  ${
+                    shown.length === 0
+                      ? empty(phMagnifyingGlass, "No skill matches.")
+                      : shown.map((skill) => this.#skill(snapshot.repo, skill))
+                  }
+                </gw-stack>
+              </gw-section>`;
+            })
+      }
+    `;
+  }
+
+  /**
+   * The skills while they load: the changes section with rows, the search
+   * as it'll be, and rows for a repository's skills.
+   */
+  #loading() {
+    return html`<gw-section
+        heading="Changes"
+        storage-key="upkeep.skills.section.changes"
+      >
+        ${skeletonRows(2)}
+      </gw-section>
+      ${this.#searchInput()} ${skeletonRows(5)}`;
+  }
+
+  override render() {
+    return html`<gw-stack gap="l">
         <gw-page-header
           heading="Skills"
           description="Held skill changes waiting on you, and every repository's skills"
         ></gw-page-header>
-        <gw-section
-          heading="Changes"
-          count=${held.length}
-          storage-key="upkeep.skills.section.changes"
-        >
-          ${
-            held.length === 0
-              ? empty(phCheck, "No skill changes are waiting.")
-              : html`<gw-stack gap="s">
-                  ${held.map((change) => this.#change(change, page.workers))}
-                </gw-stack>`
-          }
-        </gw-section>
-        ${
-          ended.length === 0
-            ? nothing
-            : html`<gw-section
-                heading="Ended lately"
-                count=${ended.length}
-                collapsed
-                storage-key="upkeep.skills.ended"
-              >
-                <gw-stack gap="s">
-                  ${ended.map((change) => this.#change(change, page.workers))}
-                </gw-stack>
-              </gw-section>`
-        }
-        <gw-input
-          class="search"
-          label="Search skills"
-          label-hidden
-          placeholder="Search skills"
-          icon=${phMagnifyingGlass}
-          .value=${this.#search}
-          @input=${(event: Event) => {
-            const target = event.currentTarget;
-
-            this.#search = target instanceof GwInput ? target.value : "";
-            this.requestUpdate();
-          }}
-        ></gw-input>
-        ${
-          page.repos.length === 0
-            ? empty(
-                phPuzzlePiece,
-                "No skills yet: they show once skill-updates has run.",
-              )
-            : page.repos.map((snapshot) => {
-                const shown = snapshot.skills.filter(
-                  (skill) =>
-                    search === "" ||
-                    skill.name.toLowerCase().includes(search) ||
-                    skill.description.toLowerCase().includes(search),
-                );
-
-                return html`<gw-section
-                  heading=${snapshot.repo}
-                  count=${snapshot.skills.length}
-                  storage-key=${`upkeep.skills.section.repo.${snapshot.repo}`}
-                >
-                  <gw-stack gap="s">
-                    <span class="muted">Read ${time(snapshot.checkedAt)}</span>
-                    ${
-                      shown.length === 0
-                        ? empty(phMagnifyingGlass, "No skill matches.")
-                        : shown.map((skill) =>
-                            this.#skill(snapshot.repo, skill),
-                          )
-                    }
-                  </gw-stack>
-                </gw-section>`;
-              })
-        }
+        ${view(this.#page.value, (page) => this.#render(page), this.#loading())}
       </gw-stack>
-      ${this.#promptPopover()}
-    `;
-  }
-
-  override render() {
-    return view(this.#page.value, (page) => this.#render(page));
+      ${this.#promptPopover()}`;
   }
 }
 
