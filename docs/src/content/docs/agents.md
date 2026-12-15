@@ -156,7 +156,20 @@ another runs.
   OpenCode (`$XDG_STATE_HOME/upkeep/watcher-state.json`), so when OpenCode
   restarts for an update, reload or crash, it nudges every previously working
   session back in place once the service returns, including every coordinator
-  that was working.
+  that was working. A restart is seen by the service's identity (its
+  registration's `id` and `pid`) changing, even at the same address.
+- A restart also stops every background run, such as a Tear run or a `flock`
+  wait, because its shells are the service's children, and nothing wakes the
+  worker that started it. So after one, every idle worker on that machine is
+  told its background runs were stopped and to check and rerun them, unless
+  its task waits on you.
+- A turn left dead shows `working` with nothing happening, and a prompt would
+  only queue behind it. That's one begun before the service restarted, or
+  one whose session hasn't changed for 30 minutes with no shell command
+  running in its folder. The worker interrupts it first, then sends the same
+  kind of check-in, and the nudge counts as taken only once the session
+  changes after it. One that doesn't take is reported once, as other nudges
+  are, and not interrupted again.
 - When a worker's state changes to `blocked`, `done`, `failed` or `gone`, the
   worker prompts that task's coordinator over OpenCode's API, once per
   coordinator with only its own updates, and does nothing in between. A

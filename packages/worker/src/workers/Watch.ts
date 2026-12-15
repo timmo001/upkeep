@@ -40,13 +40,21 @@ const sessionLimit = 200;
 /** The agent name the general coordinator session runs as. */
 const coordinatorAgent = "coordinator";
 
-/** OpenCode's registration of its background service. */
+/**
+ * OpenCode's registration of its background service. Its `id` and `pid` are
+ * new each time the service starts, even when its address stays the same.
+ */
 const ServiceRegistration = Schema.fromJsonString(
   Schema.Struct({
     url: Schema.String,
     password: Schema.optionalKey(Schema.String),
+    id: Schema.optionalKey(Schema.String),
+    pid: Schema.optionalKey(Schema.Int),
   }),
 );
+
+/** How long a worker can show working with no update and nothing running before its turn counts as dead. */
+export const staleWorkingMillis = 30 * 60_000;
 
 export { SessionOutcome };
 
@@ -190,6 +198,17 @@ export interface ObservedWorker {
   /** What a blocked headless worker waits on, from `blockedOn`; none for panes. */
   readonly waitingOn: string | null;
   readonly task: Domain.Task | null;
+  /**
+   * For a headless worker on this machine: when its turn started and its
+   * session last changed (OpenCode's `time.busy` and `time.updated`), and
+   * whether any process of OpenCode's service runs in its folder. None when
+   * not known, such as for a pane or another machine's worker.
+   */
+  readonly activity?: {
+    readonly since: number | null;
+    readonly updated: number | null;
+    readonly running: boolean | null;
+  };
 }
 
 /** A coordinator's own OpenCode session on this machine, not archived. */
@@ -220,6 +239,8 @@ export interface WorkingSession extends Schema.Schema.Type<
 export const PersistedState = Schema.Struct({
   working: Schema.Array(WorkingSession),
   serviceUrl: Schema.NullOr(Schema.String),
+  /** The service's identity, its registration's `id` and `pid`, last seen. */
+  serviceId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   handledReplies: Schema.Record(Schema.String, Schema.String),
 });
 
@@ -252,6 +273,11 @@ export interface PendingNudge {
   readonly session: string | null;
   readonly directory: string | null;
   readonly task: Domain.Task | null;
+  /**
+   * Its dead turn was interrupted first, so showing working doesn't prove it
+   * took: its session has to change after the nudge.
+   */
+  readonly interrupted?: boolean;
 }
 
 export interface NudgeAction {
@@ -263,6 +289,8 @@ export interface NudgeAction {
   readonly directory: string | null;
   readonly task: Domain.Task | null;
   readonly prompt: string;
+  /** Interrupt the session's dead turn before sending the prompt. */
+  readonly interrupt?: boolean;
 }
 
 export interface FailedNudge {
@@ -516,6 +544,14 @@ export interface Snapshot {
    * rather than going.
    */
   readonly reachableWorkerMachines: ReadonlySet<string>;
+  /**
+   * This machine's OpenCode service: its identity, new on each start even at
+   * the same address, and when its process started. None when not known.
+   */
+  readonly service?: {
+    readonly id: string;
+    readonly startedAt: number | null;
+  } | null;
 }
 
 /** Stable key for a headless session. */
@@ -912,7 +948,23 @@ export const quietWorkerPrompt =
 
 /** Nudge prompt sent to a worker cut off by an OpenCode restart. */
 export const restartWorkerPrompt =
-  "OpenCode restarted while you were working. Check where you left off and carry on.";
+  "OpenCode restarted while you were working, which also stopped any background runs you had going. Check where you left off, rerun what's still needed, and carry on.";
+
+/**
+ * Check-in sent to every idle worker on a machine whose OpenCode service
+ * restarted: its background shells were the service's children, so they died
+ * with it and will never wake it.
+ */
+export const restartIdlePrompt =
+  "OpenCode restarted, which stopped every background run you had going, such as Tear runs, builds, watches and flock waits. They won't finish or wake you. Check which of yours were stopped, rerun the ones still needed, and carry on.";
+
+/**
+ * Check-in sent after interrupting a worker's dead turn: one begun before its
+ * OpenCode service restarted, or showing working with nothing changing and
+ * nothing running for `staleWorkingMillis`.
+ */
+export const staleWorkingPrompt =
+  "Your last turn had stopped (OpenCode restarted or it hung), so it was interrupted. Any background runs it had going may have stopped too. Check where you left off, rerun what's still needed, and carry on.";
 
 /** Nudge prompt sent to the coordinator cut off by an OpenCode restart. */
 export const restartCoordinatorPrompt =
@@ -1105,12 +1157,19 @@ export const evaluate = (
     ),
   );
 
+  // A restart can keep the same address, so the service's identity counts too
+  const serviceId = snapshot.service?.id ?? null;
+  const knownServiceId = persisted.serviceId ?? null;
+
   const restarted =
     snapshot.openCodeUp &&
     (memory.serviceWasDown ||
       (persisted.serviceUrl !== null &&
         snapshot.serviceUrl !== null &&
-        persisted.serviceUrl !== snapshot.serviceUrl));
+        persisted.serviceUrl !== snapshot.serviceUrl) ||
+      (knownServiceId !== null &&
+        serviceId !== null &&
+        knownServiceId !== serviceId));
 
   // 1. Check whether any pending nudges took or timed out
   for (const [key, pending] of memory.pendingNudges) {
@@ -1140,11 +1199,18 @@ export const evaluate = (
                 : "gone"
             : "gone"));
 
-    if (
-      currentState === "working" ||
-      currentState === "done" ||
-      currentState === "blocked"
-    ) {
+    // A dead turn showed working all along: only a change to its session
+    // since the nudge says it took the check-in
+    const updated = workersByKey.get(key)?.activity?.updated ?? null;
+
+    const tookIt =
+      (currentState === "working" ||
+        currentState === "done" ||
+        currentState === "blocked") &&
+      (pending.interrupted !== true ||
+        (updated !== null && updated > pending.nudgedAt));
+
+    if (tookIt) {
       nextPending.delete(key);
       nextFailed.delete(key);
 
@@ -1168,7 +1234,11 @@ export const evaluate = (
         reason: Match.value(currentState).pipe(
           Match.when("gone", () => "the session or pane is gone"),
           Match.when("failed", () => "the session failed"),
-          Match.orElse(() => "still idle after nudging"),
+          Match.orElse(() =>
+            pending.interrupted === true
+              ? "nothing changed after interrupting its dead turn and nudging"
+              : "still idle after nudging",
+          ),
         ),
       });
     }
@@ -1286,6 +1356,84 @@ export const evaluate = (
     }
   }
 
+  // 2b. Check in on this machine's headless workers the service left behind.
+  // On a restart, every idle one: its background runs were the service's
+  // children, so they died with it and will never wake it. At any pass, a dead
+  // turn, one begun before the service started, or showing working with no
+  // change and nothing running for `staleWorkingMillis`: it's interrupted
+  // first, as a prompt would only queue behind it
+  const deadTurns = new Set<string>();
+
+  if (snapshot.openCodeUp) {
+    const startedAt = snapshot.service?.startedAt ?? null;
+
+    for (const worker of snapshot.workers) {
+      if (
+        worker.mode !== "headless" ||
+        worker.machine !== null ||
+        worker.session === null
+      )
+        continue;
+
+      const activity = worker.activity;
+
+      const deadTurn =
+        worker.state === "working" &&
+        activity !== undefined &&
+        ((startedAt !== null &&
+          activity.since !== null &&
+          activity.since < startedAt) ||
+          (activity.updated !== null &&
+            now - activity.updated >= staleWorkingMillis &&
+            activity.running === false));
+
+      if (deadTurn) deadTurns.add(worker.key);
+
+      // As with idle nudges, a worker whose task waits on you is left waiting
+      const idleAfterRestart =
+        restarted &&
+        worker.state === "idle" &&
+        worker.task?.state !== "needs-you";
+
+      if (
+        (!deadTurn && !idleAfterRestart) ||
+        nudgesByKey.has(worker.key) ||
+        nextPending.has(worker.key) ||
+        // A dead turn whose check-in didn't take is told once, not every pass
+        (deadTurn && nextFailed.has(worker.key))
+      )
+        continue;
+
+      const target: NudgeTarget = { mode: "headless", session: worker.session };
+      const label = workerLabel(worker);
+
+      nudgesByKey.set(worker.key, {
+        key: worker.key,
+        target,
+        role: "worker",
+        label,
+        session: worker.session,
+        directory: worker.directory,
+        task: worker.task,
+        prompt: deadTurn ? staleWorkingPrompt : restartIdlePrompt,
+        ...(deadTurn && { interrupt: true }),
+      });
+      nextPending.set(worker.key, {
+        key: worker.key,
+        nudgedAt: now,
+        target,
+        role: "worker",
+        label,
+        session: worker.session,
+        directory: worker.directory,
+        task: worker.task,
+        ...(deadTurn && { interrupted: true }),
+      });
+      nextFailed.delete(worker.key);
+      nextIdleSince.delete(worker.key);
+    }
+  }
+
   // 3. Detect quiet workers (idle without finishing) and worker state changes
   for (const worker of snapshot.workers) {
     const prev = memory.lastWorkers.get(worker.key) ?? null;
@@ -1304,8 +1452,16 @@ export const evaluate = (
 
     if (worker.state === "working") {
       nextIdleSince.delete(worker.key);
-      nextFailed.delete(worker.key);
-      nextPending.delete(worker.key);
+
+      // A dead turn shows working too: its check-in is judged by step 1, and
+      // its failure stands until the turn moves again
+      if (
+        !deadTurns.has(worker.key) &&
+        nextPending.get(worker.key)?.interrupted !== true
+      ) {
+        nextFailed.delete(worker.key);
+        nextPending.delete(worker.key);
+      }
     } else if (worker.state === "idle") {
       const taskWorking = worker.task?.state === "working";
       const taskWaitingOnPerson = worker.task?.state === "needs-you";
@@ -1514,6 +1670,9 @@ export const evaluate = (
       serviceUrl: snapshot.openCodeUp
         ? snapshot.serviceUrl
         : persisted.serviceUrl,
+      serviceId: snapshot.openCodeUp
+        ? (serviceId ?? knownServiceId)
+        : knownServiceId,
       handledReplies: persisted.handledReplies,
     },
     nudges: [...nudgesByKey.values()],
@@ -1614,8 +1773,109 @@ export const openCodeService = Effect.gen(function* () {
     HttpClient.filterStatusOk,
   );
 
-  return Option.some({ url: base, client });
+  const { id, pid } = registration.value;
+
+  // The process's start, from its /proc entry, where Linux has one
+  const startedAt =
+    pid === undefined
+      ? null
+      : yield* fs.stat(`/proc/${pid}`).pipe(
+          Effect.map((info) => Option.getOrNull(info.mtime)?.getTime() ?? null),
+          Effect.orElseSucceed(() => null),
+        );
+
+  return Option.some({
+    url: base,
+    client,
+    pid: pid ?? null,
+    service:
+      id === undefined && pid === undefined
+        ? null
+        : { id: `${id ?? ""}:${pid ?? ""}`, startedAt },
+  });
 });
+
+/**
+ * The folders the shell commands of OpenCode's service (process `pid`) run
+ * in: every process under its `opencode-pty` child, which runs the agents'
+ * shells, background ones included, read from /proc. The service's other
+ * children, such as a Claude agent's process that lives as long as its
+ * session, don't count. Empty where there's no /proc to read.
+ */
+export const busyFolders = (pid: number) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+
+    const pids = (yield* fs
+      .readDirectory("/proc")
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))).filter(
+      (name) => /^\d+$/.test(name),
+    );
+
+    // Each process's name and parent, from /proc/<pid>/stat: `pid (name) state ppid …`
+    const processes = yield* Effect.forEach(
+      pids,
+      (child) =>
+        fs.readFileString(`/proc/${child}/stat`).pipe(
+          Effect.map((stat) => ({
+            pid: Number(child),
+            name: stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")")),
+            parent: Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]),
+          })),
+          Effect.orElseSucceed(() => ({
+            pid: Number(child),
+            name: "",
+            parent: -1,
+          })),
+        ),
+      { concurrency: 16 },
+    );
+
+    const children = new Map<number, Array<number>>();
+
+    for (const process of processes)
+      children.set(process.parent, [
+        ...(children.get(process.parent) ?? []),
+        process.pid,
+      ]);
+
+    const shells = processes
+      .filter(
+        (process) => process.parent === pid && process.name === "opencode-pty",
+      )
+      .map((process) => process.pid);
+
+    const descendants: Array<number> = [];
+    const queue = shells.flatMap((shell) => children.get(shell) ?? []);
+
+    while (queue.length > 0) {
+      const next = queue.shift();
+
+      if (next === undefined) break;
+
+      descendants.push(next);
+      queue.push(...(children.get(next) ?? []));
+    }
+
+    return new Set(
+      (yield* Effect.forEach(
+        descendants,
+        (child) => fs.readLink(`/proc/${child}/cwd`).pipe(Effect.option),
+        { concurrency: 16 },
+      )).flatMap((cwd) => (Option.isSome(cwd) ? [cwd.value] : [])),
+    );
+  });
+
+/** Whether any of `folders` is `directory` or inside it. */
+export const runsIn = (
+  folders: ReadonlySet<string>,
+  directory: string | null,
+): boolean | null =>
+  directory === null
+    ? null
+    : [...folders].some(
+        (folder) => folder === directory || folder.startsWith(`${directory}/`),
+      );
 
 /** Queue a prompt in an existing OpenCode session in place, starting it when idle. */
 export const promptSession = (
@@ -1630,6 +1890,15 @@ export const promptSession = (
     client.execute,
     Effect.asVoid,
   );
+
+/** Interrupt a session's turn, such as one left dead by an OpenCode restart. */
+export const interruptSession = (
+  client: HttpClient.HttpClient,
+  session: string,
+) =>
+  client
+    .post(`/api/session/${encodeURIComponent(session)}/interrupt`)
+    .pipe(Effect.asVoid);
 
 /** Whether a session is a coordinator: a top-level session of the coordinator agent. */
 export const isCoordinatorSession = (info: SessionInfo) =>
@@ -1695,8 +1964,12 @@ export const readOpenCode = (
   client: HttpClient.HttpClient,
   tasks: ReadonlyArray<Domain.Task>,
   linked: ReadonlyArray<string> = [],
+  servicePid: number | null = null,
 ) =>
   Effect.gen(function* () {
+    // Where the service's shell commands run, to tell a dead turn from a long command
+    const folders = servicePid === null ? null : yield* busyFolders(servicePid);
+
     const getJson = <S extends Schema.Constraint>(
       schema: S,
       url: string,
@@ -1766,6 +2039,14 @@ export const readOpenCode = (
             outcome,
             waitingOn,
             task: taskForSession(tasks, info.id),
+            activity: {
+              since: info.time?.busy ?? null,
+              updated: info.time?.updated ?? null,
+              running:
+                folders === null
+                  ? null
+                  : runsIn(folders, info.location?.directory ?? null),
+            },
           };
         }),
       { concurrency: 4 },

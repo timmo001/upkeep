@@ -639,11 +639,17 @@ export const follow = Effect.gen(function* () {
 
     const openCodeRead = Option.isNone(serviceOpt)
       ? Option.none()
-      : yield* Watch.readOpenCode(serviceOpt.value.client, tasks).pipe(
+      : yield* Watch.readOpenCode(
+          serviceOpt.value.client,
+          tasks,
+          [],
+          serviceOpt.value.pid,
+        ).pipe(
           Effect.map((data) =>
             Option.some({
               url: serviceOpt.value.url,
               client: serviceOpt.value.client,
+              service: serviceOpt.value.service,
               ...data,
             }),
           ),
@@ -759,6 +765,7 @@ export const follow = Effect.gen(function* () {
         // Check-ins switched off leave no turn to check in on
         turns: checkInSettings?.off === true ? [] : turns,
         reachableWorkerMachines,
+        service: openCodeUp ? openCodeRead.value.service : null,
       },
       now,
       {
@@ -797,10 +804,21 @@ export const follow = Effect.gen(function* () {
       const sendEffect: Effect.Effect<void, unknown> =
         nudge.target.mode === "headless"
           ? openCodeUp
-            ? Watch.promptSession(
-                openCodeRead.value.client,
-                nudge.target.session,
-                nudge.prompt,
+            ? // A dead turn is interrupted first: a prompt would queue behind it
+              (nudge.interrupt === true
+                ? Watch.interruptSession(
+                    openCodeRead.value.client,
+                    nudge.target.session,
+                  )
+                : Effect.void
+              ).pipe(
+                Effect.andThen(
+                  Watch.promptSession(
+                    openCodeRead.value.client,
+                    nudge.target.session,
+                    nudge.prompt,
+                  ),
+                ),
               )
             : Effect.fail(new Error("OpenCode's service isn't reachable"))
           : panes.send(
@@ -811,7 +829,7 @@ export const follow = Effect.gen(function* () {
       const sent = yield* sendEffect.pipe(
         Effect.tap(() =>
           Effect.logInfo(
-            `Nudged ${nudge.label} in place (${nudge.target.mode})`,
+            `${nudge.interrupt === true ? "Interrupted the dead turn of and nudged" : "Nudged"} ${nudge.label} in place (${nudge.target.mode})`,
           ),
         ),
         Effect.as<string | null>(null),
@@ -949,6 +967,7 @@ export const follow = Effect.gen(function* () {
           nextPersisted = {
             working: nextPersisted.working,
             serviceUrl: nextPersisted.serviceUrl,
+            serviceId: nextPersisted.serviceId ?? null,
             handledReplies: Object.fromEntries([
               ...Object.entries(nextPersisted.handledReplies),
               ...fresh.map(
