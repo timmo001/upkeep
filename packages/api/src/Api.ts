@@ -248,8 +248,9 @@ export class MachineUnavailable extends Schema.TaggedError<MachineUnavailable>()
 ) {}
 
 /**
- * One call to a machine's headless workers, `op` one of the worker's own
- * (start, get, read, send, stop, inspect, observe), with its input and answer
+ * One call to a machine's workers, `op` one of the worker's own (start, get,
+ * read, send, stop, inspect, observe, and checkout and removeWorktree for a
+ * pane worker's worktree there), with its input and answer
  * as JSON text: the server only carries them down the machine's channel, and
  * the worker on each end reads them with its own schemas.
  */
@@ -279,6 +280,8 @@ export const MachineOp = Schema.Literals([
   "stop",
   "inspect",
   "observe",
+  "checkout",
+  "removeWorktree",
 ]);
 
 export type MachineOp = typeof MachineOp.Type;

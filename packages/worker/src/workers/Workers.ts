@@ -448,6 +448,26 @@ export class Workers extends Context.Service<
      * Where a session on this machine runs and the order its workers start
      * in, or null when it has none.
      */
+    /**
+     * A new worker's worktree of `repo`'s checkout here, on `branch`
+     * (`upkeep/worker-<id>` by default), for a pane worker a coordinator on
+     * another machine starts here.
+     */
+    readonly worktree: (input: {
+      readonly repo: string;
+      readonly branch?: string | undefined;
+    }) => Effect.Effect<
+      { readonly directory: string; readonly branch: string },
+      WorkerFailed
+    >;
+    /**
+     * Remove a worker's worktree here once its pane is closed, unless it has
+     * work that isn't committed and pushed, which only `discard` removes too.
+     */
+    readonly removeWorktree: (
+      directory: string,
+      options: { readonly discard?: boolean | undefined },
+    ) => Effect.Effect<Pick<StopResult, "worktree" | "note">, WorkerFailed>;
     readonly placement: (
       session: string,
     ) => Effect.Effect<Channel.Placement | null, WorkerFailed>;
@@ -967,6 +987,34 @@ export class Workers extends Context.Service<
           return yield* get(target);
         }),
         stop,
+        worktree: Effect.fn("Workers.worktree")(function* (input) {
+          if (!/^[\w.-]+\/[\w.-]+$/.test(input.repo))
+            return yield* new WorkerFailed({
+              message: `${input.repo} isn't a repository's owner/name`,
+            });
+
+          const id = Worktrees.newId();
+          const branch = input.branch ?? `upkeep/worker-${id}`;
+
+          const directory = yield* checkout(input.repo, branch, id).pipe(
+            failing(`check out ${input.repo}`),
+          );
+
+          return { directory, branch };
+        }, Effect.provideContext(context)),
+        removeWorktree: Effect.fn("Workers.removeWorktree")(function* (
+          directory,
+          options,
+        ) {
+          const why = yield* mustKeep(directory, options.discard === true);
+
+          if (why === null) yield* Worktrees.discard(directory);
+
+          return {
+            worktree: why === null ? ("removed" as const) : ("kept" as const),
+            note: why === null ? null : `Kept ${directory}: ${why}`,
+          };
+        }, Effect.provideContext(context)),
         placement: headless.placement,
         restart: (options) => restartWhenIdle(headless, options),
       });

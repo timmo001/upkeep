@@ -1,12 +1,15 @@
 /**
- * Headless workers on another machine. A coordinator's session keeps the
- * order of machines its workers start on (`Channel.Placement`), and each new
- * one starts on the first in it that's online; an explicit `machine` wins.
- * One on another machine is started and driven by that machine's own Upkeep
- * worker, which makes the worktree from its own checkout and runs it on its
- * own OpenCode, reached through the server down the machine's channel. This
- * holds both ends of that call: `answer` on the machine that runs the
- * workers, and `remote` for the coordinator's tools and watcher.
+ * Workers on another machine. A coordinator's session keeps the order of
+ * machines its workers start on (`Channel.Placement`), and each new one,
+ * headless or in a pane, starts on the first in it that's online (for a pane,
+ * the first that can make its worktree); an explicit `machine` wins. A
+ * headless one on another machine is started and driven by that machine's
+ * own Upkeep worker, which makes the worktree from its own checkout and runs
+ * it on its own OpenCode, reached through the server down the machine's
+ * channel; a pane one gets its worktree there the same way, and opens in
+ * Herdr there. This holds both ends of those calls: `answer` on the machine
+ * that runs the workers, and `remote` for the coordinator's tools and
+ * watcher.
  */
 import type { Api, Channel, Domain } from "@upkeep/api";
 import { Effect, Schema } from "effect";
@@ -34,6 +37,28 @@ export const RemoteTarget = Schema.Struct({
 
 /** What a coordinator's watcher asks a machine: its workers, and the sessions there linked to open tasks, such as ones taken on. */
 const ObserveInput = Schema.Struct({ sessions: Schema.Array(Schema.String) });
+
+/** A pane worker's worktree to make on the machine its pane opens on. */
+const CheckoutInput = Schema.Struct({
+  repo: Schema.String,
+  branch: Schema.optionalKey(Schema.String),
+});
+
+const Checkout = Schema.Struct({
+  directory: Schema.String,
+  branch: Schema.String,
+});
+
+/** A pane worker's worktree to remove there, once its pane is closed. */
+const RemoveInput = Schema.Struct({
+  directory: Schema.String,
+  discard: Schema.optionalKey(Schema.Boolean),
+});
+
+const Removed = Schema.Struct({
+  worktree: StopResult.fields.worktree,
+  note: StopResult.fields.note,
+});
 
 export interface RemoteTarget extends Schema.Schema.Type<typeof RemoteTarget> {}
 
@@ -165,6 +190,21 @@ export const answer = (
       "observe",
       handle(ObserveInput, Observation, (input) =>
         Effect.map(observe(input.sessions), (found) => ({ workers: found })),
+      ),
+    ],
+    [
+      "checkout",
+      handle(CheckoutInput, Checkout, (input) =>
+        workers.worktree({
+          repo: input.repo,
+          ...(input.branch !== undefined && { branch: input.branch }),
+        }),
+      ),
+    ],
+    [
+      "removeWorktree",
+      handle(RemoveInput, Removed, (input) =>
+        workers.removeWorktree(input.directory, { discard: input.discard }),
       ),
     ],
   ]);
@@ -349,6 +389,25 @@ export const remote = (call: Call) => {
           worker: onMachine(machine)(inspection.worker),
         }),
       ).pipe(asFailed),
+    /** Make a pane worker's worktree there, from that machine's own checkout. */
+    checkout: (
+      machine: string,
+      input: { readonly repo: string; readonly branch?: string | undefined },
+    ) =>
+      request(machine, "checkout", CheckoutInput, Checkout, {
+        repo: input.repo,
+        ...(input.branch !== undefined && { branch: input.branch }),
+      }).pipe(asFailed),
+    /** Remove a pane worker's worktree there, keeping one with work in it unless `discard`. */
+    removeWorktree: (
+      machine: string,
+      directory: string,
+      discard: boolean | undefined,
+    ) =>
+      request(machine, "removeWorktree", RemoveInput, Removed, {
+        directory,
+        ...(discard !== undefined && { discard }),
+      }).pipe(asFailed),
     /**
      * Its headless workers as its own watcher reads them, with `linked`, its
      * sessions linked to open tasks, such as ones taken on; offline fails
@@ -404,51 +463,149 @@ export const linkedMachines = (
   ),
 ];
 
-/** Where a new headless worker starts: here, on another machine, or nowhere online. */
-export type Pick =
+/** A machine a new worker can start on: this one, or another by name. */
+export type Place =
   | { readonly kind: "here" }
-  | { readonly kind: "machine"; readonly machine: string }
+  | { readonly kind: "machine"; readonly machine: string };
+
+/** Where a new worker starts: here, on another machine, or nowhere online. */
+export type Pick = Place | { readonly kind: "none"; readonly message: string };
+
+/** The machines a new worker may start on, in order, or why there are none. */
+export type Candidates =
+  | { readonly kind: "candidates"; readonly places: ReadonlyArray<Place> }
   | { readonly kind: "none"; readonly message: string };
 
 /**
- * Where a coordinator's next headless worker starts: on `explicit` when it's
- * given, else on the first machine in its session's order that's online, its
- * own machine always counting as online. A session with no order starts it
- * here, as before orders. When none in the order is online, nothing starts
- * and `none` says so.
+ * The machines a coordinator's next worker may start on, in order: `explicit`
+ * alone when it's given, else the machines in its session's order that are
+ * online, its own machine always counting as online. A session with no order
+ * starts it here, as before orders. When none in the order is online, there
+ * are none, and `none` says so.
+ */
+export const candidatesOf = (input: {
+  readonly explicit: string | undefined;
+  readonly placement: Channel.Placement | null;
+  readonly online: ReadonlyArray<string>;
+}): Candidates => {
+  const here = input.placement?.machine ?? null;
+
+  const placeOf = (machine: string): Place =>
+    machine === here ? { kind: "here" } : { kind: "machine", machine };
+
+  if (input.explicit !== undefined)
+    return input.explicit === here || input.online.includes(input.explicit)
+      ? { kind: "candidates", places: [placeOf(input.explicit)] }
+      : {
+          kind: "none",
+          message: `${input.explicit} is offline: its worker isn't connected to the server, so nothing was started`,
+        };
+
+  if (input.placement === null || input.placement.machines.length === 0)
+    return { kind: "candidates", places: [{ kind: "here" }] };
+
+  const places = input.placement.machines
+    .filter((machine) => machine === here || input.online.includes(machine))
+    .map(placeOf);
+
+  return places.length > 0
+    ? { kind: "candidates", places }
+    : {
+        kind: "none",
+        message: `None of this session's machines is online (${input.placement.machines.join(", ")}), so nothing was started. Pass machine to start it on one that is.`,
+      };
+};
+
+/**
+ * Where a coordinator's next headless worker starts: the first of its
+ * candidates, or nowhere when there are none.
  */
 export const pickMachine = (input: {
   readonly explicit: string | undefined;
   readonly placement: Channel.Placement | null;
   readonly online: ReadonlyArray<string>;
 }): Pick => {
-  const here = input.placement?.machine ?? null;
+  const found = candidatesOf(input);
 
-  if (input.explicit !== undefined) {
-    if (input.explicit === here) return { kind: "here" };
+  if (found.kind === "none") return found;
 
-    return input.online.includes(input.explicit)
-      ? { kind: "machine", machine: input.explicit }
-      : {
-          kind: "none",
-          message: `${input.explicit} is offline: its worker isn't connected to the server, so nothing was started`,
-        };
-  }
-
-  if (input.placement === null || input.placement.machines.length === 0)
-    return { kind: "here" };
-
-  for (const machine of input.placement.machines) {
-    if (machine === here) return { kind: "here" };
-
-    if (input.online.includes(machine)) return { kind: "machine", machine };
-  }
-
-  return {
-    kind: "none",
-    message: `None of this session's machines is online (${input.placement.machines.join(", ")}), so nothing was started. Pass machine to start it on one that is.`,
-  };
+  return found.places[0] ?? { kind: "here" };
 };
+
+/**
+ * Start a pane worker on the first of `candidates` that can take it: here, or
+ * in Herdr on another machine, whose own Upkeep makes the worktree from its
+ * own checkout when it's given `repo`. A machine that can't make the worktree
+ * is skipped for the next, and when none can, nothing starts and the failure
+ * says why for each.
+ */
+export const startPane = Effect.fnUntraced(function* (
+  input: StartInput,
+  candidates: Candidates,
+  ops: {
+    /** Start it here, as this machine always has. */
+    readonly here: (input: StartInput) => Effect.Effect<Worker, WorkerFailed>;
+    /** Make its worktree on `machine`, from that machine's checkout. */
+    readonly checkout: (
+      machine: string,
+      input: { readonly repo: string; readonly branch?: string | undefined },
+    ) => Effect.Effect<{ readonly directory: string }, WorkerFailed>;
+    /** Open its pane in Herdr on `input.machine`, in `input.directory`. */
+    readonly there: (input: StartInput) => Effect.Effect<Worker, WorkerFailed>;
+  },
+) {
+  if (candidates.kind === "none")
+    return yield* new WorkerFailed({ message: candidates.message });
+
+  const { machine: _asked, ...rest } = input;
+  const skipped: Array<string> = [];
+
+  /** Its result, or why it failed, so the next machine can be tried. */
+  const attempt = <A>(effect: Effect.Effect<A, WorkerFailed>) =>
+    effect.pipe(
+      Effect.map((value) => ({ value, failed: null })),
+      Effect.catch((error) => Effect.succeed({ value: null, failed: error })),
+    );
+
+  for (const place of candidates.places) {
+    if (place.kind === "here") {
+      const started = yield* attempt(ops.here(rest));
+
+      if (started.value !== null) return started.value;
+
+      skipped.push(`here: ${started.failed?.message ?? ""}`);
+      continue;
+    }
+
+    const made =
+      input.repo === undefined
+        ? null
+        : yield* attempt(
+            ops.checkout(place.machine, {
+              repo: input.repo,
+              branch: input.branch,
+            }),
+          );
+
+    if (made !== null && made.value === null) {
+      skipped.push(`${place.machine}: ${made.failed?.message ?? ""}`);
+      continue;
+    }
+
+    const { repo: _repo, branch: _branch, ...there } = rest;
+
+    return yield* ops.there({
+      ...there,
+      pane: true,
+      machine: place.machine,
+      directory: made?.value?.directory ?? input.directory ?? "",
+    });
+  }
+
+  return yield* new WorkerFailed({
+    message: `None of this session's machines could start it, so nothing was started: ${skipped.join("; ")}`,
+  });
+});
 
 /** Whether a pick needs to know which machines are online. */
 export const needsOnline = (input: {

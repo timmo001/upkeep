@@ -1276,14 +1276,18 @@ saved. Only OpenCode runs headless; in a pane it can be `opencode`, `pi`,
 `claude` or `codex`. Given a repository, a worker gets a new worktree of the
 checkout on the machine it runs on, on a branch of its own from the default
 branch; given a directory, it works there as it is. A pane worker on another
-machine needs the directory.
+machine gets its worktree from that machine's Upkeep worker, so on a machine
+Herdr has saved that doesn't run Upkeep it needs the directory.
 
 A coordinator made with **New** keeps the machine it runs on and an order of
-machines for its workers. Each new headless worker starts on the first machine
-in that order that's online, its own always counting as online, unless
-`worker_start` is given a `machine`, which wins. Offline machines are skipped,
-and when none in the order is online nothing starts and the result says so.
-A swarm's headless workers all start where its first would. A worker on
+machines for its workers. Each new worker starts on the first machine in that
+order that's online, its own always counting as online, unless `worker_start`
+is given a `machine`, which wins. Offline machines are skipped, and when none
+in the order is online nothing starts and the result says so. A pane worker
+goes to the first of them that can make its worktree, skipping any that
+can't, and opens in Herdr there. A swarm's headless workers all start where
+its first would, and its pane workers follow the order the same way. A
+headless worker on
 another machine is started and driven by that machine's own Upkeep worker,
 through the server and the machine's channel, and the coordinator's watcher
 follows it by that machine's session events rather than asking it over and

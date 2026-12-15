@@ -445,7 +445,7 @@ const targetFields = {
 };
 
 const WorkerStart = Tool.make("worker_start", {
-  description: `Start a worker on part of a task and send it its prompt, returning once the prompt is queued or typed, not when the worker finishes. Give exactly one of \`repo\`, owner/name, to work in a new worktree of the machine's own checkout on \`branch\` (upkeep/worker-<id> by default) from the default branch, or \`directory\`, an absolute path on that machine to work in as it is. Headless unless \`pane\` is true; only \`kind\` opencode runs headless, where \`model\` (provider/model) and \`variant\` pick its model. A headless worker starts on the first machine in your session's machine order that's online (set when the session was made), or on \`machine\` when you give it; when none of them is online nothing starts and the call says so. The result's \`machine\` says where it landed, null for this machine. A pane worker starts here, or in Herdr on \`machine\`, its saved machine label, where it needs \`directory\`, a checkout's path there. \`args\` go to a pane agent's command, \`title\` names its workspace or session. Always give \`task\`, the id of the task it works on: once it starts, its session (or its pane) with its machine and your own session are linked to that task, so it shows under you on the dashboard and its updates and the task's Inbox replies wake you, not another coordinator. When your session isn't known, only the worker is linked and \`note\` says so; when linking fails, the worker still runs and \`note\` says why. ${workerAbout}`,
+  description: `Start a worker on part of a task and send it its prompt, returning once the prompt is queued or typed, not when the worker finishes. Give exactly one of \`repo\`, owner/name, to work in a new worktree of the machine's own checkout on \`branch\` (upkeep/worker-<id> by default) from the default branch, or \`directory\`, an absolute path on that machine to work in as it is. Headless unless \`pane\` is true; only \`kind\` opencode runs headless, where \`model\` (provider/model) and \`variant\` pick its model. A worker starts on the first machine in your session's machine order that's online (set when the session was made), or on \`machine\` when you give it; when none of them is online nothing starts and the call says so. A pane worker goes to the first of them whose Upkeep can make its worktree, skipping any that can't, and opens in Herdr there; one given \`machine\` opens in Herdr on that machine as asked, where it needs \`directory\`, a checkout's path there, unless that machine runs Upkeep to make the worktree. The result's \`machine\` says where it landed, null for this machine. \`args\` go to a pane agent's command, \`title\` names its workspace or session. Always give \`task\`, the id of the task it works on: once it starts, its session (or its pane) with its machine and your own session are linked to that task, so it shows under you on the dashboard and its updates and the task's Inbox replies wake you, not another coordinator. When your session isn't known, only the worker is linked and \`note\` says so; when linking fails, the worker still runs and \`note\` says why. ${workerAbout}`,
   parameters: Schema.Struct({
     ...Workers.StartInput.fields,
     task: Schema.optionalKey(Schema.String),
@@ -574,7 +574,7 @@ const swarmAbout =
   "A swarm is the workers started for a task together, found by the session and pane links on the task that work in a worktree Upkeep made for a worker. It runs several workers, never agents talking to each other: you compare or merge what they did.";
 
 const SwarmStart = Tool.make("swarm_start", {
-  description: `Start several workers for a task at once, each in a worktree of its own, and link them and your own session to it, so their updates and the task's Inbox replies wake you, not another coordinator. Headless ones all start on the first machine in your session's machine order that's online, as worker_start's do; when none is online, nothing starts. Either split it: \`parts\`, two or more independent pieces, each with its \`title\`, \`prompt\`, \`repo\` and optionally \`model\`, \`variant\`, \`kind\` and \`pane\`. Or run the same task to compare: \`prompt\` and \`repo\` run \`runs\` times (2 to 5; "x3" is 3), each on its entry of \`models\` (provider/model and optional variant) when given, otherwise on the default model. Compare runs are told not to push or merge, so you can read them with \`swarm\` and choose. A part that fails to start is in \`failed\`; the others still run. ${swarmAbout}`,
+  description: `Start several workers for a task at once, each in a worktree of its own, and link them and your own session to it, so their updates and the task's Inbox replies wake you, not another coordinator. Each part follows your session's machine order as worker_start's do: headless ones on the first machine that's online, pane ones on the first that can make their worktree; when none is online, nothing starts. Either split it: \`parts\`, two or more independent pieces, each with its \`title\`, \`prompt\`, \`repo\` and optionally \`model\`, \`variant\`, \`kind\` and \`pane\`. Or run the same task to compare: \`prompt\` and \`repo\` run \`runs\` times (2 to 5; "x3" is 3), each on its entry of \`models\` (provider/model and optional variant) when given, otherwise on the default model. Compare runs are told not to push or merge, so you can read them with \`swarm\` and choose. A part that fails to start is in \`failed\`; the others still run. ${swarmAbout}`,
   parameters: Schema.Struct({
     task: Schema.String,
     ...Workers.SwarmInput.fields,
@@ -967,10 +967,12 @@ export const toolsLayer = Tools.toLayer(
     );
 
     /**
-     * Where the caller's next headless worker starts: `explicit`, else the
-     * first online machine in its session's order, else here.
+     * Where the caller's next worker may start: `explicit`, else the online
+     * machines in its session's order, else here.
      */
-    const pick = Effect.fnUntraced(function* (explicit: string | undefined) {
+    const candidates = Effect.fnUntraced(function* (
+      explicit: string | undefined,
+    ) {
       const caller = yield* callerSession;
 
       const placement =
@@ -993,31 +995,51 @@ export const toolsLayer = Tools.toLayer(
           )
         : [];
 
-      return Remote.pickMachine({ explicit, placement, online });
+      return Remote.candidatesOf({ explicit, placement, online });
     });
 
-    /** Start one worker where `picked` says, a pane one always as asked. */
+    /** A pane given `machine` and `directory`, which opens in Herdr there as asked, on a machine that may not run Upkeep. */
+    const asAsked = (input: Workers.StartInput) =>
+      input.pane === true &&
+      input.machine !== undefined &&
+      input.repo === undefined;
+
+    /**
+     * Start one worker on the first of `found` that takes it: a headless one
+     * on the first, a pane one on the first that can make its worktree.
+     */
     const startAt = Effect.fnUntraced(function* (
       input: Workers.StartInput,
-      picked: Remote.Pick,
+      found: Remote.Candidates,
     ) {
-      if (input.pane === true) return yield* workers.start(input);
+      if (asAsked(input)) return yield* workers.start(input);
+
+      if (input.pane === true)
+        return yield* Remote.startPane(input, found, {
+          here: workers.start,
+          checkout: remote.checkout,
+          there: workers.start,
+        });
 
       const { machine: _asked, ...rest } = input;
 
-      if (picked.kind === "none")
-        return yield* new Workers.WorkerFailed({ message: picked.message });
+      if (found.kind === "none")
+        return yield* new Workers.WorkerFailed({ message: found.message });
 
-      return picked.kind === "here"
+      const first = found.places[0] ?? { kind: "here" as const };
+
+      return first.kind === "here"
         ? yield* workers.start(rest)
-        : yield* remote.start(picked.machine, rest);
+        : yield* remote.start(first.machine, rest);
     });
 
-    /** Start one worker, picking its machine for itself. */
+    /** Start one worker, finding its machine for itself. */
     const start = Effect.fnUntraced(function* (input: Workers.StartInput) {
       return yield* startAt(
         input,
-        input.pane === true ? { kind: "here" } : yield* pick(input.machine),
+        asAsked(input)
+          ? { kind: "candidates", places: [] }
+          : yield* candidates(input.machine),
       );
     });
 
@@ -1055,20 +1077,62 @@ export const toolsLayer = Tools.toLayer(
         : remote.send(machine, target.session, text);
     };
 
-    const stop = (
+    /**
+     * Stop a worker. A pane one on another machine whose worktree that
+     * machine's Upkeep made has it removed there, with the same keep rules.
+     */
+    const stop = Effect.fnUntraced(function* (
       target: Workers.Target,
       options: {
         readonly removeWorktree?: boolean | undefined;
         readonly discard?: boolean | undefined;
         readonly taken?: boolean | undefined;
       },
-    ) => {
+    ) {
       const machine = remoteOf(target);
 
-      return machine === null || !("session" in target)
-        ? workers.stop(target, options)
-        : remote.stop(machine, target.session, options);
-    };
+      if (machine !== null && "session" in target)
+        return yield* remote.stop(machine, target.session, options);
+
+      if (
+        "session" in target ||
+        target.machine == null ||
+        options.removeWorktree !== true
+      )
+        return yield* workers.stop(target, options);
+
+      const worker = yield* workers.get(target);
+      const directory = worker.directory;
+
+      const stopped = yield* workers.stop(target, {
+        ...options,
+        removeWorktree: false,
+      });
+
+      if (
+        worker.state === "gone" ||
+        directory === null ||
+        !directory.includes("/upkeep-agent-worker-")
+      )
+        return stopped;
+
+      const removed = yield* remote
+        .removeWorktree(target.machine, directory, options.discard)
+        .pipe(
+          Effect.catch((error) =>
+            Effect.succeed({
+              worktree: "kept" as const,
+              note: `Kept ${directory} on ${target.machine}: ${error.message}`,
+            }),
+          ),
+        );
+
+      return {
+        worker: stopped.worker,
+        worktree: removed.worktree,
+        note: removed.note,
+      };
+    });
 
     const inspect = (target: Workers.Target) => {
       const machine = remoteOf(target);
@@ -1788,21 +1852,19 @@ export const toolsLayer = Tools.toLayer(
 
             if (starts instanceof Workers.WorkerFailed) return yield* starts;
 
-            // Every headless part goes to the same machine, the first online
-            // in the session's order; none online starts nothing
-            const picked = yield* pick(undefined);
+            // Every part follows the session's order: headless ones to the
+            // first online machine, pane ones to the first that can make their
+            // worktree; none online starts nothing
+            const found = yield* candidates(undefined);
 
-            if (
-              picked.kind === "none" &&
-              starts.some((each) => each.pane !== true)
-            )
+            if (found.kind === "none")
               return yield* new Workers.WorkerFailed({
-                message: picked.message,
+                message: found.message,
               });
 
             // One at a time: each makes a worktree in the same checkout
             const results = yield* Effect.forEach(starts, (each) =>
-              startAt(each, picked).pipe(
+              startAt(each, found).pipe(
                 Effect.map((worker) => ({ worker, failed: null })),
                 Effect.catch((error) =>
                   Effect.succeed({

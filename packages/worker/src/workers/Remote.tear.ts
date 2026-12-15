@@ -80,6 +80,8 @@ type Act =
   | { op: "get"; machine: Other }
   | { op: "take"; machine: Other }
   | { op: "stop"; machine: Other }
+  | { op: "checkout"; machine: Other; has: boolean }
+  | { op: "startPane" }
   | { op: "pass" };
 
 interface Session {
@@ -91,8 +93,15 @@ interface Session {
 /** The finished session on each other machine that a coordinator can take on. */
 const finishedOn = (machine: string) => `ses_${machine}_map`;
 
+/** Whether a machine can make a worktree of the repository, and the ones it made. */
+interface Checkouts {
+  has: boolean;
+  readonly made: Set<string>;
+}
+
 interface MachineApp {
   online: boolean;
+  readonly checkouts: Checkouts;
   readonly sessions: Map<string, Session>;
   readonly listeners: Set<Queue.Queue<Api.MachineEvent, Cause.Done>>;
   readonly answer: (op: string, body: string) => Effect.Effect<string>;
@@ -121,6 +130,8 @@ interface App {
   lastHandovers: ReadonlyArray<string>;
   /** The task the watcher counted `caller` a worker of on its last pass. */
   callerTask: string | null;
+  /** Where each pane worker opened: this machine, or another by name. */
+  readonly panes: Array<string>;
   passes: number;
 }
 
@@ -142,6 +153,9 @@ interface Snap {
   readonly lastNudges: ReadonlyArray<string>;
   readonly lastHandovers: ReadonlyArray<string>;
   readonly callerTask: string | null;
+  /** Whether each other machine can make a worktree of the repository. */
+  readonly checkout: Readonly<Record<string, boolean>>;
+  readonly panes: number;
   readonly sessions: ReadonlyArray<{
     readonly key: string;
     readonly machine: string;
@@ -173,6 +187,7 @@ const outcomeOf = (state: ObservedState): SessionOutcome | null =>
 const machineWorkers = (
   machine: Other,
   sessions: Map<string, Session>,
+  checkouts: Checkouts,
   next: () => number,
 ): Workers["Service"] => {
   const worker = (session: string): Worker => ({
@@ -231,6 +246,34 @@ const machineWorkers = (
     inspect: () => unused,
     list: () => unused,
     focus: () => unused,
+    // As `Workers.worktree`: only a machine that can check the repository out makes one
+    worktree: (input) =>
+      checkouts.has
+        ? Effect.sync(() => {
+            const id = next();
+            const directory = `/work/${machine}/upkeep-agent-worker-${id}`;
+
+            checkouts.made.add(directory);
+
+            return {
+              directory,
+              branch: input.branch ?? `upkeep/worker-${id}`,
+            };
+          })
+        : Effect.fail(
+            new WorkerFailed({
+              message: `Couldn't check out ${input.repo} on ${machine}`,
+            }),
+          ),
+    removeWorktree: (directory) =>
+      Effect.sync(() => {
+        const had = checkouts.made.delete(directory);
+
+        return {
+          worktree: had ? ("removed" as const) : ("none" as const),
+          note: null,
+        };
+      }),
     placement: () => Effect.succeed(null),
     restart: () => unused,
   };
@@ -374,14 +417,17 @@ const openApp = async (): Promise<App> => {
           ),
         );
 
+      const checkouts: Checkouts = { has: true, made: new Set() };
+
       return [
         machine,
         {
           online: true,
+          checkouts,
           sessions,
           listeners: new Set(),
           answer: Remote.answer(
-            machineWorkers(machine, sessions, next),
+            machineWorkers(machine, sessions, checkouts, next),
             observe,
           ),
         },
@@ -444,6 +490,7 @@ const openApp = async (): Promise<App> => {
     lastNudges: [],
     lastHandovers: [],
     callerTask: null,
+    panes: [],
     passes: 0,
   };
 };
@@ -511,6 +558,70 @@ const remoteApp = host<App, Act, Reply, Snap>({
         app.order = orders[a.index] ?? [here];
 
         return {};
+
+      case "checkout": {
+        const machine = app.machines.get(a.machine);
+
+        if (machine !== undefined) machine.checkouts.has = a.has;
+
+        return {};
+      }
+
+      // As `worker_start` with pane: true and no machine
+      case "startPane": {
+        const found = Remote.candidatesOf({
+          explicit: undefined,
+          placement: placementOf(app),
+          online: onlineList(app),
+        });
+
+        const pane = (machine: string, directory: string): Worker => ({
+          mode: "pane",
+          kind: "opencode",
+          session: null,
+          pane: `w1:p${app.panes.length + 1}`,
+          name: null,
+          machine: machine === here ? null : machine,
+          directory,
+          title: "Pane worker",
+          state: "working",
+        });
+
+        const started = await run(
+          Effect.exit(
+            Remote.startPane(
+              {
+                kind: "opencode",
+                prompt: "Do it",
+                pane: true,
+                repo: "owner/repo",
+              },
+              found,
+              {
+                here: () =>
+                  Effect.sync(() => {
+                    app.panes.push(here);
+
+                    return pane(here, "/work/here");
+                  }),
+                checkout: app.remote.checkout,
+                there: (input) =>
+                  Effect.sync(() => {
+                    const machine = input.machine ?? here;
+
+                    app.panes.push(machine);
+
+                    return pane(machine, input.directory ?? "");
+                  }),
+              },
+            ),
+          ),
+        );
+
+        return Exit.isSuccess(started)
+          ? { landed: [started.value.machine ?? here], none: null }
+          : { landed: ["none"], none: Cause.pretty(started.cause) };
+      }
 
       case "start": {
         const picked = Remote.pickMachine({
@@ -712,6 +823,11 @@ const remoteApp = host<App, Act, Reply, Snap>({
     lastNudges: app.lastNudges,
     lastHandovers: app.lastHandovers,
     callerTask: app.callerTask,
+    checkout: {
+      beta: app.machines.get("beta")?.checkouts.has ?? false,
+      gamma: app.machines.get("gamma")?.checkouts.has ?? false,
+    },
+    panes: app.panes.length,
     sessions: app.links.map(({ machine, session }) => ({
       key: remoteSessionKey(machine, session),
       machine,
@@ -757,11 +873,14 @@ export default test<
         choice<Act>({ op: "get", machine }),
         choice<Act>({ op: "take", machine }, 2),
         choice<Act>({ op: "stop", machine }),
+        choice<Act>({ op: "checkout", machine, has: false }, 3),
+        choice<Act>({ op: "checkout", machine, has: true }),
         choice<Act>({ op: "start", explicit: machine }),
       ]),
       ...orders.map((_, index) => choice<Act>({ op: "order", index })),
       choice<Act>({ op: "start", explicit: null }, 4),
       choice<Act>({ op: "swarm" }),
+      choice<Act>({ op: "startPane" }, 5),
       choice<Act>({ op: "pass" }, 6),
     ];
   },
@@ -799,6 +918,27 @@ export default test<
           "the result didn't say why nothing started",
         );
       }
+    }
+
+    // A pane worker lands on the first online machine in the order that can
+    // make its worktree, skipping the rest; with none, nothing opens
+    if (sent.action.op === "startPane") {
+      const expected = reference(
+        before.order,
+        (machine) => isOnline(machine) && before.checkout[machine] === true,
+        null,
+      );
+
+      expect(answer.landed ?? [], "pane-lands-on-first-that-can").toEqual([
+        expected,
+      ]);
+
+      if (expected === "none")
+        assert(
+          after.panes === before.panes && (answer.none ?? "").length > 0,
+          "no-pane-when-none-can",
+          `opened a pane, or didn't say why not, with none of ${JSON.stringify(before.order)} able to`,
+        );
     }
 
     // A worker whose machine is offline is unreachable, never gone
