@@ -10,9 +10,30 @@ import {
   formatLaunchPrompt,
   linkTasksToIssues,
   matchesIssueLink,
+  reposOfOwner,
   type RawIssue,
   taskTitleForIssue,
 } from "./Issues.ts";
+
+describe("reposOfOwner", () => {
+  const repos = ["me-owner/a", "Acme-Org/b", "acme-org/c"];
+
+  test("defaults to the viewer's own repositories", () => {
+    expect(reposOfOwner(repos, undefined, "Me-Owner")).toEqual(["me-owner/a"]);
+  });
+
+  test("picks another owner ignoring case, or every owner with *", () => {
+    expect(reposOfOwner(repos, "acme-org", "me-owner")).toEqual([
+      "Acme-Org/b",
+      "acme-org/c",
+    ]);
+    expect(reposOfOwner(repos, "*", "me-owner")).toEqual(repos);
+  });
+
+  test("keeps everything while the login is unknown", () => {
+    expect(reposOfOwner(repos, undefined, "")).toEqual(repos);
+  });
+});
 
 describe("buildSearchQueries", () => {
   test("returns no queries for an empty list", () => {

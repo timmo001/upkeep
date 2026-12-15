@@ -210,6 +210,25 @@ export const buildSearchQueries = (
   return queries;
 };
 
+/**
+ * Narrow repositories by owner: `*` keeps every owner, a name keeps that
+ * owner's, and none keeps the viewer's own (everything while the login isn't
+ * known yet). Owners match ignoring case.
+ */
+export const reposOfOwner = (
+  repos: ReadonlyArray<string>,
+  owner: string | undefined,
+  login: string,
+): ReadonlyArray<string> => {
+  const wanted = (owner?.trim() || login).toLowerCase();
+
+  if (wanted === "*" || wanted === "") return repos;
+
+  return repos.filter(
+    (repo) => (repo.split("/")[0] ?? "").toLowerCase() === wanted,
+  );
+};
+
 const githubIssueUrlPattern =
   /^https?:\/\/(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+)\/issues\/(\d+)(?:[/?#].*)?$/i;
 
@@ -291,8 +310,11 @@ export class Issues extends Context.Service<
     /** Open GitHub issues across tracked repositories (or narrowed to `repo`), cross-referenced with open tasks. */
     readonly list: (options?: {
       readonly repo?: string;
+      readonly owner?: string;
       readonly refresh?: boolean;
     }) => Effect.Effect<ReadonlyArray<Api.TrackedIssue>, Api.IssuesUnavailable>;
+    /** The GitHub login the default owner filter uses, "" before it is known. */
+    readonly viewer: Effect.Effect<{ readonly login: string }>;
     /** Create a task for an issue, prompt the general agent, and link its session. */
     readonly launch: (
       input: Api.IssueLaunchInput,
@@ -441,6 +463,7 @@ export class Issues extends Context.Service<
 
       const list = Effect.fn("Issues.list")(function* (options?: {
         readonly repo?: string;
+        readonly owner?: string;
         readonly refresh?: boolean;
       }) {
         const [tracked, openTasks] = yield* Effect.all(
@@ -452,9 +475,16 @@ export class Issues extends Context.Service<
         );
 
         const repoFilter = options?.repo?.trim() ?? "";
+        const login = yield* store.viewerLogin().pipe(Effect.orDie);
 
         const targetRepos =
-          repoFilter !== "" ? [repoFilter] : tracked.map((entry) => entry.repo);
+          repoFilter !== ""
+            ? [repoFilter]
+            : reposOfOwner(
+                tracked.map((entry) => entry.repo),
+                options?.owner,
+                login,
+              );
 
         if (targetRepos.length === 0) return [];
 
@@ -507,7 +537,14 @@ export class Issues extends Context.Service<
         return { task: linked, sessionId };
       });
 
-      return Issues.of({ list, launch });
+      return Issues.of({
+        list,
+        launch,
+        viewer: store.viewerLogin().pipe(
+          Effect.orDie,
+          Effect.map((login) => ({ login })),
+        ),
+      });
     }),
   ).pipe(Layer.provide([FetchHttpClient.layer, GhCli.layer()]));
 }

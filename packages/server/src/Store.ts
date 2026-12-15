@@ -3354,6 +3354,8 @@ export class Store extends Context.Service<
     pruneRegressionDecisions(before: number): Effect.Effect<number, StoreError>;
     /** Every tracked repository, by name. */
     repos(): Effect.Effect<ReadonlyArray<Domain.TrackedRepo>, StoreError>;
+    /** The GitHub login the timeline job last read as, or "" before it has run. */
+    viewerLogin(): Effect.Effect<string, StoreError>;
     /**
      * Track a repository with the jobs it's opted into, replacing them when
      * it's already tracked. Names are matched ignoring case.
@@ -8093,6 +8095,14 @@ export class Store extends Context.Service<
       `);
     }, Effect.mapError(storeError));
 
+    const viewerLogin = Effect.fn("Store.viewerLogin")(function* () {
+      const [state] = yield* sql<{ login: string }>`
+        SELECT login FROM timeline_state WHERE id = 1
+      `;
+
+      return state?.login ?? "";
+    }, Effect.mapError(storeError));
+
     const track = Effect.fn("Store.track")(function* (
       repo: string,
       jobs: ReadonlyArray<string>,
@@ -8485,6 +8495,7 @@ export class Store extends Context.Service<
       regressionDecided,
       pruneRegressionDecisions,
       repos,
+      viewerLogin,
       track: announce(touches("inbox"), track),
       untrack: announce(touches("inbox"), untrack),
       setTitles: announce(touches("inbox"), setTitles),

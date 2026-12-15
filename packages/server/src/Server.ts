@@ -3554,8 +3554,10 @@ const IssuesHandlers = HttpApiBuilder.group(
       list: ({ query }) =>
         issues.list({
           ...(query.repo !== undefined && { repo: query.repo }),
+          ...(query.owner !== undefined && { owner: query.owner }),
           ...(query.refresh === "true" && { refresh: true }),
         }),
+      viewer: () => issues.viewer,
       launch: ({ payload }) => issues.launch(payload),
     });
   }),

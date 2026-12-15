@@ -1,7 +1,7 @@
 /**
  * The shared harness of the dashboard's Tear browser system tests, one suite
- * per area (`Chat`, `Rail`, `TaskDrawer`, `Links`, `Header` and `Sessions`
- * `.system.ts`), so a change runs only its own area's suite.
+ * per area (`Chat`, `Rail`, `TaskDrawer`, `Links`, `Header`, `Sessions` and
+ * `Issues` `.system.ts`), so a change runs only its own area's suite.
  *
  * It holds what every suite needs: the built dashboard (`<upkeep-app>`) in
  * headless Chromium under `@anomaly/tear-browser`, Tear's `api` stand-in
@@ -59,6 +59,10 @@ export type UiAction =
   | { kind: "scrollUp" }
   | { kind: "scrollToBottom" }
   | { kind: "clickJumpToLatest" }
+  | { kind: "openIssues" }
+  | { kind: "pickIssuesOwner"; value: string }
+  | { kind: "reloadPage" }
+  | { kind: "settleIssues" }
   | { kind: "closeSheet" }
   | { kind: "hoverTask"; task: SummaryTask; by: "pointer" | "focus" }
   | { kind: "passOverTask" }
@@ -202,6 +206,10 @@ const SnapSchema = Schema.Struct({
   ),
   /** Whether the long summary grew while the pointer only passed over it. */
   passOverGrew: Schema.NullOr(Schema.Boolean),
+  issuesListed: Schema.Boolean,
+  issuesOwner: Schema.NullOr(Schema.String),
+  issuesRepos: Schema.Array(Schema.String),
+  issuesRepoOptions: Schema.Array(Schema.String),
 });
 
 export type Snap = typeof SnapSchema.Type;
@@ -255,7 +263,30 @@ export interface Ref {
    * null while another action may have moved the pointer or the focus.
    */
   readonly summaryHover: SummaryTask | "none" | null;
+  /** The Issues panel's owner filter as last chosen: "" is your own, "*" every owner. */
+  readonly issuesOwner: string;
+  readonly issuesOpened: boolean;
+  /** An Issues panel answer was just sent, so the page hasn't drawn it yet. */
+  readonly issuesFresh: boolean;
 }
+
+/** The viewer's login and the tracked repositories the Issues panel is built from. */
+export const issuesLogin = "me-owner";
+export const issuesOtherOwner = "acme-org";
+
+export const trackedRepoNames = [
+  `${issuesLogin}/alpha`,
+  `${issuesOtherOwner}/beta`,
+  `${issuesOtherOwner}/gamma`,
+];
+
+/** The repositories an owner filter keeps, written out apart from the page's own query. */
+export const expectedIssueRepos = (owner: string) =>
+  trackedRepoNames.filter(
+    (repo) =>
+      owner === "*" ||
+      repo.split("/")[0] === (owner === "" ? issuesLogin : owner),
+  );
 
 const emptyContext: Api.SessionContext = {
   usedTokens: null,
@@ -828,7 +859,43 @@ const answerOneShot = (
 
   if (pathname === "/api/runs") return reply.json(200, []);
 
-  if (pathname === "/api/repos") return reply.json(200, []);
+  if (pathname === "/api/repos")
+    return reply.json(
+      200,
+      trackedRepoNames.map((repo) => ({
+        repo,
+        jobs: [],
+        addedAt: 0,
+        title: null,
+        name: null,
+        namedBy: null,
+      })),
+    );
+
+  if (pathname === "/api/issues/viewer")
+    return reply.json(200, { login: issuesLogin });
+
+  if (pathname === "/api/issues") {
+    const owner = searchParams.get("owner") ?? "";
+
+    const wanted = trackedRepoNames.filter(
+      (repo) => owner === "*" || repo.split("/")[0] === (owner || issuesLogin),
+    );
+
+    return reply.json(
+      200,
+      wanted.map((repo, index) => ({
+        repo,
+        number: index + 1,
+        title: `Issue in ${repo}`,
+        url: `https://github.com/${repo}/issues/${index + 1}`,
+        author: null,
+        labels: [],
+        updatedAt: 1000 - index,
+        task: null,
+      })),
+    );
+  }
 
   if (pathname === "/api/attention")
     return reply.json(200, {
@@ -1428,6 +1495,53 @@ export const ui = browser<void, UiAction, Snap>({
 
         return;
       }
+
+      case "openIssues":
+        await page
+          .locator('gw-button[label="Issues"]')
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
+      case "pickIssuesOwner":
+        await page.evaluate((value) => {
+          const find = (root: Document | ShadowRoot): HTMLElement | null => {
+            for (const element of root.querySelectorAll("*")) {
+              if (
+                element instanceof HTMLElement &&
+                element.tagName === "GW-SELECT" &&
+                element.getAttribute("label") === "Owner"
+              )
+                return element;
+
+              if (element.shadowRoot !== null) {
+                const found = find(element.shadowRoot);
+
+                if (found !== null) return found;
+              }
+            }
+
+            return null;
+          };
+
+          const select = find(document);
+
+          if (select === null) throw new Error("No Owner select");
+
+          Object.assign(select, { value });
+          select.dispatchEvent(new Event("change"));
+        }, action.value);
+
+        return;
+
+      case "settleIssues":
+        return;
+
+      case "reloadPage":
+        await page.reload();
+
+        return;
     }
   },
   observe: (page) =>
@@ -1752,7 +1866,45 @@ export const ui = browser<void, UiAction, Snap>({
         0,
       );
 
+      const issuesHost = deepQuery("upkeep-issues");
+      const issuesRoot = issuesHost?.shadowRoot ?? null;
+
+      const issueSelect = (label: string) =>
+        issuesRoot === null
+          ? undefined
+          : deepQueryAll(issuesRoot, "gw-select").find(
+              (each) => each.getAttribute("label") === label,
+            );
+
+      const optionValues = (element: Element | null | undefined) =>
+        element !== null &&
+        element !== undefined &&
+        "options" in element &&
+        Array.isArray(element.options)
+          ? element.options.flatMap((option: { value?: string }) =>
+              option.value === undefined ? [] : [option.value],
+            )
+          : [];
+
+      const issuesList =
+        issuesRoot === null
+          ? null
+          : deepQuery('gw-option-list[label="Open issues"]', issuesRoot);
+
+      const issuesOwnerSelect = issueSelect("Owner");
+
       return {
+        issuesListed: issuesList !== null,
+        issuesOwner:
+          issuesOwnerSelect !== undefined && "value" in issuesOwnerSelect
+            ? String(issuesOwnerSelect.value)
+            : null,
+        issuesRepos: optionValues(issuesList)
+          .filter((url) => url.startsWith("https://github.com/"))
+          .map((url) => new URL(url).pathname.split("/").slice(1, 3).join("/")),
+        issuesRepoOptions: optionValues(issueSelect("Repository")).filter(
+          (value) => value !== "",
+        ),
         brandText: (deepQuery("a.brand")?.textContent ?? "")
           .replaceAll(/\s+/g, " ")
           .trim(),
@@ -1922,6 +2074,9 @@ const initialRef = (unpaired: boolean): Ref => ({
   userScrolledUp: false,
   unpaired,
   summaryHover: null,
+  issuesOwner: "",
+  issuesOpened: false,
+  issuesFresh: false,
 });
 
 /**
@@ -2094,6 +2249,24 @@ const act = (w: DashboardWorld, action: Action) => {
       w.state = { ...w.state, detailsOpened: true };
     } else if (uiAction.kind === "openVersion") {
       w.state = { ...w.state, versionOpened: true };
+    } else if (uiAction.kind === "openIssues") {
+      w.state = { ...w.state, issuesOpened: true, issuesFresh: true };
+    } else if (uiAction.kind === "settleIssues") {
+      w.state = { ...w.state, issuesFresh: false };
+    } else if (uiAction.kind === "pickIssuesOwner") {
+      w.state = {
+        ...w.state,
+        issuesOwner: uiAction.value,
+        issuesFresh: true,
+      };
+    } else if (uiAction.kind === "reloadPage") {
+      // A reload draws everything afresh and empties the tab's caches, but the
+      // window keeps its size and the browser keeps what was saved
+      w.state = {
+        ...initialRef(w.state.unpaired),
+        narrow: w.state.narrow,
+        issuesOwner: w.state.issuesOwner,
+      };
     } else if (uiAction.kind === "closeSheet") {
       w.state = {
         ...w.state,
@@ -2176,6 +2349,12 @@ const act = (w: DashboardWorld, action: Action) => {
     };
   } else if (pathname === "/api/tasks") {
     w.state = { ...w.state, tasksReplies: w.state.tasksReplies + 1 };
+  } else if (
+    pathname === "/api/issues" ||
+    pathname === "/api/issues/viewer" ||
+    pathname === "/api/repos"
+  ) {
+    w.state = { ...w.state, issuesFresh: true };
   } else if (pathname === "/api/shepherd") {
     w.state = { ...w.state, shepherdAnswered: true };
   } else if (pathname === "/api/chat/events" && wasStarted) {

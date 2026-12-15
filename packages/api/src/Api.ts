@@ -3477,14 +3477,24 @@ export interface IssueLaunched extends Schema.Schema.Type<
 
 export class IssuesGroup extends HttpApiGroup.make("issues")
   .add(
-    /** Open GitHub issues across tracked repositories, or narrowed to `repo`, cached briefly unless `refresh=true`. */
+    /**
+     * Open GitHub issues across tracked repositories, or narrowed to `repo`,
+     * cached briefly unless `refresh=true`. `owner` narrows by repository
+     * owner: absent is the viewer's own repositories, `*` every owner, else
+     * that owner's.
+     */
     HttpApiEndpoint.get("list", "/", {
       query: {
         repo: Schema.optional(Schema.String),
+        owner: Schema.optional(Schema.String),
         refresh: Schema.optional(Schema.Literals(["true", "false"])),
       },
       success: Schema.Array(TrackedIssue),
       error: IssuesUnavailable,
+    }),
+    /** The GitHub login the issues' default owner filter uses, "" when not yet known. */
+    HttpApiEndpoint.get("viewer", "/viewer", {
+      success: Schema.Struct({ login: Schema.String }),
     }),
     /** Create a task for an issue and prompt the general agent to work on it. */
     HttpApiEndpoint.post("launch", "/launch", {

@@ -26,6 +26,7 @@ import {
 } from "./icons.ts";
 import { ago, chosen, icon, shared, time } from "./ui.ts";
 import {
+  issuesViewer,
   launchIssue,
   refreshTrackedIssues,
   repos,
@@ -52,6 +53,10 @@ const taskStateMeta: Record<
   done: { label: "Done", tone: "success" },
   failed: { label: "Failed", tone: "danger" },
 };
+
+const ownerKey = "upkeep-issues-owner";
+
+const ownerOf = (repo: string) => repo.split("/")[0] ?? "";
 
 const safeHex = (color: string) =>
   /^[0-9a-f]{3,8}$/i.test(color) ? `#${color}` : undefined;
@@ -182,7 +187,10 @@ export class UpkeepIssues extends LitElement {
     `,
   ];
 
-  /** Selected repository filter (`""` = all tracked repositories). */
+  /** Selected owner filter (`""` = your own repositories, `*` = every owner), remembered across reloads. */
+  #owner = localStorage.getItem(ownerKey) ?? "";
+
+  /** Selected repository filter (`""` = every repository in the owner filter). */
   #repo = "";
 
   /** Currently selected issue URL in the picker list. */
@@ -198,9 +206,11 @@ export class UpkeepIssues extends LitElement {
 
   readonly #repos = new AtomController(this, () => repos, always);
 
+  readonly #viewer = new AtomController(this, () => issuesViewer, always);
+
   readonly #issues = new AtomController(
     this,
-    () => trackedIssues(this.#repo),
+    () => trackedIssues(this.#owner)(this.#repo),
     always,
   );
 
@@ -261,10 +271,51 @@ export class UpkeepIssues extends LitElement {
     this.requestUpdate();
   }
 
-  #repoOptions(): ReadonlyArray<OptionItem> {
-    const tracked = AsyncResult.isSuccess(this.#repos.value)
+  #trackedRepos() {
+    return AsyncResult.isSuccess(this.#repos.value)
       ? this.#repos.value.value
       : [];
+  }
+
+  #login() {
+    return AsyncResult.isSuccess(this.#viewer.value)
+      ? this.#viewer.value.value.login
+      : "";
+  }
+
+  #ownerOptions(): ReadonlyArray<OptionItem> {
+    const login = this.#login();
+
+    const others = [
+      ...new Set(this.#trackedRepos().map((entry) => ownerOf(entry.repo))),
+    ]
+      .filter((owner) => owner.toLowerCase() !== login.toLowerCase())
+      .toSorted((a, b) => a.localeCompare(b));
+
+    return [
+      {
+        value: "",
+        label: login === "" ? "My repositories" : `My repositories (${login})`,
+        icon: phFolder,
+      },
+      ...others.map((owner): OptionItem => ({
+        value: owner,
+        label: owner,
+        icon: phFolder,
+      })),
+      { value: "*", label: "All owners", icon: phFolder },
+    ];
+  }
+
+  #repoOptions(): ReadonlyArray<OptionItem> {
+    const wanted = (this.#owner || this.#login()).toLowerCase();
+
+    const tracked = this.#trackedRepos().filter(
+      (entry) =>
+        wanted === "" ||
+        wanted === "*" ||
+        ownerOf(entry.repo).toLowerCase() === wanted,
+    );
 
     return [
       { value: "", label: "All repositories", icon: phFolder },
@@ -455,6 +506,24 @@ export class UpkeepIssues extends LitElement {
       <div class="controls">
         <gw-select
           size="small"
+          label="Owner"
+          inline-label
+          .value=${this.#owner}
+          .options=${this.#ownerOptions()}
+          @change=${(event: Event) => {
+            const target = event.currentTarget;
+
+            if (target instanceof GwSelect) {
+              this.#owner = target.value;
+              this.#repo = "";
+              this.#selectedUrl = "";
+              localStorage.setItem(ownerKey, this.#owner);
+              this.requestUpdate();
+            }
+          }}
+        ></gw-select>
+        <gw-select
+          size="small"
           label="Repository"
           inline-label
           search="auto"
@@ -478,7 +547,11 @@ export class UpkeepIssues extends LitElement {
           icon=${phArrowClockwise}
           ?loading=${refreshing}
           title="Refresh open issues from GitHub"
-          @click=${() => registry.set(refreshTrackedIssues, this.#repo)}
+          @click=${() =>
+            registry.set(refreshTrackedIssues, {
+              owner: this.#owner,
+              repo: this.#repo,
+            })}
           >Refresh</gw-button
         >
       </div>
@@ -498,7 +571,7 @@ export class UpkeepIssues extends LitElement {
                 >
                   ${
                     this.#repo === ""
-                      ? "None of your tracked repositories have open issues right now."
+                      ? "None of the repositories in this filter have open issues right now."
                       : `No open issues in ${this.#repo}.`
                   }
                 </gw-empty-state>`

@@ -1843,24 +1843,34 @@ export const stopChat = UpkeepApi.runtime.fn(
     ).pipe(asDefects),
 );
 
-/** Open GitHub issues across tracked repositories, or narrowed to one repository. */
-export const trackedIssues = Atom.family((repo: string) =>
-  UpkeepApi.query("issues", "list", {
-    query: repo === "" ? {} : { repo },
-    reactivityKeys: [...issuesKey, ...tasksKey],
-  }),
+/** Open GitHub issues across tracked repositories, narrowed to an owner (`""` = your own, `*` = all) and optionally one repository. */
+export const trackedIssues = Atom.family((owner: string) =>
+  Atom.family((repo: string) =>
+    UpkeepApi.query("issues", "list", {
+      query: {
+        ...(owner !== "" && { owner }),
+        ...(repo !== "" && { repo }),
+      },
+      reactivityKeys: [...issuesKey, ...tasksKey],
+    }),
+  ),
 );
 
+/** The GitHub login the Issues panel's default owner filter uses. */
+export const issuesViewer = UpkeepApi.query("issues", "viewer", {});
+
 /** Force a fresh read of open GitHub issues from GitHub, bypassing the 2-minute server cache. */
-export const refreshTrackedIssues = UpkeepApi.runtime.fn((repo: string) =>
-  UpkeepApi.use((client) =>
-    client.issues.list({
-      query:
-        repo === ""
-          ? { refresh: "true" as const }
-          : { repo, refresh: "true" as const },
-    }),
-  ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(issuesKey))),
+export const refreshTrackedIssues = UpkeepApi.runtime.fn(
+  (filter: { readonly owner: string; readonly repo: string }) =>
+    UpkeepApi.use((client) =>
+      client.issues.list({
+        query: {
+          refresh: "true" as const,
+          ...(filter.owner !== "" && { owner: filter.owner }),
+          ...(filter.repo !== "" && { repo: filter.repo }),
+        },
+      }),
+    ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(issuesKey))),
 );
 
 /** Hand an open GitHub issue to the general agent: creates a task and prompts the coordinator. */
