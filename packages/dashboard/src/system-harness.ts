@@ -63,6 +63,8 @@ export type UiAction =
   | { kind: "openIssues" }
   | { kind: "pickIssuesOwner"; value: string }
   | { kind: "reloadPage" }
+  | { kind: "reloadWithAttachment" }
+  | { kind: "sendRestored" }
   | { kind: "settleIssues" }
   | { kind: "closeSheet" }
   | { kind: "hoverTask"; task: SummaryTask; by: "pointer" | "focus" }
@@ -292,6 +294,7 @@ export interface Ref {
   readonly tasksReplies: number;
   /** Sessions whose chat this tab has read, so switching back shows them at once. */
   readonly openedSessions: ReadonlyArray<string>;
+  readonly reloadPhase: number;
   /** Whether the person has switched sessions yet. */
   readonly switched: boolean;
   /** Whether `GET /api/shepherd` has answered, so its rail count is known. */
@@ -1236,6 +1239,56 @@ export const workerEvents: ReadonlyArray<Api.ChatEvent> = [
   Api.ChatDelta.make({ message: "m_wlive", part: 0, text: "live" }),
 ];
 
+const composerSelector = 'textarea[aria-label="Message the agent"]';
+
+const chipSelector =
+  ".draft-attachments .draft-thumb, .draft-attachments .draft-file";
+
+const readStaged = () =>
+  new Promise<number>((resolve) => {
+    const open = indexedDB.open("upkeep-chat-draft", 1);
+
+    open.onerror = () => resolve(0);
+    open.onupgradeneeded = () => resolve(0);
+    open.onsuccess = () => {
+      const db = open.result;
+
+      if (!db.objectStoreNames.contains("files")) {
+        db.close();
+        resolve(0);
+
+        return;
+      }
+
+      const get = db
+        .transaction("files", "readonly")
+        .objectStore("files")
+        .get("staged");
+
+      get.onsuccess = () => {
+        db.close();
+        resolve(Array.isArray(get.result) ? get.result.length : 0);
+      };
+
+      get.onerror = () => {
+        db.close();
+        resolve(0);
+      };
+    };
+  });
+
+const readComposer = (el: Element, chips: string) => {
+  const root = el.getRootNode();
+
+  return {
+    files:
+      root instanceof ShadowRoot || root instanceof Document
+        ? root.querySelectorAll(chips).length
+        : 0,
+    text: el instanceof HTMLTextAreaElement ? el.value : "",
+  };
+};
+
 export const ui = browser<void, UiAction, Snap>({
   dir: new URL("../dist/", import.meta.url),
   spa: true,
@@ -1577,6 +1630,82 @@ export const ui = browser<void, UiAction, Snap>({
         await page.locator(".jump-pill").first().dispatchEvent("click");
 
         return;
+
+      case "reloadWithAttachment": {
+        await page
+          .locator('input[type="file"][accept*="image"]')
+          .first()
+          .setInputFiles({
+            name: "shot.png",
+            mimeType: "image/png",
+            buffer: Buffer.from(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==",
+              "base64",
+            ),
+          });
+
+        await page.locator(composerSelector).evaluate((el) => {
+          if (!(el instanceof HTMLTextAreaElement)) return;
+
+          el.value = "draft kept";
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+
+        for (let i = 0; i < 2000; i++) {
+          if ((await page.evaluate(readStaged)) > 0) break;
+        }
+
+        await page.reload();
+
+        return;
+      }
+
+      case "sendRestored": {
+        let now = { files: 0, text: "" };
+
+        for (let i = 0; i < 2000; i++) {
+          now = await page
+            .locator(composerSelector)
+            .evaluate(readComposer, chipSelector);
+
+          if (now.files > 0) break;
+        }
+
+        if (now.files === 0 || now.text !== "draft kept") {
+          throw new Error(
+            `draft lost on reload: files=${now.files} text=${JSON.stringify(now.text)}`,
+          );
+        }
+
+        await page.locator(composerSelector).evaluate((el) => {
+          el.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Enter",
+              bubbles: true,
+              composed: true,
+              cancelable: true,
+            }),
+          );
+        });
+
+        for (let i = 0; i < 300; i++) {
+          if ((await page.evaluate(readStaged)) === 0) break;
+        }
+
+        const stored = await page.evaluate(readStaged);
+
+        const after = await page
+          .locator(composerSelector)
+          .evaluate(readComposer, chipSelector);
+
+        if (stored > 0 || after.files > 0 || after.text !== "") {
+          throw new Error(
+            `sent draft not cleared: stored=${stored} files=${after.files} text=${JSON.stringify(after.text)}`,
+          );
+        }
+
+        return;
+      }
 
       case "closeSheet":
         await page.keyboard.press("Escape");
@@ -2297,6 +2426,7 @@ const initialRef = (unpaired: boolean): Ref => ({
   leftChat: false,
   tasksReplies: 0,
   openedSessions: [],
+  reloadPhase: 0,
   switched: false,
   shepherdAnswered: false,
   userScrolledUp: false,
@@ -2565,6 +2695,16 @@ const act = (w: DashboardWorld, action: Action) => {
         narrow: w.state.narrow,
         issuesOwner: w.state.issuesOwner,
       };
+    } else if (uiAction.kind === "reloadWithAttachment") {
+      w.state = {
+        ...initialRef(w.state.unpaired),
+        narrow: w.state.narrow,
+        huge: w.state.huge,
+        issuesOwner: w.state.issuesOwner,
+        reloadPhase: 1,
+      };
+    } else if (uiAction.kind === "sendRestored") {
+      w.state = { ...w.state, reloadPhase: w.state.reloadPhase + 1 };
     } else if (uiAction.kind === "closeSheet") {
       w.state = {
         ...w.state,

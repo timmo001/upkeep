@@ -28,11 +28,13 @@ const statusGapPx = 12;
 
 export default dashboardTest({
   id: "dashboard-chat",
-  maxSteps: 60,
+  maxSteps: 130,
   choices(w, snap) {
     const out: Array<Choice<Action>> = [...streamChoices(w, snap)];
 
-    if (snap.switcherOpen) {
+    if (w.state.reloadPhase === 1) {
+      out.push(choice<Action>({ ui: { kind: "sendRestored" } }, 5));
+    } else if (snap.switcherOpen) {
       out.push(
         choice<Action>(
           { ui: { kind: "pickSession", session: "ses_coord" } },
@@ -41,6 +43,13 @@ export default dashboardTest({
         choice<Action>({ ui: { kind: "pickSession", session: "ses_worker" } }),
       );
     } else if (snap.composerVisible) {
+      if (
+        w.state.reloadPhase === 0 &&
+        w.state.activeSession === "ses_coord" &&
+        !w.state.narrow
+      )
+        out.push(choice<Action>({ ui: { kind: "reloadWithAttachment" } }, 30));
+
       if (snap.toolGroupPresent)
         out.push(choice<Action>({ ui: { kind: "toggleToolGroup" } }, 2));
 
@@ -116,6 +125,7 @@ export default dashboardTest({
       toolStarted &&
       w.state.activeSession === "ses_coord" &&
       !w.state.toolPinsStale &&
+      w.state.reloadPhase === 0 &&
       snap.toolGroupPresent &&
       snap.composerVisible
     ) {
