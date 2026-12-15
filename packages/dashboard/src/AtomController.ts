@@ -102,7 +102,14 @@ export class AtomController<A> implements ReactiveController {
     return value;
   }
 
+  /**
+   * Follows the atom the host's state selects now, not the one bound at its
+   * last update: `willUpdate` runs before `hostUpdate`, so without this it
+   * would read the previous atom, such as the session just switched away from.
+   */
   get value(): A {
+    if (this.#atom !== undefined) this.hostUpdate();
+
     return this.#settle(registry.get(this.#atom ?? this.#select()));
   }
 
