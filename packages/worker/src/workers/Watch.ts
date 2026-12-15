@@ -136,6 +136,13 @@ export const permissionRequests = (client: HttpClient.HttpClient) =>
                 directory: location.directory,
               })),
             ),
+            // A place that can't be read, such as a removed worktree, has
+            // none waiting rather than hiding every other place's
+            Effect.orElseSucceed(
+              (): ReadonlyArray<
+                PermissionRequest & { directory: string }
+              > => [],
+            ),
           ),
       { concurrency: 4 },
     )).flat();

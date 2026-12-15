@@ -66,6 +66,7 @@ type WorkerOp =
     }
   | { op: "touchOtherCoordinator" }
   | { op: "setPermission"; waiting: boolean }
+  | { op: "setWorktreeGone"; gone: boolean }
   | { op: "setFree"; running: boolean }
   | { op: "setVerdict"; who: Checked; stuck: boolean }
   | { op: "serviceDown" }
@@ -112,6 +113,8 @@ interface App {
   workerOutcome: SessionOutcome | null;
   workerSince: number;
   permission: boolean;
+  /** The worker's worktree was removed, so OpenCode can't read its questions or prompts. */
+  worktreeGone: boolean;
   freeRunning: boolean;
   freeSince: number;
   verdicts: Map<Checked, boolean>;
@@ -137,6 +140,7 @@ interface Snap {
   readonly workerOutcome: SessionOutcome | null;
   readonly observedWorkerState: ObservedState | null;
   readonly permission: boolean;
+  readonly worktreeGone: boolean;
   readonly taskMode: TaskMode;
   readonly pendingKeys: ReadonlyArray<string>;
   readonly failedKeys: ReadonlyArray<string>;
@@ -216,9 +220,27 @@ const taskFor = (mode: TaskMode): Domain.Task | null =>
 const newestCoord = (app: App) =>
   [...app.coords.entries()].toSorted((a, b) => b[1].updated - a[1].updated)[0];
 
-/** The worker's observed state: a pending permission prompt blocks it. */
-const workerStateOf = (app: App): ObservedState =>
-  app.permission && app.workerState !== "gone" ? "blocked" : app.workerState;
+/**
+ * What `readOpenCode` makes of the worker's questions and prompts: with its
+ * worktree removed, both reads fail and count as nothing waiting.
+ */
+const waitingOnOf = (app: App): string | null =>
+  app.worktreeGone
+    ? blockedOn(0, [])
+    : app.permission
+      ? blockedOn(0, [prompt])
+      : app.workerState === "blocked"
+        ? blockedOn(1, [])
+        : null;
+
+/** The worker's observed state, as `headlessStateOf` makes it from what it waits on. */
+const workerStateOf = (app: App): ObservedState => {
+  if (app.workerState === "gone") return "gone";
+
+  if (waitingOnOf(app) !== null) return "blocked";
+
+  return app.workerState === "blocked" ? "idle" : app.workerState;
+};
 
 /** Every session on the service, as `GET /api/session` lists them. */
 const sessionsOf = (app: App): ReadonlyArray<SessionInfo> => {
@@ -314,11 +336,7 @@ const buildSnapshot = (app: App): Snapshot => {
     directory: info.location?.directory ?? null,
     state: workerStateOf(app),
     outcome: info.outcome ?? null,
-    waitingOn: app.permission
-      ? blockedOn(0, [prompt])
-      : app.workerState === "blocked"
-        ? blockedOn(1, [])
-        : null,
+    waitingOn: waitingOnOf(app),
     task:
       tasks.find((task) => task.links.some((link) => link.ref === info.id)) ??
       null,
@@ -424,6 +442,7 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
     workerOutcome: null,
     workerSince: 100_000,
     permission: false,
+    worktreeGone: false,
     freeRunning: false,
     freeSince: 100_000,
     verdicts: new Map(),
@@ -498,6 +517,11 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
 
         return runPass(app);
 
+      case "setWorktreeGone":
+        app.worktreeGone = a.gone;
+
+        return runPass(app);
+
       case "setFree":
         if (a.running && !app.freeRunning) app.freeSince = app.now;
 
@@ -543,6 +567,7 @@ const watcher = host<App, WorkerOp, PassReply, Snap>({
       app.lastSnapshot?.workers.find((item) => item.key === workerKey)?.state ??
       null,
     permission: app.permission,
+    worktreeGone: app.worktreeGone,
     taskMode: app.taskMode,
     pendingKeys: [...app.memory.pendingNudges.keys()],
     failedKeys: [...app.memory.nudgeFailed],
@@ -693,6 +718,10 @@ export default test<WorkerOp, State, { watcher: typeof watcher }>({
         op: "setPermission",
         waiting: snap?.permission !== true,
       }),
+      choice<WorkerOp>({
+        op: "setWorktreeGone",
+        gone: snap?.worktreeGone !== true,
+      }),
       choice<WorkerOp>({ op: "setFree", running: true }),
       choice<WorkerOp>({ op: "setFree", running: false }),
       ...(["worker", "free"] as const).flatMap((who) => [
@@ -817,8 +846,32 @@ export default test<WorkerOp, State, { watcher: typeof watcher }>({
       }
     }
 
+    // A worker whose worktree was removed is still watched, and never blocked:
+    // its unreadable questions and prompts count as nothing waiting
+    if (
+      snap.worktreeGone &&
+      snap.openCodeUp &&
+      snap.workerState !== "gone" &&
+      snap.taskMode !== "none"
+    ) {
+      assert(
+        snap.watchedSessions.includes(workerSession),
+        "removed-worktree-still-watched",
+        `worker with a removed worktree dropped from ${JSON.stringify(snap.watchedSessions)}`,
+      );
+      assert(
+        snap.observedWorkerState !== "blocked",
+        "removed-worktree-never-blocked",
+        `worker with a removed worktree observed as blocked`,
+      );
+    }
+
     // A pending permission prompt makes a watched worker blocked
-    if (snap.permission && snap.observedWorkerState !== null) {
+    if (
+      snap.permission &&
+      !snap.worktreeGone &&
+      snap.observedWorkerState !== null
+    ) {
       assert(
         snap.observedWorkerState === "blocked",
         "permission-prompt-blocks",

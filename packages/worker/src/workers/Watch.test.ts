@@ -1,6 +1,8 @@
 /** Rules for waking quiet workers, surviving OpenCode restarts, and waking the coordinator on state changes. */
 import type { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
+import { Effect } from "effect";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import {
   coordinatorReplyPrompt,
   coordinatorWakePrompt,
@@ -16,6 +18,7 @@ import {
   type ObservedWorker,
   paneKey,
   parseVerdict,
+  permissionRequests,
   remoteMachines,
   restartCoordinatorPrompt,
   restartWorkerPrompt,
@@ -99,6 +102,44 @@ const baseSnapshot = (overrides: Partial<Snapshot> = {}): Snapshot => ({
   reachableMachines: new Set([null]),
   turns: [],
   ...overrides,
+});
+
+test("a place OpenCode can't read, such as a removed worktree, hides no other place's prompts", async () => {
+  const client = HttpClient.make((request, url) => {
+    const body =
+      url.pathname === "/api/debug/location"
+        ? [{ directory: "/gone" }, { directory: "/repo" }]
+        : url.searchParams.get("location[directory]") === "/repo"
+          ? {
+              data: [
+                {
+                  id: "per_1",
+                  sessionID: "ses_1",
+                  action: "bash",
+                  resources: ["git push"],
+                },
+              ],
+            }
+          : null;
+
+    return Effect.succeed(
+      HttpClientResponse.fromWeb(
+        request,
+        body === null
+          ? new Response("LocationNotFoundError", { status: 404 })
+          : Response.json(body),
+      ),
+    );
+  }).pipe(
+    HttpClient.mapRequest(HttpClientRequest.prependUrl("http://opencode.test")),
+    HttpClient.filterStatusOk,
+  );
+
+  const prompts = await Effect.runPromise(permissionRequests(client));
+
+  expect(prompts.map((prompt) => [prompt.id, prompt.directory])).toEqual([
+    ["per_1", "/repo"],
+  ]);
 });
 
 test("a check-in's verdict is read from its one line, Markdown or not", () => {

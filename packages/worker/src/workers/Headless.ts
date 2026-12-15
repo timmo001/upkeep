@@ -197,23 +197,25 @@ export class Headless extends Context.Service<
         Effect.map(({ data }) => new Set(Object.keys(data))),
       );
 
-      // An open question or a pending permission prompt both wait on the person
+      // An open question or a pending permission prompt both wait on the
+      // person. A read that fails, such as for a session whose directory was
+      // removed, counts as nothing waiting, so one session never fails a list
+      const pending = (path: string) =>
+        api("get", path).pipe(
+          Effect.flatMap(decode(Forms)),
+          Effect.map(({ data }) => data.length),
+          Effect.orElseSucceed(() => 0),
+        );
+
       const waiting = (session: string) =>
         Effect.all(
           [
-            api("get", `/api/session/${session}/form`).pipe(
-              Effect.flatMap(decode(Forms)),
-            ),
-            api("get", `/api/session/${session}/permission`).pipe(
-              Effect.flatMap(decode(Forms)),
-            ),
+            pending(`/api/session/${session}/form`),
+            pending(`/api/session/${session}/permission`),
           ],
           { concurrency: 2 },
         ).pipe(
-          Effect.map(
-            ([forms, permissions]) =>
-              forms.data.length > 0 || permissions.data.length > 0,
-          ),
+          Effect.map(([questions, permissions]) => questions + permissions > 0),
         );
 
       const workerOf = Effect.fnUntraced(function* (
