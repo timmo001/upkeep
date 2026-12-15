@@ -5,13 +5,13 @@
  * request>" thread of its own, as it is when that thread is on another
  * machine, which can't be written to from here. A Ship or a Show is a line,
  * with links to its run and its agent's session and a Show's patch
- * attached. A held fix of one pull request with a commit is a guided review
- * of its diff that asks for your verdict, as any change for review is: its
- * Approve pushes it and Send feedback sends it back with your notes. Any
- * other Ask or follow-up says what's held and why, with the same links and
- * the patch, then asks. Your answer, from the review, that question or the
- * dashboard, is acted on here, where the held commit is: Approve puts it on
- * the branch's tip, merged on its own or reapplied in a stack when the
+ * attached. A held fix with a commit, on one pull request or a stack, is a
+ * guided review of its diff that asks for your verdict, as any change for
+ * review is: its Approve pushes it and Send feedback sends it back with your
+ * notes. Any other Ask or follow-up says what's held and why, with the same
+ * links and the patch, then asks. Your answer, from the review, that question
+ * or the dashboard, is acted on here, where the held commit is: Approve puts
+ * it on the branch's tip, merged on its own or reapplied in a stack when the
  * branch moved since, and pushes it, Send back leaves it and your note to the
  * next fix, and Drop lets it go. Then it says what came of it in the same
  * thread. Once a pull request merges or closes, it's told in its thread,
@@ -133,7 +133,7 @@ const layerLines = (report: Api.ShepherdReport, held: boolean) =>
   report.layers.map(({ fix, pr }) =>
     fix.commit === null
       ? `- ${prLink(pr)}: unchanged`
-      : `- ${prLink(pr)}: ${held ? "held" : "pushed"} ${commitLink(pr, fix.commit)}`,
+      : `- ${prLink(pr)}: ${held && !fix.pushed ? "held" : "pushed"} ${commitLink(pr, fix.commit)}`,
   );
 
 /** What a held fix's message holds, by what it's about. */
@@ -313,16 +313,18 @@ export const bodyOf = (
 };
 
 /**
- * What a held fix of one pull request says above its guided review: the
- * report, then what the review's Approve and Send feedback do, with Drop on
- * its Shepherd page, as a review has no third verdict.
+ * What a held fix says above its guided review: the report (with each layer
+ * for a stack), then what the review's Approve and Send feedback do, with
+ * Drop on its Shepherd page, as a review has no third verdict.
  */
 export const reviewBodyOf = (
   report: Api.ShepherdReport,
   links: Links,
   page: string | null,
 ) => {
-  const { fix, pr } = report;
+  const stack = isStack(report);
+  const fix = stack ? stackFix(report) : report.fix;
+  const { pr } = report;
   const row = fix.row === null ? "" : `"${fix.row}"`;
 
   const drop =
@@ -330,27 +332,51 @@ export const reviewBodyOf = (
       ? "To drop it, use its Shepherd page on the dashboard."
       : `To drop it, use [its Shepherd page](${page}).`;
 
+  const heading = stack ? stackName(report) : prLink(pr);
+
+  const held = stack
+    ? `Held, not pushed: ${row} waits for you under ${settingName[pr.setting]}, for the whole stack.`
+    : `Held ${fix.commit === null ? "" : `${commitLink(pr, fix.commit)}, `}not pushed: ${row} waits for you under ${settingName[pr.setting]}.`;
+
+  const approve = stack
+    ? `Approve pushes every layer of ${heading} at once, reapplied on any that moved on GitHub since.`
+    : `Approve pushes it to \`${pr.branch}\` on ${prLink(pr)}, merged onto anything pushed since.`;
+
   return [
     ...heldReport(
       {
         fix,
-        heading: prLink(pr),
-        held: `Held ${fix.commit === null ? "" : `${commitLink(pr, fix.commit)}, `}not pushed: ${row} waits for you under ${settingName[pr.setting]}.`,
-        layers: [],
+        heading,
+        held,
+        layers: stack ? layerLines(report, true) : [],
       },
       links,
       false,
     ),
-    `Approve pushes it to \`${pr.branch}\` on ${prLink(pr)}, merged onto anything pushed since. Send feedback gives the next fix your notes, starting from this one. ${drop}`,
+    `${approve} Send feedback gives the next fix your notes, starting from this one. ${drop}`,
   ].join("\n");
 };
 
+/** Files a stack layer's own commits changed in a fix, for chaptering its review. */
+export interface LayerFiles {
+  readonly pr: Domain.ShepherdPr;
+  readonly files: ReadonlyArray<string>;
+}
+
 /**
- * A held fix as a guided review: one chapter, the agent's summary, over every
- * file its patch changes. None for a patch that changes no file.
+ * A held fix as a guided review: one chapter for a lone pull request or a
+ * stack where one layer changed, or a chapter per changed layer on a stack,
+ * covering every file its patch changes once. None for a patch that changes
+ * no file.
  */
-export const guideOf = (report: Api.ShepherdReport, patch: string) => {
-  const { fix, pr } = report;
+export const guideOf = (
+  report: Api.ShepherdReport,
+  patch: string,
+  layerFiles: ReadonlyArray<LayerFiles> = [],
+) => {
+  const stack = isStack(report);
+  const fix = stack ? stackFix(report) : report.fix;
+  const { pr } = report;
 
   const files = [
     ...new Set(
@@ -362,22 +388,119 @@ export const guideOf = (report: Api.ShepherdReport, patch: string) => {
 
   if (files.length === 0) return Option.none();
 
+  const fullOverview = [
+    summaryOf(fix) || "The agent left no summary.",
+    ...(fix.evidence === null ? [] : [`**Checked:** ${fix.evidence}`]),
+  ].join("\n\n");
+
+  const title = stack
+    ? `Shepherd's held fix on ${stackName(report)}`
+    : `Shepherd's held fix on ${nameOf(pr)}${pr.title === null ? "" : `: ${pr.title}`}`;
+
+  const intent = firstLine(fix) || "A fix Shepherd held for you to approve.";
+
+  if (!stack || layerFiles.length === 0)
+    return Option.some({
+      title,
+      intent,
+      sections: [
+        {
+          title: "The fix",
+          overview: fullOverview,
+          diffs: files.map((file) => ({
+            file,
+            summary: "Changed by this fix.",
+          })),
+        },
+      ],
+      unplacedFiles: [],
+    });
+
+  // Place each file in the patch once: in the first layer whose own commits
+  // touched it, noting any other layers that touched it too
+  const byLayer = new Map<
+    string,
+    {
+      readonly pr: Domain.ShepherdPr;
+      readonly diffs: Array<{
+        readonly file: string;
+        readonly summary: string;
+      }>;
+    }
+  >();
+
+  const rest: Array<{ readonly file: string; readonly summary: string }> = [];
+
+  for (const file of files) {
+    const owners = layerFiles.filter((layer) => layer.files.includes(file));
+    const first = owners[0];
+
+    if (first === undefined) {
+      rest.push({ file, summary: "Changed by this fix." });
+      continue;
+    }
+
+    const existing = byLayer.get(first.pr.id);
+    const entry = existing ?? { pr: first.pr, diffs: [] };
+
+    if (existing === undefined) byLayer.set(first.pr.id, entry);
+
+    entry.diffs.push({
+      file,
+      summary:
+        owners.length === 1
+          ? "Changed on this layer."
+          : `Changed on ${owners.map(({ pr: owner }) => nameOf(owner)).join(", ")}.`,
+    });
+  }
+
+  const grouped = [...byLayer.values()];
+
+  if (grouped.length === 0 || (grouped.length === 1 && rest.length === 0)) {
+    const only = grouped[0];
+
+    return Option.some({
+      title,
+      intent,
+      sections: [
+        {
+          title:
+            only === undefined
+              ? "The fix"
+              : `${nameOf(only.pr)} (${only.pr.branch})`,
+          overview: fullOverview,
+          diffs: files.map((file) => ({
+            file,
+            summary: "Changed by this fix.",
+          })),
+        },
+      ],
+      unplacedFiles: [],
+    });
+  }
+
+  const sections = [
+    ...grouped.map(({ pr: layer, diffs }) => ({
+      title: `${nameOf(layer)} (${layer.branch})`,
+      overview: `Changes on ${nameOf(layer)} (\`${layer.branch}\`)${layer.title === null ? "" : `: ${layer.title}`}.`,
+      diffs,
+    })),
+    ...(rest.length === 0
+      ? []
+      : [
+          {
+            title: "Stack changes",
+            overview: "Other files changed across the stack by this fix.",
+            diffs: rest,
+          },
+        ]),
+  ];
+
   return Option.some({
-    title: `Shepherd's held fix on ${nameOf(pr)}${pr.title === null ? "" : `: ${pr.title}`}`,
-    intent: firstLine(fix) || "A fix Shepherd held for you to approve.",
-    sections: [
-      {
-        title: "The fix",
-        overview: [
-          summaryOf(fix) || "The agent left no summary.",
-          ...(fix.evidence === null ? [] : [`**Checked:** ${fix.evidence}`]),
-        ].join("\n\n"),
-        diffs: files.map((file) => ({
-          file,
-          summary: "Changed by this fix.",
-        })),
-      },
-    ],
+    title,
+    intent,
+    overview: { text: fullOverview },
+    sections,
     unplacedFiles: [],
   });
 };
@@ -627,6 +750,25 @@ const diffOf = Effect.fnUntraced(function* (
   );
 });
 
+/** Resolve `origin/<branch>` to its commit SHA, or null when missing. */
+const originSha = (branch: string | null, directory: string) =>
+  branch === null
+    ? Effect.succeed(null)
+    : git(
+        ["rev-parse", "--verify", "--quiet", `origin/${branch}`],
+        directory,
+      ).pipe(
+        Effect.map((sha) => sha.trim()),
+        Effect.orElseSucceed(() => null),
+      );
+
+/** Whether `ancestor` is already in `descendant`'s history. */
+const isAncestor = (ancestor: string, descendant: string, directory: string) =>
+  git(["merge-base", "--is-ancestor", ancestor, descendant], directory).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+
 /**
  * A stack's fix as a diff: each layer's own commits from the fix, under its
  * name, leaving out what came from the layer below or its base branch (the
@@ -646,16 +788,7 @@ const stackDiffOf = Effect.fnUntraced(function* (
     const belowTip = below?.commit ?? below?.from ?? null;
 
     // A rebase onto the trunk brings its new commits in, which aren't the fix
-    const base =
-      pr.base === null
-        ? null
-        : yield* git(
-            ["rev-parse", "--verify", "--quiet", `origin/${pr.base}`],
-            directory,
-          ).pipe(
-            Effect.map((sha) => sha.trim()),
-            Effect.orElseSucceed(() => null),
-          );
+    const base = yield* originSha(pr.base, directory);
 
     const own = yield* git(
       [
@@ -679,6 +812,143 @@ const stackDiffOf = Effect.fnUntraced(function* (
   return parts.length === 0
     ? Option.none<string>()
     : Option.some(parts.join("\n\n"));
+});
+
+/**
+ * A stack's held fix as one unified diff and the files each layer's own
+ * commits changed, for its guided review. Uses the highest held layer's diff
+ * once every held layer below it is in step, filtering to the fix's own
+ * files when the stack moved onto a newer trunk or started out of step.
+ */
+export const stackReviewDiff = Effect.fnUntraced(function* (
+  report: Api.ShepherdReport,
+  directory: string,
+) {
+  const held = report.layers.filter(
+    ({ fix }) => fix.commit !== null && !fix.pushed,
+  );
+
+  if (held.length === 0)
+    return Option.none<{
+      readonly patch: string;
+      readonly layerFiles: ReadonlyArray<LayerFiles>;
+    }>();
+
+  // Every held layer below must sit inside the one above, or the top layer's
+  // diff wouldn't carry the whole stack's fix
+  for (const [index, layer] of held.entries()) {
+    const next = held[index + 1];
+
+    if (
+      next !== undefined &&
+      layer.fix.commit !== null &&
+      next.fix.commit !== null &&
+      !(yield* isAncestor(layer.fix.commit, next.fix.commit, directory))
+    )
+      return Option.none();
+  }
+
+  const top = held.at(-1);
+
+  if (top === undefined || top.fix.commit === null) return Option.none();
+
+  const topCommit = top.fix.commit;
+  const topFrom = top.fix.from ?? `${topCommit}^`;
+
+  const trunk = yield* originSha(
+    report.layers[0]?.pr.base ?? report.pr.base,
+    directory,
+  );
+
+  const layerFiles: Array<LayerFiles> = [];
+
+  for (const [index, { fix, pr }] of report.layers.entries()) {
+    if (fix.commit === null || fix.from === null || fix.pushed) continue;
+
+    const below = report.layers[index - 1]?.fix;
+    const belowTip = below?.commit ?? below?.from ?? null;
+    const base = yield* originSha(pr.base, directory);
+
+    const excluded = [
+      ...new Set(
+        [belowTip, base, trunk].flatMap((tip) => (tip ? [`^${tip}`] : [])),
+      ),
+    ];
+
+    const listed = yield* git(
+      [
+        "-c",
+        "core.quotePath=false",
+        "log",
+        "--no-merges",
+        "--cherry-pick",
+        "--right-only",
+        "--name-only",
+        "--no-renames",
+        "--format=",
+        `${fix.from}...${fix.commit}`,
+        ...excluded,
+      ],
+      directory,
+    ).pipe(Effect.orElseSucceed(() => ""));
+
+    const files = [
+      ...new Set(
+        listed
+          .split("\n")
+          .map((line) => line.trim())
+          .filter((line) => line !== ""),
+      ),
+    ];
+
+    if (files.length > 0) layerFiles.push({ pr, files });
+  }
+
+  // If the fix itself rebased the stack onto a newer trunk or brought an
+  // out-of-step layer up to date, leave out files only the base changed
+  let movedBase =
+    trunk !== null &&
+    (yield* Effect.all([
+      git(["merge-base", topFrom, trunk], directory).pipe(
+        Effect.map((sha) => sha.trim()),
+        Effect.orElseSucceed(() => null),
+      ),
+      git(["merge-base", topCommit, trunk], directory).pipe(
+        Effect.map((sha) => sha.trim()),
+        Effect.orElseSucceed(() => null),
+      ),
+    ]).pipe(
+      Effect.map(
+        ([oldBase, newBase]) =>
+          oldBase !== null && newBase !== null && oldBase !== newBase,
+      ),
+    ));
+
+  if (!movedBase)
+    for (const layer of held.slice(0, -1))
+      if (
+        layer.fix.from !== null &&
+        !(yield* isAncestor(layer.fix.from, topFrom, directory))
+      ) {
+        movedBase = true;
+        break;
+      }
+
+  const ownFiles = [...new Set(layerFiles.flatMap((layer) => layer.files))];
+
+  const patch = yield* git(
+    [
+      "-c",
+      "core.quotePath=false",
+      "diff",
+      topFrom,
+      topCommit,
+      ...(movedBase && ownFiles.length > 0 ? ["--", ...ownFiles] : []),
+    ],
+    directory,
+  );
+
+  return Option.some({ patch, layerFiles });
 });
 
 /** A message about a pull request, and where it may go. */
@@ -816,14 +1086,17 @@ const ask = Effect.fnUntraced(function* (
 });
 
 /**
- * Post a fix's message, and keep where it went. A held fix of one pull
- * request with a commit is a guided review asking for your verdict; the rest
- * are a line, or a question with the patch attached, as is a held fix whose
- * guided review couldn't be posted.
+ * Post a fix's message, and keep where it went. A held fix with a commit, on
+ * one pull request or a stack, is a guided review asking for your verdict;
+ * the rest are a line, or a question with the patch attached, as is a held
+ * fix whose guided review couldn't be posted.
  */
 const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
   const client = yield* Client;
-  const { fix, pr } = report;
+  const stack = isStack(report);
+  const fix = stack ? stackFix(report) : report.fix;
+  const { pr } = report;
+  const label = stack ? stackName(report) : nameOf(pr);
   const directory = yield* Worktrees.directoryOf(pr.repo);
   const held = fix.outcome === "ask" || fix.outcome === "follow-up";
 
@@ -841,21 +1114,39 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
 
   const key = `upkeep-shepherd-${fix.run}-report`;
 
-  // A held fix of one pull request is a guided review of its diff
+  // A held fix with a commit is a guided review of its diff
   const guide =
-    held && !isStack(report) && fix.commit !== null
-      ? yield* git(
-          ["diff", fix.from ?? `${fix.commit}^`, fix.commit],
-          directory,
-        ).pipe(
-          Effect.map((diff) =>
-            Option.map(guideOf(report, diff), (guide) => ({
-              guide,
-              patch: diff,
-            })),
-          ),
-          Effect.orElseSucceed(() => Option.none()),
-        )
+    held && fix.commit !== null
+      ? yield* (
+          stack
+            ? stackReviewDiff(report, directory).pipe(
+                Effect.map(
+                  Option.flatMap(({ patch, layerFiles }) =>
+                    Option.map(guideOf(report, patch, layerFiles), (guide) => ({
+                      guide,
+                      patch,
+                    })),
+                  ),
+                ),
+              )
+            : git(
+                [
+                  "-c",
+                  "core.quotePath=false",
+                  "diff",
+                  fix.from ?? `${fix.commit}^`,
+                  fix.commit,
+                ],
+                directory,
+              ).pipe(
+                Effect.map((diff) =>
+                  Option.map(guideOf(report, diff), (guide) => ({
+                    guide,
+                    patch: diff,
+                  })),
+                ),
+              )
+        ).pipe(Effect.orElseSucceed(() => Option.none()))
       : Option.none();
 
   const reviewed = Option.isNone(guide)
@@ -876,7 +1167,7 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
       }).pipe(
         Effect.tapCause((cause) =>
           Effect.logWarning(
-            `Shepherd: couldn't post the guided review of ${nameOf(pr)}'s fix, so it asks with the patch attached instead`,
+            `Shepherd: couldn't post the guided review of ${label}'s fix, so it asks with the patch attached instead`,
             cause,
           ),
         ),
@@ -901,7 +1192,7 @@ const post = Effect.fnUntraced(function* (report: Api.ShepherdReport) {
     },
   });
   yield* Effect.logInfo(
-    `Shepherd: reported the ${fix.outcome ?? "fix"} on ${nameOf(pr)} in the Inbox`,
+    `Shepherd: reported the ${fix.outcome ?? "fix"} on ${label} in the Inbox`,
   );
 });
 

@@ -1600,22 +1600,22 @@ has one, so each fix is a message:
   said.
 - **Show** is the same line, with links to its run on the dashboard and to the
   agent's session, and its patch attached.
-- **Ask** on one pull request is a guided review of its diff, as any change
-  for review is: it says what's held and why, what the agent did and checked,
-  and the same links, and its Approve pushes it while Send feedback sends it
-  back with your notes and comments. Drop is on the Shepherd page. A stack's,
-  or one whose guided review can't be posted, says the same with the patch
-  attached, then asks: Approve, Send back or Drop. One that changed nothing,
-  such as turning a person's comment down, asks Agree, change nothing or Send
-  back.
+- **Ask** with a commit, on one pull request or a stack, is a guided review of
+  its diff, as any change for review is: it says what's held and why (with a
+  line for each layer on a stack), what the agent did and checked, and the same
+  links, and its Approve pushes it while Send feedback sends it back with your
+  notes and comments. Drop is on the Shepherd page. One whose guided review
+  can't be posted says the same with the patch attached, then asks: Approve,
+  Send back or Drop. One that changed nothing, such as turning a person's
+  comment down, asks Agree, change nothing or Send back.
 - **Follow-up** asks Fix it here or Leave it. Opening an issue or a pull
   request for it is yours to do for now.
 
 No message carries a diff of its own. A stack's fix is one message, in the
 first of its pull requests' Shepherd threads it can write to, with a line for
-each layer saying what it got, and each layer's own commits in the attached
-patch, under its name. The run link opens the fix's run page in Upkeep, where
-you can bring its session to the front.
+each layer saying what it got; a Show or fallback Ask carries each layer's own
+commits in its attached patch, under its name. The run link opens the fix's run
+page in Upkeep, where you can bring its session to the front.
 
 Once a pull request Shepherd looks after merges or closes, Shepherd lets it
 go and says so in its threads, **Merged** or **Closed**, then archives them,
