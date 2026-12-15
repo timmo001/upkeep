@@ -141,6 +141,9 @@ export const startStubLlm = Effect.acquireRelease(
 
           const encoder = new TextEncoder();
           const longStream = userText.includes("STREAM_LONG");
+          const highContext = userText.includes("HIGH_CONTEXT");
+          const promptTokens = highContext ? 76_000 : 42_000;
+          const completionTokens = 2_000;
 
           const body = new ReadableStream<Uint8Array>({
             async start(controller) {
@@ -188,6 +191,22 @@ export const startStubLlm = Effect.acquireRelease(
 
               controller.enqueue(
                 encoder.encode(sseChunk(id, model, {}, "stop")),
+              );
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    id,
+                    object: "chat.completion.chunk",
+                    created: Math.floor(Date.now() / 1000),
+                    model,
+                    choices: [],
+                    usage: {
+                      prompt_tokens: promptTokens,
+                      completion_tokens: completionTokens,
+                      total_tokens: promptTokens + completionTokens,
+                    },
+                  })}\n\n`,
+                ),
               );
               controller.enqueue(encoder.encode("data: [DONE]\n\n"));
               controller.close();

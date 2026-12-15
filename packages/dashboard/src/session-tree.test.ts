@@ -6,6 +6,19 @@ import { describe, expect, test } from "bun:test";
 import type { Api } from "@upkeep/api";
 import { buildSessionTreeOptions } from "./session-tree.ts";
 
+const emptyContext: Api.SessionContext = {
+  usedTokens: null,
+  inputTokens: null,
+  windowTokens: null,
+  inputLimitTokens: null,
+  percent: null,
+  inputPercent: null,
+  pressurePercent: null,
+  limitingBudget: null,
+  pressure: "unknown",
+  reason: null,
+};
+
 const summary = (
   overrides: Partial<Api.ChatSessionSummary> & {
     readonly id: string;
@@ -14,15 +27,24 @@ const summary = (
 ): Api.ChatSessionSummary => ({
   parentID: null,
   workerOf: null,
+  taskId: null,
   taskTitle: null,
   agent: null,
   directory: null,
+  branch: null,
   projectID: null,
   project: null,
+  state: overrides.working === true ? "working" : "idle",
+  stateSince: 0,
   working: false,
   archived: false,
   isCoordinator: false,
+  modelName: null,
+  createdAt: 0,
   updatedAt: 0,
+  costUsd: null,
+  messageCount: null,
+  context: emptyContext,
   ...overrides,
 });
 

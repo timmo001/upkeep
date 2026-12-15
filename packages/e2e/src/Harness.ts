@@ -75,6 +75,7 @@ const SessionData = Schema.Struct({
 });
 
 const ChatMessageList = Schema.Struct({
+  working: Schema.optionalKey(Schema.Boolean),
   messages: Schema.Array(
     Schema.Struct({
       role: Schema.String,
@@ -584,6 +585,10 @@ const startHarnessScoped = Effect.fn("RealHarness.start")(function* (
               models: {
                 "test-model": {
                   name: "Test Model",
+                  limit: {
+                    context: 100000,
+                    output: 16000,
+                  },
                 },
               },
             },
@@ -898,7 +903,7 @@ const startHarnessScoped = Effect.fn("RealHarness.start")(function* (
           ),
       );
 
-      if (hasReply) return;
+      if (hasReply && decoded.working !== true) return;
 
       await new Promise((resolve) => {
         setTimeout(resolve, 50);

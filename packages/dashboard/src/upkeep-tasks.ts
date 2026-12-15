@@ -19,11 +19,11 @@ import {
   phCaretDown,
   phCaretRight,
   phChatCircle,
-  phCheck,
   phCheckCircle,
   phCircleDashed,
   phClock,
   phCopy,
+  phCpu,
   phGitPullRequest,
   phPlayCircle,
   phTerminalWindow,
@@ -32,6 +32,14 @@ import {
   phXCircle,
 } from "./icons.ts";
 import { firstMachine, hereOf, liveMachines } from "./machines.ts";
+import {
+  contextTone,
+  copyTextWithFlash,
+  formatContextPercent,
+  formatCostUsd,
+  renderSessionDetailsContent,
+  sessionDetailsStyles,
+} from "./session-meta.ts";
 import { type FocusTarget, focusWords } from "./sessions.ts";
 import { externalLink, icon, repoLink, shared, time, view } from "./ui.ts";
 import {
@@ -193,6 +201,7 @@ const workerStateMeta: Record<
   { readonly label: string; readonly icon: string; readonly cls: string }
 > = {
   running: { label: "Running", icon: phCircleDashed, cls: "running" },
+  blocked: { label: "Blocked", icon: phWarningCircle, cls: "failed" },
   succeeded: { label: "Done", icon: phCheckCircle, cls: "succeeded" },
   failed: { label: "Failed", icon: phXCircle, cls: "failed" },
   interrupted: { label: "Stopped", icon: phWarningCircle, cls: "interrupted" },
@@ -206,24 +215,25 @@ const isFinishedWorker = (state: Api.TaskSessionState) =>
   state === "interrupted" ||
   state === "archived";
 
-/** Copy text and flash a check icon on the clicked button. */
-const copyWithFlash = (event: Event, text: string) => {
-  const button = event.currentTarget;
-
-  void navigator.clipboard.writeText(text).then(() => {
-    if (button instanceof HTMLElement) {
-      button.setAttribute("icon", phCheck);
-      window.setTimeout(() => button.setAttribute("icon", phCopy), 1400);
-    }
-  });
-};
-
 export class UpkeepTask extends LitElement {
   static override properties = { taskId: { attribute: false } };
 
   static override styles = [
     shared,
+    sessionDetailsStyles,
     css`
+      .worker-details {
+        grid-column: 1 / -1;
+        margin-block-start: var(--gw-space-2);
+        padding: var(--gw-space-3);
+        border-radius: var(--gw-radius-md);
+        background: var(--gw-color-surface-subtle);
+        border: 1px solid var(--gw-color-border-subtle);
+      }
+
+      .worker-context-chip {
+        flex: none;
+      }
       .header {
         display: flex;
         flex-direction: column;
@@ -507,6 +517,8 @@ export class UpkeepTask extends LitElement {
 
   #showFinished = false;
 
+  readonly #expandedWorkers = new Set<string>();
+
   #ticker: number | undefined;
 
   override connectedCallback() {
@@ -588,9 +600,22 @@ export class UpkeepTask extends LitElement {
         ? ""
         : elapsedLabel(resolved.startedAt, resolved.endedAt);
 
+    const pct =
+      resolved === undefined ? null : formatContextPercent(resolved.context);
+
+    const costLabel =
+      resolved === undefined ? null : formatCostUsd(resolved.costUsd);
+
+    const expanded = this.#expandedWorkers.has(link.ref);
+
     const subParts = [
       resolved?.agent ?? null,
       resolved?.model ?? null,
+      resolved?.branch ?? null,
+      resolved?.messageCount !== undefined && resolved.messageCount !== null
+        ? `${resolved.messageCount} msgs`
+        : null,
+      costLabel,
       link.machine === null ? null : `on ${link.machine}`,
     ].filter((part): part is string => part !== null && part !== "");
 
@@ -619,6 +644,16 @@ export class UpkeepTask extends LitElement {
         >
           <div class="worker-top">
             <span class="worker-title">${title}</span>
+            ${
+              pct === null || resolved === undefined
+                ? nothing
+                : html`<gw-chip
+                    class="worker-context-chip"
+                    size="xs"
+                    tone=${contextTone(resolved.context)}
+                    >${pct}</gw-chip
+                  >`
+            }
             <span class="worker-state"
               >${meta.label}${duration === "" ? "" : ` · ${duration}`}</span
             >
@@ -632,6 +667,27 @@ export class UpkeepTask extends LitElement {
           </span>
         </button>
         <div class="worker-actions">
+          ${
+            resolved === undefined
+              ? nothing
+              : html`<gw-button
+                  size="xs"
+                  appearance="plain"
+                  variant="neutral"
+                  labels="hide"
+                  label="Session details"
+                  icon=${phCpu}
+                  title="Show context usage and session details"
+                  aria-expanded=${String(expanded)}
+                  @click=${() => {
+                    if (expanded) this.#expandedWorkers.delete(link.ref);
+                    else this.#expandedWorkers.add(link.ref);
+
+                    this.requestUpdate();
+                  }}
+                  >Details</gw-button
+                >`
+          }
           <gw-button
             size="xs"
             appearance="plain"
@@ -662,7 +718,7 @@ export class UpkeepTask extends LitElement {
             @click=${() =>
               this.#focus(key, {
                 session: link.ref,
-                directory: "",
+                directory: resolved?.directory ?? "",
                 title: resolved?.title ?? item.title,
                 machine: link.machine,
               })}
@@ -676,10 +732,55 @@ export class UpkeepTask extends LitElement {
             label="Copy resume command"
             icon=${phCopy}
             title=${resumeCmd}
-            @click=${(event: Event) => copyWithFlash(event, resumeCmd)}
+            @click=${(event: Event) => copyTextWithFlash(event, resumeCmd)}
             >Copy</gw-button
           >
         </div>
+        ${
+          expanded && resolved !== undefined
+            ? html`<div class="worker-details">
+                ${renderSessionDetailsContent(
+                  {
+                    id: resolved.id,
+                    title: resolved.title,
+                    state: resolved.state,
+                    stateSince: resolved.stateSince,
+                    archived: resolved.state === "archived",
+                    agent: resolved.agent,
+                    model: resolved.modelRef,
+                    modelName: resolved.modelName,
+                    project: resolved.project,
+                    directory: resolved.directory,
+                    branch: resolved.branch,
+                    messageCount: resolved.messageCount,
+                    costUsd: resolved.costUsd,
+                    createdAt: resolved.createdAt,
+                    updatedAt: resolved.updatedAt,
+                    parentID: resolved.parentID,
+                    parentTitle: null,
+                    workerOf: null,
+                    workerOfTitle: null,
+                    taskId: item.id,
+                    taskTitle: item.title,
+                    context: resolved.context,
+                  },
+                  {
+                    onSelectSession: (id) =>
+                      this.dispatchEvent(
+                        new CustomEvent<{ readonly id: string }>(
+                          "select-session",
+                          {
+                            detail: { id },
+                            bubbles: true,
+                            composed: true,
+                          },
+                        ),
+                      ),
+                  },
+                )}
+              </div>`
+            : nothing
+        }
       </li>
       ${this.#tracker.status(key)}`;
   }
@@ -939,7 +1040,7 @@ export class UpkeepTask extends LitElement {
                 label="Copy focus command"
                 icon=${phCopy}
                 title=${cmd}
-                @click=${(event: Event) => copyWithFlash(event, cmd)}
+                @click=${(event: Event) => copyTextWithFlash(event, cmd)}
                 >Copy</gw-button
               ></span
             >${this.#tracker.status(key)}`;

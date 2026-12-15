@@ -1347,6 +1347,11 @@ export const chatMeta = Atom.family((sessionId: string) => {
   });
 });
 
+/** Active session metadata slice alone, waking metadata consumers only when the open session's metadata changes. */
+export const chatSessionMeta = Atom.family((sessionId: string) =>
+  Atom.map(chatMeta(sessionId), (slice) => slice.session),
+);
+
 /** Available chat models and their variants from OpenCode's service. */
 export const chatModels = UpkeepApi.query("chat", "models", {});
 

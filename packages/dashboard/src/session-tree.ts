@@ -5,6 +5,10 @@
  */
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import type { Api } from "@upkeep/api";
+import {
+  formatContextPercent,
+  formatModelLabel,
+} from "./session-meta-format.ts";
 
 /**
  * Build nested Groundwork `OptionItem` trees from flat session summaries,
@@ -63,8 +67,12 @@ export const buildSessionTreeOptions = (
           ? item.taskTitle
           : null;
 
+    const modelLabel = formatModelLabel(item.modelName, item.model);
+    const pct = formatContextPercent(item.context);
+
     const description = [
       ...(role !== null && role !== "" ? [role] : []),
+      ...(modelLabel !== null ? [modelLabel] : []),
       ...(context !== null ? [context] : []),
       ...(item.updatedAt > 0 ? [formatAgo(item.updatedAt)] : []),
     ].join(" · ");
@@ -75,11 +83,32 @@ export const buildSessionTreeOptions = (
 
     const children = rawChildren.map((child) => toOption(child, false));
 
-    const chip = item.working
-      ? { chip: "working", chipTone: "info" as const }
-      : item.archived
-        ? { chip: "archived", chipTone: "neutral" as const }
-        : {};
+    const chip =
+      item.state === "blocked"
+        ? {
+            chip: pct === null ? "blocked" : `blocked · ${pct}`,
+            chipTone: "danger" as const,
+          }
+        : item.context.pressure === "at-limit" && pct !== null
+          ? {
+              chip: item.working ? `working · ${pct}` : pct,
+              chipTone: "danger" as const,
+            }
+          : item.context.pressure === "review" && pct !== null
+            ? {
+                chip: item.working ? `working · ${pct}` : pct,
+                chipTone: "warning" as const,
+              }
+            : item.working
+              ? {
+                  chip: pct === null ? "working" : `working · ${pct}`,
+                  chipTone: "info" as const,
+                }
+              : item.archived
+                ? { chip: "archived", chipTone: "neutral" as const }
+                : pct !== null
+                  ? { chip: pct, chipTone: "neutral" as const }
+                  : {};
 
     return {
       value: item.id,
@@ -90,7 +119,9 @@ export const buildSessionTreeOptions = (
         item.id,
         ...(isWorker ? ["worker"] : []),
         ...(item.agent !== null ? [item.agent] : []),
+        ...(modelLabel !== null ? [modelLabel] : []),
         ...(item.project !== null ? [item.project] : []),
+        ...(item.branch !== null ? [item.branch] : []),
         ...(item.taskTitle !== null ? [item.taskTitle] : []),
         ...(item.directory !== null ? [item.directory] : []),
       ],

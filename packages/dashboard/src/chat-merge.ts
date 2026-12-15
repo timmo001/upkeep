@@ -112,6 +112,30 @@ export const mergeMessages = (
   return allSame ? prev : merged;
 };
 
+const sameModelRef = (
+  a: Api.ChatModelRef | undefined,
+  b: Api.ChatModelRef | undefined,
+) =>
+  a === b ||
+  (a !== undefined &&
+    b !== undefined &&
+    a.providerID === b.providerID &&
+    a.id === b.id &&
+    a.variant === b.variant);
+
+const sameSessionContext = (a: Api.SessionContext, b: Api.SessionContext) =>
+  a === b ||
+  (a.usedTokens === b.usedTokens &&
+    a.inputTokens === b.inputTokens &&
+    a.windowTokens === b.windowTokens &&
+    a.inputLimitTokens === b.inputLimitTokens &&
+    a.percent === b.percent &&
+    a.inputPercent === b.inputPercent &&
+    a.pressurePercent === b.pressurePercent &&
+    a.limitingBudget === b.limitingBudget &&
+    a.pressure === b.pressure &&
+    a.reason === b.reason);
+
 const sameSessionSummary = (
   a: Api.ChatSessionSummary,
   b: Api.ChatSessionSummary,
@@ -119,15 +143,27 @@ const sameSessionSummary = (
   a === b ||
   (a.id === b.id &&
     a.parentID === b.parentID &&
+    a.workerOf === b.workerOf &&
+    a.taskId === b.taskId &&
+    a.taskTitle === b.taskTitle &&
     a.title === b.title &&
     a.agent === b.agent &&
     a.directory === b.directory &&
+    a.branch === b.branch &&
     a.projectID === b.projectID &&
     a.project === b.project &&
+    a.state === b.state &&
+    a.stateSince === b.stateSince &&
     a.working === b.working &&
     a.archived === b.archived &&
     a.isCoordinator === b.isCoordinator &&
-    a.updatedAt === b.updatedAt);
+    sameModelRef(a.model, b.model) &&
+    a.modelName === b.modelName &&
+    a.createdAt === b.createdAt &&
+    a.updatedAt === b.updatedAt &&
+    a.costUsd === b.costUsd &&
+    a.messageCount === b.messageCount &&
+    sameSessionContext(a.context, b.context));
 
 const mergeSessionSummaries = (
   prev: ReadonlyArray<Api.ChatSessionSummary>,
@@ -193,16 +229,27 @@ const sameActiveSession = (
 
   return (
     a.id === b.id &&
+    a.parentID === b.parentID &&
+    a.workerOf === b.workerOf &&
+    a.taskId === b.taskId &&
+    a.taskTitle === b.taskTitle &&
     a.title === b.title &&
     a.agent === b.agent &&
     a.directory === b.directory &&
+    a.branch === b.branch &&
     a.projectID === b.projectID &&
     a.project === b.project &&
+    a.state === b.state &&
+    a.stateSince === b.stateSince &&
     a.archived === b.archived &&
     a.isCoordinator === b.isCoordinator &&
-    a.model?.providerID === b.model?.providerID &&
-    a.model?.id === b.model?.id &&
-    a.model?.variant === b.model?.variant
+    sameModelRef(a.model, b.model) &&
+    a.modelName === b.modelName &&
+    a.createdAt === b.createdAt &&
+    a.updatedAt === b.updatedAt &&
+    a.costUsd === b.costUsd &&
+    a.messageCount === b.messageCount &&
+    sameSessionContext(a.context, b.context)
   );
 };
 

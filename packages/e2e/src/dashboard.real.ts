@@ -31,12 +31,18 @@ const waitForCondition = async (
 interface SessionTreeOption {
   readonly value: string;
   readonly label: string;
+  readonly description?: string;
+  readonly chip?: string;
+  readonly chipTone?: string;
   readonly children?: ReadonlyArray<SessionTreeOption>;
 }
 
 const SessionTreeOptionSchema: Schema.Codec<SessionTreeOption> = Schema.Struct({
   value: Schema.String,
   label: Schema.String,
+  description: Schema.optionalKey(Schema.String),
+  chip: Schema.optionalKey(Schema.String),
+  chipTone: Schema.optionalKey(Schema.String),
   children: Schema.optionalKey(
     Schema.Array(Schema.suspend(() => SessionTreeOptionSchema)),
   ),
@@ -330,6 +336,180 @@ describe("Upkeep real-world dashboard", () => {
         .first()
         .waitFor({ state: "visible", timeout: 10_000 });
 
+      expect(phone.pageErrors).toEqual([]);
+    } finally {
+      await phone.close();
+    }
+  }, 45_000);
+
+  test("session metadata and context pressure render on chat header, session tree, worker rows and details sheet", async () => {
+    const h = requireHarness();
+
+    const coordinator = await h.createOpenCodeSession({
+      title: "Coordinator: metadata",
+      agent: "coordinator",
+    });
+
+    await h.sendOpenCodePrompt(coordinator.id, "Check metadata baseline");
+
+    const worker = await h.createOpenCodeSession({
+      title: "Worker: high context",
+      metadata: { upkeep: { worker: true } },
+    });
+
+    await h.sendOpenCodePrompt(worker.id, "Run HIGH_CONTEXT check");
+
+    const task = await h.createTask({
+      title: "Verify session metadata",
+      state: "working",
+      summary: "Confirm context pressure and details across views",
+    });
+
+    await h.linkTask(task.id, { kind: "session", ref: coordinator.id });
+    await h.linkTask(task.id, { kind: "session", ref: worker.id });
+
+    const desktop = await h.openPage({ viewport: "desktop" });
+
+    try {
+      const railTask = desktop.page
+        .locator("aside.rail-column li.task-item a")
+        .filter({ hasText: "Verify session metadata" })
+        .first();
+
+      await railTask.waitFor({ state: "visible", timeout: 15_000 });
+      await railTask.click();
+
+      const taskSheet = desktop.page.locator("gw-sheet.task");
+      const foldToggle = taskSheet.locator("button.fold-toggle");
+
+      await taskSheet
+        .locator("ul.workers, button.fold-toggle")
+        .first()
+        .waitFor({ state: "visible", timeout: 10_000 });
+
+      if ((await foldToggle.count()) > 0) await foldToggle.first().click();
+
+      const workerRow = taskSheet
+        .locator("li.worker-row")
+        .filter({ hasText: "Worker: high context" })
+        .first();
+
+      await workerRow.waitFor({ state: "visible", timeout: 10_000 });
+
+      const workerChip = workerRow.locator("gw-chip.worker-context-chip");
+
+      await workerChip.waitFor({ state: "visible", timeout: 10_000 });
+      expect((await workerChip.textContent())?.trim()).toBe("78%");
+      expect(await workerChip.getAttribute("tone")).toBe("warning");
+      expect((await workerRow.textContent()) ?? "").toContain("Test Model");
+
+      // Expand inline worker details and verify meter + copyable ID/directory.
+      await workerRow.locator('gw-button[label="Session details"]').click();
+
+      const workerDetails = workerRow.locator(".worker-details");
+
+      await workerDetails.waitFor({ state: "visible", timeout: 10_000 });
+      expect(await workerDetails.locator("gw-meter").count()).toBe(1);
+      expect((await workerDetails.textContent()) ?? "").toContain(worker.id);
+      expect(
+        await workerDetails
+          .locator('gw-button[label="Copy session ID"]')
+          .count(),
+      ).toBe(1);
+      expect(
+        await workerDetails
+          .locator('gw-button[label="Copy directory"]')
+          .count(),
+      ).toBe(1);
+
+      // Open the worker in chat and verify the header metadata chip + details sheet.
+      await workerRow.locator('gw-button[label="Open in chat"]').click();
+
+      const headerTrigger = desktop.page.locator("button.session-meta-trigger");
+
+      await headerTrigger.waitFor({ state: "visible", timeout: 10_000 });
+      await waitForCondition(
+        "chat header shows 78% warning chip and Test Model",
+        async () => {
+          const chip = headerTrigger.locator("gw-chip.session-context-chip");
+          const text = (await chip.textContent())?.trim() ?? "";
+          const tone = await chip.getAttribute("tone");
+          const full = (await headerTrigger.textContent()) ?? "";
+
+          return (
+            text === "78%" && tone === "warning" && full.includes("Test Model")
+          );
+        },
+        10_000,
+      );
+
+      await headerTrigger.click();
+
+      const detailsSheet = desktop.page.locator(
+        "upkeep-session-details gw-sheet",
+      );
+
+      await detailsSheet
+        .locator(".session-meta-panel")
+        .waitFor({ state: "visible", timeout: 10_000 });
+      expect(await detailsSheet.locator("gw-meter").count()).toBe(1);
+
+      const sheetText = (await detailsSheet.textContent()) ?? "";
+
+      expect(sheetText).toContain("Test Model");
+      expect(sheetText).toContain(worker.id);
+      expect(sheetText).toContain("Verify session metadata");
+
+      await desktop.page.keyboard.press("Escape");
+
+      // Open Sessions & subagents tree and verify context % & warning tone on the tree row.
+      await desktop.page.locator("button.session-switcher").click();
+
+      const tree = await readSessionTreeOptions(desktop.page);
+
+      const findOption = (
+        items: ReadonlyArray<SessionTreeOption>,
+        id: string,
+      ): SessionTreeOption | undefined => {
+        for (const item of items) {
+          if (item.value === id) return item;
+
+          if (item.children !== undefined) {
+            const nested = findOption(item.children, id);
+
+            if (nested !== undefined) return nested;
+          }
+        }
+
+        return undefined;
+      };
+
+      const workerOpt = findOption(tree, worker.id);
+
+      expect(workerOpt).toBeDefined();
+      expect(workerOpt?.chip).toBe("78%");
+      expect(workerOpt?.chipTone).toBe("warning");
+      expect(workerOpt?.description ?? "").toContain("Test Model");
+
+      expect(desktop.pageErrors).toEqual([]);
+    } finally {
+      await desktop.close();
+    }
+
+    const phone = await h.openPage({ viewport: "phone" });
+
+    try {
+      const trigger = phone.page.locator("button.session-meta-trigger");
+
+      await trigger.waitFor({ state: "visible", timeout: 15_000 });
+      await trigger.click();
+
+      const sheet = phone.page.locator("upkeep-session-details gw-sheet");
+
+      await sheet
+        .locator(".session-meta-panel")
+        .waitFor({ state: "visible", timeout: 10_000 });
+      expect(await sheet.locator("gw-meter").count()).toBe(1);
       expect(phone.pageErrors).toEqual([]);
     } finally {
       await phone.close();

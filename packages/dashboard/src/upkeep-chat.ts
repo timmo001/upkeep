@@ -51,10 +51,17 @@ import {
   type MentionLinker,
   reposContext,
   sessionIdContext,
+  sessionMetaContext,
   tasksContext,
   taskSessionsContext,
   workersContext,
 } from "./contexts.ts";
+import {
+  contextTone,
+  formatContextPercent,
+  formatModelLabel,
+  UpkeepSessionDetails,
+} from "./session-meta.ts";
 import {
   phArchive,
   phArrowDown,
@@ -65,6 +72,7 @@ import {
   phBrowsers,
   phCaretDown,
   phCaretRight,
+  phCpu,
   phCheck,
   phCheckCircle,
   phCopy,
@@ -1260,6 +1268,42 @@ export class UpkeepChat extends LitElement {
         color: var(--gw-color-text-secondary);
       }
 
+      .session-meta-trigger {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--gw-space-1-5);
+        flex: none;
+        min-inline-size: 0;
+        min-block-size: var(--gw-space-8);
+        padding: var(--gw-space-0-5) var(--gw-space-1-5);
+        border: 0;
+        border-radius: var(--gw-radius-control);
+        background: transparent;
+        color: var(--gw-color-text-secondary);
+        font: inherit;
+        font-size: var(--gw-font-size-xs);
+        cursor: pointer;
+        transition: background var(--gw-motion-instant) var(--gw-motion-easing);
+      }
+
+      .session-meta-trigger:hover {
+        background: var(--gw-color-fill-neutral-resting);
+        color: var(--gw-color-text);
+      }
+
+      .session-meta-model {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-inline-size: 14rem;
+      }
+
+      @media (max-width: 44rem) {
+        .session-meta-model {
+          display: none;
+        }
+      }
+
       /* Session switcher, model picker & new-session popovers */
       gw-popover.wide-popover {
         --gw-popover-width: min(29rem, 92vw);
@@ -2167,6 +2211,13 @@ export class UpkeepChat extends LitElement {
     initialValue: emptyMeta,
   });
 
+  readonly #sessionMetaProvider = new ContextProvider(this, {
+    context: sessionMetaContext,
+    initialValue: null,
+  });
+
+  #sessionDetails: UpkeepSessionDetails | undefined;
+
   readonly #tasksProvider = new ContextProvider(this, {
     context: tasksContext,
     initialValue: emptyTasks,
@@ -2357,6 +2408,9 @@ export class UpkeepChat extends LitElement {
 
     if (this.#metaProvider.value !== metaSlice)
       this.#metaProvider.setValue(metaSlice);
+
+    if (this.#sessionMetaProvider.value !== metaSlice.session)
+      this.#sessionMetaProvider.setValue(metaSlice.session);
 
     const open = AsyncResult.isSuccess(this.#openTasks.value)
       ? this.#openTasks.value.value
@@ -3883,6 +3937,12 @@ export class UpkeepChat extends LitElement {
   ): ReadonlyArray<MenuItem> {
     return [
       {
+        value: "details",
+        label: "Session details",
+        description: "Context use, model, branch, cost and session ID",
+        icon: phCpu,
+      },
+      {
         value: "rename",
         label: "Rename session",
         description: "Change this session's display title",
@@ -4328,6 +4388,45 @@ export class UpkeepChat extends LitElement {
                 }
                 ${icon(phCaretDown)}
               </button>
+              ${(() => {
+                if (session === null) return nothing;
+
+                const pct = formatContextPercent(session.context);
+
+                const modelLabel = formatModelLabel(
+                  session.modelName,
+                  session.model,
+                );
+
+                return html`<button
+                  type="button"
+                  class="session-meta-trigger"
+                  aria-label="Session details"
+                  title="Context usage and session details"
+                  @click=${() => this.#sessionDetails?.show()}
+                >
+                  ${
+                    session.state === "blocked"
+                      ? html`<gw-badge size="small" tone="danger"
+                          >Blocked</gw-badge
+                        >`
+                      : nothing
+                  }
+                  <gw-chip
+                    class="session-context-chip"
+                    size="xs"
+                    tone=${contextTone(session.context)}
+                    >${pct ?? "Details"}</gw-chip
+                  >
+                  ${
+                    modelLabel === null
+                      ? nothing
+                      : html`<span class="session-meta-model"
+                          >${modelLabel}</span
+                        >`
+                  }
+                </button>`;
+              })()}
             </div>
             <div class="bar-actions">
               ${
@@ -4394,7 +4493,9 @@ export class UpkeepChat extends LitElement {
                       @select=${(event: Event) => {
                         const action = chosen(event);
 
-                        if (action === "rename") {
+                        if (action === "details") {
+                          this.#sessionDetails?.show();
+                        } else if (action === "rename") {
                           this.#renameDraft = session.title;
                           this.requestUpdate();
                           this.#renamePopover?.show(
@@ -4619,6 +4720,15 @@ export class UpkeepChat extends LitElement {
       >
         <upkeep-link-tabs></upkeep-link-tabs>
       </gw-sheet>
+
+      <upkeep-session-details
+        ${ref((element) => {
+          this.#sessionDetails =
+            element instanceof UpkeepSessionDetails ? element : undefined;
+        })}
+        @select-session=${this.#handleRailSelectSession}
+        @open-task=${this.#handleRailOpenTask}
+      ></upkeep-session-details>
 
       <gw-sheet
         class="issues"

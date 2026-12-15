@@ -57,6 +57,11 @@ export const chatMetaContext = createContext<ChatMetaSlice>(
   Symbol("upkeep:chat-meta"),
 );
 
+/** Active session's own metadata (context pressure, model, state, branch, cost, messages). */
+export const sessionMetaContext = createContext<Api.Chat["session"]>(
+  Symbol("upkeep:session-meta"),
+);
+
 /** Open and complete coordinator task lists. */
 export const tasksContext = createContext<TasksSlice>(Symbol("upkeep:tasks"));
 
