@@ -40,11 +40,11 @@
     "@anomaly/tear-browser": "0.3.1",
     "@effect/tsgo": "0.78.0",
     "@happy-dom/global-registrator": "21.0.4",
-    "@oxlint/plugins": "1.97.0",
+    "@oxlint/plugins": "1.98.0",
     "@phosphor-icons/core": "2.1.1",
     "@timmo001/oxlint-rules": "0.7.1",
     "@types/bun": "1.4.5",
-    "oxlint": "1.97.0",
+    "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
     "svgpath": "2.7.2",
     "typescript": "7.0.2"
