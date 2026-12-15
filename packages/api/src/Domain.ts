@@ -2988,8 +2988,15 @@ export const AttentionItem = Schema.Struct({
   firstSeen: Schema.Finite,
   /** When its signals or fingerprint last moved. */
   changedAt: Schema.Finite,
-  /** Hidden until anything about it changes. */
+  /** Out of its section: until anything about it changes, or for good. */
   hidden: Schema.Boolean,
+  /**
+   * Hidden for good, through changes and after it leaves and comes back.
+   * Missing from older servers.
+   */
+  hiddenForever: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(false)),
+  ),
   /** The context agent's note, or null before its first. */
   note: Schema.NullOr(AttentionNote),
   /**

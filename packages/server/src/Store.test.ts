@@ -1,4 +1,6 @@
 /** The run lifecycle rules the server relies on, against an in-memory store. */
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
 import { BunServices } from "@effect/platform-bun";
 import { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
@@ -208,7 +210,7 @@ test("a hidden item stays hidden until it changes, and marking read settles its 
       );
 
       yield* store.recordAttention(snapshot([found(1), mentioned]));
-      yield* store.hideAttention(found(1).url, true);
+      yield* store.hideAttention(found(1).url, "until-changed");
       yield* store.recordAttention(snapshot([found(1), mentioned]));
       expect(yield* hiddenOf(1)).toBe(true);
 
@@ -229,6 +231,82 @@ test("a hidden item stays hidden until it changes, and marking read settles its 
       expect(item?.hidden).toBe(false);
     }),
   ));
+
+propTest(
+  "an item hidden forever stays hidden through changes and coming back, until shown",
+  property(
+    gen.array(
+      gen.constantFrom(
+        "forever",
+        "until-changed",
+        "shown",
+        "change",
+        "leave",
+        "return",
+      ),
+      { minLength: 1, maxLength: 12 },
+    ),
+    (steps) =>
+      run(
+        Effect.gen(function* () {
+          const store = yield* Store;
+          const conflicts = [{ kind: "conflicts" as const, detail: null }];
+
+          // What the page should say of item 1, followed step by step
+          const model = {
+            present: true,
+            moved: false,
+            until: false,
+            forever: false,
+          };
+
+          const item = () => found(1, model.moved ? conflicts : []);
+
+          yield* store.recordAttention(snapshot([item(), found(2)]));
+
+          for (const step of steps) {
+            if (
+              step === "forever" ||
+              step === "until-changed" ||
+              step === "shown"
+            ) {
+              yield* store.hideAttention(item().url, step);
+              model.forever = step === "forever";
+              model.until = step === "until-changed" && model.present;
+            } else if (step === "leave") {
+              yield* store.recordAttention(snapshot([found(2)]));
+              model.present = false;
+              model.until = false;
+            } else {
+              // A change moves its fingerprint; a return finds it as it was
+              if (step === "change") model.moved = !model.moved;
+
+              if (step === "change" || !model.present) model.until = false;
+
+              yield* store.recordAttention(snapshot([item(), found(2)]));
+              model.present = true;
+            }
+
+            const page = yield* store.attention();
+            const now = page.items.find((each) => each.number === 1);
+
+            expect(
+              now === undefined
+                ? undefined
+                : { hidden: now.hidden, forever: now.hiddenForever },
+            ).toEqual(
+              model.present
+                ? {
+                    hidden: model.forever || model.until,
+                    forever: model.forever,
+                  }
+                : undefined,
+            );
+          }
+        }),
+      ),
+  ).withOptions({ maxRuns: 40 }),
+);
 
 test("the context agent's notes and answers land, and an answer becomes a rule", () =>
   run(

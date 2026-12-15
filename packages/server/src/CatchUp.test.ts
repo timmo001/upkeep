@@ -393,6 +393,7 @@ test("what others in a stack wait on comes first, then the priority repositories
       firstSeen: 0,
       changedAt,
       hidden: false,
+      hiddenForever: false,
       note: null,
       area: { id: `repo:${repo}`, name: repo },
       stack,

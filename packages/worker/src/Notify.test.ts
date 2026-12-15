@@ -116,6 +116,7 @@ const item = (
   firstSeen: 1,
   changedAt: 1,
   hidden: false,
+  hiddenForever: false,
   note: null,
   area: { id: "repo:octo/app", name: "app" },
   stack: false,

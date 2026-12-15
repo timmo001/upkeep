@@ -1539,6 +1539,18 @@ const migrationSteps = {
       )
     `;
   }),
+  // Attention items hidden for good, by URL, kept apart from the items so
+  // they stay hidden through changes and after an item leaves and comes back
+  "0091_attention_hidden_forever": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE attention_hidden_forever (
+        url TEXT PRIMARY KEY,
+        at INTEGER NOT NULL
+      )
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -2884,10 +2896,13 @@ export class Store extends Context.Service<
     putAttentionDetail(
       detail: Domain.AttentionDetail,
     ): Effect.Effect<void, StoreError>;
-    /** Hide an attention item until anything about it changes, or show it. */
+    /**
+     * Hide an attention item until anything about it changes, hide it for
+     * good, or show it again.
+     */
     hideAttention(
       url: string,
-      hidden: boolean,
+      hide: Api.AttentionHide,
     ): Effect.Effect<void, StoreError>;
     /**
      * Show a notification as read before the next collection does: its items
@@ -5522,8 +5537,15 @@ export class Store extends Context.Service<
         ),
       );
 
+      const hiddenForever = new Set(
+        (yield* sql<{ url: string }>`
+          SELECT url FROM attention_hidden_forever
+        `).map((row) => row.url),
+      );
+
       const items = rows.map((row): Domain.AttentionItem => {
         const { found, firstSeen, changedAt, hidden, stack } = toFound(row);
+        const forever = hiddenForever.has(found.url);
 
         const shepherd =
           found.kind === "pull" && found.number !== null
@@ -5565,7 +5587,8 @@ export class Store extends Context.Service<
           ),
           firstSeen,
           changedAt,
-          hidden,
+          hidden: hidden || forever,
+          hiddenForever: forever,
           note,
           area: Attention.areaOf(found, areas),
           stack,
@@ -5703,16 +5726,28 @@ export class Store extends Context.Service<
       Effect.mapError(storeError),
     );
 
-    const hideAttention = Effect.fn("Store.hideAttention")(function* (
-      url: string,
-      hidden: boolean,
-    ) {
-      yield* sql`
+    const hideAttention = Effect.fn("Store.hideAttention")(
+      function* (url: string, hide: Api.AttentionHide) {
+        yield* sql`
           UPDATE attention_items
-          SET hidden = ${hidden ? sql`fingerprint` : null}
+          SET hidden = ${hide === "until-changed" ? sql`fingerprint` : null}
           WHERE url = ${url}
         `;
-    }, Effect.mapError(storeError));
+
+        if (hide === "forever") {
+          yield* sql`
+            INSERT OR REPLACE INTO attention_hidden_forever ${sql.insert({
+              url,
+              at: yield* Clock.currentTimeMillis,
+            })}
+          `;
+        } else {
+          yield* sql`DELETE FROM attention_hidden_forever WHERE url = ${url}`;
+        }
+      },
+      sql.withTransaction,
+      Effect.mapError(storeError),
+    );
 
     // Signals only a notification gives, which reading it settles
     const settled: ReadonlySet<Domain.SignalKind> = new Set([

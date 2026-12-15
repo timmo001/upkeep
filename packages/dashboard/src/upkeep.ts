@@ -403,9 +403,12 @@ export const openAttention = UpkeepApi.runtime.fn(() =>
   ),
 );
 
-/** Hide an attention item until anything about it changes, or show it. */
+/**
+ * Hide an attention item until anything about it changes, hide it for good,
+ * or show it.
+ */
 export const hideAttention = UpkeepApi.runtime.fn(
-  (payload: { readonly url: string; readonly hidden: boolean }) =>
+  (payload: { readonly url: string; readonly hide: Api.AttentionHide }) =>
     UpkeepApi.use((client) => client.attention.hide({ payload })).pipe(
       asDefects,
       Effect.ensuring(Reactivity.invalidate(attentionKey)),

@@ -37,6 +37,7 @@ import {
   phDotsThreeVertical,
   phEnvelopeOpen,
   phEye,
+  phEyeClosed,
   phEyeSlash,
   phGithubLogo,
   phPlay,
@@ -1227,19 +1228,30 @@ export class UpkeepAttention extends LitElement {
               },
             ]
           : []),
-        item.hidden
-          ? {
-              value: "hide",
-              label: "Show",
-              description: "Put it back in its section",
-              icon: phEye,
-            }
-          : {
-              value: "hide",
-              label: "Hide",
-              description: "Hide it until anything about it changes",
-              icon: phEyeSlash,
-            },
+        ...(item.hidden
+          ? [
+              {
+                value: "show",
+                label: "Show",
+                description: "Put it back in its section",
+                icon: phEye,
+              },
+            ]
+          : [
+              {
+                value: "hide",
+                label: "Hide",
+                description: "Hide it until anything about it changes",
+                icon: phEyeSlash,
+              },
+              {
+                value: "hide-forever",
+                label: "Hide forever",
+                description:
+                  "Never show it again, whatever changes; Show brings it back from the bottom of this page",
+                icon: phEyeClosed,
+              },
+            ]),
         ...(item.kind === "issue" && item.number !== null
           ? [
               {
@@ -1275,8 +1287,12 @@ export class UpkeepAttention extends LitElement {
           window.open(item.url, "_blank", "noopener,noreferrer");
         } else if (value === "read" && item.notification !== null) {
           registry.set(markNotificationRead, item.notification.id);
+        } else if (value === "show") {
+          registry.set(hideAttention, { url: item.url, hide: "shown" });
         } else if (value === "hide") {
-          registry.set(hideAttention, { url: item.url, hidden: !item.hidden });
+          registry.set(hideAttention, { url: item.url, hide: "until-changed" });
+        } else if (value === "hide-forever") {
+          registry.set(hideAttention, { url: item.url, hide: "forever" });
         } else if (value === "launch-issue") {
           this.#launchIssue(event, item);
         } else if (value === "agent") {
@@ -1892,7 +1908,14 @@ export class UpkeepAttention extends LitElement {
       .toSorted((a, b) => b.activityAt - a.activityAt);
 
     const hidden = page.items
-      .filter((item) => item.hidden && inScope(item, scope))
+      .filter(
+        (item) => item.hidden && !item.hiddenForever && inScope(item, scope),
+      )
+      .toSorted((a, b) => b.activityAt - a.activityAt);
+
+    // Hidden for good sits last, whatever the scope, so nothing is lost
+    const hiddenForever = page.items
+      .filter((item) => item.hiddenForever)
       .toSorted((a, b) => b.activityAt - a.activityAt);
 
     this.#comments = page.comments;
@@ -2064,6 +2087,28 @@ export class UpkeepAttention extends LitElement {
                 }
                 ${this.#unreleasedSection()} ${this.#releases(page, shown)}
                 ${this.#gone(page)} ${this.#rules(page)}
+                ${
+                  hiddenForever.length === 0
+                    ? nothing
+                    : html`<gw-section
+                        heading="Hidden forever"
+                        count=${hiddenForever.length}
+                        collapsed
+                        storage-key=${sectionKey("hidden-forever")}
+                      >
+                        <gw-stack gap="s">
+                          <p class="description">
+                            Never shown or notified, whatever changes; Show puts
+                            one back in its section
+                          </p>
+                          <gw-card
+                            ><ul class="items">
+                              ${hiddenForever.map((item) => this.#item(item))}
+                            </ul></gw-card
+                          >
+                        </gw-stack>
+                      </gw-section>`
+                }
               `
         }
       </gw-stack>

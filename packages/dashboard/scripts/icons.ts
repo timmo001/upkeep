@@ -46,6 +46,7 @@ const names = [
   "envelope-open",
   "envelope-simple",
   "eye",
+  "eye-closed",
   "eye-slash",
   "file",
   "first-aid-kit",

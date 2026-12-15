@@ -47,6 +47,7 @@ import {
   phDotsThreeVertical,
   phEnvelopeOpen,
   phEye,
+  phEyeClosed,
   phEyeSlash,
   phGitMerge,
   phGithubLogo,
@@ -1015,19 +1016,43 @@ export class UpkeepAttentionItem extends LitElement {
           ]
         : []),
       ...this.#plannotatorAction(item),
-      {
-        value: "hide",
-        label: item.hidden ? "Show" : "Hide",
-        description: item.hidden
-          ? "Put it back in its section"
-          : "Hide it until anything about it changes",
-        icon: item.hidden ? phEye : phEyeSlash,
-        run: () => {
-          if (!item.hidden) this.#remember(item, "Hid");
-
-          registry.set(hideAttention, { url: item.url, hidden: !item.hidden });
-        },
-      },
+      ...(item.hidden
+        ? [
+            {
+              value: "hide",
+              label: "Show",
+              description: "Put it back in its section",
+              icon: phEye,
+              run: () =>
+                registry.set(hideAttention, { url: item.url, hide: "shown" }),
+            },
+          ]
+        : [
+            {
+              value: "hide",
+              label: "Hide",
+              description: "Hide it until anything about it changes",
+              icon: phEyeSlash,
+              run: () => {
+                this.#remember(item, "Hid");
+                registry.set(hideAttention, {
+                  url: item.url,
+                  hide: "until-changed",
+                });
+              },
+            },
+            {
+              value: "hide-forever",
+              label: "Hide forever",
+              description:
+                "Never show it again, whatever changes; Show brings it back from the bottom of Attention",
+              icon: phEyeClosed,
+              run: () => {
+                this.#remember(item, "Hid forever");
+                registry.set(hideAttention, { url: item.url, hide: "forever" });
+              },
+            },
+          ]),
     ];
   }
 
@@ -1109,10 +1134,12 @@ export class UpkeepAttentionItem extends LitElement {
     return this.#done
       .filter((each) => each.url !== item.url)
       .map((each) =>
-        each.did === "Hid"
+        each.did === "Hid" || each.did === "Hid forever"
           ? html`<p class="status">
               <span
-                ><strong>Hid “${each.title}”</strong> until it changes.</span
+                ><strong>Hid “${each.title}”</strong> ${
+                  each.did === "Hid" ? "until it changes" : "for good"
+                }.</span
               >
               <gw-button
                 size="small"
@@ -1121,7 +1148,7 @@ export class UpkeepAttentionItem extends LitElement {
                 icon=${phEye}
                 title="Put it back in its section"
                 @click=${() => {
-                  registry.set(hideAttention, { url: each.url, hidden: false });
+                  registry.set(hideAttention, { url: each.url, hide: "shown" });
                   this.#forget(each.url);
                   this.requestUpdate();
                 }}

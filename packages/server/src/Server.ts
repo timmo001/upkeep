@@ -3106,7 +3106,7 @@ const AttentionHandlers = HttpApiBuilder.group(
         return { detail, refreshing: true };
       }),
       hide: ({ payload }) =>
-        store.hideAttention(payload.url, payload.hidden).pipe(Effect.orDie),
+        store.hideAttention(payload.url, payload.hide).pipe(Effect.orDie),
       comment: Effect.fn(function* ({ payload }) {
         const comment = yield* store
           .commentAttention(payload)

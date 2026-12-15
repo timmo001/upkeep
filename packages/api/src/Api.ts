@@ -1117,6 +1117,18 @@ export const maxAttention = 2000;
 export const attentionRefreshMs = 5 * 60_000;
 
 /**
+ * What hiding an attention item does: show it again, hide it until anything
+ * about it changes, or hide it for good.
+ */
+export const AttentionHide = Schema.Literals([
+  "shown",
+  "until-changed",
+  "forever",
+]);
+
+export type AttentionHide = typeof AttentionHide.Type;
+
+/**
  * How long a scheduled catch-up run waits for its first worker before the
  * fallback takes it.
  */
@@ -1549,11 +1561,12 @@ export class AttentionGroup extends HttpApiGroup.make("attention")
       success: AttentionDetailState,
     }),
     /**
-     * Hide an item until anything about it changes, or show it again. An
-     * item that's gone is left alone.
+     * Hide an item until anything about it changes, hide it for good, which
+     * holds through changes and after it leaves and comes back, or show it
+     * again.
      */
     HttpApiEndpoint.post("hide", "/hide", {
-      payload: Schema.Struct({ url: Schema.String, hidden: Schema.Boolean }),
+      payload: Schema.Struct({ url: Schema.String, hide: AttentionHide }),
       success: HttpApiSchema.NoContent,
     }),
     /** Tell the agent something about an item, for its next run. */
