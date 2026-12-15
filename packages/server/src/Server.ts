@@ -54,6 +54,7 @@ import { Issues } from "./Issues";
 import { Restart } from "./Restart";
 import * as RunStates from "./RunStates";
 import { Store, type NewRun, workerLiveMs } from "./Store";
+import * as TakeOn from "./TakeOn";
 import { Tokens } from "./Tokens";
 import { Qmd } from "./Qmd";
 import { Triage } from "./Triage";
@@ -3382,6 +3383,8 @@ const TasksHandlers = HttpApiBuilder.group(
   Effect.fn(function* (handlers) {
     const store = yield* Store;
     const chat = yield* Chat;
+    const chats = yield* Chats;
+    const opencodes = yield* OpenCodes;
 
     return handlers.handleAll({
       list: ({ query }) => store.tasks(query.all === "true").pipe(Effect.orDie),
@@ -3418,6 +3421,51 @@ const TasksHandlers = HttpApiBuilder.group(
         store
           .unlinkTask(params.id, payload)
           .pipe(Effect.catchTag("StoreError", Effect.die)),
+      take: ({ params, payload }) =>
+        Effect.gen(function* () {
+          const target = yield* store
+            .task(params.id)
+            .pipe(Effect.catchTag("StoreError", Effect.die));
+
+          if (Domain.taskEnded(target.state))
+            return yield* new Api.TakeRefused({
+              message: `Task ${target.id} has ended; take it on under an open task`,
+            });
+
+          const machine =
+            payload.machine === undefined || payload.machine === null
+              ? opencodes.local
+              : payload.machine;
+
+          const chat = yield* chats.on(machine);
+
+          const found = yield* chat.get(
+            payload.kind === "pane" ? `pane:${payload.ref}` : payload.ref,
+          );
+
+          const refused = TakeOn.refusalOf(found);
+
+          if (refused !== null)
+            return yield* new Api.TakeRefused({ message: refused });
+
+          if (found.session?.id !== payload.ref && payload.kind === "session")
+            return yield* new Api.TakeRefused({
+              message: `${payload.ref} isn't a session on ${machine}`,
+            });
+
+          const taken = yield* store
+            .takeTask(params.id, {
+              link: {
+                kind: payload.kind,
+                ref: payload.ref,
+                machine: machine === opencodes.local ? null : machine,
+              },
+              coordinator: payload.coordinator,
+            })
+            .pipe(Effect.catchTag("StoreError", Effect.die));
+
+          return { ...taken, catchUp: TakeOn.catchUpOf(found) };
+        }),
       remove: ({ params }) =>
         store
           .removeTask(params.id)

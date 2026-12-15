@@ -311,6 +311,32 @@ export const taskForPane = (
     ),
   ) ?? null;
 
+/**
+ * The panes on `machine` that open tasks link to but its connector didn't
+ * list, such as a Claude Code, Pi or Codex agent taken on, which the
+ * connector doesn't know as one of Upkeep's own.
+ */
+export const unlistedPaneLinks = (
+  tasks: ReadonlyArray<Domain.Task>,
+  machine: string | null,
+  listed: ReadonlyArray<PaneWorker>,
+): ReadonlyArray<{ readonly pane: string; readonly machine: string | null }> =>
+  [
+    ...new Set(
+      tasks.flatMap((task) =>
+        task.links.flatMap((link) =>
+          link.kind === "pane" &&
+          link.machine === machine &&
+          !listed.some(
+            (worker) => worker.pane === link.ref || worker.name === link.ref,
+          )
+            ? [link.ref]
+            : [],
+        ),
+      ),
+    ),
+  ].map((pane) => ({ pane, machine }));
+
 /** The first Inbox thread linked to a task, if any. */
 export const taskThread = (task: Domain.Task | null): string | null =>
   task?.links.find((link) => link.kind === "thread")?.ref ?? null;
@@ -398,6 +424,38 @@ export const routeWorkerWakes = (
   }
 
   return [...bySession].map(([session, wake]) => ({ session, ...wake }));
+};
+
+/**
+ * The sessions linked to open tasks that aren't open coordinators or workers
+ * themselves: coordinators archived since, whose Inbox threads the task's
+ * open coordinator, or else the newest, inherits. Their replies are read so a
+ * thread only they sent in still wakes someone. None when no coordinator is
+ * open.
+ */
+export const formerCoordinators = (
+  tasks: ReadonlyArray<Domain.Task>,
+  coordinators: ReadonlyArray<CoordinatorSession>,
+  workerSessions: ReadonlySet<string>,
+): ReadonlyArray<string> => {
+  if (coordinators.length === 0) return [];
+
+  const live = new Set(coordinators.map((one) => one.session));
+
+  return [
+    ...new Set(
+      tasks.flatMap((task) =>
+        task.links.flatMap((link) =>
+          link.kind === "session" &&
+          link.machine === null &&
+          !live.has(link.ref) &&
+          !workerSessions.has(link.ref)
+            ? [link.ref]
+            : [],
+        ),
+      ),
+    ),
+  ];
 };
 
 /** An unread reply from the person in one Inbox thread. */
@@ -587,7 +645,64 @@ export interface EvaluationResult {
   readonly nudges: ReadonlyArray<NudgeAction>;
   readonly failedNudges: ReadonlyArray<FailedNudge>;
   readonly coordinatorUpdates: ReadonlyArray<CoordinatorUpdate>;
+  readonly handovers: ReadonlyArray<Handover>;
 }
+
+/** A worker that moved from one coordinator to another, for the old one to be told. */
+export interface Handover {
+  readonly worker: ObservedWorker;
+  /** The coordinator that followed it, on this machine. */
+  readonly from: string;
+  /** The coordinator that follows it now, a session on some machine. */
+  readonly to: string;
+}
+
+/**
+ * The coordinator that follows a worker under its task, when it isn't one
+ * here: the newest session linked to the task that isn't a worker.
+ */
+const otherOwner = (
+  worker: ObservedWorker,
+  workerSessions: ReadonlySet<string>,
+): string | null =>
+  worker.task?.links
+    .filter(
+      (link) =>
+        link.kind === "session" &&
+        link.ref !== worker.session &&
+        !workerSessions.has(link.ref),
+    )
+    .toReversed()
+    .toSorted((a, b) => b.at - a.at)[0]?.ref ?? null;
+
+/**
+ * The line a coordinator is sent when a worker it followed is taken on by
+ * another coordinator, naming which one has it and under which task.
+ */
+export const handoverPrompt = (handovers: ReadonlyArray<Handover>): string =>
+  [
+    "Handed over:",
+    ...handovers.map(
+      ({ worker, to }) =>
+        `- ${workerLabel(worker)} is now followed by coordinator ${to}${
+          worker.task === null
+            ? ""
+            : ` on task ${worker.task.id}: ${worker.task.title}`
+        }`,
+    ),
+    "You don't follow it any more; leave it alone.",
+  ].join("\n");
+
+/** Group handovers by the coordinator that lost the worker, each told once. */
+export const routeHandovers = (
+  handovers: ReadonlyArray<Handover>,
+): ReadonlyArray<{
+  readonly session: string;
+  readonly handovers: ReadonlyArray<Handover>;
+}> =>
+  [...Map.groupBy(handovers, (each) => each.from)].map(
+    ([session, grouped]) => ({ session, handovers: grouped }),
+  );
 
 /**
  * Pure pass evaluation: given previous memory, persisted state, the new
@@ -616,6 +731,13 @@ export const evaluate = (
   const nudgesByKey = new Map<string, NudgeAction>();
   const failedNudges: Array<FailedNudge> = [];
   const coordinatorUpdates: Array<CoordinatorUpdate> = [];
+  const handovers: Array<Handover> = [];
+
+  const workerSessions = new Set(
+    snapshot.workers.flatMap((worker) =>
+      worker.session === null ? [] : [worker.session],
+    ),
+  );
 
   const restarted =
     snapshot.openCodeUp &&
@@ -801,6 +923,18 @@ export const evaluate = (
   // 3. Detect quiet workers (idle without finishing) and worker state changes
   for (const worker of snapshot.workers) {
     const prev = memory.lastWorkers.get(worker.key) ?? null;
+
+    // Taken on by another coordinator: the one that followed it is told once
+    if (memory.seeded && prev !== null && worker.task !== null) {
+      const before = taskCoordinator(prev.task, snapshot.coordinators);
+
+      const after =
+        taskCoordinator(worker.task, snapshot.coordinators) ??
+        otherOwner(worker, workerSessions);
+
+      if (before !== null && after !== null && before !== after)
+        handovers.push({ worker, from: before, to: after });
+    }
 
     if (worker.state === "working") {
       nextIdleSince.delete(worker.key);
@@ -996,6 +1130,7 @@ export const evaluate = (
     nudges: [...nudgesByKey.values()],
     failedNudges,
     coordinatorUpdates,
+    handovers,
   };
 };
 

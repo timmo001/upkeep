@@ -509,6 +509,49 @@ test("tasks keep their links, end and reopen, and hide once over", () =>
     }),
   ));
 
+test("taking a session on moves it off the tasks that followed it and makes the coordinator the newest link", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const first = yield* store.addTask({
+        title: "First",
+        links: [
+          { kind: "session", ref: "ses_old" },
+          { kind: "session", ref: "ses_worker" },
+        ],
+      });
+
+      const second = yield* store.addTask({
+        title: "Second",
+        links: [{ kind: "session", ref: "ses_new" }],
+      });
+
+      const taken = yield* store.takeTask(second.id, {
+        link: { kind: "session", ref: "ses_worker", machine: "desktop" },
+        coordinator: "ses_new",
+      });
+
+      expect(taken.movedFrom).toEqual([{ task: first.id, title: "First" }]);
+      expect(
+        taken.task.links.map((link) => [link.kind, link.ref, link.machine]),
+      ).toEqual([
+        ["session", "ses_worker", "desktop"],
+        ["session", "ses_new", null],
+      ]);
+
+      // The coordinator's own link is the newest on its task, so it owns the wakes
+      const newest = taken.task.links
+        .toReversed()
+        .toSorted((a, b) => b.at - a.at)[0];
+
+      expect(newest?.ref).toBe("ses_new");
+      expect(
+        (yield* store.task(first.id)).links.map((link) => link.ref),
+      ).toEqual(["ses_old"]);
+    }),
+  ));
+
 test("GitHub's links mark pull requests in a stack, not ones sharing an issue", () =>
   run(
     Effect.gen(function* () {

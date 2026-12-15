@@ -217,6 +217,13 @@ export class TaskNotFound extends Schema.TaggedError<TaskNotFound>()(
   }
 }
 
+/** A session or pane that can't be taken on as a worker, and why. */
+export class TakeRefused extends Schema.TaggedError<TakeRefused>()(
+  "TakeRefused",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
 /**
  * The chat can't reach the general agent: OpenCode's service isn't running on
  * the server's machine, or didn't answer.
@@ -2647,6 +2654,34 @@ export interface TaskLinkInput extends Schema.Schema.Type<
   typeof TaskLinkInput
 > {}
 
+/**
+ * Take an OpenCode session or a Herdr pane agent on as a worker of a task:
+ * `ref` is the session id or the pane id, `machine` the machine it's on, left
+ * out for the server's own, and `coordinator` the taking coordinator's own
+ * session, linked to the task so it owns the worker's updates.
+ */
+export const TaskTake = Schema.Struct({
+  kind: Schema.Literals(["session", "pane"]),
+  ref: TaskLink.fields.ref,
+  machine: Schema.optionalKey(TaskLink.fields.machine),
+  coordinator: Schema.optionalKey(Schema.String),
+});
+
+export interface TaskTake extends Schema.Schema.Type<typeof TaskTake> {}
+
+/** What taking a session on gives back. */
+export const TaskTaken = Schema.Struct({
+  task: Task,
+  /** The tasks it was followed under before, now without it. */
+  movedFrom: Schema.Array(
+    Schema.Struct({ task: Schema.String, title: Schema.String }),
+  ),
+  /** Its history in compact form: title, directory, state, recent exchanges, what it was doing and what it waits on. */
+  catchUp: Schema.String,
+});
+
+export interface TaskTaken extends Schema.Schema.Type<typeof TaskTaken> {}
+
 /** A new task: `working` unless `state` says otherwise. */
 export const TaskAdd = Schema.Struct({
   title: Task.fields.title,
@@ -2845,6 +2880,18 @@ export class TasksGroup extends HttpApiGroup.make("tasks")
       payload: TaskLinkInput,
       success: Task,
       error: TaskNotFound,
+    }),
+    /**
+     * Take a session or pane on as a worker of a task: link it, link the
+     * taking coordinator, take it off every other task that followed it, and
+     * give back its history to catch up on. A coordinator's own session is
+     * refused.
+     */
+    HttpApiEndpoint.post("take", "/:id/take", {
+      params: { id: Schema.String },
+      payload: TaskTake,
+      success: TaskTaken,
+      error: [TaskNotFound, TakeRefused, ChatUnavailable],
     }),
     /** Take a link off a task; one it doesn't have changes nothing. */
     HttpApiEndpoint.delete("unlink", "/:id/links", {

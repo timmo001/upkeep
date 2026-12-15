@@ -26,6 +26,8 @@ export const isMarked = Schema.is(Marked);
 const Info = Schema.Struct({
   id: Schema.String,
   title: Schema.optionalKey(Schema.String),
+  agent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  parentID: Schema.optionalKey(Schema.NullOr(Schema.String)),
   location: Schema.Struct({ directory: Schema.String }),
   time: Schema.Struct({ archived: Schema.optionalKey(Schema.Finite) }),
   metadata: Schema.optionalKey(Schema.Unknown),
@@ -54,6 +56,10 @@ export interface HeadlessWorker {
   readonly directory: string | null;
   readonly title: string | null;
   readonly state: WorkerState;
+  /** Whether Upkeep started it, which marks the session's metadata. */
+  readonly marked: boolean;
+  /** Whether it's a coordinator's own session, which is never a worker. */
+  readonly coordinator: boolean;
 }
 
 /**
@@ -78,6 +84,8 @@ const gone = (session: string): HeadlessWorker => ({
   directory: null,
   title: null,
   state: "gone",
+  marked: false,
+  coordinator: false,
 });
 
 /** Fail with what it was doing and why, in words an agent can act on. */
@@ -204,6 +212,10 @@ export class Headless extends Context.Service<
           session: info.id,
           directory: info.location.directory,
           title: info.title ?? null,
+          marked: isMarked(info.metadata),
+          coordinator:
+            info.agent === "coordinator" &&
+            (info.parentID === undefined || info.parentID === null),
           state: stateOf({
             archived,
             active: active.has(info.id),
@@ -251,6 +263,8 @@ export class Headless extends Context.Service<
             directory: input.directory,
             title: input.title,
             state: "working",
+            marked: true,
+            coordinator: false,
           } satisfies HeadlessWorker;
         }, Effect.provideContext(context)),
         list: () =>

@@ -8,7 +8,7 @@
 import { homedir } from "node:os";
 import { GitHub } from "@timmo001/effect-gh";
 import { Gh } from "@timmo001/effect-gh/cli";
-import type { Api } from "@upkeep/api";
+import type { Api, Domain } from "@upkeep/api";
 import {
   Cause,
   Clock,
@@ -248,6 +248,38 @@ export type Target =
   | { readonly session: string }
   | { readonly pane: string; readonly machine?: string | null | undefined };
 
+/**
+ * The sessions and panes open tasks link to, which a coordinator may have
+ * taken on. A session on another machine isn't one this machine can ask, so
+ * it's left out here.
+ */
+export const takenOf = (
+  tasks: ReadonlyArray<Domain.Task>,
+): ReadonlyArray<Target> =>
+  tasks.flatMap((task) =>
+    task.links.flatMap((link): ReadonlyArray<Target> => {
+      if (link.kind === "session")
+        return link.machine === null ? [{ session: link.ref }] : [];
+
+      return link.kind === "pane"
+        ? [{ pane: link.ref, machine: link.machine }]
+        : [];
+    }),
+  );
+
+/** Whether a worker is one of `taken`, by session, or by pane id or name on its machine. */
+export const isTaken = (
+  taken: ReadonlyArray<Target>,
+  worker: Pick<Worker, "mode" | "session" | "pane" | "name" | "machine">,
+): boolean =>
+  taken.some((target) =>
+    "session" in target
+      ? worker.mode === "headless" && target.session === worker.session
+      : worker.mode === "pane" &&
+        (target.machine ?? null) === worker.machine &&
+        (target.pane === worker.pane || target.pane === worker.name),
+  );
+
 /** The target given by a tool's flat input, which must name one of session or pane. */
 export const targetOf = (input: {
   readonly session?: string | undefined;
@@ -416,6 +448,8 @@ export class Workers extends Context.Service<
      */
     readonly list: (input: {
       readonly machines?: ReadonlyArray<string> | undefined;
+      /** Sessions and panes taken on, listed with the ones Upkeep started. */
+      readonly taken?: ReadonlyArray<Target> | undefined;
     }) => Effect.Effect<
       {
         readonly workers: ReadonlyArray<Worker>;
@@ -464,6 +498,8 @@ export class Workers extends Context.Service<
       options?: {
         readonly removeWorktree?: boolean | undefined;
         readonly discard?: boolean | undefined;
+        /** It was taken on, not started by Upkeep, so it's Upkeep's to stop all the same. */
+        readonly taken?: boolean | undefined;
       },
     ) => Effect.Effect<StopResult, WorkerFailed>;
     /**
@@ -705,13 +741,26 @@ export class Workers extends Context.Service<
         options?: {
           readonly removeWorktree?: boolean | undefined;
           readonly discard?: boolean | undefined;
+          readonly taken?: boolean | undefined;
         },
       ) {
         const remove = options?.removeWorktree === true;
         const discarding = options?.discard === true;
+        const taken = options?.taken === true;
 
         if ("session" in target) {
           const worker = yield* headless.get(target.session);
+
+          if (worker.coordinator)
+            return yield* new WorkerFailed({
+              message: "That's a coordinator's own session, never a worker",
+            });
+
+          if (worker.state !== "gone" && !worker.marked && !taken)
+            return yield* new WorkerFailed({
+              message: `${target.session} isn't a worker Upkeep started or took on, so it's left alone`,
+            });
+
           const stopped = fromHeadless({ ...worker, state: "gone" });
 
           yield* headless.stop(target.session);
@@ -755,7 +804,7 @@ export class Workers extends Context.Service<
 
         const removing = remove && worker.worktree !== null && why === null;
 
-        yield* panes.stop(pane, { removeWorktree: removing });
+        yield* panes.stop(pane, { removeWorktree: removing, taken });
 
         return {
           worker: stopped,
@@ -846,7 +895,7 @@ export class Workers extends Context.Service<
         list: Effect.fn("Workers.list")(function* (input) {
           const machines = [null, ...new Set(input.machines ?? [])];
 
-          const [own, found] = yield* Effect.all(
+          const [own, found, taken] = yield* Effect.all(
             [
               headless.list(),
               Effect.forEach(
@@ -868,14 +917,49 @@ export class Workers extends Context.Service<
                   ),
                 { concurrency: "unbounded" },
               ),
+              // Sessions and panes taken on are workers too, wherever they started
+              Effect.forEach(
+                input.taken ?? [],
+                (target) =>
+                  "session" in target
+                    ? headless.get(target.session).pipe(
+                        Effect.map((worker) =>
+                          worker.state === "gone" || worker.coordinator
+                            ? []
+                            : [fromHeadless(worker)],
+                        ),
+                        Effect.orElseSucceed(() => []),
+                      )
+                    : panes.get(paneTarget(target)).pipe(
+                        Effect.map((worker) =>
+                          worker.state === "gone" ? [] : [fromPane(worker)],
+                        ),
+                        Effect.orElseSucceed(() => []),
+                      ),
+                { concurrency: 4 },
+              ),
             ],
-            { concurrency: 2 },
+            { concurrency: 3 },
           );
+
+          const started = [
+            ...own.map(fromHeadless),
+            ...found.flatMap(({ workers }) => workers.map(fromPane)),
+          ];
+
+          const known = (worker: Worker) =>
+            started.some((each) =>
+              worker.mode === "headless"
+                ? each.session === worker.session
+                : each.machine === worker.machine &&
+                  (each.pane === worker.pane ||
+                    (each.name !== null && each.name === worker.name)),
+            );
 
           return {
             workers: [
-              ...own.map(fromHeadless),
-              ...found.flatMap(({ workers }) => workers.map(fromPane)),
+              ...started,
+              ...taken.flat().filter((worker) => !known(worker)),
             ],
             unreachable: found.flatMap(({ machine, reason }) =>
               reason === null ? [] : [{ machine, reason }],

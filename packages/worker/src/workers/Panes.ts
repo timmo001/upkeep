@@ -132,7 +132,11 @@ export class Panes extends Context.Service<
      */
     readonly stop: (
       target: PaneTarget,
-      options: { readonly removeWorktree: boolean },
+      options: {
+        readonly removeWorktree: boolean;
+        /** Taken on rather than started by Upkeep, so its name has no `upkeep-` to check. */
+        readonly taken?: boolean | undefined;
+      },
     ) => Effect.Effect<void, WorkerFailed>;
   }
 >()("@upkeep/worker/workers/Panes") {}

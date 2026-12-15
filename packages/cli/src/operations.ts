@@ -51,6 +51,7 @@ export const access = {
   worker_read: "read",
   worker_send: "write",
   worker_focus: "write",
+  worker_take: "write",
   worker_stop: "write",
   opencode_restart: "write",
   swarm_start: "write",

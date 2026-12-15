@@ -8,6 +8,8 @@ import {
   emptyPersisted,
   evaluate,
   failedNudgeMessage,
+  formerCoordinators,
+  handoverPrompt,
   headlessStateOf,
   idlePatienceMillis,
   nudgeVerifyMillis,
@@ -16,10 +18,12 @@ import {
   remoteMachines,
   restartCoordinatorPrompt,
   restartWorkerPrompt,
+  routeHandovers,
   sessionKey,
   type Snapshot,
   taskForPane,
   taskForSession,
+  unlistedPaneLinks,
 } from "./Watch";
 
 const makeTask = (
@@ -568,4 +572,123 @@ test("classifies headless states and builds prompts and notices cleanly", () => 
 
   expect(notice).toContain("Worker didn't wake:");
   expect(notice).toContain("session `ses_9`");
+});
+
+test("a worker taken on by another coordinator tells the old one which has it, once", () => {
+  const coordinators = ["ses_a", "ses_b"].map((session) => ({
+    session,
+    title: session,
+    directory: "/home",
+    working: false,
+    outcome: "succeeded" as const,
+  }));
+
+  const link = (ref: string, at: number) => ({
+    kind: "session" as const,
+    ref,
+    machine: null,
+    at,
+  });
+
+  const before = makeTask({
+    id: "tsk_a",
+    title: "Old",
+    links: [link("ses_a", 1), link("ses_taken", 2)],
+  });
+
+  const after = makeTask({
+    id: "tsk_b",
+    title: "New",
+    links: [link("ses_b", 5), link("ses_taken", 5)],
+  });
+
+  const pass = (task: Domain.Task, memory: typeof emptyMemory) =>
+    evaluate(
+      memory,
+      emptyPersisted,
+      baseSnapshot({
+        coordinators,
+        workers: [makeHeadlessWorker("ses_taken", { state: "working", task })],
+      }),
+      1_000,
+    );
+
+  const seeded = pass(before, emptyMemory);
+
+  expect(seeded.handovers).toEqual([]);
+
+  const moved = pass(after, seeded.memory);
+
+  expect(moved.handovers.map((each) => [each.from, each.to])).toEqual([
+    ["ses_a", "ses_b"],
+  ]);
+  expect(handoverPrompt(moved.handovers)).toContain(
+    "is now followed by coordinator ses_b on task tsk_b: New",
+  );
+  expect(routeHandovers(moved.handovers).map((each) => each.session)).toEqual([
+    "ses_a",
+  ]);
+
+  expect(pass(after, moved.memory).handovers).toEqual([]);
+});
+
+test("replies in a thread only an archived coordinator sent in are read for the open ones", () => {
+  const open = [
+    {
+      session: "ses_b",
+      title: "B",
+      directory: null,
+      working: false,
+      outcome: null,
+    },
+  ];
+
+  const task = makeTask({
+    id: "tsk_1",
+    title: "Task",
+    links: [
+      { kind: "session", ref: "ses_a", machine: null, at: 1 },
+      { kind: "session", ref: "ses_b", machine: null, at: 2 },
+      { kind: "session", ref: "ses_worker", machine: null, at: 3 },
+      { kind: "session", ref: "ses_far", machine: "desktop", at: 4 },
+    ],
+  });
+
+  expect(formerCoordinators([task], open, new Set(["ses_worker"]))).toEqual([
+    "ses_a",
+  ]);
+  expect(formerCoordinators([task], [], new Set())).toEqual([]);
+});
+
+test("panes linked to open tasks but not listed are asked for by their links", () => {
+  const task = makeTask({
+    id: "tsk_1",
+    title: "Task",
+    links: [
+      { kind: "pane", ref: "w1:p2", machine: null, at: 1 },
+      { kind: "pane", ref: "upkeep-3", machine: null, at: 1 },
+      { kind: "pane", ref: "w2:p1", machine: "desktop", at: 1 },
+    ],
+  });
+
+  const listed = [
+    {
+      pane: "w1:p3",
+      name: "upkeep-3",
+      kind: "pi" as const,
+      machine: null,
+      session: null,
+      directory: null,
+      title: null,
+      state: "working" as const,
+      worktree: null,
+    },
+  ];
+
+  expect(unlistedPaneLinks([task], null, listed)).toEqual([
+    { pane: "w1:p2", machine: null },
+  ]);
+  expect(unlistedPaneLinks([task], "desktop", [])).toEqual([
+    { pane: "w2:p1", machine: "desktop" },
+  ]);
 });

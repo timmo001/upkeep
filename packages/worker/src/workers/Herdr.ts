@@ -497,9 +497,12 @@ export const layer = Layer.effect(
 
         if (agent === null) return;
 
-        if (!Option.exists(agent.name, (name) => name.startsWith(prefix)))
+        if (
+          !options.taken &&
+          !Option.exists(agent.name, (name) => name.startsWith(prefix))
+        )
           return yield* new WorkerFailed({
-            message: `${target.pane} isn't a worker Upkeep started, so it's left alone`,
+            message: `${target.pane} isn't a worker Upkeep started or took on, so it's left alone`,
           });
 
         if (!options.removeWorktree)

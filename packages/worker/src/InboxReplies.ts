@@ -244,10 +244,13 @@ export const unreadReply = Effect.fnUntraced(function* (
 /**
  * Unread Inbox replies in the threads each coordinator sent in, across their
  * own folders and every non-ephemeral project registered in this machine's
- * Inbox. `Watch.routeReplies` picks which coordinator each thread wakes.
+ * Inbox. `Watch.routeReplies` picks which coordinator each thread wakes. The
+ * threads of `former` sessions, coordinators that are archived now, are read
+ * too, since a thread only they sent in would otherwise wake nobody.
  */
 const coordinatorsUnreadReplies = Effect.fnUntraced(function* (
   coordinators: ReadonlyArray<Watch.CoordinatorSession>,
+  former: ReadonlyArray<string>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const roots = new Set<string>();
@@ -274,18 +277,20 @@ const coordinatorsUnreadReplies = Effect.fnUntraced(function* (
     { concurrency: 4 },
   );
 
-  return yield* Effect.forEach(coordinators, ({ session }) =>
-    Effect.forEach(
-      existing,
-      (root) =>
-        unreadThreadsIn(session, root).pipe(Effect.orElseSucceed(() => [])),
-      { concurrency: 4 },
-    ).pipe(
-      Effect.map((found): Watch.CoordinatorUnread => ({
-        coordinator: session,
-        replies: found.flat(),
-      })),
-    ),
+  return yield* Effect.forEach(
+    [...coordinators.map((one) => one.session), ...former],
+    (session) =>
+      Effect.forEach(
+        existing,
+        (root) =>
+          unreadThreadsIn(session, root).pipe(Effect.orElseSucceed(() => [])),
+        { concurrency: 4 },
+      ).pipe(
+        Effect.map((found): Watch.CoordinatorUnread => ({
+          coordinator: session,
+          replies: found.flat(),
+        })),
+      ),
   );
 });
 
@@ -529,6 +534,20 @@ export const follow = Effect.gen(function* () {
       machines,
       (machine) =>
         panes.list(machine).pipe(
+          // Panes taken on aren't named as Upkeep's own, so they're asked for by their links
+          Effect.flatMap((listed) =>
+            Effect.forEach(
+              Watch.unlistedPaneLinks(tasks, machine, listed),
+              (target) =>
+                panes.get(target).pipe(
+                  Effect.map((worker) =>
+                    worker.state === "gone" ? [] : [worker],
+                  ),
+                  Effect.orElseSucceed(() => emptyPaneWorkers),
+                ),
+              { concurrency: 4 },
+            ).pipe(Effect.map((taken) => [...listed, ...taken.flat()])),
+          ),
           Effect.map((workers) => ({
             machine,
             reachable: true as const,
@@ -669,8 +688,35 @@ export const follow = Effect.gen(function* () {
         );
       }
 
+      // A coordinator that lost a worker to another is told which one has it now
+      for (const lost of Watch.routeHandovers(evaluated.handovers)) {
+        yield* Watch.promptSession(
+          openCodeRead.value.client,
+          lost.session,
+          Watch.handoverPrompt(lost.handovers),
+        ).pipe(
+          Effect.tap(() =>
+            Effect.logInfo(
+              `Told coordinator ${lost.session} it handed over ${lost.handovers.length} worker(s)`,
+            ),
+          ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `Couldn't tell coordinator ${lost.session} about a handover: ${reason(cause)}`,
+            ),
+          ),
+        );
+      }
+
       // Check each coordinator's Inbox threads for replies
-      const unread = yield* coordinatorsUnreadReplies(coordinators).pipe(
+      const unread = yield* coordinatorsUnreadReplies(
+        coordinators,
+        Watch.formerCoordinators(
+          tasks,
+          coordinators,
+          new Set(headlessWorkers.flatMap((each) => each.session ?? [])),
+        ),
+      ).pipe(
         Effect.catchCause((cause) =>
           Effect.logDebug(
             "Couldn't read Inbox replies for the coordinators",

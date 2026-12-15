@@ -32,10 +32,25 @@ type Act =
       machine: string | null;
     }
   | { op: "unlink"; task: number; kind: LinkKind; ref: string }
+  | {
+      op: "take";
+      task: number;
+      kind: "session" | "pane";
+      ref: string;
+      machine: string | null;
+      coordinator: string;
+    }
   | { op: "remove"; task: number };
 
 type Reply =
   | { readonly task: number }
+  | {
+      readonly taken: number;
+      readonly movedFrom: ReadonlyArray<number>;
+      /** What the call itself answered with, to be checked against what was asked. */
+      readonly holds: boolean;
+      readonly coordinatorNewest: boolean;
+    }
   | { readonly removed: boolean }
   | { readonly error: string };
 
@@ -115,6 +130,33 @@ const perform = (app: App, a: Act) =>
         });
 
         return { task: nameTask(app, updated.id) };
+      }
+
+      case "take": {
+        const taken = yield* store.takeTask(taskId(app, a.task), {
+          link: { kind: a.kind, ref: a.ref, machine: a.machine },
+          coordinator: a.coordinator,
+        });
+
+        const coordinators = taken.task.links.filter(
+          (link) => link.kind === "session" && link.ref === a.coordinator,
+        );
+
+        const newest = Math.max(
+          ...taken.task.links
+            .filter((link) => link.kind === "session")
+            .map((link) => link.at),
+        );
+
+        return {
+          taken: nameTask(app, taken.task.id),
+          movedFrom: taken.movedFrom.map((each) => nameTask(app, each.task)),
+          holds: taken.task.links.some(
+            (link) => link.kind === a.kind && link.ref === a.ref,
+          ),
+          coordinatorNewest:
+            coordinators.length === 1 && coordinators[0]?.at === newest,
+        };
       }
 
       case "remove": {
@@ -241,6 +283,25 @@ export default test<Act, State, { tasks: typeof tasks }>({
             ref: link.ref,
           }),
         ),
+        choice<Act>(
+          {
+            op: "take",
+            task: task.n,
+            kind: "session",
+            ref: "ses_worker_1",
+            machine: null,
+            coordinator: "ses_coord_1",
+          },
+          2,
+        ),
+        choice<Act>({
+          op: "take",
+          task: task.n,
+          kind: "pane",
+          ref: "w1:p2",
+          machine: "desktop",
+          coordinator: "ses_coord_2",
+        }),
         choice<Act>({ op: "remove", task: task.n }),
       ]),
     ];
@@ -249,6 +310,22 @@ export default test<Act, State, { tasks: typeof tasks }>({
     w.hosts.tasks.send(a);
   },
   reply(w, sent, reply) {
+    if (Predicate.isObject(reply) && "taken" in reply) {
+      // Taking on links what was asked and leaves the coordinator as the newest session link
+      assert(
+        reply.holds === true && reply.coordinatorNewest === true,
+        "take-links-it-and-the-coordinator",
+        `take on task ${String(reply.taken)} answered ${JSON.stringify(reply)}`,
+      );
+
+      assert(
+        !Array.isArray(reply.movedFrom) ||
+          !reply.movedFrom.includes(reply.taken),
+        "take-moves-from-other-tasks-only",
+        `task ${String(reply.taken)} was moved from itself`,
+      );
+    }
+
     if (
       sent.action.op === "remove" &&
       Predicate.isObject(reply) &&

@@ -2958,6 +2958,26 @@ export class Store extends Context.Service<
       link: { readonly kind: Domain.TaskLinkKind; readonly ref: string },
     ): Effect.Effect<Domain.Task, Api.TaskNotFound | StoreError>;
     removeTask(id: string): Effect.Effect<void, Api.TaskNotFound | StoreError>;
+    /**
+     * Take a session or pane on under a task: link it (and the coordinator,
+     * as the newest link) and take it off every other task, returning those.
+     */
+    takeTask(
+      id: string,
+      take: {
+        readonly link: Api.TaskLinkInput;
+        readonly coordinator: string | undefined;
+      },
+    ): Effect.Effect<
+      {
+        readonly task: Domain.Task;
+        readonly movedFrom: ReadonlyArray<{
+          readonly task: string;
+          readonly title: string;
+        }>;
+      },
+      Api.TaskNotFound | StoreError
+    >;
     /** The Inboxes Upkeep is connected to, oldest first, with their tokens. */
     inboxPairings(): Effect.Effect<ReadonlyArray<InboxPairingRow>, StoreError>;
     /** Keep a connection to an Inbox, replacing one to the same Inbox. */
@@ -6033,6 +6053,66 @@ export class Store extends Context.Service<
       Effect.catchTag("SchemaError", (cause) => Effect.fail(storeError(cause))),
     );
 
+    const takeTask = Effect.fn("Store.takeTask")(
+      function* (
+        id: string,
+        take: {
+          readonly link: Api.TaskLinkInput;
+          readonly coordinator: string | undefined;
+        },
+      ) {
+        const before = yield* taskRow(id);
+        const now = yield* Clock.currentTimeMillis;
+        const same = sameTaskLink(take.link);
+
+        const all = (yield* sql`SELECT * FROM tasks`.pipe(
+          Effect.flatMap(decodeTasks),
+        )).filter((other) => other.id !== id);
+
+        const movedFrom: Array<{ task: string; title: string }> = [];
+
+        for (const other of all) {
+          if (!other.links.some(same)) continue;
+
+          yield* setTaskLinks(
+            other.id,
+            other.links.filter((had) => !same(had)),
+            now,
+          );
+          movedFrom.push({ task: other.id, title: other.title });
+        }
+
+        // Relinked, so it's the newest link, which is the one that owns the task's wakes
+        const coordinator = take.coordinator;
+
+        const kept =
+          coordinator === undefined
+            ? before.links
+            : before.links.filter(
+                (had) => !(had.kind === "session" && had.ref === coordinator),
+              );
+
+        const task = yield* setTaskLinks(
+          id,
+          withTaskLinks(
+            kept,
+            [
+              take.link,
+              ...(coordinator === undefined
+                ? []
+                : [{ kind: "session" as const, ref: coordinator }]),
+            ],
+            now,
+          ),
+          now,
+        );
+
+        return { task, movedFrom };
+      },
+      Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
+      Effect.catchTag("SchemaError", (cause) => Effect.fail(storeError(cause))),
+    );
+
     const removeTask = Effect.fn("Store.removeTask")(
       function* (id: string) {
         yield* taskRow(id);
@@ -8316,6 +8396,7 @@ export class Store extends Context.Service<
       editTask: announce(touches("tasks"), editTask),
       linkTask: announce(touches("tasks"), linkTask),
       unlinkTask: announce(touches("tasks"), unlinkTask),
+      takeTask: announce(touches("tasks"), takeTask),
       removeTask: announce(touches("tasks"), removeTask),
       inboxPairings,
       saveInboxPairing,

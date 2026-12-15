@@ -46,7 +46,8 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `task_unlink`     | Write  | Takes a link off a task                                 |
 | `task_delete`     | Ask    | Deletes a task                                          |
 | `worker_start`    | Write  | Starts a worker on a task with its prompt, and links it |
-| `workers`         | Read   | Lists the workers Upkeep started and their states       |
+| `worker_take`     | Write  | Takes on a session or pane you didn't start, to catch up |
+| `workers`         | Read   | Lists the workers Upkeep started or took on, and states |
 | `worker`          | Read   | Reads one worker's state                                |
 | `worker_read`     | Read   | Reads a worker's last reply or the end of its pane      |
 | `worker_send`     | Write  | Sends a worker another prompt                           |
@@ -157,7 +158,33 @@ another runs.
   coordinator with only its own updates, and does nothing in between.
 - When you reply in a thread a coordinator sent in, the worker prompts the
   coordinator of the task that thread is linked to, else the newest
-  coordinator that sent in it.
+  coordinator that sent in it. A thread only an archived coordinator sent in
+  is read too, so its replies still wake the task's open coordinator, or the
+  newest one.
+
+## Taking a session on
+
+A coordinator can pick up a session it has no memory of with `worker_take`: an
+OpenCode session by `session`, or a Claude Code, Pi, Codex or OpenCode agent in a
+Herdr pane by `pane`, with `machine` for one on another machine. It reads the
+session's history for you, in compact form: what it is, where, its state, the
+person's latest requests, what it last said and did, and what it waits on, so
+you never read the whole of it. Then it links the session to the task and your
+own session as the newest link, which makes you the owner of its updates.
+
+From then on `workers`, `worker`, `worker_read`, `worker_send`, `worker_stop`
+and the watcher treat it as one of your workers: a taken-on session or pane is
+one linked to an open task, wherever it started. A session that another
+coordinator followed moves over to you, off the tasks that held it, and that
+coordinator is sent one line saying which coordinator has it now and under which
+task. A coordinator's own session is refused, since a coordinator is never a
+worker. To let go of one, `task_unlink` it. A pane agent can be shown, read,
+typed into and taken on, but not moved to another machine.
+
+`task_link` stays for recording a link, such as your own session or an issue; it
+doesn't make a session your worker. `worker_stop` on a taken-on worker stops it
+as it would one Upkeep started: an OpenCode session is interrupted and
+archived, and a pane's workspace is closed.
 
 Its TUI part is Solid JSX, which OpenCode only compiles outside
 `node_modules`, so it loads from a built `dist/tui.js` rather than straight

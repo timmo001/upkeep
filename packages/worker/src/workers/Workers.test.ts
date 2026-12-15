@@ -6,9 +6,11 @@ import { Effect, Layer } from "effect";
 import { stateOf } from "./Headless";
 import { Panes, type PaneTarget, type PaneWorker } from "./Panes";
 import {
+  isTaken,
   keepReason,
   restartWhenIdle,
   swarmStarts,
+  takenOf,
   targetOf,
   taskLinksOf,
   type Worker,
@@ -255,4 +257,49 @@ test("focusing a pane worker forwards its pane and machine to the pane connector
     { pane: "upkeep-1a2b3c4d", machine: "other" },
     { pane: "w1:p2", machine: null },
   ]);
+});
+
+test("the sessions and panes open tasks link to are the ones taken on, a session on another machine apart", () => {
+  const taken = takenOf([
+    {
+      id: "tsk_1",
+      title: "Task",
+      state: "working",
+      summary: null,
+      links: [
+        { kind: "session", ref: "ses_1", machine: null, at: 1 },
+        { kind: "session", ref: "ses_far", machine: "desktop", at: 1 },
+        { kind: "pane", ref: "w1:p2", machine: "desktop", at: 1 },
+        { kind: "thread", ref: "msg_1", machine: null, at: 1 },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+      endedAt: null,
+    },
+  ]);
+
+  expect(taken).toEqual([
+    { session: "ses_1" },
+    { pane: "w1:p2", machine: "desktop" },
+  ]);
+
+  const pane = {
+    mode: "pane" as const,
+    session: null,
+    pane: "w1:p2",
+    name: "claude",
+    machine: "desktop",
+  };
+
+  expect(isTaken(taken, pane)).toBe(true);
+  expect(isTaken(taken, { ...pane, machine: null })).toBe(false);
+  expect(
+    isTaken(taken, {
+      mode: "headless",
+      session: "ses_1",
+      pane: null,
+      name: null,
+      machine: null,
+    }),
+  ).toBe(true);
 });

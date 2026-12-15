@@ -394,7 +394,7 @@ const TaskEdit = Tool.make("task_edit", {
   .annotate(Tool.Idempotent, true);
 
 const TaskLink = Tool.make("task_link", {
-  description: `Link something that belongs to a task, such as the Inbox thread it's discussed in, the session or pane working on it, or the pull request it opened. Linking the same kind and ref again only changes its machine. ${taskLinks}`,
+  description: `Link something that belongs to a task, such as the Inbox thread it's discussed in, the session or pane working on it, or the pull request it opened. Linking the same kind and ref again only changes its machine. To make a session or pane you didn't start your worker, use \`worker_take\`, not this, which only records the link. ${taskLinks}`,
   parameters: Schema.Struct({
     task: Schema.String,
     ...Api.TaskLinkInput.fields,
@@ -436,7 +436,7 @@ const TaskDelete = Tool.make("task_delete", {
   .annotate(Tool.Idempotent, false);
 
 const workerAbout =
-  "A worker is an agent session the coordinator starts for part of a task: headless on this machine's OpenCode service, which only OpenCode can do, or in a Herdr pane, as opencode, pi, claude or codex, on this machine or one of Herdr's saved machines. A worker is found by `session`, a headless one's OpenCode session id, or by `pane`, its Herdr pane id or agent name, with `machine`, the Herdr machine label, for one on another machine.";
+  "A worker is an agent session the coordinator starts for part of a task, or takes on with `worker_take`: headless on this machine's OpenCode service, which only OpenCode can do, or in a Herdr pane, as opencode, pi, claude or codex, on this machine or one of Herdr's saved machines. A worker is found by `session`, a headless one's OpenCode session id, or by `pane`, its Herdr pane id or agent name, with `machine`, the Herdr machine label, for one on another machine.";
 
 const targetFields = {
   session: Schema.optionalKey(Schema.String),
@@ -462,7 +462,7 @@ const WorkerStart = Tool.make("worker_start", {
   .annotate(Tool.Idempotent, false);
 
 const WorkersTool = Tool.make("workers", {
-  description: `The workers Upkeep started, with each one's \`state\`: working, blocked on a question or permission, idle or done waiting for a prompt, unknown, or gone. Headless ones and those in panes on this machine, and in panes on each of \`machines\`, by Herdr machine label; a machine that couldn't be asked is in \`unreachable\` with why. ${workerAbout}`,
+  description: `The workers Upkeep started and those taken on, those sessions and panes linked to an open task, with each one's \`state\`: working, blocked on a question or permission, idle or done waiting for a prompt, unknown, or gone. Headless ones and those in panes on this machine, and in panes on each of \`machines\`, by Herdr machine label; a machine that couldn't be asked is in \`unreachable\` with why. ${workerAbout}`,
   parameters: Schema.Struct({
     machines: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
@@ -512,6 +512,20 @@ const WorkerSend = Tool.make("worker_send", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, false);
 
+const WorkerTake = Tool.make("worker_take", {
+  description: `Take on a session you didn't start, so it becomes your worker under a task: an OpenCode session by \`session\`, or a Claude Code, Pi, Codex or OpenCode agent in a Herdr pane by \`pane\`, each with \`machine\` when it's not on the server's machine. It returns a \`catchUp\` of its history in compact form: what it is, the person's latest requests, what it last said and did, and what it waits on. Read that instead of the whole session, then \`worker_read\` for more. From then on \`workers\`, \`worker\`, \`worker_read\`, \`worker_send\` and \`worker_stop\` treat it as one of your workers, and its updates wake you. Your own session is linked to \`task\`, which must be open, as the newest link, so you own the worker's updates. When another coordinator already followed it, it moves over to you, and that coordinator is told which one has it now; \`movedFrom\` lists the tasks it left. A coordinator's own session is refused, since a coordinator is never a worker. To let go of one, \`task_unlink\` it from its task. A pane agent can be shown, read, typed into and taken on, but not moved between machines. ${workerAbout}`,
+  parameters: Schema.Struct({ task: Schema.String, ...targetFields }),
+  success: Schema.Struct({
+    ...Api.TaskTaken.fields,
+    note: Schema.optionalKey(Schema.String),
+  }),
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
 const WorkerFocus = Tool.make("worker_focus", {
   description: `Bring a worker to the front in Herdr: a pane worker is focused with \`herdr agent focus\` (through \`herdr --machine\` when remote), and a headless worker gets a pane attached to \`opencode --session <id>\` and focused. ${workerAbout}`,
   parameters: Schema.Struct(targetFields),
@@ -524,7 +538,7 @@ const WorkerFocus = Tool.make("worker_focus", {
   .annotate(Tool.Idempotent, true);
 
 const WorkerStop = Tool.make("worker_stop", {
-  description: `Stop a worker: a headless one is interrupted and archived, a pane one has its pane and workspace closed. Only workers Upkeep started can be stopped. With \`removeWorktree\`, the worktree it was started in goes too, unless it has changes that aren't committed or commits that aren't pushed: then it's kept and \`note\` says why. ${workerAbout}`,
+  description: `Stop a worker: a headless one is interrupted and archived, a pane one has its pane and workspace closed. Only workers Upkeep started or took on can be stopped; a taken-on pane agent's workspace is closed like any other. With \`removeWorktree\`, the worktree it was started in goes too, unless it has changes that aren't committed or commits that aren't pushed: then it's kept and \`note\` says why. ${workerAbout}`,
   parameters: Schema.Struct({
     ...targetFields,
     removeWorktree: Schema.optionalKey(Schema.Boolean),
@@ -836,6 +850,7 @@ export const Tools = Toolkit.make(
   WorkerRead,
   WorkerSend,
   WorkerFocus,
+  WorkerTake,
   WorkerStop,
   OpencodeRestart,
   SwarmStart,
@@ -1402,9 +1417,60 @@ export const toolsLayer = Tools.toLayer(
             ),
       workers: (input: {
         readonly machines?: ReadonlyArray<string> | undefined;
-      }) => locally(workers.list(input)),
+      }) =>
+        onServer(
+          Effect.gen(function* () {
+            const tasks = yield* Client.use((client) =>
+              client.tasks.list({ query: {} }),
+            );
+
+            return yield* workers.list({
+              machines: input.machines,
+              taken: Workers.takenOf(tasks),
+            });
+          }),
+        ),
       worker: (input: WorkerTargetInput) =>
         locally(Effect.flatMap(workerTarget(input), workers.get)),
+      worker_take: ({
+        task,
+        ...input
+      }: WorkerTargetInput & { readonly task: string }) =>
+        onServer(
+          Effect.gen(function* () {
+            if ((input.session === undefined) === (input.pane === undefined))
+              return yield* new Workers.WorkerFailed({
+                message:
+                  "Give one of session, an OpenCode session id, or pane, a Herdr pane id, with machine for one on another machine",
+              });
+
+            const caller = yield* Config.String("OPENCODE_SESSION_ID").pipe(
+              Config.withDefault(""),
+              Effect.orElseSucceed(() => ""),
+            );
+
+            const taken = yield* Client.use((client) =>
+              client.tasks.take({
+                params: { id: task },
+                payload: {
+                  kind: input.session === undefined ? "pane" : "session",
+                  ref: input.session ?? input.pane ?? "",
+                  ...(input.machine !== undefined && {
+                    machine: input.machine,
+                  }),
+                  ...(caller !== "" && { coordinator: caller }),
+                },
+              }),
+            );
+
+            return caller !== ""
+              ? taken
+              : {
+                  ...taken,
+                  note: "There's no $OPENCODE_SESSION_ID here, so your own session isn't linked to the task: its updates go to the newest coordinator",
+                };
+          }),
+        ),
       worker_read: ({
         lines,
         ...input
@@ -1431,10 +1497,20 @@ export const toolsLayer = Tools.toLayer(
       }: WorkerTargetInput & {
         readonly removeWorktree?: boolean | undefined;
       }) =>
-        locally(
-          Effect.flatMap(workerTarget(input), (target) =>
-            workers.stop(target, { removeWorktree }),
-          ),
+        onServer(
+          Effect.gen(function* () {
+            const target = yield* workerTarget(input);
+            const worker = yield* workers.get(target);
+
+            const tasks = yield* Client.use((client) =>
+              client.tasks.list({ query: {} }),
+            );
+
+            return yield* workers.stop(target, {
+              removeWorktree,
+              taken: Workers.isTaken(Workers.takenOf(tasks), worker),
+            });
+          }),
         ),
       opencode_restart: (input: {
         readonly timeoutSeconds?: number | undefined;
