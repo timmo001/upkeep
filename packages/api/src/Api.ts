@@ -3185,6 +3185,64 @@ export interface ChatSessionCreate extends Schema.Schema.Type<
 > {}
 
 /**
+ * Where a move stands: `moving` now, `waiting` for its target machine to come
+ * back with the sessions held on the server, `landed` with only archiving the
+ * originals left until their machine is back, or over: `done`, `failed` or
+ * `cancelled`.
+ */
+export const SessionMoveState = Schema.Literals([
+  "moving",
+  "waiting",
+  "landed",
+  "done",
+  "failed",
+  "cancelled",
+]);
+
+export type SessionMoveState = typeof SessionMoveState.Type;
+
+/** Whether a move is over, done, failed or cancelled. */
+export const moveEnded = (state: SessionMoveState) =>
+  state === "done" || state === "failed" || state === "cancelled";
+
+/**
+ * A session moving to another machine with everything under it: its workers
+ * there, their subagents, and their checkouts' changes. `sessions` is the
+ * whole tree, parents first, once it's known.
+ */
+export const SessionMove = Schema.Struct({
+  id: Schema.String,
+  session: Schema.String,
+  title: Schema.String,
+  from: Schema.String,
+  to: Schema.String,
+  state: SessionMoveState,
+  sessions: Schema.Array(Schema.String),
+  /** What it's doing or did, or why it failed or waits. */
+  message: Schema.NullOr(Schema.String),
+  createdAt: Schema.Finite,
+  updatedAt: Schema.Finite,
+});
+
+export interface SessionMove extends Schema.Schema.Type<typeof SessionMove> {}
+
+/** The moves going on or ended in the last hour, and the machines a session can move to. */
+export const SessionMoves = Schema.Struct({
+  moves: Schema.Array(SessionMove),
+  /** Machines with an OpenCode to move to, the server's own first. */
+  targets: Schema.Array(Schema.String),
+});
+
+export interface SessionMoves extends Schema.Schema.Type<typeof SessionMoves> {}
+
+/** A move that can't start or be cancelled, and why. */
+export class MoveRefused extends Schema.TaggedError<MoveRefused>()(
+  "MoveRefused",
+  { message: Schema.String },
+  { httpApiStatus: 409 },
+) {}
+
+/**
  * The chat view: the active OpenCode session, or null before the first
  * message starts one, whether it's working, the latest messages oldest first,
  * open top-level sessions and known OpenCode projects on this machine.
@@ -3348,6 +3406,35 @@ export class ChatGroup extends HttpApiGroup.make("chat")
       query: { machine: Schema.optional(Schema.String) },
       success: HttpApiSchema.NoContent,
       error: ChatUnavailable,
+    }),
+    /** The moves going on or just ended, and where a session can move to. */
+    HttpApiEndpoint.get("moves", "/moves", { success: SessionMoves }),
+    /**
+     * Move a session and everything under it on its machine to another: it
+     * stops a running turn, carries the checkouts' changes, and archives the
+     * originals once the copy has taken the handoff. To a machine that's off,
+     * it waits on the server until that machine is back.
+     */
+    HttpApiEndpoint.post("move", "/moves", {
+      payload: Schema.Struct({
+        session: Schema.String,
+        from: Schema.String,
+        to: Schema.String,
+      }),
+      success: SessionMove,
+      error: MoveRefused,
+    }),
+    /** Move every session `from` used in the last day to `to`, each with what's under it. */
+    HttpApiEndpoint.post("moveAll", "/moves/all", {
+      payload: Schema.Struct({ from: Schema.String, to: Schema.String }),
+      success: Schema.Array(SessionMove),
+      error: MoveRefused,
+    }),
+    /** Cancel a move that's waiting for its machine, leaving the originals where they are. */
+    HttpApiEndpoint.delete("cancelMove", "/moves/:id", {
+      params: { id: Schema.String },
+      success: SessionMove,
+      error: MoveRefused,
     }),
     /** The chat models OpenCode's service offers, with their variants. */
     HttpApiEndpoint.get("models", "/models", {

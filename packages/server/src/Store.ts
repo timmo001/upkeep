@@ -1564,6 +1564,19 @@ const migrationSteps = {
     `;
     yield* sql`CREATE INDEX check_ins_worker ON check_ins (worker)`;
   }),
+  // Sessions moving to another machine, kept through restarts so one waiting
+  // for its machine lands when it's back; what each holds is `Moves`' own
+  "0093_session_moves": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE session_moves (
+        id TEXT PRIMARY KEY,
+        body TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -3244,6 +3257,17 @@ export class Store extends Context.Service<
     ): Effect.Effect<void, StoreError>;
     /** Every machine's latest check-ins on its running turns, by session. */
     checkIns(): Effect.Effect<ReadonlyMap<string, Domain.CheckIn>, StoreError>;
+    /**
+     * Keep a session move as `Moves` encodes it, replacing the one with its
+     * id, and forget those that ended over a day ago.
+     */
+    putSessionMove(
+      id: string,
+      body: string,
+      ended: boolean,
+    ): Effect.Effect<void, StoreError>;
+    /** Every session move kept, as `Moves` encoded each. */
+    sessionMoves(): Effect.Effect<ReadonlyArray<string>, StoreError>;
     /**
      * The agent sessions `worker`'s runs worked in over the last two days,
      * for it to report what's scheduled on them.
@@ -7222,6 +7246,33 @@ export class Store extends Context.Service<
       );
     }, Effect.mapError(storeError));
 
+    const putSessionMove = Effect.fn("Store.putSessionMove")(
+      function* (id: string, body: string, ended: boolean) {
+        const now = yield* Clock.currentTimeMillis;
+
+        yield* sql`
+          INSERT INTO session_moves (id, body, updated_at)
+          VALUES (${id}, ${body}, ${ended ? now : Number.MAX_SAFE_INTEGER})
+          ON CONFLICT (id) DO UPDATE SET
+            body = excluded.body, updated_at = excluded.updated_at
+        `;
+        // An open move's row sorts as never ended, so only ended ones age out
+        yield* sql`
+          DELETE FROM session_moves WHERE updated_at < ${now - 24 * 60 * 60 * 1000}
+        `;
+      },
+      sql.withTransaction,
+      Effect.mapError(storeError),
+    );
+
+    const sessionMoves = Effect.fn("Store.sessionMoves")(function* () {
+      const rows = yield* sql<{ body: string }>`
+        SELECT body FROM session_moves ORDER BY id
+      `;
+
+      return rows.map((row) => row.body);
+    }, Effect.mapError(storeError));
+
     const workerSessions = Effect.fn("Store.workerSessions")(function* (
       worker: string,
     ) {
@@ -8463,6 +8514,10 @@ export class Store extends Context.Service<
       putPrompts: announce(touches("inbox"), putPrompts),
       putCheckIns: announce(touches("inbox", "tasks"), putCheckIns),
       checkIns,
+      // A move changes the sessions each machine has, which the dashboard
+      // fetches again on `workers`
+      putSessionMove: announce(touches("workers"), putSessionMove),
+      sessionMoves,
       workerSessions,
       putSchedules: announce(touches("schedules"), putSchedules),
       runSchedules,

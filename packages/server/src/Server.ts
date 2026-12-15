@@ -52,6 +52,7 @@ import { GitHubApp } from "./GitHubApp";
 import { Inbox } from "./Inbox";
 import { Issues } from "./Issues";
 import * as Machines from "./Machines";
+import { Moves } from "./Moves";
 import { Restart } from "./Restart";
 import * as RunStates from "./RunStates";
 import { Store, type NewRun, workerLiveMs } from "./Store";
@@ -3467,12 +3468,17 @@ const ChatHandlers = HttpApiBuilder.group(
   "chat",
   Effect.fn(function* (handlers) {
     const chats = yield* Chats;
+    const moves = yield* Moves;
 
     return handlers.handleAll({
       get: ({ query }) =>
         Effect.flatMap(chats.on(query.machine), (chat) =>
           chat.get(query.session),
         ),
+      moves: () => moves.list,
+      move: ({ payload }) => moves.start(payload),
+      moveAll: ({ payload }) => moves.startAll(payload),
+      cancelMove: ({ params }) => moves.cancel(params.id),
       sessions: ({ query }) =>
         chats.listAllSessions({
           ...(query.machine !== undefined && { machine: query.machine }),
@@ -4011,6 +4017,7 @@ const channelRoute = HttpRouter.add(
     const tokens = yield* Tokens;
     const opencodes = yield* OpenCodes;
     const store = yield* Store;
+    const moves = yield* Moves;
     const authorization = request.headers["authorization"] ?? "";
 
     const worker = yield* tokens
@@ -4029,7 +4036,11 @@ const channelRoute = HttpRouter.add(
       opencodes.attach(
         worker.value,
         socket,
-        store.announce({ topic: "workers" }),
+        // A move waiting for this machine, or for its originals' machine,
+        // carries on once it's back
+        store
+          .announce({ topic: "workers" })
+          .pipe(Effect.andThen(moves.reconcile)),
       ),
     );
 
@@ -4731,6 +4742,7 @@ export const layer = (options: ServeOptions) =>
       Chats.layer.pipe(Layer.provideMerge(Chat.layer)),
       Inbox.layer,
       Backups.Backups.layer,
+      Moves.layer,
     ]),
     Layer.provideMerge(OpenCodes.layer),
     Layer.provideMerge(Store.layer),
