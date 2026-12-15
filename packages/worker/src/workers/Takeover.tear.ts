@@ -307,7 +307,9 @@ const buildSnapshot = (app: App): Snapshot => {
     ),
     reachableMachines: new Set([null]),
     turns: [],
-    reachableWorkerMachines: new Set(),
+    // The desktop always answers here, so a gone ses_remote is gone from a
+    // machine that's up, not kept as one offline would be
+    reachableWorkerMachines: new Set(["desktop"]),
   };
 };
 
