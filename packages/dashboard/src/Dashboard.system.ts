@@ -92,36 +92,67 @@ interface Ref {
   readonly inboxRefreshed: boolean;
 }
 
+const emptyContext: Api.SessionContext = {
+  usedTokens: null,
+  inputTokens: null,
+  windowTokens: null,
+  inputLimitTokens: null,
+  percent: null,
+  inputPercent: null,
+  pressurePercent: null,
+  limitingBudget: null,
+  pressure: "unknown",
+  reason: null,
+};
+
 const coordSummary: Api.ChatSessionSummary = {
   id: "ses_coord",
   parentID: null,
   workerOf: null,
+  taskId: null,
   taskTitle: null,
   title: "Coordinator: auth",
   agent: "coordinator",
   directory: "/repo",
+  branch: "main",
   projectID: "proj_1",
   project: "upkeep",
+  state: "idle",
+  stateSince: 1000,
   working: false,
   archived: false,
   isCoordinator: true,
+  modelName: null,
+  createdAt: 1000,
   updatedAt: 3000,
+  costUsd: null,
+  messageCount: 1,
+  context: emptyContext,
 };
 
 const workerSummary: Api.ChatSessionSummary = {
   id: "ses_worker",
   parentID: null,
   workerOf: "ses_coord",
+  taskId: "01TASK00000000000000000001",
   taskTitle: "Fix login flow",
   title: "Worker: fix auth",
   agent: "general",
   directory: "/repo/worktree",
+  branch: "fix/auth",
   projectID: "proj_1",
   project: "upkeep",
+  state: "idle",
+  stateSince: 1500,
   working: false,
   archived: false,
   isCoordinator: false,
+  modelName: null,
+  createdAt: 1500,
   updatedAt: 2000,
+  costUsd: null,
+  messageCount: 1,
+  context: emptyContext,
 };
 
 const taskFixture: Domain.Task = {
@@ -144,22 +175,40 @@ const taskSessionsFixture: ReadonlyArray<Api.TaskSession> = [
     title: "Coordinator: auth",
     agent: "coordinator",
     model: null,
+    modelName: null,
     parentID: null,
+    directory: "/repo",
+    project: "upkeep",
+    branch: "main",
     state: "idle",
+    stateSince: 1000,
+    createdAt: 1000,
     startedAt: 1000,
     endedAt: null,
     updatedAt: 3000,
+    costUsd: null,
+    messageCount: 1,
+    context: emptyContext,
   },
   {
     id: "ses_worker",
     title: "Worker: fix auth",
     agent: "general",
     model: null,
+    modelName: null,
     parentID: null,
+    directory: "/repo/worktree",
+    project: "upkeep",
+    branch: "fix/auth",
     state: "running",
+    stateSince: 1500,
+    createdAt: 1500,
     startedAt: 1500,
     endedAt: null,
     updatedAt: 2000,
+    costUsd: null,
+    messageCount: 1,
+    context: emptyContext,
   },
 ];
 
@@ -235,16 +284,7 @@ const chatFixtureFor = (sessionId: string | null): Api.Chat => {
   const summary = isWorker ? workerSummary : coordSummary;
 
   return {
-    session: {
-      id: summary.id,
-      title: summary.title,
-      agent: summary.agent,
-      directory: summary.directory,
-      projectID: summary.projectID,
-      project: summary.project,
-      archived: false,
-      isCoordinator: summary.isCoordinator,
-    },
+    session: summary,
     working: false,
     messages: [
       {
