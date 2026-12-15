@@ -9,6 +9,7 @@ import {
   formatContextPercent,
   formatModelLabel,
 } from "./session-meta-format.ts";
+import { phArchive, phGauge, phWarningCircle } from "./icons.ts";
 
 /**
  * Build nested Groundwork `OptionItem` trees from flat session summaries,
@@ -83,32 +84,59 @@ export const buildSessionTreeOptions = (
 
     const children = rawChildren.map((child) => toOption(child, false));
 
-    const chip =
-      item.state === "blocked"
-        ? {
-            chip: pct === null ? "blocked" : `blocked · ${pct}`,
-            chipTone: "danger" as const,
-          }
-        : item.context.pressure === "at-limit" && pct !== null
-          ? {
-              chip: item.working ? `working · ${pct}` : pct,
-              chipTone: "danger" as const,
-            }
-          : item.context.pressure === "review" && pct !== null
-            ? {
-                chip: item.working ? `working · ${pct}` : pct,
-                chipTone: "warning" as const,
-              }
-            : item.working
-              ? {
-                  chip: pct === null ? "working" : `working · ${pct}`,
-                  chipTone: "info" as const,
-                }
-              : item.archived
-                ? { chip: "archived", chipTone: "neutral" as const }
-                : pct !== null
-                  ? { chip: pct, chipTone: "neutral" as const }
-                  : {};
+    const chip: Pick<
+      OptionItem,
+      "chip" | "chipTone" | "chipIcons" | "chipBusy" | "chipLabel"
+    > = (() => {
+      const gauge = pct === null ? [] : [phGauge];
+      const number = pct === null ? {} : { chip: pct };
+      const used = pct === null ? "" : ` · ${pct} context used`;
+
+      if (item.state === "blocked") {
+        return {
+          chipIcons: [phWarningCircle, ...gauge],
+          ...number,
+          chipTone: "danger",
+          chipLabel: `Blocked${used}`,
+        };
+      }
+
+      const pressureTone =
+        pct === null
+          ? null
+          : item.context.pressure === "at-limit"
+            ? ("danger" as const)
+            : item.context.pressure === "review"
+              ? ("warning" as const)
+              : null;
+
+      if (item.working) {
+        return {
+          chipBusy: true,
+          chipIcons: gauge,
+          ...number,
+          chipTone: pressureTone ?? "info",
+          chipLabel: `Working${used}`,
+        };
+      }
+
+      if (pressureTone === null && item.archived) {
+        return {
+          chipIcons: [phArchive],
+          chipTone: "neutral",
+          chipLabel: "Archived",
+        };
+      }
+
+      if (pct === null) return {};
+
+      return {
+        chipIcons: gauge,
+        chip: pct,
+        chipTone: pressureTone ?? "neutral",
+        chipLabel: `${pct} context used`,
+      };
+    })();
 
     return {
       value: item.id,

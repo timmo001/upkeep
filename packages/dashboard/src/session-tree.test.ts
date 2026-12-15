@@ -8,6 +8,7 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import type { Api } from "@upkeep/api";
 import { buildSessionTreeOptions } from "./session-tree.ts";
+import { phArchive, phGauge, phWarningCircle } from "./icons.ts";
 
 const emptyContext: Api.SessionContext = {
   usedTokens: null,
@@ -97,7 +98,9 @@ describe("buildSessionTreeOptions", () => {
     expect(worker?.description).not.toContain("upkeep-agent-worker");
     expect(worker?.keywords).toContain("worker");
     expect(worker?.keywords).toContain("Coordinator epic");
-    expect(worker?.chip).toBe("working");
+    expect(worker?.chip).toBeUndefined();
+    expect(worker?.chipBusy).toBe(true);
+    expect(worker?.chipLabel).toBe("Working");
 
     const subagent = worker?.children?.[0];
 
@@ -175,6 +178,93 @@ describe("buildSessionTreeOptions", () => {
         ? flattenTree(node.children, node.value)
         : []),
     ]);
+
+  propTest(
+    "chips carry state and context as icons with labels, never the word context in the chip text",
+    property(
+      gen.record({
+        state: gen.constantFrom("idle", "working", "blocked"),
+        archived: gen.bool(),
+        percent: gen.option(gen.int({ min: 0, max: 100 })),
+      }),
+      ({ state, archived, percent }) => {
+        const pressure =
+          percent === null || percent === undefined
+            ? "unknown"
+            : percent >= 100
+              ? "at-limit"
+              : percent >= 70
+                ? "review"
+                : "below-threshold";
+
+        const [option] = buildSessionTreeOptions(
+          [
+            summary({
+              id: "s0",
+              title: "S",
+              state,
+              working: state === "working",
+              archived,
+              context: {
+                usedTokens: null,
+                inputTokens: null,
+                windowTokens: null,
+                inputLimitTokens: null,
+                percent: null,
+                inputPercent: null,
+                pressurePercent: percent ?? null,
+                limitingBudget: null,
+                pressure,
+                reason: null,
+              },
+            }),
+          ],
+          stubAgo,
+        );
+
+        const known = percent !== null && percent !== undefined;
+        const tone = option?.chipTone;
+
+        const archivedOnly =
+          state === "idle" &&
+          archived &&
+          pressure !== "at-limit" &&
+          pressure !== "review";
+
+        expect(option?.chip ?? "").not.toMatch(/context|working|blocked/i);
+
+        if (known && !archivedOnly) {
+          expect(option?.chip).toBe(`${Math.round(percent)}%`);
+          expect(option?.chipIcons).toContain(phGauge);
+          expect(option?.chipLabel).toContain(
+            `${Math.round(percent)}% context used`,
+          );
+        } else {
+          expect(option?.chip).toBeUndefined();
+          expect(option?.chipIcons ?? []).not.toContain(phGauge);
+        }
+
+        if (state === "blocked") {
+          expect(option?.chipIcons?.[0]).toBe(phWarningCircle);
+          expect(option?.chipLabel).toStartWith("Blocked");
+          expect(tone).toBe("danger");
+        } else if (state === "working") {
+          expect(option?.chipBusy).toBe(true);
+          expect(option?.chipLabel).toStartWith("Working");
+        } else if (
+          archived &&
+          pressure !== "at-limit" &&
+          pressure !== "review"
+        ) {
+          expect(option?.chipIcons).toEqual([phArchive]);
+          expect(option?.chipLabel).toBe("Archived");
+          expect(option?.chip).toBeUndefined();
+        }
+
+        if (state !== "working") expect(option?.chipBusy).toBeUndefined();
+      },
+    ),
+  );
 
   propTest(
     "buildSessionTreeOptions produces unique nodes with valid parent nesting and root ordering",

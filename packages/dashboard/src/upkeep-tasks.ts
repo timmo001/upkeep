@@ -24,6 +24,7 @@ import {
   phClock,
   phCopy,
   phCpu,
+  phGauge,
   phGitPullRequest,
   phPlayCircle,
   phTerminalWindow,
@@ -651,6 +652,9 @@ export class UpkeepTask extends LitElement {
                     class="worker-context-chip"
                     size="xs"
                     tone=${contextTone(resolved.context)}
+                    icon=${phGauge}
+                    title="Context used"
+                    aria-label=${`Context used ${pct}`}
                     >${pct}</gw-chip
                   >`
             }

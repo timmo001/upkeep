@@ -53,6 +53,7 @@ const names = [
   "folder-minus",
   "folder-plus",
   "funnel-simple",
+  "gauge",
   "git-commit",
   "git-merge",
   "git-pull-request",

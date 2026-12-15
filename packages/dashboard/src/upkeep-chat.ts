@@ -81,6 +81,7 @@ import {
   phDotsThreeVertical,
   phFile,
   phFolder,
+  phGauge,
   phNotePencil,
   phPaperclip,
   phPencilSimple,
@@ -4522,6 +4523,9 @@ export class UpkeepChat extends LitElement {
                     class="session-context-chip"
                     size="xs"
                     tone=${contextTone(session.context)}
+                    icon=${pct === null ? "" : phGauge}
+                    title=${pct === null ? "" : "Context used"}
+                    aria-label=${pct === null ? "Details" : `Context used ${pct}`}
                     >${pct ?? "Details"}</gw-chip
                   >
                   ${
