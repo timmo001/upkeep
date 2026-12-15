@@ -2319,7 +2319,7 @@ export const ui = browser<void, UiAction, Snap>({
         toolRowPresent: toolRow !== null,
         toolRowOpen: toolRow?.getAttribute("aria-expanded") === "true",
         toolDetailVisible:
-          deepQuery(".work-collapse.open .tool-detail") !== null,
+          deepQuery(".tool-item > .work-collapse.open .tool-detail") !== null,
         toolSpinner:
           spinnerRect === undefined
             ? null

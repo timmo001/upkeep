@@ -125,7 +125,6 @@ export default dashboardTest({
       toolStarted &&
       w.state.activeSession === "ses_coord" &&
       !w.state.toolPinsStale &&
-      w.state.reloadPhase === 0 &&
       snap.toolGroupPresent &&
       snap.composerVisible
     ) {
