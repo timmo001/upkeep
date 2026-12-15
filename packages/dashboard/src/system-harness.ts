@@ -59,7 +59,18 @@ export type UiAction =
   | { kind: "scrollUp" }
   | { kind: "scrollToBottom" }
   | { kind: "clickJumpToLatest" }
-  | { kind: "closeSheet" };
+  | { kind: "closeSheet" }
+  | { kind: "hoverTask"; task: SummaryTask; by: "pointer" | "focus" }
+  | { kind: "passOverTask" }
+  | { kind: "leaveTask" };
+
+/** The rail's two task cards: one whose summary is cut off, one that fits. */
+export type SummaryTask = "long" | "short";
+
+const summaryTaskTitles: Record<SummaryTask, string> = {
+  long: "Tidy the release notes",
+  short: "Fix login flow",
+};
 
 const wideViewport = { width: 1280, height: 800 };
 const narrowViewport = { width: 800, height: 800 };
@@ -178,6 +189,19 @@ const SnapSchema = Schema.Struct({
       clientHeight: Schema.Number,
     }),
   ),
+  /** Each task card's summary in the rail, by its task's title. */
+  taskSummaries: Schema.Array(
+    Schema.Struct({
+      title: Schema.String,
+      /** The card is hovered or holds the focus. */
+      open: Schema.Boolean,
+      clientHeight: Schema.Number,
+      scrollHeight: Schema.Number,
+      lineClamp: Schema.String,
+    }),
+  ),
+  /** Whether the long summary grew while the pointer only passed over it. */
+  passOverGrew: Schema.NullOr(Schema.Boolean),
 });
 
 export type Snap = typeof SnapSchema.Type;
@@ -226,6 +250,11 @@ export interface Ref {
   readonly userScrolledUp: boolean;
   /** No Plannotator Inbox is connected, so `GET /api/inbox/pairings` is empty. */
   readonly unpaired: boolean;
+  /**
+   * The task card the last hover action left open, "none" once it left, or
+   * null while another action may have moved the pointer or the focus.
+   */
+  readonly summaryHover: SummaryTask | "none" | null;
 }
 
 const emptyContext: Api.SessionContext = {
@@ -315,6 +344,21 @@ const taskFixture: Domain.Task = {
   ],
   createdAt: 1000,
   updatedAt: 2000,
+  endedAt: null,
+};
+
+/** A task whose summary runs past the rail card's two lines. */
+const longSummaryTaskFixture: Domain.Task = {
+  id: "01TASK00000000000000000002",
+  title: summaryTaskTitles.long,
+  state: "working",
+  summary:
+    "Rewrote the release notes so the changelog groups fixes by package, " +
+    "each entry links its pull request, and the release workflow checks " +
+    "every entry has an issue before it tags. Waiting on the last CI run.",
+  links: [],
+  createdAt: 900,
+  updatedAt: 1900,
   endedAt: null,
 };
 
@@ -810,7 +854,8 @@ const answerOneShot = (
   if (pathname === "/api/shepherd")
     return reply.json(200, { prs: [], repos: [] });
 
-  if (pathname === "/api/tasks") return reply.json(200, [taskFixture]);
+  if (pathname === "/api/tasks")
+    return reply.json(200, [taskFixture, longSummaryTaskFixture]);
 
   if (pathname === "/api/tasks/sessions")
     return reply.json(200, taskSessionsFixture);
@@ -1314,6 +1359,75 @@ export const ui = browser<void, UiAction, Snap>({
         await page.keyboard.press("Escape");
 
         return;
+
+      case "hoverTask":
+      case "passOverTask":
+      case "leaveTask": {
+        const card = (task: SummaryTask) =>
+          page
+            .locator("aside.rail-column li.task-item a")
+            .filter({ hasText: summaryTaskTitles[task] })
+            .first();
+
+        // Moves the pointer off the rail and drops the focus, which may sit
+        // inside a shadow root
+        const leave = async () => {
+          await page.mouse.move(0, 0);
+          await page.evaluate(() => {
+            let active = document.activeElement;
+
+            while (active?.shadowRoot?.activeElement)
+              active = active.shadowRoot.activeElement;
+
+            if (active instanceof HTMLElement) active.blur();
+          });
+        };
+
+        // The page runs on tear's virtual clock, which stands still during
+        // an action, so transitions are stepped by hand rather than waited
+        // out: this jumps every summary's to its end, the pause before
+        // opening included, so the snapshot sees where they settle
+        const settle = () =>
+          page
+            .locator("aside.rail-column li.task-item .task-summary")
+            .evaluateAll((summaries) => {
+              for (const summary of summaries)
+                for (const animation of summary.getAnimations())
+                  animation.finish();
+            });
+
+        // Hovering with force skips Playwright's wait for steady frames,
+        // which never come while the clock stands still
+        await leave();
+        await settle();
+
+        if (action.kind === "hoverTask") {
+          await (action.by === "pointer"
+            ? card(action.task).hover({ force: true })
+            : card(action.task).focus());
+        } else if (action.kind === "passOverTask") {
+          await card("long").hover({ force: true });
+          // 150ms in, still inside the pause before opening
+          await card("long")
+            .locator(".task-summary")
+            .evaluate((summary) => {
+              const rest = summary.clientHeight;
+
+              for (const animation of summary.getAnimations())
+                animation.currentTime = 150;
+
+              document.documentElement.dataset["tearPassOverGrew"] = String(
+                summary.clientHeight > rest ||
+                  getComputedStyle(summary).webkitLineClamp !== "2",
+              );
+            });
+          await leave();
+        }
+
+        await settle();
+
+        return;
+      }
     }
   },
   observe: (page) =>
@@ -1723,6 +1837,27 @@ export const ui = browser<void, UiAction, Snap>({
           scrollHeight: body.scrollHeight,
           clientHeight: body.clientHeight,
         })),
+        taskSummaries: taskLinks.flatMap((link) => {
+          const summary = deepQuery(".task-summary", link);
+
+          return summary === null
+            ? []
+            : [
+                {
+                  title: (
+                    deepQuery(".task-title", link)?.textContent ?? ""
+                  ).trim(),
+                  open: link.matches(":hover, :focus-within"),
+                  clientHeight: summary.clientHeight,
+                  scrollHeight: summary.scrollHeight,
+                  lineClamp: getComputedStyle(summary).webkitLineClamp,
+                },
+              ];
+        }),
+        passOverGrew:
+          document.documentElement.dataset["tearPassOverGrew"] === undefined
+            ? null
+            : document.documentElement.dataset["tearPassOverGrew"] === "true",
         pageErrors,
         composerVisible: composer !== null,
         switcherText: (switcher?.textContent ?? "").trim(),
@@ -1786,6 +1921,7 @@ const initialRef = (unpaired: boolean): Ref => ({
   shepherdAnswered: false,
   userScrolledUp: false,
   unpaired,
+  summaryHover: null,
 });
 
 /**
@@ -1860,6 +1996,18 @@ export const inboxRefreshChoices = (
 const act = (w: DashboardWorld, action: Action) => {
   if ("ui" in action) {
     const uiAction = action.ui;
+
+    // Any other action may move the pointer or the focus, so which card is
+    // open is known again only after the next hover action
+    w.state = {
+      ...w.state,
+      summaryHover:
+        uiAction.kind === "hoverTask"
+          ? uiAction.task
+          : uiAction.kind === "leaveTask" || uiAction.kind === "passOverTask"
+            ? "none"
+            : null,
+    };
 
     if (uiAction.kind === "openCaptureFromMenu") {
       w.state = { ...w.state, captureOpens: w.state.captureOpens + 1 };

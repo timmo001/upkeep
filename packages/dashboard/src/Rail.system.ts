@@ -15,6 +15,9 @@
  *   `InboxChange` SSE refreshes.
  * - The Inbox list showing only Stopped, Holding, Waiting and New, in that
  *   order, never Sent or Quiet.
+ * - A task card's summary showing whole while the card is hovered or holds
+ *   the focus, clamped to two lines again once left and while the pointer
+ *   only passes over it, with a summary that fits never changing height.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
@@ -71,6 +74,23 @@ export default dashboardTest({
 
       if (hasDetailsItem(snap))
         out.push(choice<Action>({ ui: { kind: "pickMenuDetails" } }, 2));
+
+      // The task cards sit in the wide rail; a narrow one keeps it in a drawer
+      if (!w.state.narrow && snap.taskSummaries.length > 0)
+        out.push(
+          choice<Action>(
+            { ui: { kind: "hoverTask", task: "long", by: "pointer" } },
+            2,
+          ),
+          choice<Action>({
+            ui: { kind: "hoverTask", task: "long", by: "focus" },
+          }),
+          choice<Action>({
+            ui: { kind: "hoverTask", task: "short", by: "pointer" },
+          }),
+          choice<Action>({ ui: { kind: "passOverTask" } }),
+          choice<Action>({ ui: { kind: "leaveTask" } }),
+        );
 
       out.push(
         choice<Action>({ ui: { kind: "resize", narrow: !w.state.narrow } }, 2),
@@ -177,6 +197,49 @@ export default dashboardTest({
         snap.headerTitle,
       );
     }
+
+    // A task card's summary shows whole while the card is hovered or holds
+    // the focus, and clamps to two lines again once left; one that fits
+    // never changes height
+    const hovered = w.state.summaryHover;
+
+    for (const summary of snap.taskSummaries) {
+      const task = summary.title === "Fix login flow" ? "short" : "long";
+
+      if (task === "short") {
+        expect(
+          summary.clientHeight,
+          "short-task-summary-keeps-its-height",
+        ).toEqual(summary.scrollHeight);
+      }
+
+      if (hovered === null) continue;
+
+      expect(summary.open, "hover-action-opens-its-card").toEqual(
+        hovered === task,
+      );
+
+      if (task === "long")
+        expect(
+          {
+            whole: summary.clientHeight >= summary.scrollHeight,
+            lineClamp: summary.lineClamp,
+          },
+          hovered === "long"
+            ? "hovered-task-summary-shows-whole"
+            : "left-task-summary-clamps-again",
+        ).toEqual(
+          hovered === "long"
+            ? { whole: true, lineClamp: "none" }
+            : { whole: false, lineClamp: "2" },
+        );
+    }
+
+    // Passing over a card on the way somewhere else doesn't open it
+    if (snap.passOverGrew !== null)
+      expect(snap.passOverGrew, "passing-over-task-stays-clamped").toEqual(
+        false,
+      );
 
     // An unsent Inbox draft pick survives live InboxChange SSE refreshes
     if (snap.inboxSheetOpen && w.state.pickedInboxChoice !== null) {

@@ -536,6 +536,11 @@ export class UpkeepRail extends LitElement {
         flex-wrap: wrap;
       }
 
+      /* Two lines, opening to the whole summary while the card is hovered or
+         has the focus: after a pause, so passing over the list doesn't
+         flicker it, then growing, and shrinking back a step quicker before
+         the clamp returns. One that fits keeps its height. The motion tokens
+         drop to 1ms under reduced motion, leaving only the pause */
       .task-summary {
         font-size: var(--gw-font-size-xs);
         color: var(--gw-color-text-secondary);
@@ -543,6 +548,19 @@ export class UpkeepRail extends LitElement {
         -webkit-line-clamp: 2;
         -webkit-box-orient: vertical;
         overflow: hidden;
+        interpolate-size: allow-keywords;
+        block-size: calc-size(auto, min(size, 2lh));
+        transition:
+          block-size var(--gw-motion-fast) var(--gw-motion-easing),
+          -webkit-line-clamp 0s var(--gw-motion-fast) allow-discrete;
+      }
+
+      .task-item a:is(:hover, :focus-within) .task-summary {
+        -webkit-line-clamp: unset;
+        block-size: auto;
+        transition:
+          block-size var(--gw-motion-normal) var(--gw-motion-easing) 250ms,
+          -webkit-line-clamp 0s 250ms allow-discrete;
       }
 
       .worker-pill {
