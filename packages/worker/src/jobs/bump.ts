@@ -32,6 +32,7 @@ import {
   Semaphore,
 } from "effect";
 import { HttpClient } from "effect/http";
+import semver from "semver";
 import { run } from "../Command";
 import * as CiTimings from "../CiTimings";
 import * as Lockfiles from "../deps/Lockfiles";
@@ -62,27 +63,45 @@ const escape = (text: string) =>
   text.replaceAll(/[.*+?^${}()|[\]\\/]/g, String.raw`\$&`);
 
 /**
+ * Whether a consumer at `current` is behind `target`, so a bump moves it. A
+ * run for an older release can land after a newer one's, such as a restarted
+ * run, so a consumer already past the release stays where it is. Versions are
+ * read loosely, so a tag such as `v1.2.0` or `pkg@1.2.0` compares too.
+ */
+export const behind = (current: string, target: string) => {
+  const from = semver.parse(current, { loose: true }) ?? semver.coerce(current);
+  const to = semver.parse(target, { loose: true }) ?? semver.coerce(target);
+
+  return from === null || to === null || semver.lt(from, to);
+};
+
+/**
  * A file's text with an edit applied. Pins move to the release's commit with
  * its tag as a comment; a dependency keeps its `^` or `~` and only changes
- * when it's a version, not a workspace, path or git spec.
+ * when it's a version, not a workspace, path or git spec. Either only moves
+ * when it's behind the release, never back.
  */
 export const rewrite = (edit: Edit, text: string) =>
   Edit.$match(edit, {
     Pins: ({ repo, sha, tag }) =>
       text.replace(
         new RegExp(
-          String.raw`(${escape(repo)}/\.github/(?:workflows|actions)/[^@\s]+)@[0-9a-f]{40}(?: *#[^\n]*)?`,
+          String.raw`(${escape(repo)}/\.github/(?:workflows|actions)/[^@\s]+)@[0-9a-f]{40}(?: *#[ \t]*([^\n]*))?`,
           "g",
         ),
-        `$1@${sha} # ${tag}`,
+        (pin, uses: string, pinned: string | undefined) =>
+          pinned === undefined || behind(pinned.trim(), tag)
+            ? `${uses}@${sha} # ${tag}`
+            : pin,
       ),
     Dependency: ({ name, version }) =>
       text.replace(
         new RegExp(
-          String.raw`("${escape(name)}"\s*:\s*")([~^]?)\d[^"]*(")`,
+          String.raw`("${escape(name)}"\s*:\s*")([~^]?)(\d[^"]*)(")`,
           "g",
         ),
-        `$1$2${version}$3`,
+        (entry, key: string, range: string, pinned: string, quote: string) =>
+          behind(pinned, version) ? `${key}${range}${version}${quote}` : entry,
       ),
   });
 
@@ -1272,7 +1291,8 @@ const prepare = Effect.fnUntraced(function* (
         manifests.push(file);
 
         for (const from of currentVersions(edit.name, current))
-          if (from !== edit.version) moved.push({ from, to: edit.version });
+          if (behind(from, edit.version))
+            moved.push({ from, to: edit.version });
       }
     }
 

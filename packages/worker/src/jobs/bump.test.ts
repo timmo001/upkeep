@@ -1,6 +1,10 @@
 /** How the bump job rewrites a consumer's files and reports a failed check. */
 import { expect, test } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
+import semver from "semver";
 import {
+  behind,
   compareLink,
   currentVersions,
   Edit,
@@ -79,6 +83,58 @@ test("a dependency keeps its range and skips workspace and git specs", () => {
     `{ "@timmo001/effect-gh-extra": "0.10.0" }`,
   );
 });
+
+/** Small versions, so equal and neighbouring ones come up often. */
+const version = gen
+  .tuple(
+    gen.int({ min: 0, max: 1 }),
+    gen.int({ min: 0, max: 2 }),
+    gen.int({ min: 0, max: 2 }),
+  )
+  .map((parts) => parts.join("."));
+
+// A run for an older release can land after a newer one's, as the 0.74.2
+// bump did over 0.74.3 when its run was restarted
+propTest(
+  "a dependency bump never moves a pin back",
+  property(
+    version,
+    version,
+    gen.constantFrom("", "^", "~"),
+    (current, release, operator) => {
+      const name = "@timmo001/groundwork-ui";
+      const text = `{ "${name}": "${operator}${current}" }`;
+      const next = rewrite(Edit.Dependency({ name, version: release }), text);
+      const [after = ""] = currentVersions(name, next);
+
+      expect(semver.gte(after, current)).toBe(true);
+      // What the job reports moving, which picks its regression check
+      expect(behind(current, release)).toBe(semver.gt(release, current));
+      expect(next).toBe(
+        semver.gt(release, current)
+          ? `{ "${name}": "${operator}${release}" }`
+          : text,
+      );
+    },
+  ),
+);
+
+propTest(
+  "a workflow pin never moves back to an older release's commit",
+  property(version, version, (current, release) => {
+    const line = (at: string, tag: string) =>
+      `    uses: timmo001/workflows/.github/workflows/lint.yml@${at} # v${tag}`;
+
+    const text = line(old, current);
+
+    const next = rewrite(
+      Edit.Pins({ repo: "timmo001/workflows", sha, tag: `v${release}` }),
+      text,
+    );
+
+    expect(next).toBe(semver.gt(release, current) ? line(sha, release) : text);
+  }),
+);
 
 test("a package's current versions are read before the rewrite, versions only", () => {
   const text = [
