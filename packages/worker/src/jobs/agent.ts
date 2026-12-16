@@ -4,7 +4,7 @@
  * and held skill changes start their agents the same way.
  */
 import { Api } from "@timmo001/effect-gh";
-import { Effect, Schedule, Schema } from "effect";
+import { Effect, Option, Schedule, Schema } from "effect";
 import { pushed } from "../Reporter";
 import type * as Settings from "../settings";
 import { run } from "./bump";
@@ -298,4 +298,100 @@ export const lastWords = Effect.fnUntraced(function* (
   if (text === undefined) return null;
 
   return limit === null ? text : text.slice(0, limit);
+});
+
+/** What an agent's session shows on one look while its run goes. */
+export type SessionLook = "working" | "waiting" | "idle";
+
+/** The line a heal or change agent ends on, saying how it went. */
+export const outcomeLine =
+  /Outcome:\s*(fixed|done|nothing to fix|nothing to do|needs you)\s*$/i;
+
+/**
+ * Whether an agent's run is over by its session, newest look last: idle on
+ * the last two looks, having been seen working before or having said its
+ * outcome line. Its `opencode run` can outlive the turn, such as when an
+ * OpenCode reload cuts it off from the service, so the run doesn't wait on
+ * that alone. One waiting on a prompt or still working isn't over.
+ */
+export const settled = (
+  looks: ReadonlyArray<SessionLook>,
+  saidOutcome: boolean,
+) =>
+  looks.length >= 2 &&
+  looks.at(-1) === "idle" &&
+  looks.at(-2) === "idle" &&
+  (saidOutcome || looks.includes("working"));
+
+/** How often a running agent's session is looked at. */
+export const lookEvery = "30 seconds";
+
+const ActiveSessions = Schema.Struct({
+  data: Schema.Record(Schema.String, Schema.Unknown),
+});
+
+const Pending = Schema.Struct({ data: Schema.Array(Schema.Unknown) });
+
+/** One look at a session: working, waiting on a prompt or question, or idle. */
+const look = Effect.fnUntraced(function* (
+  opencode: string,
+  session: string,
+  options: Options,
+) {
+  const get = (path: string) => run(opencode, ["api", "get", path], options);
+
+  const { data: active } = yield* get("/api/session/active").pipe(
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(Schema.fromJsonString(ActiveSessions)),
+    ),
+  );
+
+  if (session in active) return "working" as const;
+
+  const pending = (path: string) =>
+    get(path).pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(Schema.fromJsonString(Pending)),
+      ),
+      Effect.map(({ data }) => data.length),
+      Effect.orElseSucceed(() => 0),
+    );
+
+  const waiting =
+    (yield* pending(`/api/session/${session}/permission`)) +
+    (yield* pending(`/api/session/${session}/form`));
+
+  return waiting > 0 ? ("waiting" as const) : ("idle" as const);
+});
+
+/**
+ * Succeed once the agent's session has `settled`, looking every `lookEvery`.
+ * A look that fails, such as while OpenCode reloads, counts as nothing seen.
+ */
+export const untilSettled = Effect.fnUntraced(function* (
+  opencode: string,
+  session: string,
+  options: Options,
+) {
+  const looks: Array<SessionLook> = [];
+
+  for (;;) {
+    yield* Effect.sleep(lookEvery);
+
+    const seen = yield* look(opencode, session, options).pipe(Effect.option);
+
+    if (Option.isNone(seen)) continue;
+
+    looks.push(seen.value);
+
+    const said =
+      seen.value === "idle"
+        ? yield* lastWords(opencode, session, options).pipe(
+            Effect.map((text) => outcomeLine.test(text ?? "")),
+            Effect.orElseSucceed(() => false),
+          )
+        : false;
+
+    if (settled(looks, said)) return;
+  }
 });

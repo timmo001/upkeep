@@ -23,7 +23,14 @@ import * as RunLog from "../RunLog";
 import * as Schedules from "../Schedules";
 import * as Settings from "../settings";
 import * as Worktrees from "../Worktrees";
-import { createSession, lastWords, recordCommits, signed } from "./agent";
+import {
+  createSession,
+  lastWords,
+  outcomeLine,
+  recordCommits,
+  signed,
+  untilSettled,
+} from "./agent";
 import { run, usesMise } from "./bump";
 
 const RepositoryInfo = Schema.Struct({ default_branch: Schema.String });
@@ -366,6 +373,16 @@ export const across = Effect.fnUntraced(function* (
           `The agent stopped: ${error instanceof Error ? error.message : String(error)}`,
         ).pipe(Effect.as("blocked" as const)),
       ),
+      // An OpenCode reload can leave `opencode run` waiting on a turn that
+      // ended, so the run is also over once its session settles
+      Effect.raceFirst(
+        untilSettled(opencode, session, options).pipe(
+          Effect.andThen(
+            RunLog.info("The agent's session went idle, so its run is over"),
+          ),
+          Effect.as("done" as const),
+        ),
+      ),
       Effect.timeoutOption(`${minutes} minutes`),
       Effect.map(Option.getOrElse(() => "timeout" as const)),
     );
@@ -394,10 +411,7 @@ export const across = Effect.fnUntraced(function* (
     yield* Notes.record(said, scopes);
     yield* Wiki.record(said);
 
-    const verdict =
-      /Outcome:\s*(fixed|done|nothing to fix|nothing to do|needs you)\s*$/i
-        .exec(said ?? "")?.[1]
-        ?.toLowerCase();
+    const verdict = outcomeLine.exec(said ?? "")?.[1]?.toLowerCase();
 
     // A finished agent that pushed, or found nothing to do, is done with; one
     // that stopped, ran out of time or asked for a person isn't.
