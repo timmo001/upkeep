@@ -1,5 +1,5 @@
 /**
- * The unified Settings dialog, opened from the rail: Chat display settings,
+ * The unified Settings dialog, opened from the chat header's ⋮: Chat display settings,
  * Push notifications (both inside the Android app and in a browser/PWA), and
  * Phone & tokens (one-time phone pairing via `<gw-pairing>`, admin token list
  * and revocation, and the Android app's server address).
@@ -354,8 +354,11 @@ export class UpkeepChatSettings extends LitElement {
       this.#pushState === "unsupported" ||
       this.#pushState === "denied";
 
+    // Every control saves as it changes, so closing never asks to discard and
+    // a press on the backdrop always closes it
     return html`<gw-dialog
       heading="Settings"
+      live
       ${ref((element) => {
         this.#dialog = element instanceof GwDialog ? element : undefined;
       })}
