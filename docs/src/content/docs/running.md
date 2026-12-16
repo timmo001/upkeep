@@ -929,15 +929,22 @@ Inbox, whether it asked there by itself or through **Ask me in the Inbox**.
 Once a minute, each worker reads the Inbox threads of the runs from the last
 two weeks left for you whose worktree is on its machine, with
 `plannotator inbox call --session <session> read_thread`. When you've replied
-since, even in a thread you've since archived, it resumes the session in the background in that worktree, with
-`opencode run --auto` and the heal's `sessionMinutes`, telling the agent to
-read your reply, carry on, answer you in the same thread and dismiss the run
-once nothing waits on you. Each reply resumes the session once. A branch drift
-run that leaves several branches for you keeps the last one's session.
+since, even in a thread you've since archived, it passes your reply to Upkeep
+rather than wake the ended session: a coordinator on that machine is prompted
+with the thread, the run and its session, as for a reply in its own threads,
+and acts on your answer with Upkeep, such as queueing a `change` job, then
+answers you in the thread and dismisses the run once nothing waits on you.
+Waking the session instead would leave an agent with nobody to answer its
+permission prompts. With no coordinator on that machine, the thread is told
+so, and you carry it on from Upkeep's chat. Each reply is passed on once, and
+a session something on the machine runs again, such as through Plannotator's
+Resume, reads its replies itself. So agents that ask in the Inbox are told to
+say there everything needed to carry on without them. A branch drift run that
+leaves several branches for you keeps the last one's session.
 
 Every agent Upkeep runs that may write in the Inbox (heals, changes, skill
-changes, branch drift, Needs you threads, and sessions resumed for your
-replies or **Ask me in the Inbox**) is told to end each Inbox message with
+changes, branch drift, Needs you threads, and sessions resumed for **Ask me in
+the Inbox**) is told to end each Inbox message with
 an `Agent:` line naming the model and variant its session runs on, as
 OpenCode has it then. Assist drafts carry the same in their last line.
 
@@ -1059,8 +1066,8 @@ one for hard work, headless over them all with your prompt, with
 repository's checks and pushes each to its default branch on its own, never
 opening a pull request. What it said last is the run's summary, with
 its session on the run page to bring to the front. One that stopped, ran out of time or
-asked for you is marked as needing you, and your answer in the Inbox resumes
-it. A failed change is never healed.
+asked for you is marked as needing you, and your answer in the Inbox goes to
+a coordinator to carry on. A failed change is never healed.
 
 ```bash
 upkeep change timmo001/a timmo001/b --prompt "Rename the CI workflow" --script "git mv .github/workflows/ci.yml .github/workflows/check.yml"
@@ -2812,6 +2819,10 @@ for, starting from the wiki. It:
   on its own, and nothing else is;
 - proposes what the repository itself should change, which waits for you.
 
+Its session ends with the run, so it's told never to write in the Inbox, ask
+anything, open issues or pull requests, or start work itself: Upkeep asks you
+about each proposal instead (below).
+
 ```json
 {
   "sources": {
@@ -2841,14 +2852,27 @@ upkeep run source-review --repo timmo001/groundwork
 Each proposal is a decision written up: what changed in the source and why it
 matters (`why`), how it would be done (`how`) and what it costs or locks
 (`tradeOffs`). It needs you, in Upkeep's status and Needs you, until you
-answer it on the dashboard or with the `proposal_answer` operation:
+answer it in the Inbox, on the dashboard or with the `proposal_answer`
+operation.
 
-- **Approve** has the `proposal` job's agent build it in a worktree of its own,
-  or applies its held patch, then checks it with the repository's `validate`
-  or `check` task and pushes it to the default branch. One that can't be built,
-  or no longer applies, is marked stale with why.
-- **Request changes** has an agent rewrite it with your note, and it waits for
-  you again.
+A worker that runs source reviews asks you about each waiting proposal in the
+Plannotator Inbox, once a minute, in a `Upkeep: <repository> proposals` thread
+of the repository's. One worker takes each, so it's asked once. Your answer
+goes to the server, which takes it as it does the dashboard's, so starting it
+queues the `proposal` job from worker code, never from an agent. Then what
+came of it is said in the thread, including an answer you gave on the
+dashboard meanwhile, and the thread is archived once nothing in it waits on
+you. The answers:
+
+- **Start in Upkeep** (`approve`) has the `proposal` job's agent build it in a
+  worktree of its own, on any worker, or applies its held patch, then checks
+  it with the repository's `validate` or `check` task and pushes it to the
+  default branch. One that can't be built, or no longer applies, is marked
+  stale with why.
+- **Start locally** (`local`) keeps it approved for you to build yourself, and
+  nothing runs.
+- **Request changes**, or a note with no choice in the Inbox, has an agent
+  rewrite it with your note, and it's asked again once rewritten.
 - **Drop** ends it. A later review proposing the same title leaves it dropped.
 - **Not now** puts it off, for 90 days unless you say otherwise, then it waits
   for you again. A review proposing it sooner, as its source changed again,
@@ -2863,7 +2887,7 @@ decided. A repository chooses what happens to its proposals with
 | ------------- | --------------------------------------------------------------------------------------------- |
 | `held`        | The default: each waits for your answer, and the source list's own updates land on their own. |
 | `always-held` | As `held`, and the source list's updates wait for you too, as a held patch.                   |
-| `write-up`    | Approving one records it for you to build, rather than an agent building it.                  |
+| `write-up`    | As `held`, but its question recommends starting each locally, for you to build.               |
 | `push`        | Each is built and pushed straight away, as if you'd approved it, and you're told after.       |
 
 ### Branch drift
