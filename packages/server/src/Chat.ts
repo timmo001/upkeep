@@ -33,6 +33,7 @@ import {
 } from "effect";
 import { Sse } from "effect/encoding";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as Machines from "./Machines.ts";
 import { OpenCodes } from "./OpenCodes.ts";
 import { listPaneAgents, promptPaneAgent, readPaneAgent } from "./Panes.ts";
 import { Store } from "./Store.ts";
@@ -93,6 +94,7 @@ const paneSummaryOf = (
     branch: null,
     projectID: null,
     project,
+    repo: null,
     state: paneSessionState(paneAgent.state),
     stateSince: now,
     working: paneAgent.state === "working",
@@ -210,6 +212,19 @@ const ProjectEntry = Schema.Struct({
 const ProjectList = Schema.Array(Schema.Unknown);
 
 const decodeProjectEntry = Schema.decodeUnknownOption(ProjectEntry);
+
+/** What a machine's worker answers `remote` with. */
+const decodeRemoteAnswer = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Union([
+      Schema.Struct({ ok: Channel.RemoteRepo }),
+      Schema.Struct({ failed: Schema.String }),
+    ]),
+  ),
+);
+
+/** A folder Upkeep made for an agent, or one inside it. */
+const agentFolderOf = /\/upkeep-agent-[a-z0-9-]+(?:\/|$)/;
 
 const SessionPage = Schema.Struct({
   data: Schema.Array(SessionInfo),
@@ -1550,6 +1565,7 @@ const emptyBranches: ReadonlyMap<string, string | null> = new Map();
 const emptyUsageSamples: ReadonlyMap<string, SessionUsageSample> = new Map();
 
 const emptyCheckIns: ReadonlyMap<string, Domain.CheckIn> = new Map();
+const emptyRemotes: ReadonlyMap<string, string | null> = new Map();
 
 const sessionSummaryOf = (
   machine: string,
@@ -1562,6 +1578,7 @@ const sessionSummaryOf = (
   branches: ReadonlyMap<string, string | null> = emptyBranches,
   usageSamples: ReadonlyMap<string, SessionUsageSample> = emptyUsageSamples,
   checkIns: ReadonlyMap<string, Domain.CheckIn> = emptyCheckIns,
+  remotes: ReadonlyMap<string, string | null> = emptyRemotes,
 ): Api.ChatSessionSummary => {
   const directory = info.location?.directory ?? null;
   const worker = workerLinks.get(info.id);
@@ -1594,6 +1611,10 @@ const sessionSummaryOf = (
     branch: directory === null ? null : (branches.get(directory) ?? null),
     projectID: info.projectID ?? null,
     project: sessionProjectOf(info, home, projectNames),
+    repo:
+      info.projectID === undefined || info.projectID === null
+        ? null
+        : (remotes.get(info.projectID) ?? null),
     state,
     stateSince,
     working: state === "working" || state === "blocked",
@@ -1718,13 +1739,20 @@ export class Chat extends Context.Service<
       session?: string,
       limit?: number,
     ) => Effect.Effect<Api.Chat, Api.ChatUnavailable>;
-    /** List sessions (top-level and child subagents) filtered by project, search text, or including archived ones. */
+    /**
+     * List sessions (top-level and child subagents) filtered by project,
+     * search text, or including archived ones, and whether OpenCode had more
+     * than one list holds.
+     */
     readonly listSessions: (filter: {
       readonly project?: string;
       readonly includeArchived?: boolean;
       readonly search?: string;
     }) => Effect.Effect<
-      ReadonlyArray<Api.ChatSessionSummary>,
+      {
+        readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+        readonly capped: boolean;
+      },
       Api.ChatUnavailable
     >;
     /** Start a new general or project-scoped session with a standard title. */
@@ -1911,11 +1939,12 @@ export class Chats extends Context.Service<
                     }),
                   }),
                 ),
-                Effect.map((sessions) => ({
+                Effect.map(({ sessions, capped }) => ({
                   state: {
                     machine,
                     online: true,
                     error: null,
+                    capped,
                   } satisfies Api.ChatMachineState,
                   sessions,
                 })),
@@ -1927,6 +1956,7 @@ export class Chats extends Context.Service<
                       machine,
                       online: false,
                       error: error.message,
+                      capped: false,
                     } satisfies Api.ChatMachineState,
                     sessions: empty,
                   });
@@ -2122,13 +2152,20 @@ const make = (machine: string) =>
         item.time?.archived === undefined;
 
       // The watcher's throwaway check-in sessions are never listed
-      return found.data
-        .filter((item) => !Domain.isCheckInSession(item.metadata))
-        .toSorted(
-          (a, b) =>
-            Number(isRootCoordinator(b)) - Number(isRootCoordinator(a)) ||
-            (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
-        );
+      return {
+        sessions: found.data
+          .filter((item) => !Domain.isCheckInSession(item.metadata))
+          .toSorted(
+            (a, b) =>
+              Number(isRootCoordinator(b)) - Number(isRootCoordinator(a)) ||
+              (b.time?.updated ?? 0) - (a.time?.updated ?? 0),
+          ),
+        // A next page means there were more than the one page holds
+        capped:
+          found.cursor?.next !== undefined &&
+          found.cursor.next !== null &&
+          found.cursor.next !== "",
+      };
     });
 
     /** Find the newest unarchived top-level coordinator session across pages. */
@@ -2414,7 +2451,10 @@ const make = (machine: string) =>
 
     const sessionsCache = yield* Cache.makeWith<
       string,
-      ReadonlyArray<SessionInfo>,
+      {
+        readonly sessions: ReadonlyArray<SessionInfo>;
+        readonly capped: boolean;
+      },
       Api.ChatUnavailable
     >(
       (key) => {
@@ -2528,6 +2568,137 @@ const make = (machine: string) =>
           Exit.isSuccess(exit) ? Duration.seconds(30) : Duration.zero,
       },
     );
+
+    /** Upkeep's latest runs, for the repository a gone agent folder was for. */
+    const agentRunsCache = yield* Cache.makeWith<
+      string,
+      ReadonlyArray<Domain.Run>
+    >(
+      () =>
+        store
+          .runs({ limit: 500 })
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<Domain.Run> => [])),
+      { capacity: 1, timeToLive: () => Duration.minutes(1) },
+    );
+
+    /**
+     * The repository an Upkeep agent's folder was for once it's gone: its
+     * run's one repository, or the one its changes went to.
+     */
+    const agentRunRepo = Effect.fnUntraced(function* (directory: string) {
+      if (!agentFolderOf.test(directory)) return null;
+
+      const run = (yield* Cache.get(agentRunsCache, "")).find(
+        (each) =>
+          each.worker === machine &&
+          each.session !== undefined &&
+          each.session !== null &&
+          (each.session.directory === directory ||
+            each.session.directory.startsWith(`${directory}/`)),
+      );
+
+      if (run === undefined) return null;
+
+      if (run.repo !== undefined && run.repo !== null) return run.repo;
+
+      const changed = new Set(run.changes.map((each) => each.repo));
+
+      return changed.size === 1 ? ([...changed][0] ?? null) : null;
+    });
+
+    /**
+     * The GitHub repository a project's folder is a checkout of, as the
+     * machine's own Upkeep worker reads it, read once per folder: it's kept
+     * until OpenCode's connection reopens or a session is made, which may be in
+     * a new checkout. A worker too old to say is asked again after a while.
+     */
+    const remoteCache = yield* Cache.makeWith<
+      string,
+      { readonly repo: string | null; readonly settled: boolean },
+      Api.MachineUnavailable
+    >(
+      (directory) =>
+        Effect.gen(function* () {
+          const answer = yield* Machines.call(
+            machine,
+            "remote",
+            JSON.stringify({ directory }),
+          ).pipe(
+            Effect.flatMap(({ body }) => decodeRemoteAnswer(body)),
+            Effect.map((decoded) =>
+              "ok" in decoded ? decoded.ok.repo : undefined,
+            ),
+            Effect.catchTag("SchemaError", () => Effect.succeed(undefined)),
+          );
+
+          if (answer === undefined) return { repo: null, settled: false };
+
+          return {
+            repo: answer ?? (yield* agentRunRepo(directory)),
+            settled: true,
+          };
+        }).pipe(Effect.provideService(OpenCodes, opencodes)),
+      {
+        capacity: 1024,
+        timeToLive: (exit) =>
+          Exit.isFailure(exit)
+            ? Duration.zero
+            : exit.value.settled
+              ? Duration.infinity
+              : Duration.minutes(5),
+      },
+    );
+
+    /**
+     * Each listed project's repository by project ID, read from its own
+     * folder where OpenCode knows it, else from its newest session's.
+     */
+    const remotesOf = Effect.fnUntraced(function* (
+      sessions: ReadonlyArray<SessionInfo>,
+      projects: ReadonlyArray<Schema.Schema.Type<typeof ProjectEntry>>,
+    ) {
+      const folders = new Map<string, string>();
+
+      for (const project of projects)
+        folders.set(project.id, project.canonical);
+
+      for (const session of sessions) {
+        const directory = session.location?.directory;
+
+        if (
+          session.projectID !== undefined &&
+          session.projectID !== null &&
+          directory !== undefined &&
+          directory.trim() !== "" &&
+          !folders.has(session.projectID)
+        )
+          folders.set(session.projectID, directory);
+      }
+
+      const wanted = new Set(
+        sessions.flatMap((each) =>
+          each.projectID === undefined || each.projectID === null
+            ? []
+            : [each.projectID],
+        ),
+      );
+
+      const entries = yield* Effect.forEach(
+        [...wanted].flatMap((id) => {
+          const directory = folders.get(id);
+
+          return directory === undefined ? [] : [[id, directory] as const];
+        }),
+        ([id, directory]) =>
+          Cache.get(remoteCache, directory).pipe(
+            Effect.map(({ repo }) => [id, repo] as const),
+            Effect.orElseSucceed(() => [id, null] as const),
+          ),
+        { concurrency: 8 },
+      );
+
+      return new Map<string, string | null>(entries);
+    });
 
     const sessionMetaCache = yield* Cache.makeWith<
       string,
@@ -2906,7 +3077,9 @@ const make = (machine: string) =>
         }),
       );
 
-      const { sessions: enriched, workerLinks } = yield* enrichSessions(listed);
+      const { sessions: enriched, workerLinks } = yield* enrichSessions(
+        listed.sessions,
+      );
 
       const found = yield* resolveTarget(client, requested, enriched);
 
@@ -2916,9 +3089,15 @@ const make = (machine: string) =>
           ? [found.value, ...enriched]
           : enriched;
 
-      const { catalog, branches, usageSamples } = yield* loadMetadataFor(
-        allForMeta,
-        Option.isSome(found) ? found.value.id : undefined,
+      const [{ catalog, branches, usageSamples }, remotes] = yield* Effect.all(
+        [
+          loadMetadataFor(
+            allForMeta,
+            Option.isSome(found) ? found.value.id : undefined,
+          ),
+          remotesOf(allForMeta, rawProjects),
+        ],
+        { concurrency: 2 },
       );
 
       const summaries = enriched.map((item) =>
@@ -2932,6 +3111,8 @@ const make = (machine: string) =>
           catalog,
           branches,
           usageSamples,
+          emptyCheckIns,
+          remotes,
         ),
       );
 
@@ -2959,6 +3140,8 @@ const make = (machine: string) =>
           catalog,
           branches,
           usageSamples,
+          emptyCheckIns,
+          remotes,
         );
 
       const sessions = summaries.some((each) => each.id === info.id)
@@ -3026,12 +3209,14 @@ const make = (machine: string) =>
       const projectNames = projectNamesOf(rawProjects, home);
 
       const { sessions: enriched, workerLinks } = yield* enrichSessions(
-        listed,
+        listed.sessions,
         filter,
       );
 
-      const { catalog, branches, usageSamples } =
-        yield* loadMetadataFor(enriched);
+      const [{ catalog, branches, usageSamples }, remotes] = yield* Effect.all(
+        [loadMetadataFor(enriched), remotesOf(enriched, rawProjects)],
+        { concurrency: 2 },
+      );
 
       const opencodeSummaries = enriched.map((item) =>
         sessionSummaryOf(
@@ -3045,6 +3230,7 @@ const make = (machine: string) =>
           branches,
           usageSamples,
           checkIns,
+          remotes,
         ),
       );
 
@@ -3065,7 +3251,10 @@ const make = (machine: string) =>
                   (each.pane?.toLowerCase().includes(needle) ?? false),
               );
 
-      return [...opencodeSummaries, ...paneSummaries];
+      return {
+        sessions: [...opencodeSummaries, ...paneSummaries],
+        capped: listed.capped,
+      };
     });
 
     const createSession = Effect.fn("Chat.createSession")(function* (
@@ -3100,7 +3289,7 @@ const make = (machine: string) =>
           ? customTitle
           : standardSessionTitle(
               project,
-              existing
+              existing.sessions
                 .filter(
                   (item) =>
                     item.parentID === undefined || item.parentID === null,
@@ -3129,6 +3318,9 @@ const make = (machine: string) =>
 
       yield* Ref.set(current, Option.some(created.id));
       yield* invalidateSessionCaches(created.id);
+
+      // Its folder may be a checkout made or recloned since it was last read
+      if (directory !== "") yield* Cache.invalidate(remoteCache, directory);
 
       return sessionSummaryOf(machine, created, {}, home);
     });
@@ -3389,6 +3581,7 @@ const make = (machine: string) =>
               // Whatever happened while it was closed is unknown, so every cached read goes
               if (incoming.type === "server.connected") {
                 yield* Cache.invalidateAll(recentCache);
+                yield* Cache.invalidateAll(remoteCache);
 
                 // Each follower hears it opened once: here, or when it subscribes
                 yield* opening.withPermits(1)(

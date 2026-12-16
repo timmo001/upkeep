@@ -53,29 +53,39 @@ const valuesOf = (
 ): ReadonlyArray<string> =>
   nodes.flatMap((node) => [node.value, ...valuesOf(node.children ?? [])]);
 
+/** The Repo options' values: each repository's, as its machine reads it. */
+const upkeepRepo = `repo:${sessionRepos[0]?.repo ?? ""}`;
+const frontendRepo = `repo:${sessionRepos[1]?.repo ?? ""}`;
+
 /**
  * The Repo choice once the tracked repositories and every machine's sessions
  * are in: All with every session, then each repository by its name, with its
- * slug, the machines its sessions are on and how many it has.
+ * slug, the machines its sessions are on and how many it has. The frontend's
+ * takes in the agent folder the desktop reads as a checkout of it, and its
+ * count and All's go on past what the desktop listed.
  */
 const repoOptionsExpected = [
   {
     value: "",
     label: "All",
     description: "Every repo · Desktop, Station",
-    chip: "4",
+    chip: "4+",
     chipBusy: false,
   },
   {
-    value: "proj_2",
+    value: frontendRepo,
     label: "Acme frontend",
     description: `${sessionRepos[1]?.repo ?? ""} · Desktop`,
-    keywords: ["frontend", sessionRepos[1]?.repo ?? ""],
-    chip: "2",
+    keywords: [
+      "frontend",
+      "upkeep-agent-heal-1a2b3c4d",
+      sessionRepos[1]?.repo ?? "",
+    ],
+    chip: "2+",
     chipBusy: false,
   },
   {
-    value: "proj_1",
+    value: upkeepRepo,
     label: "Upkeep",
     description: `${sessionRepos[0]?.repo ?? ""} · Station`,
     keywords: ["upkeep", sessionRepos[0]?.repo ?? ""],
@@ -147,7 +157,7 @@ export default dashboardTest({
           // Choosing a Repo, once the choice is drawn
           ...(snap.repoValue === null
             ? []
-            : ["", "proj_1", "proj_2"].flatMap((value) =>
+            : ["", upkeepRepo, frontendRepo].flatMap((value) =>
                 value === snap.repoValue
                   ? []
                   : [choice<Action>({ ui: { kind: "pickRepo", value } })],
@@ -264,17 +274,25 @@ export default dashboardTest({
         );
 
       // A Repo shows only its own sessions: Upkeep's are on Station and the
-      // frontend's on the desktop
+      // frontend's on the desktop, its agent folder's worker among them
       if (!snap.sessionsLoading && w.state.sessionsRepo !== "") {
-        const elsewhere = valuesOf(snap.sessionTree).filter(
+        const rows = valuesOf(snap.sessionTree);
+
+        const elsewhere = rows.filter(
           (value) =>
             !value.startsWith("offline:") &&
             !value.startsWith(
-              w.state.sessionsRepo === "proj_1" ? "station\0" : "desktop\0",
+              w.state.sessionsRepo === upkeepRepo ? "station\0" : "desktop\0",
             ),
         );
 
         expect(elsewhere, "repo-filters-the-tree").toEqual([]);
+
+        if (w.state.sessionsRepo === frontendRepo)
+          expect(
+            rows.includes("desktop\0ses_desktop_worker"),
+            "repo-takes-in-its-agent-folders",
+          ).toEqual(true);
       }
     }
 

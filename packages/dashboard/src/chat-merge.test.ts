@@ -339,7 +339,7 @@ describe("mergeChat metadata identity (tear property)", () => {
               parts: [{ kind: "text", id: "u1:0", text: "Hi" }],
             },
           ],
-          sessions: [{ ...sA, working: false }],
+          sessions: [{ ...sA, repo: null, working: false }],
           projects: [],
         };
 
@@ -354,7 +354,7 @@ describe("mergeChat metadata identity (tear property)", () => {
               parts: [{ kind: "text", id: "u1:0", text: "Hi" }],
             },
           ],
-          sessions: [{ ...sB, working: false }],
+          sessions: [{ ...sB, repo: null, working: false }],
           projects: [],
         };
 

@@ -1754,9 +1754,9 @@ const mergeMachineSessions = (
 };
 
 /**
- * Merged sessions across every machine, filtered by project ID, search text,
- * and whether archived/former sessions are included, keyed as
- * `project\narchived\nsearch\nmachines`.
+ * Merged sessions across every machine, filtered by search text and whether
+ * archived/former sessions are included, keyed as
+ * `archived\nsearch\nmachines`.
  *
  * When the known machines list is provided, each machine is fetched
  * concurrently through `GET /api/chat/sessions?machine=<name>` and merged
@@ -1765,10 +1765,9 @@ const mergeMachineSessions = (
  * and `workers` events, never polling.
  */
 export const chatSessions = Atom.family((key: string) => {
-  const [project = "", archived = "", search = "", machinesCsv = ""] =
-    key.split("\n");
+  const [archived = "", search = "", machinesCsv = ""] = key.split("\n");
 
-  const filterKey = `${project}\n${archived}\n${search}`;
+  const filterKey = `${archived}\n${search}`;
 
   const knownMachines =
     machinesCsv === ""
@@ -1776,7 +1775,6 @@ export const chatSessions = Atom.family((key: string) => {
       : machinesCsv.split(",").filter((each) => each !== "");
 
   const baseQuery = {
-    ...(project !== "" && { project }),
     ...(archived === "true" && { archived: "true" as const }),
     ...(search !== "" && { search }),
   };
@@ -1875,6 +1873,7 @@ export const chatSessions = Atom.family((key: string) => {
                                 machine: name,
                                 online: false,
                                 error: error.message,
+                                capped: false,
                               },
                             ],
                           }),
@@ -1887,6 +1886,7 @@ export const chatSessions = Atom.family((key: string) => {
                               machine: name,
                               online: true,
                               error: null,
+                              capped: false,
                             };
 
                             const entry = {
@@ -1978,12 +1978,10 @@ export const chatSessions = Atom.family((key: string) => {
 });
 
 export const chatSessionsKey = (
-  project: string,
   includeArchived: boolean,
   search: string,
   machines: ReadonlyArray<string> = [],
-) =>
-  `${project}\n${includeArchived ? "true" : ""}\n${search}\n${machines.join(",")}`;
+) => `${includeArchived ? "true" : ""}\n${search}\n${machines.join(",")}`;
 
 /** Start a new self-contained project session or coordinator session. */
 export const createChatSession = UpkeepApi.runtime.fn(

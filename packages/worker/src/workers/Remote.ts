@@ -130,7 +130,8 @@ const handle =
  * Answer a coordinator elsewhere from this machine's own workers, which run
  * here as if the coordinator were here: a start always runs headless here,
  * and `observe` reads them as this machine's watcher does. `pack` and
- * `unpack` carry a moving session's folder off this machine or onto it.
+ * `unpack` carry a moving session's folder off this machine or onto it, and
+ * `remote` says which repository a folder is.
  */
 export const answer = (
   workers: Workers["Service"],
@@ -223,6 +224,14 @@ export const answer = (
             "unpack",
             handle(Channel.UnpackInput, Channel.Unpacked, (input) =>
               checkouts.unpack(input.move, input.pack),
+            ),
+          ],
+          [
+            "remote",
+            handle(Channel.RemoteInput, Channel.RemoteRepo, (input) =>
+              Effect.map(checkouts.remote(input.directory), (repo) => ({
+                repo,
+              })),
             ),
           ],
         ] as const)),

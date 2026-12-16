@@ -245,7 +245,7 @@ describe("Issues.launch", () => {
       const chat = (machine?: string) =>
         Chat.of({
           get: () => Effect.die("unused"),
-          listSessions: () => Effect.succeed([]),
+          listSessions: () => Effect.succeed({ sessions: [], capped: false }),
           createSession: () => Effect.die("unused"),
           renameSession: () => Effect.die("unused"),
           archiveSession: () => Effect.void,

@@ -117,6 +117,7 @@ const summaryFor = (
   branch: "main",
   projectID: "proj_1",
   project: "upkeep",
+  repo: null,
   state: "idle",
   stateSince: 1000,
   working: false,
@@ -146,8 +147,8 @@ const workersFixture: ReadonlyArray<Domain.WorkerAgents> = machines.map(
 
 const stateOf = (machine: string): Api.ChatMachineState =>
   machine === offline
-    ? { machine, online: false, error: `${machine} is offline` }
-    : { machine, online: true, error: null };
+    ? { machine, online: false, error: `${machine} is offline`, capped: false }
+    : { machine, online: true, error: null, capped: false };
 
 const isSsePath = (pathname: string) =>
   pathname === "/api/chat/events" || pathname === "/api/status/changes";

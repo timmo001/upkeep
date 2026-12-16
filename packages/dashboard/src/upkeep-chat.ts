@@ -121,7 +121,11 @@ import {
   decodeSessionOption,
   encodeSessionOption,
 } from "./session-tree.ts";
-import { allRepos, memoRepoOptions } from "./session-repos.ts";
+import {
+  allRepos,
+  memoRepoOptions,
+  memoRepoSessions,
+} from "./session-repos.ts";
 import { attentionCounts, failuresWaiting } from "./summary.ts";
 import {
   ago,
@@ -260,6 +264,9 @@ const sessionFoldsKey = "upkeep.chat.sessionFolds";
 
 /** How many folds are kept, so sessions long gone don't pile up. */
 const maxSessionFolds = 200;
+
+/** The machine states before any have come, the same list each time so memos hold. */
+const noMachines: ReadonlyArray<Api.ChatMachineState> = [];
 
 const decodeSessionFolds = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(Schema.String)),
@@ -1362,8 +1369,13 @@ export class UpkeepChat extends LitElement {
     return hasStation ? ["station", ...rest] : rest;
   }
 
-  /** Filters inside Sessions & subagents: the Repo chosen, by its project ID. */
-  #sessionProject = allRepos;
+  /**
+   * Filters inside Sessions & subagents: the Repo chosen, by its option's
+   * value, and that option as it was, so it stays while it has no sessions.
+   */
+  #sessionRepo = allRepos;
+
+  #sessionRepoKept: OptionItem | null = null;
 
   #showArchived = false;
 
@@ -1420,30 +1432,7 @@ export class UpkeepChat extends LitElement {
     this,
     () =>
       chatSessions(
-        chatSessionsKey(
-          allRepos,
-          this.#showArchived,
-          "",
-          this.#knownMachines(),
-        ),
-      ),
-    always,
-  );
-
-  /**
-   * The sessions of the Repo chosen, which the Sessions & subagents tree
-   * draws. The same list as `#allSessions` while it's "All".
-   */
-  readonly #repoSessions = new AtomController(
-    this,
-    () =>
-      chatSessions(
-        chatSessionsKey(
-          this.#sessionProject,
-          this.#showArchived,
-          "",
-          this.#knownMachines(),
-        ),
+        chatSessionsKey(this.#showArchived, "", this.#knownMachines()),
       ),
     always,
   );
@@ -4035,16 +4024,14 @@ export class UpkeepChat extends LitElement {
     const activeValue =
       session !== null ? encodeSessionOption(session.machine, session.id) : "";
 
-    const { list, loadingMachines, options } = this.#sessionsTree();
-
-    const everyRepo = AsyncResult.isSuccess(this.#allSessions.value)
-      ? this.#allSessions.value.value.sessions
-      : list;
+    const { every, machines, list, loadingMachines, options } =
+      this.#sessionsTree();
 
     const repoOptions = memoRepoOptions(
-      meta.projects,
-      everyRepo,
+      every,
+      machines,
       AsyncResult.isSuccess(this.#repos.value) ? this.#repos.value.value : [],
+      this.#sessionRepoKept,
     );
 
     const archive =
@@ -4113,12 +4100,16 @@ export class UpkeepChat extends LitElement {
             size="small"
             no-match-label="No matching repos"
             .options=${repoOptions}
-            .value=${this.#sessionProject}
+            .value=${this.#sessionRepo}
             @change=${(event: Event) => {
               const target = event.currentTarget;
 
-              this.#sessionProject =
+              const value =
                 target instanceof GwSelect ? target.value : allRepos;
+
+              this.#sessionRepo = value;
+              this.#sessionRepoKept =
+                repoOptions.find((each) => each.value === value) ?? null;
               this.requestUpdate();
             }}
           ></gw-select>
@@ -4144,27 +4135,32 @@ export class UpkeepChat extends LitElement {
   }
 
   /**
-   * The sessions Sessions & subagents lists for the Repo chosen: every
-   * machine's once they've come, otherwise this one's, with the tree drawn
-   * from them.
+   * The sessions Sessions & subagents lists: every machine's once they've
+   * come, otherwise this one's, then those of the Repo chosen, with the tree
+   * drawn from them.
    */
   #sessionsTree() {
     const meta = this.#meta.value;
 
-    const merged = AsyncResult.isSuccess(this.#repoSessions.value)
-      ? this.#repoSessions.value.value
+    const merged = AsyncResult.isSuccess(this.#allSessions.value)
+      ? this.#allSessions.value.value
       : null;
 
-    const list =
+    const every =
       merged !== null &&
       (merged.sessions.length > 0 || merged.machines.length > 0)
         ? merged.sessions
         : meta.sessions;
 
+    const machines = merged?.machines ?? noMachines;
+    const list = memoRepoSessions(every, this.#sessionRepo);
+
     return {
+      every,
+      machines,
       list,
       loadingMachines: merged?.loadingMachines ?? [],
-      options: memoSessionTreeOptions(list, merged?.machines ?? []),
+      options: memoSessionTreeOptions(list, machines),
     };
   }
 

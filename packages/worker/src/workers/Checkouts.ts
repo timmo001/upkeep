@@ -6,7 +6,8 @@
  * `unpack` makes a fresh worktree of the same repository at that commit, on
  * the same branch when it's free there, with those changes in it. A folder
  * that isn't a GitHub checkout carries nothing and is found again by where
- * it sits in the home folder. The old checkout is never changed.
+ * it sits in the home folder. The old checkout is never changed. `remote`
+ * says which repository a folder is, so the dashboard groups sessions by it.
  */
 import { Gh } from "@timmo001/effect-gh/cli";
 import { Channel } from "@upkeep/api";
@@ -68,6 +69,8 @@ export class Checkouts extends Context.Service<
       move: string,
       pack: Channel.CheckoutPack,
     ) => Effect.Effect<Channel.Unpacked, WorkerFailed>;
+    /** The GitHub repository, `owner/name`, a folder sessions work in is a checkout of, or null. */
+    readonly remote: (directory: string) => Effect.Effect<string | null>;
   }
 >()("@upkeep/worker/Checkouts") {
   static readonly layer = Layer.effect(
@@ -461,7 +464,68 @@ export class Checkouts extends Context.Service<
           ),
       );
 
-      return Checkouts.of({ pack, unpack });
+      /**
+       * The GitHub repository a folder is a checkout of, or, for an Upkeep
+       * agent's folder of several (`upkeep-agent-<kind>-<id>/<owner>/<name>`)
+       * or one owner's folder in it, the one checkout it holds. Null when it's
+       * neither, holds several, or isn't here any more.
+       */
+      const remote = Effect.fn("Checkouts.remote")(
+        function* (directory: string) {
+          if (
+            !(yield* fs
+              .exists(directory)
+              .pipe(Effect.orElseSucceed(() => false)))
+          )
+            return null;
+
+          const own = yield* Names.repoAt(directory);
+
+          if (own !== undefined) return own;
+
+          const name = path.basename(directory);
+          const parent = path.basename(path.dirname(directory));
+
+          const depth = agentFolder.test(name)
+            ? 2
+            : agentFolder.test(parent)
+              ? 1
+              : 0;
+
+          const below = (
+            folder: string,
+            levels: number,
+          ): Effect.Effect<ReadonlyArray<string>> =>
+            levels === 0
+              ? Effect.succeed([folder])
+              : fs.readDirectory(folder).pipe(
+                  Effect.orElseSucceed((): ReadonlyArray<string> => []),
+                  Effect.flatMap((entries) =>
+                    Effect.forEach(entries, (entry) =>
+                      below(path.join(folder, entry), levels - 1),
+                    ),
+                  ),
+                  Effect.map((nested) => nested.flat()),
+                );
+
+          if (depth === 0) return null;
+
+          const found = new Set(
+            (yield* Effect.forEach(
+              yield* below(directory, depth),
+              Names.repoAt,
+              {
+                concurrency: 4,
+              },
+            )).filter(Predicate.isNotUndefined),
+          );
+
+          return found.size === 1 ? ([...found][0] ?? null) : null;
+        },
+        (effect) => effect.pipe(Effect.provideContext(context)),
+      );
+
+      return Checkouts.of({ pack, unpack, remote });
     }),
   );
 }

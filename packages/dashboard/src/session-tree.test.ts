@@ -43,6 +43,7 @@ const summary = (
   branch: null,
   projectID: null,
   project: null,
+  repo: null,
   state: overrides.working === true ? "working" : "idle",
   stateSince: 0,
   working: false,
@@ -147,12 +148,13 @@ describe("buildSessionTreeOptions", () => {
       ],
       stubAgo,
       [
-        { machine: "station", online: true, error: null },
-        { machine: "desktop", online: true, error: null },
+        { machine: "station", online: true, error: null, capped: false },
+        { machine: "desktop", online: true, error: null, capped: false },
         {
           machine: "laptop",
           online: false,
           error: "laptop is offline: its worker isn't connected to the server",
+          capped: false,
         },
       ],
     );

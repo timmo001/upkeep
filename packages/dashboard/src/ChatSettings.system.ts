@@ -104,6 +104,7 @@ const sessionFixture: Api.ChatSessionSummary = {
   branch: "main",
   projectID: "proj_1",
   project: "upkeep",
+  repo: null,
   state: "idle",
   stateSince: 1000,
   working: false,

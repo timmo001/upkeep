@@ -514,6 +514,7 @@ const coordSummary: Api.ChatSessionSummary = {
   branch: "main",
   projectID: "proj_1",
   project: "upkeep",
+  repo: `${issuesLogin}/upkeep`,
   state: "idle",
   stateSince: 1000,
   working: false,
@@ -551,6 +552,7 @@ const workerSummary: Api.ChatSessionSummary = {
   branch: "fix/auth",
   projectID: "proj_1",
   project: "upkeep",
+  repo: `${issuesLogin}/upkeep`,
   state: "idle",
   stateSince: 1500,
   working: false,
@@ -940,6 +942,7 @@ export const desktopSummary: Api.ChatSessionSummary = {
   branch: "main",
   projectID: "proj_2",
   project: "frontend",
+  repo: `${issuesOtherOwner}/frontend`,
   state: "idle",
   stateSince: 1800,
   working: false,
@@ -955,7 +958,11 @@ export const desktopSummary: Api.ChatSessionSummary = {
   checkIn: desktopCheckIn,
 };
 
-/** A worker the Station coordinator started on the desktop, on the desktop's list. */
+/**
+ * A worker the Station coordinator started on the desktop, on the desktop's
+ * list. It works in an Upkeep agent's folder, a project of its own, which
+ * its machine reads as a checkout of the same repository as `desktopSummary`.
+ */
 export const desktopWorkerSummary: Api.ChatSessionSummary = {
   id: "ses_desktop_worker",
   machine: "desktop",
@@ -965,10 +972,11 @@ export const desktopWorkerSummary: Api.ChatSessionSummary = {
   taskTitle: "Fix login flow",
   title: "Desktop worker: fix auth",
   agent: "build",
-  directory: "/home/dev/frontend",
+  directory: "/home/dev/.herdr/worktrees/upkeep-agent-heal-1a2b3c4d/acme-org",
   branch: "main",
-  projectID: "proj_2",
-  project: "frontend",
+  projectID: "proj_3",
+  project: "upkeep-agent-heal-1a2b3c4d",
+  repo: `${issuesOtherOwner}/frontend`,
   state: "idle",
   stateSince: 1800,
   working: false,
@@ -987,6 +995,7 @@ const laptopOffline: Api.ChatMachineState = {
   machine: "laptop",
   online: false,
   error: "laptop is offline: its worker isn't connected to the server",
+  capped: false,
 };
 
 /** The Desktop session's move to the Laptop, in `state`. */
@@ -1299,26 +1308,27 @@ const answerOneShot = (
 
   if (pathname === "/api/chat/sessions") {
     const machine = searchParams.get("machine");
-    const project = searchParams.get("project");
 
-    // Each machine's sessions in the project asked for, as OpenCode filters them
-    const inProject = (
-      sessions: ReadonlyArray<Api.ChatSessionSummary>,
-    ): ReadonlyArray<Api.ChatSessionSummary> =>
-      project === null
-        ? sessions
-        : sessions.filter((session) => session.projectID === project);
+    // The desktop had more sessions than one list holds
+    const desktopState = {
+      machine: "desktop",
+      online: true,
+      error: null,
+      capped: true,
+    };
 
     if (machine === "station")
       return reply.json(200, {
-        sessions: inProject([coordSummary, workerSummary]),
-        machines: [{ machine: "station", online: true, error: null }],
+        sessions: [coordSummary, workerSummary],
+        machines: [
+          { machine: "station", online: true, error: null, capped: false },
+        ],
       });
 
     if (machine === "desktop")
       return reply.json(200, {
-        sessions: inProject([desktopSummary, desktopWorkerSummary]),
-        machines: [{ machine: "desktop", online: true, error: null }],
+        sessions: [desktopSummary, desktopWorkerSummary],
+        machines: [desktopState],
       });
 
     if (machine === "laptop")
@@ -1328,15 +1338,15 @@ const answerOneShot = (
       });
 
     return reply.json(200, {
-      sessions: inProject([
+      sessions: [
         coordSummary,
         desktopSummary,
         workerSummary,
         desktopWorkerSummary,
-      ]),
+      ],
       machines: [
-        { machine: "station", online: true, error: null },
-        { machine: "desktop", online: true, error: null },
+        { machine: "station", online: true, error: null, capped: false },
+        desktopState,
         laptopOffline,
       ],
     });

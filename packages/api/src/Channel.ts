@@ -110,6 +110,18 @@ export type CheckoutPack = Schema.Schema.Type<typeof CheckoutPack>;
 /** What `pack` is asked: the folder a session works in. */
 export const PackInput = Schema.Struct({ directory: Schema.String });
 
+/** What `remote` is asked: a folder sessions work in. */
+export const RemoteInput = Schema.Struct({ directory: Schema.String });
+
+/**
+ * What `remote` answers: the repository on GitHub, `owner/name`, that the
+ * folder is a checkout of, or that the one checkout in an Upkeep agent's
+ * folder of several is, or null when it's neither or no longer there.
+ */
+export const RemoteRepo = Schema.Struct({ repo: Schema.NullOr(Schema.String) });
+
+export type RemoteRepo = Schema.Schema.Type<typeof RemoteRepo>;
+
 /** What `unpack` is asked: a pack, and the move it's for, which names its worktree. */
 export const UnpackInput = Schema.Struct({
   move: Schema.String,

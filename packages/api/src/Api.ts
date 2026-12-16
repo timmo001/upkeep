@@ -3121,6 +3121,11 @@ export const ChatSessionSummary = Schema.Struct({
   projectID: Schema.NullOr(Schema.String),
   /** Short project or folder label, or null for a general session in home. */
   project: Schema.NullOr(Schema.String),
+  /**
+   * The GitHub repository, `owner/name`, its project is a checkout of, as its
+   * machine reads it, or null when it isn't one or can't be read.
+   */
+  repo: Schema.NullOr(Schema.String),
   state: ChatSessionState,
   stateSince: Schema.Number,
   working: Schema.Boolean,
@@ -3149,6 +3154,8 @@ export const ChatMachineState = Schema.Struct({
   machine: Schema.String,
   online: Schema.Boolean,
   error: Schema.NullOr(Schema.String),
+  /** Whether its OpenCode had more sessions than one list holds, so its share is only the newest. */
+  capped: Schema.Boolean,
 });
 
 export interface ChatMachineState extends Schema.Schema.Type<
