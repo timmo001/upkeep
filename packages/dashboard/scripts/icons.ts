@@ -50,6 +50,7 @@ const names = [
   "eye-closed",
   "eye-slash",
   "file",
+  "file-text",
   "first-aid-kit",
   "folder",
   "folder-minus",

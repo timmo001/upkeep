@@ -44,6 +44,12 @@ export const sourcesHref = "sources";
 
 export const proposalsHref = "proposals";
 
+export const reportsHref = "reports";
+
+/** One report's page, by its slug ID, optionally selecting a past entry. */
+export const reportHref = (id: string, entry?: string) =>
+  `reports/${encodeURIComponent(id)}${entry === undefined || entry === "" ? "" : `?entry=${encodeURIComponent(entry)}`}`;
+
 export const wikiHref = "wiki";
 
 /** The wiki's Log tab, which is how its `log` page reads. */

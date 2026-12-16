@@ -41,6 +41,7 @@ import "./upkeep-job.ts";
 import "./upkeep-overview.ts";
 import "./upkeep-pwa.ts";
 import "./upkeep-releases.ts";
+import "./upkeep-reports.ts";
 import "./upkeep-repo.ts";
 import "./upkeep-repos.ts";
 import "./upkeep-run.ts";
@@ -249,6 +250,16 @@ export class UpkeepApp extends LitElement {
                   Releases: () => html`<upkeep-releases></upkeep-releases>`,
                   Sources: () => html`<upkeep-sources></upkeep-sources>`,
                   Proposals: () => html`<upkeep-proposals></upkeep-proposals>`,
+                  Reports: () =>
+                    html`<upkeep-reports
+                      .reportId=${""}
+                      .entryId=${""}
+                    ></upkeep-reports>`,
+                  Report: ({ id, entry }) =>
+                    html`<upkeep-reports
+                      .reportId=${id}
+                      .entryId=${entry}
+                    ></upkeep-reports>`,
                   Wiki: ({ tab, group }) =>
                     html`<upkeep-wiki
                       .tab=${tab}

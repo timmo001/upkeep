@@ -9,7 +9,7 @@
  */
 import type { CommandChip } from "@timmo001/groundwork-ui/gw-command-menu.ts";
 import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
-import { Catalogue, Domain } from "@upkeep/api";
+import { Catalogue, Domain, type Reports } from "@upkeep/api";
 import { Match } from "effect";
 import {
   activityHref,
@@ -20,6 +20,8 @@ import {
   jobsHref,
   releaseHref,
   releasesHref,
+  reportHref,
+  reportsHref,
   repoHref,
   reposHref,
   runHref,
@@ -41,6 +43,7 @@ import {
   phBriefcase,
   phChatCircle,
   phClockCounterClockwise,
+  phFileText,
   phFolder,
   phGitMerge,
   phGitPullRequest,
@@ -68,6 +71,8 @@ export interface SearchData {
   readonly notes: ReadonlyArray<Domain.Note>;
   /** Proposals waiting for your answer. */
   readonly proposals?: ReadonlyArray<Domain.Proposal>;
+  /** Configured Upkeep reports. */
+  readonly reports?: ReadonlyArray<Reports.ReportOverview>;
   /** The wiki's pages. */
   readonly wiki?: ReadonlyArray<Domain.WikiPage>;
   readonly runs: ReadonlyArray<Domain.Run>;
@@ -90,6 +95,7 @@ type Kind =
   | "releases"
   | "skills"
   | "proposals"
+  | "reports"
   | "wiki"
   | "notes"
   | "runs"
@@ -104,6 +110,7 @@ const groups: Record<Kind, string> = {
   releases: "Releases",
   skills: "Skills",
   proposals: "Proposals",
+  reports: "Reports",
   wiki: "Wiki",
   notes: "Notes",
   runs: "Runs",
@@ -119,6 +126,7 @@ const groupOrder: ReadonlyArray<Kind> = [
   "releases",
   "skills",
   "proposals",
+  "reports",
   "wiki",
   "notes",
   "runs",
@@ -135,6 +143,7 @@ const kindIcon: Record<Kind, string> = {
   releases: phRocketLaunch,
   skills: phPuzzlePiece,
   proposals: phLightbulb,
+  reports: phFileText,
   wiki: phBooks,
   notes: phNotePencil,
   runs: phPlayCircle,
@@ -163,6 +172,7 @@ const kindWeight: Record<Kind, number> = {
   releases: 0.9,
   skills: 0.9,
   proposals: 0.9,
+  reports: 0.95,
   wiki: 0.9,
   runs: 0.8,
   notes: 0.7,
@@ -229,6 +239,8 @@ const contextOf = (route: Route, data: SearchData): Context =>
       Skills: (): Context => ({ page: skillsHref, kind: "skills" }),
       Sources: (): Context => ({ page: sourcesHref }),
       Proposals: (): Context => ({ page: proposalsHref, kind: "proposals" }),
+      Reports: (): Context => ({ page: reportsHref, kind: "reports" }),
+      Report: (): Context => ({ page: reportsHref, kind: "reports" }),
       Wiki: (): Context => ({ page: wikiHref, kind: "wiki" }),
       WikiPage: (): Context => ({ page: wikiHref, kind: "wiki" }),
       Releases: (): Context => ({ page: releasesHref, kind: "releases" }),
@@ -368,6 +380,16 @@ const pages: ReadonlyArray<SearchPage> = [
     about: [
       "changes proposed from specs, design systems and docs a repository follows",
       "approve, request changes, drop, not now, decisions, standards",
+    ],
+  },
+  {
+    href: reportsHref,
+    label: "Reports",
+    icon: phFileText,
+    description: "Structured scanners and agent reports configured in Upkeep",
+    about: [
+      "reports, migrations, hass removal, scheduled scans, code scanners",
+      "add report, run report, agent reports, dashboard reports",
     ],
   },
   {
@@ -700,6 +722,28 @@ export const searchOptions = (
           ],
         },
         weigh("proposals", { repo: proposal.repo }, true),
+      ),
+    ),
+
+    ...(data.reports ?? []).map((item) =>
+      entry(
+        "reports",
+        {
+          value: `go:${reportHref(item.definition.id)}`,
+          label: item.definition.title,
+          icon: phFileText,
+          description:
+            item.latest?.headline ??
+            item.definition.description ??
+            `${item.definition.kind} report`,
+          keywords: [
+            item.definition.id,
+            item.definition.kind,
+            "report",
+            ...item.definition.repos,
+          ],
+        },
+        weigh("reports", {}),
       ),
     ),
 

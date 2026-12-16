@@ -1397,6 +1397,8 @@ const answerOneShot = (
 
   if (pathname === "/api/proposals") return reply.json(200, [proposalFixture]);
 
+  if (pathname === "/api/reports") return reply.json(200, []);
+
   if (pathname === "/api/releases") return reply.json(200, { repos: [] });
 
   if (pathname === "/api/shepherd")

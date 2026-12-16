@@ -4,7 +4,7 @@
  * it works at `/` and under Home Assistant ingress alike.
  */
 import { BrowserKeyValueStore } from "@effect/platform-browser";
-import { Api, type Domain } from "@upkeep/api";
+import { Api, type Domain, type Reports } from "@upkeep/api";
 import {
   Cause,
   Data,
@@ -105,6 +105,8 @@ const attentionKey = ["attention"];
 const attentionDetailKey = ["attention-detail"];
 
 const catchUpKey = ["catch-up"];
+
+const reportsKey = ["reports"];
 
 const skillsKey = ["skills"];
 
@@ -2488,6 +2490,8 @@ const touched = (change: Domain.StateChange) => {
       return attentionDetailKey;
     case "catch-up":
       return catchUpKey;
+    case "reports":
+      return reportsKey;
     case "skills":
       return skillsKey;
     case "workers":
@@ -2530,6 +2534,7 @@ const everything = [
   ...attentionKey,
   ...attentionDetailKey,
   ...catchUpKey,
+  ...reportsKey,
   ...skillsKey,
   ...workersKey,
   ...themeKey,
@@ -2816,6 +2821,61 @@ export const answerProposal = UpkeepApi.runtime.fn(
 export const sourcesPage = UpkeepApi.query("sources", "list", {
   reactivityKeys: runsKey,
 });
+
+/** Every configured report with its latest run summary and active run state. */
+export const reportsPage = UpkeepApi.query("reports", "list", {
+  reactivityKeys: [...reportsKey, ...runsKey],
+});
+
+/** One report's definition, selected entry (latest by default) and run history. */
+export const reportDetail = Atom.family((key: string) => {
+  const [id = "", entry = ""] = key.split("\0");
+
+  return UpkeepApi.query("reports", "get", {
+    params: { id },
+    query: entry === "" ? {} : { entry },
+    reactivityKeys: [...reportsKey, ...runsKey],
+  });
+});
+
+/** Create a new report configuration in Upkeep. */
+export const createReport = UpkeepApi.runtime.fn(
+  (payload: Reports.ReportCreate) =>
+    UpkeepApi.use((client) => client.reports.create({ payload })).pipe(
+      asDefects,
+      Effect.ensuring(Reactivity.invalidate([...reportsKey, ...runsKey])),
+    ),
+);
+
+/** Update an existing report configuration in Upkeep. */
+export const updateReport = UpkeepApi.runtime.fn(
+  ({
+    id,
+    ...payload
+  }: { readonly id: Reports.ReportId } & Reports.ReportUpdate) =>
+    UpkeepApi.use((client) =>
+      client.reports.update({ params: { id }, payload }),
+    ).pipe(
+      asDefects,
+      Effect.ensuring(Reactivity.invalidate([...reportsKey, ...runsKey])),
+    ),
+);
+
+/** Delete a report configuration and its saved run history. */
+export const deleteReport = UpkeepApi.runtime.fn((id: Reports.ReportId) =>
+  UpkeepApi.use((client) => client.reports.remove({ params: { id } })).pipe(
+    asDefects,
+    Effect.ensuring(Reactivity.invalidate([...reportsKey, ...runsKey])),
+  ),
+);
+
+/** Queue a manual run of a configured report now. */
+export const runReport = UpkeepApi.runtime.fn((id: Reports.ReportId) =>
+  UpkeepApi.use((client) => client.reports.run({ params: { id } })).pipe(
+    asDefects,
+    Effect.ensuring(Reactivity.invalidate([...reportsKey, ...runsKey])),
+  ),
+);
 
 /** The latest entries sent for the wiki, and how each was filed. */
 export const wikiEntries = UpkeepApi.query("wiki", "entries", {
@@ -3148,6 +3208,8 @@ export type Route = Data.TaggedEnum<{
   Skills: {};
   Sources: {};
   Proposals: {};
+  Reports: {};
+  Report: { readonly id: string; readonly entry: string };
   /** A view of the wiki; `group` narrows its pages, such as `kind/spec`, or is empty. */
   Wiki: { readonly tab: WikiTab; readonly group: string };
   WikiPage: { readonly path: string };
@@ -3188,6 +3250,10 @@ const skillsPattern = new URLPattern({ pathname: "/skills{/}?" });
 const sourcesPattern = new URLPattern({ pathname: "/sources{/}?" });
 
 const proposalsPattern = new URLPattern({ pathname: "/proposals{/}?" });
+
+const reportsPattern = new URLPattern({ pathname: "/reports{/}?" });
+
+const reportPattern = new URLPattern({ pathname: "/reports/:id{/}?" });
 
 const wikiPattern = new URLPattern({ pathname: "/wiki{/}?" });
 
@@ -3259,6 +3325,18 @@ const parseRoute = (): Route => {
   if (sourcesPattern.test({ pathname: path })) return Route.Sources();
 
   if (proposalsPattern.test({ pathname: path })) return Route.Proposals();
+
+  if (reportsPattern.test({ pathname: path })) return Route.Reports();
+
+  const reportId = reportPattern.exec({ pathname: path })?.pathname.groups[
+    "id"
+  ];
+
+  if (reportId !== undefined) {
+    const entry = new URLSearchParams(location.search).get("entry") ?? "";
+
+    return Route.Report({ id: decodeURIComponent(reportId), entry });
+  }
 
   if (wikiPattern.test({ pathname: path }))
     return Route.Wiki({ tab: "pages", group: "" });

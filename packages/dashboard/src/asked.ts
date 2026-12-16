@@ -305,5 +305,9 @@ export const askedOf = (command: Domain.Command): Asked =>
         ],
         written: [],
       }),
+      report: (each): Asked => ({
+        inputs: [text("Report", each.reportId)],
+        written: [],
+      }),
     }),
   );

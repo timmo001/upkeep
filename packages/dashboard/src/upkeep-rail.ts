@@ -31,6 +31,7 @@ import {
   phCheck,
   phClockCounterClockwise,
   phCopy,
+  phFileText,
   phFolder,
   phGitMerge,
   phLightbulb,
@@ -73,6 +74,7 @@ import {
   proposalsPage,
   releasesHref,
   releasesPage,
+  reportsHref,
   reposHref,
   runsHref,
   runsIn,
@@ -1026,6 +1028,7 @@ export class UpkeepRail extends LitElement {
       </ul>
       <div class="quick-links">
         <a href=${reposHref}>${icon(phFolder)}Repos</a>
+        <a href=${reportsHref}>${icon(phFileText)}Reports</a>
         <a href=${wikiHref}>${icon(phBooks)}Wiki</a>
         <a href=${activityHref}>${icon(phClockCounterClockwise)}Activity</a>
         <a href=${sourcesHref}>${icon(phBinoculars)}Sources</a>

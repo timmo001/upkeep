@@ -513,6 +513,9 @@ type ApiError =
   | Api.RunFinished
   | Api.ShepherdPrNotFound
   | Api.TaskNotFound
+  | Api.ReportNotFound
+  | Api.ReportInvalid
+  | Api.ReportExists
   | Api.ChatUnavailable
   | Api.InboxPairingNotFound
   | Api.InboxLinkInvalid
