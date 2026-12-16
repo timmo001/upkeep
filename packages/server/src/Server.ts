@@ -68,6 +68,7 @@ import * as Machines from "./Machines";
 import { Moves } from "./Moves";
 import { Pairing, originOf } from "./Pairing";
 import { Push } from "./Push";
+import { PushNotifier } from "./PushNotifier";
 import { Restart } from "./Restart";
 import * as RunStates from "./RunStates";
 import { Store, promptKey, type NewRun, workerLiveMs } from "./Store";
@@ -5116,6 +5117,7 @@ export const layer = (options: ServeOptions) =>
     retryGitHubDown,
     pruneRuns,
     pullEvents,
+    PushNotifier.layer(status().pipe(Effect.orDie)),
   ).pipe(
     Layer.provide(Issues.layer),
     Layer.provide(Pairing.layer(options.publicUrl ?? Option.none())),

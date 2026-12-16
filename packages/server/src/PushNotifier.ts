@@ -1,0 +1,596 @@
+/**
+ * Decides what the phone is told and when: diffs Upkeep's state (what needs
+ * you, coordinator tasks, OpenCode sessions on every machine and the paired
+ * Plannotator Inboxes' waiting threads) against what it has already sent, and
+ * sends urgent pushes, with answer-in-place buttons where a question is small,
+ * and Live Updates for work in progress. The diff is pure so Tear can drive it.
+ */
+import type { PushAction, PushPayload } from "@timmo001/groundwork-pwa/push";
+import { Domain, type Api } from "@upkeep/api";
+import {
+  Clock,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  PubSub,
+  Ref,
+  Schema,
+} from "effect";
+import { Chats } from "./Chat";
+import { Inbox } from "./Inbox";
+import { Push } from "./Push";
+import { Store } from "./Store";
+
+/** One push to send: its payload and how urgently the push service delivers it. */
+export interface Outgoing {
+  readonly payload: PushPayload;
+  readonly urgency: "high" | "normal";
+}
+
+/** A thread waiting on the person, with its detail once it has been read. */
+export interface WaitingThread {
+  readonly item: Api.InboxWaiting;
+  readonly thread: Schema.Json | null;
+}
+
+/** Everything one pass looks at. */
+export interface Snapshot {
+  readonly needs: ReadonlyArray<Domain.NeedsYou>;
+  readonly tasks: ReadonlyArray<Domain.Task>;
+  readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+  /** Machines that couldn't be asked, so their sessions say nothing this pass. */
+  readonly offline: ReadonlySet<string>;
+  readonly waiting: ReadonlyArray<WaitingThread>;
+}
+
+/** What has already been sent. */
+export interface Seen {
+  readonly keys: ReadonlySet<string>;
+  readonly tasks: ReadonlyMap<string, { title: string; digest: string }>;
+  readonly workers: ReadonlyMap<
+    string,
+    { title: string; digest: string; machine: string }
+  >;
+}
+
+export const emptySeen: Seen = {
+  keys: new Set(),
+  tasks: new Map(),
+  workers: new Map(),
+};
+
+/** How many sent keys are remembered, oldest forgotten first. */
+const maxKeys = 2000;
+
+const permissionThreadPrefix = "Permission prompts: ";
+
+const sessionLink = (machine: string, session: string) =>
+  `?session=${encodeURIComponent(session)}&machine=${encodeURIComponent(machine)}`;
+
+const clip = (text: string, length = 300) =>
+  text.length > length ? `${text.slice(0, length - 1)}…` : text;
+
+/** Whether an Inbox thread is the one the worker posts beside a permission prompt. */
+export const isPermissionThread = (item: Api.InboxWaiting) =>
+  item.subject.startsWith(permissionThreadPrefix);
+
+export const inboxKey = (item: Api.InboxWaiting) =>
+  `inbox:${item.pairing}:${item.thread}:${item.lastAt}`;
+
+export const promptKey = (prompt: { worker: string; id: string }) =>
+  `prompt:${prompt.worker}:${prompt.id}`;
+
+type Prompt = NonNullable<Domain.NeedsYou["prompt"]>;
+
+const answerPrompt = (prompt: Prompt, decision: Domain.PromptDecision) => ({
+  path: "api/status/prompts/answer",
+  body: {
+    worker: prompt.worker,
+    session: prompt.session,
+    id: prompt.id,
+    decision,
+  },
+});
+
+/** The push for a permission prompt, with Allow, Always (when saved) and Reject. */
+export const promptPayload = (prompt: Prompt): PushPayload => {
+  const parts = [
+    clip(prompt.command ?? Domain.promptWants(prompt)),
+    prompt.where,
+    prompt.exposure,
+  ].filter((part): part is string => part !== null && part.trim() !== "");
+
+  return {
+    title: prompt.title ?? "Permission prompt",
+    body: clip(parts.join(" · ")),
+    tone: "warning",
+    level: "alert",
+    tag: promptKey(prompt),
+    link: sessionLink(prompt.worker, prompt.session),
+    actions: [
+      { title: "Allow", request: answerPrompt(prompt, "once") },
+      ...(prompt.savesAlways
+        ? [{ title: "Always", request: answerPrompt(prompt, "always") }]
+        : []),
+      { title: "Reject", request: answerPrompt(prompt, "reject") },
+    ],
+  };
+};
+
+const ThreadDetail = Schema.Struct({
+  thread: Schema.Struct({
+    messages: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        questions: Schema.optionalKey(
+          Schema.Array(
+            Schema.Struct({
+              key: Schema.String,
+              kind: Schema.String,
+              prompt: Schema.String,
+              state: Schema.String,
+              message_id: Schema.optionalKey(Schema.String),
+              choices: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+            }),
+          ),
+        ),
+      }),
+    ),
+  }),
+});
+
+const decodeThreadDetail = Schema.decodeUnknownOption(ThreadDetail);
+
+interface OpenQuestion {
+  readonly messageId: string;
+  readonly key: string;
+  readonly kind: string;
+  readonly prompt: string;
+  readonly labels: ReadonlyArray<string> | null;
+}
+
+/** The questions in a thread that still wait for an answer, oldest first. */
+export const openQuestions = (
+  thread: Schema.Json | null,
+): ReadonlyArray<OpenQuestion> => {
+  if (thread === null) return [];
+
+  const decoded = decodeThreadDetail(thread);
+
+  if (Option.isNone(decoded)) return [];
+
+  return decoded.value.thread.messages.flatMap((message) =>
+    (message.questions ?? [])
+      .filter(
+        (question) =>
+          question.kind !== "action" &&
+          (question.state === "open" || question.state === "picked"),
+      )
+      .map((question) => ({
+        messageId: question.message_id ?? message.id,
+        key: question.key,
+        kind: question.kind,
+        prompt: question.prompt,
+        labels: Option.match(decodePlainChoices(question.choices ?? []), {
+          onNone: () => null,
+          onSome: (choices) => choices.map((each) => each.label),
+        }),
+      })),
+  );
+};
+
+/** A text choice, which may carry notes but no picture. */
+const PlainChoice = Schema.Struct({
+  label: Schema.String.check(Schema.isMinLength(1)),
+  description: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  recommended: Schema.optionalKey(Schema.Boolean),
+  settled: Schema.optionalKey(Schema.Boolean),
+  pros: Schema.optionalKey(Schema.Array(Schema.String)),
+  cons: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
+const decodePlainChoices = Schema.decodeUnknownOption(
+  Schema.Array(PlainChoice),
+  { onExcessProperty: "error" },
+);
+
+const replyAction = (path: string, body: Schema.JsonObject): PushAction => ({
+  title: "Reply",
+  reply: { placeholder: "Write a reply", field: "text" },
+  request: { path, body },
+});
+
+/**
+ * The buttons an Inbox thread's notification answers in place with: the
+ * choices of one small single-choice question, a reply for one text question
+ * or a plain message, and none when it's too big for a notification.
+ */
+export const inboxActions = (
+  item: Api.InboxWaiting,
+  thread: Schema.Json | null,
+): ReadonlyArray<PushAction> => {
+  const path = `api/inbox/pairings/${encodeURIComponent(item.pairing)}/quick-answer`;
+  const questions = openQuestions(thread);
+
+  if (questions.length === 0)
+    return [replyAction(path, { thread: item.thread })];
+
+  const [question] = questions;
+
+  if (questions.length > 1 || question === undefined) return [];
+
+  const target = {
+    thread: item.thread,
+    messageId: question.messageId,
+    questionKey: question.key,
+  };
+
+  if (question.kind === "text") return [replyAction(path, target)];
+
+  if (question.kind === "multi" || question.kind === "action") return [];
+
+  const { labels } = question;
+
+  if (labels === null || labels.length < 1 || labels.length > 3) return [];
+
+  const choices = labels.map((label): PushAction => ({
+    title: label,
+    request: { path, body: { ...target, choice: label } },
+  }));
+
+  return labels.length <= 2 ? [...choices, replyAction(path, target)] : choices;
+};
+
+const inboxPayload = (waiting: WaitingThread): PushPayload => {
+  const { item, thread } = waiting;
+  const [question] = openQuestions(thread);
+  const body = question?.prompt ?? item.preview ?? undefined;
+  const actions = inboxActions(item, thread);
+
+  return {
+    title: item.subject,
+    ...(body !== undefined && body.trim() !== "" && { body: clip(body) }),
+    tone: "accent",
+    level: "alert",
+    tag: `inbox:${item.pairing}:${item.thread}`,
+    link: `threads/${item.thread}`,
+    ...(actions.length > 0 && { actions }),
+  };
+};
+
+const isWorkerSession = (session: Api.ChatSessionSummary) =>
+  !session.isCoordinator && !session.archived && session.title.trim() !== "";
+
+export interface Diff {
+  readonly seen: Seen;
+  readonly sends: ReadonlyArray<Outgoing>;
+}
+
+/**
+ * What to send for the state of things now, against what was sent before.
+ * Urgent pushes are never for Attention items, and Live Updates never for
+ * Upkeep's own job runs.
+ */
+export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
+  const sends: Array<Outgoing> = [];
+  const keys = new Set(seen.keys);
+
+  const urgent = (key: string, payload: PushPayload) => {
+    if (keys.has(key)) return;
+
+    keys.add(key);
+    sends.push({ payload, urgency: "high" });
+  };
+
+  const prompts = snapshot.needs.flatMap((item) =>
+    item.prompt === undefined ? [] : [item.prompt],
+  );
+
+  for (const item of snapshot.needs) {
+    if (item.prompt !== undefined || item.title.trim() === "") continue;
+
+    urgent(`needs:${item.kind}:${item.path}:${item.at}`, {
+      title: item.title,
+      tone: "warning",
+      level: "alert",
+      tag: `needs:${item.kind}:${item.path}`,
+      ...(item.path !== "" && { link: item.path }),
+    });
+  }
+
+  for (const prompt of prompts)
+    urgent(promptKey(prompt), promptPayload(prompt));
+
+  for (const task of snapshot.tasks) {
+    if (task.state !== "needs-you" || task.title.trim() === "") continue;
+
+    urgent(`task:${task.id}:${task.updatedAt}`, {
+      title: task.title,
+      ...(task.summary !== null &&
+        task.summary.trim() !== "" && { body: clip(task.summary) }),
+      tone: "warning",
+      level: "alert",
+      tag: `task:${task.id}`,
+      link: `tasks/${task.id}`,
+    });
+  }
+
+  for (const session of snapshot.sessions) {
+    if (
+      session.state !== "blocked" ||
+      session.title.trim() === "" ||
+      session.archived ||
+      prompts.some(
+        (prompt) =>
+          prompt.worker === session.machine && prompt.session === session.id,
+      )
+    )
+      continue;
+
+    urgent(`blocked:${session.machine}:${session.id}:${session.stateSince}`, {
+      title: session.title,
+      body:
+        session.taskTitle === null
+          ? "Waiting on a question"
+          : `Task: ${session.taskTitle}`,
+      tone: "warning",
+      level: "alert",
+      tag: `blocked:${session.machine}:${session.id}`,
+      link: sessionLink(session.machine, session.id),
+    });
+  }
+
+  for (const waiting of snapshot.waiting) {
+    if (isPermissionThread(waiting.item)) continue;
+
+    urgent(inboxKey(waiting.item), inboxPayload(waiting));
+  }
+
+  const tasks = new Map<string, { title: string; digest: string }>();
+
+  for (const task of snapshot.tasks) {
+    if (task.state !== "working" || task.title.trim() === "") continue;
+
+    const body = task.summary?.trim() ? task.summary : undefined;
+    const digest = `${task.title}\n${body ?? ""}`;
+    const before = seen.tasks.get(task.id);
+
+    tasks.set(task.id, { title: task.title, digest });
+
+    if (before?.digest === digest) continue;
+
+    sends.push({
+      urgency: "normal",
+      payload: {
+        title: task.title,
+        ...(body !== undefined && { body: clip(body) }),
+        link: `tasks/${task.id}`,
+        ongoing: {
+          id: `task:${task.id}`,
+          status: "Working",
+          started: task.createdAt,
+        },
+      },
+    });
+  }
+
+  for (const [id, before] of seen.tasks) {
+    if (tasks.has(id)) continue;
+
+    const task = snapshot.tasks.find((each) => each.id === id);
+
+    sends.push({
+      urgency: "normal",
+      payload: {
+        title: before.title,
+        ongoing: {
+          id: `task:${id}`,
+          status: task?.state ?? "removed",
+          done: true,
+          cancel: true,
+        },
+      },
+    });
+  }
+
+  const workers = new Map<
+    string,
+    { title: string; digest: string; machine: string }
+  >();
+
+  for (const session of snapshot.sessions) {
+    if (session.state !== "working" || !isWorkerSession(session)) continue;
+
+    const id = `worker:${session.machine}:${session.id}`;
+
+    const body = session.taskTitle
+      ? `Task: ${session.taskTitle}`
+      : session.repo;
+
+    const digest = `${session.title}\n${body ?? ""}`;
+
+    workers.set(id, { title: session.title, digest, machine: session.machine });
+
+    if (seen.workers.get(id)?.digest === digest) continue;
+
+    sends.push({
+      urgency: "normal",
+      payload: {
+        title: session.title,
+        ...(body !== null && body !== undefined && { body }),
+        link: sessionLink(session.machine, session.id),
+        ongoing: { id, status: "Working", started: session.stateSince },
+      },
+    });
+  }
+
+  for (const [id, before] of seen.workers) {
+    if (workers.has(id)) continue;
+
+    // A machine that couldn't be asked says nothing, so its work isn't ended
+    if (snapshot.offline.has(before.machine)) {
+      workers.set(id, before);
+      continue;
+    }
+
+    sends.push({
+      urgency: "normal",
+      payload: {
+        title: before.title,
+        ongoing: { id, status: "Done", done: true, cancel: true },
+      },
+    });
+  }
+
+  return {
+    seen: { keys: new Set([...keys].slice(-maxKeys)), tasks, workers },
+    sends,
+  };
+};
+
+/**
+ * What's there at the first look, learned without telling anyone, so a
+ * restart never repeats what the phone already has.
+ */
+export const seed = (snapshot: Snapshot): Seen =>
+  diff(emptySeen, snapshot).seen;
+
+/** The parts of the server's state a pass reads, as the store announces them. */
+const topics: ReadonlySet<string> = new Set([
+  "inbox",
+  "tasks",
+  "plannotator",
+  "sessions",
+  "workers",
+  "runs",
+  "skills",
+  "releases",
+]);
+
+const tickEvery = Duration.seconds(15);
+const settle = Duration.millis(300);
+
+/**
+ * Sends the phone what needs you and what's under way, after a first look
+ * that only learns what's already there, so a restart never repeats itself.
+ * `status` is Upkeep's one status, as `Server.status` gives it.
+ */
+export const layer = (status: Effect.Effect<Domain.Status, never, Store>) =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const push = yield* Push;
+      const inbox = yield* Inbox;
+      const chats = yield* Chats;
+      const seen = yield* Ref.make(emptySeen);
+      const changes = yield* store.subscribe;
+
+      const read = (first: boolean, before: Seen) =>
+        Effect.gen(function* () {
+          const { needs } = yield* status.pipe(
+            Effect.provideService(Store, store),
+          );
+
+          const tasks = yield* store.tasks().pipe(Effect.orDie);
+          const listed = yield* chats.listAllSessions({});
+          const items = yield* inbox.waiting;
+
+          const waiting = yield* Effect.forEach(
+            items,
+            (item) =>
+              first ||
+              before.keys.has(inboxKey(item)) ||
+              isPermissionThread(item)
+                ? Effect.succeed({ item, thread: null })
+                : inbox
+                    .read(
+                      item.pairing,
+                      `/threads/${encodeURIComponent(item.thread)}`,
+                    )
+                    .pipe(
+                      Effect.map((thread) => ({ item, thread })),
+                      Effect.orElseSucceed(() => ({ item, thread: null })),
+                    ),
+            { concurrency: 4 },
+          );
+
+          return {
+            needs,
+            tasks,
+            sessions: listed.sessions,
+            offline: new Set(
+              listed.machines
+                .filter((machine) => !machine.online)
+                .map((machine) => machine.machine),
+            ),
+            waiting,
+          } satisfies Snapshot;
+        });
+
+      const pass = (first: boolean) =>
+        Effect.gen(function* () {
+          const before = yield* Ref.get(seen);
+          const snapshot = yield* read(first, before);
+
+          const next = first
+            ? { seen: seed(snapshot), sends: [] }
+            : diff(before, snapshot);
+
+          yield* Ref.set(seen, next.seen);
+
+          yield* Effect.forEach(
+            next.sends,
+            ({ payload, urgency }) =>
+              push.send(payload, {
+                urgency,
+                ttl: urgency === "high" ? 3600 : 120,
+              }),
+            { discard: true },
+          );
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Couldn't work out what to push", cause),
+          ),
+        );
+
+      // Waits for a change that matters or the next tick, whichever is first
+      const nextChange = Effect.gen(function* () {
+        const deadline =
+          (yield* Clock.currentTimeMillis) + Duration.toMillis(tickEvery);
+
+        while (true) {
+          const now = yield* Clock.currentTimeMillis;
+
+          if (now >= deadline) return;
+
+          const batch = yield* PubSub.takeAll(changes).pipe(
+            Effect.timeoutOption(Duration.millis(deadline - now)),
+          );
+
+          if (Option.isNone(batch)) return;
+
+          if (batch.value.some((change) => topics.has(change.topic))) {
+            yield* Effect.sleep(settle);
+            // Bursty writes coalesce into this one pass
+            yield* PubSub.takeAll(changes).pipe(
+              Effect.timeoutOption(Duration.millis(1)),
+            );
+
+            return;
+          }
+        }
+      });
+
+      yield* Effect.gen(function* () {
+        yield* pass(true);
+
+        while (true) {
+          yield* nextChange;
+          yield* pass(false);
+        }
+      }).pipe(Effect.forkScoped);
+    }),
+  );
+
+export const PushNotifier = { layer };
