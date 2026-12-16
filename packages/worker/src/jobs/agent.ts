@@ -4,7 +4,7 @@
  * and held skill changes start their agents the same way.
  */
 import { Api } from "@timmo001/effect-gh";
-import { Effect, Schema } from "effect";
+import { Effect, Schedule, Schema } from "effect";
 import { pushed } from "../Reporter";
 import type * as Settings from "../settings";
 import { run } from "./bump";
@@ -50,14 +50,26 @@ const resolveModel = Effect.fnUntraced(function* (
   agent: Model,
   options: Options,
 ) {
-  const listed = (yield* run(opencode, ["models"], options))
-    .split("\n")
-    .map((line) => line.trim());
-
-  if (!listed.includes(agent.model))
-    return yield* new AgentFailed({
-      message: `OpenCode has no model ${agent.model}`,
-    });
+  // OpenCode's service lists models from what it has loaded so far, so while
+  // it restarts or reloads its providers a model can be missing for a moment
+  yield* run(opencode, ["models"], options).pipe(
+    Effect.flatMap((output) =>
+      output.split("\n").some((line) => line.trim() === agent.model)
+        ? Effect.void
+        : Effect.fail(
+            new AgentFailed({
+              message: `OpenCode has no model ${agent.model}`,
+            }),
+          ),
+    ),
+    Effect.retry({
+      schedule: Schedule.spaced("10 seconds"),
+      times: 6,
+      while: (error) =>
+        error instanceof AgentFailed &&
+        error.message.startsWith("OpenCode has no model"),
+    }),
+  );
 
   const slash = agent.model.indexOf("/");
   const providerID = agent.model.slice(0, slash);

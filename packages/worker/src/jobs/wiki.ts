@@ -260,11 +260,13 @@ export const land = Effect.fnUntraced(function* <E, R>(
     yield* git(["fetch", "--quiet", "origin", notes.branch]);
 
     const rebased = yield* git(["rebase", "--quiet", "FETCH_HEAD"]).pipe(
-      Effect.as(true),
-      Effect.catch(() => Effect.succeed(false)),
+      Effect.as(null),
+      Effect.catch((error) =>
+        Effect.succeed(error instanceof Error ? error.message : String(error)),
+      ),
     );
 
-    if (!rebased) {
+    if (rebased !== null) {
       const files = (yield* git(["diff", "--name-only", "--diff-filter=U"]))
         .split("\n")
         .filter((file) => file !== "");
@@ -277,7 +279,7 @@ export const land = Effect.fnUntraced(function* <E, R>(
         yield* git(["rebase", "--abort"]).pipe(Effect.ignore);
 
         return yield* new AgentFailed({
-          message: `Rebasing the wiki's pages stopped on ${files.length === 0 ? "something other than a conflict" : files.join(", ")}`,
+          message: `Rebasing the wiki's pages stopped on ${files.length === 0 ? `something other than a conflict: ${rebased}` : files.join(", ")}`,
         });
       }
 

@@ -481,8 +481,14 @@ export const discard = Effect.fnUntraced(
 
       if ((yield* fs.stat(within)).type !== "Directory") continue;
 
-      for (const name of yield* fs.readDirectory(within))
-        yield* remove(path.join(within, name));
+      for (const name of yield* fs.readDirectory(within)) {
+        const checkout = path.join(within, name);
+
+        // Files beside the checkouts, such as the wiki's attributes file, are
+        // removed with the folder
+        if ((yield* fs.stat(checkout)).type === "Directory")
+          yield* remove(checkout);
+      }
     }
 
     yield* fs.remove(own, { recursive: true });
