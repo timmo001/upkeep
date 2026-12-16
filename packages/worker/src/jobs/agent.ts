@@ -44,21 +44,23 @@ const Catalogue = Schema.Struct({
 /** An agent's model and variant, without what it's for. */
 export type Model = Pick<Settings.Agent, "model" | "variant">;
 
-/** Check the model and variant are available here, as dot's Herdr launcher does. */
-const resolveModel = Effect.fnUntraced(function* (
-  opencode: string,
-  agent: Model,
-  options: Options,
-) {
-  // OpenCode's service lists models from what it has loaded so far, so while
-  // it restarts or reloads its providers a model can be missing for a moment
-  yield* run(opencode, ["models"], options).pipe(
+/**
+ * Wait for `models` to list `model`. OpenCode's service lists models from
+ * what it has loaded so far, so while it restarts or reloads its providers a
+ * model can be missing for a moment: a listing without it is tried again,
+ * six more times 10 seconds apart, while a listing that fails isn't.
+ */
+export const modelListed = <E, R>(
+  models: Effect.Effect<string, E, R>,
+  model: string,
+) =>
+  models.pipe(
     Effect.flatMap((output) =>
-      output.split("\n").some((line) => line.trim() === agent.model)
+      output.split("\n").some((line) => line.trim() === model)
         ? Effect.void
         : Effect.fail(
             new AgentFailed({
-              message: `OpenCode has no model ${agent.model}`,
+              message: `OpenCode has no model ${model}`,
             }),
           ),
     ),
@@ -70,6 +72,14 @@ const resolveModel = Effect.fnUntraced(function* (
         error.message.startsWith("OpenCode has no model"),
     }),
   );
+
+/** Check the model and variant are available here, as dot's Herdr launcher does. */
+const resolveModel = Effect.fnUntraced(function* (
+  opencode: string,
+  agent: Model,
+  options: Options,
+) {
+  yield* modelListed(run(opencode, ["models"], options), agent.model);
 
   const slash = agent.model.indexOf("/");
   const providerID = agent.model.slice(0, slash);

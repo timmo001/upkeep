@@ -208,6 +208,20 @@ export const failingAfterRebase = (failing: string, minutes: number) =>
   ].join("\n");
 
 /**
+ * Why a rebase of the wiki's pages that stopped isn't the agent's to settle:
+ * nothing conflicted, so git's own error says why, or a file outside the
+ * wiki's folder did. None when every conflict is one of its pages.
+ */
+export const rebaseStopped = (
+  files: ReadonlyArray<string>,
+  folder: string,
+  error: string,
+) =>
+  files.length === 0 || files.some((file) => !file.startsWith(`${folder}/`))
+    ? `Rebasing the wiki's pages stopped on ${files.length === 0 ? `something other than a conflict: ${error}` : files.join(", ")}`
+    : null;
+
+/**
  * Push a wiki run's commit, which other writers, a filing and surveys of
  * other repositories, may have beaten to the branch. It rebases onto theirs:
  * `log.md`, which only grows at its end, keeps both sides' lines, and any
@@ -276,15 +290,12 @@ export const land = Effect.fnUntraced(function* <E, R>(
         .filter((file) => file !== "");
 
       // Only the wiki's own pages are the agent's to settle
-      if (
-        files.length === 0 ||
-        files.some((file) => !file.startsWith(`${folder}/`))
-      ) {
+      const stopped = rebaseStopped(files, folder, rebased);
+
+      if (stopped !== null) {
         yield* git(["rebase", "--abort"]).pipe(Effect.ignore);
 
-        return yield* new AgentFailed({
-          message: `Rebasing the wiki's pages stopped on ${files.length === 0 ? `something other than a conflict: ${rebased}` : files.join(", ")}`,
-        });
+        return yield* new AgentFailed({ message: stopped });
       }
 
       yield* RunLog.info(
