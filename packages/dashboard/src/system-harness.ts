@@ -48,6 +48,7 @@ export type UiAction =
     }
   | { kind: "sendDesktopMessage" }
   | { kind: "sendWhileWorking"; via: "click" | "contextmenu" }
+  | { kind: "enterTwice"; texts: readonly [string, string] }
   | { kind: "pickSendMenu"; pick: "steer" | "queue" }
   | { kind: "openMove" }
   | { kind: "pickMoveTarget"; to: "station" | "desktop" | "laptop" }
@@ -129,6 +130,9 @@ const viewports: Record<
 
 /** What the Steer and Queue checks send while the agent works. */
 const pingWhileWorking = "ping while working";
+
+/** What starts every text the quick-pair check types, so its sends are told apart. */
+export const quickPrefix = "quick ";
 
 /** The side panel's fixed width before it grew into spare width (21rem). */
 export const fixedRailWidth = 336;
@@ -493,6 +497,10 @@ export interface Ref {
   readonly sendsExpected: ReadonlyArray<string>;
   /** A right-click on Send asked for the Steer and Queue menu. */
   readonly sendMenuAsked: boolean;
+  /** The texts typed and sent with Enter twice in quick succession, in order. */
+  readonly quickTyped: ReadonlyArray<string>;
+  /** The texts of those the chat posted, in the order it posted them. */
+  readonly quickSent: ReadonlyArray<string>;
   /** The viewport is a big monitor's, so the side panel has room to grow. */
   readonly huge: boolean;
   /** "All details" or the menu's "Session details" opened the sheet. */
@@ -2022,6 +2030,25 @@ export const ui = browser<void, UiAction, Snap>({
 
         if (action.via === "click") await send.dispatchEvent("click");
         else await send.click({ button: "right", force: true });
+
+        return;
+      }
+
+      case "enterTwice": {
+        // Type, Enter, type, Enter, all before the first send is answered
+        for (const text of action.texts) {
+          await page.locator(composerSelector).fill(text);
+          await page.locator(composerSelector).evaluate((el) => {
+            el.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Enter",
+                bubbles: true,
+                composed: true,
+                cancelable: true,
+              }),
+            );
+          });
+        }
 
         return;
       }
@@ -3723,6 +3750,8 @@ const initialRef = (unpaired: boolean, showPrompt: boolean): Ref => ({
   phone: false,
   chatSends: [],
   sendsExpected: [],
+  quickTyped: [],
+  quickSent: [],
   sendMenuAsked: false,
   huge: false,
   detailsOpened: false,
@@ -4240,6 +4269,11 @@ const act = (w: DashboardWorld, action: Action) => {
           sendsExpected: [...w.state.sendsExpected, "steer"],
         };
       else w.state = { ...w.state, sendMenuAsked: true };
+    } else if (uiAction.kind === "enterTwice") {
+      w.state = {
+        ...w.state,
+        quickTyped: [...w.state.quickTyped, ...uiAction.texts],
+      };
     } else if (uiAction.kind === "pickSendMenu") {
       w.state = {
         ...w.state,
@@ -4385,8 +4419,16 @@ const act = (w: DashboardWorld, action: Action) => {
       onSome: (value) => value.text === pingWhileWorking,
     });
 
+    // The quick pairs' texts, as the chat posted them
+    const quick = Option.match(parsed, {
+      onNone: () => [],
+      onSome: (value) =>
+        value.text?.startsWith(quickPrefix) === true ? [value.text] : [],
+    });
+
     w.state = {
       ...w.state,
+      quickSent: [...w.state.quickSent, ...quick],
       ...(sentWhileWorking && {
         chatSends: [
           ...w.state.chatSends,

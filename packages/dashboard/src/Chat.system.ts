@@ -17,11 +17,15 @@
  *   Queue or Compact button in the composer and its controls never
  *   overlapping. Hold opens the same menu through Groundwork's context menu,
  *   which the clock standing still here can't time.
+ * - Enter pressed twice before the first send is answered sending both
+ *   messages, in order, each exactly as typed: never dropped, never joined.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
   coordTurnChoices,
   dashboardTest,
+  pathOf,
+  quickPrefix,
   streamChoices,
   tool2RunningStep,
   toolInputGrownStep,
@@ -66,6 +70,34 @@ export default dashboardTest({
         );
     }
 
+    // Enter twice before the first send is answered, once the last pair
+    // has gone, a few times a run
+    const quickSettled = w.state.quickSent.length === w.state.quickTyped.length;
+
+    if (
+      snap.composerVisible &&
+      w.state.reloadPhase !== 1 &&
+      quickSettled &&
+      w.state.quickTyped.length < 6
+    ) {
+      const pair = w.state.quickTyped.length / 2 + 1;
+
+      out.push(
+        choice<Action>(
+          {
+            ui: {
+              kind: "enterTwice",
+              texts: [
+                `${quickPrefix}${pair} first`,
+                `${quickPrefix}${pair} second`,
+              ],
+            },
+          },
+          3,
+        ),
+      );
+    }
+
     if (w.state.reloadPhase === 1) {
       out.push(choice<Action>({ ui: { kind: "sendRestored" } }, 5));
     } else if (snap.switcherOpen) {
@@ -77,10 +109,12 @@ export default dashboardTest({
         choice<Action>({ ui: { kind: "pickSession", session: "ses_worker" } }),
       );
     } else if (snap.composerVisible) {
+      // Not while a quick pair is still going out, which a reload would cut off
       if (
         w.state.reloadPhase === 0 &&
         w.state.activeSession === "ses_coord" &&
-        !w.state.narrow
+        !w.state.narrow &&
+        quickSettled
       )
         out.push(choice<Action>({ ui: { kind: "reloadWithAttachment" } }, 30));
 
@@ -142,6 +176,19 @@ export default dashboardTest({
         "queue",
       ]);
     }
+
+    // Enter pressed twice before the first send is answered sends both, in
+    // order, each exactly as typed: the second waits for the first, is never
+    // dropped and never joins the next text
+    expect(
+      w.state.quickSent,
+      "quick-enters-send-each-in-order-never-joined",
+    ).toEqual(w.state.quickTyped.slice(0, w.state.quickSent.length));
+
+    if (!w.calls.some((call) => pathOf(call) === "/api/chat/messages"))
+      expect(w.state.quickSent, "quick-enters-all-sent-once-answered").toEqual(
+        w.state.quickTyped,
+      );
 
     // Each message carries the delivery that was picked, or Steer by click
     expect(w.state.chatSends, "send-delivery-matches-pick").toEqual(

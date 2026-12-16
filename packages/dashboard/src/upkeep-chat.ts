@@ -405,12 +405,26 @@ const railRoomRem = 36;
  */
 const railGridRem = railGridMinRem + 2;
 
-/** A user message queued locally while waiting for server confirmation. */
+/** A user message shown in the chat until the transcript has it. */
 interface PendingMessage {
   readonly text: string;
   readonly files: ReadonlyArray<Api.ChatAttachment>;
+  /** How many user messages the transcript holds before this one. */
   readonly before: number;
+  /** The session it went to, so it only shows in that one's chat. */
+  readonly session: string | undefined;
 }
+
+/** A message sent from the composer: what goes to the server, and its bubble. */
+interface OutgoingMessage {
+  readonly input: Api.ChatSendInput;
+  /** None for a pane, which has no transcript to wait on. */
+  readonly pending: PendingMessage | null;
+}
+
+/** An outgoing message's bubble, as a list of none or one. */
+const pendingOf = ({ pending }: OutgoingMessage) =>
+  pending === null ? [] : [pending];
 
 const starterPrompts: ReadonlyArray<{
   readonly label: string;
@@ -1935,8 +1949,18 @@ export class UpkeepChat extends LitElement {
     );
   }
 
-  /** Pending user message while waiting for server confirmation. */
-  #pending: PendingMessage | null = null;
+  /** Messages sent that the transcript doesn't show yet, oldest first. */
+  #pending: ReadonlyArray<PendingMessage> = [];
+
+  /**
+   * Messages sent while an earlier one was still on its way, oldest first:
+   * each goes once the one before it lands, so every Enter or Send press
+   * sends what the box held then, in order, and nothing joins.
+   */
+  #outbox: ReadonlyArray<OutgoingMessage> = [];
+
+  /** The message on its way to the server now. */
+  #inFlight: OutgoingMessage | null = null;
 
   /** Stick-to-bottom state machine: detaches only on user-initiated upward scroll. */
   #pinned = true;
@@ -2930,7 +2954,7 @@ export class UpkeepChat extends LitElement {
       }
     }
 
-    this.#pending = null;
+    this.#pending = [];
     this.#pinned = true;
     this.#userScrollIntent = false;
     this.#scrollbarDragging = false;
@@ -2972,43 +2996,68 @@ export class UpkeepChat extends LitElement {
     this.requestUpdate();
   }
 
+  /**
+   * Sends what the box holds, emptying it at once. While an earlier message
+   * is still on its way this one waits behind it in the outbox, so a quick
+   * second Enter or Send is never dropped and never joins the next text.
+   */
   #send(overrideDelivery?: Api.ChatDelivery) {
     if (Date.now() - this.#stoppedAt < stopGuardMs) return;
 
     const text = this.#draft.trim();
     const files = this.#files;
 
-    if (
-      (text === "" && files.length === 0) ||
-      AsyncResult.isWaiting(this.#sending.value)
-    )
-      return;
+    if (text === "" && files.length === 0) return;
 
     const current = this.#transcript.value;
 
-    const before = AsyncResult.isSuccess(current)
+    const counted = AsyncResult.isSuccess(current)
       ? current.value.messages.filter((each) => each.role === "user").length
       : 0;
 
-    const working = this.#working.value;
+    // After the transcript's and every message still to show before it
+    const before = [...this.#pending, ...this.#outbox.flatMap(pendingOf)]
+      .map((each) => each.before + 1)
+      .reduce((most, each) => Math.max(most, each), counted);
 
-    const delivery = working ? (overrideDelivery ?? "steer") : undefined;
+    const delivery = this.#working.value
+      ? (overrideDelivery ?? "steer")
+      : undefined;
 
     const targetSession = this.#activeSessionId();
     const targetMachine = this.#activeSessionMachine();
     const isPane = this.#meta.value.session?.pane !== undefined;
 
-    this.#pending = isPane
-      ? null
-      : {
+    this.#outbox = [
+      ...this.#outbox,
+      {
+        input: {
+          ...(targetSession !== undefined && { session: targetSession }),
+          ...(targetMachine !== undefined && { machine: targetMachine }),
           text,
-          files: files.map((file) => ({
-            name: file.name,
-            mime: file.mime,
-            dataUrl: file.dataUrl,
-          })),
-          before,
-        };
+          ...(!isPane &&
+            files.length > 0 && {
+              files: files.map((file) => ({
+                uri: file.dataUrl,
+                name: file.name,
+              })),
+            }),
+          ...(!isPane && delivery !== undefined && { delivery }),
+        },
+        pending: isPane
+          ? null
+          : {
+              text,
+              files: files.map((file) => ({
+                name: file.name,
+                mime: file.mime,
+                dataUrl: file.dataUrl,
+              })),
+              before,
+              session: targetSession,
+            },
+      },
+    ];
 
     this.#setDraft("");
     this.#files = [];
@@ -3019,22 +3068,68 @@ export class UpkeepChat extends LitElement {
     this.#userScrollIntent = false;
     this.#scrollbarDragging = false;
 
-    registry.set(sendChat, {
-      ...(targetSession !== undefined && { session: targetSession }),
-      ...(targetMachine !== undefined && { machine: targetMachine }),
-      text,
-      ...(!isPane &&
-        files.length > 0 && {
-          files: files.map((file) => ({
-            uri: file.dataUrl,
-            name: file.name,
-          })),
-        }),
-      ...(!isPane && delivery !== undefined && { delivery }),
-    });
-
+    this.#sendNext();
     this.requestUpdate();
     void this.updateComplete.then(() => this.#textarea?.focus());
+  }
+
+  /**
+   * The bubbles of this session's messages the transcript doesn't show yet,
+   * those sent and those waiting in the outbox, oldest first.
+   */
+  #shownPending() {
+    const session = this.#activeSessionId();
+
+    return [...this.#pending, ...this.#outbox.flatMap(pendingOf)].filter(
+      (each) => each.session === session,
+    );
+  }
+
+  /** Sends the oldest message in the outbox, unless one is still on its way. */
+  #sendNext() {
+    if (this.#inFlight !== null || AsyncResult.isWaiting(this.#sending.value))
+      return;
+
+    const [next, ...rest] = this.#outbox;
+
+    if (next === undefined) return;
+
+    this.#outbox = rest;
+    this.#inFlight = next;
+
+    if (next.pending !== null) this.#pending = [...this.#pending, next.pending];
+
+    registry.set(sendChat, next.input);
+  }
+
+  /**
+   * Once the message on its way lands, sends the next; if it failed, it
+   * and everything behind it go back in the box, in order, so nothing is
+   * lost and nothing goes out of order.
+   */
+  #settleSend() {
+    const flight = this.#inFlight;
+
+    if (flight === null || AsyncResult.isWaiting(this.#sending.value)) return;
+
+    this.#inFlight = null;
+
+    if (!AsyncResult.isFailure(this.#sending.value)) {
+      this.#sendNext();
+
+      return;
+    }
+
+    const unsent = [flight, ...this.#outbox];
+    const bubbles = new Set(unsent.flatMap(pendingOf));
+
+    this.#outbox = [];
+    this.#pending = this.#pending.filter((each) => !bubbles.has(each));
+    this.#setDraft(
+      [...unsent.map((each) => each.input.text), this.#draft]
+        .filter((text) => text !== "")
+        .join("\n\n"),
+    );
   }
 
   /** Sent user message texts, newest first, for ArrowUp/ArrowDown recall. */
@@ -3186,26 +3281,24 @@ export class UpkeepChat extends LitElement {
       }
     }
 
+    this.#settleSend();
+
+    // Each of this session's bubbles leaves once its transcript has it
     const result = this.#transcript.value;
-    const pending = this.#pending;
 
-    if (pending === null) return;
+    if (this.#pending.length > 0 && AsyncResult.isSuccess(result)) {
+      const session = this.#activeSessionId();
 
-    if (AsyncResult.isFailure(this.#sending.value)) {
-      if (this.#draft === "" && pending.text !== "")
-        this.#setDraft(pending.text);
+      const counted = result.value.messages.filter(
+        (each) => each.role === "user",
+      ).length;
 
-      this.#pending = null;
+      const landed = (each: PendingMessage) =>
+        each.session === session && counted > each.before;
 
-      return;
+      if (this.#pending.some(landed))
+        this.#pending = this.#pending.filter((each) => !landed(each));
     }
-
-    if (
-      AsyncResult.isSuccess(result) &&
-      result.value.messages.filter((each) => each.role === "user").length >
-        pending.before
-    )
-      this.#pending = null;
   }
 
   override updated() {
@@ -3311,7 +3404,9 @@ export class UpkeepChat extends LitElement {
     }
 
     const isEmpty =
-      messages.length === 0 && this.#pending === null && !this.#working.value;
+      messages.length === 0 &&
+      this.#shownPending().length === 0 &&
+      !this.#working.value;
 
     if (isEmpty) {
       return html`<div class="column" ${ref(this.#bindMessages)}>
@@ -3371,21 +3466,16 @@ export class UpkeepChat extends LitElement {
             () => this.#turns.message(message, linker, this.#messageExtras),
           ),
       )}
-      ${
-        this.#pending === null
-          ? nothing
-          : html`<article class="message user pending" aria-busy="true">
-              <div class="bubble">
-                ${this.#renderAttachments(this.#pending.files)}
-                ${
-                  this.#pending.text === ""
-                    ? nothing
-                    : written(this.#pending.text)
-                }
-              </div>
-              <div class="msg-meta" style="opacity: 1">Sending…</div>
-            </article>`
-      }
+      ${this.#shownPending().map(
+        (pending) =>
+          html`<article class="message user pending" aria-busy="true">
+            <div class="bubble">
+              ${this.#renderAttachments(pending.files)}
+              ${pending.text === "" ? nothing : written(pending.text)}
+            </div>
+            <div class="msg-meta" style="opacity: 1">Sending…</div>
+          </article>`,
+      )}
       <upkeep-chat-live></upkeep-chat-live>
     </div>`;
   }
@@ -3775,7 +3865,7 @@ export class UpkeepChat extends LitElement {
                           ? "Steer (Enter · Alt+Enter queues)"
                           : "Send (Enter)"
                     }
-                    ?loading=${sending}
+                    ?pending=${sending}
                     ?disabled=${unavailable || !hasContent}
                     @click=${() => this.#send()}
                     >Send</gw-button
