@@ -2,6 +2,9 @@ node_modules/
 dist/
 .mise/
 bun.lock
+# Groundwork's synced Android shell and its lock, and the app's Gradle project
+sync.lock.json
+packages/android/android/
 LICENSE
 .agents/skills/
 skills-lock.json
