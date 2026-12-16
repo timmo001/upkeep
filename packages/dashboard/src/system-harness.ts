@@ -30,6 +30,7 @@ import {
   type World,
 } from "@anomaly/tear/mbt";
 import { browser } from "@anomaly/tear-browser";
+import { distDir } from "./dist-dir";
 import { Api, type Domain } from "@upkeep/api";
 import { Match, Option, Schema } from "effect";
 
@@ -1680,7 +1681,7 @@ const readComposer = (el: Element, chips: string) => {
 };
 
 export const ui = browser<void, UiAction, Snap>({
-  dir: new URL("../dist/", import.meta.url),
+  dir: distDir,
   spa: true,
   failOnPageError: false,
   viewport: wideViewport,

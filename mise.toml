@@ -174,7 +174,7 @@ flag "--runs <runs>" default="5" help="Runs of the suite"
 flag "--no-shrink" help="Report a failure without narrowing it down, for a run that only has to fail"
 flag "--max-stalls <n>" default="20" help="How long a failure is narrowed down before Tear gives up; left out with --no-shrink, as Tear refuses both"
 '''
-run = 'bun run build && bunx tear test src/${usage_suite}.system.ts --runs ${usage_runs} $(if [ "${usage_no_shrink:-false}" = true ]; then echo --no-shrink; else echo --max-stalls ${usage_max_stalls}; fi)'
+run = 'export DASHBOARD_OUT=$(mktemp -d -t upkeep-dashboard-tear-XXXXXX) && trap "rm -rf $DASHBOARD_OUT" EXIT && bun run build && bunx tear test src/${usage_suite}.system.ts --runs ${usage_runs} $(if [ "${usage_no_shrink:-false}" = true ]; then echo --no-shrink; else echo --max-stalls ${usage_max_stalls}; fi)'
 
 [tasks.lint]
 description = "Lint every package with the shared Oxlint rules"

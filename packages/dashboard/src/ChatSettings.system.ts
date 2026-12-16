@@ -18,6 +18,7 @@ import {
   type ReplyPart,
 } from "@anomaly/tear/mbt";
 import { browser } from "@anomaly/tear-browser";
+import { distDir } from "./dist-dir";
 import { Api, Domain } from "@upkeep/api";
 import { Schema } from "effect";
 
@@ -217,7 +218,7 @@ const answerOneShot = (call: OpenCall, server: Domain.ChatSettings) => {
 };
 
 const ui = browser<void, UiAction, Snap>({
-  dir: new URL("../dist/", import.meta.url),
+  dir: distDir,
   spa: true,
   failOnPageError: false,
   viewport: { width: 1280, height: 800 },
