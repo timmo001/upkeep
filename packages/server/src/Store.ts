@@ -28,6 +28,7 @@ import {
 import { SecureRandom } from "effect/crypto";
 import { SqlClient, type Statement } from "effect/sql";
 import * as Attention from "./Attention";
+import * as ReportsStore from "./Reports";
 import * as CatchUp from "./CatchUp";
 import * as Entries from "./Entries";
 import * as RunStates from "./RunStates";
@@ -1577,6 +1578,7 @@ const migrationSteps = {
       )
     `;
   }),
+  "0094_reports": ReportsStore.migration,
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -3434,6 +3436,8 @@ export class Store extends Context.Service<
     copyTo(path: string): Effect.Effect<void, StoreError>;
     /** Shepherd's pull requests and settings. */
     readonly shepherd: Shepherd.ShepherdStore;
+    /** Configured reports and their saved run entries. */
+    readonly reports: ReportsStore.ReportsStore;
     /** Publish a live change to open dashboards without a database write. */
     readonly announce: (change: Domain.StateChange) => Effect.Effect<void>;
     /** Every change from now on, as it's written. */
@@ -8602,6 +8606,19 @@ export class Store extends Context.Service<
             setRepoHours: announce(shepherdTouched, shepherd.setRepoHours),
             pause: announce(shepherdTouched, shepherd.pause),
           } satisfies Shepherd.ShepherdStore;
+        }),
+      ),
+      reports: yield* ReportsStore.make.pipe(
+        Effect.map((reports) => {
+          const reportsTouched = touches("reports");
+
+          return {
+            ...reports,
+            create: announce(reportsTouched, reports.create),
+            update: announce(reportsTouched, reports.update),
+            remove: announce(reportsTouched, reports.remove),
+            putEntry: announce(reportsTouched, reports.putEntry),
+          } satisfies ReportsStore.ReportsStore;
         }),
       ),
       announce: (change) => PubSub.publish(changes, change).pipe(Effect.asVoid),

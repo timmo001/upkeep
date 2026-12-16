@@ -2048,6 +2048,30 @@ const WorkHandlers = HttpApiBuilder.group(
           yield* store.putWikiPages(payload);
         }).pipe(Effect.catchTag("StoreError", Effect.die));
       }),
+      reportContext: Effect.fn(function* ({ params }) {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+
+          return yield* store.reports.context(params.report);
+        }).pipe(
+          Effect.catchTag("StoreError", Effect.die),
+          Effect.catchTag("ReportsError", Effect.die),
+        );
+      }),
+      putReportEntry: Effect.fn(function* ({ params, payload }) {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* Effect.gen(function* () {
+          yield* store.claimed(params.id, worker.name);
+
+          return yield* store.reports.putEntry(params.report, payload);
+        }).pipe(
+          Effect.catchTag("StoreError", Effect.die),
+          Effect.catchTag("ReportsError", Effect.die),
+        );
+      }),
       addWikiEntries: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
 
@@ -2765,6 +2789,7 @@ const commandJobs: Partial<Record<Domain.Command["kind"], string>> = {
   assist: Catalogue.assist.id,
   "catch-up": Catalogue.catchUp.id,
   "wiki-survey": Catalogue.wikiSurvey.id,
+  report: Catalogue.report.id,
 };
 
 /** Queue a `skill-*` command as a run of the skill-change job. */
@@ -3381,6 +3406,48 @@ const ReleasesHandlers = HttpApiBuilder.group(
           repo,
           snapshot: payload.snapshot,
         });
+      }),
+    });
+  }),
+);
+
+const ReportsHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "reports",
+  Effect.fn(function* (handlers) {
+    const store = yield* Store;
+
+    return handlers.handleAll({
+      list: () => store.reports.list().pipe(Effect.orDie),
+      get: ({ params, query }) =>
+        store.reports
+          .get(params.id, query.entry)
+          .pipe(Effect.catchTag("ReportsError", Effect.die)),
+      create: ({ payload }) =>
+        store.reports
+          .create(payload)
+          .pipe(Effect.catchTag("ReportsError", Effect.die)),
+      update: ({ params, payload }) =>
+        store.reports
+          .update(params.id, payload)
+          .pipe(Effect.catchTag("ReportsError", Effect.die)),
+      remove: ({ params }) =>
+        store.reports
+          .remove(params.id)
+          .pipe(Effect.catchTag("ReportsError", Effect.die)),
+      run: Effect.fn(function* ({ params }) {
+        yield* store.reports
+          .get(params.id)
+          .pipe(Effect.catchTag("ReportsError", Effect.die));
+
+        return yield* store
+          .queueRun({
+            job: Catalogue.report.id,
+            trigger: "manual",
+            release: null,
+            command: { kind: "report", reportId: params.id },
+          })
+          .pipe(Effect.orDie);
       }),
     });
   }),
@@ -4021,6 +4088,7 @@ const apiRoutes = (
       StatusHandlers,
       AttentionHandlers,
       CatchUpHandlers,
+      ReportsHandlers,
       WorkHandlers,
       ReposHandlers,
       SkillsHandlers,
@@ -4417,6 +4485,57 @@ export const machineScheduler = Layer.effectDiscard(
 );
 
 /**
+ * Queue each enabled report whose cron schedule is due and hasn't had a run
+ * queued since its last scheduled tick.
+ */
+export const queueReportRuns = Effect.fn("queueReportRuns")(function* (
+  cronOf: (expression: string) => Cron.Cron | null,
+) {
+  const store = yield* Store;
+  const now = yield* Clock.currentTimeMillis;
+
+  const [definitions, latest] = yield* Effect.all([
+    store.reports.definitions(),
+    store.reports.latestRunAt(),
+  ]);
+
+  for (const report of definitions) {
+    if (!report.enabled || report.schedule === null) continue;
+
+    const cron = cronOf(report.schedule);
+
+    if (cron === null) continue;
+
+    const due = Cron.prev(cron, now).getTime();
+    const last = latest.get(report.id);
+
+    if (last !== undefined && last >= due) continue;
+
+    yield* queue({
+      job: Catalogue.report.id,
+      trigger: "schedule",
+      release: null,
+      command: { kind: "report", reportId: report.id },
+    });
+  }
+});
+
+/** Queue scheduled reports that are due, once a minute. */
+export const reportScheduler = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const cronOf = cronCache();
+
+    yield* queueReportRuns(cronOf).pipe(
+      Effect.provideService(Store, store),
+      Effect.catchCause(Effect.logError),
+      Effect.repeat(Schedule.spaced("1 minute")),
+      Effect.forkScoped,
+    );
+  }),
+);
+
+/**
  * Requeue runs whose worker stopped sending heartbeats, or fail them when
  * it's happened to them before, once a minute.
  */
@@ -4767,6 +4886,7 @@ export const layer = (options: ServeOptions) =>
     }),
     scheduler,
     machineScheduler,
+    reportScheduler,
     lostRuns,
     settleRemovedJobs,
     unparkResolved,
