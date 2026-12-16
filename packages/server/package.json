@@ -19,7 +19,7 @@
     "@timmo001/effect-gh": "1.0.1",
     "@timmo001/effect-herdr": "0.9.500-timmo001.0",
     "@timmo001/effect-triage": "0.29.0",
-    "@timmo001/groundwork-pwa": "0.74.2",
+    "@timmo001/groundwork-pwa": "0.74.4",
     "@upkeep/api": "workspace:*",
     "@upkeep/dashboard": "workspace:*",
     "effect": "4.2.1"
