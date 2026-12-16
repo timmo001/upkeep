@@ -2944,11 +2944,82 @@ const reportsDelete = Command.make(
   ),
 ).pipe(Command.withDescription("Delete a report and its history"));
 
+const reportsExport = Command.make(
+  "export",
+  {
+    id: reportIdArg,
+    entry: Flag.String("entry").pipe(
+      Flag.withDescription(
+        "The entry's ID, from the report's history; the latest by default",
+      ),
+      Flag.optional,
+    ),
+    format: Flag.ChoiceWithValue("format", [
+      ["html", "html"],
+      ["markdown", "markdown"],
+    ] as const).pipe(
+      Flag.withDescription("html (a standalone page) or markdown"),
+      Flag.withDefault("html"),
+    ),
+    output: Flag.String("output").pipe(
+      Flag.withAlias("o"),
+      Flag.withDescription(
+        "Where to save it, - for the standard output; <id>-<date>.html or .md here by default",
+      ),
+      Flag.optional,
+    ),
+    server,
+  },
+  Effect.fn(
+    function* (input) {
+      const fs = yield* FileSystem.FileSystem;
+      const client = yield* Client;
+      const params = { id: input.id };
+
+      const query = Option.match(input.entry, {
+        onNone: () => ({}),
+        onSome: (entry) => ({ entry }),
+      });
+
+      const file =
+        input.format === "html"
+          ? yield* client.reports.exportHtml({ params, query })
+          : yield* client.reports.exportMarkdown({ params, query });
+
+      const output = Option.getOrElse(
+        input.output,
+        () =>
+          /filename="([^"]+)"/.exec(file.headers["content-disposition"])?.[1] ??
+          `${input.id}.${input.format === "html" ? "html" : "md"}`,
+      );
+
+      if (output === "-") {
+        yield* Console.log(file.body);
+
+        return;
+      }
+
+      yield* fs.writeFileString(output, file.body);
+      yield* Console.log(`Saved ${output}`);
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(
+  Command.withDescription(
+    "Save a report's latest or chosen entry as a standalone HTML page or Markdown",
+  ),
+);
+
 const reportsCommand = Command.make("reports").pipe(
   Command.withDescription(
     "Configured structured and agent reports, managed in Upkeep",
   ),
-  Command.withSubcommands([reportsList, reportsRun, reportsDelete]),
+  Command.withSubcommands([
+    reportsList,
+    reportsRun,
+    reportsExport,
+    reportsDelete,
+  ]),
 );
 
 const upkeep = Command.make("upkeep").pipe(

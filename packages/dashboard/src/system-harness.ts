@@ -79,6 +79,8 @@ export type UiAction =
   | { kind: "submitCapture" }
   | { kind: "goChat" }
   | { kind: "openVersion" }
+  | { kind: "openReport" }
+  | { kind: "exportReport"; format: "html" | "markdown" }
   | { kind: "scrollUp" }
   | { kind: "scrollToBottom" }
   | { kind: "clickJumpToLatest" }
@@ -246,6 +248,12 @@ const SnapSchema = Schema.Struct({
   captureSheetOpen: Schema.Boolean,
   captureHeaderButton: Schema.Boolean,
   onJobsPage: Schema.Boolean,
+  /** The report page is showing its entry. */
+  onReportPage: Schema.Boolean,
+  /** Which export buttons the report page draws, by format. */
+  reportExportButtons: Schema.Array(Schema.String),
+  /** The export buttons reported a failure. */
+  reportExportFailed: Schema.Boolean,
   toolSpinner: Schema.NullOr(
     Schema.Struct({ width: Schema.Number, height: Schema.Number }),
   ),
@@ -432,6 +440,12 @@ export interface Ref {
   readonly captureSubmits: number;
   readonly captureRequests: number;
   readonly captureOpens: number;
+  /** The report page has been opened. */
+  readonly reportOpened: boolean;
+  /** The formats the export buttons were pressed for, once each. */
+  readonly reportExported: ReadonlyArray<"html" | "markdown">;
+  /** Requests the export endpoints received. */
+  readonly reportExportRequests: number;
   /** The version button opened its drawer, and nothing has closed it. */
   readonly versionOpened: boolean;
   /**
@@ -1279,6 +1293,42 @@ declare global {
   }
 }
 
+/** One report with one saved entry, for the report page's export buttons. */
+const reportDetailFixture = {
+  definition: {
+    id: "example",
+    title: "Example report",
+    description: null,
+    kind: "agent",
+    schedule: null,
+    enabled: true,
+    inbox: { enabled: false },
+    repos: [],
+    prompt: "Say hello",
+    model: null,
+    sections: [],
+    summary: true,
+    createdAt: 1000,
+    updatedAt: 1000,
+  },
+  entry: {
+    id: "entry-1",
+    reportId: "example",
+    runId: null,
+    at: Date.UTC(2026, 11, 16),
+    headline: "Hello",
+    summary: null,
+    summaryModel: null,
+    inboxThread: null,
+    inboxMessage: null,
+    markdown: "# Example",
+    data: null,
+    snapshot: null,
+  },
+  history: [],
+  activeRun: null,
+};
+
 export const isSsePath = (pathname: string): boolean =>
   pathname === "/api/chat/events" || pathname === "/api/status/changes";
 
@@ -1417,6 +1467,20 @@ const answerOneShot = (
   if (pathname === "/api/proposals") return reply.json(200, [proposalFixture]);
 
   if (pathname === "/api/reports") return reply.json(200, []);
+
+  if (pathname === "/api/reports/example")
+    return reply.json(200, reportDetailFixture);
+
+  if (pathname.startsWith("/api/reports/example/export/")) {
+    const html = pathname.endsWith("/html");
+
+    const body = html ? "<!doctype html><title>Example</title>" : "# Example";
+
+    return {
+      kind: "respond",
+      text: `HTTP/1.1 200 OK\r\nContent-Type: ${html ? "text/html" : "text/markdown"}; charset=utf-8\r\nContent-Disposition: attachment; filename="example-2026-12-16.${html ? "html" : "md"}"\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`,
+    };
+  }
 
   if (pathname === "/api/releases") return reply.json(200, { repos: [] });
 
@@ -2170,6 +2234,27 @@ export const ui = browser<void, UiAction, Snap>({
 
         return;
 
+      case "openReport":
+        await page.evaluate(() => {
+          history.pushState(
+            null,
+            "",
+            new URL("reports/example", document.baseURI).href,
+          );
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        });
+
+        return;
+
+      case "exportReport":
+        await page
+          .locator(
+            `upkeep-report-export gw-button[data-export=${action.format}]`,
+          )
+          .dispatchEvent("click");
+
+        return;
+
       case "scrollUp":
         await page.evaluate(() => {
           const findLog = (
@@ -2500,6 +2585,7 @@ export const ui = browser<void, UiAction, Snap>({
       ): Element | null => deepQueryAll(root, selector)[0] ?? null;
 
       const composer = deepQuery('textarea[aria-label="Message the agent"]');
+      const exportHost = deepQuery("upkeep-report-export");
       const switcher = deepQuery("button.session-switcher");
 
       const optionList = deepQuery(
@@ -3185,6 +3271,15 @@ export const ui = browser<void, UiAction, Snap>({
         captureHeaderButton:
           deepQuery('.chat-bar gw-button[label="Capture"]') !== null,
         onJobsPage: location.pathname.endsWith("/jobs"),
+        onReportPage: exportHost !== null,
+        reportExportButtons:
+          exportHost === null
+            ? []
+            : deepQueryAll(exportHost, "gw-button[data-export]").map(
+                (button) => button.getAttribute("data-export") ?? "",
+              ),
+        reportExportFailed:
+          exportHost !== null && deepQuery("[role=alert]", exportHost) !== null,
         metaGap,
         toolGroupPresent: toolGroup !== null,
         toolGroupOpen: toolGroup?.getAttribute("aria-expanded") === "true",
@@ -3380,6 +3475,9 @@ const initialRef = (unpaired: boolean, showPrompt: boolean): Ref => ({
   captureSubmits: 0,
   captureRequests: 0,
   captureOpens: 0,
+  reportOpened: false,
+  reportExported: [],
+  reportExportRequests: 0,
   versionOpened: false,
   resized: false,
   leftChat: false,
@@ -3745,8 +3843,24 @@ const act = (w: DashboardWorld, action: Action) => {
 
     const remountsChat =
       (uiAction.kind === "openCaptureFromMenu" && uiAction.from === "jobs") ||
+      uiAction.kind === "openReport" ||
       uiAction.kind === "goChat" ||
       uiAction.kind === "submitCapture";
+
+    if (uiAction.kind === "openReport") {
+      w.state = { ...w.state, reportOpened: true };
+    }
+
+    if (uiAction.kind === "exportReport") {
+      const done = w.state.reportExported;
+
+      w.state = {
+        ...w.state,
+        reportExported: done.includes(uiAction.format)
+          ? done
+          : [...done, uiAction.format],
+      };
+    }
 
     if (uiAction.kind === "submitCapture") {
       w.state = { ...w.state, captureSubmits: w.state.captureSubmits + 1 };
@@ -3947,6 +4061,11 @@ const act = (w: DashboardWorld, action: Action) => {
     w.state = {
       ...w.state,
       startedSse: [...w.state.startedSse, entry.call],
+    };
+  } else if (pathname.startsWith("/api/reports/example/export/")) {
+    w.state = {
+      ...w.state,
+      reportExportRequests: w.state.reportExportRequests + 1,
     };
   } else if (pathname === "/api/tasks/capture" && call?.method === "POST") {
     // A filed capture opens the session it names (the active one) in the main chat

@@ -56,6 +56,7 @@
         "@effect/platform-bun": "4.2.1",
         "@timmo001/effect-gh": "1.0.1",
         "@upkeep/api": "workspace:*",
+        "@upkeep/report-page": "workspace:*",
         "@upkeep/server": "workspace:*",
         "@upkeep/worker": "workspace:*",
         "effect": "4.2.1",
@@ -173,6 +174,26 @@
         "solid-js": ">=1.9.0",
       },
     },
+    "packages/report-page": {
+      "name": "@upkeep/report-page",
+      "version": "0.0.0",
+      "dependencies": {
+        "@timmo001/groundwork-pages": "0.74.6",
+        "@upkeep/api": "workspace:*",
+        "effect": "4.2.1",
+        "marked": "18.4.2",
+        "xss": "1.0.17",
+      },
+      "devDependencies": {
+        "@effect/tsgo": "0.78.0",
+        "@oxlint/plugins": "1.98.0",
+        "@timmo001/oxlint-rules": "0.7.1",
+        "@types/bun": "1.4.5",
+        "oxlint": "1.98.0",
+        "oxlint-tsgolint": "7.0.2009",
+        "typescript": "7.0.2",
+      },
+    },
     "packages/server": {
       "name": "@upkeep/server",
       "version": "0.0.0",
@@ -185,6 +206,7 @@
         "@timmo001/groundwork-pwa": "0.74.6",
         "@upkeep/api": "workspace:*",
         "@upkeep/dashboard": "workspace:*",
+        "@upkeep/report-page": "workspace:*",
         "effect": "4.2.1",
       },
       "devDependencies": {
@@ -208,6 +230,7 @@
         "@timmo001/effect-gh": "1.0.1",
         "@timmo001/effect-herdr": "0.9.500-timmo001.0",
         "@upkeep/api": "workspace:*",
+        "@upkeep/report-page": "workspace:*",
         "effect": "4.2.1",
         "jsonata": "2.3.3",
         "minimatch": "11.0.13",
@@ -1148,6 +1171,8 @@
 
     "@timmo001/effect-triage": ["@timmo001/effect-triage@0.29.0", "", { "peerDependencies": { "effect": "^4.1.2" } }, "sha512-iJTdY2fq5zbV/BCKRvS5LCqAHKnRnI8DqUHX+GJPT7roBM5O+VcVrq08t3IuogeXOoaucx38CMBFT+zRgY+AmA=="],
 
+    "@timmo001/groundwork-pages": ["@timmo001/groundwork-pages@0.74.6", "", { "dependencies": { "@timmo001/groundwork-tokens": "0.74.6", "@timmo001/groundwork-ui": "0.74.6", "effect": "4.2.1", "mermaid": "12.4.1" }, "bin": { "groundwork-pages": "src/cli.ts" } }, "sha512-f137FgPrPpaOH9igmDtp9KmTD3TrvmU1IRTxm7Qnj3HdTaEk57MDNnGF84fPJztMMRlSQVEa/Q1zbC8C03cc1Q=="],
+
     "@timmo001/groundwork-pwa": ["@timmo001/groundwork-pwa@0.74.6", "", { "dependencies": { "@timmo001/groundwork-tokens": "0.74.6", "effect": "4.2.1", "sharp": "0.35.6" }, "peerDependencies": { "vite": "^8.0.0" }, "optionalPeers": ["vite"] }, "sha512-9CyZE5aS+trc8/Yxh8od1tY/1K61Wdb+3sjex0IHoPY/ZF36kO3RHCWJbWRo33NN/664EkvR09NjOVLMk0MMmQ=="],
 
     "@timmo001/groundwork-tokens": ["@timmo001/groundwork-tokens@0.74.6", "", { "dependencies": { "@effect/platform-node": "4.2.1", "@types/culori": "4.0.1", "culori": "4.0.2", "effect": "4.2.1" }, "bin": { "groundwork-tokens": "src/bin.ts" } }, "sha512-kujC7b8Se5cpTBIO+4ocInJr2CAVb2rg8QMUEXz8XjIb4d8pWEKZBLY5bcT6npGjEeeBpR8jE9OTo8mLltiiPw=="],
@@ -1327,6 +1352,8 @@
     "@upkeep/extension": ["@upkeep/extension@workspace:packages/extension"],
 
     "@upkeep/opencode": ["@upkeep/opencode@workspace:packages/opencode"],
+
+    "@upkeep/report-page": ["@upkeep/report-page@workspace:packages/report-page"],
 
     "@upkeep/server": ["@upkeep/server@workspace:packages/server"],
 

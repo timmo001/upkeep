@@ -11,7 +11,15 @@ import {
   isPwaFile,
   versionGuard as guardVersion,
 } from "@timmo001/groundwork-pwa/server";
-import { Api, Catalogue, Channel, Domain, EventJobs } from "@upkeep/api";
+import {
+  Api,
+  Catalogue,
+  Channel,
+  Domain,
+  EventJobs,
+  type Reports,
+} from "@upkeep/api";
+import { renderReportHtml, reportFileName } from "@upkeep/report-page";
 import * as Releases from "@upkeep/api/releases";
 import { bundleDashboard } from "@upkeep/dashboard/bundle" with { type: "macro" };
 import {
@@ -3411,6 +3419,68 @@ const ReleasesHandlers = HttpApiBuilder.group(
   }),
 );
 
+/** Rendered exports kept for a while, keyed by entry (which never changes) and the report's last edit. */
+const exportCache = new Map<string, string>();
+
+const exportCacheSize = 24;
+
+/** A rendering from the cache, made and kept, the oldest dropped, when it isn't there. */
+const cachedExport = (key: string, render: () => string) => {
+  const kept = exportCache.get(key);
+
+  if (kept !== undefined) return kept;
+
+  const made = render();
+
+  exportCache.set(key, made);
+
+  if (exportCache.size > exportCacheSize)
+    exportCache.delete(exportCache.keys().next().value ?? key);
+
+  return made;
+};
+
+/** One entry of a report (the latest by default) as a file to save in `format`. */
+export const reportExport = Effect.fn("Server.reportExport")(function* (
+  id: Reports.ReportId,
+  entryId: string | undefined,
+  format: "html" | "md",
+) {
+  const store = yield* Store;
+
+  const { definition, entry } = yield* store.reports
+    .get(id, entryId)
+    .pipe(Effect.catchTag("ReportsError", Effect.die));
+
+  if (entry === null) return yield* new Api.ReportNotFound({ id });
+
+  const body =
+    format === "md"
+      ? entry.markdown
+      : cachedExport(`${entry.id}:${definition.updatedAt}`, () =>
+          renderReportHtml({
+            title: definition.title,
+            description: definition.description,
+            date: new Date(entry.at).toISOString().slice(0, 10),
+            summary: entry.summary,
+            summaryModel: entry.summaryModel,
+            markdown: entry.markdown,
+            data: entry.data,
+          }),
+        );
+
+  return { body, name: reportFileName(id, entry.at, format) };
+});
+
+/** A report export as the API answers it: the text, saved under its own name. */
+const asReportFile = (file: { readonly body: string; readonly name: string }) =>
+  HttpApiSchema.withHeaders({
+    body: file.body,
+    headers: {
+      "content-disposition": `attachment; filename="${file.name}"`,
+    },
+  });
+
 const ReportsHandlers = HttpApiBuilder.group(
   Api.Api,
   "reports",
@@ -3435,6 +3505,16 @@ const ReportsHandlers = HttpApiBuilder.group(
         store.reports
           .remove(params.id)
           .pipe(Effect.catchTag("ReportsError", Effect.die)),
+      exportHtml: ({ params, query }) =>
+        reportExport(params.id, query.entry, "html").pipe(
+          Effect.map(asReportFile),
+          Effect.provideService(Store, store),
+        ),
+      exportMarkdown: ({ params, query }) =>
+        reportExport(params.id, query.entry, "md").pipe(
+          Effect.map(asReportFile),
+          Effect.provideService(Store, store),
+        ),
       run: Effect.fn(function* ({ params }) {
         yield* store.reports
           .get(params.id)

@@ -5,7 +5,16 @@
  * a dashboard link to the Plannotator Inbox.
  */
 import { type Domain, type Reports } from "@upkeep/api";
-import { Clock, Effect, Option, Schema } from "effect";
+import { renderReportHtml, reportFileName } from "@upkeep/report-page";
+import {
+  Clock,
+  Config,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Schema,
+} from "effect";
 import { homedir, tmpdir } from "node:os";
 import { run as exec } from "../Command";
 import { reason } from "../Failure";
@@ -471,6 +480,57 @@ const runAgent = Effect.fn("report.agent")(function* (
   }).pipe(Effect.ensuring(Worktrees.discard(workspace.folder)));
 });
 
+/** The outcome of a run, as far as the page and the Inbox message need it. */
+interface Outcome {
+  readonly at: number;
+  readonly date: string;
+  readonly summary: string | null;
+  readonly summaryModel: string | null;
+  readonly markdown: string;
+  readonly data: string | null;
+}
+
+/**
+ * The run's standalone page, written under the worker's state folder, not a
+ * scratch one, so the file the Inbox message points at is still there when
+ * the person opens it. Returns its absolute path.
+ */
+export const writePage = Effect.fn("report.writePage")(function* (
+  definition: Reports.ReportDefinition,
+  outcome: Outcome,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
+
+  const stateHome = yield* Config.String("XDG_STATE_HOME").pipe(
+    Config.withDefault(path.join(home, ".local", "state")),
+  );
+
+  const folder = path.join(stateHome, "upkeep", "reports", definition.id);
+
+  const file = path.join(
+    folder,
+    reportFileName(definition.id, outcome.at, "html"),
+  );
+
+  yield* fs.makeDirectory(folder, { recursive: true });
+  yield* fs.writeFileString(
+    file,
+    renderReportHtml({
+      title: definition.title,
+      description: definition.description,
+      date: outcome.date,
+      summary: outcome.summary,
+      summaryModel: outcome.summaryModel,
+      markdown: outcome.markdown,
+      data: outcome.data,
+    }),
+  );
+
+  return file;
+});
+
 /** Run one report command from the server, save its entry and post to the Inbox. */
 export const report = Effect.fn("job.report")(function* (
   command: Domain.Command | null,
@@ -513,12 +573,22 @@ export const report = Effect.fn("job.report")(function* (
         ? definition.inbox.thread.trim()
         : `Upkeep report: ${definition.title}`;
 
+    // A page that can't be made still leaves the summary in the Inbox
+    const page = yield* writePage(definition, outcome).pipe(
+      Effect.catchCause((cause) =>
+        RunLog.warn(`Couldn't write the report page: ${reason(cause)}`).pipe(
+          Effect.as(null),
+        ),
+      ),
+    );
+
     const sent = yield* InboxTell.send({
       project_path: project,
       thread,
       subject: `${definition.title} ${outcome.date}`,
       body: outcome.markdown,
       idempotency_key: `upkeep-report-${definition.id}-${outcome.at}`,
+      ...(page !== null && { attachments: [page] }),
     }).pipe(
       Effect.catchCause((cause) =>
         RunLog.warn(

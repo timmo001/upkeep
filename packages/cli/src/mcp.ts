@@ -730,6 +730,19 @@ const ReportDelete = Tool.make("report_delete", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true);
 
+const ReportExport = Tool.make("report_export", {
+  description:
+    "Export one Upkeep report entry (the latest, or a past `entry` by ID) as a standalone Groundwork HTML page (`html`, the default) or Markdown, returning its download `name` (`<id>-<date>.html` or `.md`) and `content`",
+  parameters: Schema.Struct({
+    id: Reports.ReportId,
+    entry: Schema.optionalKey(Schema.String),
+    format: Schema.optionalKey(Schema.Literals(["html", "markdown"])),
+  }),
+  success: Schema.Struct({ name: Schema.String, content: Schema.String }),
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
 const ReportRun = Tool.make("report_run", {
   description:
     "Queue a manual run of a configured Upkeep report right now, returning the queued worker run",
@@ -938,6 +951,7 @@ export const Tools = Toolkit.make(
   ReportAdd,
   ReportEdit,
   ReportDelete,
+  ReportExport,
   ReportRun,
   Proposals,
   ProposalAnswer,
@@ -2144,6 +2158,35 @@ export const toolsLayer = Tools.toLayer(
               .remove({ params: { id } })
               .pipe(Effect.as({ deleted: true })),
           ),
+        ),
+      report_export: ({
+        id,
+        entry,
+        format,
+      }: {
+        readonly id: Reports.ReportId;
+        readonly entry?: string | undefined;
+        readonly format?: "html" | "markdown" | undefined;
+      }) =>
+        onServer(
+          Client.use((client) => {
+            const params = { id };
+            const query = entry === undefined ? {} : { entry };
+
+            return (
+              format === "markdown"
+                ? client.reports.exportMarkdown({ params, query })
+                : client.reports.exportHtml({ params, query })
+            ).pipe(
+              Effect.map((file) => ({
+                name:
+                  /filename="([^"]+)"/.exec(
+                    file.headers["content-disposition"],
+                  )?.[1] ?? id,
+                content: file.body,
+              })),
+            );
+          }),
         ),
       report_run: ({ id }: { readonly id: Reports.ReportId }) =>
         onServer(

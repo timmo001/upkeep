@@ -1,0 +1,31 @@
+{
+  "name": "@upkeep/report-page",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "bun test --pass-with-no-tests",
+    "lint": "oxlint .",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@timmo001/groundwork-pages": "0.74.6",
+    "@upkeep/api": "workspace:*",
+    "effect": "4.2.1",
+    "marked": "18.4.2",
+    "xss": "1.0.17"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.78.0",
+    "@oxlint/plugins": "1.98.0",
+    "@timmo001/oxlint-rules": "0.7.1",
+    "@types/bun": "1.4.5",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "7.0.2"
+  }
+}

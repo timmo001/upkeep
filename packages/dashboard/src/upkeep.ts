@@ -2918,6 +2918,10 @@ export const deleteReport = UpkeepApi.runtime.fn((id: Reports.ReportId) =>
   ),
 );
 
+/** An address under the API, as the client's own requests go. */
+export const apiUrl = (path: string) =>
+  `${(apiBaseOverride() ?? new URL(".", document.baseURI).href).replace(/\/$/, "")}/${path}`;
+
 /** Queue a manual run of a configured report now. */
 export const runReport = UpkeepApi.runtime.fn((id: Reports.ReportId) =>
   UpkeepApi.use((client) => client.reports.run({ params: { id } })).pipe(

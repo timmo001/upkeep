@@ -21,6 +21,8 @@ export interface Message {
   readonly reply_to?: string;
   /** Your open questions in the thread that no longer apply, `<message>/<question>`. */
   readonly supersedes?: ReadonlyArray<string>;
+  /** Files to show beside the message, absolute or relative to `project_path`. */
+  readonly attachments?: ReadonlyArray<string>;
 }
 
 const Sent = Schema.fromJsonString(

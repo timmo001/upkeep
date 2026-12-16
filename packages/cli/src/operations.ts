@@ -66,6 +66,7 @@ export const access = {
   report_add: "write",
   report_edit: "write",
   report_delete: "ask",
+  report_export: "read",
   report_run: "write",
   proposals: "read",
   proposal_answer: "ask",

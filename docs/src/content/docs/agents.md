@@ -63,6 +63,7 @@ runs one with its input as JSON on stdin and prints its result as JSON.
 | `report_add`      | Write  | Creates a new structured or agent report                |
 | `report_edit`     | Write  | Edits a report's schedule, prompt, sections or Inbox    |
 | `report_delete`   | Ask    | Deletes a report and its saved history                  |
+| `report_export`   | Read   | Exports an entry as a standalone HTML page or Markdown  |
 | `report_run`      | Write  | Queues a manual run of a report now                     |
 | `wiki_page`       | Read   | Reads one wiki page in full                             |
 | `proposals`       | Read   | Lists what source reviews proposed, and your answers    |

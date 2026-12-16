@@ -9,7 +9,8 @@ import { BunServices } from "@effect/platform-bun";
 import { Catalogue, Reports } from "@upkeep/api";
 import { describe, expect, test } from "bun:test";
 import { Effect } from "effect";
-import { cronCache, queueReportRuns } from "./Server";
+import { checkPage } from "@upkeep/report-page";
+import { cronCache, queueReportRuns, reportExport } from "./Server";
 import { Store } from "./Store";
 
 const runStore = <A, E>(effect: Effect.Effect<A, E, Store>) =>
@@ -194,4 +195,56 @@ describe("ReportsStore", () => {
       },
     ),
   );
+});
+
+describe("report export", () => {
+  test("exports the latest or a chosen entry as a named HTML page and Markdown", async () => {
+    await runStore(
+      Effect.gen(function* () {
+        const store = yield* Store;
+
+        yield* store.reports.create({
+          id: "weekly",
+          title: "Weekly",
+          kind: "agent",
+          prompt: "Report",
+        });
+
+        const entry = (at: number, markdown: string) =>
+          store.reports.putEntry("weekly", {
+            runId: "run",
+            at,
+            headline: markdown,
+            summary: null,
+            summaryModel: null,
+            markdown,
+            data: null,
+            snapshot: null,
+          });
+
+        const first = yield* entry(Date.UTC(2026, 11, 15), "First run");
+
+        yield* entry(Date.UTC(2026, 11, 16), "Second run");
+
+        const latest = yield* reportExport("weekly", undefined, "html");
+
+        expect(latest.name).toBe("weekly-2026-12-16.html");
+        expect(latest.body).toContain("Second run");
+        expect(checkPage(latest.body)).toEqual({ errors: [], warnings: [] });
+
+        const older = yield* reportExport("weekly", first.id, "md");
+
+        expect(older).toEqual({
+          body: "First run",
+          name: "weekly-2026-12-15.md",
+        });
+
+        const missing = yield* reportExport("weekly", "nope", "md").pipe(
+          Effect.flip,
+        );
+
+        expect(missing._tag).toBe("ReportNotFound");
+      }),
+    );
+  });
 });

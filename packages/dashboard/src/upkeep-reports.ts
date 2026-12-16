@@ -55,6 +55,8 @@ import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-table.ts";
 import "@timmo001/groundwork-ui/define/layout.ts";
 import "./upkeep-markdown.ts";
+import { forgetReportExports } from "./upkeep-report-export.ts";
+import "./upkeep-report-export.ts";
 
 const decodeStructured = Schema.decodeUnknownOption(
   Schema.fromJsonString(Reports.StructuredReportData),
@@ -496,6 +498,7 @@ export class UpkeepReports extends LitElement {
         summary: draft.summary,
       });
     } else {
+      forgetReportExports();
       registry.set(updateReport, {
         id: draft.editingId,
         title,
@@ -1443,6 +1446,14 @@ export class UpkeepReports extends LitElement {
                 >
                   Run now
                 </gw-button>
+                ${
+                  entry === null
+                    ? nothing
+                    : html`<upkeep-report-export
+                        report-id=${def.id}
+                        entry-id=${entry.id}
+                      ></upkeep-report-export>`
+                }
                 <gw-button
                   variant="secondary"
                   .icon=${phPencilSimple}

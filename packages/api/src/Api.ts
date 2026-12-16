@@ -4315,6 +4315,13 @@ export class MachinesGroup extends HttpApiGroup.make("machines")
     }),
   ) {}
 
+/** A report export: a text file under its own name, in the given content type. */
+const reportDownload = (contentType: string) =>
+  HttpApiSchema.WithHeaders(
+    Schema.String.pipe(HttpApiSchema.asText({ contentType })),
+    { "content-disposition": Schema.String },
+  );
+
 export class ReportsGroup extends HttpApiGroup.make("reports")
   .add(
     /** Every configured report with its latest run summary and active run state. */
@@ -4351,6 +4358,23 @@ export class ReportsGroup extends HttpApiGroup.make("reports")
     HttpApiEndpoint.post("run", "/:id/run", {
       params: { id: ReportId },
       success: Run,
+      error: ReportNotFound,
+    }),
+    /**
+     * A report entry (the latest by default) as one standalone Groundwork
+     * HTML page, to save as `<id>-<date>.html`.
+     */
+    HttpApiEndpoint.get("exportHtml", "/:id/export/html", {
+      params: { id: ReportId },
+      query: { entry: Schema.optionalKey(Schema.String) },
+      success: reportDownload("text/html; charset=utf-8"),
+      error: ReportNotFound,
+    }),
+    /** A report entry (the latest by default) as Markdown, to save as `<id>-<date>.md`. */
+    HttpApiEndpoint.get("exportMarkdown", "/:id/export/markdown", {
+      params: { id: ReportId },
+      query: { entry: Schema.optionalKey(Schema.String) },
+      success: reportDownload("text/markdown; charset=utf-8"),
       error: ReportNotFound,
     }),
   )
