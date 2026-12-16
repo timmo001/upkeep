@@ -112,6 +112,9 @@ const skillsKey = ["skills"];
 
 const workersKey = ["workers"];
 
+/** Which sessions are working, on any machine: the session lists and task sessions show it. */
+const sessionsKey = ["sessions"];
+
 const themeKey = ["theme"];
 
 const settingsKey = ["settings"];
@@ -758,7 +761,7 @@ export const tasks = Atom.family((all: boolean) =>
 
 /** Resolved OpenCode sessions linked across tasks, for worker titles and live states. */
 export const taskSessions = UpkeepApi.query("tasks", "sessions", {
-  reactivityKeys: tasksKey,
+  reactivityKeys: [...tasksKey, ...sessionsKey],
 });
 
 /** One coordinator task, by its ID, with every link attached to it. */
@@ -877,6 +880,38 @@ const withChatMessages = (
   sessions: current.sessions,
   projects: current.projects,
 });
+
+/**
+ * The chat with its session's state following a `Working` event as it
+ * arrives, so the Session panel never reads a turn's state from before it
+ * started. A turn that ends leaves an outcome, which the server reads as
+ * finished; a blocked session stays blocked until its prompt is answered.
+ */
+const withSessionWorking = (
+  current: Api.Chat,
+  working: boolean,
+  at: number,
+): Api.Chat => {
+  const session = current.session;
+
+  if (session === null || session.archived) return current;
+
+  const state: Api.ChatSessionState = working
+    ? session.state === "blocked"
+      ? "blocked"
+      : "working"
+    : "finished";
+
+  if (session.state === state) return current;
+
+  return {
+    session: { ...session, state, stateSince: at },
+    working: current.working,
+    messages: current.messages,
+    sessions: current.sessions,
+    projects: current.projects,
+  };
+};
 
 /**
  * A preview's chat key: its target, and how many of the latest messages of
@@ -1413,11 +1448,19 @@ const chatLoaded = Atom.family((targetKey: string) =>
                     },
                     Working: ({ working }) => {
                       if (working) {
-                        if (!view.working) {
+                        const now = Date.now();
+
+                        const nextChat =
+                          view.chat === null
+                            ? null
+                            : withSessionWorking(view.chat, true, now);
+
+                        if (!view.working || nextChat !== view.chat) {
                           emit({
                             ...view,
+                            chat: nextChat,
                             working: true,
-                            workingSince: view.workingSince ?? Date.now(),
+                            workingSince: view.workingSince ?? now,
                           });
                         }
 
@@ -1454,7 +1497,10 @@ const chatLoaded = Atom.family((targetKey: string) =>
 
                       emit({
                         ...view,
-                        chat: nextChat,
+                        chat:
+                          nextChat === null
+                            ? null
+                            : withSessionWorking(nextChat, false, now),
                         working: false,
                         workingSince: null,
                         liveParts: [],
@@ -1802,8 +1848,8 @@ const mergeMachineSessions = (
  * When the known machines list is provided, each machine is fetched
  * concurrently through `GET /api/chat/sessions?machine=<name>` and merged
  * incrementally as its response arrives, so a slow or offline machine never
- * holds up Station's sessions. Cached per machine and invalidated by `chat`
- * and `workers` events, never polling.
+ * holds up Station's sessions. Cached per machine and invalidated by `chat`,
+ * `workers` and `sessions` events, never polling.
  */
 export const chatSessions = Atom.family((key: string) => {
   const [archived = "", search = "", machinesCsv = ""] = key.split("\n");
@@ -1997,7 +2043,7 @@ export const chatSessions = Atom.family((key: string) => {
               );
 
               const cancelWorkers = reactivity.registerUnsafe(
-                workersKey,
+                [...workersKey, ...sessionsKey],
                 triggerRefresh,
               );
 
@@ -2496,6 +2542,8 @@ const touched = (change: Domain.StateChange) => {
       return skillsKey;
     case "workers":
       return workersKey;
+    case "sessions":
+      return sessionsKey;
     case "theme":
       return themeKey;
     case "settings":
@@ -2537,6 +2585,7 @@ const everything = [
   ...reportsKey,
   ...skillsKey,
   ...workersKey,
+  ...sessionsKey,
   ...themeKey,
   ...settingsKey,
   ...releasesKey,

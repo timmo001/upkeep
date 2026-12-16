@@ -2728,7 +2728,8 @@ export interface RunSchedules extends Schema.Schema.Type<typeof RunSchedules> {}
 /**
  * A part of the server's state that a change touched: `runs` covers runs and
  * jobs, `log` a run's log, `inbox` the inbox and tracked repositories,
- * `workers` what the workers last said they're set up with, `theme` the
+ * `workers` what the workers last said they're set up with, `sessions` an
+ * OpenCode session starting or stopping work on any machine, `theme` the
  * desktop's Omarchy theme, `settings` the chat display settings, `releases`
  * the Releases page, `timeline` the
  * Activity page, `schedules` the schedules on agents' sessions,
@@ -2750,6 +2751,7 @@ export const Topic = Schema.Literals([
   "reports",
   "skills",
   "workers",
+  "sessions",
   "theme",
   "settings",
   "releases",

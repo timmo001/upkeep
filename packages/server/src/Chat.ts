@@ -3599,6 +3599,13 @@ const make = (machine: string) =>
               if (lifecycleId !== undefined)
                 yield* invalidateSessionCaches(lifecycleId);
 
+              // A session started or stopped working, so every list showing its state reads it again
+              if (
+                lifecycleId !== undefined &&
+                incoming.type !== "session.inbox.delivered"
+              )
+                yield* store.announce({ topic: "sessions" });
+
               const settledId = settledSessionId(incoming);
 
               if (settledId !== undefined) yield* forgetRecent(settledId);
@@ -3634,6 +3641,10 @@ const make = (machine: string) =>
       }),
       idleTimeToLive: Duration.seconds(30),
     });
+
+    // Held for as long as the chat lives, so a session's state changes reach
+    // the dashboard's lists even when no page follows one of its chats
+    yield* RcRef.get(upstream);
 
     const changedFor = (sessions: ReadonlyArray<string>) =>
       sessions.map((session) => ({

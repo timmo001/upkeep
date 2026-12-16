@@ -127,6 +127,8 @@ export type Action =
         readonly part: ReplyPart;
         /** For an event on the chat events stream, the chat it's for. */
         readonly chat?: string;
+        /** For the coordinator starting (true) or stopping work, the event saying so. */
+        readonly coord?: boolean;
       };
     };
 
@@ -145,6 +147,8 @@ export interface SessionTreeNode {
   readonly group?: string;
   readonly chip?: string;
   readonly chipTone?: string;
+  /** The row's chip shows the session working. */
+  readonly chipBusy?: boolean;
   readonly disabled?: boolean;
   readonly menu?: ReadonlyArray<RowMenuItem>;
   readonly children?: ReadonlyArray<SessionTreeNode>;
@@ -172,6 +176,7 @@ const SessionTreeNodeSchema: Schema.Codec<SessionTreeNode> = Schema.Struct({
   group: Schema.optionalKey(Schema.String),
   chip: Schema.optionalKey(Schema.String),
   chipTone: Schema.optionalKey(Schema.String),
+  chipBusy: Schema.optionalKey(Schema.Boolean),
   disabled: Schema.optionalKey(Schema.Boolean),
   menu: Schema.optionalKey(Schema.Array(RowMenuItemSchema)),
   children: Schema.optionalKey(
@@ -508,6 +513,13 @@ export interface Ref {
   /** The session Archive was chosen for in a row's menu, and what was asked. */
   readonly askedArchive: ArchiveAsk | null;
   readonly sentArchive: ArchiveAsk | null;
+  /** Whether the coordinator works, as the server's sessions lists say since its last change. */
+  readonly coordWorking: boolean;
+  /**
+   * What the coordinator's open chat last heard on its events, working or
+   * not, or null when nothing has since its chat was last read.
+   */
+  readonly coordChatWorking: boolean | null;
 }
 
 export interface ArchiveAsk {
@@ -579,7 +591,8 @@ const emptyContext: Api.SessionContext = {
   reason: null,
 };
 
-const coordSummary: Api.ChatSessionSummary = {
+/** The coordinator's session summary, idle or working. */
+const coordSummaryAs = (working: boolean): Api.ChatSessionSummary => ({
   id: "ses_coord",
   machine: "station",
   parentID: null,
@@ -593,9 +606,9 @@ const coordSummary: Api.ChatSessionSummary = {
   projectID: "proj_1",
   project: "upkeep",
   repo: `${issuesLogin}/upkeep`,
-  state: "idle",
+  state: working ? "working" : "idle",
   stateSince: 1000,
-  working: false,
+  working,
   archived: false,
   isCoordinator: true,
   modelName: "Gemini 4 Neon",
@@ -615,7 +628,9 @@ const coordSummary: Api.ChatSessionSummary = {
     pressure: "below-threshold",
     reason: null,
   },
-};
+});
+
+const coordSummary = coordSummaryAs(false);
 
 const workerSummary: Api.ChatSessionSummary = {
   id: "ses_worker",
@@ -1272,9 +1287,13 @@ const answerOneShot = (
   activeSession: "ses_coord" | "ses_worker" | "ses_desktop",
   unpaired: boolean,
   prompt: boolean | null,
+  coordWorking = false,
 ): ReplyPart => {
   const url = new URL(call.path, "http://api.tear.localhost");
   const { pathname, searchParams } = url;
+
+  // The coordinator as the server's sessions lists have it now
+  const coordListed = coordWorking ? coordSummaryAs(true) : coordSummary;
 
   if (pathname === "/api/status/prompts/answer" && call.method === "POST")
     return {
@@ -1449,7 +1468,7 @@ const answerOneShot = (
 
     if (machine === "station")
       return reply.json(200, {
-        sessions: [coordSummary, workerSummary],
+        sessions: [coordListed, workerSummary],
         machines: [
           { machine: "station", online: true, error: null, capped: false },
         ],
@@ -1469,7 +1488,7 @@ const answerOneShot = (
 
     return reply.json(200, {
       sessions: [
-        coordSummary,
+        coordListed,
         desktopSummary,
         workerSummary,
         desktopWorkerSummary,
@@ -3294,7 +3313,7 @@ export type DashboardWorld = World<Ref, Hosts>;
 /** What a suite's `check` sees of the trial: the same, read-only. */
 export type CheckWorld = World<DeepReadonly<Ref>, Hosts>;
 
-const pathOf = (call: OpenCall) =>
+export const pathOf = (call: OpenCall) =>
   new URL(call.path, "http://api.tear.localhost").pathname;
 
 /** The chat session a read is for: "" for the default coordinator. */
@@ -3400,6 +3419,8 @@ const initialRef = (unpaired: boolean, showPrompt: boolean): Ref => ({
   panelMoreOpen: false,
   askedArchive: null,
   sentArchive: null,
+  coordWorking: false,
+  coordChatWorking: null,
 });
 
 /**
@@ -3419,6 +3440,7 @@ const serviceChoices = (w: DashboardWorld): Array<Choice<Action>> => {
             w.state.activeSession,
             w.state.unpaired,
             w.state.showPrompt ? w.state.promptAnswers.length === 0 : null,
+            w.state.coordWorking,
           ),
         ),
         4,
@@ -3537,6 +3559,59 @@ export const inboxRefreshChoices = (
         ),
       ]
     : [];
+};
+
+/**
+ * The coordinator starting or stopping work, as OpenCode says it twice: on
+ * the server's changes, as a `sessions` change after which its sessions
+ * lists say so, and on the coordinator's own chat events while its chat is
+ * open, as `Working`.
+ */
+export const coordTurnChoices = (
+  w: DashboardWorld,
+  snap: Snap,
+): Array<Choice<Action>> => {
+  const changesSse = startedStream(w, "/api/status/changes");
+  const chatSse = startedStream(w, "/api/chat/events", w.state.mainKey);
+  const chatWorking = !(w.state.coordChatWorking ?? false);
+
+  return [
+    ...(changesSse === undefined
+      ? []
+      : [
+          choice<Action>(
+            {
+              api: {
+                call: changesSse.id,
+                part: reply.sseJson({ topic: "sessions" }),
+                coord: !w.state.coordWorking,
+              },
+            },
+            2,
+          ),
+        ]),
+    ...(chatSse !== undefined &&
+    snap.composerVisible &&
+    w.state.activeSession === "ses_coord"
+      ? [
+          choice<Action>(
+            {
+              api: {
+                call: chatSse.id,
+                part: chatFrame(
+                  chatSse,
+                  w.state.mainKey,
+                  Api.ChatWorking.make({ working: chatWorking }),
+                ),
+                chat: w.state.mainKey,
+                coord: chatWorking,
+              },
+            },
+            2,
+          ),
+        ]
+      : []),
+  ];
 };
 
 /** Keeps the model's state in step with every action any suite takes. */
@@ -3855,6 +3930,19 @@ const act = (w: DashboardWorld, action: Action) => {
   const pathname = call === undefined ? "" : pathOf(call);
   const wasStarted = w.state.startedSse.includes(entry.call);
 
+  // The coordinator starting or stopping work: on the server's changes it's
+  // the server's own view, which its sessions lists answer with from then on;
+  // on the coordinator's chat events it's what the open chat heard
+  if (entry.coord !== undefined) {
+    w.state =
+      pathname === "/api/status/changes"
+        ? { ...w.state, coordWorking: entry.coord }
+        : { ...w.state, coordChatWorking: entry.coord };
+    w.services["api"]?.reply(entry.call, entry.part);
+
+    return;
+  }
+
   if (isSsePath(pathname) && !wasStarted) {
     w.state = {
       ...w.state,
@@ -3972,6 +4060,8 @@ const act = (w: DashboardWorld, action: Action) => {
       ...w.state,
       chatGetCount:
         w.state.chatGetCount + (sessionOf(call) === w.state.mainKey ? 1 : 0),
+      // A fresh read of the coordinator's chat says what its state was then
+      ...(session === "ses_coord" && { coordChatWorking: null }),
       openedSessions: w.state.openedSessions.includes(session)
         ? w.state.openedSessions
         : [...w.state.openedSessions, session],

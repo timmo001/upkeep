@@ -14,8 +14,11 @@
  * only its sessions, a long turn's check-in as its session's second line
  * with a warning chip while it looks
  * stuck, switching sessions (whose loading skeletons the shared checks
- * cover), and a message sent in another machine's session going to that
- * machine. Move: "Move to another machine" offering every other machine (one
+ * cover), a message sent in another machine's session going to that
+ * machine, and each row and the Session panel showing a session working
+ * while it is: a row from the sessions list read again on the server's
+ * `sessions` change, the open session's State from its chat's `Working`
+ * events. Move: "Move to another machine" offering every other machine (one
  * that's off waiting for it) and asking for the one picked, a session
  * already moving greyed out with its waiting move and Cancel shown, and "Move
  * all" in the panel's ⋮ beside Collapse all, offered only for machines that
@@ -26,11 +29,14 @@
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
+  coordTurnChoices,
   dashboardTest,
   desktopCheckIn,
   hasNestedChild,
+  isSsePath,
   machineOfSession,
   moveTargets,
+  pathOf,
   resizeChoices,
   sessionRepos,
   sessionsRoom,
@@ -87,14 +93,14 @@ const pickableOf = (value: string) =>
 
 /**
  * A session row's menu, in order: Move only once the machines it can go to
- * are in, and Stop only for the desktop worker, the one running.
+ * are in, and Stop only while its row shows it working.
  */
-const rowMenuExpected = (value: string, moves: boolean) => [
+const rowMenuExpected = (moves: boolean, working: boolean) => [
   "Open",
   "Rename session",
   "Bring to front",
   ...(moves ? ["Move to another machine"] : []),
-  ...(value === "desktop\0ses_desktop_worker" ? ["Stop"] : []),
+  ...(working ? ["Stop"] : []),
   "Archive session",
 ];
 
@@ -110,7 +116,7 @@ const frontendRepo = `repo:${sessionRepos[1]?.repo ?? ""}`;
  * count and All's go on past what the desktop listed, busy with that
  * folder's running worker.
  */
-const repoOptionsExpected = [
+const repoOptionsExpected = (coordWorking: boolean) => [
   {
     value: "",
     label: "All",
@@ -136,7 +142,7 @@ const repoOptionsExpected = [
     description: `${sessionRepos[0]?.repo ?? ""} · Station`,
     keywords: ["upkeep", sessionRepos[0]?.repo ?? ""],
     chip: "2",
-    chipBusy: false,
+    chipBusy: coordWorking,
   },
 ];
 
@@ -331,9 +337,55 @@ export default dashboardTest({
         out.push(choice<Action>({ ui: { kind: "reloadPage" } }));
     }
 
+    // The coordinator starting or stopping work, whatever else shows
+    out.push(...coordTurnChoices(w, snap));
+
     return out;
   },
   check(w, snap) {
+    // The coordinator's row shows it working exactly while the server says
+    // so, read again on each change once the page's reads have settled
+    const settled = w.calls.every((call) => isSsePath(pathOf(call)));
+
+    const coordRow = nodesOf(snap.sessionTree).find(
+      (node) => node.value === "station\0ses_coord",
+    );
+
+    if (
+      settled &&
+      coordRow !== undefined &&
+      !snap.sessionsLoading &&
+      (snap.switcherOpen || snap.sessionsDocked)
+    )
+      expect(
+        coordRow.chipBusy === true,
+        "coordinator-row-shows-it-working",
+      ).toEqual(w.state.coordWorking);
+
+    // The desktop's worker is running throughout
+    const desktopWorker = nodesOf(snap.sessionTree).find(
+      (node) => node.value === "desktop\0ses_desktop_worker",
+    );
+
+    if (desktopWorker !== undefined)
+      expect(
+        desktopWorker.chipBusy === true,
+        "running-worker-row-shows-it-working",
+      ).toEqual(true);
+
+    // The Session panel's State follows the open coordinator's turn as its
+    // chat hears it start and end, not the state its chat was read with
+    const railState = snap.railMetaRows.find((row) => row.label === "State");
+
+    if (
+      w.state.activeSession === "ses_coord" &&
+      w.state.coordChatWorking !== null &&
+      railState !== undefined
+    )
+      expect(railState.text, "session-panel-state-follows-the-turn").toEqual(
+        w.state.coordChatWorking ? "Working" : "Finished",
+      );
+
     // Sessions & subagents docks beside the chat while the window has room
     // for it beside whatever else is docked, unless it was hidden there, and
     // otherwise opens over the chat only when asked, closing on Esc or a pick
@@ -388,13 +440,15 @@ export default dashboardTest({
       expect(snap.repoValue, "repo-choice-held").toEqual(w.state.sessionsRepo);
 
       // Each repository goes by its tracked name, with its slug, its
-      // sessions' machines and how many, once those are in
+      // sessions' machines and how many, once those are in; Upkeep's is busy
+      // while its coordinator works
       if (
+        settled &&
         !snap.sessionsLoading &&
         snap.repoOptions.some((option) => option.label === "Upkeep")
       )
         expect(snap.repoOptions, "repo-options-named").toEqual(
-          repoOptionsExpected,
+          repoOptionsExpected(w.state.coordWorking),
         );
 
       // A Repo shows only its own sessions: Upkeep's are on Station and the
@@ -621,8 +675,8 @@ export default dashboardTest({
         expect({ row, labels }, "row-menu-items-in-order").toEqual({
           row,
           labels: rowMenuExpected(
-            row,
             labels.includes("Move to another machine"),
+            node.chipBusy === true,
           ),
         });
 
