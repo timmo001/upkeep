@@ -102,7 +102,16 @@ const prompt = (
     'End with a fenced block tagged `proposals` holding a JSON array of what the repository should change, each `{ "title": <short>, "why": <what changed in the source and why it matters here>, "how": <how it would be done>, "tradeOffs": <what it costs or locks, if anything>, "source": <the source\'s name> }`. A change that isn\'t worth making now still goes in when it\'s worth recording, saying why in `why`. Use `[]` when nothing should change.',
     "",
     "Don't commit and don't push: the worker does. End with a short summary for someone reading it cold, before the blocks.",
+    "",
+    noAsking,
   ].join("\n");
+
+/**
+ * Why the agent leaves the asking to Upkeep: its session ends with the run,
+ * and a reply to a question of its own wakes nobody who can act on it.
+ */
+export const noAsking =
+  "This session ends with the run, and nobody can answer you in it. So whatever other instructions say, don't write in the Plannotator Inbox, don't ask anything, don't open issues or pull requests, and don't start any work yourself, such as an Upkeep job: what the repository should change goes in the block you end with, and Upkeep asks the person about each proposal, offering to start it in Upkeep or locally.";
 
 /** The settings a source review's agent runs with. */
 const agentSettings = Effect.gen(function* () {

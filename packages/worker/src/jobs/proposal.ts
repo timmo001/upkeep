@@ -22,7 +22,7 @@ import * as Wiki from "../Wiki";
 import * as Worktrees from "../Worktrees";
 import { AgentFailed, createSession, lastWords } from "./agent";
 import { miseTasks, run, usesMise } from "./bump";
-import { pageOf } from "./source-review";
+import { noAsking, pageOf } from "./source-review";
 import { type Options, prepare, push, work } from "./worktree-agent";
 
 /** The settings a proposal's agent runs with, a source review's. */
@@ -297,6 +297,8 @@ const revise = Effect.fnUntraced(function* (id: string, comment: string) {
       describe(proposal),
       "",
       'Rewrite it as they asked, reading the repository and the source again where that helps. Don\'t change any file. End with a fenced block tagged `proposal` holding one JSON object, `{ "title", "why", "how", "tradeOffs" }`.',
+      "",
+      noAsking,
     ].join("\n"),
     setup.minutes,
     prepared.options,
