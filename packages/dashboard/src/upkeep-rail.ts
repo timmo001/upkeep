@@ -396,6 +396,35 @@ class UpkeepInboxThreads extends LitElement {
 
 customElements.define("upkeep-inbox-threads", UpkeepInboxThreads);
 
+/** A permission prompt waiting in Needs you, with the worker it's on. */
+type WaitingPrompt = NonNullable<Domain.NeedsYou["prompt"]>;
+
+/** How far a prompt reaches, as its exposure's chip. */
+const reachChip: Readonly<
+  Record<
+    Domain.PromptReach,
+    { readonly label: string; readonly tone: "success" | "warning" | "danger" }
+  >
+> = {
+  local: { label: "Local", tone: "success" },
+  external: { label: "External", tone: "warning" },
+  public: { label: "Public", tone: "danger" },
+};
+
+/** What a prompt's card shows besides its own fields. */
+const promptView = (prompt: WaitingPrompt) => ({
+  wants: Domain.promptWants(prompt),
+  where:
+    prompt.where === null
+      ? `In ${prompt.directory} on ${prompt.worker}`
+      : `Where: ${prompt.where}, on ${prompt.worker}`,
+  reach: prompt.reach === null ? null : reachChip[prompt.reach],
+  choices: Domain.promptChoices(
+    Domain.promptProject(prompt.directory),
+    prompt.savesAlways,
+  ),
+});
+
 export class UpkeepRail extends LitElement {
   static override styles = [
     shared,
@@ -480,10 +509,27 @@ export class UpkeepRail extends LitElement {
       }
 
       .prompt-reason,
-      .prompt-where {
+      .prompt-where,
+      .prompt-exposure {
         font-size: var(--gw-font-size-xs);
         color: var(--gw-color-text-secondary);
         overflow-wrap: anywhere;
+      }
+
+      .prompt-command {
+        font-family: var(--gw-font-mono);
+        font-size: var(--gw-font-size-xs);
+        overflow-wrap: anywhere;
+      }
+
+      .prompt-exposure {
+        display: flex;
+        align-items: baseline;
+        gap: var(--gw-space-1);
+      }
+
+      .prompt-exposure gw-chip {
+        flex: none;
       }
 
       .prompt-actions {
@@ -737,6 +783,12 @@ export class UpkeepRail extends LitElement {
   readonly #status = new AtomController(this, () => status, always);
 
   readonly #tracker = new ActionTracker(this);
+
+  /** What each waiting prompt's card shows, by `prompt:<worker>:<id>`. */
+  #promptViews = new Map<
+    string,
+    { readonly prompt: WaitingPrompt } & ReturnType<typeof promptView>
+  >();
   readonly #attention = new AtomController(this, () => attention, always);
 
   readonly #shepherd = new AtomController(this, () => shepherdPage, always);
@@ -1593,15 +1645,26 @@ export class UpkeepRail extends LitElement {
         )
       : [];
 
-    if (prompts.length === 0) return nothing;
+    if (prompts.length === 0) {
+      this.#promptViews.clear();
 
-    const cards = prompts.map((prompt) => {
-      const key = `prompt:${prompt.worker}:${prompt.id}`;
+      return nothing;
+    }
 
-      const choices = Domain.promptChoices(
-        Domain.promptProject(prompt.directory),
-      );
+    // What each card shows, kept by prompt so a status read that changes
+    // nothing about a prompt doesn't work it out again
+    const views = new Map(
+      prompts.map((prompt) => {
+        const key = `prompt:${prompt.worker}:${prompt.id}`;
+        const kept = this.#promptViews.get(key);
 
+        return [key, kept ?? { prompt, ...promptView(prompt) }] as const;
+      }),
+    );
+
+    this.#promptViews = views;
+
+    const cards = [...views].map(([key, { prompt, ...view }]) => {
       const answer = (button: "once" | "always" | "reject", done: string) =>
         this.#tracker.track(key, button, saying(done), answerPrompt, {
           worker: prompt.worker,
@@ -1610,42 +1673,66 @@ export class UpkeepRail extends LitElement {
           decision: button,
         });
 
-      return html`<div class="prompt" data-prompt=${prompt.id}>
+      return html`<div
+        class="prompt"
+        data-prompt=${prompt.id}
+        data-reach=${prompt.reach ?? nothing}
+      >
         <div class="prompt-title">
-          ${prompt.title ?? "An agent"} wants
-          ${[prompt.action, ...prompt.resources].join(": ")}
+          ${prompt.title ?? "An agent"} wants ${view.wants}
         </div>
+        ${
+          prompt.command === null
+            ? nothing
+            : html`<code class="prompt-command">${prompt.command}</code>`
+        }
+        <div class="prompt-where">${view.where}</div>
+        ${
+          prompt.exposure === null
+            ? nothing
+            : html`<div class="prompt-exposure">
+                ${
+                  view.reach === null
+                    ? nothing
+                    : html`<gw-chip size="xs" tone=${view.reach.tone}
+                        >${view.reach.label}</gw-chip
+                      >`
+                }
+                <span class="prompt-exposure-text">${prompt.exposure}</span>
+              </div>`
+        }
         ${
           prompt.reason === null
             ? nothing
-            : html`<div class="prompt-reason">${prompt.reason}</div>`
+            : html`<div class="prompt-reason">Why: ${prompt.reason}</div>`
         }
-        <div class="prompt-where">
-          In ${prompt.directory} on ${prompt.worker}
-        </div>
         <div class="prompt-actions">
           <gw-button
             size="xs"
             variant="success"
             ?loading=${this.#tracker.busy(key, "once")}
             @click=${() => answer("once", "Allowed once")}
-            >${choices.once}</gw-button
+            >${view.choices.once}</gw-button
           >
-          <gw-button
-            size="xs"
-            appearance="outlined"
-            variant="neutral"
-            ?loading=${this.#tracker.busy(key, "always")}
-            @click=${() => answer("always", "Always allowed")}
-            >${choices.always}</gw-button
-          >
+          ${
+            view.choices.always === null
+              ? nothing
+              : html`<gw-button
+                  size="xs"
+                  appearance="outlined"
+                  variant="neutral"
+                  ?loading=${this.#tracker.busy(key, "always")}
+                  @click=${() => answer("always", "Always allowed")}
+                  >${view.choices.always}</gw-button
+                >`
+          }
           <gw-button
             size="xs"
             appearance="outlined"
             variant="danger"
             ?loading=${this.#tracker.busy(key, "reject")}
             @click=${() => answer("reject", "Denied")}
-            >${choices.deny}</gw-button
+            >${view.choices.deny}</gw-button
           >
         </div>
         ${this.#tracker.status(key)}

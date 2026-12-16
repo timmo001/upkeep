@@ -2326,9 +2326,23 @@ export const InboxRule = Schema.Struct({
 export interface InboxRule extends Schema.Schema.Type<typeof InboxRule> {}
 
 /**
+ * How far a permission prompt's call reaches: it stays on this machine, it
+ * reaches somewhere else (a remote, a service, a private repository), or it
+ * lands where anyone can see it.
+ */
+export const PromptReach = Schema.Literals(["local", "external", "public"]);
+
+export type PromptReach = typeof PromptReach.Type;
+
+/** A prompt field older workers don't send, read as none. */
+const promptDetail = Schema.NullOr(Schema.String).pipe(
+  Schema.withDecodingDefaultKey(Effect.succeed(null)),
+);
+
+/**
  * A permission prompt an OpenCode agent on a worker's machine has waited on
- * for a while: the request, its session, what the agent wants to do and a
- * short reason for it.
+ * for a while: the request, its session, what the agent wants to do, where
+ * and how far it reaches, and a short reason for it.
  */
 export const PermissionPrompt = Schema.Struct({
   id: Schema.String,
@@ -2339,14 +2353,54 @@ export const PermissionPrompt = Schema.Struct({
   action: Schema.String,
   resources: Schema.Array(Schema.String),
   /** Why the agent asks, from the request or its latest messages, or none. */
-  reason: Schema.NullOr(Schema.String).pipe(
+  reason: promptDetail,
+  /** What the call runs, such as its command line, or none. */
+  command: promptDetail,
+  /**
+   * Where it acts or lands: a path, repository, URL or bucket key, saying so
+   * when a path is outside the session's folder. None when it can't be told.
+   */
+  where: promptDetail,
+  /** What reaches beyond this machine, in a line, or none when it can't be told. */
+  exposure: promptDetail,
+  /** How far it reaches, for the exposure's badge, or none when it can't be told. */
+  reach: Schema.NullOr(PromptReach).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+  /** Whether Always is saved; a tool that asks every time saves nothing. */
+  savesAlways: Schema.Boolean.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(true)),
   ),
 });
 
 export interface PermissionPrompt extends Schema.Schema.Type<
   typeof PermissionPrompt
 > {}
+
+/** A prompt's words for its parts, as `a b`, so one that repeats another is found. */
+const promptWords = (text: string) =>
+  text
+    .toLowerCase()
+    .split(/[\s._:]+/)
+    .filter((word) => word !== "");
+
+/**
+ * What a prompt asks for, in a line: its action, with only the resources that
+ * add to it, so `gh.write repo_clone a/b` isn't followed by `gh_repo_clone a/b`.
+ */
+export const promptWants = (
+  prompt: Pick<PermissionPrompt, "action" | "resources">,
+) => {
+  const said = new Set(promptWords(prompt.action));
+
+  const more = prompt.resources.filter(
+    (resource) => !promptWords(resource).every((word) => said.has(word)),
+  );
+
+  return more.length === 0
+    ? prompt.action
+    : `${prompt.action}: ${more.join(", ")}`;
+};
 
 /** How a permission prompt is answered, as OpenCode's reply takes it. */
 export const PromptDecision = Schema.Literals(["once", "always", "reject"]);
@@ -2364,10 +2418,13 @@ export const promptProject = (directory: string) => {
   return (at >= 0 ? parts[at + 1] : parts.at(-1)) ?? directory;
 };
 
-/** The choices a permission prompt offers; Always is saved for one project, so it says which. */
-export const promptChoices = (project: string) => ({
+/**
+ * The choices a permission prompt offers; Always is saved for one project, so
+ * it says which, and isn't offered for a tool that asks every time.
+ */
+export const promptChoices = (project: string, savesAlways = true) => ({
   once: "Allow once",
-  always: `Always, in ${project}`,
+  always: savesAlways ? `Always, in ${project}` : null,
   deny: "Deny",
   note: "Deny with a note",
 });

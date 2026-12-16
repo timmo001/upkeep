@@ -2480,8 +2480,9 @@ export const promptKey = (worker: string, id: string) =>
   `${promptPrefix(worker)}${id}`;
 
 /**
- * A prompt's entry, saying which agent waits and what it wants to do, with
- * its session and the prompt itself so the dashboard can answer it.
+ * A prompt's entry, saying which agent waits, what it wants to do, where and
+ * how far it reaches and why, with its session and the prompt itself so the
+ * dashboard can answer it.
  */
 const promptEntry = (worker: string, prompt: Domain.PermissionPrompt) => {
   const title = prompt.title ?? "An agent";
@@ -2494,10 +2495,23 @@ const promptEntry = (worker: string, prompt: Domain.PermissionPrompt) => {
     prompt,
   };
 
+  const detail = [
+    `Wants ${Domain.promptWants(prompt)}`,
+    ...(prompt.command === null ? [] : [`runs ${prompt.command}`]),
+    prompt.where === null
+      ? `in ${prompt.directory} on ${worker}`
+      : `at ${prompt.where}, on ${worker}`,
+  ].join(", ");
+
   return {
     key: promptKey(worker, prompt.id),
     title: `${title} is waiting on permission`,
-    detail: `Wants ${prompt.resources.length === 0 ? prompt.action : `${prompt.action}: ${prompt.resources.join(", ")}`}, in ${prompt.directory} on ${worker}${prompt.reason === null ? "" : `. ${prompt.reason}`}`,
+    detail: [
+      detail,
+      ...[prompt.exposure, prompt.reason].flatMap((line) =>
+        line === null ? [] : [line],
+      ),
+    ].join(". "),
     url: null,
     session,
   };

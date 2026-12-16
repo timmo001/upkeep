@@ -24,6 +24,7 @@ import {
   Schema,
 } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { CallFields } from "../PromptDetail";
 import { isMarked } from "./Headless";
 import { type PaneWorker, WorkerFailed, type WorkerState } from "./Panes";
 import { SessionOutcome } from "./Shapes";
@@ -96,6 +97,10 @@ const PermissionRequest = Schema.Struct({
   action: Schema.String,
   resources: Schema.Array(Schema.String),
   message: Schema.optionalKey(Schema.String),
+  /** What the tool says about the call, such as its command line, path or destination. */
+  metadata: Schema.optionalKey(CallFields),
+  /** The rules an Always saves; none or empty when the tool asks every time. */
+  save: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The tool call that asked, as OpenCode records it. */
   source: Schema.optionalKey(
     Schema.Struct({ messageID: Schema.String, id: Schema.String }),

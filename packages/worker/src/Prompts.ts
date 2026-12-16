@@ -12,8 +12,11 @@
  * Once none of a session's prompts waits, its thread is archived. It
  * sends the whole set each time it changes, so a prompt answered or lost to a
  * restart clears, and a machine without OpenCode sends none. The watcher
- * reads the same prompts to mark a worker blocked.
+ * reads the same prompts to mark a worker blocked. What each prompt says
+ * about its call (why, what it runs, where and how far it reaches) is read
+ * once per prompt by `PromptDetail`.
  */
+import { Api } from "@timmo001/effect-gh";
 import { Client, Domain } from "@upkeep/api";
 import { Clock, Effect, Option, Ref, Schedule, Schema } from "effect";
 import {
@@ -24,6 +27,7 @@ import {
 import { run } from "./Command";
 import { reason as reasonOfCause } from "./Failure";
 import * as InboxTell from "./InboxTell";
+import * as Detail from "./PromptDetail";
 import * as Settings from "./settings";
 import * as Watch from "./workers/Watch";
 import { WorkerFailed } from "./workers/Panes";
@@ -31,8 +35,8 @@ import { WorkerFailed } from "./workers/Panes";
 /** How long a prompt waits before it counts as needing you. */
 export const patience = 60_000;
 
-/** The longest reason shown. */
-const reasonLimit = 240;
+/** How long GitHub or git may take to say what a prompt reaches before it's shown without. */
+const lookupLimit = "3 seconds";
 
 /** How a prompt is answered, and what a denial tells the agent. */
 export interface Reply {
@@ -76,121 +80,36 @@ export const replyOf = (answer: typeof Answer.Type): Option.Option<Reply> => {
   return note === "" ? Option.none() : Option.some(denied);
 };
 
-const clip = (text: string, limit: number) => {
-  const flat = text.replace(/\s+/g, " ").trim();
-
-  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
-};
-
-const ToolPart = Schema.Struct({
-  type: Schema.String,
-  id: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  text: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  name: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  state: Schema.optionalKey(
-    Schema.NullOr(Schema.Struct({ input: Schema.optionalKey(Schema.Unknown) })),
-  ),
-});
-
-/** The assistant message a request's tool call is in. */
-export const AskingMessage = Schema.Struct({
-  data: Schema.Struct({
-    content: Schema.optionalKey(Schema.Array(ToolPart)),
-  }),
-});
-
-/**
- * Why an agent asks, in a line and without a model: the request's own
- * message when a plugin or policy set one, else the tool call's description
- * from its input, else what the agent last said before making the call.
- */
-export const reasonOf = (
-  request: Pick<
-    Watch.PermissionRequest,
-    "message" | "source" | "action" | "resources"
-  >,
-  parts: ReadonlyArray<typeof ToolPart.Type>,
-): string => {
-  const given = request.message?.trim() ?? "";
-
-  if (given !== "") return clip(given, reasonLimit);
-
-  const at = parts.findIndex(
-    (part) => part.type === "tool" && part.id === request.source?.id,
-  );
-
-  const input = Schema.decodeUnknownOption(CallInput)(parts[at]?.state?.input);
-  const call = Option.getOrUndefined(input);
-
-  if (at >= 0 && (call?.description ?? "").trim() !== "")
-    return clip(call?.description ?? "", reasonLimit);
-
-  const said = parts
-    .slice(0, Math.max(at, 0))
-    .findLast(
-      (part) => part.type === "text" && (part.text ?? "").trim() !== "",
-    );
-
-  if (said !== undefined) return clip(said.text ?? "", reasonLimit);
-
-  const target = call?.command ?? call?.path ?? call?.filePath ?? call?.url;
-  const tool = parts[at]?.name;
-
-  if (tool === undefined || tool === null || target === undefined)
-    return clip(
-      `Needs ${request.action} on ${request.resources.join(", ")}`,
-      reasonLimit,
-    );
-
-  return clip(
-    call?.command === undefined
-      ? `${toolVerbs.get(tool) ?? `Using ${tool} on`} ${target}`
-      : `Running ${call.command}`,
-    reasonLimit,
-  );
-};
-
-const CallInput = Schema.Struct({
-  description: Schema.optionalKey(Schema.String),
-  command: Schema.optionalKey(Schema.String),
-  path: Schema.optionalKey(Schema.String),
-  filePath: Schema.optionalKey(Schema.String),
-  url: Schema.optionalKey(Schema.String),
-});
-
-const toolVerbs = new Map([
-  ["read", "Reading"],
-  ["write", "Writing"],
-  ["edit", "Editing"],
-  ["glob", "Searching for files in"],
-  ["grep", "Searching in"],
-  ["webfetch", "Fetching"],
-]);
-
-/** What the Inbox question says: what's wanted, where, why and the choices. */
+/** What the Inbox question says: what's wanted, what it runs, where, how far it reaches, why and the choices. */
 export const questionBody = (
   prompt: Domain.PermissionPrompt,
   task: string | null,
 ) => {
-  const choices = choicesFor(projectOf(prompt.directory));
-  const wants = [prompt.action, ...prompt.resources].join(": ");
+  const project = projectOf(prompt.directory);
+  const choices = choicesFor(project, prompt.savesAlways);
 
   return [
     `### ${prompt.title ?? "An agent"} is waiting on permission`,
     "",
     ":::question",
-    `Allow ${wants}?`,
+    `Allow ${Domain.promptWants(prompt)}?`,
     "",
     [
       `Session: ${prompt.title ?? prompt.session} (${prompt.session})`,
       ...(task === null ? [] : [`Task: ${task}`]),
-      `In: ${prompt.directory}`,
+      ...(prompt.command === null ? [] : [`Runs: ${prompt.command}`]),
+      prompt.where === null
+        ? `In: ${prompt.directory}`
+        : `Where: ${prompt.where}`,
+      ...(prompt.exposure === null ? [] : [`Exposure: ${prompt.exposure}`]),
       ...(prompt.reason === null ? [] : [`Why: ${prompt.reason}`]),
-      `Always is saved for the ${projectOf(prompt.directory)} project, not everywhere.`,
+      prompt.savesAlways
+        ? `Always is saved for the ${project} project, not everywhere.`
+        : "Always isn't offered: this tool asks every time.",
     ].join("\n"),
     "",
     `- [ ] ${choices.once}`,
-    `- [ ] ${choices.always}`,
+    ...(choices.always === null ? [] : [`- [ ] ${choices.always}`]),
     `- [ ] ${choices.deny}`,
     `- [ ] ${choices.note}`,
     "Stopped: the agent waits on this",
@@ -508,7 +427,7 @@ const realPorts = (service: Service) => {
         : send({
             project_path: asked.project,
             reply_to: asked.message,
-            body: `Answered elsewhere: ${prompt.title ?? prompt.session} no longer waits on ${prompt.action}. Nothing to do.`,
+            body: `Answered elsewhere: ${prompt.title ?? prompt.session} no longer waits on ${Domain.promptWants(prompt)}. Nothing to do.`,
             idempotency_key: `upkeep-permission-gone-${prompt.id}`,
             supersedes: [`${asked.message}/${asked.key}`],
           }).pipe(Effect.asVoid),
@@ -569,20 +488,128 @@ export const answerHere = Effect.fnUntraced(function* (input: {
   );
 });
 
+/** What GitHub says about a repository. */
+const RepoInfo = Schema.Struct({
+  private: Schema.Boolean,
+  size: Schema.Finite,
+});
+
+/** Whether a repository is public and how big, or none when GitHub can't say in time. */
+const repoFacts = (repo: string) =>
+  Api.json({ endpoint: `repos/${repo}`, method: "GET" }, RepoInfo).pipe(
+    Effect.timeoutOption(lookupLimit),
+    Effect.orElseSucceed(() => Option.none<Detail.RepoFacts>()),
+  );
+
+/** The GitHub repository a checkout's remote points at, or none. */
+const remoteRepo = (cwd: string, remote: string) =>
+  run("git", ["-C", cwd, "remote", "get-url", remote], {
+    cwd,
+    trusted: "",
+  }).pipe(
+    Effect.map((url) => Option.fromNullishOr(Detail.repoIn(url.trim()))),
+    Effect.timeoutOption(lookupLimit),
+    Effect.map(Option.flatten),
+    Effect.orElseSucceed(() => Option.none<string>()),
+  );
+
+/** Everything a prompt says about its call besides the request itself. */
+type Said = Pick<
+  Domain.PermissionPrompt,
+  "reason" | "command" | "where" | "exposure" | "reach" | "savesAlways"
+>;
+
 /**
- * The prompts that have waited past `patience`, with the reason for each,
- * given when each was first seen, which is kept to the ones still waiting.
- * Also every pending id. None when OpenCode isn't running here.
+ * What a request says about its call: why, from its message and the turn
+ * before it, and what it runs, where and how far it reaches, asking GitHub
+ * about the repositories it reaches.
+ */
+const describe = Effect.fnUntraced(function* (
+  client: HttpClient.HttpClient,
+  request: Watch.PermissionRequest & { readonly directory: string },
+) {
+  const { source } = request;
+
+  const parts =
+    source === undefined
+      ? []
+      : yield* client
+          .get(`/api/session/${request.sessionID}/message/${source.messageID}`)
+          .pipe(
+            Effect.flatMap(
+              HttpClientResponse.schemaBodyJson(Detail.AskingMessage),
+            ),
+            Effect.map(({ data }) => data.content ?? []),
+            Effect.orElseSucceed(() => []),
+          );
+
+  const earlier =
+    source === undefined
+      ? []
+      : yield* client
+          .get(`/api/session/${request.sessionID}/message`, {
+            urlParams: { limit: "8" },
+          })
+          .pipe(
+            Effect.flatMap(
+              HttpClientResponse.schemaBodyJson(Detail.RecentMessages),
+            ),
+            Effect.map(({ data }) => Detail.turnBefore(data, source.messageID)),
+            Effect.orElseSucceed(() => []),
+          );
+
+  const target = Detail.targetOf(request, parts);
+
+  const remotes = new Map(
+    yield* Effect.forEach(Detail.pushesOf(target), ({ cwd, remote }) =>
+      remoteRepo(cwd, remote).pipe(
+        Effect.map((repo) =>
+          Option.match(repo, {
+            onNone: () => [],
+            onSome: (found) => [[`${cwd}\n${remote}`, found] as const],
+          }),
+        ),
+      ),
+    ).pipe(Effect.map((found) => found.flat())),
+  );
+
+  const facts = new Map(
+    yield* Effect.forEach(
+      Detail.reposOfTarget(target, remotes),
+      (repo) =>
+        repoFacts(repo).pipe(
+          Effect.map((known) =>
+            Option.match(known, {
+              onNone: () => [],
+              onSome: (found) => [[repo, found] as const],
+            }),
+          ),
+        ),
+      { concurrency: 2 },
+    ).pipe(Effect.map((found) => found.flat())),
+  );
+
+  return {
+    reason: Detail.reasonOf(request, parts, earlier),
+    ...Detail.detailOf(request, target, facts, remotes),
+  } satisfies Said;
+});
+
+/**
+ * The prompts that have waited past `patience`, with what each says about
+ * its call, read when each was first seen and kept to the ones still
+ * waiting, so GitHub is asked about each once. Also every pending id. None
+ * when OpenCode isn't running here.
  */
 const waiting = Effect.fnUntraced(function* (
   seen: Ref.Ref<ReadonlyMap<string, number>>,
-  reasons: Ref.Ref<ReadonlyMap<string, string | null>>,
+  said: Ref.Ref<ReadonlyMap<string, Said>>,
 ) {
   const service = yield* Watch.openCodeService;
 
   if (Option.isNone(service)) {
     yield* Ref.set(seen, new Map());
-    yield* Ref.set(reasons, new Map());
+    yield* Ref.set(said, new Map());
 
     return { prompts: [], live: new Set<string>() };
   }
@@ -600,7 +627,7 @@ const waiting = Effect.fnUntraced(function* (
   );
 
   const known = yield* Ref.updateAndGet(
-    reasons,
+    said,
     (before) =>
       new Map([...before].filter(([id]) => requests.some((r) => r.id === id))),
   );
@@ -609,7 +636,7 @@ const waiting = Effect.fnUntraced(function* (
     requests.filter(
       (request) => now - (firstSeen.get(request.id) ?? now) >= patience,
     ),
-    (request): Effect.Effect<Domain.PermissionPrompt> =>
+    (request) =>
       Effect.gen(function* () {
         const title = yield* client
           .get(`/api/session/${request.sessionID}`)
@@ -627,26 +654,11 @@ const waiting = Effect.fnUntraced(function* (
             Effect.orElseSucceed(() => null),
           );
 
-        const reason = known.has(request.id)
-          ? (known.get(request.id) ?? null)
-          : yield* (
-              request.source === undefined
-                ? Effect.succeed([])
-                : client
-                    .get(
-                      `/api/session/${request.sessionID}/message/${request.source.messageID}`,
-                    )
-                    .pipe(
-                      Effect.flatMap(
-                        HttpClientResponse.schemaBodyJson(AskingMessage),
-                      ),
-                      Effect.map(({ data }) => data.content ?? []),
-                      Effect.orElseSucceed(() => []),
-                    )
-            ).pipe(Effect.map((parts) => reasonOf(request, parts)));
+        const detail =
+          known.get(request.id) ?? (yield* describe(client, request));
 
-        yield* Ref.update(reasons, (before) =>
-          new Map(before).set(request.id, reason),
+        yield* Ref.update(said, (before) =>
+          new Map(before).set(request.id, detail),
         );
 
         return {
@@ -656,8 +668,8 @@ const waiting = Effect.fnUntraced(function* (
           directory: request.directory,
           action: request.action,
           resources: request.resources,
-          reason,
-        };
+          ...detail,
+        } satisfies Domain.PermissionPrompt;
       }),
     { concurrency: 4 },
   );
@@ -669,10 +681,7 @@ const waiting = Effect.fnUntraced(function* (
 export const follow = Effect.gen(function* () {
   const client = yield* Client;
   const seen = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
-
-  const reasons = yield* Ref.make<ReadonlyMap<string, string | null>>(
-    new Map(),
-  );
+  const said = yield* Ref.make<ReadonlyMap<string, Said>>(new Map());
 
   // The prompts the server last took, so an unchanged set isn't sent again
   const sent = yield* Ref.make(Option.none<string>());
@@ -692,7 +701,7 @@ export const follow = Effect.gen(function* () {
   });
 
   const check = Effect.gen(function* () {
-    const { prompts, live } = yield* waiting(seen, reasons);
+    const { prompts, live } = yield* waiting(seen, said);
 
     yield* inbox(prompts, live);
 

@@ -261,7 +261,17 @@ const SnapSchema = Schema.Struct({
     Schema.Struct({ label: Schema.String, text: Schema.String }),
   ),
   prompts: Schema.Array(
-    Schema.Struct({ id: Schema.String, buttons: Schema.Array(Schema.String) }),
+    Schema.Struct({
+      id: Schema.String,
+      buttons: Schema.Array(Schema.String),
+      title: Schema.String,
+      command: Schema.NullOr(Schema.String),
+      where: Schema.String,
+      exposure: Schema.NullOr(Schema.String),
+      reach: Schema.NullOr(Schema.String),
+      chip: Schema.NullOr(Schema.String),
+      reason: Schema.NullOr(Schema.String),
+    }),
   ),
   headerTitle: Schema.String,
   railSessionTitle: Schema.NullOr(Schema.String),
@@ -1332,6 +1342,22 @@ const reportDetailFixture = {
 export const isSsePath = (pathname: string): boolean =>
   pathname === "/api/chat/events" || pathname === "/api/status/changes";
 
+/**
+ * The permission prompt an agent waits on in Needs you: a clone outside its
+ * folder, with what it runs, where it lands, how far it reaches and why.
+ */
+export const waitingPrompt = {
+  action: "gh.write repo_clone octo/demo",
+  resources: ["gh_repo_clone octo/demo"],
+  reason: "Let me clone it to look closely.",
+  command: "gh repo clone octo/demo /tmp/demo",
+  where: "/tmp/demo (outside /repo/worktree)",
+  exposure:
+    "Local only: clones public GitHub repo octo/demo (1.2 MB) to disk; nothing pushed or published",
+  reach: "local",
+  savesAlways: true,
+} as const;
+
 const answerOneShot = (
   call: OpenCall,
   activeSession: "ses_coord" | "ses_worker" | "ses_desktop",
@@ -1382,9 +1408,7 @@ const answerOneShot = (
                       session: "ses_worker",
                       title: "Fix auth",
                       directory: "/repo/worktree",
-                      action: "bash",
-                      resources: ["git push origin main"],
-                      reason: "Pushing the fix",
+                      ...waitingPrompt,
                     },
                   },
                 ]
@@ -2809,6 +2833,14 @@ export const ui = browser<void, UiAction, Snap>({
               text: deepText(row).replaceAll(/\s+/g, " ").trim(),
             }));
 
+      const promptText = (card: Element, selector: string) => {
+        const found = deepQuery(selector, card);
+
+        return found === null
+          ? null
+          : deepText(found).replaceAll(/\s+/g, " ").trim();
+      };
+
       const prompts = deepQueryAll(
         document,
         "section[aria-label='Needs you'] .prompt",
@@ -2817,6 +2849,13 @@ export const ui = browser<void, UiAction, Snap>({
         buttons: deepQueryAll(card, "gw-button").map((button) =>
           deepText(button).replaceAll(/\s+/g, " ").trim(),
         ),
+        title: promptText(card, ".prompt-title") ?? "",
+        command: promptText(card, ".prompt-command"),
+        where: promptText(card, ".prompt-where") ?? "",
+        exposure: promptText(card, ".prompt-exposure-text"),
+        reach: card.getAttribute("data-reach"),
+        chip: promptText(card, ".prompt-exposure gw-chip"),
+        reason: promptText(card, ".prompt-reason"),
       }));
 
       const railSessionHost = deepQuery("upkeep-session-summary");

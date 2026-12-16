@@ -17,7 +17,7 @@ import {
 } from "@anomaly/tear/mbt";
 import type { Domain } from "@upkeep/api";
 import { Effect, Option } from "effect";
-import { lifecycle, type Asked, type Reply } from "./Prompts";
+import { lifecycle, questionBody, type Asked, type Reply } from "./Prompts";
 
 type Id = "p1" | "p2" | "p3";
 
@@ -63,14 +63,23 @@ const ids: ReadonlyArray<Id> = ["p1", "p2", "p3"];
 // p1 and p2 share a session, so they share an Inbox thread; p3 has its own
 const sessionOf = (id: string) => (id === "p3" ? "ses_b" : "ses_a");
 
+// p2's tool asks every time, so its question never offers Always
 const promptOf = (id: Id): Domain.PermissionPrompt => ({
   id,
   session: sessionOf(id),
   title: null,
   directory: "/work/a",
-  action: "bash",
-  resources: ["git push"],
+  action: id === "p2" ? "gh.write repo_clone octo/demo" : "shell",
+  resources: id === "p2" ? ["gh_repo_clone octo/demo"] : ["git push"],
   reason: null,
+  command: id === "p2" ? "gh repo clone octo/demo /tmp/demo" : null,
+  where: id === "p2" ? "/tmp/demo (outside /work/a)" : null,
+  exposure:
+    id === "p2"
+      ? "Local only: clones GitHub repo octo/demo to disk; nothing pushed or published"
+      : null,
+  reach: id === "p2" ? "local" : null,
+  savesAlways: id !== "p2",
 });
 
 const open = async (): Promise<App> => {
@@ -94,6 +103,24 @@ const open = async (): Promise<App> => {
         Effect.sync((): Asked => {
           if (!pending.has(prompt.id))
             violations.push(`asked about ${prompt.id} after it was gone`);
+
+          // The question offers Always only when the tool saves it, and
+          // never asks about the same thing twice in its headline
+          const body = questionBody(prompt, null);
+
+          if (body.includes("- [ ] Always") !== prompt.savesAlways)
+            violations.push(`${prompt.id}'s question misstates Always`);
+
+          const headline =
+            body.split("\n").find((line) => line.startsWith("Allow ")) ?? "";
+
+          const targets = headline
+            .split(/\s+/)
+            .filter((word) => word.includes("/"))
+            .map((word) => word.replace(/[?:,]+$/, ""));
+
+          if (new Set(targets).size !== targets.length)
+            violations.push(`${prompt.id}'s headline repeats its target`);
 
           count(prompt.id).asks += 1;
           // Asking again in an archived thread brings it back

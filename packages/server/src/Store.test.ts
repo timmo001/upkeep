@@ -2824,6 +2824,11 @@ test("a permission prompt needs you once, until it's answered", () =>
         action: "bash",
         resources: ["rm -rf dist"],
         reason: null,
+        command: null,
+        where: null,
+        exposure: null,
+        reach: null,
+        savesAlways: true,
       });
 
       const titles = Effect.map(store.needsYou(), (entries) =>
@@ -2861,6 +2866,38 @@ test("a permission prompt needs you once, until it's answered", () =>
       expect(yield* titles).toEqual([
         "Fix the build is waiting on permission: Wants bash: rm -rf dist, in /work/a on laptop",
       ]);
+    }),
+  ));
+
+test("a permission prompt's entry says what it runs, where, how far it reaches and why, without repeating its action", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      yield* store.putPrompts("desk", [
+        {
+          id: "per_9",
+          session: "ses_9",
+          title: "Coordinator: General",
+          directory: "/home/user",
+          action: "gh.write repo_clone octo/demo",
+          resources: ["gh_repo_clone octo/demo"],
+          reason: "Let me clone it to look closely.",
+          command: "gh repo clone octo/demo /tmp/demo",
+          where: "/tmp/demo (outside /home/user)",
+          exposure:
+            "Local only: clones public GitHub repo octo/demo (1.2 MB) to disk; nothing pushed or published",
+          reach: "local",
+          savesAlways: true,
+        },
+      ]);
+
+      const [entry] = yield* store.needsYou();
+
+      expect(entry?.detail).toBe(
+        "Wants gh.write repo_clone octo/demo, runs gh repo clone octo/demo /tmp/demo, at /tmp/demo (outside /home/user), on desk. Local only: clones public GitHub repo octo/demo (1.2 MB) to disk; nothing pushed or published. Let me clone it to look closely.",
+      );
+      expect(entry?.session?.prompt?.reach).toBe("local");
     }),
   ));
 

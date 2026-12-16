@@ -24,8 +24,10 @@
  * - A task card's summary showing whole while the card is hovered or holds
  *   the focus, clamped to two lines again once left and while the pointer
  *   only passes over it, with a summary that fits never changing height.
- * - A permission prompt in Needs you offering Allow once, Always (in its
- *   project) and Deny, sending the chosen decision and leaving once answered.
+ * - A permission prompt in Needs you showing what it wants once, the command
+ *   it runs, where it lands, how far it reaches with a chip for it and why,
+ *   offering Allow once, Always (in its project) and Deny, sending the chosen
+ *   decision and leaving once answered.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
@@ -39,6 +41,7 @@ import {
   isSsePath,
   resizeChoices,
   statusRowLabels,
+  waitingPrompt,
   type Action,
 } from "./system-harness.ts";
 
@@ -130,20 +133,29 @@ export default dashboardTest({
     return out;
   },
   check(w, snap) {
-    // A permission prompt an agent waits on shows in Needs you with Allow
-    // once, Always (saying which project it's saved for) and Deny, and is
-    // gone once an answer has been sent and the status read again
+    // A permission prompt an agent waits on shows in Needs you with what it
+    // wants once (not its action read back), the command it runs, where it
+    // lands, how far it reaches with a chip for it, why, and Allow once,
+    // Always (saying which project it's saved for) and Deny; it's gone once
+    // an answer has been sent and the status read again
     const settledNow = !w.calls.some(
       (call) =>
         !isSsePath(new URL(call.path, "http://api.tear.localhost").pathname),
     );
 
     if (snap.prompts.length > 0)
-      expect(snap.prompts, "needs-you-prompt-offers-allow-always-deny").toEqual(
+      expect(snap.prompts, "needs-you-prompt-shows-detail-and-choices").toEqual(
         [
           {
             id: "per_1",
             buttons: ["Allow once", "Always, in worktree", "Deny"],
+            title: "Fix auth wants gh.write repo_clone octo/demo",
+            command: waitingPrompt.command,
+            where: `Where: ${waitingPrompt.where}, on station`,
+            exposure: waitingPrompt.exposure,
+            reach: "local",
+            chip: "Local",
+            reason: `Why: ${waitingPrompt.reason}`,
           },
         ],
       );

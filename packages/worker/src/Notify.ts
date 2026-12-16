@@ -217,33 +217,41 @@ export const fillAsk = (
         ],
   );
 
-/** What a permission prompt's notification says, and where its buttons are answered. */
+/**
+ * What a permission prompt's notification says, and where its buttons are
+ * answered: the agent and what it wants in the title, then what it runs,
+ * where, how far it reaches and why, a line each.
+ */
 export const promptQuestion = (
   prompt: NonNullable<Domain.NeedsYou["prompt"]>,
-) => {
-  const wants = [prompt.action, ...prompt.resources].join(": ");
+) => ({
+  key: `permission:${prompt.worker}:${prompt.id}`,
+  title: `${prompt.title ?? "An agent"} wants ${Domain.promptWants(prompt)}`,
+  body: [
+    ...(prompt.command === null ? [] : [`Runs: ${prompt.command}`]),
+    prompt.where === null
+      ? `In ${prompt.directory} on ${prompt.worker}`
+      : `Where: ${prompt.where}, on ${prompt.worker}`,
+    ...(prompt.exposure === null ? [] : [prompt.exposure]),
+    ...(prompt.reason === null ? [] : [`Why: ${prompt.reason}`]),
+  ].join("\n"),
+  path: "",
+});
 
-  return {
-    key: `permission:${prompt.worker}:${prompt.id}`,
-    title: `${prompt.title ?? "An agent"} is waiting on permission`,
-    body: [
-      `Wants ${wants}`,
-      ...(prompt.reason === null ? [] : [prompt.reason]),
-      `In ${prompt.directory} on ${prompt.worker}`,
-    ].join("\n"),
-    path: "",
-  };
-};
-
-/** The buttons for a permission prompt; Always is saved for its project only. */
+/** The buttons for a permission prompt; Always is saved for its project only, and left out when nothing is saved. */
 export const promptActions = (
   prompt: NonNullable<Domain.NeedsYou["prompt"]>,
 ): ReadonlyArray<Action> => {
-  const choices = Prompts.choicesFor(Prompts.projectOf(prompt.directory));
+  const choices = Prompts.choicesFor(
+    Prompts.projectOf(prompt.directory),
+    prompt.savesAlways,
+  );
 
   return [
     { key: "once", label: choices.once },
-    { key: "always", label: choices.always },
+    ...(choices.always === null
+      ? []
+      : [{ key: "always", label: choices.always }]),
     { key: "reject", label: choices.deny },
   ];
 };
