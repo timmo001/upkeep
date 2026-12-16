@@ -8,7 +8,8 @@
  * or gone wakes the task's coordinator whatever it was doing before, that a
  * working task with no live worker and an idle coordinator is flagged once it
  * has stayed so for `idlePatienceMillis`, once per stranding, and never while
- * a worker is live or the coordinator works.
+ * a worker is live, a child or subagent session under one is busy, even once
+ * the worker itself is archived, or the coordinator works.
  */
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import type { Domain } from "@upkeep/api";
@@ -47,14 +48,26 @@ const task: Domain.Task = {
       machine: null,
       at: 2 + index,
     })),
+    // A session the task took on: OpenCode lists it, but it isn't a worker
+    { kind: "session", ref: "ses_taken", machine: null, at: 4 },
   ],
   createdAt: 1,
   updatedAt: 1,
   endedAt: null,
 };
 
+/** A subagent session under worker a, and a child session under that. */
+const subs = [
+  { id: "ses_sub_a", parent: "ses_worker_a" },
+  { id: "ses_sub_a_child", parent: "ses_sub_a" },
+] as const;
+
+type SubId = (typeof subs)[number]["id"];
+
 type Op =
   | { op: "setWorker"; worker: WorkerId; state: WorkerShown }
+  | { op: "setSub"; sub: SubId; busy: boolean }
+  | { op: "setTaken"; open: boolean }
   | { op: "setCoord"; working: boolean }
   | { op: "advance"; ms: number }
   | { op: "pass" };
@@ -65,6 +78,8 @@ interface App {
   now: number;
   workers: Map<WorkerId, WorkerShown>;
   coordWorking: boolean;
+  busySubs: Set<SubId>;
+  takenOpen: boolean;
   /** What each pass saw and sent, newest last. */
   passes: Array<PassSeen>;
 }
@@ -75,6 +90,8 @@ interface PassSeen {
   readonly before: Readonly<Record<WorkerId, WorkerShown>>;
   readonly after: Readonly<Record<WorkerId, WorkerShown>>;
   readonly coordWorking: boolean;
+  readonly subBusy: boolean;
+  readonly takenOpen: boolean;
   /** Workers named in the wake that went to the coordinator. */
   readonly woke: ReadonlyArray<string>;
   readonly flagged: boolean;
@@ -83,6 +100,9 @@ interface PassSeen {
 interface Snap {
   readonly passes: ReadonlyArray<PassSeen>;
 }
+
+type OpenCodeSession =
+  Snapshot["openCodeSessions"] extends ReadonlyMap<string, infer V> ? V : never;
 
 const live = (state: WorkerShown) =>
   state === "working" || state === "blocked" || state === "idle";
@@ -128,17 +148,35 @@ const pass = (app: App) => {
     },
   ];
 
+  const openCodeSessions = new Map<string, OpenCodeSession>();
+
+  for (const worker of workers)
+    openCodeSessions.set(worker.session ?? "", {
+      active: worker.state === "working",
+      outcome: null,
+      parent: null,
+    });
+
+  for (const sub of subs)
+    openCodeSessions.set(sub.id, {
+      active: app.busySubs.has(sub.id),
+      outcome: null,
+      parent: sub.parent,
+    });
+
+  if (app.takenOpen)
+    openCodeSessions.set("ses_taken", {
+      active: false,
+      outcome: null,
+      parent: null,
+    });
+
   const snapshot: Snapshot = {
     openCodeUp: true,
     serviceUrl: "http://127.0.0.1:4096",
     coordinators,
     workers,
-    openCodeSessions: new Map(
-      workers.map((worker) => [
-        worker.session ?? "",
-        { active: worker.state === "working", outcome: null },
-      ]),
-    ),
+    openCodeSessions,
     reachableMachines: new Set([null]),
     turns: [],
     reachableWorkerMachines: new Set(),
@@ -165,6 +203,8 @@ const pass = (app: App) => {
     before: before ?? after,
     after,
     coordWorking: app.coordWorking,
+    subBusy: app.busySubs.size > 0,
+    takenOpen: app.takenOpen,
     woke: wakes.flatMap((wake) =>
       wake.session === coordinator
         ? wake.updates.flatMap((update) => update.worker.session ?? [])
@@ -186,6 +226,8 @@ const watcher = host<App, Op, null, Snap>({
       now: 1_000_000,
       workers: new Map(workerIds.map((id) => [id, "working" as const])),
       coordWorking: false,
+      busySubs: new Set(),
+      takenOpen: false,
       passes: [],
     };
 
@@ -198,6 +240,14 @@ const watcher = host<App, Op, null, Snap>({
     switch (action.op) {
       case "setWorker":
         app.workers.set(action.worker, action.state);
+        break;
+      case "setSub":
+        if (action.busy) app.busySubs.add(action.sub);
+        else app.busySubs.delete(action.sub);
+
+        break;
+      case "setTaken":
+        app.takenOpen = action.open;
         break;
       case "setCoord":
         app.coordWorking = action.working;
@@ -227,6 +277,13 @@ export default test<Op, Record<string, never>, { watcher: typeof watcher }>({
           (state) => choice<Op>({ op: "setWorker", worker, state }),
         ),
       ),
+      ...subs.flatMap((sub) =>
+        [true, false].map((busy) =>
+          choice<Op>({ op: "setSub", sub: sub.id, busy }),
+        ),
+      ),
+      choice<Op>({ op: "setTaken", open: true }),
+      choice<Op>({ op: "setTaken", open: false }),
       choice<Op>({ op: "setCoord", working: true }),
       choice<Op>({ op: "setCoord", working: false }, 2),
       choice<Op>({ op: "advance", ms: idlePatienceMillis / 2 }, 2),
@@ -261,9 +318,13 @@ export default test<Op, Record<string, never>, { watcher: typeof watcher }>({
     const nothingLive = workerIds.every((id) => !live(latest.after[id]));
 
     assert(
-      !latest.flagged || (nothingLive && !latest.coordWorking),
+      !latest.flagged ||
+        (nothingLive &&
+          !latest.coordWorking &&
+          !latest.subBusy &&
+          !latest.takenOpen),
       "no-false-flag",
-      `flagged with ${JSON.stringify(latest.after)} and the coordinator ${latest.coordWorking ? "working" : "idle"}`,
+      `flagged with ${JSON.stringify(latest.after)}, a subagent ${latest.subBusy ? "busy" : "idle"}, the taken-on session ${latest.takenOpen ? "open" : "closed"} and the coordinator ${latest.coordWorking ? "working" : "idle"}`,
     );
 
     // 3. Flagged once a stranding has lasted idlePatienceMillis, once only.
@@ -271,7 +332,12 @@ export default test<Op, Record<string, never>, { watcher: typeof watcher }>({
     const run: Array<PassSeen> = [];
 
     for (const seen of passes.toReversed()) {
-      if (workerIds.some((id) => live(seen.after[id])) || seen.coordWorking)
+      if (
+        workerIds.some((id) => live(seen.after[id])) ||
+        seen.coordWorking ||
+        seen.subBusy ||
+        seen.takenOpen
+      )
         break;
 
       run.unshift(seen);

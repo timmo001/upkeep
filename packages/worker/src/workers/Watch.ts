@@ -545,7 +545,12 @@ export interface Snapshot {
    */
   readonly openCodeSessions: ReadonlyMap<
     string,
-    { readonly active: boolean; readonly outcome: SessionOutcome | null }
+    {
+      readonly active: boolean;
+      readonly outcome: SessionOutcome | null;
+      /** The session that started it, for a subagent's or child's session. */
+      readonly parent?: string | null;
+    }
   >;
   /**
    * Pane machines that answered on this pass (`null` for this machine). A
@@ -1715,6 +1720,21 @@ export const evaluate = (
       snapshot.coordinators.map((one) => one.session),
     );
 
+    // Every session with a busy one at or below it: a worker counts as live
+    // while any child or subagent session it started works
+    const busyUnder = new Set<string>();
+
+    for (const [id, info] of snapshot.openCodeSessions) {
+      if (!info.active) continue;
+
+      for (
+        let at: string | null | undefined = id;
+        at !== null && at !== undefined && !busyUnder.has(at);
+        at = snapshot.openCodeSessions.get(at)?.parent
+      )
+        busyUnder.add(at);
+    }
+
     for (const task of snapshot.tasks ?? []) {
       if (task.state !== "working") continue;
 
@@ -1747,13 +1767,23 @@ export const evaluate = (
         continue;
       }
 
-      const anyLive = snapshot.workers.some(
-        (worker) =>
-          worker.task?.id === task.id &&
-          (worker.state === "working" ||
-            worker.state === "blocked" ||
-            worker.state === "idle"),
-      );
+      const anyLive =
+        snapshot.workers.some(
+          (worker) =>
+            worker.task?.id === task.id &&
+            (worker.state === "working" ||
+              worker.state === "blocked" ||
+              worker.state === "idle"),
+        ) ||
+        workerLinks.some(
+          (link) =>
+            link.kind === "session" &&
+            link.machine === null &&
+            (busyUnder.has(link.ref) ||
+              // A session it took on rather than started, still open here
+              (!workerSessions.has(link.ref) &&
+                snapshot.openCodeSessions.has(link.ref))),
+        );
 
       if (anyLive) continue;
 
@@ -2170,7 +2200,11 @@ export const readOpenCode = (
         (info) =>
           [
             info.id,
-            { active: active.has(info.id), outcome: info.outcome ?? null },
+            {
+              active: active.has(info.id),
+              outcome: info.outcome ?? null,
+              parent: info.parentID ?? null,
+            },
           ] as const,
       ),
     );
