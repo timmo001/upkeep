@@ -288,6 +288,23 @@ export const emptyPersisted: PersistedState = {
   handledReplies: {},
 };
 
+/** The state with these replies, `[key, reply]`, marked handled. */
+export const withHandledReplies = (
+  persisted: PersistedState,
+  handled: ReadonlyArray<readonly [string, string]>,
+): PersistedState =>
+  handled.length === 0
+    ? persisted
+    : {
+        working: persisted.working,
+        serviceUrl: persisted.serviceUrl,
+        serviceId: persisted.serviceId ?? null,
+        handledReplies: {
+          ...persisted.handledReplies,
+          ...Object.fromEntries(handled),
+        },
+      };
+
 const PersistedJson = Schema.fromJsonString(PersistedState);
 
 export type NudgeTarget =
@@ -922,6 +939,18 @@ export interface UnreadReply {
   readonly threadId: string;
   readonly subject: string | null;
   readonly replyId: string;
+  /**
+   * The finished run whose agent asked in the thread, when it's a reply to
+   * one: its session has ended, so the reply goes to a coordinator instead.
+   */
+  readonly run?: EndedRun;
+}
+
+/** A finished run left for you, and its agent's ended session. */
+export interface EndedRun {
+  readonly run: string;
+  readonly session: string;
+  readonly directory: string;
 }
 
 /** The unread replies in the threads one coordinator sent in. */
@@ -1086,22 +1115,39 @@ export const coordinatorWakePrompt = (
   return lines.join("\n");
 };
 
-/** Prompt waking the coordinator when the person replied in the Inbox. */
+/**
+ * Prompt waking the coordinator when the person replied in the Inbox: in its
+ * own threads, or in one a finished run's agent asked in, whose session has
+ * ended, so the coordinator acts on the answer with Upkeep rather than
+ * waking that session.
+ */
 export const coordinatorReplyPrompt = (
   threads: ReadonlyArray<{
     readonly threadId: string;
     readonly subject: string | null;
+    readonly run?: EndedRun;
   }>,
 ): string => {
-  const listed = threads
-    .map((thread) =>
-      thread.subject
-        ? `${thread.threadId} (${thread.subject})`
-        : thread.threadId,
-    )
-    .join(", ");
+  const named = (thread: (typeof threads)[number]) =>
+    thread.subject ? `${thread.threadId} (${thread.subject})` : thread.threadId;
 
-  return `The person replied in the Plannotator Inbox: ${listed}. Read the unread thread${threads.length === 1 ? "" : "s"} with \`read_thread\` and carry on.`;
+  const own = threads.filter((thread) => thread.run === undefined);
+
+  const ended = threads.flatMap((thread) =>
+    thread.run === undefined ? [] : [{ ...thread, run: thread.run }],
+  );
+
+  return [
+    ...(own.length === 0
+      ? []
+      : [
+          `The person replied in the Plannotator Inbox: ${own.map(named).join(", ")}. Read the unread thread${own.length === 1 ? "" : "s"} with \`read_thread\` and carry on.`,
+        ]),
+    ...ended.map(
+      (thread) =>
+        `The person replied in the Plannotator Inbox thread ${named(thread)}, where Upkeep run ${thread.run.run}'s agent asked them something. That run has finished and its session ${thread.run.session} (in ${thread.run.directory}) has ended, so it's yours to act on: read the thread with \`read_thread\`, do what they decided with Upkeep, such as queueing the job it calls for with its \`run\` operation (a \`change\` job for a fix) or starting a worker of your own, and reply in the thread with what you started. Don't wake that session. Once nothing waits on them, dismiss run ${thread.run.run} with Upkeep's \`dismiss\` operation.`,
+    ),
+  ].join("\n\n");
 };
 
 /** Inbox notice posted to the person when a nudge doesn't take. */

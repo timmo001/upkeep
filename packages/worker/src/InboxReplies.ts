@@ -1,5 +1,5 @@
 /**
- * Brings Upkeep's agents back when you answer them in the Plannotator Inbox,
+ * Passes your answers in the Plannotator Inbox to Upkeep's coordinators,
  * keeps the coordinators' workers and sessions awake across idle stalls and
  * OpenCode restarts, and wakes a coordinator over OpenCode's API when a
  * worker moves or you reply in the Inbox.
@@ -18,8 +18,11 @@
  *   the newest one. On each pass it also starts the check-ins due on long
  *   turns, beside the pass, and sends the server their latest verdicts.
  * - Every minute it also checks Inbox threads for finished runs left for you
- *   (heals, changes and other agent runs) whose session worked here, resuming
- *   them in their worktree when you replied.
+ *   (heals, changes and other agent runs) whose session worked here. A reply
+ *   there goes to a coordinator, routed as its own threads' are, to act on
+ *   with Upkeep: the run's session has ended, and waking it to act would
+ *   leave an agent with no one to answer its permission prompts. With no
+ *   coordinator here, the thread is told so instead.
  */
 import { Api, Client, type Domain } from "@upkeep/api";
 import {
@@ -35,7 +38,6 @@ import {
 import type { HttpClient } from "effect/http";
 import { reason } from "./Failure";
 import * as InboxTell from "./InboxTell";
-import { signed } from "./jobs/agent";
 import { run } from "./jobs/bump";
 import * as Settings from "./settings";
 import * as CheckIns from "./workers/CheckIns";
@@ -82,15 +84,12 @@ const InboxProjects = Schema.fromJsonString(
 /** Ephemeral job-run worktree folders that never hold coordinator threads. */
 const ephemeralProject = /\/upkeep-agent-(?:heal|survey|wiki)-/;
 
-/** What a run's agent is told when it's resumed for your answer. */
-const resumePrompt = (run: string) =>
-  [
-    "The person has answered you in the Plannotator Inbox. Your session had ended, so Upkeep resumed it for you to carry on.",
-    "Load the `plannotator` skill, list your threads with the `plannotator_inbox` tool's read_thread, and read each one marked unread for their reply.",
-    "Your checkout may be behind: fetch origin and check its default branch before you change anything.",
-    "Then do what they decided, running the repository's checks and pushing as the work asked, and reply in the same thread with what you did. Ask there again if you still need something only they can decide, and end your turn.",
-    `Upkeep shows run ${run} as needing them until it's dismissed. Once the work is done and nothing waits on them any more, dismiss it with Upkeep's \`dismiss\` tool or \`upkeep dismiss ${run}\`, and say so in the thread.`,
-  ].join(" ");
+/**
+ * What a finished run's thread is told when you reply there and no
+ * coordinator runs on this machine to pass it to.
+ */
+export const noCoordinatorText = (run: string) =>
+  `Your reply reached Upkeep, but run ${run}'s agent session has ended and no Upkeep coordinator runs on this machine to act on it. Ask in Upkeep's chat to carry it on.`;
 
 /** A run left for you whose session worked here, in a worktree still here. */
 const waitingHere = Effect.fnUntraced(function* (
@@ -235,21 +234,6 @@ const unreadThreadsIn = Effect.fnUntraced(function* (
 });
 
 /**
- * Your latest reply the session hasn't read, as its message ID, or none.
- * The Inbox files threads by project, found from the run's worktree.
- */
-export const unreadReply = Effect.fnUntraced(function* (
-  session: string,
-  directory: string,
-) {
-  const unread = yield* unreadThreadsIn(session, directory);
-  const replies = unread.map((item) => item.replyId);
-
-  // Message IDs sort by time, so the newest is the last
-  return Option.fromNullishOr(replies.toSorted().at(-1));
-});
-
-/**
  * Unread Inbox replies in the threads each coordinator sent in, across their
  * own folders and every non-ephemeral project registered in this machine's
  * Inbox. `Watch.routeReplies` picks which coordinator each thread wakes. The
@@ -311,9 +295,7 @@ export const follow = Effect.gen(function* () {
   const client = yield* Client;
   const panes = yield* Panes;
 
-  // The reply each run session was last resumed for, and the run sessions running now
-  const handled = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
-  const running = yield* Ref.make<ReadonlySet<string>>(new Set());
+  // When finished runs' threads were last read for your replies
   const lastRunCheck = yield* Ref.make(0);
 
   // Worker and coordinator watcher state
@@ -537,63 +519,17 @@ export const follow = Effect.gen(function* () {
       about: `${failed.label} didn't wake: ${failed.reason}`,
     });
 
-  const resumeRun = Effect.fnUntraced(function* (
-    waiting: { run: string; session: string; directory: string },
-    reply: string,
-  ) {
-    const settings = (yield* Settings.load()).heal ?? {};
-    const opencode = settings.opencode ?? "opencode2";
-    const minutes = settings.sessionMinutes ?? 30;
-
-    yield* Effect.logInfo(
-      `You replied in the Inbox to run ${waiting.run}: resuming session ${waiting.session} in ${waiting.directory}`,
-    );
-
-    const options = { cwd: waiting.directory, trusted: "" };
-
-    yield* signed(
-      opencode,
-      waiting.session,
-      resumePrompt(waiting.run),
-      options,
-    ).pipe(
-      Effect.flatMap((prompt) =>
-        run(
-          opencode,
-          // --auto approves each request once unless it's marked required, so nobody needs to answer
-          ["run", "--auto", "--session", waiting.session, prompt],
-          options,
-        ),
-      ),
-      Effect.timeout(`${minutes} minutes`),
-      Effect.tap(() =>
-        Effect.logInfo(
-          `Session ${waiting.session} finished with your reply ${reply}`,
-        ),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning(
-          `Session ${waiting.session} stopped with your reply ${reply}: ${reason(cause)}`,
-        ),
-      ),
-      Effect.ensuring(
-        Ref.update(running, (sessions) => {
-          const left = new Set(sessions);
-
-          left.delete(waiting.session);
-
-          return left;
-        }),
-      ),
-    );
-  });
-
-  /** Check finished runs left for you for unread Inbox replies (every minute). */
-  const checkRuns = Effect.fnUntraced(function* (
+  /**
+   * Your unread replies in the threads finished runs left for you asked in
+   * (every minute), each marked with its run, so they go to a coordinator
+   * rather than wake the run's ended session. A session something here runs
+   * again, such as through Plannotator's Resume, reads its own replies.
+   */
+  const runReplies = Effect.fnUntraced(function* (
     now: number,
     activeSessions: ReadonlySet<string>,
   ) {
-    if (now - (yield* Ref.get(lastRunCheck)) < runCheckMillis) return;
+    if (now - (yield* Ref.get(lastRunCheck)) < runCheckMillis) return [];
 
     yield* Ref.set(lastRunCheck, now);
 
@@ -601,45 +537,75 @@ export const follow = Effect.gen(function* () {
       query: { since: now - lookBackMillis },
     });
 
-    for (const waiting of yield* waitingHere(runs)) {
-      if ((yield* Ref.get(running)).has(waiting.session)) continue;
+    const found: Array<Watch.CoordinatorUnread> = [];
 
-      const reply = yield* unreadReply(waiting.session, waiting.directory).pipe(
+    for (const waiting of yield* waitingHere(runs)) {
+      if (
+        activeSessions.has(waiting.session) ||
+        (yield* runningHere(waiting.session))
+      )
+        continue;
+
+      const replies = yield* unreadThreadsIn(
+        waiting.session,
+        waiting.directory,
+      ).pipe(
         Effect.catchCause((cause) =>
           Effect.logDebug(
             `Couldn't read the Inbox for session ${waiting.session}`,
             cause,
-          ).pipe(Effect.as(Option.none<string>())),
+          ).pipe(Effect.as([])),
         ),
       );
 
-      // Each reply resumes the session once, even when the agent doesn't read it
-      const seen = (yield* Ref.get(handled)).get(waiting.session);
-
-      if (Option.isNone(reply) || seen === reply.value) continue;
-
-      // You may have resumed it yourself, such as with Plannotator's Resume
-      // button, or it may already be active on OpenCode's service
-      if (
-        activeSessions.has(waiting.session) ||
-        (yield* runningHere(waiting.session))
-      ) {
-        yield* Effect.logDebug(
-          `Session ${waiting.session} is already running, so it isn't resumed for your reply ${reply.value}`,
-        );
-        continue;
-      }
-
-      yield* Ref.update(handled, (before) =>
-        new Map(before).set(waiting.session, reply.value),
-      );
-      yield* Ref.update(running, (before) =>
-        new Set(before).add(waiting.session),
-      );
-
-      // The agent can take its whole time limit, so it runs beside the checks
-      yield* Effect.forkScoped(resumeRun(waiting, reply.value));
+      if (replies.length > 0)
+        found.push({
+          coordinator: waiting.session,
+          replies: replies.map((reply) => ({ ...reply, run: waiting })),
+        });
     }
+
+    return found;
+  });
+
+  /**
+   * Say in each finished run's thread that your reply can't be acted on
+   * here, once a reply, when no coordinator runs on this machine.
+   */
+  const tellNoCoordinator = Effect.fnUntraced(function* (
+    unread: ReadonlyArray<Watch.CoordinatorUnread>,
+    persisted: Watch.PersistedState,
+  ) {
+    const handled: Array<readonly [string, string]> = [];
+
+    for (const reply of unread.flatMap((each) => each.replies)) {
+      const { run: ended } = reply;
+
+      if (
+        ended === undefined ||
+        persisted.handledReplies[`coordinator:${reply.threadId}`] ===
+          reply.replyId
+      )
+        continue;
+
+      const told = yield* InboxTell.send({
+        project_path: ended.directory,
+        body: noCoordinatorText(ended.run),
+        idempotency_key: `upkeep-run-reply-${reply.replyId}`,
+        reply_to: reply.replyId,
+      }).pipe(
+        Effect.as(true),
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `Couldn't say in run ${ended.run}'s thread that no coordinator here can act on your reply: ${reason(cause)}`,
+          ).pipe(Effect.as(false)),
+        ),
+      );
+
+      if (told) handled.push([`coordinator:${reply.threadId}`, reply.replyId]);
+    }
+
+    return handled;
   });
 
   /** Watch coordinator workers, OpenCode restarts, and coordinator Inbox replies. */
@@ -893,6 +859,25 @@ export const follow = Effect.gen(function* () {
     // Tell the person in the Inbox whenever a nudge didn't take
     for (const failed of allFailedNudges) yield* tellFailedNudge(failed, now);
 
+    // Your replies to finished runs' agents go to a coordinator, never to
+    // their ended sessions, or are told they can't be acted on here
+    const runUnread = openCodeUp
+      ? yield* runReplies(now, activeSessions).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logDebug(
+              "Couldn't check the Inbox for replies to runs left for you",
+              cause,
+            ).pipe(Effect.as<ReadonlyArray<Watch.CoordinatorUnread>>([])),
+          ),
+        )
+      : [];
+
+    if (openCodeUp && coordinators.length === 0 && runUnread.length > 0)
+      nextPersisted = Watch.withHandledReplies(
+        nextPersisted,
+        yield* tellNoCoordinator(runUnread, nextPersisted),
+      );
+
     // A stalled task wakes only its coordinator, never the person: one with no
     // coordinator here belongs to another machine's watcher.
     // Wake each coordinator over OpenCode's API with its own tasks' updates
@@ -964,7 +949,10 @@ export const follow = Effect.gen(function* () {
         ),
       );
 
-      const replyWakes = Watch.routeReplies(coordinators, tasks, unread);
+      const replyWakes = Watch.routeReplies(coordinators, tasks, [
+        ...unread,
+        ...runUnread,
+      ]);
 
       for (const wake of replyWakes) {
         const fresh = wake.replies.filter(
@@ -993,44 +981,26 @@ export const follow = Effect.gen(function* () {
           ),
         );
 
-        if (prompted) {
-          nextPersisted = {
-            working: nextPersisted.working,
-            serviceUrl: nextPersisted.serviceUrl,
-            serviceId: nextPersisted.serviceId ?? null,
-            handledReplies: Object.fromEntries([
-              ...Object.entries(nextPersisted.handledReplies),
-              ...fresh.map(
-                (item) =>
-                  [`coordinator:${item.threadId}`, item.replyId] as const,
-              ),
-            ]),
-          };
-        }
+        if (prompted)
+          nextPersisted = Watch.withHandledReplies(
+            nextPersisted,
+            fresh.map(
+              (item) => [`coordinator:${item.threadId}`, item.replyId] as const,
+            ),
+          );
       }
     }
 
     yield* persistIfChanged(beforePersisted, nextPersisted);
-
-    return activeSessions;
   });
 
   const check = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
 
-    const activeSessions = yield* watchAgents(now).pipe(
+    yield* watchAgents(now).pipe(
       Effect.catchCause((cause) =>
         Effect.logDebug(
           "Couldn't check coordinator workers and OpenCode sessions",
-          cause,
-        ).pipe(Effect.as<ReadonlySet<string>>(new Set())),
-      ),
-    );
-
-    yield* checkRuns(now, activeSessions).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logDebug(
-          "Couldn't check the Inbox for replies to runs left for you",
           cause,
         ),
       ),

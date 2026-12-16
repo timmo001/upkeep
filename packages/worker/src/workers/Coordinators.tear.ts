@@ -8,12 +8,17 @@
  * own record of who owns what, that every worker update and Inbox reply wakes
  * the right coordinator and no other, each coordinator once a pass, that a
  * task whose coordinator was archived falls back to the newest one, and that
- * a restart nudges every coordinator that was working.
+ * a restart nudges every coordinator that was working. A finished run's
+ * agent, whose session has ended, asks in threads of its own and in a
+ * task's: your replies there go to a coordinator the same way, with the
+ * prompt naming the run, never to the run's session, and with no
+ * coordinator open the thread is told so instead, once a reply.
  */
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import type { Domain } from "@upkeep/api";
 import { Match, Option, Schema } from "effect";
 import {
+  coordinatorReplyPrompt,
   coordinatorsOf,
   emptyMemory,
   emptyPersisted,
@@ -34,6 +39,7 @@ import {
   type SessionOutcome,
   type Snapshot,
   type WatcherMemory,
+  withHandledReplies,
 } from "./Watch";
 
 const coordIds = ["ses_coord_a", "ses_coord_b"] as const;
@@ -56,9 +62,23 @@ const threadIds = [
   "thr_shared",
   "thr_none",
   "thr_loose",
+  "thr_run",
 ] as const;
 
 type ThreadId = (typeof threadIds)[number];
+
+/** A finished run left for you, whose agent's session has ended. */
+const endedRun = {
+  run: "run_heal",
+  session: "ses_run_ended",
+  directory: "/work/upkeep-agent-heal-1",
+} as const;
+
+/** The threads that run's agent asked in: its own, and a task's. */
+const runThreads = [
+  "thr_run",
+  "thr_a",
+] as const satisfies ReadonlyArray<ThreadId>;
 
 /** Who owns what, as `worker_start` would have linked it. */
 interface TaskPlan {
@@ -128,6 +148,7 @@ type Op =
   | { op: "unarchive"; coord: Coord }
   | { op: "touch"; coord: Coord }
   | { op: "reply"; thread: ThreadId; asker: Coord }
+  | { op: "runReply"; thread: (typeof runThreads)[number] }
   | { op: "read"; thread: ThreadId }
   | { op: "serviceDown" }
   | { op: "serviceUp"; newUrl: boolean }
@@ -156,7 +177,11 @@ interface Delivered {
   readonly replies: ReadonlyArray<{
     readonly session: string;
     readonly threads: ReadonlyArray<{ thread: string; reply: string }>;
+    /** Whether its prompt names the ended run and says not to wake it. */
+    readonly namesRun: boolean;
   }>;
+  /** Replies to the ended run told that no coordinator here can act. */
+  readonly told: ReadonlyArray<{ thread: string; reply: string }>;
   readonly coordinatorNudges: ReadonlyArray<string>;
 }
 
@@ -206,6 +231,7 @@ interface Snap {
 const emptyDelivered: Delivered = {
   updates: [],
   replies: [],
+  told: [],
   coordinatorNudges: [],
 };
 
@@ -335,8 +361,46 @@ const runPass = (app: App): Delivered => {
       : [],
   );
 
+  // The ended run's threads with your unread reply, marked with the run
+  const runUnread: ReadonlyArray<CoordinatorUnread> = snapshot.openCodeUp
+    ? [
+        {
+          coordinator: endedRun.session,
+          replies: runThreads.flatMap((threadId) => {
+            const thread = app.threads.get(threadId);
+
+            return thread?.replyId != null &&
+              thread.askers.has(endedRun.session)
+              ? [
+                  {
+                    threadId,
+                    subject: null,
+                    replyId: thread.replyId,
+                    run: endedRun,
+                  },
+                ]
+              : [];
+          }),
+        },
+      ]
+    : [];
+
   if (!snapshot.openCodeUp || snapshot.coordinators.length === 0) {
-    app.delivered = { ...emptyDelivered, coordinatorNudges };
+    // With nobody to pass it to, the run's thread is told so, once a reply
+    const told = runUnread.flatMap((each) =>
+      each.replies.flatMap((item) =>
+        app.persisted.handledReplies[`coordinator:${item.threadId}`] ===
+        item.replyId
+          ? []
+          : [{ thread: item.threadId, reply: item.replyId }],
+      ),
+    );
+
+    app.persisted = withHandledReplies(
+      app.persisted,
+      told.map((item) => [`coordinator:${item.thread}`, item.reply] as const),
+    );
+    app.delivered = { ...emptyDelivered, told, coordinatorNudges };
 
     return app.delivered;
   }
@@ -366,12 +430,17 @@ const runPass = (app: App): Delivered => {
   const replies: Array<Delivered["replies"][number]> = [];
   let handled = app.persisted.handledReplies;
 
-  for (const wake of routeReplies(snapshot.coordinators, tasks, unread)) {
+  for (const wake of routeReplies(snapshot.coordinators, tasks, [
+    ...unread,
+    ...runUnread,
+  ])) {
     const fresh = wake.replies.filter(
       (item) => handled[`coordinator:${item.threadId}`] !== item.replyId,
     );
 
     if (fresh.length === 0) continue;
+
+    const prompt = coordinatorReplyPrompt(fresh);
 
     replies.push({
       session: wake.session,
@@ -379,6 +448,10 @@ const runPass = (app: App): Delivered => {
         thread: item.threadId,
         reply: item.replyId,
       })),
+      namesRun:
+        fresh.some((item) => item.run !== undefined) ===
+        (prompt.includes(endedRun.run) &&
+          prompt.includes("Don't wake that session")),
     });
     handled = Object.fromEntries([
       ...Object.entries(handled),
@@ -391,7 +464,7 @@ const runPass = (app: App): Delivered => {
     serviceUrl: app.persisted.serviceUrl,
     handledReplies: handled,
   };
-  app.delivered = { updates, replies, coordinatorNudges };
+  app.delivered = { updates, replies, told: [], coordinatorNudges };
 
   return app.delivered;
 };
@@ -473,6 +546,19 @@ const watcher = host<App, Op, Delivered, Snap>({
 
         app.threads.set(a.thread, {
           askers: new Set([...(thread?.askers ?? []), a.asker]),
+          replyId: `msg_${String(app.replyCounter).padStart(4, "0")}`,
+        });
+
+        break;
+      }
+
+      case "runReply": {
+        const thread = app.threads.get(a.thread);
+
+        app.replyCounter += 1;
+
+        app.threads.set(a.thread, {
+          askers: new Set([...(thread?.askers ?? []), endedRun.session]),
           replyId: `msg_${String(app.replyCounter).padStart(4, "0")}`,
         });
 
@@ -562,15 +648,12 @@ const expectedOwner = (
   return own ?? newest;
 };
 
+const Handled = Schema.Struct({ thread: Schema.String, reply: Schema.String });
+
 const decodeDelivered = Schema.decodeUnknownOption(
   Schema.Struct({
-    replies: Schema.Array(
-      Schema.Struct({
-        threads: Schema.Array(
-          Schema.Struct({ thread: Schema.String, reply: Schema.String }),
-        ),
-      }),
-    ),
+    replies: Schema.Array(Schema.Struct({ threads: Schema.Array(Handled) })),
+    told: Schema.Array(Handled),
   }),
 );
 
@@ -616,6 +699,7 @@ export default test<Op, State, { watcher: typeof watcher }>({
         ),
       ]),
       ...threadIds.map((thread) => choice<Op>({ op: "read", thread })),
+      ...runThreads.map((thread) => choice<Op>({ op: "runReply", thread }, 2)),
       ...(snap?.openCodeUp === false
         ? [
             choice<Op>({ op: "serviceUp", newUrl: false }, 3),
@@ -636,9 +720,10 @@ export default test<Op, State, { watcher: typeof watcher }>({
     const replies = Option.match(decodeDelivered(reply), {
       onNone: () => [],
       onSome: (delivered) =>
-        delivered.replies.flatMap((wake) =>
-          wake.threads.map(({ thread, reply: id }) => `${thread}:${id}`),
-        ),
+        [
+          ...delivered.replies.flatMap((wake) => wake.threads),
+          ...delivered.told,
+        ].map(({ thread, reply: id }) => `${thread}:${id}`),
     });
 
     for (const key of replies) {
@@ -735,6 +820,37 @@ export default test<Op, State, { watcher: typeof watcher }>({
           w.state.wokenReplies.includes(`${thread.id}:${thread.replyId}`),
           "reply-wakes-someone",
           `nobody was woken for ${thread.id} reply ${thread.replyId}`,
+        );
+      }
+    }
+
+    // A reply to the ended run goes to a coordinator, never its own session,
+    // with a prompt that names the run and says not to wake it
+    for (const wake of delivered.replies) {
+      assert(
+        wake.session !== endedRun.session,
+        "ended-run-session-never-woken",
+        `woke the ended run's session ${wake.session} for a reply`,
+      );
+      assert(
+        wake.namesRun,
+        "run-reply-prompt-names-the-run",
+        `the prompt to ${wake.session} doesn't match whether it carries the run's reply`,
+      );
+    }
+
+    // Every reply to the ended run is handled the pass it arrives: passed
+    // to a coordinator, or told that none here can act on it
+    if (snap.openCodeUp) {
+      for (const thread of snap.threads) {
+        if (thread.replyId === null) continue;
+
+        if (!thread.askers.includes(endedRun.session)) continue;
+
+        assert(
+          w.state.wokenReplies.includes(`${thread.id}:${thread.replyId}`),
+          "run-reply-handled",
+          `nobody acted on the ended run's ${thread.id} reply ${thread.replyId}`,
         );
       }
     }

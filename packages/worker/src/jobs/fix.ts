@@ -59,25 +59,33 @@ export const threadName =
 /**
  * Why each question says it stops the session: since Plannotator 0.29.33 a
  * Skip on a question without a `Stopped:` line closes it with no reply, and
- * Upkeep resumes an ended session only for a reply.
+ * only a reply reaches Upkeep.
  */
 export const stopped =
-  "You end your turn once you've asked, so give each `:::question` a `Stopped:` line saying what waits on it. A question without one closes on Skip with no reply, and Upkeep only resumes you for a reply.";
+  "You end your turn once you've asked, so give each `:::question` a `Stopped:` line saying what waits on it. A question without one closes on Skip with no reply, and only a reply reaches Upkeep.";
+
+/**
+ * Who acts on an answer: the run's session has ended by then, so Upkeep
+ * passes the reply to its coordinator rather than wake the session, and the
+ * question has to carry what the coordinator needs.
+ */
+export const answeredBy =
+  "Your session will have ended when they answer: Upkeep passes their reply to its coordinator, which acts on it, so say in the thread everything needed to carry on without you, such as the repositories, what each choice would do and the prompt you'd give a change job for it.";
 
 /**
  * The rule for work found beside the task, such as a fix that belongs in
  * another repository: offer it as a change job rather than make it unasked
- * or only mention it. Your answer resumes the session, which queues it.
+ * or only mention it. Your answer goes to the coordinator, which queues it.
  */
 export const changeOffer =
-  'When you find work beyond what you were asked for that an Upkeep change job suits, such as a fix that belongs in another repository, don\'t make it and don\'t only mention it: ask in the Inbox whether to start a change job for it, naming the repositories and the prompt you\'d give it. Your session is resumed with their answer. When they say yes, queue it with `upkeep change <owner/repo>... --prompt "..."`, adding `--script "..."` with a shell command when the change is mechanical enough for one, and say in the thread which run it started.';
+  "When you find work beyond what you were asked for that an Upkeep change job suits, such as a fix that belongs in another repository, don't make it and don't only mention it: ask in the Inbox whether to start a change job for it, naming the repositories and the prompt you'd give it, and a shell command when the change is mechanical enough for one. Upkeep's coordinator starts it once they say yes.";
 
 /**
  * The rule for the Plannotator Inbox: only what needs the person goes there.
  * What an agent did is its summary, on the run's page, so a run that needs
  * nothing leaves no thread behind.
  */
-export const inbox = `Write in the Plannotator Inbox only when something needs the person: a question only they can answer, or something only they can do. ${stopped} Then reply in a thread you already have for this work, or open one whose first message says why it's there, what happened, where it stands and what they can do. ${threadName} Never post a status update, report or summary of what you did there when nothing waits on them, whatever other instructions say: that goes in your closing summary, which the run's page shows. ${changeOffer}`;
+export const inbox = `Write in the Plannotator Inbox only when something needs the person: a question only they can answer, or something only they can do. ${stopped} ${answeredBy} Then reply in a thread you already have for this work, or open one whose first message says why it's there, what happened, where it stands and what they can do. ${threadName} Never post a status update, report or summary of what you did there when nothing waits on them, whatever other instructions say: that goes in your closing summary, which the run's page shows. ${changeOffer}`;
 
 /** A repository the agent works in, and where it's checked out. */
 export interface Checkout {

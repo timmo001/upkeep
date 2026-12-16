@@ -22,7 +22,7 @@ import { layer as herdrLayer } from "../workers/Herdr";
 import { Panes } from "../workers/Panes";
 import { signed } from "./agent";
 import { run } from "./bump";
-import { stopped, threadName } from "./fix";
+import { answeredBy, stopped, threadName } from "./fix";
 
 class LaunchFailed extends Schema.TaggedError<LaunchFailed>()("LaunchFailed", {
   message: Schema.String,
@@ -1213,7 +1213,8 @@ const askInboxPrompt = (run: string | undefined) =>
     "Then send one message with the `plannotator_inbox` tool: where the work stands, what you tried, and each decision only they can make as a `:::question` block with your recommendation.",
     stopped,
     threadName,
-    "End your turn once it's sent. Once they answer, Upkeep resumes this session for you to read their reply and carry on from there.",
+    answeredBy,
+    "End your turn once it's sent.",
     ...(run === undefined
       ? []
       : [
