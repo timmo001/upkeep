@@ -203,3 +203,22 @@ run = "bun scripts/renovate-presets.ts"
 [tasks.check]
 description = "Lint, type-check, verify formatting and check the docs"
 depends = ["lint", "typecheck", "format:check", "docs:check"]
+
+# The Android app's tools and tasks live in packages/android/mise.toml, so
+# only building the app installs a JDK and the Android SDK.
+[tasks."android:build"]
+description = "Build the Android app's debug and release APKs"
+depends = ["install"]
+dir = "packages/android"
+run = "mise run app:build"
+
+[tasks."android:install"]
+description = "Build the Android app's debug APK, and install and open it on the running emulator or phone"
+depends = ["install"]
+dir = "packages/android"
+run = "mise run app:install"
+
+[tasks."android:emulator"]
+description = "Start the Android emulator in the background, in dark mode"
+dir = "packages/android"
+run = "mise run app:emulator"

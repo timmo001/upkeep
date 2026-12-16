@@ -1,0 +1,6 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+# Built from the page by `bun run build` in packages/android
+app/src/main/assets/

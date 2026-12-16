@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The launcher icon's foreground: the favicon's two circling arrows, in its
+  blue, scaled from their 24 unit box to sit inside the adaptive icon's safe
+  zone.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+  android:width="108dp"
+  android:height="108dp"
+  android:viewportWidth="108"
+  android:viewportHeight="108">
+  <group android:translateX="32.4" android:translateY="32.4" android:scaleX="1.8" android:scaleY="1.8">
+    <path android:strokeColor="#749BEE" android:strokeWidth="2.25" android:strokeLineCap="round" android:strokeLineJoin="round"
+      android:pathData="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5" />
+  </group>
+</vector>

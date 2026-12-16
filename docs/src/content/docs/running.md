@@ -20,6 +20,7 @@ behind a reverse proxy for HTTPS.
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `UPKEEP_SERVER_DB`             | Where the SQLite database lives                                                                                                                                        |
 | `UPKEEP_SERVER_ADMIN_TOKEN`    | An admin token of at least 32 characters, for the first admin commands                                                                                                 |
+| `UPKEEP_PUBLIC_URL`            | The server's public address, which phone pairing codes carry so a scan finds it; or `--public-url`                                                                     |
 | `UPKEEP_HEALS_PER_DAY`         | How many heals a job can have for each target in any 24 hours, 3 by default                                                                                            |
 | `UPKEEP_KEEP_DAYS`             | How many days finished runs and their logs are kept, 30 by default                                                                                                     |
 | `UPKEEP_KEEP_RUNS`             | How many of each job's latest finished runs are kept however old, 20                                                                                                   |
@@ -328,6 +329,32 @@ their tokens as `Upkeep admin token - aidan`, `Upkeep worker token - desktop`
 and so on. Run it again to pick up where it stopped: items already saved are
 kept. Read one back with `op item get "<title>" --fields credential --reveal`.
 Once your own admin is saved, the server admin token can go.
+
+## Android app
+
+The Android app opens Upkeep's dashboard in Groundwork's Android shell, with
+push alerts you can answer from the notification. Install it one of three ways:
+
+- Download the APK from the [latest release](https://github.com/timmo001/upkeep/releases/latest).
+- Add the F-Droid repository `https://android.timmo.dev/repo` in F-Droid and
+  install Upkeep from it.
+- Add the repository to Obtainium to follow the releases.
+
+On first open the app asks for the server's address, or scans a pairing code.
+Anything that signs you in before Upkeep, such as Authelia with a password
+manager, one-time codes or a passkey, runs inside the app as in a browser.
+Passkeys need the site to list the app (`dev.timmo.upkeep`) in its
+`assetlinks.json`.
+
+To pair a phone, set `UPKEEP_PUBLIC_URL` on the server to the address the
+phone reaches it at, then open Settings and pick **Pair phone**. Scanning the code in the app redeems it once, within five minutes, for
+an admin token named after the phone, such as `pixel-9`. The app keeps the token
+and signs the dashboard and its push subscription in with it. List or revoke
+the phone's token with the others under [Tokens](#tokens).
+
+Android 17 asks before an app reaches your home network. When the server is at
+a private address, allow local network access in the app's settings, or the
+app can't reach it.
 
 ## Backups
 

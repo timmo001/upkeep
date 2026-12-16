@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Upkeep serves plain HTTP on the home network, at any hostname or address,
+  and a network security config can't name private address ranges. The
+  WebView only keeps Upkeep's own address, its sign-in on the way there,
+  and the app's own page, and the app only calls Upkeep, so plain HTTP
+  reaches nothing else.
+-->
+<network-security-config>
+  <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

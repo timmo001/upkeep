@@ -1,0 +1,85 @@
+---
+# Builds the Android app, so it and the synced Groundwork shell keep building
+# with the pinned SDK, JDK and Gradle. On a stable release the shared
+# publish-android-release workflow signs the APK with the shared Groundwork
+# key, attaches it to the release, and adds it to the shared F-Droid
+# repository on R2. Without the signing or R2 secrets, it says so and skips.
+name: Android
+
+# yamllint disable-line rule:truthy
+on:
+  release:
+    types:
+      - published
+  pull_request:
+    paths:
+      - .github/workflows/android.yml
+      - bun.lock
+      - packages/android/**
+      # The favicon the app takes from the dashboard
+      - packages/dashboard/favicon.svg
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/android.yml
+      - bun.lock
+      - packages/android/**
+      - packages/dashboard/favicon.svg
+  workflow_dispatch:
+    inputs:
+      release-tag:
+        description: "Publish the Android app for this existing stable release, such as one whose Android job failed"
+        required: false
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: timmo001/workflows/.github/workflows/build-android.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
+    with:
+      working-directory: packages/android
+      mise-install-args: bun android-sdk java gradle
+      setup-command: |
+        android --no-metrics sdk install platform-tools "platforms/$ANDROID_API" build-tools/37.0.0
+        bun install --frozen-lockfile --cwd "$GITHUB_WORKSPACE"
+      build-command: mise run app:build
+      apk-directory: packages/android/android/app/build/outputs/apk/
+      artifact-name: upkeep-android
+
+  # Stable releases only, or a release tag given by hand to publish one
+  # again, such as one whose release job failed
+  release:
+    name: Release
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && inputs.release-tag != '')
+    permissions:
+      contents: write
+    uses: timmo001/workflows/.github/workflows/publish-android-release.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
+    with:
+      release-tag: ${{ github.event.release.tag_name || inputs.release-tag }}
+      working-directory: packages/android
+      mise-install-args: bun android-sdk java gradle
+      setup-command: |
+        android --no-metrics sdk install platform-tools "platforms/$ANDROID_API" build-tools/37.0.0
+        bun install --frozen-lockfile --cwd "$GITHUB_WORKSPACE"
+      build-command: mise run app:build
+      apk-path: packages/android/android/app/build/outputs/apk/release/app-release.apk
+      asset-name: upkeep
+      fdroid-directory: packages/android/fdroid
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}

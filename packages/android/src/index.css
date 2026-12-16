@@ -1,0 +1,61 @@
+/* The address page: the theme's surface and type, with the cards centred. */
+html {
+  background: var(--gw-color-surface-default);
+  color: var(--gw-color-text-primary);
+  font-family: var(--gw-font-sans);
+}
+
+/* The shell draws edge to edge. The app bar reaches under the status bar
+   and pads itself clear of it and the cutout, so only the content below it
+   keeps clear of the cutout and navigation bar */
+body {
+  margin: 0;
+}
+
+.brand {
+  display: inline-flex;
+  gap: var(--gw-space-2);
+  align-items: center;
+  color: var(--gw-color-text-strong);
+  font-weight: 600;
+}
+
+.brand img {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+main {
+  box-sizing: border-box;
+  display: grid;
+  gap: var(--gw-space-5);
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: var(--gw-space-5)
+    calc(var(--gw-space-4) + env(safe-area-inset-right))
+    calc(var(--gw-space-5) + env(safe-area-inset-bottom))
+    calc(var(--gw-space-4) + env(safe-area-inset-left));
+}
+
+.address {
+  display: grid;
+  gap: var(--gw-space-3);
+}
+
+.status {
+  margin: 0 0 var(--gw-space-3);
+}
+
+.error {
+  margin: var(--gw-space-2) 0 0;
+  color: var(--gw-color-danger);
+  font-size: var(--gw-font-size-s);
+}
+
+.error:empty {
+  display: none;
+}
+
+[hidden] {
+  display: none !important;
+}

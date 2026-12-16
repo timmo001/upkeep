@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The app icon's tile, the favicon's own dark blue, and the notification
+  icon's accent in light mode.
+-->
+<resources>
+  <color name="ic_launcher_background">#1B1D29</color>
+  <color name="gw_notification_color">#3F66B8</color>
+</resources>
