@@ -1,6 +1,7 @@
 /**
  * Tests for Web Push persistence, VAPID key reuse, subscription lifecycle,
- * admin-token revocation cleanup, 404/410 pruning, and Inbox quick-answer
+ * admin-token revocation cleanup, 404/410 pruning, closes reaching only the
+ * phone app, what's on the phone kept in the store, and Inbox quick-answer
  * payload construction.
  */
 import { BunServices } from "@effect/platform-bun";
@@ -10,6 +11,13 @@ import { Effect, Layer, Option } from "effect";
 import * as webPush from "web-push";
 import { buildQuickAnswerReply } from "./Inbox";
 import { Push, type PushSender } from "./Push";
+import {
+  decodeSeen,
+  deliveryOf,
+  emptySeen,
+  encodeSeen,
+  type Outgoing,
+} from "./PushNotifier";
 import { Store } from "./Store";
 import { Tokens } from "./Tokens";
 
@@ -177,6 +185,58 @@ test("send removes 404 and 410 subscriptions while keeping 500 and healthy ones"
       );
 
       expect(remaining).toEqual(["ok", "transient"]);
+    }).pipe(
+      Effect.provide(
+        Push.layerWith(sender).pipe(
+          Layer.provideMerge(Store.layerFile(":memory:")),
+        ),
+      ),
+      Effect.provide(BunServices.layer),
+    ),
+  );
+});
+
+test("a close reaches only the phone app, and what's on the phone outlives a restart", async () => {
+  const delivered: Array<string> = [];
+
+  const sender: PushSender = async (subscription, payload) => {
+    delivered.push(`${subscription.endpoint} ${payload}`);
+  };
+
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const push = yield* Push;
+      const store = yield* Store;
+
+      yield* push.subscribe(sub("phone", "https://push.example/phone"), "a");
+      yield* push.subscribe(
+        sub("browser", "https://push.example/browser", "Laptop", "web"),
+        "b",
+      );
+
+      const close: Outgoing = {
+        payload: { close: ["task:t1"] },
+        urgency: "normal",
+      };
+
+      yield* push.send(close.payload, deliveryOf(close));
+
+      expect(delivered).toEqual([
+        'https://push.example/phone {"close":["task:t1"]}',
+      ]);
+
+      const seen = {
+        ...emptySeen,
+        shown: new Map([
+          ["task:t1", { keys: new Set(["task:t1:5"]), from: null }],
+        ]),
+      };
+
+      yield* store.setPushSeen(encodeSeen(seen));
+
+      const kept = Option.flatMap(yield* store.pushSeen(), decodeSeen);
+
+      expect(Option.getOrThrow(kept)).toEqual(seen);
     }).pipe(
       Effect.provide(
         Push.layerWith(sender).pipe(

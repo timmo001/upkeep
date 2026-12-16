@@ -2007,7 +2007,8 @@ const WorkHandlers = HttpApiBuilder.group(
       leftForYou: ({ query }) =>
         store.leftForYou(query.since).pipe(Effect.orDie),
       tasks: () => store.tasks(false).pipe(Effect.orDie),
-      inboxWaiting: () => inbox.waiting,
+      inboxWaiting: () =>
+        inbox.waiting.pipe(Effect.map(({ threads }) => threads)),
       notes: () => store.notes(true).pipe(Effect.orDie),
       addNote: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;

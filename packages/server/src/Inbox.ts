@@ -441,8 +441,14 @@ export class Inbox extends Context.Service<
       action: typeof Api.InboxAgentAction.Type,
       args: Schema.JsonObject,
     ) => Effect.Effect<Schema.Json, Api.InboxUnavailable | Api.InboxRefused>;
-    /** Threads waiting on you across the connected Inboxes that answer. */
-    readonly waiting: Effect.Effect<ReadonlyArray<Api.InboxWaiting>>;
+    /**
+     * Threads waiting on you across the connected Inboxes that answer, and
+     * the pairings that didn't, whose threads are unknown rather than gone.
+     */
+    readonly waiting: Effect.Effect<{
+      readonly threads: ReadonlyArray<Api.InboxWaiting>;
+      readonly unanswered: ReadonlySet<string>;
+    }>;
   }
 >()("@upkeep/server/Inbox") {
   static readonly layer = Layer.effect(
@@ -1088,16 +1094,26 @@ export class Inbox extends Context.Service<
         const rows = yield* pairings;
 
         const found = yield* Effect.forEach(
-          rows.filter((row) => row.state === "online"),
+          rows,
           (row) =>
-            threads(row.id).pipe(
-              Effect.map((list) => waitingIn(row.id, list)),
-              Effect.orElseSucceed((): ReadonlyArray<Api.InboxWaiting> => []),
-            ),
+            (row.state === "online"
+              ? threads(row.id).pipe(
+                  Effect.map((list) => Option.some(waitingIn(row.id, list))),
+                  Effect.orElseSucceed(() => Option.none()),
+                )
+              : Effect.succeed(Option.none())
+            ).pipe(Effect.map((list) => ({ id: row.id, list }))),
           { concurrency: 4 },
         );
 
-        return found.flat();
+        return {
+          threads: found.flatMap(({ list }) =>
+            Option.getOrElse(list, () => []),
+          ),
+          unanswered: new Set(
+            found.filter(({ list }) => Option.isNone(list)).map(({ id }) => id),
+          ),
+        };
       });
 
       const quickAnswer = Effect.fn("Inbox.quickAnswer")(function* (

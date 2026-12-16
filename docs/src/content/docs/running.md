@@ -333,7 +333,12 @@ Once your own admin is saved, the server admin token can go.
 ## Android app
 
 The Android app opens Upkeep's dashboard in Groundwork's Android shell, with
-push alerts you can answer from the notification. Install it one of three ways:
+push alerts you can answer from the notification. An alert goes once what it's
+about no longer needs you, such as a permission prompt answered elsewhere, a
+task moving on or an Inbox thread answered, even when that happened while the
+server was down. Browsers show their own notice for a push that leaves nothing
+on screen, so the dashboard's web push alerts aren't taken back. Install it one
+of three ways:
 
 - Download the APK from the [latest release](https://github.com/timmo001/upkeep/releases/latest).
 - Add the F-Droid repository `https://android.timmo.dev/repo` in F-Droid and

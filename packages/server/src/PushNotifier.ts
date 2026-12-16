@@ -3,7 +3,9 @@
  * you, coordinator tasks, OpenCode sessions on every machine and the paired
  * Plannotator Inboxes' waiting threads) against what it has already sent, and
  * sends urgent pushes, with answer-in-place buttons where a question is small,
- * and Live Updates for work in progress. The diff is pure so Tear can drive it.
+ * and Live Updates for work in progress. What it has on the phone is kept in
+ * the store, and a notification whose item has gone is taken back, even when
+ * it went while the server was down. The diff is pure so Tear can drive it.
  */
 import type { PushAction, PushPayload } from "@timmo001/groundwork-pwa/push";
 import { Domain, type Api } from "@upkeep/api";
@@ -19,12 +21,12 @@ import {
 } from "effect";
 import { Chats } from "./Chat";
 import { Inbox } from "./Inbox";
-import { Push } from "./Push";
+import { Push, type PushClose, type SendOptions } from "./Push";
 import { Store } from "./Store";
 
 /** One push to send: its payload and how urgently the push service delivers it. */
 export interface Outgoing {
-  readonly payload: PushPayload;
+  readonly payload: PushPayload | PushClose;
   readonly urgency: "high" | "normal";
 }
 
@@ -42,11 +44,23 @@ export interface Snapshot {
   /** Machines that couldn't be asked, so their sessions say nothing this pass. */
   readonly offline: ReadonlySet<string>;
   readonly waiting: ReadonlyArray<WaitingThread>;
+  /** Inbox pairings that didn't answer, so their threads say nothing this pass. */
+  readonly unanswered: ReadonlySet<string>;
 }
 
-/** What has already been sent. */
-export interface Seen {
+/**
+ * An urgent notification on the phone: what it was last sent for, and the
+ * machine or Inbox it's about, whose silence doesn't take it back.
+ */
+export interface Shown {
   readonly keys: ReadonlySet<string>;
+  readonly from: string | null;
+}
+
+/** What's on the phone. */
+export interface Seen {
+  /** Urgent notifications, by tag. */
+  readonly shown: ReadonlyMap<string, Shown>;
   readonly tasks: ReadonlyMap<string, { title: string; digest: string }>;
   readonly workers: ReadonlyMap<
     string,
@@ -55,13 +69,74 @@ export interface Seen {
 }
 
 export const emptySeen: Seen = {
-  keys: new Set(),
+  shown: new Map(),
   tasks: new Map(),
   workers: new Map(),
 };
 
-/** How many sent keys are remembered, oldest forgotten first. */
-const maxKeys = 2000;
+const SeenJson = Schema.fromJsonString(
+  Schema.Struct({
+    shown: Schema.Array(
+      Schema.Struct({
+        tag: Schema.String,
+        keys: Schema.Array(Schema.String),
+        from: Schema.NullOr(Schema.String),
+      }),
+    ),
+    tasks: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        title: Schema.String,
+        digest: Schema.String,
+      }),
+    ),
+    workers: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        title: Schema.String,
+        digest: Schema.String,
+        machine: Schema.String,
+      }),
+    ),
+  }),
+);
+
+const encodeSeenJson = Schema.encodeSync(SeenJson);
+const decodeSeenJson = Schema.decodeUnknownOption(SeenJson);
+
+/** What's on the phone, as the store keeps it. */
+export const encodeSeen = (seen: Seen): string =>
+  encodeSeenJson({
+    shown: [...seen.shown].map(([tag, { keys, from }]) => ({
+      tag,
+      keys: [...keys],
+      from,
+    })),
+    tasks: [...seen.tasks].map(([id, task]) => ({ id, ...task })),
+    workers: [...seen.workers].map(([id, worker]) => ({ id, ...worker })),
+  });
+
+/** What's on the phone from the store, or none when it can't be read. */
+export const decodeSeen = (text: string): Option.Option<Seen> =>
+  decodeSeenJson(text).pipe(
+    Option.map((json): Seen => ({
+      shown: new Map(
+        json.shown.map(({ tag, keys, from }) => [
+          tag,
+          { keys: new Set(keys), from },
+        ]),
+      ),
+      tasks: new Map(
+        json.tasks.map(({ id, title, digest }) => [id, { title, digest }]),
+      ),
+      workers: new Map(
+        json.workers.map(({ id, title, digest, machine }) => [
+          id,
+          { title, digest, machine },
+        ]),
+      ),
+    })),
+  );
 
 const permissionThreadPrefix = "Permission prompts: ";
 
@@ -75,8 +150,11 @@ const clip = (text: string, length = 300) =>
 export const isPermissionThread = (item: Api.InboxWaiting) =>
   item.subject.startsWith(permissionThreadPrefix);
 
+const inboxTag = (item: Api.InboxWaiting) =>
+  `inbox:${item.pairing}:${item.thread}`;
+
 export const inboxKey = (item: Api.InboxWaiting) =>
-  `inbox:${item.pairing}:${item.thread}:${item.lastAt}`;
+  `${inboxTag(item)}:${item.lastAt}`;
 
 export const promptKey = (prompt: { worker: string; id: string }) =>
   `prompt:${prompt.worker}:${prompt.id}`;
@@ -94,7 +172,9 @@ const answerPrompt = (prompt: Prompt, decision: Domain.PromptDecision) => ({
 });
 
 /** The push for a permission prompt, with Allow, Always (when saved) and Reject. */
-export const promptPayload = (prompt: Prompt): PushPayload => {
+export const promptPayload = (
+  prompt: Prompt,
+): PushPayload & { readonly tag: string } => {
   const parts = [
     clip(prompt.command ?? Domain.promptWants(prompt)),
     prompt.where,
@@ -242,7 +322,9 @@ export const inboxActions = (
   return labels.length <= 2 ? [...choices, replyAction(path, target)] : choices;
 };
 
-const inboxPayload = (waiting: WaitingThread): PushPayload => {
+const inboxPayload = (
+  waiting: WaitingThread,
+): PushPayload & { readonly tag: string } => {
   const { item, thread } = waiting;
   const [question] = openQuestions(thread);
   const body = question?.prompt ?? item.preview ?? undefined;
@@ -253,7 +335,7 @@ const inboxPayload = (waiting: WaitingThread): PushPayload => {
     ...(body !== undefined && body.trim() !== "" && { body: clip(body) }),
     tone: "accent",
     level: "alert",
-    tag: `inbox:${item.pairing}:${item.thread}`,
+    tag: inboxTag(item),
     link: `threads/${item.thread}`,
     ...(actions.length > 0 && { actions }),
   };
@@ -268,18 +350,34 @@ export interface Diff {
 }
 
 /**
- * What to send for the state of things now, against what was sent before.
- * Urgent pushes are never for Attention items, and Live Updates never for
- * Upkeep's own job runs.
+ * What to send for the state of things now, against what was sent before:
+ * each new or changed item once, and one push that takes back the urgent
+ * notifications whose items have all gone, unless they came from a machine
+ * or Inbox that couldn't be asked. Urgent pushes are never for Attention
+ * items, and Live Updates never for Upkeep's own job runs.
  */
 export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
   const sends: Array<Outgoing> = [];
-  const keys = new Set(seen.keys);
+  const shown = new Map<string, Shown>();
 
-  const urgent = (key: string, payload: PushPayload) => {
-    if (keys.has(key)) return;
+  // Several items can share a tag, such as skill changes, and the phone shows
+  // the latest; the tag stays up while any of them is still there
+  const urgent = (
+    key: string,
+    payload: PushPayload & { readonly tag: string },
+    from: string | null = null,
+  ) => {
+    const now = shown.get(payload.tag);
 
-    keys.add(key);
+    if (now?.keys.has(key) === true) return;
+
+    shown.set(payload.tag, {
+      keys: new Set([...(now?.keys ?? []), key]),
+      from,
+    });
+
+    if (seen.shown.get(payload.tag)?.keys.has(key) === true) return;
+
     sends.push({ payload, urgency: "high" });
   };
 
@@ -328,24 +426,54 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
     )
       continue;
 
-    urgent(`blocked:${session.machine}:${session.id}:${session.stateSince}`, {
-      title: session.title,
-      body:
-        session.taskTitle === null
-          ? "Waiting on a question"
-          : `Task: ${session.taskTitle}`,
-      tone: "warning",
-      level: "alert",
-      tag: `blocked:${session.machine}:${session.id}`,
-      link: sessionLink(session.machine, session.id),
-    });
+    urgent(
+      `blocked:${session.machine}:${session.id}:${session.stateSince}`,
+      {
+        title: session.title,
+        body:
+          session.taskTitle === null
+            ? "Waiting on a question"
+            : `Task: ${session.taskTitle}`,
+        tone: "warning",
+        level: "alert",
+        tag: `blocked:${session.machine}:${session.id}`,
+        link: sessionLink(session.machine, session.id),
+      },
+      `machine:${session.machine}`,
+    );
   }
 
   for (const waiting of snapshot.waiting) {
     if (isPermissionThread(waiting.item)) continue;
 
-    urgent(inboxKey(waiting.item), inboxPayload(waiting));
+    urgent(
+      inboxKey(waiting.item),
+      inboxPayload(waiting),
+      `inbox:${waiting.item.pairing}`,
+    );
   }
+
+  const quiet = new Set([
+    ...[...snapshot.offline].map((machine) => `machine:${machine}`),
+    ...[...snapshot.unanswered].map((pairing) => `inbox:${pairing}`),
+  ]);
+
+  const close: Array<string> = [];
+
+  for (const [tag, before] of seen.shown) {
+    if (shown.has(tag)) continue;
+
+    // A machine or Inbox that couldn't be asked says nothing, so its
+    // notifications stay until it answers
+    if (before.from !== null && quiet.has(before.from)) {
+      shown.set(tag, before);
+      continue;
+    }
+
+    close.push(tag);
+  }
+
+  if (close.length > 0) sends.push({ payload: { close }, urgency: "normal" });
 
   const tasks = new Map<string, { title: string; digest: string }>();
 
@@ -443,18 +571,35 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
     });
   }
 
-  return {
-    seen: { keys: new Set([...keys].slice(-maxKeys)), tasks, workers },
-    sends,
-  };
+  return { seen: { shown, tasks, workers }, sends };
 };
 
 /**
- * What's there at the first look, learned without telling anyone, so a
- * restart never repeats what the phone already has.
+ * What's there at the very first look, with nothing kept from before,
+ * learned without telling anyone, so the phone isn't flooded with old news.
  */
 export const seed = (snapshot: Snapshot): Seen =>
   diff(emptySeen, snapshot).seen;
+
+/**
+ * How a push is delivered. The push service keeps trying an urgent push for
+ * an hour, a Live Update's progress for two minutes, as a later one replaces
+ * it, and whatever takes a notification back for a day, as a missed one leaves
+ * it up. A close goes to the phone app only: a browser shows its own "updated
+ * in the background" notice for a push that leaves nothing on screen.
+ */
+export const deliveryOf = ({ payload, urgency }: Outgoing): SendOptions =>
+  "close" in payload
+    ? { urgency, ttl: 86_400, platforms: ["android"] }
+    : {
+        urgency,
+        ttl:
+          payload.ongoing?.cancel === true
+            ? 86_400
+            : urgency === "high"
+              ? 3600
+              : 120,
+      };
 
 /** The parts of the server's state a pass reads, as the store announces them. */
 const topics: ReadonlySet<string> = new Set([
@@ -472,9 +617,11 @@ const tickEvery = Duration.seconds(15);
 const settle = Duration.millis(300);
 
 /**
- * Sends the phone what needs you and what's under way, after a first look
- * that only learns what's already there, so a restart never repeats itself.
- * `status` is Upkeep's one status, as `Server.status` gives it.
+ * Sends the phone what needs you and what's under way, and takes back what
+ * no longer does. What's on the phone is kept in the store, so a restart
+ * neither repeats a push nor misses taking one back; with nothing kept, the
+ * first look only learns what's there. `status` is Upkeep's one status, as
+ * `Server.status` gives it.
  */
 export const layer = (status: Effect.Effect<Domain.Status, never, Store>) =>
   Layer.effectDiscard(
@@ -483,10 +630,21 @@ export const layer = (status: Effect.Effect<Domain.Status, never, Store>) =>
       const push = yield* Push;
       const inbox = yield* Inbox;
       const chats = yield* Chats;
-      const seen = yield* Ref.make(emptySeen);
       const changes = yield* store.subscribe;
 
-      const read = (first: boolean, before: Seen) =>
+      const kept = yield* store.pushSeen().pipe(
+        Effect.map(Option.flatMap(decodeSeen)),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Couldn't read what's on the phone", cause).pipe(
+            Effect.as(Option.none<Seen>()),
+          ),
+        ),
+      );
+
+      const seen = yield* Ref.make(kept);
+      const saved = yield* Ref.make(Option.map(kept, encodeSeen));
+
+      const read = (before: Option.Option<Seen>) =>
         Effect.gen(function* () {
           const { needs } = yield* status.pipe(
             Effect.provideService(Store, store),
@@ -494,14 +652,21 @@ export const layer = (status: Effect.Effect<Domain.Status, never, Store>) =>
 
           const tasks = yield* store.tasks().pipe(Effect.orDie);
           const listed = yield* chats.listAllSessions({});
-          const items = yield* inbox.waiting;
+          const { threads, unanswered } = yield* inbox.waiting;
+
+          // A thread's detail is read only to send it, which the first look doesn't
+          const sent = (item: Api.InboxWaiting) =>
+            Option.match(before, {
+              onNone: () => true,
+              onSome: (value) =>
+                value.shown.get(inboxTag(item))?.keys.has(inboxKey(item)) ===
+                true,
+            });
 
           const waiting = yield* Effect.forEach(
-            items,
+            threads,
             (item) =>
-              first ||
-              before.keys.has(inboxKey(item)) ||
-              isPermissionThread(item)
+              sent(item) || isPermissionThread(item)
                 ? Effect.succeed({ item, thread: null })
                 : inbox
                     .read(
@@ -525,34 +690,40 @@ export const layer = (status: Effect.Effect<Domain.Status, never, Store>) =>
                 .map((machine) => machine.machine),
             ),
             waiting,
+            unanswered,
           } satisfies Snapshot;
         });
 
-      const pass = (first: boolean) =>
-        Effect.gen(function* () {
-          const before = yield* Ref.get(seen);
-          const snapshot = yield* read(first, before);
+      const pass = Effect.gen(function* () {
+        const before = yield* Ref.get(seen);
+        const snapshot = yield* read(before);
 
-          const next = first
-            ? { seen: seed(snapshot), sends: [] }
-            : diff(before, snapshot);
+        const next = Option.match(before, {
+          onNone: () => ({ seen: seed(snapshot), sends: [] }),
+          onSome: (value) => diff(value, snapshot),
+        });
 
-          yield* Ref.set(seen, next.seen);
+        yield* Ref.set(seen, Option.some(next.seen));
 
-          yield* Effect.forEach(
-            next.sends,
-            ({ payload, urgency }) =>
-              push.send(payload, {
-                urgency,
-                ttl: urgency === "high" ? 3600 : 120,
-              }),
-            { discard: true },
-          );
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Couldn't work out what to push", cause),
-          ),
+        yield* Effect.forEach(
+          next.sends,
+          (outgoing) => push.send(outgoing.payload, deliveryOf(outgoing)),
+          { discard: true },
         );
+
+        // Kept once sent, so a restart between the two repeats a push rather
+        // than missing one
+        const text = encodeSeen(next.seen);
+
+        if (Option.getOrUndefined(yield* Ref.get(saved)) === text) return;
+
+        yield* store.setPushSeen(text);
+        yield* Ref.set(saved, Option.some(text));
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Couldn't work out what to push", cause),
+        ),
+      );
 
       // Waits for a change that matters or the next tick, whichever is first
       const nextChange = Effect.gen(function* () {
@@ -583,11 +754,11 @@ export const layer = (status: Effect.Effect<Domain.Status, never, Store>) =>
       });
 
       yield* Effect.gen(function* () {
-        yield* pass(true);
+        yield* pass;
 
         while (true) {
           yield* nextChange;
-          yield* pass(false);
+          yield* pass;
         }
       }).pipe(Effect.forkScoped);
     }),

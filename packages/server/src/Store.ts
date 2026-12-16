@@ -1613,6 +1613,18 @@ const migrationSteps = {
     yield* sql`ALTER TABLE proposals ADD COLUMN asked TEXT`;
     yield* sql`ALTER TABLE proposals ADD COLUMN thread TEXT`;
   }),
+  // What the push notifier has on the phone, so a restart can still take
+  // back a notification whose item went while the server was down
+  "0097_push_seen": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE push_seen (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        value TEXT NOT NULL
+      )
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -3544,6 +3556,9 @@ export class Store extends Context.Service<
     ): Effect.Effect<boolean, StoreError>;
     pushVapid(): Effect.Effect<Option.Option<VapidKeys>, StoreError>;
     setPushVapid(keys: VapidKeys): Effect.Effect<VapidKeys, StoreError>;
+    /** What the push notifier last had on the phone, as it wrote it. */
+    pushSeen(): Effect.Effect<Option.Option<string>, StoreError>;
+    setPushSeen(value: string): Effect.Effect<void, StoreError>;
     upsertPushSubscription(
       subscription: {
         readonly endpoint: string;
@@ -8495,6 +8510,23 @@ export class Store extends Context.Service<
         : { publicKey: row.publicKey, privateKey: row.privateKey };
     }, Effect.mapError(storeError));
 
+    const pushSeen = Effect.fn("Store.pushSeen")(function* () {
+      const rows = yield* sql<{ value: string }>`
+        SELECT value FROM push_seen WHERE id = 1
+      `;
+
+      return Option.fromNullishOr(rows[0]?.value);
+    }, Effect.mapError(storeError));
+
+    const setPushSeen = Effect.fn("Store.setPushSeen")(function* (
+      value: string,
+    ) {
+      yield* sql`
+        INSERT INTO push_seen ${sql.insert({ id: 1, value })}
+        ON CONFLICT (id) DO UPDATE SET value = excluded.value
+      `;
+    }, Effect.mapError(storeError));
+
     const upsertPushSubscription = Effect.fn("Store.upsertPushSubscription")(
       function* (
         subscription: {
@@ -8875,6 +8907,8 @@ export class Store extends Context.Service<
       removeToken,
       pushVapid,
       setPushVapid,
+      pushSeen,
+      setPushSeen,
       upsertPushSubscription,
       deletePushSubscription,
       pushSubscriptions,

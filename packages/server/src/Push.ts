@@ -14,10 +14,22 @@ import { Store, type StoredPushSubscription } from "./Store";
 
 const vapidSubject = "https://github.com/timmo001/upkeep";
 
+/**
+ * Takes away the notifications with these tags on every client, once what
+ * they were about no longer needs you, as Groundwork's push contract has it.
+ */
+export interface PushClose {
+  readonly close: ReadonlyArray<string>;
+}
+
 /** Delivery options passed through to Web Push. */
 export interface SendOptions {
   readonly urgency?: webPush.Urgency;
   readonly ttl?: number;
+  /** Only the clients on these platforms, every client by default. */
+  readonly platforms?: ReadonlyArray<
+    StoredPushSubscription["client"]["platform"]
+  >;
 }
 
 /** Function that delivers one Web Push notification; overridable in tests. */
@@ -50,7 +62,7 @@ export class Push extends Context.Service<
     >;
     /** Send a push payload to all subscriptions, removing 404/410 ones. */
     readonly send: (
-      payload: PushPayload,
+      payload: PushPayload | PushClose,
       opts?: SendOptions,
     ) => Effect.Effect<void>;
   }
@@ -91,10 +103,15 @@ export class Push extends Context.Service<
         const subscriptions = store.pushSubscriptions().pipe(Effect.orDie);
 
         const send = Effect.fn("Push.send")(function* (
-          payload: PushPayload,
+          payload: PushPayload | PushClose,
           opts: SendOptions = {},
         ) {
-          const all = yield* subscriptions;
+          const { platforms } = opts;
+
+          const all = (yield* subscriptions).filter(
+            ({ client }) =>
+              platforms === undefined || platforms.includes(client.platform),
+          );
 
           if (all.length === 0) return;
 
