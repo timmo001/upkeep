@@ -36,6 +36,7 @@ options:
   keep_runs: 20
 schema:
   server_admin_token: password?
+  public_url: url?
   heals_per_day: int(0,)
   keep_days: int(1,)
   keep_runs: int(0,)

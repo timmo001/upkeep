@@ -93,6 +93,191 @@ const ThreadList = Schema.Struct({
 
 const decodeThreadRow = Schema.decodeUnknownOption(ThreadRow);
 
+const QuickAnswerQuestion = Schema.Struct({
+  key: Schema.String,
+  kind: Schema.String,
+  prompt: Schema.String,
+  state: Schema.String,
+  revision: Schema.optionalKey(Schema.Number),
+  message_id: Schema.optionalKey(Schema.String),
+});
+
+type QuickAnswerQuestion = Schema.Schema.Type<typeof QuickAnswerQuestion>;
+
+const QuickAnswerMessage = Schema.Struct({
+  id: Schema.String,
+  author: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ kind: Schema.String })),
+  ),
+  seq: Schema.optionalKey(Schema.Number),
+  questions: Schema.optionalKey(Schema.Array(QuickAnswerQuestion)),
+});
+
+const QuickAnswerThreadPayload = Schema.Struct({
+  thread: Schema.Struct({
+    thread_id: Schema.String,
+    messages: Schema.Array(QuickAnswerMessage),
+  }),
+});
+
+const decodeQuickAnswerThread = Schema.decodeUnknownOption(
+  QuickAnswerThreadPayload,
+);
+
+/**
+ * Build the target message ID and Plannotator `/reply` payload for a
+ * notification quick-answer, given the latest thread detail from the door.
+ */
+export const buildQuickAnswerReply = (
+  rawThread: Schema.Json,
+  input: Api.InboxQuickAnswer,
+): Option.Option<{
+  readonly messageId: string;
+  readonly payload: Schema.JsonObject;
+}> => {
+  const choice = input.choice?.trim() ?? "";
+  const text = input.text?.trim() ?? "";
+
+  if (choice === "" && text === "") return Option.none();
+
+  const decoded = decodeQuickAnswerThread(rawThread);
+  const messages = Option.isSome(decoded) ? decoded.value.thread.messages : [];
+
+  let seenThroughSeq: number | undefined;
+
+  for (const message of messages) {
+    if (
+      message.seq !== undefined &&
+      (seenThroughSeq === undefined || message.seq > seenThroughSeq)
+    ) {
+      seenThroughSeq = message.seq;
+    }
+  }
+
+  const isAnswerable = (question: QuickAnswerQuestion) =>
+    question.kind !== "action" &&
+    (question.state === "open" || question.state === "picked");
+
+  const wantedMessageId = input.messageId?.trim() ?? "";
+  const wantedQuestionKey = input.questionKey?.trim() ?? "";
+
+  let matched:
+    | {
+        readonly messageId: string;
+        readonly question: QuickAnswerQuestion;
+      }
+    | undefined;
+
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+
+    if (message === undefined) continue;
+
+    if (wantedMessageId !== "" && message.id !== wantedMessageId) continue;
+
+    const questions = message.questions ?? [];
+
+    const question =
+      wantedQuestionKey !== ""
+        ? questions.find(
+            (each) => each.key === wantedQuestionKey && isAnswerable(each),
+          )
+        : questions.find(isAnswerable);
+
+    if (question !== undefined) {
+      matched = {
+        messageId: question.message_id ?? message.id,
+        question,
+      };
+      break;
+    }
+  }
+
+  if (matched !== undefined) {
+    const { messageId, question } = matched;
+
+    const kind =
+      question.kind === "multi" || question.kind === "text"
+        ? question.kind
+        : "single";
+
+    const answer: Schema.JsonObject =
+      question.kind === "text"
+        ? {
+            v: 1,
+            key: question.key,
+            kind,
+            prompt: question.prompt.slice(0, 500),
+            selected: [],
+            text: text !== "" ? text : choice,
+          }
+        : choice !== ""
+          ? {
+              v: 1,
+              key: question.key,
+              kind,
+              prompt: question.prompt.slice(0, 500),
+              selected: [choice],
+              ...(text !== "" && { note: text }),
+            }
+          : {
+              v: 1,
+              key: question.key,
+              kind,
+              prompt: question.prompt.slice(0, 500),
+              selected: [],
+              other: text,
+            };
+
+    return Option.some({
+      messageId,
+      payload: {
+        questions: [
+          {
+            key: question.key,
+            revision: question.revision ?? 0,
+            answer,
+          },
+        ],
+        with_thread: true,
+        ...(seenThroughSeq !== undefined && {
+          seen_through_seq: seenThroughSeq,
+        }),
+      },
+    });
+  }
+
+  const words = text !== "" ? text : choice;
+
+  let targetMessageId = wantedMessageId;
+
+  if (targetMessageId === "") {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index];
+
+      if (message !== undefined && message.author?.kind === "agent") {
+        targetMessageId = message.id;
+        break;
+      }
+    }
+  }
+
+  if (targetMessageId === "") {
+    targetMessageId = messages.at(-1)?.id ?? input.thread;
+  }
+
+  return Option.some({
+    messageId: targetMessageId,
+    payload: {
+      words,
+      with_thread: true,
+      ...(seenThroughSeq !== undefined && {
+        seen_through_seq: seenThroughSeq,
+      }),
+    },
+  });
+};
+
 /** The sections a thread waits on the person in, for notifications; New is only news. */
 const waitingSections: ReadonlySet<string> = new Set([
   "stopped",
@@ -239,6 +424,14 @@ export class Inbox extends Context.Service<
       id: string,
       path: string,
       body: Schema.JsonObject,
+    ) => Effect.Effect<
+      Schema.Json,
+      Api.InboxPairingNotFound | Api.InboxUnavailable | Api.InboxRefused
+    >;
+    /** Answer an open question or reply to a thread in one call. */
+    readonly quickAnswer: (
+      id: string,
+      input: Api.InboxQuickAnswer,
     ) => Effect.Effect<
       Schema.Json,
       Api.InboxPairingNotFound | Api.InboxUnavailable | Api.InboxRefused
@@ -907,6 +1100,31 @@ export class Inbox extends Context.Service<
         return found.flat();
       });
 
+      const quickAnswer = Effect.fn("Inbox.quickAnswer")(function* (
+        id: string,
+        input: Api.InboxQuickAnswer,
+      ) {
+        const rawThread = yield* read(
+          id,
+          `/threads/${encodeURIComponent(input.thread)}`,
+        );
+
+        const built = buildQuickAnswerReply(rawThread, input);
+
+        if (Option.isNone(built)) {
+          return yield* new Api.InboxRefused({
+            code: "empty_reply",
+            message: "No answer or reply text was provided",
+          });
+        }
+
+        return yield* write(
+          id,
+          `/messages/${encodeURIComponent(built.value.messageId)}/reply`,
+          built.value.payload,
+        );
+      });
+
       return Inbox.of({
         pairings,
         pair,
@@ -914,6 +1132,7 @@ export class Inbox extends Context.Service<
         threads,
         read,
         write,
+        quickAnswer,
         agent,
         waiting,
       });

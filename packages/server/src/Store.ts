@@ -1579,6 +1579,32 @@ const migrationSteps = {
     `;
   }),
   "0094_reports": ReportsStore.migration,
+  // Web Push VAPID key pair and registered client subscriptions
+  "0095_push": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE push_vapid (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        public_key TEXT NOT NULL,
+        private_key TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      )
+    `;
+    yield* sql`
+      CREATE TABLE push_subscriptions (
+        client_id TEXT PRIMARY KEY,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        client_name TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        token_name TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -1586,6 +1612,52 @@ const migrations = SqliteMigrator.fromRecord(migrationSteps);
 /** The newest migration this server knows, which a backup can't be past. */
 export const latestMigration = Math.max(
   ...Object.keys(migrationSteps).map((key) => Number.parseInt(key, 10)),
+);
+
+export interface VapidKeys {
+  readonly publicKey: string;
+  readonly privateKey: string;
+}
+
+export interface StoredPushSubscription {
+  readonly endpoint: string;
+  readonly keys: {
+    readonly p256dh: string;
+    readonly auth: string;
+  };
+  readonly client: {
+    readonly id: string;
+    readonly name: string;
+    readonly platform: "web" | "android";
+  };
+  readonly tokenName: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+const decodeVapidRows = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      publicKey: Schema.String,
+      privateKey: Schema.String,
+    }),
+  ),
+);
+
+const decodePushSubscriptionRows = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      clientId: Schema.String,
+      endpoint: Schema.String,
+      p256dh: Schema.String,
+      auth: Schema.String,
+      clientName: Schema.String,
+      platform: Schema.Literals(["web", "android"]),
+      tokenName: Schema.NullOr(Schema.String),
+      createdAt: Schema.Finite,
+      updatedAt: Schema.Finite,
+    }),
+  ),
 );
 
 /** A run's columns for settling the failures before it. */
@@ -3443,6 +3515,25 @@ export class Store extends Context.Service<
       scope: Api.TokenScope,
       name: string,
     ): Effect.Effect<boolean, StoreError>;
+    pushVapid(): Effect.Effect<Option.Option<VapidKeys>, StoreError>;
+    setPushVapid(keys: VapidKeys): Effect.Effect<VapidKeys, StoreError>;
+    upsertPushSubscription(
+      subscription: {
+        readonly endpoint: string;
+        readonly keys: { readonly p256dh: string; readonly auth: string };
+        readonly client: {
+          readonly id: string;
+          readonly name: string;
+          readonly platform: "web" | "android";
+        };
+      },
+      tokenName: string | null,
+    ): Effect.Effect<void, StoreError>;
+    deletePushSubscription(endpoint: string): Effect.Effect<void, StoreError>;
+    pushSubscriptions(): Effect.Effect<
+      ReadonlyArray<StoredPushSubscription>,
+      StoreError
+    >;
     /**
      * Write a consistent copy of the whole store to `path`, which mustn't
      * exist yet, while it stays in use.
@@ -8289,8 +8380,132 @@ export class Store extends Context.Service<
           RETURNING name
         `;
 
+      if (scope === "admin" && rows.length > 0) {
+        yield* sql`DELETE FROM push_subscriptions WHERE token_name = ${name}`;
+      }
+
       return rows.length > 0;
     }, Effect.mapError(storeError));
+
+    const pushVapid = Effect.fn("Store.pushVapid")(function* () {
+      const rows = yield* sql`
+        SELECT public_key, private_key FROM push_vapid WHERE id = 1
+      `.pipe(Effect.flatMap(decodeVapidRows));
+
+      const row = rows[0];
+
+      return row === undefined
+        ? Option.none<VapidKeys>()
+        : Option.some<VapidKeys>({
+            publicKey: row.publicKey,
+            privateKey: row.privateKey,
+          });
+    }, Effect.mapError(storeError));
+
+    const setPushVapid = Effect.fn("Store.setPushVapid")(function* (
+      keys: VapidKeys,
+    ) {
+      const now = yield* Clock.currentTimeMillis;
+
+      yield* sql`
+        INSERT OR IGNORE INTO push_vapid (id, public_key, private_key, created_at)
+        VALUES (1, ${keys.publicKey}, ${keys.privateKey}, ${now})
+      `;
+
+      const rows = yield* sql`
+        SELECT public_key, private_key FROM push_vapid WHERE id = 1
+      `.pipe(Effect.flatMap(decodeVapidRows));
+
+      const row = rows[0];
+
+      return row === undefined
+        ? keys
+        : { publicKey: row.publicKey, privateKey: row.privateKey };
+    }, Effect.mapError(storeError));
+
+    const upsertPushSubscription = Effect.fn("Store.upsertPushSubscription")(
+      function* (
+        subscription: {
+          readonly endpoint: string;
+          readonly keys: { readonly p256dh: string; readonly auth: string };
+          readonly client: {
+            readonly id: string;
+            readonly name: string;
+            readonly platform: "web" | "android";
+          };
+        },
+        tokenName: string | null,
+      ) {
+        const now = yield* Clock.currentTimeMillis;
+
+        yield* sql`
+          DELETE FROM push_subscriptions
+          WHERE endpoint = ${subscription.endpoint}
+            AND client_id != ${subscription.client.id}
+        `;
+        yield* sql`
+          INSERT INTO push_subscriptions (
+            client_id, endpoint, p256dh, auth, client_name, platform,
+            token_name, created_at, updated_at
+          )
+          VALUES (
+            ${subscription.client.id},
+            ${subscription.endpoint},
+            ${subscription.keys.p256dh},
+            ${subscription.keys.auth},
+            ${subscription.client.name},
+            ${subscription.client.platform},
+            ${tokenName},
+            ${now},
+            ${now}
+          )
+          ON CONFLICT(client_id) DO UPDATE SET
+            endpoint = excluded.endpoint,
+            p256dh = excluded.p256dh,
+            auth = excluded.auth,
+            client_name = excluded.client_name,
+            platform = excluded.platform,
+            token_name = excluded.token_name,
+            updated_at = excluded.updated_at
+        `;
+      },
+      Effect.mapError(storeError),
+    );
+
+    const deletePushSubscription = Effect.fn("Store.deletePushSubscription")(
+      function* (endpoint: string) {
+        yield* sql`
+          DELETE FROM push_subscriptions WHERE endpoint = ${endpoint}
+        `;
+      },
+      Effect.mapError(storeError),
+    );
+
+    const pushSubscriptions = Effect.fn("Store.pushSubscriptions")(
+      function* () {
+        const rows = yield* sql`
+        SELECT
+          client_id, endpoint, p256dh, auth, client_name, platform,
+          token_name, created_at, updated_at
+        FROM push_subscriptions
+        ORDER BY created_at
+      `.pipe(Effect.flatMap(decodePushSubscriptionRows));
+
+        return rows.map((row): StoredPushSubscription => ({
+          endpoint: row.endpoint,
+          keys: { p256dh: row.p256dh, auth: row.auth },
+          client: {
+            id: row.clientId,
+            name: row.clientName,
+            platform: row.platform,
+          },
+          tokenName: row.tokenName,
+          createdAt: row.createdAt,
+          updatedAt: row.updatedAt,
+        }));
+      },
+      Effect.mapError(storeError),
+    );
 
     const copyTo = Effect.fn("Store.copyTo")(function* (path: string) {
       yield* sql`VACUUM INTO ${path}`;
@@ -8583,6 +8798,11 @@ export class Store extends Context.Service<
       tokenName,
       tokens,
       removeToken,
+      pushVapid,
+      setPushVapid,
+      upsertPushSubscription,
+      deletePushSubscription,
+      pushSubscriptions,
       copyTo,
       shepherd: yield* Shepherd.make.pipe(
         Effect.map((shepherd) => {

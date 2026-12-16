@@ -186,6 +186,13 @@ const serve = Command.make(
       Flag.withFallbackConfig(Config.String("UPKEEP_INGRESS_FROM")),
       Flag.withDefault("172.30.32.2"),
     ),
+    publicUrl: Flag.String("public-url").pipe(
+      Flag.withDescription(
+        "The server's public URL for phone pairing links, or $UPKEEP_PUBLIC_URL",
+      ),
+      Flag.withFallbackConfig(Config.String("UPKEEP_PUBLIC_URL")),
+      Flag.optional,
+    ),
   },
   (options) => Server.run(options),
 ).pipe(

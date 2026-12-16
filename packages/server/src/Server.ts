@@ -7,6 +7,11 @@
  */
 import { BunHttpServer } from "@effect/platform-bun";
 import {
+  decodePushSubscription,
+  decodePushUnsubscribe,
+  pushRoutes as groundworkPushRoutes,
+} from "@timmo001/groundwork-pwa/push";
+import {
   fileResponse,
   isPwaFile,
   versionGuard as guardVersion,
@@ -61,6 +66,8 @@ import { Inbox } from "./Inbox";
 import { Issues } from "./Issues";
 import * as Machines from "./Machines";
 import { Moves } from "./Moves";
+import { Pairing, originOf } from "./Pairing";
+import { Push } from "./Push";
 import { Restart } from "./Restart";
 import * as RunStates from "./RunStates";
 import { Store, promptKey, type NewRun, workerLiveMs } from "./Store";
@@ -3803,6 +3810,8 @@ const InboxHandlers = HttpApiBuilder.group(
           path("messages", params.target, "/resolve"),
           payload,
         ),
+      quickAnswer: ({ params, payload }) =>
+        inbox.quickAnswer(params.id, payload),
       agent: ({ params, payload }) => inbox.agent(params.action, payload),
     });
   }),
@@ -4153,7 +4162,33 @@ const SystemHandlers = HttpApiBuilder.group(
   }),
 );
 
-/** The API's routes with `adminAuthorization`, needing a `Store`, `Tokens`, `Backups`, `Chat` and `Inbox`. */
+const PairingHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "pairing",
+  Effect.fn(function* (handlers) {
+    const pairing = yield* Pairing;
+
+    return handlers.handle("code", () =>
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+
+        return yield* pairing.code(originOf(request));
+      }),
+    );
+  }),
+);
+
+const PairingRedeemHandlers = HttpApiBuilder.group(
+  Api.Api,
+  "pairingRedeem",
+  Effect.fn(function* (handlers) {
+    const pairing = yield* Pairing;
+
+    return handlers.handle("redeem", ({ payload }) => pairing.redeem(payload));
+  }),
+);
+
+/** The API's routes with `adminAuthorization`, needing a `Store`, `Tokens`, `Backups`, `Chat`, `Inbox` and `Pairing`. */
 const apiRoutes = (
   adminAuthorization: Layer.Layer<Api.AdminAuthorization, never, Tokens>,
 ) =>
@@ -4187,6 +4222,8 @@ const apiRoutes = (
       ThemeHandlers,
       SettingsHandlers,
       TokensHandlers,
+      PairingHandlers,
+      PairingRedeemHandlers,
       BackupsHandlers,
       BackupDownloadsHandlers,
       SystemHandlers,
@@ -4241,8 +4278,103 @@ const channelRoute = HttpRouter.add(
   }),
 );
 
-export const routes = Layer.merge(
+const unauthorized = HttpServerResponse.empty({ status: 401 });
+const badRequest = HttpServerResponse.empty({ status: 400 });
+const noContent = HttpServerResponse.empty({ status: 204 });
+
+/** Authenticate an admin bearer token from an HTTP request. */
+const authenticateBearerAdmin = (
+  request: HttpServerRequest.HttpServerRequest,
+) =>
+  Effect.gen(function* () {
+    const tokens = yield* Tokens;
+
+    const match = /^Bearer\s+(\S+)$/i.exec(
+      request.headers["authorization"] ?? "",
+    );
+
+    const raw = match?.[1];
+
+    if (raw === undefined) return Option.none<string>();
+
+    return yield* tokens
+      .authenticate("admin", Redacted.make(raw))
+      .pipe(Effect.orDie);
+  });
+
+const authenticateIngressAdmin = () =>
+  Effect.succeed(Option.some("home-assistant"));
+
+/**
+ * Groundwork's `/push/*` contract routes, admin-authenticated on both the
+ * main port and Home Assistant ingress.
+ */
+const pushHttpRoutes = (
+  authenticateAdmin: (
+    request: HttpServerRequest.HttpServerRequest,
+  ) => Effect.Effect<Option.Option<string>, never, Tokens>,
+) =>
+  Layer.mergeAll(
+    HttpRouter.add("GET", `/${groundworkPushRoutes.vapidKey}`, (request) =>
+      Effect.gen(function* () {
+        const admin = yield* authenticateAdmin(request);
+
+        if (Option.isNone(admin)) return unauthorized;
+
+        const push = yield* Push;
+
+        return HttpServerResponse.jsonUnsafe({ publicKey: push.publicKey });
+      }),
+    ),
+    HttpRouter.add(
+      "POST",
+      `/${groundworkPushRoutes.subscriptions}`,
+      (request) =>
+        Effect.gen(function* () {
+          const admin = yield* authenticateAdmin(request);
+
+          if (Option.isNone(admin)) return unauthorized;
+
+          const body = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+
+          const subscription = decodePushSubscription(body);
+
+          if (subscription === undefined) return badRequest;
+
+          const push = yield* Push;
+
+          yield* push.subscribe(subscription, admin.value);
+
+          return noContent;
+        }),
+    ),
+    HttpRouter.add(
+      "DELETE",
+      `/${groundworkPushRoutes.subscriptions}`,
+      (request) =>
+        Effect.gen(function* () {
+          const admin = yield* authenticateAdmin(request);
+
+          if (Option.isNone(admin)) return unauthorized;
+
+          const body = yield* request.text.pipe(Effect.orElseSucceed(() => ""));
+
+          const unsubscribe = decodePushUnsubscribe(body);
+
+          if (unsubscribe === undefined) return badRequest;
+
+          const push = yield* Push;
+
+          yield* push.unsubscribe(unsubscribe.endpoint);
+
+          return noContent;
+        }),
+    ),
+  );
+
+export const routes = Layer.mergeAll(
   apiRoutes(AdminAuthorizationLayer),
+  pushHttpRoutes(authenticateBearerAdmin),
   channelRoute,
 );
 
@@ -4269,7 +4401,7 @@ const IngressAdminAuthorizationLayer = Layer.succeed(
 const versionGuard = guardVersion({
   app: "upkeep",
   version,
-  anyVersion: ["/api/health", "/api/version"],
+  anyVersion: ["/api/health", "/api/version", "/api/pairing/redeem"],
   guards: (path) => path.startsWith("/api/"),
 });
 
@@ -4418,7 +4550,13 @@ const dashboard = (options: { readonly ingress: boolean }) =>
       path !== "index.html" &&
       (!path.includes("/") || path.startsWith("icons/"));
 
-    if (path === "api" || path.startsWith("api/") || looksLikeFile) {
+    if (
+      path === "api" ||
+      path.startsWith("api/") ||
+      path === "push" ||
+      path.startsWith("push/") ||
+      looksLikeFile
+    ) {
       return Effect.succeed(notFound);
     }
 
@@ -4903,6 +5041,8 @@ export interface ServeOptions {
   readonly ingressPort: Option.Option<number>;
   /** The address ingress requests come from: the Supervisor's. */
   readonly ingressFrom: string;
+  /** The server's public URL for phone pairing links. */
+  readonly publicUrl?: Option.Option<string>;
 }
 
 /**
@@ -4943,8 +5083,9 @@ export const layer = (options: ServeOptions) =>
       onNone: () => Layer.empty,
       onSome: (port) =>
         HttpRouter.serve(
-          Layer.merge(
+          Layer.mergeAll(
             apiRoutes(IngressAdminAuthorizationLayer),
+            pushHttpRoutes(authenticateIngressAdmin),
             dashboard({ ingress: true }),
           ),
           {
@@ -4977,8 +5118,10 @@ export const layer = (options: ServeOptions) =>
     pullEvents,
   ).pipe(
     Layer.provide(Issues.layer),
+    Layer.provide(Pairing.layer(options.publicUrl ?? Option.none())),
     Layer.provide([
       Tokens.layer,
+      Push.layer,
       Triage.layer,
       Qmd.layer,
       Events.layer,

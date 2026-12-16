@@ -7,6 +7,11 @@ configuration:
       An admin token the server always accepts, at least 32 characters, for
       adding workers and admins with --server. It isn't stored or listed.
       Leave it empty once you've added an admin of your own.
+  public_url:
+    name: Public URL
+    description: >-
+      The server's public address for phone pairing links, with no trailing
+      slash. Leave it empty to use the address from the incoming request.
   heals_per_day:
     name: Heals per day
     description: >-

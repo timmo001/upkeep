@@ -3812,6 +3812,56 @@ export const InboxAgentAction = Schema.Literals([
   "send_message",
 ]);
 
+export const InboxQuickAnswer = Schema.Struct({
+  thread: Schema.NonEmptyString,
+  messageId: Schema.optionalKey(Schema.String),
+  questionKey: Schema.optionalKey(Schema.String),
+  choice: Schema.optionalKey(Schema.String),
+  text: Schema.optionalKey(Schema.String),
+});
+
+export interface InboxQuickAnswer extends Schema.Schema.Type<
+  typeof InboxQuickAnswer
+> {}
+
+/** A one-time pairing code and the link carrying it in its fragment. */
+export const PairingCode = Schema.Struct({
+  code: Schema.String,
+  link: Schema.String,
+  expires: Schema.String,
+});
+
+export interface PairingCode extends Schema.Schema.Type<typeof PairingCode> {}
+
+export const PairingRedeem = Schema.Struct({
+  code: Schema.NonEmptyString,
+  name: Schema.optionalKey(Schema.String),
+});
+
+export interface PairingRedeem extends Schema.Schema.Type<
+  typeof PairingRedeem
+> {}
+
+export const PairingRedeemed = Schema.Struct({
+  token: Schema.String,
+  name: Schema.String,
+  service: Schema.Struct({
+    id: Schema.String,
+    name: Schema.String,
+  }),
+});
+
+export interface PairingRedeemed extends Schema.Schema.Type<
+  typeof PairingRedeemed
+> {}
+
+/** A pairing code that is wrong, used or expired. */
+export class PairingRefused extends Schema.TaggedError<PairingRefused>()(
+  "PairingRefused",
+  { message: Schema.String },
+  { httpApiStatus: 403 },
+) {}
+
 const inboxPairingParams = { id: Schema.String };
 
 /** A write through a connected Inbox's door, passed on as it is. */
@@ -3875,6 +3925,16 @@ export class InboxGroup extends HttpApiGroup.make("inbox")
     inboxWrite("picks", "/pairings/:id/messages/:target/picks"),
     inboxWrite("reply", "/pairings/:id/messages/:target/reply"),
     inboxWrite("resolve", "/pairings/:id/messages/:target/resolve"),
+    /**
+     * Answer an Inbox thread's open question or send a plain reply in one
+     * call, for notification quick-answer actions.
+     */
+    HttpApiEndpoint.post("quickAnswer", "/pairings/:id/quick-answer", {
+      params: inboxPairingParams,
+      payload: InboxQuickAnswer,
+      success: Schema.Json,
+      error: [InboxPairingNotFound, InboxUnavailable, InboxRefused],
+    }),
     /**
      * Run one of the Inbox's agent tools on the server's machine as the
      * general agent: read threads, search every project and linked machine
@@ -4187,6 +4247,33 @@ export class TokensGroup extends HttpApiGroup.make("tokens")
     }),
   ) {}
 
+export class PairingGroup extends HttpApiGroup.make("pairing")
+  .add(
+    /** Issue a one-time pairing code and link for the Android app. */
+    HttpApiEndpoint.post("code", "/code", {
+      success: PairingCode,
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/pairing")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Pairing",
+      description: "Issue one-time pairing codes for phones and other devices",
+    }),
+  ) {}
+
+/** Unauthenticated redemption of a one-time pairing code for an admin token. */
+export class PairingRedeemGroup extends HttpApiGroup.make("pairingRedeem")
+  .add(
+    HttpApiEndpoint.post("redeem", "/redeem", {
+      payload: PairingRedeem,
+      success: PairingRedeemed,
+      error: PairingRefused,
+    }),
+  )
+  .prefix("/api/pairing") {}
+
 const backupName = { name: Schema.String };
 
 const backupStream = HttpApiSchema.WithHeaders(
@@ -4416,6 +4503,8 @@ export class Api extends HttpApi.make("upkeep")
   .add(ThemeGroup)
   .add(SettingsGroup)
   .add(TokensGroup)
+  .add(PairingGroup)
+  .add(PairingRedeemGroup)
   .add(BackupsGroup)
   .add(BackupDownloadsGroup)
   .add(SystemGroup)

@@ -58,7 +58,23 @@ export const layerOptions = ConfigProvider.layerAdd(
       yield* fs.readFileString(file.value),
     );
 
-    return ConfigProvider.fromUnknown(options).pipe(
+    const normalized = Object.fromEntries(
+      Object.entries(options).flatMap(([key, value]) => {
+        const snake = key.replace(
+          /[A-Z]/g,
+          (letter) => `_${letter.toLowerCase()}`,
+        );
+
+        return snake === key || Object.hasOwn(options, snake)
+          ? [[key, value]]
+          : [
+              [key, value],
+              [snake, value],
+            ];
+      }),
+    );
+
+    return ConfigProvider.fromUnknown(normalized).pipe(
       ConfigProvider.mapInput((path) =>
         path.map((segment) =>
           Predicate.isString(segment)
