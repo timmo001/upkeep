@@ -8,12 +8,18 @@
  * or gone wakes the task's coordinator whatever it was doing before, that a
  * working task with no live worker and an idle coordinator is flagged once it
  * has stayed so for `idlePatienceMillis`, once per stranding, and never while
- * a worker is live, a child or subagent session under one is busy, even once
- * the worker itself is archived, or the coordinator works.
+ * a worker is live (blocked on a permission prompt included), a child or
+ * subagent session under one is busy, even once the worker itself is
+ * archived, or the coordinator is handling it: working, running a background
+ * shell, or only lately idle after stopping its workers itself. A second
+ * machine's watcher, with no coordinator of its own and none of the task's
+ * sessions, never flags it: that's what sent the person three false "Task
+ * stalled" notices on 2026-12-16.
  */
 import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import type { Domain } from "@upkeep/api";
 import {
+  coordinatorQuietMillis,
   emptyMemory,
   emptyPersisted,
   evaluate,
@@ -69,15 +75,21 @@ type Op =
   | { op: "setSub"; sub: SubId; busy: boolean }
   | { op: "setTaken"; open: boolean }
   | { op: "setCoord"; working: boolean }
+  | { op: "setCoordShell"; running: boolean }
   | { op: "advance"; ms: number }
   | { op: "pass" };
 
 interface App {
   memory: WatcherMemory;
   persisted: PersistedState;
+  /** The watcher on another machine, which has no coordinator of its own. */
+  elsewhere: { memory: WatcherMemory; persisted: PersistedState };
   now: number;
   workers: Map<WorkerId, WorkerShown>;
   coordWorking: boolean;
+  coordShell: boolean;
+  /** When the coordinator's session last changed. */
+  coordUpdated: number;
   busySubs: Set<SubId>;
   takenOpen: boolean;
   /** What each pass saw and sent, newest last. */
@@ -89,12 +101,15 @@ interface PassSeen {
   /** The workers' states before and on this pass. */
   readonly before: Readonly<Record<WorkerId, WorkerShown>>;
   readonly after: Readonly<Record<WorkerId, WorkerShown>>;
-  readonly coordWorking: boolean;
+  /** Working, running a shell, or idle for under `coordinatorQuietMillis`. */
+  readonly coordHandling: boolean;
   readonly subBusy: boolean;
   readonly takenOpen: boolean;
   /** Workers named in the wake that went to the coordinator. */
   readonly woke: ReadonlyArray<string>;
   readonly flagged: boolean;
+  /** Whether the other machine's watcher flagged it. */
+  readonly flaggedElsewhere: boolean;
 }
 
 interface Snap {
@@ -145,6 +160,8 @@ const pass = (app: App) => {
       directory: "/work",
       working: app.coordWorking,
       outcome: null,
+      updated: app.coordUpdated,
+      running: app.coordShell,
     },
   ];
 
@@ -196,13 +213,33 @@ const pass = (app: App) => {
     result.strandedTasks,
   );
 
+  // The other machine sees the same tasks, but none of their sessions
+  const there = evaluate(
+    app.elsewhere.memory,
+    app.elsewhere.persisted,
+    {
+      ...snapshot,
+      serviceUrl: "http://127.0.0.1:4097",
+      coordinators: [],
+      workers: [],
+      openCodeSessions: new Map(),
+      service: { id: "service-2", startedAt: 0 },
+    },
+    app.now,
+  );
+
+  app.elsewhere = { memory: there.memory, persisted: there.persisted };
+
   const after = record(app.workers);
 
   app.passes.push({
     now: app.now,
     before: before ?? after,
     after,
-    coordWorking: app.coordWorking,
+    coordHandling:
+      app.coordWorking ||
+      app.coordShell ||
+      app.now - app.coordUpdated < coordinatorQuietMillis,
     subBusy: app.busySubs.size > 0,
     takenOpen: app.takenOpen,
     woke: wakes.flatMap((wake) =>
@@ -215,6 +252,7 @@ const pass = (app: App) => {
         wake.session === coordinator &&
         wake.stranded.some((one) => one.id === task.id),
     ),
+    flaggedElsewhere: there.strandedTasks.length > 0,
   });
 };
 
@@ -225,7 +263,10 @@ const watcher = host<App, Op, null, Snap>({
       persisted: emptyPersisted,
       now: 1_000_000,
       workers: new Map(workerIds.map((id) => [id, "working" as const])),
+      elsewhere: { memory: emptyMemory, persisted: emptyPersisted },
       coordWorking: false,
+      coordShell: false,
+      coordUpdated: 0,
       busySubs: new Set(),
       takenOpen: false,
       passes: [],
@@ -250,7 +291,13 @@ const watcher = host<App, Op, null, Snap>({
         app.takenOpen = action.open;
         break;
       case "setCoord":
+        // Starting or ending a turn, such as after stopping its workers
+        if (app.coordWorking !== action.working) app.coordUpdated = app.now;
+
         app.coordWorking = action.working;
+        break;
+      case "setCoordShell":
+        app.coordShell = action.running;
         break;
       case "advance":
         app.now += action.ms;
@@ -273,9 +320,9 @@ export default test<Op, Record<string, never>, { watcher: typeof watcher }>({
   choices(): Choice<Op>[] {
     return [
       ...workerIds.flatMap((worker) =>
-        (["working", "idle", "done", "gone", "archived"] as const).map(
-          (state) => choice<Op>({ op: "setWorker", worker, state }),
-        ),
+        (
+          ["working", "blocked", "idle", "done", "gone", "archived"] as const
+        ).map((state) => choice<Op>({ op: "setWorker", worker, state })),
       ),
       ...subs.flatMap((sub) =>
         [true, false].map((busy) =>
@@ -286,8 +333,11 @@ export default test<Op, Record<string, never>, { watcher: typeof watcher }>({
       choice<Op>({ op: "setTaken", open: false }),
       choice<Op>({ op: "setCoord", working: true }),
       choice<Op>({ op: "setCoord", working: false }, 2),
+      choice<Op>({ op: "setCoordShell", running: true }),
+      choice<Op>({ op: "setCoordShell", running: false }, 2),
       choice<Op>({ op: "advance", ms: idlePatienceMillis / 2 }, 2),
       choice<Op>({ op: "advance", ms: idlePatienceMillis * 3 }),
+      choice<Op>({ op: "advance", ms: coordinatorQuietMillis }, 2),
       choice<Op>({ op: "pass" }, 4),
     ];
   },
@@ -320,11 +370,18 @@ export default test<Op, Record<string, never>, { watcher: typeof watcher }>({
     assert(
       !latest.flagged ||
         (nothingLive &&
-          !latest.coordWorking &&
+          !latest.coordHandling &&
           !latest.subBusy &&
           !latest.takenOpen),
       "no-false-flag",
-      `flagged with ${JSON.stringify(latest.after)}, a subagent ${latest.subBusy ? "busy" : "idle"}, the taken-on session ${latest.takenOpen ? "open" : "closed"} and the coordinator ${latest.coordWorking ? "working" : "idle"}`,
+      `flagged with ${JSON.stringify(latest.after)}, a subagent ${latest.subBusy ? "busy" : "idle"}, the taken-on session ${latest.takenOpen ? "open" : "closed"} and the coordinator ${latest.coordHandling ? "handling it" : "idle"}`,
+    );
+
+    // 2b. Only the coordinator's own machine judges the task
+    assert(
+      !latest.flaggedElsewhere,
+      "not-flagged-elsewhere",
+      "a watcher with none of the task's sessions or coordinator flagged it",
     );
 
     // 3. Flagged once a stranding has lasted idlePatienceMillis, once only.
@@ -334,7 +391,7 @@ export default test<Op, Record<string, never>, { watcher: typeof watcher }>({
     for (const seen of passes.toReversed()) {
       if (
         workerIds.some((id) => live(seen.after[id])) ||
-        seen.coordWorking ||
+        seen.coordHandling ||
         seen.subBusy ||
         seen.takenOpen
       )

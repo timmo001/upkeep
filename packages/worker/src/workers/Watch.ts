@@ -222,7 +222,32 @@ export interface CoordinatorSession {
   readonly directory: string | null;
   readonly working: boolean;
   readonly outcome: SessionOutcome | null;
+  /** When its session last changed (OpenCode's `time.updated`), if known. */
+  readonly updated?: number | null;
+  /** Whether a shell command, such as a background run, runs in its folder. */
+  readonly running?: boolean | null;
 }
+
+/**
+ * How long a coordinator that went idle keeps its tasks off the stalled list:
+ * it may have stopped their workers itself and be about to carry on.
+ */
+export const coordinatorQuietMillis = 10 * 60_000;
+
+/**
+ * Whether a coordinator is plainly still handling its tasks: working, running
+ * a shell command or background run, or idle for less than
+ * `coordinatorQuietMillis`.
+ */
+export const coordinatorHandling = (
+  coordinator: CoordinatorSession,
+  now: number,
+) =>
+  coordinator.working ||
+  coordinator.running === true ||
+  (coordinator.updated !== undefined &&
+    coordinator.updated !== null &&
+    now - coordinator.updated < coordinatorQuietMillis);
 
 /** A session that was actively working on OpenCode's service. */
 export const WorkingSession = Schema.Struct({
@@ -1098,10 +1123,6 @@ const wakesCoordinator = (state: ObservedState) =>
   state === "failed" ||
   state === "gone";
 
-/** Inbox notice posted to the person for a stranded task with no coordinator open. */
-export const strandedTaskMessage = (task: Domain.Task): string =>
-  `**Task stalled:** "${task.title}" shows working, but none of its workers is live and no coordinator is open to pick it up.`;
-
 export interface EvaluationResult {
   readonly memory: WatcherMemory;
   readonly persisted: PersistedState;
@@ -1111,8 +1132,9 @@ export interface EvaluationResult {
   readonly handovers: ReadonlyArray<Handover>;
   readonly checkIns: ReadonlyArray<CheckInDue>;
   /**
-   * Working tasks flagged on this pass: their workers are all archived, gone
-   * or finished and their coordinator is idle, for `idlePatienceMillis`.
+   * Working tasks flagged on this pass, for their coordinator here only: their
+   * workers are all archived, gone or finished and their coordinator isn't
+   * handling them (`coordinatorHandling`), for `idlePatienceMillis`.
    */
   readonly strandedTasks: ReadonlyArray<Domain.Task>;
 }
@@ -1709,9 +1731,10 @@ export const evaluate = (
     : { due: [], records: memory.checkIns };
 
   // 7. A working task nothing works on: every worker linked to it archived,
-  // gone or finished, and its coordinator idle. Flagged once it has stayed so
-  // for `idlePatienceMillis`, once a stranding; kept as it was while a
-  // machine one of its workers is on doesn't answer
+  // gone or finished, and its coordinator not handling it. Only the machine
+  // its coordinator runs on judges it, as only that one sees its sessions.
+  // Flagged once it has stayed so for `idlePatienceMillis`, once a stranding;
+  // kept as it was while a machine one of its workers is on doesn't answer
   const stranded = new Map<string, StrandedRecord>();
   const strandedTasks: Array<Domain.Task> = [];
 
@@ -1735,12 +1758,23 @@ export const evaluate = (
         busyUnder.add(at);
     }
 
+    // Live is anything but finished, failed, archived or gone: blocked on a
+    // question or a permission prompt, or idle mid-task, counts
+    const liveWorker = (worker: ObservedWorker) =>
+      worker.state === "working" ||
+      worker.state === "blocked" ||
+      worker.state === "idle";
+
     for (const task of snapshot.tasks ?? []) {
       if (task.state !== "working") continue;
 
       const owner = taskCoordinator(task, snapshot.coordinators);
 
-      if (owner !== null && coordinatorsByKey.get(sessionKey(owner))?.working)
+      if (owner === null) continue;
+
+      const ownerSession = coordinatorsByKey.get(sessionKey(owner));
+
+      if (ownerSession !== undefined && coordinatorHandling(ownerSession, now))
         continue;
 
       const workerLinks = task.links.filter(
@@ -1770,10 +1804,14 @@ export const evaluate = (
       const anyLive =
         snapshot.workers.some(
           (worker) =>
-            worker.task?.id === task.id &&
-            (worker.state === "working" ||
-              worker.state === "blocked" ||
-              worker.state === "idle"),
+            liveWorker(worker) &&
+            (worker.task?.id === task.id ||
+              workerLinks.some(
+                (link) =>
+                  link.kind === "session" &&
+                  link.ref === worker.session &&
+                  link.machine === worker.machine,
+              )),
         ) ||
         workerLinks.some(
           (link) =>
@@ -2067,6 +2105,7 @@ export const coordinatorsOf = (
       directory: info.location?.directory ?? null,
       working: active.has(info.id),
       outcome: info.outcome ?? null,
+      updated: info.time?.updated ?? null,
     }));
 
 /**
@@ -2135,7 +2174,15 @@ export const readOpenCode = (
     );
 
     const active = new Set(Object.keys(activeRaw.data));
-    const coordinators = coordinatorsOf(listed.data, active);
+
+    const coordinators = coordinatorsOf(listed.data, active).map(
+      (coordinator) => ({
+        ...coordinator,
+        running:
+          folders === null ? null : runsIn(folders, coordinator.directory),
+      }),
+    );
+
     const workerInfos = workerSessionsOf(listed.data, tasks, linked);
 
     // Read every waiting permission prompt once, not one session at a time

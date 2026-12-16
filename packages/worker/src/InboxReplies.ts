@@ -893,18 +893,8 @@ export const follow = Effect.gen(function* () {
     // Tell the person in the Inbox whenever a nudge didn't take
     for (const failed of allFailedNudges) yield* tellFailedNudge(failed, now);
 
-    // A stalled task with no coordinator to wake is the person's to pick up
-    if (coordinators.length === 0)
-      for (const task of evaluated.strandedTasks)
-        yield* tellWatcherNotice({
-          body: Watch.strandedTaskMessage(task),
-          key: `upkeep-task-stranded-${task.id}-${now}`,
-          task,
-          thread: `Upkeep: ${task.title.slice(0, 80)}`,
-          subject: `Task stalled: ${task.title.slice(0, 90)}`,
-          about: `task ${task.id} has no live workers`,
-        });
-
+    // A stalled task wakes only its coordinator, never the person: one with no
+    // coordinator here belongs to another machine's watcher.
     // Wake each coordinator over OpenCode's API with its own tasks' updates
     if (openCodeUp && coordinators.length > 0) {
       const wakes = Watch.routeWorkerWakes(
