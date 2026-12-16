@@ -117,6 +117,16 @@ app notify action. `dashboard` is where those pages are, `$UPKEEP_SERVER` by def
 The first read after the worker starts only records what's there, so a restart
 doesn't repeat old notifications.
 
+The links a worker puts in report and Shepherd Inbox messages resolve the
+dashboard in this order: the top-level `dashboard` setting, `notify.dashboard`,
+`$UPKEEP_DASHBOARD_URL`, then `$UPKEEP_SERVER`. A headless worker that reaches
+the server at `http://127.0.0.1:7272` and has no `notify` command sets the
+top-level one so those links work from other devices:
+
+```json
+{ "dashboard": "https://upkeep.example.com" }
+```
+
 ```json
 {
   "notify": {

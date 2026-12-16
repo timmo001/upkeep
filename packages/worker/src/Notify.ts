@@ -124,15 +124,23 @@ export const fill = (
       .replaceAll("{url}", `${dashboard.replace(/\/+$/, "")}/${item.path}`),
   );
 
-/** Where the dashboard's pages are: `notify.dashboard`, else the server's. */
-const dashboardOf = (notify: Settings.Settings["notify"]) =>
-  notify?.dashboard === undefined
-    ? Config.String("UPKEEP_SERVER").pipe(Config.withDefault(""))
-    : Effect.succeed(notify.dashboard);
+/**
+ * Where the dashboard's pages are: `dashboard`, `notify.dashboard`,
+ * `$UPKEEP_DASHBOARD_URL`, else the server's address.
+ */
+export const dashboardOf = (settings: Settings.Settings) =>
+  settings.dashboard !== undefined
+    ? Effect.succeed(settings.dashboard)
+    : settings.notify?.dashboard !== undefined
+      ? Effect.succeed(settings.notify.dashboard)
+      : Config.String("UPKEEP_DASHBOARD_URL").pipe(
+          Config.orElse(() => Config.String("UPKEEP_SERVER")),
+          Config.withDefault(""),
+        );
 
 /** A dashboard page's address, such as `runs/<id>`, or null with no dashboard set. */
 export const dashboardPage = Effect.fnUntraced(function* (page: string) {
-  const dashboard = yield* dashboardOf((yield* Settings.load()).notify);
+  const dashboard = yield* dashboardOf(yield* Settings.load());
 
   return dashboard === ""
     ? null
@@ -626,8 +634,7 @@ export const make = Effect.gen(function* () {
 
     const notify = settings.notify;
 
-    const dashboard =
-      notify.dashboard ?? (yield* Config.String("UPKEEP_SERVER"));
+    const dashboard = yield* dashboardOf(settings);
 
     const told = [
       ...(yield* collect),

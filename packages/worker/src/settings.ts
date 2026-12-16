@@ -408,6 +408,13 @@ const SharedJobs = Schema.Array(Schema.String).check(
 export type SharedJobs = typeof SharedJobs.Type;
 
 export const Settings = Schema.Struct({
+  /**
+   * Where the dashboard's pages are, for the links a worker puts in reports
+   * and Inbox messages. It beats `notify.dashboard` and `$UPKEEP_DASHBOARD_URL`,
+   * and lets a headless worker that reaches the server on `127.0.0.1` give a
+   * link that works from elsewhere, without a `notify` command.
+   */
+  dashboard: Schema.optionalKey(Schema.String),
   attention: Schema.optionalKey(Attention),
   catchUp: Schema.optionalKey(CatchUp),
   notify: Schema.optionalKey(Notify),

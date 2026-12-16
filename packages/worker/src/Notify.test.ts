@@ -1,7 +1,9 @@
 /** Which items are new to tell you about, and the command run for each. */
 import { expect, test } from "bun:test";
 import type { Domain } from "@upkeep/api";
+import { ConfigProvider, Effect } from "effect";
 import {
+  dashboardOf,
   fill,
   fillAsk,
   fresh,
@@ -11,6 +13,33 @@ import {
   fromTasks,
   shepherdActions,
 } from "./Notify";
+
+test("the dashboard resolves from settings, notify, the dashboard variable, then the server", async () => {
+  const resolve = (
+    settings: Parameters<typeof dashboardOf>[0],
+    env: Record<string, string>,
+  ) =>
+    Effect.runPromise(
+      dashboardOf(settings).pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))),
+      ),
+    );
+
+  const server = { UPKEEP_SERVER: "http://127.0.0.1:7272" };
+  const both = { ...server, UPKEEP_DASHBOARD_URL: "https://env.example.com" };
+
+  const notify = {
+    command: ["notify-send"],
+    dashboard: "https://notify.example.com",
+  };
+
+  expect(await resolve({}, server)).toBe("http://127.0.0.1:7272");
+  expect(await resolve({}, both)).toBe("https://env.example.com");
+  expect(await resolve({ notify }, both)).toBe("https://notify.example.com");
+  expect(
+    await resolve({ notify, dashboard: "https://upkeep.example.com" }, both),
+  ).toBe("https://upkeep.example.com");
+});
 
 test("an Inbox thread waiting on you links to its thread page and repeats on a new message", () => {
   const thread = {
