@@ -8,7 +8,8 @@
  * your Plannotator Inbox, one thread for each session's prompts. An answer
  * from any of those is carried out here through OpenCode's reply endpoint. A
  * prompt answered anywhere else (the OpenCode app, the dashboard, a phone)
- * has its Inbox question withdrawn, so nothing asks about one that's gone. It
+ * has its Inbox question withdrawn, so nothing asks about one that's gone.
+ * Once none of a session's prompts waits, its thread is archived. It
  * sends the whole set each time it changes, so a prompt answered or lost to a
  * restart clears, and a machine without OpenCode sends none. The watcher
  * reads the same prompts to mark a worker blocked.
@@ -197,11 +198,92 @@ export const questionBody = (
   ].join("\n");
 };
 
+/** The `owner/repo` a prompt's tool targets, from words such as `timmo001/system-bridge#12`. */
+const reposOf = (prompt: Domain.PermissionPrompt) =>
+  new Set(
+    [prompt.action, ...prompt.resources]
+      .flatMap((text) => text.split(/\s+/))
+      .flatMap((word) => {
+        const match = /^([\w.-]+\/[\w.-]+?)(?:#\d+)?[,.:;]?$/.exec(word);
+
+        return match?.[1] === undefined ? [] : [match[1].toLowerCase()];
+      }),
+  );
+
+/** Whether a task is about a repo: one of its issues or pull requests, or its name in the title. */
+const taskTouches = (task: Domain.Task, repo: string) => {
+  const name = repo.split("/")[1] ?? repo;
+
+  const words = (text: string) =>
+    text.toLowerCase().replaceAll(/[-_\s]+/g, " ");
+
+  return (
+    task.links.some(
+      (link) =>
+        (link.kind === "issue" || link.kind === "pull") &&
+        link.ref.toLowerCase().includes(repo),
+    ) || words(task.title).includes(words(name))
+  );
+};
+
+/**
+ * The open task a prompt belongs to, of those linked to its session: the one
+ * about the repo its tool targets, else the one the session was linked to
+ * last. None when that isn't clear, rather than a guess.
+ */
+export const taskFor = (
+  tasks: ReadonlyArray<Domain.Task>,
+  prompt: Domain.PermissionPrompt,
+): Domain.Task | null => {
+  const linkedAt = (task: Domain.Task) =>
+    Math.max(
+      ...task.links
+        .filter(
+          (link) => link.kind === "session" && link.ref === prompt.session,
+        )
+        .map((link) => link.at),
+    );
+
+  const candidates = tasks.filter(
+    (task) => task.endedAt === null && Number.isFinite(linkedAt(task)),
+  );
+
+  const repos = reposOf(prompt);
+
+  if (repos.size > 0) {
+    const touching = candidates.filter((task) =>
+      [...repos].some((repo) => taskTouches(task, repo)),
+    );
+
+    if (touching.length === 1) return touching[0] ?? null;
+
+    if (touching.length > 1) return null;
+  }
+
+  if (candidates.length <= 1) return candidates[0] ?? null;
+
+  const [latest, next] = candidates.toSorted(
+    (a, b) => linkedAt(b) - linkedAt(a),
+  );
+
+  return latest !== undefined &&
+    next !== undefined &&
+    linkedAt(latest) > linkedAt(next)
+    ? latest
+    : null;
+};
+
+/** The Inbox thread a task follows its work in, if it has one. */
+const threadOf = (task: Domain.Task | null) =>
+  task?.links.findLast((link) => link.kind === "thread")?.ref ?? null;
+
 /** Where a prompt's question was asked: `<message>/<question>`. */
 export interface Asked {
   readonly message: string;
   readonly key: string;
   readonly project: string;
+  /** The thread of the task it belongs to, where its follow-up lives. */
+  readonly followUp: string | null;
 }
 
 /** What the lifecycle does in the world, so a test can stand in for it. */
@@ -220,19 +302,23 @@ export interface Ports<E, R> {
     asked: Asked,
     prompt: Domain.PermissionPrompt,
   ) => Effect.Effect<void, E, R>;
+  /** Archive the session's prompt thread, as nothing in it waits any more. */
+  readonly archive: (asked: Asked) => Effect.Effect<void, E, R>;
 }
 
 interface Kept {
   readonly prompt: Domain.PermissionPrompt;
   readonly asked: Asked;
-  readonly answered: boolean;
+  /** Answered or gone, and its question settled; kept until its thread is archived. */
+  readonly settled: boolean;
 }
 
 /**
  * The Inbox side of the prompts: a pass gets the prompts that have waited
  * past `patience` and the ids of every one still pending, asks each new one
- * once, carries out an answer once, and withdraws the question of one that
- * vanished unanswered.
+ * once, carries out an answer once, withdraws the question of one that
+ * vanished unanswered, and archives a session's thread once none of its
+ * prompts waits, however each was answered or the session stopped.
  */
 export const lifecycle = <E, R>(ports: Ports<E, R>) =>
   Effect.gen(function* () {
@@ -260,24 +346,18 @@ export const lifecycle = <E, R>(ports: Ports<E, R>) =>
       live: ReadonlySet<string>,
     ) {
       for (const [id, entry] of yield* Ref.get(kept)) {
+        if (entry.settled) continue;
+
         if (!live.has(id)) {
-          if (entry.answered) {
-            yield* set(id, null);
-
-            continue;
-          }
-
           yield* ports
             .withdraw(entry.asked, entry.prompt)
             .pipe(
-              Effect.andThen(set(id, null)),
+              Effect.andThen(set(id, { ...entry, settled: true })),
               failed("withdraw its question", id),
             );
 
           continue;
         }
-
-        if (entry.answered) continue;
 
         yield* ports.answer(entry.asked).pipe(
           Effect.flatMap(
@@ -286,21 +366,41 @@ export const lifecycle = <E, R>(ports: Ports<E, R>) =>
               onSome: (reply) =>
                 ports
                   .reply(entry.prompt, reply)
-                  .pipe(Effect.andThen(set(id, { ...entry, answered: true }))),
+                  .pipe(Effect.andThen(set(id, { ...entry, settled: true }))),
             }),
           ),
           failed("read or carry out your answer", id),
         );
       }
 
+      // Taken before any is archived, so one settled this pass isn't asked again
       const asking = yield* Ref.get(kept);
+
+      for (const [session, entries] of Map.groupBy(
+        asking.values(),
+        (entry) => entry.prompt.session,
+      )) {
+        const [first] = entries;
+
+        if (first === undefined || entries.some((entry) => !entry.settled))
+          continue;
+
+        yield* ports
+          .archive(first.asked)
+          .pipe(
+            Effect.andThen(
+              Effect.forEach(entries, (entry) => set(entry.prompt.id, null)),
+            ),
+            failed("archive the prompt thread", session),
+          );
+      }
 
       for (const prompt of waiting) {
         if (asking.has(prompt.id)) continue;
 
         yield* ports.ask(prompt).pipe(
           Effect.flatMap((asked) =>
-            set(prompt.id, { prompt, asked, answered: false }),
+            set(prompt.id, { prompt, asked, settled: false }),
           ),
           failed("ask in the Inbox", prompt.id),
         );
@@ -329,22 +429,6 @@ const Thread = Schema.fromJsonString(
   }),
 );
 
-/** The task a session works on, by title, from the coordinator's open tasks. */
-const taskOf = Effect.fnUntraced(function* (session: string) {
-  const client = yield* Client;
-  const tasks = yield* client.work.tasks();
-
-  return (
-    tasks.find(
-      (task) =>
-        task.endedAt === null &&
-        task.links.some(
-          (link) => link.kind === "session" && link.ref === session,
-        ),
-    )?.title ?? null
-  );
-});
-
 /** This machine's OpenCode service, once it's registered. */
 type Service =
   Effect.Success<typeof Watch.openCodeService> extends Option.Option<infer S>
@@ -361,7 +445,9 @@ const realPorts = (service: Service) => {
     ask: Effect.fnUntraced(function* (prompt: Domain.PermissionPrompt) {
       const project = InboxTell.projectOf(yield* Settings.load());
 
-      const task = yield* taskOf(prompt.session).pipe(
+      const task = yield* Client.pipe(
+        Effect.flatMap((upkeep) => upkeep.work.tasks()),
+        Effect.map((tasks) => taskFor(tasks, prompt)),
         Effect.orElseSucceed(() => null),
       );
 
@@ -369,7 +455,7 @@ const realPorts = (service: Service) => {
         project_path: project,
         thread: `Permission prompts: ${prompt.session}`,
         subject: `Permission prompts: ${prompt.title ?? prompt.session}`,
-        body: questionBody(prompt, task),
+        body: questionBody(prompt, task?.title ?? null),
         idempotency_key: `upkeep-permission-${prompt.id}`,
       });
 
@@ -377,6 +463,7 @@ const realPorts = (service: Service) => {
         message: sent.message_id,
         key: sent.questions?.at(-1)?.key ?? "",
         project,
+        followUp: threadOf(task),
       };
     }),
     answer: (asked: Asked) =>
@@ -600,6 +687,8 @@ export const follow = Effect.gen(function* () {
       withService((service) => realPorts(service).reply(prompt, reply)),
     withdraw: (asked: Asked, prompt: Domain.PermissionPrompt) =>
       withService((service) => realPorts(service).withdraw(asked, prompt)),
+    archive: (asked: Asked) =>
+      InboxTell.archive(asked.message, asked.project, asked.followUp),
   });
 
   const check = Effect.gen(function* () {

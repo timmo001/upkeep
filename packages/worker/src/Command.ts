@@ -94,6 +94,8 @@ export interface RunOptions {
   readonly cwd: string;
   readonly trusted: string;
   readonly env?: Readonly<Record<string, string>>;
+  /** The signal that stops it when it's interrupted, SIGTERM by default. */
+  readonly killSignal?: ChildProcess.Signal;
 }
 
 const runOnce = Effect.fnUntraced(function* (
@@ -113,6 +115,9 @@ const runOnce = Effect.fnUntraced(function* (
           // as `opencode run`, would wait on it forever
           stdin: "ignore",
           extendEnv: true,
+          ...(options.killSignal !== undefined && {
+            killSignal: options.killSignal,
+          }),
           env: {
             ...options.env,
             MISE_TRUSTED_CONFIG_PATHS: options.trusted,

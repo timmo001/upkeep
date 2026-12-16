@@ -242,6 +242,18 @@ export const promptActions = (
 
 const decodePrompt = Schema.decodeUnknownOption(Domain.PromptDecision);
 
+/**
+ * Run the ask command, waiting for a button. Stopped, as when its question is
+ * answered elsewhere or the worker stops, it gets SIGINT: `notify-send --wait`
+ * closes its notification on that, but leaves it up when it's terminated.
+ */
+export const askRun = (program: string, args: ReadonlyArray<string>) =>
+  run(program, args, {
+    cwd: process.cwd(),
+    trusted: "",
+    killSignal: "SIGINT",
+  });
+
 /** How long a question closed without an answer waits before it's asked again. */
 const askAgainMs = 30 * 60_000;
 
@@ -417,10 +429,7 @@ export const make = Effect.gen(function* () {
         dashboard,
       );
 
-      const pressed = yield* run(program, args, {
-        cwd: process.cwd(),
-        trusted: "",
-      });
+      const pressed = yield* askRun(program, args);
 
       const answer = decodeAnswer(pressed.trim());
 
@@ -572,10 +581,7 @@ export const make = Effect.gen(function* () {
         dashboard,
       );
 
-      const pressed = yield* run(program, args, {
-        cwd: process.cwd(),
-        trusted: "",
-      });
+      const pressed = yield* askRun(program, args);
 
       const decision = decodePrompt(pressed.trim());
 

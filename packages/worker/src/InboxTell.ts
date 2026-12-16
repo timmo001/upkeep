@@ -49,19 +49,32 @@ export const send = (message: Message) =>
     { cwd: message.project_path, trusted: "" },
   ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Sent)));
 
+/**
+ * Archive the thread a message is in, pointing to `movedTo` when its
+ * follow-up lives in another thread. The Inbox only takes a thread it can
+ * point to, so one it refuses archives without the pointer.
+ */
+export const archive = (
+  message: string,
+  project: string,
+  movedTo: string | null = null,
+) => {
+  const resolve = (input: Record<string, string>) =>
+    run(
+      "plannotator",
+      ["inbox", "call", "resolve_message", JSON.stringify(input)],
+      { cwd: project, trusted: "" },
+    ).pipe(Effect.asVoid);
+
+  return movedTo === null
+    ? resolve({ message_id: message })
+    : resolve({ message_id: message, moved_to: movedTo }).pipe(
+        Effect.catch(() => resolve({ message_id: message })),
+      );
+};
+
 /** Post the message, then archive its thread. Fails as `send` does. */
 export const sendAndArchive = (message: Message) =>
   send(message).pipe(
-    Effect.tap(({ thread_id }) =>
-      run(
-        "plannotator",
-        [
-          "inbox",
-          "call",
-          "resolve_message",
-          JSON.stringify({ message_id: thread_id }),
-        ],
-        { cwd: message.project_path, trusted: "" },
-      ),
-    ),
+    Effect.tap(({ thread_id }) => archive(thread_id, message.project_path)),
   );

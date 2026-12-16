@@ -4,7 +4,8 @@
  * Inbox, or being answered elsewhere (the OpenCode app, the dashboard, a
  * phone). Checks that each prompt is asked once and never once it's gone, an
  * Inbox answer replies to OpenCode once, and a question whose prompt was
- * answered elsewhere is withdrawn once, so nothing asks about one that's gone.
+ * answered elsewhere is withdrawn once, so nothing asks about one that's gone,
+ * and a session's thread is archived once none of its prompts waits.
  */
 import {
   assert,
@@ -18,7 +19,7 @@ import type { Domain } from "@upkeep/api";
 import { Effect, Option } from "effect";
 import { lifecycle, type Asked, type Reply } from "./Prompts";
 
-type Id = "p1" | "p2";
+type Id = "p1" | "p2" | "p3";
 
 type Act =
   | { op: "appear"; id: Id }
@@ -44,6 +45,7 @@ interface App {
   readonly counts: Map<string, Count>;
   readonly inbox: Map<string, Reply["decision"]>;
   readonly violations: string[];
+  readonly archived: Set<string>;
   ticked: boolean;
 }
 
@@ -52,14 +54,18 @@ interface Snap {
   readonly counts: Record<string, Count>;
   readonly inbox: ReadonlyArray<string>;
   readonly violations: ReadonlyArray<string>;
+  readonly archived: ReadonlyArray<string>;
   readonly ticked: boolean;
 }
 
-const ids: ReadonlyArray<Id> = ["p1", "p2"];
+const ids: ReadonlyArray<Id> = ["p1", "p2", "p3"];
+
+// p1 and p2 share a session, so they share an Inbox thread; p3 has its own
+const sessionOf = (id: string) => (id === "p3" ? "ses_b" : "ses_a");
 
 const promptOf = (id: Id): Domain.PermissionPrompt => ({
   id,
-  session: `ses_${id}`,
+  session: sessionOf(id),
   title: null,
   directory: "/work/a",
   action: "bash",
@@ -73,6 +79,7 @@ const open = async (): Promise<App> => {
   const seen = new Set<string>();
   const inbox = new Map<string, Reply["decision"]>();
   const violations: string[] = [];
+  const archived = new Set<string>();
 
   const counts = new Map<string, Count>(
     ids.map((id) => [id, { asks: 0, replies: 0, withdraws: 0 }]),
@@ -89,8 +96,15 @@ const open = async (): Promise<App> => {
             violations.push(`asked about ${prompt.id} after it was gone`);
 
           count(prompt.id).asks += 1;
+          // Asking again in an archived thread brings it back
+          archived.delete(prompt.session);
 
-          return { message: `m_${prompt.id}`, key: "q", project: "/p" };
+          return {
+            message: `m_${prompt.id}`,
+            key: "q",
+            project: "/p",
+            followUp: null,
+          };
         }),
       answer: (asked) =>
         Effect.sync(() => {
@@ -112,6 +126,16 @@ const open = async (): Promise<App> => {
 
           count(prompt.id).withdraws += 1;
         }),
+      archive: (asked) =>
+        Effect.sync(() => {
+          const session = sessionOf(asked.message.slice(2));
+
+          for (const id of pending)
+            if (sessionOf(id) === session && count(id).asks > 0)
+              violations.push(`archived ${session} while ${id} still waited`);
+
+          archived.add(session);
+        }),
     }),
   );
 
@@ -123,6 +147,7 @@ const open = async (): Promise<App> => {
     counts,
     inbox,
     violations,
+    archived,
     ticked: false,
   };
 };
@@ -179,26 +204,31 @@ const prompts = host<App, Act, null, Snap>({
     counts: Object.fromEntries(app.counts),
     inbox: [...app.inbox.keys()].toSorted(),
     violations: [...app.violations],
+    archived: [...app.archived].toSorted(),
     ticked: app.ticked,
   }),
 });
 
 export default test<Act, Record<string, never>, { prompts: typeof prompts }>({
   id: "permission-prompts",
-  maxSteps: 18,
+  maxSteps: 24,
   hosts: { prompts },
   state: () => ({}),
   choices(): Choice<Act>[] {
     return [
       choice<Act>({ op: "appear", id: "p1" }, 2),
       choice<Act>({ op: "appear", id: "p2" }),
+      choice<Act>({ op: "appear", id: "p3" }),
       choice<Act>({ op: "age", id: "p1" }, 2),
       choice<Act>({ op: "age", id: "p2" }),
+      choice<Act>({ op: "age", id: "p3" }),
       choice<Act>({ op: "answerInbox", id: "p1", reply: "once" }),
       choice<Act>({ op: "answerInbox", id: "p1", reply: "reject" }),
       choice<Act>({ op: "answerInbox", id: "p2", reply: "always" }),
+      choice<Act>({ op: "answerInbox", id: "p3", reply: "once" }),
       choice<Act>({ op: "answerElsewhere", id: "p1" }),
       choice<Act>({ op: "answerElsewhere", id: "p2" }),
+      choice<Act>({ op: "answerElsewhere", id: "p3" }),
       choice<Act>({ op: "tick" }, 4),
     ];
   },
@@ -241,5 +271,23 @@ export default test<Act, Record<string, never>, { prompts: typeof prompts }>({
           `${id} is gone but replies=${count.replies} withdraws=${count.withdraws}`,
         );
     }
+
+    // Right after a pass, a thread whose asked prompts are all gone is archived
+    if (snap.ticked)
+      for (const session of ["ses_a", "ses_b"]) {
+        const asked = Object.entries(snap.counts).filter(
+          ([id, count]) => sessionOf(id) === session && count.asks > 0,
+        );
+
+        if (
+          asked.length > 0 &&
+          asked.every(([id]) => !snap.pending.includes(id))
+        )
+          assert(
+            snap.archived.includes(session),
+            "settled-thread-archived",
+            `${session}'s prompts are all settled but its thread is open`,
+          );
+      }
   },
 });
