@@ -6,12 +6,21 @@
  * the worker checks the result and pushes it with a lease, so a branch that
  * moved meanwhile is left alone. Parents go first, and a branch waits while
  * its parent isn't in step, so it's only ever rebased onto a parent that is.
- * One an agent couldn't finish keeps its worktree and session for you, and
- * is skipped until it's in step again.
+ * One an agent couldn't finish keeps its worktree and session for you for a
+ * day, then a fresh agent tries again, so a branch that stays stuck is
+ * flagged once a day rather than once and never again.
  */
 import { Api, GitHubHttpError } from "@timmo001/effect-gh";
 import { Catalogue, EventJobs } from "@upkeep/api";
-import { Effect, FileSystem, Option, Path, Result, Schema } from "effect";
+import {
+  Clock,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Result,
+  Schema,
+} from "effect";
 import { Yaml } from "effect/encoding";
 import { reason } from "../Failure";
 import * as Lane from "../Lane";
@@ -60,8 +69,9 @@ export interface Managed {
 
 /**
  * What became of a branch in a run. Only `in-step` and `rebased` let its
- * children go on. A `needs-you` that `raises` it is new in this run; one that
- * doesn't was already left for you by an earlier one.
+ * children go on. A `needs-you` that `raises` it is new in this run, or a
+ * day has passed since it was last raised; one that doesn't was already left
+ * for you by an earlier one today.
  */
 export type Outcome =
   | { readonly kind: "in-step" }
@@ -163,6 +173,32 @@ const keeping = new Set<string>();
 
 /** The repositories a run asked for while another had them, to go round again. */
 const again = new Set<string>();
+
+const day = 24 * 60 * 60 * 1000;
+
+/**
+ * What to do with a branch that's still stuck. One left in Upkeep's own
+ * worktree is retried by a fresh agent once that worktree is a day old, and a
+ * retry that fails is left and flagged again, so it's flagged once a day. One
+ * part way through rebasing in a checkout that isn't Upkeep's is never
+ * touched, only flagged again when a day has passed since it last was.
+ */
+export const whenStuck = (
+  stuck:
+    | { readonly in: "worktree"; readonly since: number }
+    | { readonly in: "checkout"; readonly flagged: number | undefined },
+  now: number,
+): "retry" | "raise" | "quiet" => {
+  if (stuck.in === "worktree")
+    return now - stuck.since >= day ? "retry" : "quiet";
+
+  return stuck.flagged === undefined || now - stuck.flagged >= day
+    ? "raise"
+    : "quiet";
+};
+
+/** When each repository's branch stuck in a checkout here was last flagged. */
+const flagged = new Map<string, number>();
 
 const missing = (cause: unknown) =>
   cause instanceof GitHubHttpError && cause.status === 404;
@@ -744,6 +780,8 @@ const keep = Effect.fnUntraced(function* (
   );
 
   if (behind === 0) {
+    flagged.delete(`${repo} ${entry.branch}`);
+
     // In step again, so whatever an earlier agent left is done with
     if (left !== undefined && (yield* fs.exists(left.directory))) {
       yield* Worktrees.discard(left.directory);
@@ -755,19 +793,35 @@ const keep = Effect.fnUntraced(function* (
     return { kind: "in-step" } satisfies Outcome;
   }
 
-  if (left !== undefined)
-    return {
-      kind: "needs-you",
-      note: `${behind} behind, and still left for you in ${left.directory}`,
-      raises: false,
-    } satisfies Outcome;
+  const now = yield* Clock.currentTimeMillis;
+  const key = `${repo} ${entry.branch}`;
 
-  if (yield* rebasing(entry.branch, options))
+  if (left !== undefined) {
+    if (whenStuck({ in: "worktree", since: left.changed }, now) === "quiet")
+      return {
+        kind: "needs-you",
+        note: `${behind} behind, and still left for you in ${left.directory}`,
+        raises: false,
+      } satisfies Outcome;
+
+    yield* Worktrees.discard(left.directory);
+    yield* RunLog.info(
+      `${entry.branch}: left in ${left.directory} for a day, so removed it to rebase again`,
+    );
+  } else if (yield* rebasing(entry.branch, options)) {
+    const raises =
+      whenStuck({ in: "checkout", flagged: flagged.get(key) }, now) === "raise";
+
+    if (raises) flagged.set(key, now);
+
     return {
       kind: "needs-you",
       note: `${behind} behind, and a checkout here is part way through rebasing it`,
-      raises: false,
+      raises,
     } satisfies Outcome;
+  }
+
+  flagged.delete(key);
 
   return yield* rebase(repo, entry, behind, place);
 });
