@@ -765,10 +765,10 @@ const Proposals = Tool.make("proposals", {
 
 const ProposalAnswer = Tool.make("proposal_answer", {
   description:
-    "Answer a waiting proposal for the person, only when they've said what to do: `approve` builds it, or lands its patch; `revise` has an agent rewrite it with `note`; `drop` ends it for good; `later` puts it off for `days` (90 by default). Every answer but revise goes into the wiki's decisions with `note` as why.",
+    "Answer a waiting proposal for the person, only when they've said what to do: `approve` starts it in Upkeep, which builds it or lands its patch; `local` keeps it approved for them to build themselves; `revise` has an agent rewrite it with `note`; `drop` ends it for good; `later` puts it off for `days` (90 by default). Every answer but revise goes into the wiki's decisions with `note` as why.",
   parameters: Schema.Struct({
     proposal: Schema.String,
-    answer: Schema.Literals(["approve", "revise", "drop", "later"]),
+    answer: Api.ProposalAnswer.fields.answer,
     note: Schema.optionalKey(Schema.String),
     days: Schema.optionalKey(Schema.Int),
   }),
@@ -2205,7 +2205,7 @@ export const toolsLayer = Tools.toLayer(
         ...payload
       }: {
         readonly proposal: string;
-        readonly answer: "approve" | "revise" | "drop" | "later";
+        readonly answer: Api.ProposalAnswer["answer"];
         readonly note?: string;
         readonly days?: number;
       }) =>

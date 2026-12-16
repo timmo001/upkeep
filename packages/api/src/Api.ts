@@ -893,9 +893,12 @@ export class ProposalNotFound extends Schema.TaggedError<ProposalNotFound>()(
   }
 }
 
-/** Your answer to a waiting proposal. */
+/**
+ * Your answer to a waiting proposal: `approve` starts it in Upkeep, `local`
+ * keeps it for you to start yourself.
+ */
 export const ProposalAnswer = Schema.Struct({
-  answer: Schema.Literals(["approve", "revise", "drop", "later"]),
+  answer: Schema.Literals(["approve", "local", "revise", "drop", "later"]),
   /** Why, or for `revise` what to change. */
   note: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** For `later`: how many days until it comes back, 90 by default. */
@@ -2009,6 +2012,42 @@ export class WorkGroup extends HttpApiGroup.make("work")
       payload: ProposalUpdate,
       success: HttpApiSchema.NoContent,
       error: [RunNotFound, RunNotClaimed, ProposalNotFound],
+    }),
+    /**
+     * The proposals for this worker to ask you about in the Inbox: those
+     * waiting that no worker asks yet, or this one does, leaving out one an
+     * agent is rewriting, and those it asked whose outcome isn't said yet.
+     */
+    HttpApiEndpoint.get("proposalsAsking", "/proposals/asking", {
+      success: Schema.Array(Proposal),
+    }),
+    /** Take a proposal to ask about, so only one worker does: whether it got it. */
+    HttpApiEndpoint.post("proposalTake", "/proposals/:proposal/take", {
+      params: { proposal: Schema.String },
+      success: Schema.Struct({ taken: Schema.Boolean }),
+    }),
+    /**
+     * Where a proposal was asked about in the Inbox, or null once what came
+     * of your answer is said there, and the thread it was asked in.
+     */
+    HttpApiEndpoint.post("proposalAsked", "/proposals/:proposal/asked", {
+      params: { proposal: Schema.String },
+      payload: Schema.Struct({
+        asked: Schema.NullOr(Schema.String),
+        thread: Schema.NullOr(Schema.String),
+      }),
+      success: HttpApiSchema.NoContent,
+      error: ProposalNotFound,
+    }),
+    /**
+     * Your answer to a proposal, as its Inbox question gave it, taken as the
+     * dashboard's is: whether it was still waiting, so it was taken.
+     */
+    HttpApiEndpoint.post("proposalAnswer", "/proposals/:proposal/answer", {
+      params: { proposal: Schema.String },
+      payload: ProposalAnswer,
+      success: Schema.Struct({ taken: Schema.Boolean, proposal: Proposal }),
+      error: ProposalNotFound,
     }),
     /** A review of these sources of a repository is done. */
     HttpApiEndpoint.post("settleSourceReview", "/runs/:id/sources/settle", {
@@ -3981,10 +4020,10 @@ export class ProposalsGroup extends HttpApiGroup.make("proposals")
       success: Schema.Array(Proposal),
     }),
     /**
-     * Answer a waiting proposal: approve builds it, or lands its patch, or
-     * for a write-up records it for you to build; revise has an agent rewrite
-     * it with your note; drop and later end it or put it off, and every
-     * answer goes into the wiki's decisions.
+     * Answer a waiting proposal: approve starts it in Upkeep, which builds it
+     * or lands its patch; local records it for you to build; revise has an
+     * agent rewrite it with your note; drop and later end it or put it off,
+     * and every answer but revise goes into the wiki's decisions.
      */
     HttpApiEndpoint.post("answer", "/:id/answer", {
       params: { id: Schema.String },

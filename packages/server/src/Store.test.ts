@@ -2085,6 +2085,60 @@ test("a dropped proposal isn't raised again, and one put off comes back when due
     }),
   ));
 
+test("one worker asks about each proposal, again after a rewrite, until its outcome is said", () =>
+  run(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      const [proposal] = yield* store.putProposals(
+        "timmo001/groundwork",
+        "held",
+        [
+          {
+            title: "Larger targets",
+            why: "WCAG 2.2 added it",
+            how: "Raise it",
+          },
+        ],
+      );
+
+      const id = proposal?.id ?? "";
+
+      const asking = (worker: string) =>
+        Effect.map(store.proposalsAsking(worker), (all) =>
+          all.map((each) => each.id),
+        );
+
+      // Waiting and unasked, any worker may take it, and only one does
+      expect(yield* asking("desktop")).toEqual([id]);
+      expect(yield* store.takeProposal(id, "station")).toBe(true);
+      expect(yield* store.takeProposal(id, "desktop")).toBe(false);
+      expect(yield* asking("desktop")).toEqual([]);
+
+      yield* store.proposalAsked(id, "msg_1/q-1", "thr_1");
+      expect((yield* store.proposal(id)).asked).toBe("msg_1/q-1");
+
+      // While an agent rewrites it, it's left alone once its outcome is said
+      yield* store.queueRun({
+        job: "proposal",
+        trigger: "manual",
+        release: null,
+        command: { kind: "proposal-revise", proposal: id, comment: "Shorter" },
+      });
+      expect(yield* asking("station")).toEqual([id]);
+      yield* store.proposalAsked(id, null, null);
+      expect(yield* asking("station")).toEqual([]);
+      expect((yield* store.proposal(id)).thread).toBe("thr_1");
+
+      // Answered elsewhere while asked, the asker still says what came of it
+      yield* store.proposalAsked(id, "msg_2/q-1", null);
+      yield* store.updateProposal(id, { state: "dropped" });
+      expect(yield* asking("station")).toEqual([id]);
+      yield* store.proposalAsked(id, null, null);
+      expect(yield* asking("station")).toEqual([]);
+    }),
+  ));
+
 test("the wiki's search finds pages by every word, and replacing the pages replaces it", () =>
   run(
     Effect.gen(function* () {

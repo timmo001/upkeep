@@ -995,9 +995,10 @@ export interface SourceCheck extends Schema.Schema.Type<typeof SourceCheck> {}
 /**
  * What a repository does with what a source review proposes, set by
  * `proposals:` in its `tooling.yml`: `held` (the default) waits for your
- * answer and builds it once approved, `always-held` holds even the source
- * list's own updates, `write-up` keeps the write-up for you to build, and
- * `push` builds and pushes each straight away.
+ * answer and builds it once you start it in Upkeep, `always-held` holds even
+ * the source list's own updates, `write-up` recommends starting each locally,
+ * as the write-up for you to build, and `push` builds and pushes each
+ * straight away.
  */
 export const ProposalMode = Schema.Literals([
   "held",
@@ -1011,7 +1012,7 @@ export type ProposalMode = typeof ProposalMode.Type;
 /**
  * Where a proposal stands: `waiting` for your answer, `building` while an
  * agent makes it, `applying` while its held patch lands, then `landed`;
- * `approved` when it's a write-up for you to build; `later` after Not now,
+ * `approved` once you start it locally, for you to build; `later` after Not now,
  * until `until` or its source changes again; `dropped`; or `stale` when it
  * couldn't be built or no longer applies.
  */
@@ -1056,6 +1057,13 @@ export const Proposal = Schema.Struct({
   commit: Schema.NullOr(Schema.String),
   /** The agent session that last worked on it. */
   session: Schema.NullOr(Schema.String),
+  /**
+   * Its open question in the Plannotator Inbox, `<message>/<question>`, until
+   * what came of your answer is said there.
+   */
+  asked: Schema.NullOr(Schema.String),
+  /** The Inbox thread it was last asked in, archived once nothing waits there. */
+  thread: Schema.NullOr(Schema.String),
   at: Schema.Finite,
 });
 

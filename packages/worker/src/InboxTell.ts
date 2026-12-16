@@ -1,9 +1,10 @@
 /**
  * Telling you something in the Plannotator Inbox that needs nothing of you,
  * such as a pull request merging, then archiving the thread it went to, so
- * it reads as news rather than waiting on you.
+ * it reads as news rather than waiting on you, and reading your answer to a
+ * question worker code asked there.
  */
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { run } from "./Command";
 import type * as Settings from "./settings";
 
@@ -74,6 +75,81 @@ export const archive = (
         Effect.catch(() => resolve({ message_id: message })),
       );
 };
+
+/** Your answer to a question: the choice in `selected`, and any note. */
+export const Answer = Schema.Struct({
+  selected: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
+  note: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  other: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+export interface Answer extends Schema.Schema.Type<typeof Answer> {}
+
+/** Your note with an answer, and what you wrote instead of a choice. */
+export const noteOf = (answer: Answer) =>
+  [answer.note, answer.other]
+    .flatMap((text) => (text?.trim() ? [text.trim()] : []))
+    .join("\n\n");
+
+/** A thread as `read_thread` gives it with `format: full`, its questions only. */
+const Asked = Schema.fromJsonString(
+  Schema.Struct({
+    thread: Schema.Struct({
+      messages: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          questions: Schema.optionalKey(
+            Schema.Array(
+              Schema.Struct({
+                key: Schema.String,
+                state: Schema.String,
+                answer: Schema.optionalKey(Schema.NullOr(Answer)),
+              }),
+            ),
+          ),
+        }),
+      ),
+    }),
+  }),
+);
+
+/**
+ * Your answer to a question asked at `<message>/<question>`, or none while
+ * it waits: an answered question is `sent`.
+ */
+export const answerTo = Effect.fnUntraced(function* (
+  asked: string,
+  project: string,
+) {
+  const [message = "", key = ""] = asked.split("/");
+
+  if (message === "" || key === "") return Option.none<Answer>();
+
+  const read = yield* run(
+    "plannotator",
+    [
+      "inbox",
+      "call",
+      "read_thread",
+      JSON.stringify({
+        project_path: project,
+        message_id: message,
+        format: "full",
+        include_resolved: true,
+        limit: 20,
+      }),
+    ],
+    { cwd: project, trusted: "" },
+  ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Asked)));
+
+  const question = read.thread.messages
+    .find(({ id }) => id === message)
+    ?.questions?.find((each) => each.key === key);
+
+  return question?.state === "sent" && question.answer != null
+    ? Option.some(question.answer)
+    : Option.none<Answer>();
+});
 
 /** Post the message, then archive its thread. Fails as `send` does. */
 export const sendAndArchive = (message: Message) =>

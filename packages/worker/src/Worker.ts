@@ -41,6 +41,7 @@ import type { ChildProcessSpawner } from "effect/process";
 import type { Lookups } from "./deps/Datasources";
 import * as AssistReviews from "./AssistReviews";
 import * as Drain from "./Drain";
+import * as ProposalQuestions from "./ProposalQuestions";
 import * as ShepherdReports from "./ShepherdReports";
 import { logResolved, which } from "./Environment";
 import { pretty, reason } from "./Failure";
@@ -1003,6 +1004,9 @@ export const work = Effect.fn("Worker.work")(function* (
         ...(jobs.includes(Catalogue.assist.id) ? [AssistReviews.follow] : []),
         ...(jobs.includes(Catalogue.shepherdFix.id)
           ? [ShepherdReports.follow]
+          : []),
+        ...(jobs.includes(Catalogue.sourceReview.id)
+          ? [ProposalQuestions.follow]
           : []),
       ],
       { concurrency: "unbounded", discard: true },

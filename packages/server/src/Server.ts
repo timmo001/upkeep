@@ -2179,6 +2179,40 @@ const WorkHandlers = HttpApiBuilder.group(
           yield* store.updateProposal(params.proposal, payload);
         }).pipe(Effect.catchTag("StoreError", Effect.die));
       }),
+      proposalsAsking: Effect.fn(function* () {
+        const worker = yield* Api.CurrentWorker;
+
+        return yield* store
+          .proposalsAsking(worker.name)
+          .pipe(Effect.catchTag("StoreError", Effect.die));
+      }),
+      proposalTake: Effect.fn(function* ({ params }) {
+        const worker = yield* Api.CurrentWorker;
+
+        return {
+          taken: yield* store
+            .takeProposal(params.proposal, worker.name)
+            .pipe(Effect.catchTag("StoreError", Effect.die)),
+        };
+      }),
+      proposalAsked: ({ params, payload }) =>
+        store
+          .proposalAsked(params.proposal, payload.asked, payload.thread)
+          .pipe(Effect.catchTag("StoreError", Effect.die)),
+      // Only a proposal still waiting takes it, so an answer given on the
+      // dashboard meanwhile isn't acted on twice
+      proposalAnswer: ({ params, payload }) =>
+        Effect.gen(function* () {
+          const found = yield* store.proposal(params.proposal);
+
+          if (found.state !== "waiting")
+            return { taken: false, proposal: found };
+
+          return {
+            taken: true,
+            proposal: yield* answerProposal(store, found, payload),
+          };
+        }).pipe(Effect.catchTag("StoreError", Effect.die)),
       settleSourceReview: Effect.fn(function* ({ params, payload }) {
         const worker = yield* Api.CurrentWorker;
 
@@ -3840,7 +3874,7 @@ const recordDecision = Effect.fn(function* (
     about: proposal.source ?? proposal.repo,
     text: [
       `Decision on ${day} for ${proposal.repo}: ${proposal.title}.`,
-      "Choices: Approve, Request changes, Drop, Not now.",
+      "Choices: Start it in Upkeep, Start it locally, Request changes, Drop, Not now.",
       `Picked: ${picked}.`,
       `Why: ${note ?? "no reason given"}.`,
       `What it proposed: ${clipped(proposal.why, 2500)}`,
@@ -3862,16 +3896,13 @@ const recordDecision = Effect.fn(function* (
 });
 
 /**
- * Go ahead with a proposal: a write-up is kept for you to build, a held
- * patch lands, and anything else has an agent build it.
+ * Start a proposal in Upkeep: a held patch lands, and anything else has an
+ * agent build it.
  */
 const startProposal = Effect.fn(function* (
   store: Store["Service"],
   proposal: Domain.Proposal,
 ) {
-  if (proposal.mode === "write-up")
-    return yield* store.updateProposal(proposal.id, { state: "approved" });
-
   const applying = proposal.patch !== null;
 
   yield* store.queueRun({
@@ -3890,10 +3921,83 @@ const startProposal = Effect.fn(function* (
 });
 
 /**
- * Your answers to proposals. Approve goes ahead with it, revise has an agent
- * rewrite it, and drop and later end it or put it off; every answer but
- * revise is filed in the wiki's decisions.
+ * Your answer to a proposal, from the dashboard, an agent or its Inbox
+ * question. Approve starts it in Upkeep, local keeps it for you to build,
+ * revise has an agent rewrite it, and drop and later end it or put it off;
+ * every answer but revise is filed in the wiki's decisions.
  */
+const answerProposal = Effect.fn(function* (
+  store: Store["Service"],
+  found: Domain.Proposal,
+  payload: Api.ProposalAnswer,
+) {
+  const note = payload.note ?? null;
+
+  switch (payload.answer) {
+    case "approve": {
+      const started = yield* startProposal(store, found);
+
+      yield* recordDecision(store, found, "Start it in Upkeep", note);
+
+      return note === null
+        ? started
+        : yield* store.updateProposal(found.id, { note });
+    }
+
+    case "local": {
+      const approved = yield* store.updateProposal(found.id, {
+        state: "approved",
+        note,
+      });
+
+      yield* recordDecision(store, found, "Start it locally", note);
+
+      return approved;
+    }
+
+    case "revise":
+      yield* store.queueRun({
+        job: Catalogue.proposal.id,
+        trigger: "manual",
+        release: null,
+        command: {
+          kind: "proposal-revise",
+          proposal: found.id,
+          comment: note ?? "Rewrite it more clearly",
+        },
+      });
+
+      return found;
+
+    case "drop": {
+      const dropped = yield* store.updateProposal(found.id, {
+        state: "dropped",
+        note,
+      });
+
+      yield* recordDecision(store, found, "Drop", note);
+
+      return dropped;
+    }
+
+    case "later": {
+      const days = payload.days ?? 90;
+      const now = yield* Clock.currentTimeMillis;
+
+      const later = yield* store.updateProposal(found.id, {
+        state: "later",
+        note,
+        until: now + days * 24 * 60 * 60 * 1000,
+      });
+
+      yield* recordDecision(store, found, `Not now, for ${days} days`, note);
+
+      return later;
+    }
+  }
+});
+
+/** Your answers to proposals on the dashboard or through an agent. */
 const ProposalsHandlers = HttpApiBuilder.group(
   Api.Api,
   "proposals",
@@ -3904,65 +4008,11 @@ const ProposalsHandlers = HttpApiBuilder.group(
       list: () => store.proposals().pipe(Effect.orDie),
       answer: Effect.fn(
         function* ({ params, payload }) {
-          const found = yield* store.proposal(params.id);
-          const note = payload.note ?? null;
-
-          switch (payload.answer) {
-            case "approve": {
-              const started = yield* startProposal(store, found);
-
-              yield* recordDecision(store, found, "Approve", note);
-
-              return note === null
-                ? started
-                : yield* store.updateProposal(found.id, { note });
-            }
-
-            case "revise":
-              yield* store.queueRun({
-                job: Catalogue.proposal.id,
-                trigger: "manual",
-                release: null,
-                command: {
-                  kind: "proposal-revise",
-                  proposal: found.id,
-                  comment: note ?? "Rewrite it more clearly",
-                },
-              });
-
-              return found;
-
-            case "drop": {
-              const dropped = yield* store.updateProposal(found.id, {
-                state: "dropped",
-                note,
-              });
-
-              yield* recordDecision(store, found, "Drop", note);
-
-              return dropped;
-            }
-
-            case "later": {
-              const days = payload.days ?? 90;
-              const now = yield* Clock.currentTimeMillis;
-
-              const later = yield* store.updateProposal(found.id, {
-                state: "later",
-                note,
-                until: now + days * 24 * 60 * 60 * 1000,
-              });
-
-              yield* recordDecision(
-                store,
-                found,
-                `Not now, for ${days} days`,
-                note,
-              );
-
-              return later;
-            }
-          }
+          return yield* answerProposal(
+            store,
+            yield* store.proposal(params.id),
+            payload,
+          );
         },
         Effect.catchTag("StoreError", Effect.die),
       ),

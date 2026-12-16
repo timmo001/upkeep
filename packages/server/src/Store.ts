@@ -1605,6 +1605,14 @@ const migrationSteps = {
       )
     `;
   }),
+  // Which worker asks about each proposal in the Inbox, and where
+  "0096_proposal_questions": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`ALTER TABLE proposals ADD COLUMN asker TEXT`;
+    yield* sql`ALTER TABLE proposals ADD COLUMN asked TEXT`;
+    yield* sql`ALTER TABLE proposals ADD COLUMN thread TEXT`;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -3179,6 +3187,25 @@ export class Store extends Context.Service<
       id: string,
       update: Api.ProposalUpdate & { readonly until?: number | null },
     ): Effect.Effect<Domain.Proposal, Api.ProposalNotFound | StoreError>;
+    /**
+     * The proposals for `worker` to ask you about in the Inbox: waiting ones
+     * no worker asks yet, or it does, leaving out one a `proposal-revise` run
+     * is rewriting, then those it asked whose outcome isn't said yet.
+     */
+    proposalsAsking(
+      worker: string,
+    ): Effect.Effect<ReadonlyArray<Domain.Proposal>, StoreError>;
+    /** Take a waiting proposal for `worker` to ask about, unless another has. */
+    takeProposal(
+      id: string,
+      worker: string,
+    ): Effect.Effect<boolean, StoreError>;
+    /** Where a proposal was asked, or null once its outcome is said. */
+    proposalAsked(
+      id: string,
+      asked: string | null,
+      thread: string | null,
+    ): Effect.Effect<void, Api.ProposalNotFound | StoreError>;
     /**
      * Keep what the context agent made of the items it was given. Answers
      * about a comment that's gone, or been answered, since are skipped.
@@ -6649,7 +6676,8 @@ export class Store extends Context.Service<
     const selectProposals = (condition: Statement.Fragment, limit = 500) =>
       sql`
         SELECT id, repo, source, title, why, how, trade_offs, patch, base,
-          mode, state, until, note, commit_sha AS "commit", session, at
+          mode, state, until, note, commit_sha AS "commit", session, asked,
+          thread, at
         FROM proposals WHERE ${condition}
         ORDER BY at DESC, id DESC
         LIMIT ${limit}
@@ -6771,6 +6799,50 @@ export class Store extends Context.Service<
         `;
 
         return yield* proposal(id);
+      },
+      Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
+    );
+
+    const proposalsAsking = Effect.fn("Store.proposalsAsking")(function* (
+      worker: string,
+    ) {
+      yield* reviveLater;
+
+      // An agent rewriting one has it asked again once the rewrite lands
+      return yield* selectProposals(sql`
+        (state = 'waiting' AND (asker IS NULL OR asker = ${worker})
+          AND NOT EXISTS (
+            SELECT 1 FROM runs
+            WHERE state IN ('queued', 'running')
+              AND json_extract(command, '$.kind') = 'proposal-revise'
+              AND json_extract(command, '$.proposal') = proposals.id
+          ))
+        OR (asker = ${worker} AND asked IS NOT NULL)
+      `);
+    }, Effect.mapError(storeError));
+
+    const takeProposal = Effect.fn("Store.takeProposal")(function* (
+      id: string,
+      worker: string,
+    ) {
+      const taken = yield* sql<{ id: string }>`
+        UPDATE proposals SET asker = ${worker}
+        WHERE id = ${id} AND state = 'waiting'
+          AND (asker IS NULL OR asker = ${worker})
+        RETURNING id
+      `;
+
+      return taken.length > 0;
+    }, Effect.mapError(storeError));
+
+    const proposalAsked = Effect.fn("Store.proposalAsked")(
+      function* (id: string, asked: string | null, thread: string | null) {
+        yield* proposal(id);
+
+        yield* sql`
+          UPDATE proposals SET asked = ${asked}, thread = COALESCE(${thread}, thread)
+          WHERE id = ${id}
+        `;
       },
       Effect.catchTag("SqlError", (cause) => Effect.fail(storeError(cause))),
     );
@@ -8693,6 +8765,9 @@ export class Store extends Context.Service<
       proposals,
       proposal,
       updateProposal: announce(touches("inbox"), updateProposal),
+      proposalsAsking,
+      takeProposal,
+      proposalAsked,
       recordContext: announce(touches("attention"), recordContext),
       cancel: announce(touchesRun("runs"), cancel),
       settleRemovedJobs: announce(

@@ -2876,7 +2876,7 @@ export const answerProposal = UpkeepApi.runtime.fn(
     ...payload
   }: {
     readonly id: string;
-    readonly answer: "approve" | "revise" | "drop" | "later";
+    readonly answer: Api.ProposalAnswer["answer"];
     readonly note: string | null;
   }) =>
     UpkeepApi.use((client) =>

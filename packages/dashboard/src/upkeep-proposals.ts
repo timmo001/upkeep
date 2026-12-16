@@ -1,9 +1,10 @@
 /**
  * `upkeep-proposals`: what source reviews proposed each repository should
- * change, as decision write-ups waiting for your answer (Approve, Request
- * changes, Drop or Not now), then those put off and those decided lately.
+ * change, as decision write-ups waiting for your answer (Start in Upkeep,
+ * Start locally, Request changes, Drop or Not now), also asked in the Inbox,
+ * then those put off and those decided lately.
  */
-import type { Domain } from "@upkeep/api";
+import type { Api, Domain } from "@upkeep/api";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { always, AtomController, registry } from "./AtomController.ts";
@@ -12,6 +13,7 @@ import {
   phClock,
   phLightbulb,
   phPencilSimple,
+  phUser,
   phXCircle,
 } from "./icons.ts";
 import { empty, shared, skeletonRows, time, view, written } from "./ui.ts";
@@ -44,7 +46,7 @@ const stateLabel: Record<Domain.ProposalState, string> = {
   building: "building",
   applying: "landing",
   landed: "landed",
-  approved: "approved, yours to build",
+  approved: "started locally, yours to build",
   later: "not now",
   dropped: "dropped",
   stale: "stale",
@@ -54,7 +56,7 @@ const fact = (label: string, value: string | TemplateResult) =>
   html`<dt>${label}</dt>
     <dd>${value}</dd>`;
 
-type Answer = "approve" | "revise" | "drop" | "later";
+type Answer = Api.ProposalAnswer["answer"];
 
 export class UpkeepProposals extends LitElement {
   static override styles = [
@@ -121,7 +123,15 @@ export class UpkeepProposals extends LitElement {
           size="small"
           icon=${phCheck}
           @click=${() => this.#answer(proposal, "approve")}
-          >Approve</gw-button
+          >Start in Upkeep</gw-button
+        >
+        <gw-button
+          size="small"
+          appearance="outlined"
+          variant="neutral"
+          icon=${phUser}
+          @click=${() => this.#answer(proposal, "local")}
+          >Start locally</gw-button
         >
         <gw-button
           size="small"

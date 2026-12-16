@@ -997,6 +997,8 @@ const proposalFixture: Domain.Proposal = {
   note: null,
   commit: null,
   session: null,
+  asked: null,
+  thread: null,
   at: 1000,
 };
 
