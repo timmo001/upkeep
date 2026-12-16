@@ -449,6 +449,17 @@ export const chosen = (event: Event) => {
   });
 };
 
+const decodeRowChoice = Schema.decodeUnknownOption(
+  Schema.Struct({ value: Schema.String, item: Schema.String }),
+);
+
+/** The option and the item of its menu a list's `menu-select` carries, or null. */
+export const chosenFromRow = (event: Event) => {
+  const detail: unknown = event instanceof CustomEvent ? event.detail : null;
+
+  return Option.getOrNull(decodeRowChoice(detail));
+};
+
 /** Read a browser `File` into a `data:` URL for chat or capture attachments. */
 export const readFileAsDataUrl = (file: File) =>
   new Promise<string>((resolve, reject) => {

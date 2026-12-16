@@ -44,11 +44,22 @@ export type UiAction =
   | { kind: "openMove" }
   | { kind: "pickMoveTarget"; to: "station" | "desktop" | "laptop" }
   | { kind: "cancelMove" }
+  | { kind: "openPanelMore" }
+  | { kind: "closePanelMore" }
   | { kind: "moveAll" }
   | { kind: "foldBranch"; value: string; searching: boolean }
   | { kind: "foldAll"; branches: ReadonlyArray<string> }
   | { kind: "searchSessions"; query: string }
   | { kind: "pickRepo"; value: string }
+  | { kind: "openRowMenu"; value: string; by: "right-click" | "more" }
+  | { kind: "pickRowMenu"; value: string; item: "archive" }
+  | {
+      kind: "pickRowMenu";
+      value: string;
+      item: "show";
+      session: "ses_coord" | "ses_worker" | "ses_desktop";
+    }
+  | { kind: "closeRowMenu" }
   | { kind: "openInboxThread" }
   | { kind: "pickInboxChoice"; label: "Local" | "Server" }
   | {
@@ -133,8 +144,24 @@ export interface SessionTreeNode {
   readonly chip?: string;
   readonly chipTone?: string;
   readonly disabled?: boolean;
+  readonly menu?: ReadonlyArray<RowMenuItem>;
   readonly children?: ReadonlyArray<SessionTreeNode>;
 }
+
+/** An item of a Sessions & subagents row's menu, as the row holds or draws it. */
+export interface RowMenuItem {
+  readonly value: string;
+  readonly label: string;
+  readonly disabled?: boolean;
+  readonly danger?: boolean;
+}
+
+const RowMenuItemSchema = Schema.Struct({
+  value: Schema.String,
+  label: Schema.String,
+  disabled: Schema.optionalKey(Schema.Boolean),
+  danger: Schema.optionalKey(Schema.Boolean),
+});
 
 const SessionTreeNodeSchema: Schema.Codec<SessionTreeNode> = Schema.Struct({
   value: Schema.String,
@@ -144,6 +171,7 @@ const SessionTreeNodeSchema: Schema.Codec<SessionTreeNode> = Schema.Struct({
   chip: Schema.optionalKey(Schema.String),
   chipTone: Schema.optionalKey(Schema.String),
   disabled: Schema.optionalKey(Schema.Boolean),
+  menu: Schema.optionalKey(Schema.Array(RowMenuItemSchema)),
   children: Schema.optionalKey(
     Schema.Array(Schema.suspend(() => SessionTreeNodeSchema)),
   ),
@@ -310,8 +338,36 @@ const SnapSchema = Schema.Struct({
   moveCancelVisible: Schema.Boolean,
   /** Whether "Move to another machine" is greyed out, or null without it. */
   moveItemDisabled: Schema.NullOr(Schema.Boolean),
-  /** The Sessions list's "Move all" buttons. */
-  moveAllButtons: Schema.Array(Schema.String),
+  /**
+   * The panel's ⋮ in Sessions & subagents, or null while it isn't drawn:
+   * its accessible name, its items, whether its menu is open, and where it
+   * is (`title-row` icon-only in the panel's title row, or `elsewhere`).
+   */
+  panelMore: Schema.NullOr(
+    Schema.Struct({
+      label: Schema.String,
+      items: Schema.Array(
+        Schema.Struct({
+          label: Schema.String,
+          disabled: Schema.optionalKey(Schema.Boolean),
+        }),
+      ),
+      open: Schema.Boolean,
+      place: Schema.String,
+    }),
+  ),
+  /** Whether the Sessions & subagents panel still has a foot under the tree. */
+  sessionsFoot: Schema.Boolean,
+  /**
+   * The Sessions & subagents row whose menu is open, by its value, with the
+   * items it draws, or null while none is.
+   */
+  rowMenu: Schema.NullOr(
+    Schema.Struct({
+      for: Schema.String,
+      items: Schema.Array(RowMenuItemSchema),
+    }),
+  ),
   previews: Schema.Array(
     Schema.Struct({
       session: Schema.String,
@@ -435,6 +491,18 @@ export interface Ref {
   readonly sessionFolds: ReadonlyArray<string>;
   /** The Repo chosen in Sessions & subagents, by project ID: "" for All. */
   readonly sessionsRepo: string;
+  /** The Sessions & subagents row whose menu is open, by its value. */
+  readonly rowMenu: string | null;
+  /** The panel's ⋮ menu is open. */
+  readonly panelMoreOpen: boolean;
+  /** The session Archive was chosen for in a row's menu, and what was asked. */
+  readonly askedArchive: ArchiveAsk | null;
+  readonly sentArchive: ArchiveAsk | null;
+}
+
+export interface ArchiveAsk {
+  readonly id: string;
+  readonly machine: string;
 }
 
 /**
@@ -960,8 +1028,9 @@ export const desktopSummary: Api.ChatSessionSummary = {
 
 /**
  * A worker the Station coordinator started on the desktop, on the desktop's
- * list. It works in an Upkeep agent's folder, a project of its own, which
- * its machine reads as a checkout of the same repository as `desktopSummary`.
+ * list, still running its turn. It works in an Upkeep agent's folder, a
+ * project of its own, which its machine reads as a checkout of the same
+ * repository as `desktopSummary`.
  */
 export const desktopWorkerSummary: Api.ChatSessionSummary = {
   id: "ses_desktop_worker",
@@ -977,9 +1046,9 @@ export const desktopWorkerSummary: Api.ChatSessionSummary = {
   projectID: "proj_3",
   project: "upkeep-agent-heal-1a2b3c4d",
   repo: `${issuesOtherOwner}/frontend`,
-  state: "idle",
+  state: "working",
   stateSince: 1800,
-  working: false,
+  working: true,
   archived: false,
   isCoordinator: false,
   modelName: null,
@@ -1305,6 +1374,12 @@ const answerOneShot = (
       200,
       desktopMove(waitingMove.id, "cancelled", "Cancelled"),
     );
+
+  if (pathname.startsWith("/api/chat/sessions/") && call.method === "DELETE")
+    return {
+      kind: "respond",
+      text: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    };
 
   if (pathname === "/api/chat/sessions") {
     const machine = searchParams.get("machine");
@@ -1727,11 +1802,111 @@ export const ui = browser<void, UiAction, Snap>({
 
         return;
 
-      case "moveAll":
+      case "openPanelMore":
         await page
-          .locator('gw-button:has-text("Move Desktop\'s to Station")')
+          .locator("gw-menu-button.panel-more")
           .first()
-          .dispatchEvent("click");
+          .evaluate((more) => {
+            const trigger = more.shadowRoot?.querySelector('[part="trigger"]');
+
+            if (trigger instanceof HTMLElement) trigger.click();
+          });
+
+        return;
+
+      case "closePanelMore":
+        await page.keyboard.press("Escape");
+
+        return;
+
+      case "moveAll": {
+        const missing = await page
+          .locator("gw-menu-button.panel-more")
+          .first()
+          .evaluate((more) => {
+            const item = [
+              ...(more.shadowRoot?.querySelectorAll(
+                '[part="menu"] button[part="item"]',
+              ) ?? []),
+            ].find(
+              (button) =>
+                button.textContent?.includes("Move Desktop's to Station") ===
+                true,
+            );
+
+            if (!(item instanceof HTMLElement)) return true;
+
+            item.click();
+
+            return false;
+          });
+
+        if (missing) throw new Error("No Move all item in the panel's ⋮");
+
+        return;
+      }
+
+      case "openRowMenu":
+        // A right-click on the row, or a press on its ⋮
+        await page
+          .locator('gw-option-list[label="Sessions and subagents"]')
+          .first()
+          .evaluate(
+            (list, { value, by }) => {
+              const row = [
+                ...(list.shadowRoot?.querySelectorAll(".option") ?? []),
+              ].find(
+                (each) => each.getAttribute("data-key") === `option:${value}`,
+              );
+
+              const at =
+                by === "more" ? row?.querySelector("[data-menu-trigger]") : row;
+
+              if (!(at instanceof HTMLElement)) return;
+
+              const box = at.getBoundingClientRect();
+
+              at.dispatchEvent(
+                new MouseEvent(by === "more" ? "click" : "contextmenu", {
+                  bubbles: true,
+                  composed: true,
+                  cancelable: true,
+                  button: by === "more" ? 0 : 2,
+                  clientX: box.left + box.width / 2,
+                  clientY: box.top + box.height / 2,
+                }),
+              );
+            },
+            { value: action.value, by: action.by },
+          );
+
+        return;
+
+      case "pickRowMenu": {
+        const missing = await page
+          .locator('gw-option-list[label="Sessions and subagents"]')
+          .first()
+          .evaluate((list, item) => {
+            const button = list.shadowRoot
+              ?.querySelector("gw-context-menu")
+              ?.shadowRoot?.querySelector(
+                `[role="menu"] button[part="item"][value="${item}"]`,
+              );
+
+            if (!(button instanceof HTMLElement)) return true;
+
+            button.click();
+
+            return false;
+          }, action.item);
+
+        if (missing) throw new Error(`No ${action.item} in the row's menu`);
+
+        return;
+      }
+
+      case "closeRowMenu":
+        await page.keyboard.press("Escape");
 
         return;
 
@@ -2712,6 +2887,41 @@ export const ui = browser<void, UiAction, Snap>({
 
       const moveStripAlert = deepQuery(".move-strip gw-alert");
 
+      // The open row menu, in the context menu around the sessions list
+      const sessionsList = deepQuery(
+        'gw-option-list[label="Sessions and subagents"]',
+      );
+
+      const rowMenuOpenFor =
+        sessionsList?.shadowRoot?.querySelector(".option[data-menu-open]") ??
+        null;
+
+      const rowMenuSurface =
+        sessionsList?.shadowRoot
+          ?.querySelector("gw-context-menu")
+          ?.shadowRoot?.querySelector('[role="menu"]') ?? null;
+
+      const rowMenu =
+        rowMenuOpenFor === null || !isOpen(rowMenuSurface)
+          ? null
+          : {
+              for: (rowMenuOpenFor.getAttribute("data-key") ?? "").replace(
+                /^option:/,
+                "",
+              ),
+              items: [
+                ...(rowMenuSurface?.querySelectorAll('button[part="item"]') ??
+                  []),
+              ].map((button) => ({
+                value: button.getAttribute("value") ?? "",
+                label: deepText(
+                  button.querySelector('[part="item-label"]') ?? button,
+                ).trim(),
+                disabled: button.hasAttribute("disabled"),
+                danger: button.classList.contains("danger"),
+              })),
+            };
+
       const moveInline =
         sessionActions?.querySelector(
           ':scope > gw-button[label="Move to another machine"]',
@@ -2740,9 +2950,37 @@ export const ui = browser<void, UiAction, Snap>({
             : moveMenuItem === undefined
               ? null
               : moveMenuItem.disabled === true,
-        moveAllButtons: deepQueryAll(document, ".sessions-panel gw-button")
-          .map((button) => deepText(button).replaceAll(/\s+/g, " ").trim())
-          .filter((text) => text.startsWith("Move ")),
+        panelMore: ((): {
+          readonly label: string;
+          readonly items: ReadonlyArray<{
+            readonly label: string;
+            readonly disabled?: boolean;
+          }>;
+          readonly open: boolean;
+          readonly place: string;
+        } | null => {
+          const more = deepQuery("gw-menu-button.panel-more");
+
+          if (more === null) return null;
+
+          const inTitleRow =
+            more.getAttribute("labels") === "hide" &&
+            (more.parentElement?.classList.contains("sessions-heading") ===
+              true ||
+              (more.parentElement?.matches("gw-sheet.sessions-drawer") ===
+                true &&
+                more.getAttribute("slot") === "actions"));
+
+          return {
+            label: more.getAttribute("label") ?? "",
+            items:
+              "items" in more && Array.isArray(more.items) ? more.items : [],
+            open: isOpen(more.shadowRoot?.querySelector('[part="menu"]')),
+            place: inTitleRow ? "title-row" : "elsewhere",
+          };
+        })(),
+        sessionsFoot: deepQuery(".sessions-foot") !== null,
+        rowMenu,
         issuesListed: issuesList !== null,
         issuesOwner:
           issuesOwnerSelect !== undefined && "value" in issuesOwnerSelect
@@ -3048,6 +3286,10 @@ const initialRef = (unpaired: boolean): Ref => ({
   railDrawer: false,
   sessionFolds: [],
   sessionsRepo: "",
+  rowMenu: null,
+  panelMoreOpen: false,
+  askedArchive: null,
+  sentArchive: null,
 });
 
 /**
@@ -3193,7 +3435,33 @@ const act = (w: DashboardWorld, action: Action) => {
   };
 
   if ("ui" in action) {
-    const uiAction = action.ui;
+    // Open from a row's menu is the same pick as the row's own
+    const uiAction: UiAction =
+      action.ui.kind === "pickRowMenu" && action.ui.item === "show"
+        ? { kind: "pickSession", session: action.ui.session }
+        : action.ui;
+
+    if (action.ui.kind === "openRowMenu") {
+      w.state = { ...w.state, rowMenu: action.ui.value };
+    } else if (
+      action.ui.kind === "pickRowMenu" ||
+      action.ui.kind === "closeRowMenu"
+    ) {
+      w.state = { ...w.state, rowMenu: null };
+    } else if (action.ui.kind === "openPanelMore") {
+      w.state = { ...w.state, panelMoreOpen: true };
+    } else if (
+      action.ui.kind === "closePanelMore" ||
+      action.ui.kind === "moveAll"
+    ) {
+      w.state = { ...w.state, panelMoreOpen: false };
+    }
+
+    if (action.ui.kind === "pickRowMenu" && action.ui.item === "archive") {
+      const [machine = "", id = ""] = action.ui.value.split("\0");
+
+      w.state = { ...w.state, askedArchive: { id, machine } };
+    }
 
     // Any other action may move the pointer or the focus, so which card is
     // open is known again only after the next hover action
@@ -3306,6 +3574,8 @@ const act = (w: DashboardWorld, action: Action) => {
         sessionsOverlay: false,
         railDrawer: false,
         sessionsRepo: "",
+        rowMenu: null,
+        panelMoreOpen: false,
       };
     }
 
@@ -3460,7 +3730,7 @@ const act = (w: DashboardWorld, action: Action) => {
       };
     }
 
-    w.hosts["ui"]?.send(uiAction);
+    w.hosts["ui"]?.send(action.ui);
 
     return;
   }
@@ -3556,6 +3826,20 @@ const act = (w: DashboardWorld, action: Action) => {
     w.state = {
       ...w.state,
       sentCancel: decodeURIComponent(pathname.slice("/api/chat/moves/".length)),
+    };
+  } else if (
+    pathname.startsWith("/api/chat/sessions/") &&
+    call?.method === "DELETE"
+  ) {
+    w.state = {
+      ...w.state,
+      sentArchive: {
+        id: decodeURIComponent(pathname.slice("/api/chat/sessions/".length)),
+        machine:
+          new URL(call.path, "http://api.tear.localhost").searchParams.get(
+            "machine",
+          ) ?? "",
+      },
     };
   } else if (call !== undefined && isPreviewRead(call)) {
     // A preview reads its own few messages, apart from the main chat: the

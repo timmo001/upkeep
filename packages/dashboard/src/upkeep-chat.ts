@@ -98,6 +98,7 @@ import {
   phArrowUp,
   phBrowsers,
   phCaretDown,
+  phChatCircle,
   phCpu,
   phCheck,
   phCopy,
@@ -131,6 +132,7 @@ import {
   ago,
   capitalise,
   chosen,
+  chosenFromRow,
   icon,
   readFileAsDataUrl,
   shared,
@@ -572,6 +574,8 @@ export class UpkeepChat extends LitElement {
       }
 
       .sessions-heading h2 {
+        flex: 1 1 auto;
+        min-inline-size: 0;
         margin: 0;
         font-size: var(--gw-font-size-m);
         font-weight: var(--gw-font-weight-strong);
@@ -595,16 +599,6 @@ export class UpkeepChat extends LitElement {
         flex: 1 1 auto;
         min-block-size: 0;
         max-block-size: none;
-      }
-
-      .sessions-foot {
-        display: flex;
-        flex: none;
-        flex-wrap: wrap;
-        gap: var(--gw-space-1);
-        padding: var(--gw-space-2) var(--gw-space-3);
-        border-block-start: var(--gw-border-width) solid
-          var(--gw-color-border-quiet);
       }
 
       gw-sheet.sessions-drawer {
@@ -1484,6 +1478,8 @@ export class UpkeepChat extends LitElement {
   readonly #creatingSession = new AtomController(this, () => createChatSession);
 
   readonly #renamingSession = new AtomController(this, () => renameChatSession);
+
+  readonly #archiving = new AtomController(this, () => archiveChatSession);
 
   readonly #moves = new AtomController(this, () => sessionMoves, always);
 
@@ -3670,10 +3666,110 @@ export class UpkeepChat extends LitElement {
               description: "Move out of the active session list",
               icon: phArchive,
               separator: true,
+              danger: true,
+              disabled: AsyncResult.isWaiting(this.#archiving.value),
             },
           ]),
     ];
   }
+
+  /**
+   * A Sessions & subagents row's own actions, as its ⋮, right-click and
+   * long-press open them: Open in the chat, the header's, Stop while it's
+   * running, and Archive last.
+   */
+  #rowMenuItems(session: Api.ChatSessionSummary): ReadonlyArray<MenuItem> {
+    const items = this.#sessionMenuItems(session, true);
+    const archive = items.filter((item) => item.value === "archive");
+    const rest = items.filter((item) => item.value !== "archive");
+
+    return [
+      {
+        value: "show",
+        label: "Open",
+        description: "Open this session in the chat",
+        icon: phChatCircle,
+      },
+      ...rest,
+      ...(session.working && session.pane === undefined
+        ? [
+            {
+              value: "stop",
+              label: "Stop",
+              description: "Stop its running turn",
+              icon: phStop,
+            },
+          ]
+        : []),
+      ...archive,
+    ];
+  }
+
+  /**
+   * The Sessions & subagents tree with each session row's menu, made again
+   * only when the tree, the moves or which machines are on change.
+   */
+  #rowMenus(
+    options: ReadonlyArray<OptionItem>,
+    sessions: ReadonlyArray<Api.ChatSessionSummary>,
+  ): ReadonlyArray<OptionItem> {
+    const online = [...this.#onlineMachines()].join(",");
+    const moves = this.#moves.value;
+    const archiving = AsyncResult.isWaiting(this.#archiving.value);
+    const cached = this.#rowMenuCache;
+
+    if (
+      cached !== null &&
+      cached.options === options &&
+      cached.sessions === sessions &&
+      cached.online === online &&
+      cached.moves === moves &&
+      cached.archiving === archiving
+    )
+      return cached.result;
+
+    const byValue = new Map(
+      sessions.map(
+        (each) => [encodeSessionOption(each.machine, each.id), each] as const,
+      ),
+    );
+
+    const withMenus = (
+      items: ReadonlyArray<OptionItem>,
+    ): ReadonlyArray<OptionItem> =>
+      items.map((item) => {
+        const session = byValue.get(item.value);
+        const children = item.children;
+
+        return {
+          ...item,
+          ...(session !== undefined && { menu: this.#rowMenuItems(session) }),
+          ...(children !== undefined && { children: withMenus(children) }),
+        };
+      });
+
+    const result = withMenus(options);
+
+    this.#rowMenuCache = {
+      options,
+      sessions,
+      online,
+      moves,
+      archiving,
+      result,
+    };
+
+    return result;
+  }
+
+  #rowMenuCache: {
+    readonly options: ReadonlyArray<OptionItem>;
+    readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+    readonly online: string;
+    readonly moves: unknown;
+    readonly archiving: boolean;
+    readonly result: ReadonlyArray<OptionItem>;
+  } | null = null;
 
   /**
    * The session actions as header buttons while they fit, the ones that
@@ -3730,19 +3826,24 @@ export class UpkeepChat extends LitElement {
     </div>`;
   }
 
-  /** Runs a session action from its header button or from ⋮. */
+  /** Runs a session action from its header button, from ⋮, or from its row's menu. */
   #sessionAction(
     action: string,
     session: NonNullable<Api.Chat["session"]>,
     target: EventTarget | null,
   ) {
+    const anchor = target instanceof Element ? target : undefined;
+
     if (action === "details") {
       this.#sessionDetails?.show();
+    } else if (action === "show") {
+      this.#selectSession(session.id, session.machine);
     } else if (action === "rename") {
+      this.#actionSession = session;
       this.#renameDraft = session.title;
       this.requestUpdate();
 
-      this.#renamePopover?.show(target instanceof Element ? target : undefined);
+      this.#renamePopover?.show(anchor);
     } else if (action === "open") {
       const machines = AsyncResult.isSuccess(this.#workers.value)
         ? liveMachines(this.#workers.value.value)
@@ -3766,10 +3867,19 @@ export class UpkeepChat extends LitElement {
     } else if (action === "archive") {
       this.#archiveSession(session.id, session.machine);
     } else if (action === "move") {
+      this.#actionSession = session;
       this.requestUpdate();
-      this.#movePopover?.show(target instanceof Element ? target : undefined);
+      this.#movePopover?.show(anchor);
+    } else if (action === "stop") {
+      registry.set(stopChat, { session: session.id, machine: session.machine });
     }
   }
+
+  /**
+   * The session Rename and Move act on: the one whose action opened them,
+   * which a row's menu makes any session, not only the open one.
+   */
+  #actionSession: NonNullable<Api.Chat["session"]> | null = null;
 
   /**
    * Which machines are online, as the Sessions list last found them: every
@@ -3844,7 +3954,7 @@ export class UpkeepChat extends LitElement {
 
   /** The machines to move the open session to, each saying what happens. */
   #renderMovePopover() {
-    const session = this.#meta.value.session;
+    const session = this.#actionSession ?? this.#meta.value.session;
     const targets = session === null ? [] : this.#moveTargets(session);
     const online = this.#onlineMachines();
 
@@ -3954,48 +4064,94 @@ export class UpkeepChat extends LitElement {
   /**
    * "Move all to Station": one per other machine that's on and has sessions,
    * which moves the ones it used in the last day, for the end of the day.
+   * Made again only when the sessions, the moves or which machines are on
+   * change.
    */
-  #renderMoveAll(sessions: ReadonlyArray<Api.ChatSessionSummary>) {
-    if (!AsyncResult.isSuccess(this.#moves.value)) return nothing;
-
-    const { targets } = this.#moves.value.value;
-    const [home] = targets;
-
-    if (home === undefined) return nothing;
-
+  #moveAllItems(
+    sessions: ReadonlyArray<Api.ChatSessionSummary>,
+  ): ReadonlyArray<MenuItem> {
+    const moves = this.#moves.value;
     const online = this.#onlineMachines();
+    const onlineKey = [...online].join(",");
+    const cached = this.#moveAllCache;
+
+    if (
+      cached !== null &&
+      cached.sessions === sessions &&
+      cached.moves === moves &&
+      cached.online === onlineKey
+    )
+      return cached.result;
+
+    const [home] = AsyncResult.isSuccess(moves) ? moves.value.targets : [];
+    const targets = AsyncResult.isSuccess(moves) ? moves.value.targets : [];
 
     // Which of its sessions are from the last day is the server's to say
-    const from = [
-      ...new Set(
-        sessions.flatMap((each) =>
-          each.machine !== home &&
-          each.pane === undefined &&
-          each.parentID === null &&
-          !each.archived &&
-          online.has(each.machine) &&
-          targets.includes(each.machine)
-            ? [each.machine]
-            : [],
-        ),
-      ),
-    ];
+    const from =
+      home === undefined
+        ? []
+        : [
+            ...new Set(
+              sessions.flatMap((each) =>
+                each.machine !== home &&
+                each.pane === undefined &&
+                each.parentID === null &&
+                !each.archived &&
+                online.has(each.machine) &&
+                targets.includes(each.machine)
+                  ? [each.machine]
+                  : [],
+              ),
+            ),
+          ];
 
-    return from.map(
-      (machine) =>
-        html`<gw-button
-          size="small"
-          appearance="plain"
-          variant="neutral"
-          icon=${phArrowsLeftRight}
-          title="Moves every session ${capitalise(machine)} used today to ${capitalise(home)}, each with its workers, subagents and changes"
-          @click=${() => {
-            registry.set(moveAllSessions, { from: machine, to: home });
-            this.#sessionsSheet?.close();
-          }}
-          >Move ${capitalise(machine)}'s to ${capitalise(home)}</gw-button
-        >`,
-    );
+    const result = from.map((machine) => ({
+      value: `${machine}\0${home}`,
+      label: `Move ${capitalise(machine)}'s to ${capitalise(home ?? "")}`,
+      description: `Every session ${capitalise(machine)} used today, each with its workers, subagents and changes`,
+      icon: phArrowsLeftRight,
+    }));
+
+    this.#moveAllCache = { sessions, moves, online: onlineKey, result };
+
+    return result;
+  }
+
+  #moveAllCache: {
+    readonly sessions: ReadonlyArray<Api.ChatSessionSummary>;
+    readonly moves: unknown;
+    readonly online: string;
+    readonly result: ReadonlyArray<MenuItem>;
+  } | null = null;
+
+  /**
+   * The panel's ⋮ in its title row, beside Collapse all: what acts on the
+   * sessions as a whole, today the Move all moves, and not drawn without any.
+   */
+  #renderPanelMore(slot?: string) {
+    const items = this.#moveAllItems(this.#sessionsTree().list);
+
+    if (items.length === 0) return nothing;
+
+    return html`<gw-menu-button
+      class="panel-more"
+      slot=${slot ?? nothing}
+      size="small"
+      appearance="plain"
+      labels="hide"
+      label="More"
+      title="More"
+      icon=${phDotsThreeVertical}
+      .items=${items}
+      @select=${(event: Event) => {
+        const [from = "", to = ""] = chosen(event).split("\0");
+
+        if (from === "" || to === "") return;
+
+        registry.set(moveAllSessions, { from, to });
+        this.#sessionsSheet?.close();
+      }}
+    ></gw-menu-button>`;
   }
 
   #archiveSession(id: string, machine?: string) {
@@ -4014,8 +4170,9 @@ export class UpkeepChat extends LitElement {
 
   /**
    * Sessions & subagents: the search, Repo choice, archived toggle and the
-   * coordinator, worker and subagent tree, with what acts on them at its
-   * foot. Drawn once, in the docked column or in the sheet over the chat.
+   * coordinator, worker and subagent tree, running to the panel's bottom,
+   * each session's actions in its row's menu. Drawn once, in the docked
+   * column or in the sheet over the chat.
    */
   #renderSessionsPanel() {
     const meta = this.#meta.value;
@@ -4034,23 +4191,8 @@ export class UpkeepChat extends LitElement {
       this.#sessionRepoKept,
     );
 
-    const archive =
-      session !== null && session.pane === undefined && !session.archived
-        ? html`<gw-button
-            size="small"
-            appearance="plain"
-            variant="neutral"
-            icon=${phArchive}
-            @click=${() => {
-              this.#archiveSession(session.id, session.machine);
-              this.#sessionsSheet?.close();
-            }}
-            >Archive current</gw-button
-          >`
-        : nothing;
-
-    const moveAll = this.#renderMoveAll(list);
     const folds = this.#sessionFolds;
+    const rows = this.#rowMenus(options, list);
 
     return html`<div class="sessions-panel">
       <gw-option-list
@@ -4061,9 +4203,24 @@ export class UpkeepChat extends LitElement {
         label="Sessions and subagents"
         placeholder="Search sessions & subagents…"
         no-match-label="No matching sessions"
+        menu-label="Session actions"
         .value=${activeValue}
-        .options=${options}
+        .options=${rows}
         .folded=${folds}
+        @menu-select=${(event: Event) => {
+          const picked = chosenFromRow(event);
+
+          const row =
+            picked === null
+              ? undefined
+              : list.find(
+                  (each) =>
+                    encodeSessionOption(each.machine, each.id) === picked.value,
+                );
+
+          if (picked !== null && row !== undefined)
+            this.#sessionAction(picked.item, row, null);
+        }}
         @fold=${(event: Event) => {
           const target = event.currentTarget;
 
@@ -4126,11 +4283,6 @@ export class UpkeepChat extends LitElement {
           ></gw-checkbox>
         </div>
       </gw-option-list>
-      ${
-        archive === nothing && (moveAll === nothing || moveAll.length === 0)
-          ? nothing
-          : html`<div class="sessions-foot">${archive} ${moveAll}</div>`
-      }
     </div>`;
   }
 
@@ -4200,7 +4352,7 @@ export class UpkeepChat extends LitElement {
   }
 
   #renderRenamePopover() {
-    const session = this.#meta.value.session;
+    const session = this.#actionSession ?? this.#meta.value.session;
 
     return html`<gw-popover
       heading="Rename session"
@@ -4632,7 +4784,7 @@ export class UpkeepChat extends LitElement {
               >
                 <div class="sessions-heading">
                   <h2 id="sessions-heading">Sessions & subagents</h2>
-                  ${this.#renderFoldAll()}
+                  ${this.#renderFoldAll()} ${this.#renderPanelMore()}
                 </div>
                 ${this.#renderSessionsPanel()}
               </aside>`
@@ -4931,6 +5083,7 @@ export class UpkeepChat extends LitElement {
         @close=${() => this.requestUpdate()}
       >
         ${sessionsDocked ? nothing : this.#renderFoldAll("actions")}
+        ${sessionsDocked ? nothing : this.#renderPanelMore("actions")}
         ${sessionsDocked ? nothing : this.#renderSessionsPanel()}
       </gw-sheet>
 

@@ -18,7 +18,11 @@
  * machine. Move: "Move to another machine" offering every other machine (one
  * that's off waiting for it) and asking for the one picked, a session
  * already moving greyed out with its waiting move and Cancel shown, and "Move
- * all" offered only for machines that are on, to Station.
+ * all" in the panel's ⋮ beside Collapse all, offered only for machines that
+ * are on, to Station. Each session row's own menu, opened by a right-click
+ * or its ⋮: Open, Rename, Bring to front, Move, Stop while it's running and
+ * Archive last, Open picking it and Archive asking for that session, with no
+ * foot under the tree.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
@@ -53,6 +57,47 @@ const valuesOf = (
 ): ReadonlyArray<string> =>
   nodes.flatMap((node) => [node.value, ...valuesOf(node.children ?? [])]);
 
+/** Every option in the tree, nested ones too. */
+const nodesOf = (
+  nodes: ReadonlyArray<SessionTreeNode>,
+): ReadonlyArray<SessionTreeNode> =>
+  nodes.flatMap((node) => [node, ...nodesOf(node.children ?? [])]);
+
+/** The options whose rows show: none inside a folded branch. */
+const shownNodes = (
+  nodes: ReadonlyArray<SessionTreeNode>,
+  folded: ReadonlyArray<string>,
+): ReadonlyArray<SessionTreeNode> =>
+  nodes.flatMap((node) => [
+    node,
+    ...(folded.includes(node.value)
+      ? []
+      : shownNodes(node.children ?? [], folded)),
+  ]);
+
+/** The sessions a row's Open picks, by their row's value. */
+const pickable = {
+  "station\0ses_coord": "ses_coord",
+  "station\0ses_worker": "ses_worker",
+  "desktop\0ses_desktop": "ses_desktop",
+} as const;
+
+const pickableOf = (value: string) =>
+  Object.entries(pickable).find(([row]) => row === value)?.[1];
+
+/**
+ * A session row's menu, in order: Move only once the machines it can go to
+ * are in, and Stop only for the desktop worker, the one running.
+ */
+const rowMenuExpected = (value: string, moves: boolean) => [
+  "Open",
+  "Rename session",
+  "Bring to front",
+  ...(moves ? ["Move to another machine"] : []),
+  ...(value === "desktop\0ses_desktop_worker" ? ["Stop"] : []),
+  "Archive session",
+];
+
 /** The Repo options' values: each repository's, as its machine reads it. */
 const upkeepRepo = `repo:${sessionRepos[0]?.repo ?? ""}`;
 const frontendRepo = `repo:${sessionRepos[1]?.repo ?? ""}`;
@@ -62,7 +107,8 @@ const frontendRepo = `repo:${sessionRepos[1]?.repo ?? ""}`;
  * are in: All with every session, then each repository by its name, with its
  * slug, the machines its sessions are on and how many it has. The frontend's
  * takes in the agent folder the desktop reads as a checkout of it, and its
- * count and All's go on past what the desktop listed.
+ * count and All's go on past what the desktop listed, busy with that
+ * folder's running worker.
  */
 const repoOptionsExpected = [
   {
@@ -70,7 +116,7 @@ const repoOptionsExpected = [
     label: "All",
     description: "Every repo · Desktop, Station",
     chip: "4+",
-    chipBusy: false,
+    chipBusy: true,
   },
   {
     value: frontendRepo,
@@ -82,7 +128,7 @@ const repoOptionsExpected = [
       sessionRepos[1]?.repo ?? "",
     ],
     chip: "2+",
-    chipBusy: false,
+    chipBusy: true,
   },
   {
     value: upkeepRepo,
@@ -126,10 +172,86 @@ export default dashboardTest({
           )
         : [];
 
+    // "Move all" is in the panel's ⋮, once, after which the ⋮ still opens;
+    // while its menu is open it holds the page: Move all, or Esc
+    if (w.state.panelMoreOpen)
+      return [
+        ...(w.state.askedMoveAll === null
+          ? [choice<Action>({ ui: { kind: "moveAll" } }, 3)]
+          : []),
+        choice<Action>({ ui: { kind: "closePanelMore" } }),
+      ];
+
     const moveAll =
-      w.state.askedMoveAll === null &&
-      snap.moveAllButtons.includes("Move Desktop's to Station")
-        ? [choice<Action>({ ui: { kind: "moveAll" } }, 3)]
+      snap.panelMore !== null && snap.panelMore.items.length > 0
+        ? [
+            choice<Action>(
+              { ui: { kind: "openPanelMore" } },
+              w.state.askedMoveAll === null ? 3 : 1,
+            ),
+          ]
+        : [];
+
+    // A row's menu holds the page while it's open: Open, Archive for a
+    // session other than the open one, once, or Esc
+    const activeRow = `${machineOfSession[w.state.activeSession]}\0${w.state.activeSession}`;
+
+    if (w.state.rowMenu !== null) {
+      const value = w.state.rowMenu;
+      const session = pickableOf(value);
+
+      return [
+        choice<Action>({ ui: { kind: "closeRowMenu" } }),
+        ...(session === undefined
+          ? []
+          : [
+              choice<Action>({
+                ui: { kind: "pickRowMenu", value, item: "show", session },
+              }),
+            ]),
+        ...(w.state.askedArchive === null && value !== activeRow
+          ? [
+              choice<Action>(
+                { ui: { kind: "pickRowMenu", value, item: "archive" } },
+                5,
+              ),
+            ]
+          : []),
+      ];
+    }
+
+    // A session row's menu opens on a right-click on any row that shows, or
+    // on the open session's ⋮, while no search filters the rows
+    const rowMenus =
+      snap.sessionsSearch === "" && !snap.sessionsLoading
+        ? shownNodes(snap.sessionTree, snap.sessionsFolded)
+            .filter((node) => (node.menu?.length ?? 0) > 0)
+            .flatMap((node) => [
+              choice<Action>(
+                {
+                  ui: {
+                    kind: "openRowMenu",
+                    value: node.value,
+                    by: "right-click",
+                  },
+                },
+                2,
+              ),
+              ...(node.value === activeRow
+                ? [
+                    choice<Action>(
+                      {
+                        ui: {
+                          kind: "openRowMenu",
+                          value: node.value,
+                          by: "more",
+                        },
+                      },
+                      2,
+                    ),
+                  ]
+                : []),
+            ])
         : [];
 
     // Folding a branch, folding or unfolding them all, and a search that
@@ -177,12 +299,14 @@ export default dashboardTest({
         ...moveAll,
         ...picks,
         ...folds,
+        ...rowMenus,
         choice<Action>({ ui: { kind: "closeSheet" } }),
       );
     } else if (snap.railDrawerOpen) {
       out.push(choice<Action>({ ui: { kind: "closeSheet" } }));
     } else if (snap.composerVisible) {
-      if (snap.sessionsDocked) out.push(...moveAll, ...picks, ...folds);
+      if (snap.sessionsDocked)
+        out.push(...moveAll, ...picks, ...folds, ...rowMenus);
 
       if (
         w.state.activeSession === "ses_desktop" &&
@@ -447,17 +571,107 @@ export default dashboardTest({
         "cancel-names-the-waiting-move",
       ).toEqual({ asked: sentCancel, sent: sentCancel });
 
-    // "Move all" is offered for each other machine that's on, to Station
-    if (snap.switcherOpen || snap.sessionsDocked)
-      for (const button of snap.moveAllButtons)
-        expect(button, "move-all-only-from-machines-that-are-on").toEqual(
-          "Move Desktop's to Station",
-        );
+    // "Move all" is in the panel's ⋮, icon-only in the title row and named
+    // More, one item per other machine that's on, to Station; with none the
+    // ⋮ isn't drawn
+    if (snap.switcherOpen || snap.sessionsDocked) {
+      if (snap.panelMore !== null) {
+        expect(
+          { label: snap.panelMore.label, place: snap.panelMore.place },
+          "panel-more-in-the-title-row",
+        ).toEqual({ label: "More", place: "title-row" });
+
+        expect(
+          snap.panelMore.items.map((item) => item.label),
+          "move-all-only-from-machines-that-are-on",
+        ).toEqual(["Move Desktop's to Station"]);
+      }
+
+      // Its menu is open only while it was opened
+      expect(snap.panelMore?.open ?? false, "panel-more-opens").toEqual(
+        w.state.panelMoreOpen,
+      );
+    }
 
     if (sentMoveAll !== null)
       expect(
         { asked: w.state.askedMoveAll, sent: sentMoveAll },
         "move-all-asks-for-that-machine",
       ).toEqual({ asked: sentMoveAll, sent: sentMoveAll });
+
+    // Every session row has its own menu, in order with Archive last and in
+    // red, Move greyed out for the session already moving; an offline
+    // machine's row has none
+    if (snap.switcherOpen || snap.sessionsDocked) {
+      for (const node of nodesOf(snap.sessionTree)) {
+        const row = node.value;
+        const menu = node.menu ?? [];
+
+        if (row.startsWith("offline:")) {
+          expect({ row, menu }, "offline-row-has-no-menu").toEqual({
+            row,
+            menu: [],
+          });
+
+          continue;
+        }
+
+        const labels = menu.map((item) => item.label);
+
+        expect({ row, labels }, "row-menu-items-in-order").toEqual({
+          row,
+          labels: rowMenuExpected(
+            row,
+            labels.includes("Move to another machine"),
+          ),
+        });
+
+        expect(
+          { row, danger: menu.at(-1)?.danger === true },
+          "row-menu-archive-in-red",
+        ).toEqual({ row, danger: true });
+
+        const move = menu.find((item) => item.value === "move");
+        const [machine = "", id = ""] = row.split("\0");
+
+        if (move !== undefined)
+          expect(
+            { row, disabled: move.disabled === true },
+            "row-menu-move-greyed-while-moving",
+          ).toEqual({
+            row,
+            disabled:
+              machine === waitingMove.from && waitingMove.sessions.includes(id),
+          });
+      }
+
+      // The tree runs to the panel's bottom, with no foot under it
+      expect(snap.sessionsFoot, "no-foot-under-the-tree").toEqual(false);
+    }
+
+    // The menu a right-click or ⋮ opens is that row's, with its items
+    if (w.state.rowMenu !== null || snap.rowMenu !== null) {
+      const node = nodesOf(snap.sessionTree).find(
+        (each) => each.value === w.state.rowMenu,
+      );
+
+      expect(
+        {
+          for: snap.rowMenu?.for ?? null,
+          items: snap.rowMenu?.items.map((item) => item.label) ?? [],
+        },
+        "row-menu-opens-for-its-row",
+      ).toEqual({
+        for: w.state.rowMenu,
+        items: node?.menu?.map((item) => item.label) ?? [],
+      });
+    }
+
+    // Archive in a row's menu asks for that row's session, on its machine
+    if (w.state.sentArchive !== null)
+      expect(
+        { asked: w.state.askedArchive, sent: w.state.sentArchive },
+        "row-menu-archive-asks-for-that-session",
+      ).toEqual({ asked: w.state.sentArchive, sent: w.state.sentArchive });
   },
 });
