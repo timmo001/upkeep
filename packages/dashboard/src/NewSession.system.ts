@@ -4,6 +4,8 @@
  * server's own machine unless another is picked, an offline one shown but
  * never picked) and a coordinator's worker order (added to, taken from and
  * put in order), all carried in the `POST /api/chat/sessions` it starts.
+ * A long run of tool calls with big inputs and outputs streams into the chat
+ * behind it, and the popover's Close and controls keep working through it.
  */
 import {
   choice,
@@ -34,6 +36,9 @@ type UiAction =
   | { kind: "addToOrder"; machine: Machine }
   | { kind: "removeFromOrder"; machine: Machine }
   | { kind: "moveUp"; machine: Machine }
+  | { kind: "close" }
+  | { kind: "keepEditing" }
+  | { kind: "discard" }
   | { kind: "start" };
 
 type Action =
@@ -59,6 +64,9 @@ const SnapSchema = Schema.Struct({
     Schema.Struct({ value: Schema.String, disabled: Schema.Boolean }),
   ),
   order: Schema.NullOr(Schema.Array(Schema.Struct({ value: Schema.String }))),
+  optionsKept: Schema.Boolean,
+  asking: Schema.Boolean,
+  tools: Schema.Number,
 });
 
 const decodeSnap = Schema.decodeUnknownSync(SnapSchema);
@@ -70,6 +78,16 @@ type PageSnap = Omit<Snap, "order"> & { readonly order: unknown };
 
 /** What a `POST /api/chat/sessions` carries, read with the API's own schema. */
 const decodeCreate = Schema.decodeUnknownSync(Api.ChatSessionCreate);
+
+/** How many tool calls a run streams behind the popover. */
+const maxStreamed = 12;
+
+/** A large tool input or output, as a long run's are. */
+const bigText = (index: number) =>
+  Array.from(
+    { length: 200 },
+    (_, line) => `step ${index} line ${line}: upkeep-server active (running)`,
+  ).join("\n");
 
 interface Ref {
   readonly startedSse: ReadonlyArray<string>;
@@ -83,6 +101,12 @@ interface Ref {
   readonly expected: Api.ChatSessionCreate | null;
   /** What the last `POST /api/chat/sessions` carried. */
   readonly posted: Api.ChatSessionCreate | null;
+  /** Tool calls streamed into the open chat, a long run behind the popover. */
+  readonly streamed: number;
+  /** Whether a choice changed since it opened, so Close asks first. */
+  readonly dirty: boolean;
+  /** Whether it's asking "Discard your changes?" in place of the form. */
+  readonly asking: boolean;
 }
 
 const orderOf = (state: Ref) => state.order ?? [state.machine];
@@ -196,7 +220,7 @@ const answerOneShot = (call: OpenCall): ReplyPart => {
     return reply.json(200, {
       session:
         session === null
-          ? null
+          ? summaryFor("ses_coord", machine ?? "alpha", "coordinator")
           : summaryFor(session, machine ?? "alpha", "build"),
       working: false,
       messages: [],
@@ -296,6 +320,35 @@ const ui = browser<void, UiAction, PageSnap>({
 
         return;
 
+      case "close":
+        // A click on the popover's own Close, as a person's would be
+        await page
+          .locator('gw-popover[heading="New session"] gw-button.close')
+          .first()
+          .click({ force: true });
+
+        return;
+
+      case "keepEditing":
+        await page
+          .locator(
+            'gw-popover[heading="New session"] gw-button[part="discard-keep"]',
+          )
+          .first()
+          .click({ force: true });
+
+        return;
+
+      case "discard":
+        await page
+          .locator(
+            'gw-popover[heading="New session"] gw-button[part="discard-confirm"]',
+          )
+          .first()
+          .click({ force: true });
+
+        return;
+
       case "start":
         await page
           .locator('gw-popover[heading="New session"] gw-button')
@@ -347,6 +400,35 @@ const ui = browser<void, UiAction, PageSnap>({
               disabled: input.disabled,
             }));
 
+      // The popover's controls keep the options array they were handed while
+      // the chat behind draws again for what streams in: a new one each draw
+      // re-measures them, which froze the page and its Close
+      const kept = (window.__keptOptions ??= new Map());
+      let optionsKept = true;
+
+      for (const control of [
+        deepQueryAll(document, 'gw-segmented[label="Session kind"]')[0],
+        runsOn,
+        sortable,
+      ]) {
+        if (control === undefined) continue;
+
+        const ref =
+          "items" in control
+            ? control.items
+            : "options" in control
+              ? control.options
+              : undefined;
+
+        const json = JSON.stringify(ref);
+        const before = kept.get(control);
+
+        if (before !== undefined && before.json === json && before.ref !== ref)
+          optionsKept = false;
+
+        kept.set(control, { json, ref });
+      }
+
       return {
         open:
           popover !== undefined && "open" in popover && popover.open === true,
@@ -357,6 +439,12 @@ const ui = browser<void, UiAction, PageSnap>({
         options,
         order:
           sortable !== undefined && "items" in sortable ? sortable.items : null,
+        optionsKept,
+        asking:
+          popover?.shadowRoot
+            ?.querySelector('[part="surface"]')
+            ?.getAttribute("data-view") === "discard",
+        tools: deepQueryAll(document, ".tool-item, .work-toggle").length,
       };
     }),
 });
@@ -376,6 +464,9 @@ export default test<Action, Ref, { ui: typeof ui }>({
     order: null,
     expected: null,
     posted: null,
+    streamed: 0,
+    dirty: false,
+    asking: false,
   }),
   choices(w): Choice<Action>[] {
     const pending = w.calls.filter((call) => !isSsePath(urlOf(call).pathname));
@@ -396,11 +487,76 @@ export default test<Action, Ref, { ui: typeof ui }>({
         choice<Action>(apiAction(call.id, reply.sseHead()), 4),
       );
 
-    if (!w.state.open) return [choice<Action>({ ui: { kind: "openNew" } })];
+    // A long run of tool calls streams into the chat behind the popover
+    const events = w.calls.findLast(
+      (call) =>
+        urlOf(call).pathname === "/api/chat/events" &&
+        w.state.startedSse.includes(call.id),
+    );
+
+    const target =
+      events === undefined
+        ? undefined
+        : decodeTargets(urlOf(events).searchParams.get("targets"))[0];
+
+    // The run starts working, then each call starts with a big input and
+    // ends with a big output
+    const index = Math.floor((w.state.streamed - 1) / 2);
+
+    const streaming =
+      events === undefined ||
+      target === undefined ||
+      w.state.streamed > maxStreamed * 2
+        ? []
+        : [
+            choice<Action>(
+              apiAction(
+                events.id,
+                reply.sseJson({
+                  session: target.session,
+                  machine: target.machine,
+                  event:
+                    w.state.streamed === 0
+                      ? Api.ChatWorking.make({ working: true })
+                      : w.state.streamed % 2 === 1
+                        ? Api.ChatToolUpdate.make({
+                            message: "m_run",
+                            id: `tool_${index}`,
+                            name: "execute",
+                            status: "running",
+                            summary: `step ${index}`,
+                            input: bigText(index),
+                            at: 1000 + index,
+                          })
+                        : Api.ChatToolUpdate.make({
+                            message: "m_run",
+                            id: `tool_${index}`,
+                            status: "completed",
+                            output: bigText(index),
+                            at: 1500 + index,
+                          }),
+                }),
+              ),
+              3,
+            ),
+          ];
+
+    if (!w.state.open)
+      return [choice<Action>({ ui: { kind: "openNew" } }), ...streaming];
+
+    // While it asks, the question stands in for the form
+    if (w.state.asking)
+      return [
+        ...streaming,
+        choice<Action>({ ui: { kind: "discard" } }, 2),
+        choice<Action>({ ui: { kind: "keepEditing" } }),
+      ];
 
     const order = orderOf(w.state);
 
     const out: Array<Choice<Action>> = [
+      ...streaming,
+      choice<Action>({ ui: { kind: "close" } }),
       choice<Action>({ ui: { kind: "start" } }),
       choice<Action>({
         ui: {
@@ -441,18 +597,26 @@ export default test<Action, Ref, { ui: typeof ui }>({
 
       switch (step.kind) {
         case "openNew":
-          // Each opening starts again from the server's own machine
-          w.state = { ...state, open: true, machine: "alpha", order: null };
+          // Each opening starts again from the server's own machine, with
+          // nothing changed
+          w.state = {
+            ...state,
+            open: true,
+            machine: "alpha",
+            order: null,
+            dirty: false,
+            asking: false,
+          };
           break;
 
         case "pickMode":
-          w.state = { ...state, mode: step.mode };
+          w.state = { ...state, mode: step.mode, dirty: true };
           break;
 
         case "pickMachine":
           // An offline machine can't be picked, so nothing changes
           if (step.machine !== offline)
-            w.state = { ...state, machine: step.machine };
+            w.state = { ...state, machine: step.machine, dirty: true };
           break;
 
         case "addToOrder":
@@ -472,9 +636,24 @@ export default test<Action, Ref, { ui: typeof ui }>({
 
           next.splice(at, 1);
           next.splice(at - 1, 0, step.machine);
-          w.state = { ...state, order: next };
+          w.state = { ...state, order: next, dirty: true };
           break;
         }
+
+        case "close":
+          // With a change it asks first, keeping the form behind the question
+          w.state = state.dirty
+            ? { ...state, asking: true }
+            : { ...state, open: false };
+          break;
+
+        case "keepEditing":
+          w.state = { ...state, asking: false };
+          break;
+
+        case "discard":
+          w.state = { ...state, open: false, asking: false };
+          break;
 
         case "start":
           w.state = {
@@ -505,6 +684,8 @@ export default test<Action, Ref, { ui: typeof ui }>({
     if (call !== undefined && isSsePath(urlOf(call).pathname)) {
       if (!w.state.startedSse.includes(call.id))
         w.state = { ...w.state, startedSse: [...w.state.startedSse, call.id] };
+      else if (urlOf(call).pathname === "/api/chat/events")
+        w.state = { ...w.state, streamed: w.state.streamed + 1 };
     } else if (call !== undefined && isCreate(call)) {
       // The session is made, so the popover closes and the chat opens it
       w.state = { ...w.state, open: false, posted: decodeCreate(call.body) };
@@ -538,9 +719,25 @@ export default test<Action, Ref, { ui: typeof ui }>({
 
     if (!settled) return;
 
+    // The run streamed behind the popover reaches the chat, until a new
+    // session started from it takes the chat's place
+    if (w.state.streamed >= 4 && w.state.expected === null)
+      expect(snap.tools > 0, "long-run-streams-into-the-chat").toEqual(true);
+
+    expect(snap.optionsKept, "popover-options-kept-while-chat-streams").toEqual(
+      true,
+    );
     expect(snap.open, "popover-opens-and-closes").toEqual(w.state.open);
 
     if (!snap.open) return;
+
+    // Close after a change asks "Discard your changes?" in place of the form,
+    // and the page stays responsive while it does, with a run streaming behind
+    expect(snap.asking, "close-asks-before-discarding-changes").toEqual(
+      w.state.asking,
+    );
+
+    if (snap.asking) return;
 
     expect(snap.options, "offline-machine-shown-but-not-pickable").toEqual(
       machines.map((value) => ({ value, disabled: value === offline })),
