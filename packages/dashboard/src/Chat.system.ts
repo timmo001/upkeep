@@ -82,6 +82,14 @@ export default dashboardTest({
     return out;
   },
   check(w, snap) {
+    // The New session and Move popovers' controls keep their options while
+    // the chat draws again, as a new array redraws and re-measures them each
+    // time, which froze the page while a long run streamed
+    expect(
+      snap.popoverOptionsKept,
+      "popover-options-kept-across-draws",
+    ).toEqual(true);
+
     // Streaming deltas, part end and turn end never trigger a full GET /api/chat reload
     if (w.state.chatGetCountAtStreamStart !== null) {
       expect(w.state.chatGetCount, "no-full-chat-reload-on-deltas").toEqual(

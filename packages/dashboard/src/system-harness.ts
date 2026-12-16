@@ -291,6 +291,7 @@ const SnapSchema = Schema.Struct({
   docScrollHeight: Schema.Number,
   windowHeight: Schema.Number,
   statusGap: Schema.NullOr(Schema.Number),
+  popoverOptionsKept: Schema.Boolean,
   thoughtToggle: Schema.Boolean,
   openThoughts: Schema.Array(
     Schema.Struct({
@@ -1243,6 +1244,16 @@ const chatFixtureFor = (sessionId: string | null): Api.Chat => {
     projects: [{ id: "proj_1", name: "upkeep", directory: "/repo" }],
   };
 };
+
+declare global {
+  interface Window {
+    /** What the popovers' controls were last handed, read in the page between observations. */
+    __keptOptions?: Map<
+      Element,
+      { readonly json: string; readonly ref: unknown }
+    >;
+  }
+}
 
 export const isSsePath = (pathname: string): boolean =>
   pathname === "/api/chat/events" || pathname === "/api/status/changes";
@@ -2587,6 +2598,39 @@ export const ui = browser<void, UiAction, Snap>({
           : null;
 
       const metaChip = deepQuery(".session-context-chip");
+
+      // The popovers' controls are handed the same options array again when
+      // what's in it is the same: a new one redraws and re-measures them on
+      // every draw of the chat, which froze the page while a chat streamed
+      const kept = (window.__keptOptions ??= new Map());
+      let popoverOptionsKept = true;
+
+      for (const selector of [
+        'gw-segmented[label="Session kind"]',
+        'gw-segmented[label="Runs on"]',
+        'gw-option-list[label="Machines"]',
+        'gw-sortable[label="Workers start on"]',
+      ]) {
+        const control = deepQuery(selector);
+
+        if (control === null) continue;
+
+        const ref =
+          "items" in control
+            ? control.items
+            : "options" in control
+              ? control.options
+              : undefined;
+
+        const json = JSON.stringify(ref);
+        const before = kept.get(control);
+
+        if (before !== undefined && before.json === json && before.ref !== ref)
+          popoverOptionsKept = false;
+
+        kept.set(control, { json, ref });
+      }
+
       const metaModel = deepQuery(".session-meta-model");
 
       const metaGap =
@@ -3078,6 +3122,7 @@ export const ui = browser<void, UiAction, Snap>({
         docScrollHeight: document.scrollingElement?.scrollHeight ?? 0,
         windowHeight: window.innerHeight,
         statusGap,
+        popoverOptionsKept,
         thoughtToggle: deepQueryAll(document, "button.work-toggle").some(
           (toggle) => (toggle.textContent ?? "").includes("Thought"),
         ),

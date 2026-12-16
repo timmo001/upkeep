@@ -770,6 +770,8 @@ export const workBlockStyles = css`
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 1.75rem;
   }
 
   .tool-row {

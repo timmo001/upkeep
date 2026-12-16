@@ -1562,7 +1562,11 @@ export const chat = Atom.family((sessionId: string) =>
   }),
 );
 
-/** Memoised transcript slice: only changes when messages or availability change, never on a streamed token. */
+/**
+ * Memoised transcript slice: only changes when messages, availability or the
+ * read's state change, never on a streamed token. The result itself is kept,
+ * not only what it holds, as the shell redraws whenever it's a new one.
+ */
 export const chatTranscript = Atom.family((sessionId: string) => {
   let prevMessages: ReadonlyArray<Api.ChatMessage> | undefined;
   let prevUnavailable: string | null | undefined;
@@ -1574,7 +1578,7 @@ export const chatTranscript = Atom.family((sessionId: string) => {
       }
     | undefined;
 
-  return Atom.mapResult(chat(sessionId), (view) => {
+  const slice = Atom.mapResult(chat(sessionId), (view) => {
     const messages = view.chat?.messages ?? [];
 
     if (
@@ -1589,6 +1593,23 @@ export const chatTranscript = Atom.family((sessionId: string) => {
     prevSlice = { messages, unavailable: view.unavailable };
 
     return prevSlice;
+  });
+
+  let prev: Atom.Type<typeof slice> | undefined;
+
+  return Atom.map(slice, (result) => {
+    if (
+      prev !== undefined &&
+      AsyncResult.isSuccess(prev) &&
+      AsyncResult.isSuccess(result) &&
+      prev.value === result.value &&
+      prev.waiting === result.waiting
+    )
+      return prev;
+
+    prev = result;
+
+    return result;
   });
 });
 
@@ -1637,6 +1658,11 @@ export const chatStatus = Atom.family((sessionId: string) => {
     return prev;
   });
 });
+
+/** Whether the session works: the chat shell's only need from the status, so a tool starting never redraws it. */
+export const chatWorking = Atom.family((sessionId: string) =>
+  Atom.map(chatStatus(sessionId), (status) => status.working),
+);
 
 /** Session metadata slice: active session, session list and projects, never waking on streamed tokens. */
 export const chatMeta = Atom.family((sessionId: string) => {

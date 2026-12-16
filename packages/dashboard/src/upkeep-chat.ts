@@ -20,10 +20,16 @@ import {
   type OptionItem,
 } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
-import { GwSegmented } from "@timmo001/groundwork-ui/gw-segmented.ts";
+import {
+  GwSegmented,
+  type Segment,
+} from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { GwSelect } from "@timmo001/groundwork-ui/gw-select.ts";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
-import { GwSortable } from "@timmo001/groundwork-ui/gw-sortable.ts";
+import {
+  GwSortable,
+  type SortableItem,
+} from "@timmo001/groundwork-ui/gw-sortable.ts";
 import { Api, Domain } from "@upkeep/api";
 import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
@@ -154,6 +160,7 @@ import {
   chatStatus,
   chatTargetKey,
   chatTranscript,
+  chatWorking,
   compactChat,
   createChatSession,
   here,
@@ -253,6 +260,27 @@ const maxFileBytes = 20 * 1024 * 1024;
 
 /** Post-stop cooldown in milliseconds so Stop can't accidentally trigger Send. */
 const stopGuardMs = 500;
+
+/** The New session popover's kinds, one array so the control never redraws for it. */
+const sessionKinds: ReadonlyArray<Segment> = [
+  { value: "project", label: "Project session" },
+  { value: "coordinator", label: "Coordinator" },
+];
+
+/** One value kept while its key is the same, made again when the key changes. */
+class Keyed<A> {
+  #key: string | undefined;
+  #value: A | undefined;
+
+  get(key: string, make: () => A): A {
+    if (this.#value === undefined || this.#key !== key) {
+      this.#key = key;
+      this.#value = make();
+    }
+
+    return this.#value;
+  }
+}
 
 /** LocalStorage keys for unsent draft, selected session and rail collapse state. */
 const draftKey = "upkeep.chat.draft";
@@ -1411,9 +1439,10 @@ export class UpkeepChat extends LitElement {
     { digest: false },
   );
 
-  readonly #statusSlice = new AtomController(
+  /** Whether the session works, the one part of its status the shell draws. */
+  readonly #working = new AtomController(
     this,
-    () => chatStatus(this.#targetKey()),
+    () => chatWorking(this.#targetKey()),
     undefined,
     { digest: false },
   );
@@ -1879,19 +1908,38 @@ export class UpkeepChat extends LitElement {
 
   readonly #resized = new ResizeObserver(() => this.#onLayoutResize());
 
+  /**
+   * Streamed parts and the status lane go straight to their own leaves'
+   * contexts, so a delta or a tool starting never redraws the shell.
+   */
   #syncLiveSubscription() {
-    const atom = chatLive(this.#targetKey());
+    const key = this.#targetKey();
+    const atom = chatLive(key);
 
     if (atom === this.#liveAtom) return;
 
     this.#unsubscribeLive?.();
     this.#liveAtom = atom;
     this.#liveProvider.setValue(registry.get(atom));
-    this.#unsubscribeLive = registry.subscribe(atom, (parts) => {
+
+    const status = chatStatus(key);
+
+    this.#statusProvider.setValue(registry.get(status));
+
+    const stopLive = registry.subscribe(atom, (parts) => {
       this.#liveProvider.setValue(parts);
 
       if (this.#pinned) this.#keepPinned();
     });
+
+    const stopStatus = registry.subscribe(status, (state) =>
+      this.#statusProvider.setValue(state),
+    );
+
+    this.#unsubscribeLive = () => {
+      stopLive();
+      stopStatus();
+    };
   }
 
   #syncContexts() {
@@ -1907,11 +1955,6 @@ export class UpkeepChat extends LitElement {
 
     if (this.#sessionIdProvider.value !== this.#sessionId)
       this.#sessionIdProvider.setValue(this.#sessionId);
-
-    const statusSlice = this.#statusSlice.value;
-
-    if (this.#statusProvider.value !== statusSlice)
-      this.#statusProvider.setValue(statusSlice);
 
     const metaSlice = this.#meta.value;
 
@@ -2796,7 +2839,7 @@ export class UpkeepChat extends LitElement {
       ? current.value.messages.filter((each) => each.role === "user").length
       : 0;
 
-    const working = this.#statusSlice.value.working;
+    const working = this.#working.value;
 
     const delivery = working ? (overrideDelivery ?? this.#delivery) : undefined;
 
@@ -2866,7 +2909,7 @@ export class UpkeepChat extends LitElement {
   readonly #onKeydown = (event: KeyboardEvent) => {
     if (event.isComposing) return;
 
-    if (event.key === "Escape" && this.#statusSlice.value.working) {
+    if (event.key === "Escape" && this.#working.value) {
       event.preventDefault();
       this.#stop();
 
@@ -3115,9 +3158,7 @@ export class UpkeepChat extends LitElement {
     }
 
     const isEmpty =
-      messages.length === 0 &&
-      this.#pending === null &&
-      !this.#statusSlice.value.working;
+      messages.length === 0 && this.#pending === null && !this.#working.value;
 
     if (isEmpty) {
       return html`<div class="column" ${ref(this.#bindMessages)}>
@@ -3347,14 +3388,14 @@ export class UpkeepChat extends LitElement {
 
   #renderComposer() {
     const meta = this.#meta.value;
-    const statusState = this.#statusSlice.value;
+    const working = this.#working.value;
     const unavailable = meta.unavailable !== null;
     const sending = AsyncResult.isWaiting(this.#sending.value);
     const stopping = AsyncResult.isWaiting(this.#stopping.value);
     const compacting = AsyncResult.isWaiting(this.#compacting.value);
     const hasContent = this.#draft.trim() !== "" || this.#files.length > 0;
     const hasSession = meta.session !== null;
-    const showStopPrimary = statusState.working && !hasContent;
+    const showStopPrimary = working && !hasContent;
 
     return html`<div
       class="composer-card ${this.#dragDepth > 0 ? "dragging" : ""}"
@@ -3447,7 +3488,7 @@ export class UpkeepChat extends LitElement {
         placeholder=${
           meta.session?.pane !== undefined
             ? `Type into ${meta.session.agent ?? "pane"} on ${capitalise(meta.session.machine)}…`
-            : statusState.working
+            : working
               ? "Steer or queue a follow-up…"
               : "Message the agent…"
         }
@@ -3550,9 +3591,7 @@ export class UpkeepChat extends LitElement {
         </div>
         <div class="toolbar-right">
           ${
-            meta.session?.pane === undefined &&
-            statusState.working &&
-            hasContent
+            meta.session?.pane === undefined && working && hasContent
               ? html`<gw-button
                     size="xs"
                     appearance="outlined"
@@ -3599,7 +3638,7 @@ export class UpkeepChat extends LitElement {
                   variant="brand"
                   labels="hide"
                   label=${
-                    statusState.working
+                    working
                       ? this.#delivery === "steer"
                         ? "Steer agent"
                         : "Queue message"
@@ -3607,7 +3646,7 @@ export class UpkeepChat extends LitElement {
                   }
                   icon=${phArrowUp}
                   title=${
-                    statusState.working
+                    working
                       ? `${this.#delivery === "steer" ? "Steer" : "Queue"} (Enter · Alt+Enter queues)`
                       : "Send (Enter)"
                   }
@@ -3770,6 +3809,15 @@ export class UpkeepChat extends LitElement {
     readonly archiving: boolean;
     readonly result: ReadonlyArray<OptionItem>;
   } | null = null;
+
+  /*
+   * The option lists handed to Groundwork controls in the popovers, kept
+   * while what they're made from is the same: a new array redraws and
+   * re-measures the control, and the shell draws often while a chat streams.
+   */
+  readonly #moveOptions = new Keyed<ReadonlyArray<OptionItem>>();
+  readonly #runsOnOptions = new Keyed<ReadonlyArray<Segment>>();
+  readonly #orderItems = new Keyed<ReadonlyArray<SortableItem>>();
 
   /**
    * The session actions as header buttons while they fit, the ones that
@@ -3966,13 +4014,17 @@ export class UpkeepChat extends LitElement {
     >
       <gw-option-list
         label="Machines"
-        .options=${targets.map((target) => ({
-          value: target,
-          label: capitalise(target),
-          description: online.has(target)
-            ? "Lands there now, then the originals here are archived"
-            : `${capitalise(target)} is off: it waits on Station and lands when it's back`,
-        }))}
+        .options=${this.#moveOptions.get(
+          `${targets.map((target) => `${target}:${online.has(target)}`).join(",")}`,
+          () =>
+            targets.map((target) => ({
+              value: target,
+              label: capitalise(target),
+              description: online.has(target)
+                ? "Lands there now, then the originals here are archived"
+                : `${capitalise(target)} is off: it waits on Station and lands when it's back`,
+            })),
+        )}
         @pick=${(event: Event) => {
           const to = chosen(event);
 
@@ -4514,10 +4566,7 @@ export class UpkeepChat extends LitElement {
       <div class="new-session-form">
         <gw-segmented
           label="Session kind"
-          .options=${[
-            { value: "project", label: "Project session" },
-            { value: "coordinator", label: "Coordinator" },
-          ]}
+          .options=${sessionKinds}
           .value=${this.#newMode}
           @change=${(event: Event) => {
             const target = event.currentTarget;
@@ -4637,11 +4686,15 @@ export class UpkeepChat extends LitElement {
         <span class="choice-label">Runs on</span>
         <gw-segmented
           label="Runs on"
-          .options=${known.map((each) => ({
-            value: each,
-            label: capitalise(each),
-            disabled: offline.has(each),
-          }))}
+          .options=${this.#runsOnOptions.get(
+            known.map((each) => `${each}:${offline.has(each)}`).join(","),
+            () =>
+              known.map((each) => ({
+                value: each,
+                label: capitalise(each),
+                disabled: offline.has(each),
+              })),
+          )}
           .value=${machine}
           @change=${(event: Event) => {
             const target = event.currentTarget;
@@ -4663,11 +4716,15 @@ export class UpkeepChat extends LitElement {
               >
               <gw-sortable
                 label="Workers start on"
-                .items=${order.map((each) => ({
-                  value: each,
-                  label: capitalise(each),
-                  ...(offline.has(each) && { description: "Offline now" }),
-                }))}
+                .items=${this.#orderItems.get(
+                  order.map((each) => `${each}:${offline.has(each)}`).join(","),
+                  () =>
+                    order.map((each) => ({
+                      value: each,
+                      label: capitalise(each),
+                      ...(offline.has(each) && { description: "Offline now" }),
+                    })),
+                )}
                 @change=${(event: Event) => {
                   const target = event.currentTarget;
 
