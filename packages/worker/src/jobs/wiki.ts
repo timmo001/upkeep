@@ -259,6 +259,10 @@ export const land = Effect.fnUntraced(function* <E, R>(
 
     yield* git(["fetch", "--quiet", "origin", notes.branch]);
 
+    // What the commit left out, such as the mise.lock the checks' tools
+    // rewrite, would stop the rebase as unstaged changes
+    yield* git(["reset", "--quiet", "--hard", "HEAD"]);
+
     const rebased = yield* git(["rebase", "--quiet", "FETCH_HEAD"]).pipe(
       Effect.as(null),
       Effect.catch((error) =>
