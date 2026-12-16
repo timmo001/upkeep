@@ -28,6 +28,8 @@ type UiAction =
   | { kind: "toggleTools" }
   | { kind: "setHoldSeconds"; value: 0 | 2 | 30 }
   | { kind: "setCloseMs"; value: 0 | 500 }
+  | { kind: "pairPhone" }
+  | { kind: "revokeToken"; name: string }
   | { kind: "toggleToolGroup" }
   | { kind: "reload" }
   | { kind: "settle" }
@@ -51,6 +53,9 @@ const SnapSchema = Schema.Struct({
   thinkingChecked: Schema.NullOr(Schema.Boolean),
   holdSeconds: Schema.NullOr(Schema.Number),
   closeMs: Schema.NullOr(Schema.Number),
+  pushSwitchPresent: Schema.Boolean,
+  pairingCode: Schema.NullOr(Schema.String),
+  tokenNames: Schema.Array(Schema.String),
   toolGroupPresent: Schema.Boolean,
   toolGroupOpen: Schema.Boolean,
   logScrollTop: Schema.Number,
@@ -77,6 +82,12 @@ interface Ref {
   readonly holdExpired: boolean;
   /** Manual toggle applied to the tool group, or null when unpinned. */
   readonly groupPin: boolean | null;
+  /** Whether a local chat-settings edit hasn't finished its debounced PUT yet. */
+  readonly unsaved: boolean;
+  /** Admin tokens currently on the stand-in server. */
+  readonly tokens: ReadonlyArray<Api.Token>;
+  /** Whether the pairing code card has been opened in Settings. */
+  readonly pairingOpen: boolean;
 }
 
 const emptyContext: Api.SessionContext = {
@@ -177,7 +188,11 @@ const settingsEqual = (a: Domain.ChatSettings, b: Domain.ChatSettings) =>
   a.holdSeconds === b.holdSeconds &&
   a.closeMs === b.closeMs;
 
-const answerOneShot = (call: OpenCall, server: Domain.ChatSettings) => {
+const answerOneShot = (
+  call: OpenCall,
+  server: Domain.ChatSettings,
+  tokens: ReadonlyArray<Api.Token>,
+) => {
   const pathname = pathOf(call);
 
   if (pathname === "/api/settings") {
@@ -188,6 +203,22 @@ const answerOneShot = (call: OpenCall, server: Domain.ChatSettings) => {
         : server,
     );
   }
+
+  if (pathname === "/api/tokens/admin" && call.method === "GET")
+    return reply.json(200, tokens);
+
+  if (pathname.startsWith("/api/tokens/admin/") && call.method === "DELETE")
+    return {
+      kind: "respond" as const,
+      text: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    };
+
+  if (pathname === "/api/pairing/code" && call.method === "POST")
+    return reply.json(200, {
+      code: "ABCD-EFGH",
+      link: "https://upkeep.example.com/pair#code=ABCD-EFGH",
+      expires: new Date(Date.now() + 300_000).toISOString(),
+    });
 
   if (pathname === "/api/theme") return reply.json(200, { theme: null });
 
@@ -278,6 +309,27 @@ const ui = browser<void, UiAction, Snap>({
 
         return;
 
+      case "pairPhone":
+        await page
+          .locator("upkeep-chat-settings gw-button")
+          .filter({ hasText: "Pair phone" })
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
+      case "revokeToken":
+        await page
+          .locator("upkeep-chat-settings li.token-row")
+          .filter({ hasText: action.name })
+          .first()
+          .locator("gw-button")
+          .filter({ hasText: "Revoke" })
+          .first()
+          .dispatchEvent("click");
+
+        return;
+
       case "toggleToolGroup":
         await page.locator(".work-toggle").first().dispatchEvent("click");
 
@@ -289,17 +341,7 @@ const ui = browser<void, UiAction, Snap>({
         return;
 
       case "settle":
-        await page.evaluate(
-          () => new Promise((resolve) => setTimeout(resolve, 700)),
-        );
-
-        return;
-
       case "waitHold":
-        await page.evaluate(
-          () => new Promise((resolve) => setTimeout(resolve, 2600)),
-        );
-
         return;
     }
   },
@@ -324,28 +366,53 @@ const ui = browser<void, UiAction, Snap>({
         return out;
       };
 
+      const settingsHost = deepQueryAll(document, "upkeep-chat-settings")[0];
+      const settingsRoot = settingsHost?.shadowRoot ?? null;
+      const dialog = settingsRoot?.querySelector("gw-dialog") ?? null;
+
       const checked = (label: string) => {
-        const input = deepQueryAll(
-          document,
-          `gw-switch[label="${label}"] input`,
-        )[0];
+        const sw = settingsRoot?.querySelector(`gw-switch[label="${label}"]`);
+
+        const input =
+          sw?.querySelector("input") ?? sw?.shadowRoot?.querySelector("input");
 
         return input instanceof HTMLInputElement ? input.checked : null;
       };
 
       const rangeValue = (label: string) => {
-        const input = deepQueryAll(
-          document,
-          `gw-range[label="${label}"] input`,
-        )[0];
+        const range = settingsRoot?.querySelector(`gw-range[label="${label}"]`);
+
+        const input =
+          range?.querySelector("input") ??
+          range?.shadowRoot?.querySelector("input");
 
         return input instanceof HTMLInputElement ? input.valueAsNumber : null;
       };
 
-      const dialog = deepQueryAll(
-        document,
-        "upkeep-chat-settings gw-dialog",
-      )[0];
+      const pushSwitch =
+        settingsRoot?.querySelector('gw-switch[label="Push notifications"]') ??
+        null;
+
+      const pairing = settingsRoot?.querySelector("gw-pairing") ?? null;
+
+      const pairingCopy =
+        pairing === null ? null : (deepQueryAll(pairing, "gw-copy")[0] ?? null);
+
+      const pairingCode =
+        pairingCopy === null
+          ? null
+          : ((
+              pairingCopy.shadowRoot?.textContent ??
+              pairingCopy.textContent ??
+              ""
+            ).match(/[0-9A-Z]{4}-[0-9A-Z]{4}/)?.[0] ?? null);
+
+      const tokenNames =
+        settingsRoot === null
+          ? []
+          : [...settingsRoot.querySelectorAll(".token-list .token-name")].map(
+              (element) => element.textContent?.trim() ?? "",
+            );
 
       const toolGroup = deepQueryAll(document, ".work-toggle")[0] ?? null;
       const log = deepQueryAll(document, ".log")[0] ?? null;
@@ -357,6 +424,9 @@ const ui = browser<void, UiAction, Snap>({
         thinkingChecked: checked("Open thinking while it streams"),
         holdSeconds: rangeValue("Keep finished items open for"),
         closeMs: rangeValue("Close slowly over"),
+        pushSwitchPresent: pushSwitch !== null,
+        pairingCode,
+        tokenNames,
         toolGroupPresent: toolGroup !== null,
         toolGroupOpen: toolGroup?.getAttribute("aria-expanded") === "true",
         logScrollTop: log?.scrollTop ?? 0,
@@ -382,6 +452,12 @@ export default test<Action, Ref, { ui: typeof ui }>({
     autoOpened: false,
     holdExpired: false,
     groupPin: null,
+    unsaved: false,
+    tokens: [
+      { name: "pixel-9", createdAt: 1000 },
+      { name: "desktop", createdAt: 2000 },
+    ],
+    pairingOpen: false,
   }),
   choices(w): Choice<Action>[] {
     const snap = decodeSnap(w.snapshots.ui);
@@ -391,7 +467,10 @@ export default test<Action, Ref, { ui: typeof ui }>({
     if (pending.length > 0)
       return pending.map((call) =>
         choice<Action>(
-          apiAction(call.id, answerOneShot(call, w.state.server)),
+          apiAction(
+            call.id,
+            answerOneShot(call, w.state.server, w.state.tokens),
+          ),
           4,
         ),
       );
@@ -406,7 +485,9 @@ export default test<Action, Ref, { ui: typeof ui }>({
         choice<Action>(apiAction(call.id, reply.sseHead()), 4),
       );
 
-    const saved = settingsEqual(w.state.server, w.state.local);
+    const saved =
+      !w.state.unsaved && settingsEqual(w.state.server, w.state.local);
+
     const out: Array<Choice<Action>> = [];
 
     const chatSse = w.calls.find(
@@ -459,6 +540,16 @@ export default test<Action, Ref, { ui: typeof ui }>({
         ),
         choice<Action>({ ui: { kind: "closeSettings" } }, 2),
       );
+
+      if (!w.state.pairingOpen) {
+        out.push(choice<Action>({ ui: { kind: "pairPhone" } }, 6));
+      }
+
+      if (snap.tokenNames.includes("pixel-9")) {
+        out.push(
+          choice<Action>({ ui: { kind: "revokeToken", name: "pixel-9" } }, 6),
+        );
+      }
     }
 
     if (
@@ -492,6 +583,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
 
         w.state = {
           ...w.state,
+          unsaved: true,
           local: { ...w.state.local, openTools },
           autoOpened: openTools
             ? w.state.autoOpened || w.state.streamStep === 2
@@ -502,6 +594,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
 
         w.state = {
           ...w.state,
+          unsaved: true,
           local: { ...w.state.local, holdSeconds },
           holdExpired:
             w.state.holdExpired ||
@@ -510,6 +603,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
       } else if (action.ui.kind === "setCloseMs") {
         w.state = {
           ...w.state,
+          unsaved: true,
           local: { ...w.state.local, closeMs: action.ui.value },
         };
       } else if (action.ui.kind === "toggleToolGroup") {
@@ -523,6 +617,10 @@ export default test<Action, Ref, { ui: typeof ui }>({
                 w.state.local.holdSeconds > 0)));
 
         w.state = { ...w.state, groupPin: !expectedOpen };
+      } else if (action.ui.kind === "settle") {
+        w.env.advance(700);
+
+        return;
       } else if (action.ui.kind === "waitHold") {
         w.state = {
           ...w.state,
@@ -530,6 +628,11 @@ export default test<Action, Ref, { ui: typeof ui }>({
             w.state.holdExpired ||
             (w.state.streamStep >= 3 && w.state.local.holdSeconds <= 2),
         };
+        w.env.advance(2600);
+
+        return;
+      } else if (action.ui.kind === "pairPhone") {
+        w.state = { ...w.state, pairingOpen: true };
       } else if (action.ui.kind === "reload") {
         w.state = {
           ...w.state,
@@ -538,6 +641,8 @@ export default test<Action, Ref, { ui: typeof ui }>({
           autoOpened: false,
           holdExpired: false,
           groupPin: null,
+          unsaved: false,
+          pairingOpen: false,
         };
       }
 
@@ -593,7 +698,20 @@ export default test<Action, Ref, { ui: typeof ui }>({
     } else if (call?.method === "PUT" && pathOf(call) === "/api/settings") {
       w.state = {
         ...w.state,
+        unsaved: false,
         server: Domain.decodeChatSettings(JSON.stringify(call.body)),
+      };
+    } else if (
+      call?.method === "DELETE" &&
+      pathOf(call).startsWith("/api/tokens/admin/")
+    ) {
+      const removed = decodeURIComponent(
+        pathOf(call).slice("/api/tokens/admin/".length),
+      );
+
+      w.state = {
+        ...w.state,
+        tokens: w.state.tokens.filter((each) => each.name !== removed),
       };
     }
 
@@ -622,6 +740,15 @@ export default test<Action, Ref, { ui: typeof ui }>({
       expect(snap.holdSeconds, "hold-slider-follows-setting").toEqual(
         w.state.local.holdSeconds,
       );
+      expect(snap.pushSwitchPresent, "push-switch-rendered").toEqual(true);
+      expect(snap.tokenNames, "admin-tokens-match-server").toEqual(
+        w.state.tokens.map((each) => each.name),
+      );
+
+      if (w.state.pairingOpen) {
+        expect(snap.pairingCode, "pairing-code-shown").toEqual("ABCD-EFGH");
+      }
+
       expect(snap.closeMs, "close-slider-follows-setting").toEqual(
         w.state.local.closeMs,
       );

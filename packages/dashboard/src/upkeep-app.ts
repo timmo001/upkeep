@@ -17,6 +17,7 @@ import { css, html, LitElement, nothing } from "lit";
 import { ref } from "lit/directives/ref.js";
 import logo from "../favicon.svg";
 import { AtomController, registry } from "./AtomController.ts";
+import { androidApp } from "./android-app.ts";
 import { phSidebar, phSignOut } from "./icons.ts";
 import { bindTheme, offerDesktopTheme } from "./theme.ts";
 import { shared } from "./ui.ts";
@@ -230,6 +231,12 @@ export class UpkeepApp extends LitElement {
                 .threadId=${
                   Predicate.isTagged(current, "Thread") ? current.id : ""
                 }
+                .routeSessionId=${
+                  Predicate.isTagged(current, "Chat") ? current.session : ""
+                }
+                .routeSessionMachine=${
+                  Predicate.isTagged(current, "Chat") ? current.machine : ""
+                }
               ></upkeep-chat>`
             : html`<gw-page size="wide">
                 ${Route.$match(current, {
@@ -303,8 +310,10 @@ export class UpkeepApp extends LitElement {
 
   /** Signs out once the confirmation's Sign out closed it. */
   readonly #signOut = () => {
-    if (this.#signOutPopover?.returnValue === "sign-out")
+    if (this.#signOutPopover?.returnValue === "sign-out") {
       registry.set(token, "");
+      void androidApp.then((app) => app?.clearToken());
+    }
   };
 }
 

@@ -54,6 +54,36 @@ export const linksSuite = (unpaired: boolean) =>
             2,
           ),
         );
+
+        if (w.state.activeSession !== "ses_desktop") {
+          out.push(
+            choice<Action>(
+              {
+                ui: {
+                  kind: "deepLinkSession",
+                  session: "ses_desktop",
+                  machine: "desktop",
+                },
+              },
+              2,
+            ),
+          );
+        }
+
+        if (w.state.activeSession !== "ses_worker") {
+          out.push(
+            choice<Action>(
+              {
+                ui: {
+                  kind: "deepLinkSession",
+                  session: "ses_worker",
+                  machine: "station",
+                },
+              },
+              2,
+            ),
+          );
+        }
       }
 
       return out;

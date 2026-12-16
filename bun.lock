@@ -81,6 +81,7 @@
         "@lit/context": "1.1.6",
         "@pierre/diffs": "https://github.com/backnotprop/plannotator/raw/73dc0adf973622866fde1fbc45e480481d7eaf0c/vendor/pierre-diffs/pierre-diffs-1.7.2-sem.12.tgz",
         "@tanstack/lit-virtual": "3.16.0",
+        "@timmo001/groundwork-mobile": "0.79.0",
         "@timmo001/groundwork-pwa": "0.79.0",
         "@timmo001/groundwork-tokens": "0.79.0",
         "@timmo001/groundwork-ui": "0.79.0",
@@ -1171,6 +1172,8 @@
     "@timmo001/effect-herdr": ["@timmo001/effect-herdr@0.9.500-timmo001.0", "", { "dependencies": { "@effect/platform-node-shared": "4.1.7", "ajv": "8.20.0" }, "peerDependencies": { "effect": "^4.1.7" } }, "sha512-p8qDNvYj8si05ijW49+oqQgwlbvJ1T1Axl/SEvjdBp3JmJP3GmSNMU3t6ThzdiKM/aFWzeed7DeKUj7jznCZuA=="],
 
     "@timmo001/effect-triage": ["@timmo001/effect-triage@0.29.0", "", { "peerDependencies": { "effect": "^4.1.2" } }, "sha512-iJTdY2fq5zbV/BCKRvS5LCqAHKnRnI8DqUHX+GJPT7roBM5O+VcVrq08t3IuogeXOoaucx38CMBFT+zRgY+AmA=="],
+
+    "@timmo001/groundwork-mobile": ["@timmo001/groundwork-mobile@0.79.0", "", { "dependencies": { "@timmo001/groundwork-pwa": "0.79.0", "@timmo001/groundwork-tokens": "0.79.0", "effect": "4.2.1" } }, "sha512-EwhTusBQhV8H5eRnPyKqTxy5VmQkbAJ4UF0J9EALmxTCA5dUUmWTi/EaStvvK80lqVGeygF/ChoxJ4Oi4Tvz+w=="],
 
     "@timmo001/groundwork-pages": ["@timmo001/groundwork-pages@0.79.0", "", { "dependencies": { "@timmo001/groundwork-tokens": "0.79.0", "@timmo001/groundwork-ui": "0.79.0", "effect": "4.2.1", "mermaid": "12.4.1", "playwright-core": "1.66.0" }, "bin": { "groundwork-pages": "src/cli.ts" } }, "sha512-eRvEpq6w9EYGZLNAa8lQDNhNDlO1RuESK6RtKYCaNdQkJrFG3ZLG25eXhz6JwOc5eCSb/Lrf6s3C8mEQ+LzgCw=="],
 

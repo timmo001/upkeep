@@ -41,6 +41,11 @@ export type UiAction =
   | { kind: "toggleSessions" }
   | { kind: "toggleRail" }
   | { kind: "pickSession"; session: "ses_coord" | "ses_worker" | "ses_desktop" }
+  | {
+      kind: "deepLinkSession";
+      session: "ses_worker" | "ses_desktop";
+      machine: "station" | "desktop";
+    }
   | { kind: "sendDesktopMessage" }
   | { kind: "openMove" }
   | { kind: "pickMoveTarget"; to: "station" | "desktop" | "laptop" }
@@ -1901,6 +1906,22 @@ export const ui = browser<void, UiAction, Snap>({
           .getByText(label, { exact: true })
           .first()
           .dispatchEvent("click");
+
+        return;
+      }
+
+      case "deepLinkSession": {
+        await page.evaluate(
+          ({ session, machine }) => {
+            const next = new URL(location.href);
+
+            next.pathname = "/";
+            next.search = `?session=${encodeURIComponent(session)}&machine=${encodeURIComponent(machine)}`;
+            history.pushState(null, "", next);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          },
+          { session: action.session, machine: action.machine },
+        );
 
         return;
       }
@@ -3820,7 +3841,10 @@ const act = (w: DashboardWorld, action: Action) => {
 
     if (uiAction.kind === "openWorkerFromTask") {
       w.state = { ...w.state, mainKey: "ses_worker" };
-    } else if (uiAction.kind === "pickSession") {
+    } else if (
+      uiAction.kind === "pickSession" ||
+      uiAction.kind === "deepLinkSession"
+    ) {
       w.state = { ...w.state, mainKey: uiAction.session };
     }
 
@@ -3853,7 +3877,11 @@ const act = (w: DashboardWorld, action: Action) => {
         w.state = { ...w.state, sessionsOverlay: false, sessionsHidden: false };
     } else if (uiAction.kind === "closeSheet") {
       w.state = { ...w.state, sessionsOverlay: false, railDrawer: false };
-    } else if (uiAction.kind === "pickSession" || uiAction.kind === "moveAll") {
+    } else if (
+      uiAction.kind === "pickSession" ||
+      uiAction.kind === "deepLinkSession" ||
+      uiAction.kind === "moveAll"
+    ) {
       w.state = { ...w.state, sessionsOverlay: false };
     } else if (uiAction.kind === "pickRepo") {
       w.state = { ...w.state, sessionsRepo: uiAction.value };
@@ -3941,7 +3969,8 @@ const act = (w: DashboardWorld, action: Action) => {
       w.state = { ...w.state, userScrolledUp: false };
     } else if (
       uiAction.kind === "openWorkerFromTask" ||
-      uiAction.kind === "pickSession"
+      uiAction.kind === "pickSession" ||
+      uiAction.kind === "deepLinkSession"
     ) {
       w.state = {
         ...w.state,
@@ -3962,7 +3991,10 @@ const act = (w: DashboardWorld, action: Action) => {
         streamPromoted: false,
         chatGetCountAtStreamStart: null,
       };
-    } else if (uiAction.kind === "pickSession") {
+    } else if (
+      uiAction.kind === "pickSession" ||
+      uiAction.kind === "deepLinkSession"
+    ) {
       w.state = {
         ...w.state,
         switched: true,

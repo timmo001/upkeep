@@ -518,6 +518,8 @@ export class UpkeepChat extends LitElement {
   static override properties = {
     taskId: { attribute: false },
     threadId: { attribute: false },
+    routeSessionId: { attribute: false },
+    routeSessionMachine: { attribute: false },
   };
 
   static override styles = [
@@ -1352,10 +1354,18 @@ export class UpkeepChat extends LitElement {
 
   declare threadId: string;
 
+  /** Optional session ID from `/?session=<id>&machine=<name>` deep link. */
+  declare routeSessionId: string;
+
+  /** Optional machine name from `/?session=<id>&machine=<name>` deep link. */
+  declare routeSessionMachine: string;
+
   constructor() {
     super();
     this.taskId = "";
     this.threadId = "";
+    this.routeSessionId = "";
+    this.routeSessionMachine = "";
     new ContextProvider(this, {
       context: workHoldContext,
       initialValue: this.#workHold,
@@ -2765,7 +2775,11 @@ export class UpkeepChat extends LitElement {
     }
   };
 
-  #selectSession(id: string, machine = "") {
+  #selectSession(
+    id: string,
+    machine = "",
+    options: { readonly fromRoute?: boolean } = {},
+  ) {
     this.#sessionId = id;
     this.#sessionMachine = id === "" ? "" : machine;
 
@@ -2777,6 +2791,19 @@ export class UpkeepChat extends LitElement {
 
       if (machine === "") localStorage.removeItem(machineKey);
       else localStorage.setItem(machineKey, machine);
+    }
+
+    if (options.fromRoute !== true) {
+      const currentUrl = new URL(location.href);
+
+      if (
+        currentUrl.searchParams.has("session") ||
+        currentUrl.searchParams.has("machine")
+      ) {
+        currentUrl.searchParams.delete("session");
+        currentUrl.searchParams.delete("machine");
+        history.replaceState(history.state, "", currentUrl);
+      }
     }
 
     this.#pending = null;
@@ -2968,6 +2995,17 @@ export class UpkeepChat extends LitElement {
   };
 
   override willUpdate(changed: PropertyValues<this>) {
+    if (
+      (changed.has("routeSessionId") || changed.has("routeSessionMachine")) &&
+      this.routeSessionId !== "" &&
+      (this.routeSessionId !== this.#sessionId ||
+        this.routeSessionMachine !== this.#sessionMachine)
+    ) {
+      this.#selectSession(this.routeSessionId, this.routeSessionMachine, {
+        fromRoute: true,
+      });
+    }
+
     this.#syncLiveSubscription();
     this.#syncContexts();
 

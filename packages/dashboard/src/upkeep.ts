@@ -118,6 +118,27 @@ const sessionsKey = ["sessions"];
 const themeKey = ["theme"];
 
 const settingsKey = ["settings"];
+
+const adminTokensKey = ["admin-tokens"];
+
+/** Admin tokens registered on the server, for Settings' Phone & tokens list. */
+export const adminTokens = UpkeepApi.query("tokens", "list", {
+  params: { scope: "admin" },
+  reactivityKeys: adminTokensKey,
+});
+
+/** Revoke an admin token by name and refresh the list. */
+export const revokeAdminToken = UpkeepApi.runtime.fn((name: string) =>
+  UpkeepApi.use((client) =>
+    client.tokens.remove({ params: { scope: "admin", name } }),
+  ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(adminTokensKey))),
+);
+
+/** Refresh the admin tokens list after pairing or revoking. */
+export const refreshAdminTokens = UpkeepApi.runtime.fn(() =>
+  Reactivity.invalidate(adminTokensKey),
+);
+
 const releasesKey = ["releases"];
 
 const timelineKey = ["timeline"];
@@ -3245,7 +3266,10 @@ export const setShepherdRepo = UpkeepApi.runtime.fn(
 export type WikiTab = "pages" | "gaps" | "log" | "sent";
 
 export type Route = Data.TaggedEnum<{
-  Chat: {};
+  Chat: {
+    readonly session: string;
+    readonly machine: string;
+  };
   Capture: {
     readonly text: string;
     readonly title: string;
@@ -3465,9 +3489,16 @@ const parseRoute = (): Route => {
   const id = runPattern.exec({ pathname: path })?.pathname.groups["id"];
 
   // The chat with the general agent is where the app opens
-  return id === undefined
-    ? Route.Chat()
-    : Route.Run({ id: decodeURIComponent(id) });
+  if (id === undefined) {
+    const params = new URLSearchParams(location.search);
+
+    return Route.Chat({
+      session: params.get("session")?.trim() ?? "",
+      machine: params.get("machine")?.trim() ?? "",
+    });
+  }
+
+  return Route.Run({ id: decodeURIComponent(id) });
 };
 
 /** The link within the dashboard that a click lands on, if any. */
