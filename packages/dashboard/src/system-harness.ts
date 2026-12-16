@@ -335,6 +335,7 @@ const SnapSchema = Schema.Struct({
   transcriptSkeleton: Schema.Boolean,
   railTaskSkeleton: Schema.Boolean,
   genericSkeletons: Schema.Number,
+  idleAnimations: Schema.Array(Schema.String),
   chatsSeen: Schema.Number,
   railsSeen: Schema.Number,
   logScrollTop: Schema.Number,
@@ -3166,6 +3167,50 @@ export const ui = browser<void, UiAction, Snap>({
         0,
       );
 
+      // Animations that run without showing anything: one driven by a
+      // scroll, or an endless one on something hidden. A ring inside a
+      // loading host counts as showing, as it waits out its fade-in delay
+      const idleAnimations = document.getAnimations().flatMap((animation) => {
+        const effect = animation.effect;
+
+        if (
+          animation.playState !== "running" ||
+          !(effect instanceof KeyframeEffect) ||
+          effect.target === null
+        )
+          return [];
+
+        const target = effect.target;
+        const root = target.getRootNode();
+        const host = root instanceof ShadowRoot ? root.host : null;
+
+        const showing =
+          target.checkVisibility({
+            opacityProperty: true,
+            visibilityProperty: true,
+          }) || host?.hasAttribute("loading") === true;
+
+        const idle =
+          !(animation.timeline instanceof DocumentTimeline) ||
+          (effect.getTiming().iterations === Infinity && !showing);
+
+        if (!idle) return [];
+
+        const name =
+          animation instanceof CSSAnimation
+            ? animation.animationName
+            : animation.id;
+
+        const classes = [...target.classList].map((each) => `.${each}`);
+
+        const where = [
+          host?.localName,
+          `${target.localName}${classes.join("")}`,
+        ];
+
+        return [`${name} on ${where.filter(Boolean).join(" ")}`];
+      });
+
       const issuesHost = deepQuery("upkeep-issues");
       const issuesRoot = issuesHost?.shadowRoot ?? null;
 
@@ -3542,6 +3587,7 @@ export const ui = browser<void, UiAction, Snap>({
           rail !== null &&
           deepQuery('ul.task-list[aria-busy="true"]', rail) !== null,
         genericSkeletons,
+        idleAnimations,
         chatsSeen: seen(chat, "tearChatsSeen"),
         railsSeen: seen(railElement, "tearRailsSeen"),
         statusRows,
@@ -4682,6 +4728,10 @@ const checkEverywhere = (w: CheckWorld, snap: Snap) => {
   // Loading: the real frame draws at once, with a skeleton shaped like each
   // part only where that part's data hasn't arrived, never one whole card
   expect(snap.genericSkeletons, "no-generic-card-skeleton").toEqual(0);
+
+  // Nothing animates without showing it, so a sheet's slide isn't slowed
+  // by restyling hidden spinners or scroll-driven scrollbars every frame
+  expect(snap.idleAnimations, "no-idle-animations").toEqual([]);
 
   // A narrow window keeps the rail in its drawer, and a hidden one shows
   // nowhere, so its checks hold while it's docked
