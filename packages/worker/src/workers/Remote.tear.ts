@@ -902,8 +902,12 @@ const decodeReply = Schema.decodeUnknownOption(
   }),
 );
 
+// Gone, archived or stopped, wakes from whatever it was, finished included
 const wakes = (state: ObservedState) =>
-  state === "blocked" || state === "done" || state === "failed";
+  state === "blocked" ||
+  state === "done" ||
+  state === "failed" ||
+  state === "gone";
 
 export default test<
   Act,
@@ -1051,16 +1055,14 @@ export default test<
 
       const was = seen[session.key];
 
-      if (w.state.seeded && wakes(session.state) && was !== session.state)
-        expected.push({ key: session.key, to: session.state });
-
-      // Stopped on a machine that answered: gone, once, from where it was
       if (
         w.state.seeded &&
-        session.state === "gone" &&
-        (was === "working" || was === "blocked" || was === "idle")
+        wakes(session.state) &&
+        was !== session.state &&
+        // Stopped before a pass saw it, it was never followed
+        (session.state !== "gone" || was !== undefined)
       )
-        expected.push({ key: session.key, to: "gone" });
+        expected.push({ key: session.key, to: session.state });
 
       seen[session.key] = session.state;
     }

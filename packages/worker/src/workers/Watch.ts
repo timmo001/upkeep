@@ -323,6 +323,17 @@ export interface WatcherMemory {
   readonly serviceWasDown: boolean;
   /** The last check-in of each running turn, by session. */
   readonly checkIns: ReadonlyMap<string, CheckInRecord>;
+  /**
+   * Working tasks nothing works on, by task id: since when, and whether
+   * they've been flagged for this stranding yet.
+   */
+  readonly stranded: ReadonlyMap<string, StrandedRecord>;
+}
+
+/** When a working task was first seen with nothing working on it. */
+export interface StrandedRecord {
+  readonly since: number;
+  readonly flagged: boolean;
 }
 
 export const emptyMemory: WatcherMemory = {
@@ -333,6 +344,7 @@ export const emptyMemory: WatcherMemory = {
   nudgeFailed: new Set(),
   serviceWasDown: false,
   checkIns: new Map(),
+  stranded: new Map(),
 };
 
 /** When a long turn gets its first check-in, and how often after that. */
@@ -556,6 +568,8 @@ export interface Snapshot {
     readonly id: string;
     readonly startedAt: number | null;
   } | null;
+  /** Open tasks, to find a working one nothing works on any more. */
+  readonly tasks?: ReadonlyArray<Domain.Task>;
 }
 
 /** Stable key for a headless session. */
@@ -772,25 +786,35 @@ export const wakeTarget = (
 ): string | null =>
   taskCoordinator(task, coordinators) ?? coordinators[0]?.session ?? null;
 
-/** One coordinator's share of a pass's worker updates and failed nudges. */
+/**
+ * One coordinator's share of a pass's worker updates, failed nudges and
+ * working tasks nothing works on.
+ */
 export interface CoordinatorWake {
   readonly session: string;
   readonly updates: ReadonlyArray<CoordinatorUpdate>;
   readonly failedNudges: ReadonlyArray<FailedNudge>;
+  readonly stranded: ReadonlyArray<Domain.Task>;
 }
 
 /**
- * Group a pass's worker updates and failed worker nudges by the coordinator
- * each goes to, so each coordinator is woken once with only its own.
+ * Group a pass's worker updates, failed worker nudges and stranded tasks by
+ * the coordinator each goes to, so each coordinator is woken once with only
+ * its own.
  */
 export const routeWorkerWakes = (
   coordinators: ReadonlyArray<CoordinatorSession>,
   updates: ReadonlyArray<CoordinatorUpdate>,
   failedNudges: ReadonlyArray<FailedNudge>,
+  stranded: ReadonlyArray<Domain.Task> = [],
 ): ReadonlyArray<CoordinatorWake> => {
   const bySession = new Map<
     string,
-    { updates: Array<CoordinatorUpdate>; failedNudges: Array<FailedNudge> }
+    {
+      updates: Array<CoordinatorUpdate>;
+      failedNudges: Array<FailedNudge>;
+      stranded: Array<Domain.Task>;
+    }
   >();
 
   const share = (session: string) => {
@@ -798,7 +822,7 @@ export const routeWorkerWakes = (
 
     if (known !== undefined) return known;
 
-    const fresh = { updates: [], failedNudges: [] };
+    const fresh = { updates: [], failedNudges: [], stranded: [] };
 
     bySession.set(session, fresh);
 
@@ -815,6 +839,12 @@ export const routeWorkerWakes = (
     const session = wakeTarget(failed.task, coordinators);
 
     if (session !== null) share(session).failedNudges.push(failed);
+  }
+
+  for (const task of stranded) {
+    const session = wakeTarget(task, coordinators);
+
+    if (session !== null) share(session).stranded.push(task);
   }
 
   return [...bySession].map(([session, wake]) => ({ session, ...wake }));
@@ -978,6 +1008,7 @@ export const restartCoordinatorPrompt =
 export const coordinatorWakePrompt = (
   updates: ReadonlyArray<CoordinatorUpdate>,
   failedNudges: ReadonlyArray<FailedNudge>,
+  stranded: ReadonlyArray<Domain.Task> = [],
 ): string => {
   const lines: Array<string> = ["Worker update:"];
 
@@ -1007,6 +1038,11 @@ export const coordinatorWakePrompt = (
       `- ${failed.label}: nudge did not take (${failed.reason})${taskPart}`,
     );
   }
+
+  for (const task of stranded)
+    lines.push(
+      `- task ${task.id}: ${task.title} shows working, but none of its workers is live: start what's left, or update or end the task`,
+    );
 
   lines.push(
     "Inspect each changed worker with `worker_read` or `worker` and update its task.",
@@ -1052,7 +1088,14 @@ export const failedNudgeMessage = (failed: FailedNudge): string => {
 };
 
 const wakesCoordinator = (state: ObservedState) =>
-  state === "blocked" || state === "done" || state === "failed";
+  state === "blocked" ||
+  state === "done" ||
+  state === "failed" ||
+  state === "gone";
+
+/** Inbox notice posted to the person for a stranded task with no coordinator open. */
+export const strandedTaskMessage = (task: Domain.Task): string =>
+  `**Task stalled:** "${task.title}" shows working, but none of its workers is live and no coordinator is open to pick it up.`;
 
 export interface EvaluationResult {
   readonly memory: WatcherMemory;
@@ -1062,6 +1105,11 @@ export interface EvaluationResult {
   readonly coordinatorUpdates: ReadonlyArray<CoordinatorUpdate>;
   readonly handovers: ReadonlyArray<Handover>;
   readonly checkIns: ReadonlyArray<CheckInDue>;
+  /**
+   * Working tasks flagged on this pass: their workers are all archived, gone
+   * or finished and their coordinator is idle, for `idlePatienceMillis`.
+   */
+  readonly strandedTasks: ReadonlyArray<Domain.Task>;
 }
 
 /** A worker that moved from one coordinator to another, for the old one to be told. */
@@ -1576,12 +1624,8 @@ export const evaluate = (
 
     nextIdleSince.delete(key);
 
-    if (
-      memory.seeded &&
-      (prev.state === "working" ||
-        prev.state === "blocked" ||
-        prev.state === "idle")
-    ) {
+    // Archived or deleted: its coordinator hears, even after it finished
+    if (memory.seeded && prev.state !== "gone") {
       coordinatorUpdates.push({
         worker: { ...prev, state: "gone" },
         from: prev.state,
@@ -1659,6 +1703,69 @@ export const evaluate = (
     ? dueCheckIns(memory.checkIns, snapshot.turns, now, policy, blocked)
     : { due: [], records: memory.checkIns };
 
+  // 7. A working task nothing works on: every worker linked to it archived,
+  // gone or finished, and its coordinator idle. Flagged once it has stayed so
+  // for `idlePatienceMillis`, once a stranding; kept as it was while a
+  // machine one of its workers is on doesn't answer
+  const stranded = new Map<string, StrandedRecord>();
+  const strandedTasks: Array<Domain.Task> = [];
+
+  if (snapshot.openCodeUp) {
+    const coordinatorSessions = new Set(
+      snapshot.coordinators.map((one) => one.session),
+    );
+
+    for (const task of snapshot.tasks ?? []) {
+      if (task.state !== "working") continue;
+
+      const owner = taskCoordinator(task, snapshot.coordinators);
+
+      if (owner !== null && coordinatorsByKey.get(sessionKey(owner))?.working)
+        continue;
+
+      const workerLinks = task.links.filter(
+        (link) =>
+          link.kind === "pane" ||
+          (link.kind === "session" && !coordinatorSessions.has(link.ref)),
+      );
+
+      if (workerLinks.length === 0) continue;
+
+      const known = memory.stranded.get(task.id);
+
+      const unreachable = workerLinks.some(
+        (link) =>
+          link.machine !== null &&
+          !(link.kind === "pane"
+            ? snapshot.reachableMachines.has(link.machine)
+            : snapshot.reachableWorkerMachines.has(link.machine)),
+      );
+
+      if (unreachable) {
+        if (known !== undefined) stranded.set(task.id, known);
+
+        continue;
+      }
+
+      const anyLive = snapshot.workers.some(
+        (worker) =>
+          worker.task?.id === task.id &&
+          (worker.state === "working" ||
+            worker.state === "blocked" ||
+            worker.state === "idle"),
+      );
+
+      if (anyLive) continue;
+
+      const since = known?.since ?? now;
+      const due = known?.flagged !== true && now - since >= idlePatienceMillis;
+
+      if (due) strandedTasks.push(task);
+
+      stranded.set(task.id, { since, flagged: known?.flagged === true || due });
+    }
+  }
+
   return {
     memory: {
       seeded: true,
@@ -1668,6 +1775,7 @@ export const evaluate = (
       nudgeFailed: nextFailed,
       serviceWasDown: !snapshot.openCodeUp,
       checkIns: checkIns.records,
+      stranded: snapshot.openCodeUp ? stranded : memory.stranded,
     },
     persisted: {
       working: nextWorking,
@@ -1684,6 +1792,7 @@ export const evaluate = (
     coordinatorUpdates,
     handovers,
     checkIns: checkIns.due,
+    strandedTasks,
   };
 };
 

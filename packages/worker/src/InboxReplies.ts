@@ -469,32 +469,33 @@ export const follow = Effect.gen(function* () {
       yield* Watch.savePersisted(after);
   });
 
-  /** Tell the person in the Inbox when an in-place nudge didn't take. */
-  const tellFailedNudge = Effect.fnUntraced(function* (
-    failed: Watch.FailedNudge,
-    now: number,
-  ) {
+  /**
+   * Tell the person in the Inbox about something the watcher can't settle:
+   * in the task's own thread, else in a thread of its own.
+   */
+  const tellWatcherNotice = Effect.fnUntraced(function* (notice: {
+    readonly body: string;
+    readonly key: string;
+    readonly task: Domain.Task | null;
+    readonly thread: string;
+    readonly subject: string;
+    /** What it's about, for the log. */
+    readonly about: string;
+  }) {
     const settings = yield* Settings.load().pipe(
       Effect.orElseSucceed((): Settings.Settings => ({})),
     );
 
     const project = InboxTell.projectOf(settings);
-    const body = Watch.failedNudgeMessage(failed);
-    const key = `upkeep-nudge-failed-${failed.key}-${now}`;
-    const linkedThread = Watch.taskThread(failed.task);
+    const { body, key } = notice;
+    const linkedThread = Watch.taskThread(notice.task);
 
     const fallback = InboxTell.send({
       project_path: project,
       body,
       idempotency_key: `${key}-new`,
-      thread:
-        failed.role === "coordinator"
-          ? "Upkeep: coordinator didn't wake"
-          : `Upkeep: ${failed.label.slice(0, 80)}`,
-      subject:
-        failed.role === "coordinator"
-          ? "Coordinator didn't wake after a nudge"
-          : `Worker didn't wake: ${failed.label.slice(0, 90)}`,
+      thread: notice.thread,
+      subject: notice.subject,
     });
 
     const delivered =
@@ -509,17 +510,32 @@ export const follow = Effect.gen(function* () {
 
     yield* delivered.pipe(
       Effect.tap(() =>
-        Effect.logWarning(
-          `Told you in the Inbox that ${failed.label} didn't wake: ${failed.reason}`,
-        ),
+        Effect.logWarning(`Told you in the Inbox that ${notice.about}`),
       ),
       Effect.catchCause((cause) =>
         Effect.logWarning(
-          `Couldn't tell you in the Inbox that ${failed.label} didn't wake: ${reason(cause)}`,
+          `Couldn't tell you in the Inbox that ${notice.about}: ${reason(cause)}`,
         ),
       ),
     );
   });
+
+  /** Tell the person in the Inbox when an in-place nudge didn't take. */
+  const tellFailedNudge = (failed: Watch.FailedNudge, now: number) =>
+    tellWatcherNotice({
+      body: Watch.failedNudgeMessage(failed),
+      key: `upkeep-nudge-failed-${failed.key}-${now}`,
+      task: failed.task,
+      thread:
+        failed.role === "coordinator"
+          ? "Upkeep: coordinator didn't wake"
+          : `Upkeep: ${failed.label.slice(0, 80)}`,
+      subject:
+        failed.role === "coordinator"
+          ? "Coordinator didn't wake after a nudge"
+          : `Worker didn't wake: ${failed.label.slice(0, 90)}`,
+      about: `${failed.label} didn't wake: ${failed.reason}`,
+    });
 
   const resumeRun = Effect.fnUntraced(function* (
     waiting: { run: string; session: string; directory: string },
@@ -768,6 +784,7 @@ export const follow = Effect.gen(function* () {
         turns: checkInSettings?.off === true ? [] : turns,
         reachableWorkerMachines,
         service: openCodeUp ? openCodeRead.value.service : null,
+        tasks,
       },
       now,
       {
@@ -876,19 +893,36 @@ export const follow = Effect.gen(function* () {
     // Tell the person in the Inbox whenever a nudge didn't take
     for (const failed of allFailedNudges) yield* tellFailedNudge(failed, now);
 
+    // A stalled task with no coordinator to wake is the person's to pick up
+    if (coordinators.length === 0)
+      for (const task of evaluated.strandedTasks)
+        yield* tellWatcherNotice({
+          body: Watch.strandedTaskMessage(task),
+          key: `upkeep-task-stranded-${task.id}-${now}`,
+          task,
+          thread: `Upkeep: ${task.title.slice(0, 80)}`,
+          subject: `Task stalled: ${task.title.slice(0, 90)}`,
+          about: `task ${task.id} has no live workers`,
+        });
+
     // Wake each coordinator over OpenCode's API with its own tasks' updates
     if (openCodeUp && coordinators.length > 0) {
       const wakes = Watch.routeWorkerWakes(
         coordinators,
         evaluated.coordinatorUpdates,
         allFailedNudges.filter((failed) => failed.role === "worker"),
+        evaluated.strandedTasks,
       );
 
       for (const wake of wakes) {
         yield* Watch.promptSession(
           openCodeRead.value.client,
           wake.session,
-          Watch.coordinatorWakePrompt(wake.updates, wake.failedNudges),
+          Watch.coordinatorWakePrompt(
+            wake.updates,
+            wake.failedNudges,
+            wake.stranded,
+          ),
         ).pipe(
           Effect.tap(() =>
             Effect.logInfo(
