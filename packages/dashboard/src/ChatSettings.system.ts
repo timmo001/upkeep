@@ -1,6 +1,8 @@
 /**
  * A Tear browser system test of the chat display settings in the built
- * dashboard: the Settings dialog changes a setting at once, the change is
+ * dashboard: Settings opens from the chat header's ⋮, and Esc or a press on
+ * its backdrop closes it even once a setting has saved, as nothing in it is
+ * an edit to keep; the Settings dialog changes a setting at once, the change is
  * saved to the server (a stand-in `api` service) and survives a reload, a
  * change made on another device arrives through the server's `settings`
  * change without a reload, and changing the hold slider controls when a
@@ -25,6 +27,7 @@ import { Schema } from "effect";
 type UiAction =
   | { kind: "openSettings" }
   | { kind: "closeSettings" }
+  | { kind: "pressBackdrop" }
   | { kind: "toggleTools" }
   | { kind: "setHoldSeconds"; value: 0 | 2 | 30 }
   | { kind: "setCloseMs"; value: 0 | 500 }
@@ -88,6 +91,13 @@ interface Ref {
   readonly tokens: ReadonlyArray<Api.Token>;
   /** Whether the pairing code card has been opened in Settings. */
   readonly pairingOpen: boolean;
+  /**
+   * Whether Settings should be open: picked from ⋮ and not closed since,
+   * by Esc, a press on the backdrop or a reload.
+   */
+  readonly settingsShown: boolean;
+  /** Whether a setting changed since Settings opened, which is no edit to keep. */
+  readonly changedSinceOpen: boolean;
 }
 
 const emptyContext: Api.SessionContext = {
@@ -260,17 +270,42 @@ const ui = browser<void, UiAction, Snap>({
      }`,
   act: async (page, action) => {
     switch (action.kind) {
-      case "openSettings":
-        await page
-          .locator("aside.rail-column gw-button")
-          .filter({ hasText: "Settings" })
-          .first()
-          .dispatchEvent("click");
+      case "openSettings": {
+        // As a person does: ⋮ in the chat header, then Settings in its menu
+        const missing = await page
+          .locator("gw-menu-button.chat-more")
+          .evaluate((menu) => {
+            const root = menu.shadowRoot;
+            const trigger = root?.querySelector("button.trigger");
+
+            if (!(trigger instanceof HTMLElement)) return true;
+
+            trigger.click();
+
+            const item = root?.querySelector(
+              '[role="menu"] button[part="item"][value="settings"]',
+            );
+
+            if (!(item instanceof HTMLElement)) return true;
+
+            item.click();
+
+            return false;
+          });
+
+        if (missing) throw new Error("No Settings in the chat header's ⋮");
 
         return;
+      }
 
       case "closeSettings":
         await page.keyboard.press("Escape");
+
+        return;
+
+      case "pressBackdrop":
+        // The top-left corner, well clear of the centred dialog
+        await page.mouse.click(4, 4);
 
         return;
 
@@ -458,6 +493,8 @@ export default test<Action, Ref, { ui: typeof ui }>({
       { name: "desktop", createdAt: 2000 },
     ],
     pairingOpen: false,
+    settingsShown: false,
+    changedSinceOpen: false,
   }),
   choices(w): Choice<Action>[] {
     const snap = decodeSnap(w.snapshots.ui);
@@ -539,6 +576,11 @@ export default test<Action, Ref, { ui: typeof ui }>({
           2,
         ),
         choice<Action>({ ui: { kind: "closeSettings" } }, 2),
+        // Most often once a switch or slider has saved, which is no edit
+        choice<Action>(
+          { ui: { kind: "pressBackdrop" } },
+          w.state.changedSinceOpen ? 4 : 1,
+        ),
       );
 
       if (!w.state.pairingOpen) {
@@ -578,6 +620,23 @@ export default test<Action, Ref, { ui: typeof ui }>({
   },
   act(w, action) {
     if ("ui" in action) {
+      const kind = action.ui.kind;
+
+      if (kind === "openSettings")
+        w.state = { ...w.state, settingsShown: true, changedSinceOpen: false };
+      else if (
+        kind === "closeSettings" ||
+        kind === "pressBackdrop" ||
+        kind === "reload"
+      )
+        w.state = { ...w.state, settingsShown: false };
+      else if (
+        kind === "toggleTools" ||
+        kind === "setHoldSeconds" ||
+        kind === "setCloseMs"
+      )
+        w.state = { ...w.state, changedSinceOpen: true };
+
       if (action.ui.kind === "toggleTools") {
         const openTools = !w.state.local.openTools;
 
@@ -728,6 +787,13 @@ export default test<Action, Ref, { ui: typeof ui }>({
   check(w) {
     const snap = decodeSnap(w.snapshots.ui);
     const settled = w.calls.every((call) => isSsePath(pathOf(call)));
+
+    // Settings opens from the chat header's ⋮, and Esc or a press on the
+    // backdrop closes it at once, even after a switch or slider saved
+    expect(
+      snap.settingsOpen,
+      "settings-opens-from-more-and-backdrop-closes-it",
+    ).toEqual(w.state.settingsShown);
 
     if (snap.settingsOpen && settled) {
       expect(snap.toolsChecked, "switch-follows-the-latest-setting").toEqual(

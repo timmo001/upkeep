@@ -8,13 +8,19 @@
  *   drawer with the running version and Upkeep's commits, the running one
  *   marked and a newer one not live yet.
  * - The session header's context badge sitting clear of the model label.
- * - The session actions inline with no ⋮ on a 2000px window, and those that
- *   don't fit moving into ⋮ at 800px.
+ * - The chat header's ⋮ just before the side panel's toggle at every width,
+ *   holding New session, Issues, Catch up and Settings, then after a line
+ *   the session actions that don't fit, and Archive last after another.
+ * - The session actions inline on a 2000px window, leaving only Archive in
+ *   ⋮, and those that don't fit moving into ⋮ at 800px.
  * - At a phone's 390px, the app bar showing the page name in full, the
- *   session title readable, and no header or composer controls overlapping.
+ *   session title readable, no header or composer controls overlapping, and
+ *   the chat header keeping to the session picker, its details, New, ⋮ and
+ *   the panel's toggle.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
+  appMoreValues,
   dashboardTest,
   expectedPlaces,
   resizeChoices,
@@ -113,24 +119,69 @@ export default dashboardTest({
         expectedPlaces.get(row.sha) ?? "unknown commit",
       );
 
-    // The session actions (menuItems: the header's buttons and ⋮'s items)
-    // show inline while the header has room for them, with no ⋮, and on a
-    // narrow window the ones that don't fit move into ⋮
+    // The header's ⋮ sits just before the side panel's toggle at every
+    // width, and holds New session, Issues, Catch up and Settings first,
+    // then after a line the session actions that don't fit beside the
+    // title, and Archive last after another
+    const sessionItems = snap.moreItems.filter(
+      (item) => !appMoreValues.includes(item.value) && item.value !== "links",
+    );
+
+    if (snap.composerVisible) {
+      expect(
+        snap.headerControls.slice(-2),
+        "more-just-before-panel-toggle",
+      ).toEqual(["more", "panel"]);
+      expect(
+        snap.moreItems.slice(0, appMoreValues.length).map((item) => item.value),
+        "more-starts-with-new-issues-catch-up-settings",
+      ).toEqual(appMoreValues);
+      expect(
+        sessionItems.map((item) => item.separator === true),
+        "more-separates-session-actions-and-archive",
+      ).toEqual(
+        sessionItems.map(
+          (item, index) => index === 0 || item.value === "archive",
+        ),
+      );
+
+      if (sessionItems.some((item) => item.value === "archive"))
+        expect(sessionItems.at(-1)?.value, "archive-last-in-more").toEqual(
+          "archive",
+        );
+    }
+
+    // The session actions (menuItems: the header's buttons and ⋮'s session
+    // items) show inline while the header has room, leaving only Archive in
+    // ⋮, and on a narrow window the ones that don't fit move into ⋮
     if (snap.composerVisible && snap.menuItems.length > 0) {
       if (w.state.huge)
         expect(
-          { inline: snap.sessionActionsInline, more: snap.sessionMoreVisible },
-          "wide-window-actions-inline-without-more",
-        ).toEqual({ inline: snap.menuItems.length, more: false });
+          sessionItems.map((item) => item.value).filter((v) => v !== "archive"),
+          "wide-window-actions-inline",
+        ).toEqual([]);
       else if (w.state.narrow)
         expect(
-          {
-            overflowed: snap.sessionActionsInline < snap.menuItems.length,
-            more: snap.sessionMoreVisible,
-          },
+          sessionItems.some((item) => item.value !== "archive"),
           "narrow-window-actions-overflow-into-more",
-        ).toEqual({ overflowed: true, more: true });
+        ).toEqual(true);
     }
+
+    // A phone's header keeps to the session picker, its details, New, ⋮ and
+    // the panel's toggle, every session action in ⋮
+    if (w.state.phone && snap.composerVisible)
+      expect(
+        {
+          inline: snap.sessionActionsInline,
+          others: snap.headerControls.filter(
+            (control) =>
+              !["switcher", "details", "new", "more", "panel"].includes(
+                control,
+              ),
+          ),
+        },
+        "phone-header-keeps-to-picker-details-new-more-panel",
+      ).toEqual({ inline: 0, others: [] });
 
     // A phone upright keeps both headings readable: the page name in full,
     // the session title beyond a letter, and nothing overlapping

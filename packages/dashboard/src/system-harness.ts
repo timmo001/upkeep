@@ -29,7 +29,7 @@ import {
   type ReplyPart,
   type World,
 } from "@anomaly/tear/mbt";
-import { browser } from "@anomaly/tear-browser";
+import { browser, type Page } from "@anomaly/tear-browser";
 import { distDir } from "./dist-dir";
 import { Api, type Domain } from "@upkeep/api";
 import { Match, Option, Schema } from "effect";
@@ -378,7 +378,19 @@ const SnapSchema = Schema.Struct({
   /** The gap between stacked sections (--gw-space-4), in pixels. */
   railGap: Schema.Number,
   sessionActionsInline: Schema.Number,
-  sessionMoreVisible: Schema.Boolean,
+  /** Every item in the chat header's ⋮, in order, with the lines between groups. */
+  moreItems: Schema.Array(
+    Schema.Struct({
+      value: Schema.String,
+      label: Schema.String,
+      separator: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  /**
+   * The chat header's shown controls, left to right: `switcher`, `details`,
+   * a session action's label, `new`, `more` or `panel`.
+   */
+  headerControls: Schema.Array(Schema.String),
   /** The machine picker "Move to another machine" opens, and its machines. */
   movePopoverOpen: Schema.Boolean,
   moveTargets: Schema.Array(
@@ -433,6 +445,9 @@ const SnapSchema = Schema.Struct({
 export type Snap = typeof SnapSchema.Type;
 
 export const decodeSnap = Schema.decodeUnknownSync(SnapSchema);
+
+/** The chat header ⋮'s own items, before the session's, by value. */
+export const appMoreValues = ["new", "issues", "catch-up", "settings"];
 
 /** The session actions, inline or in ⋮, offer "Session details". */
 export const hasDetailsItem = (snap: Snap) =>
@@ -1776,6 +1791,35 @@ export const workerEvents: ReadonlyArray<Api.ChatEvent> = [
 
 const composerSelector = 'textarea[aria-label="Message the agent"]';
 
+/**
+ * Picks an item in the chat header's ⋮ as a person does: presses ⋮, then
+ * the item in the menu it opens.
+ */
+export const pickMore = async (page: Page, value: string) => {
+  const missing = await page
+    .locator("gw-menu-button.chat-more")
+    .evaluate((menu, item) => {
+      const root = menu.shadowRoot;
+      const trigger = root?.querySelector("button.trigger");
+
+      if (!(trigger instanceof HTMLElement)) return true;
+
+      trigger.click();
+
+      const button = root?.querySelector(
+        `[role="menu"] button[part="item"][value="${item}"]`,
+      );
+
+      if (!(button instanceof HTMLElement)) return true;
+
+      button.click();
+
+      return false;
+    }, value);
+
+  if (missing) throw new Error(`No ${value} in the chat header's ⋮`);
+};
+
 const chipSelector =
   ".draft-attachments .draft-thumb, .draft-attachments .draft-file";
 
@@ -2015,17 +2059,7 @@ export const ui = browser<void, UiAction, Snap>({
           return;
         }
 
-        await page
-          .locator('gw-menu-button[label="Session actions"]')
-          .evaluate((element) =>
-            element.dispatchEvent(
-              new CustomEvent("select", {
-                detail: { value: "move" },
-                bubbles: true,
-                composed: true,
-              }),
-            ),
-          );
+        await pickMore(page, "move");
 
         return;
       }
@@ -2291,17 +2325,7 @@ export const ui = browser<void, UiAction, Snap>({
           return;
         }
 
-        await page
-          .locator('gw-menu-button[label="Session actions"]')
-          .evaluate((element) =>
-            element.dispatchEvent(
-              new CustomEvent("select", {
-                detail: { value: "details" },
-                bubbles: true,
-                composed: true,
-              }),
-            ),
-          );
+        await pickMore(page, "details");
 
         return;
       }
@@ -2605,10 +2629,7 @@ export const ui = browser<void, UiAction, Snap>({
       }
 
       case "openIssues":
-        await page
-          .locator('gw-button[label="Issues"]')
-          .first()
-          .dispatchEvent("click");
+        await pickMore(page, "issues");
 
         return;
 
@@ -2953,18 +2974,34 @@ export const ui = browser<void, UiAction, Snap>({
           ? null
           : deepQuery(".summary-title", railSessionHost);
 
-      // Every session action, the header's buttons and what's in ⋮
-      const sessionMenu = deepQuery('gw-menu-button[label="Session actions"]');
+      // The chat header's ⋮, everything in it in order
+      const chatMore = deepQuery("gw-menu-button.chat-more");
 
+      const moreItems: ReadonlyArray<{
+        readonly value: string;
+        readonly label: string;
+        readonly separator?: boolean;
+        readonly disabled?: boolean;
+      }> =
+        chatMore !== null &&
+        "items" in chatMore &&
+        Array.isArray(chatMore.items)
+          ? chatMore.items
+          : [];
+
+      // Every session action, the header's buttons and what's in ⋮ past its
+      // own items
       const menuItems: ReadonlyArray<{ readonly label: string }> = [
         ...[
           ...new Set(deepQueryAll(document, "div.session-actions > gw-button")),
         ].map((button) => ({ label: button.getAttribute("label") ?? "" })),
-        ...(sessionMenu !== null &&
-        "items" in sessionMenu &&
-        Array.isArray(sessionMenu.items)
-          ? sessionMenu.items
-          : []),
+        ...moreItems.flatMap((item) =>
+          ["new", "issues", "catch-up", "settings", "links"].includes(
+            item.value,
+          )
+            ? []
+            : [{ label: item.label }],
+        ),
       ];
 
       const previews =
@@ -3251,8 +3288,24 @@ export const ui = browser<void, UiAction, Snap>({
 
       const sessionActionsInline = inlineActions.length;
 
-      const sessionMore =
-        sessionActions?.querySelector(":scope > gw-menu-button") ?? null;
+      const headerControls = chatBarControls
+        .toSorted(
+          (a, b) =>
+            a.getBoundingClientRect().left - b.getBoundingClientRect().left,
+        )
+        .map((element) =>
+          element.matches(".session-switcher")
+            ? "switcher"
+            : element.matches(".session-meta-trigger")
+              ? "details"
+              : element.matches("gw-menu-button.chat-more")
+                ? "more"
+                : element.matches("gw-button.rail-toggle")
+                  ? "panel"
+                  : element.getAttribute("label") === "New session"
+                    ? "new"
+                    : (element.getAttribute("label") ?? element.localName),
+        );
 
       const movePopover = deepQuery(
         'gw-popover[heading="Move to another machine"]',
@@ -3313,12 +3366,7 @@ export const ui = browser<void, UiAction, Snap>({
           ':scope > gw-button[label="Move to another machine"]',
         ) ?? null;
 
-      const moveMenuItem =
-        sessionMore !== null &&
-        "items" in sessionMore &&
-        Array.isArray(sessionMore.items)
-          ? sessionMore.items.find((item) => item?.value === "move")
-          : undefined;
+      const moveMenuItem = moreItems.find((item) => item.value === "move");
 
       return {
         movePopoverOpen: isOpen(movePopover),
@@ -3384,7 +3432,8 @@ export const ui = browser<void, UiAction, Snap>({
         railSectionHeights: railItems.map((box) => Math.round(box.height)),
         railGap,
         sessionActionsInline,
-        sessionMoreVisible: shows(sessionMore),
+        moreItems,
+        headerControls,
         brandText: (deepQuery("a.brand")?.textContent ?? "")
           .replaceAll(/\s+/g, " ")
           .trim(),

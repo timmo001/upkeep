@@ -3,7 +3,7 @@
  * rendered as a collapsible right column on wide screens and whole inside a
  * right-edge drawer (`gw-sheet`) on narrower desktop and phone screens. Holds
  * three focused sections: Upkeep status (what needs you, live workers,
- * running/queued runs, Issues and Catch up triggers and quick links), Tasks &
+ * running/queued runs and quick links), Tasks &
  * workers (open coordinator tasks with live running worker counts), and
  * Plannotator Inbox (connected Inboxes with Connect/Unlink controls and the
  * threads that need you, by the Inbox's own Stopped, Holding, Waiting and New
@@ -41,7 +41,6 @@ import {
   phPuzzlePiece,
   phRocketLaunch,
   phTray,
-  phWarningCircle,
 } from "./icons.ts";
 import { downWorkers, waitsOffline } from "./machines.ts";
 import {
@@ -545,12 +544,6 @@ export class UpkeepRail extends LitElement {
         gap: var(--gw-space-2);
       }
 
-      .head-actions {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--gw-space-1);
-      }
-
       .block-head h2 {
         margin: 0;
         font-size: var(--gw-font-size-xs);
@@ -997,51 +990,7 @@ export class UpkeepRail extends LitElement {
       : 0;
 
     return html`<section class="block" aria-label="Upkeep status">
-      <div class="block-head">
-        <h2>Upkeep</h2>
-        <div class="head-actions">
-          <gw-button
-            size="xs"
-            appearance="plain"
-            variant="neutral"
-            icon=${phWarningCircle}
-            @click=${() =>
-              this.dispatchEvent(
-                new CustomEvent("open-issues", {
-                  bubbles: true,
-                  composed: true,
-                }),
-              )}
-            >Issues</gw-button
-          >
-          <gw-button
-            size="xs"
-            appearance="plain"
-            variant="neutral"
-            @click=${() =>
-              this.dispatchEvent(
-                new CustomEvent("open-catch-up", {
-                  bubbles: true,
-                  composed: true,
-                }),
-              )}
-            >Catch up</gw-button
-          >
-          <gw-button
-            size="xs"
-            appearance="plain"
-            variant="neutral"
-            @click=${() =>
-              this.dispatchEvent(
-                new CustomEvent("open-settings", {
-                  bubbles: true,
-                  composed: true,
-                }),
-              )}
-            >Settings</gw-button
-          >
-        </div>
-      </div>
+      <div class="block-head"><h2>Upkeep</h2></div>
       ${
         AsyncResult.isInitial(statusResult)
           ? html`<div class="status-summary" aria-busy="true">

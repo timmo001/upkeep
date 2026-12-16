@@ -460,8 +460,8 @@ export const chosenFromRow = (event: Event) => {
   return Option.getOrNull(decodeRowChoice(detail));
 };
 
-/** Read a browser `File` into a `data:` URL for chat or capture attachments. */
-export const readFileAsDataUrl = (file: File) =>
+/** Read a browser `File` or `Blob` into a `data:` URL for chat or capture attachments. */
+export const readFileAsDataUrl = (file: Blob) =>
   new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
 
@@ -470,7 +470,11 @@ export const readFileAsDataUrl = (file: File) =>
       else reject(new Error("Couldn't read file"));
     });
     reader.addEventListener("error", () =>
-      reject(new Error(`Couldn't read ${file.name}`)),
+      reject(
+        new Error(
+          `Couldn't read ${file instanceof File ? file.name : "the file"}`,
+        ),
+      ),
     );
     reader.readAsDataURL(file);
   });

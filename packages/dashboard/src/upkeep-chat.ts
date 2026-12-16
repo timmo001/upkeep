@@ -8,6 +8,9 @@
  * live workers, and connected Plannotator Inboxes. Each panel docks beside
  * the chat while the window has room for it, and otherwise opens over it.
  * Tasks and Catch up open in sheets over the chat so nothing interrupts it.
+ * The header's ⋮, just before the side panel's toggle, holds New session,
+ * Issues, Catch up and Settings, then the session actions that don't fit
+ * beside the title, and Archive last.
  */
 import { ContextProvider } from "@lit/context";
 import { fillWindow } from "@timmo001/groundwork-ui/fill.ts";
@@ -113,7 +116,9 @@ import {
   phFile,
   phFolder,
   phGauge,
+  phGearSix,
   phHourglass,
+  phNewspaper,
   phPaperclip,
   phPencilSimple,
   phPlus,
@@ -285,6 +290,34 @@ const sessionKinds: ReadonlyArray<Segment> = [
   { value: "coordinator", label: "Coordinator" },
 ];
 
+/** The header ⋮'s own items, first: what reaches past the open session. */
+const appMenuItems: ReadonlyArray<MenuItem> = [
+  {
+    value: "new",
+    label: "New session",
+    description: "Start a new project or coordinator session",
+    icon: phPlus,
+  },
+  {
+    value: "issues",
+    label: "Issues",
+    description: "Pick an open issue for the general agent",
+    icon: phWarningCircle,
+  },
+  {
+    value: "catch-up",
+    label: "Catch up",
+    description: "What changed while you were away",
+    icon: phNewspaper,
+  },
+  {
+    value: "settings",
+    label: "Settings",
+    description: "Chat, notifications, phone and tokens",
+    icon: phGearSix,
+  },
+];
+
 /** One value kept while its key is the same, made again when the key changes. */
 class Keyed<A> {
   #key: string | undefined;
@@ -302,6 +335,9 @@ class Keyed<A> {
 
 /** LocalStorage keys for unsent draft, selected session and rail collapse state. */
 const draftKey = "upkeep.chat.draft";
+
+/** How long typing pauses before the draft is saved. */
+const draftSaveDelayMs = 400;
 
 const railKey = "upkeep.chat.railCollapsed";
 
@@ -948,8 +984,12 @@ export class UpkeepChat extends LitElement {
         gap: var(--gw-space-1);
       }
 
-      gw-button.session-actions {
-        flex: none;
+      /* A phone's header keeps to the session, its details, New, ⋮ and the
+         panel's toggle: every session action is in ⋮ */
+      @media (max-width: 44rem) {
+        .session-actions {
+          display: none;
+        }
       }
 
       .unavailable-wrap {
@@ -1207,6 +1247,9 @@ export class UpkeepChat extends LitElement {
         line-height: 1.5;
         resize: none;
         outline: none;
+        /* Grows with what's typed up to its cap, with no script measuring it
+           on each key, which forced a layout of the whole page */
+        field-sizing: content;
         min-block-size: var(--gw-space-13);
         max-block-size: 14rem;
         overflow-y: auto;
@@ -1681,9 +1724,40 @@ export class UpkeepChat extends LitElement {
 
   /** Every change is saved so a reload restores the staged files. */
   set #files(files: ReadonlyArray<DraftFile>) {
+    this.#forgetPreviews(files);
     this.#stagedFiles = files;
     this.#filesTouched = true;
     void saveDraftFiles(files);
+  }
+
+  /**
+   * Each staged image's preview, a link to the file made once rather than
+   * its data URL, which the page would parse and decode again as an address.
+   */
+  readonly #previews = new Map<string, string>();
+
+  #previewOf(file: DraftFile) {
+    const kept = this.#previews.get(file.id);
+
+    if (kept !== undefined) return kept;
+
+    const made = URL.createObjectURL(file.blob);
+
+    this.#previews.set(file.id, made);
+
+    return made;
+  }
+
+  /** Lets go of the previews of files no longer staged. */
+  #forgetPreviews(staying: ReadonlyArray<DraftFile>) {
+    const ids = new Set(staying.map((file) => file.id));
+
+    for (const [id, url] of this.#previews) {
+      if (ids.has(id)) continue;
+
+      URL.revokeObjectURL(url);
+      this.#previews.delete(id);
+    }
   }
 
   #filesTouched = false;
@@ -1796,8 +1870,9 @@ export class UpkeepChat extends LitElement {
 
     const gap = Number.parseFloat(getComputedStyle(area).columnGap) || 0;
 
+    // None while the area is hidden, as on a phone, so every action is in ⋮
     const slots = Math.max(
-      1,
+      0,
       Math.floor((area.clientWidth + gap) / (this.#actionWidth + gap)),
     );
 
@@ -2119,20 +2194,37 @@ export class UpkeepChat extends LitElement {
     }
   }
 
+  /**
+   * Keeps the draft, saved once typing pauses rather than on every key, and
+   * at once when it's cleared or the page goes away.
+   */
   #setDraft(text: string) {
     this.#draft = text;
+    window.clearTimeout(this.#draftSave);
+    this.#draftSave = undefined;
 
     if (text === "") localStorage.removeItem(draftKey);
-    else localStorage.setItem(draftKey, text);
+    else this.#draftSave = window.setTimeout(this.#saveDraft, draftSaveDelayMs);
   }
 
-  #autoSizeTextarea() {
-    const el = this.#textarea;
+  #draftSave: number | undefined;
 
-    if (el === undefined) return;
+  /** Saves a draft still waiting on its pause, as the page goes away. */
+  readonly #flushDraft = () => {
+    if (this.#draftSave !== undefined) this.#saveDraft();
+  };
 
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 224)}px`;
+  readonly #saveDraft = () => {
+    window.clearTimeout(this.#draftSave);
+    this.#draftSave = undefined;
+
+    if (this.#draft === "") localStorage.removeItem(draftKey);
+    else localStorage.setItem(draftKey, this.#draft);
+  };
+
+  /** Whether Send has anything to send, the one thing typing can change in the page. */
+  get #hasContent() {
+    return this.#draft.trim() !== "" || this.#files.length > 0;
   }
 
   readonly #onCaptureLaunched = () => {
@@ -2179,6 +2271,7 @@ export class UpkeepChat extends LitElement {
       this.#onSessionsRoomChange,
     );
     window.addEventListener(captureLaunchedEvent, this.#onCaptureLaunched);
+    window.addEventListener("pagehide", this.#flushDraft);
     this.#restoreFiles();
     this.#stopFilling = fillWindow(this);
     this.#stopLinks = hostLinkTabs();
@@ -2197,6 +2290,8 @@ export class UpkeepChat extends LitElement {
       this.#onSessionsRoomChange,
     );
     window.removeEventListener(captureLaunchedEvent, this.#onCaptureLaunched);
+    window.removeEventListener("pagehide", this.#flushDraft);
+    this.#flushDraft();
     this.#stopFilling?.();
     this.#stopLinks?.();
 
@@ -2660,20 +2755,6 @@ export class UpkeepChat extends LitElement {
     }
   };
 
-  #handleRailOpenCatchUp = () => {
-    this.#railDrawer?.close();
-    this.#catchUpSheet?.show();
-  };
-
-  #handleRailOpenIssues = () => {
-    this.#openIssuesSheet();
-  };
-
-  #handleRailOpenSettings = () => {
-    this.#railDrawer?.close();
-    this.#settingsDialog?.show();
-  };
-
   /** Intercept task and Inbox thread links inside replies to open sheets over the chat. */
   readonly #onConversationClick = (event: MouseEvent) => {
     if (
@@ -2742,6 +2823,7 @@ export class UpkeepChat extends LitElement {
                 : "attachment",
           mime,
           size: file.size,
+          blob: file,
           dataUrl,
         });
       } catch {
@@ -2952,10 +3034,7 @@ export class UpkeepChat extends LitElement {
     });
 
     this.requestUpdate();
-    void this.updateComplete.then(() => {
-      this.#autoSizeTextarea();
-      this.#textarea?.focus();
-    });
+    void this.updateComplete.then(() => this.#textarea?.focus());
   }
 
   /** Sent user message texts, newest first, for ArrowUp/ArrowDown recall. */
@@ -3012,7 +3091,6 @@ export class UpkeepChat extends LitElement {
         this.#historyIndex = next;
         this.#setDraft(recalled);
         this.requestUpdate();
-        void this.updateComplete.then(() => this.#autoSizeTextarea());
       }
 
       return;
@@ -3032,7 +3110,6 @@ export class UpkeepChat extends LitElement {
       }
 
       this.requestUpdate();
-      void this.updateComplete.then(() => this.#autoSizeTextarea());
     }
   };
 
@@ -3129,10 +3206,6 @@ export class UpkeepChat extends LitElement {
         pending.before
     )
       this.#pending = null;
-  }
-
-  override firstUpdated() {
-    this.#autoSizeTextarea();
   }
 
   override updated() {
@@ -3268,7 +3341,6 @@ export class UpkeepChat extends LitElement {
                     this.#setDraft(starter.text);
                     this.requestUpdate();
                     void this.updateComplete.then(() => {
-                      this.#autoSizeTextarea();
                       this.#textarea?.focus();
                       const end = this.#textarea?.value.length ?? 0;
 
@@ -3472,7 +3544,7 @@ export class UpkeepChat extends LitElement {
     const unavailable = meta.unavailable !== null;
     const sending = AsyncResult.isWaiting(this.#sending.value);
     const stopping = AsyncResult.isWaiting(this.#stopping.value);
-    const hasContent = this.#draft.trim() !== "" || this.#files.length > 0;
+    const hasContent = this.#hasContent;
     const showStopPrimary = working && !hasContent;
     const canChoose = meta.session?.pane === undefined && working && hasContent;
 
@@ -3495,7 +3567,7 @@ export class UpkeepChat extends LitElement {
               ${this.#files.map((file) =>
                 file.mime.startsWith("image/")
                   ? html`<div class="draft-thumb" title=${file.name}>
-                      <img src=${file.dataUrl} alt=${file.name} />
+                      <img src=${this.#previewOf(file)} alt=${file.name} />
                       <gw-button
                         class="remove-attach"
                         size="xs"
@@ -3579,13 +3651,16 @@ export class UpkeepChat extends LitElement {
         })}
         @input=${(event: Event) => {
           const target = event.currentTarget;
+          const had = this.#hasContent;
 
           this.#historyIndex = -1;
           this.#setDraft(
             target instanceof HTMLTextAreaElement ? target.value : "",
           );
-          this.#autoSizeTextarea();
-          this.requestUpdate();
+
+          // The box holds what's typed already; the chat only draws again
+          // when Send has something to send or nothing left
+          if (this.#hasContent !== had) this.requestUpdate();
         }}
         @keydown=${this.#onKeydown}
         @paste=${this.#onPaste}
@@ -3871,20 +3946,29 @@ export class UpkeepChat extends LitElement {
   readonly #orderItems = new Keyed<ReadonlyArray<SortableItem>>();
 
   /**
-   * The session actions as header buttons while they fit, the ones that
-   * don't moving into ⋮ from the end, and no ⋮ while nothing overflows.
+   * The session's actions split for the header: as many as fit beside the
+   * title as buttons (none on a phone, where the area is hidden), the rest
+   * for ⋮, and Archive always last in ⋮.
    */
-  #renderSessionActions(
-    session: NonNullable<Api.Chat["session"]>,
+  #headerActions(
+    session: NonNullable<Api.Chat["session"]> | null,
     detailsInRail: boolean,
   ) {
-    const items = this.#sessionMenuItems(session, detailsInRail);
-    const fits = this.#actionSlots;
+    const items =
+      session === null ? [] : this.#sessionMenuItems(session, detailsInRail);
 
-    // ⋮ takes a slot of its own once anything overflows
-    const inline = items.length <= fits ? items : items.slice(0, fits - 1);
-    const overflow = items.slice(inline.length);
+    const archive = items.filter((item) => item.value === "archive");
+    const rest = items.filter((item) => item.value !== "archive");
+    const inline = rest.slice(0, this.#actionSlots);
 
+    return { inline, overflow: rest.slice(inline.length), archive };
+  }
+
+  /** The session actions that fit beside the title, as header buttons. */
+  #renderSessionActions(
+    session: NonNullable<Api.Chat["session"]>,
+    inline: ReadonlyArray<MenuItem>,
+  ) {
     return html`<div class="session-actions" ${ref(this.#bindSessionActions)}>
       ${inline.map(
         (item) =>
@@ -3902,27 +3986,89 @@ export class UpkeepChat extends LitElement {
             >${item.label}</gw-button
           >`,
       )}
-      ${
-        overflow.length === 0
-          ? nothing
-          : html`<gw-menu-button
-              size="small"
-              appearance="plain"
-              labels="hide"
-              label="Session actions"
-              heading="Session"
-              icon=${phDotsThreeVertical}
-              title="More session actions"
-              .items=${overflow}
-              @select=${(event: Event) =>
-                this.#sessionAction(
-                  chosen(event),
-                  session,
-                  event.currentTarget,
-                )}
-            ></gw-menu-button>`
-      }
     </div>`;
+  }
+
+  /**
+   * The header's ⋮, kept as one array while what's in it stays the same, as
+   * a new one redraws the menu: New session, Issues, Catch up and Settings
+   * (and Links once any are open), then the session actions that didn't fit
+   * beside the title, then Archive.
+   */
+  readonly #moreItems = new Keyed<ReadonlyArray<MenuItem>>();
+
+  #renderMore(
+    session: NonNullable<Api.Chat["session"]> | null,
+    overflow: ReadonlyArray<MenuItem>,
+    archive: ReadonlyArray<MenuItem>,
+  ) {
+    const links = this.#linkCount.value;
+
+    const items = this.#moreItems.get(
+      [
+        links,
+        ...[...overflow, ...archive].map(
+          (item) => `${item.value}:${item.disabled === true}`,
+        ),
+      ].join(","),
+      () => [
+        ...appMenuItems,
+        ...(links === 0
+          ? []
+          : [
+              {
+                value: "links",
+                label: `Links (${links})`,
+                description: "Links opened inside Upkeep",
+                icon: phBrowsers,
+              },
+            ]),
+        ...overflow.map((item, index) => ({
+          ...item,
+          separator: index === 0,
+        })),
+        ...archive.map((item) => ({ ...item, separator: true })),
+      ],
+    );
+
+    return html`<gw-menu-button
+      class="chat-more"
+      size="small"
+      appearance="plain"
+      labels="hide"
+      label="More"
+      icon=${phDotsThreeVertical}
+      title="New session, Issues, Catch up, Settings and session actions"
+      .items=${items}
+      @select=${(event: Event) =>
+        this.#moreAction(chosen(event), session, event.currentTarget)}
+    ></gw-menu-button>`;
+  }
+
+  /** Runs what was picked in the header's ⋮. */
+  #moreAction(
+    action: string,
+    session: NonNullable<Api.Chat["session"]> | null,
+    target: EventTarget | null,
+  ) {
+    if (action === "new") this.#openNewSession(target);
+    else if (action === "issues") this.#openIssuesSheet();
+    else if (action === "catch-up") this.#catchUpSheet?.show();
+    else if (action === "settings") this.#settingsDialog?.show();
+    else if (action === "links") this.#linksSheet?.show();
+    else if (session !== null) this.#sessionAction(action, session, target);
+  }
+
+  /** Opens the New session popover fresh, by the control that asked for it. */
+  #openNewSession(target: EventTarget | null) {
+    this.#newTitle = "";
+    this.#newProjectSearch = "";
+    this.#newMachine = "";
+    this.#newOrder = null;
+    this.requestUpdate();
+    this.#newSessionPopover?.show(
+      target instanceof Element ? target : undefined,
+    );
   }
 
   /** Runs a session action from its header button, from ⋮, or from its row's menu. */
@@ -4852,6 +4998,7 @@ export class UpkeepChat extends LitElement {
 
     const session = this.#meta.value.session;
     const sessionInRail = this.#sessionInRail;
+    const actions = this.#headerActions(session, sessionInRail);
 
     const listed =
       loading && session === null ? this.#listedSession() : undefined;
@@ -4879,9 +5026,6 @@ export class UpkeepChat extends LitElement {
         @open-task=${this.#handleRailOpenTask}
         @open-thread=${this.#handleOpenThread}
         @select-session=${this.#handleRailSelectSession}
-        @open-catch-up=${this.#handleRailOpenCatchUp}
-        @open-issues=${this.#handleRailOpenIssues}
-        @open-settings=${this.#handleRailOpenSettings}
       >
         ${
           sessionsDocked
@@ -5004,50 +5148,10 @@ export class UpkeepChat extends LitElement {
             </div>
             ${
               session === null
-                ? loading
-                  ? html`<gw-button
-                      class="session-actions"
-                      size="small"
-                      appearance="plain"
-                      variant="neutral"
-                      labels="hide"
-                      label="Session actions"
-                      icon=${phDotsThreeVertical}
-                      disabled
-                      >Session actions</gw-button
-                    >`
-                  : nothing
-                : this.#renderSessionActions(session, sessionInRail)
+                ? nothing
+                : this.#renderSessionActions(session, actions.inline)
             }
             <div class="bar-actions">
-              ${
-                this.#linkCount.value === 0
-                  ? nothing
-                  : html`<gw-button
-                      size="small"
-                      appearance="plain"
-                      variant="neutral"
-                      labels="auto"
-                      labels-below="44rem"
-                      label="Links"
-                      icon=${phBrowsers}
-                      title="Links opened inside Upkeep"
-                      @click=${() => this.#linksSheet?.show()}
-                      >Links (${this.#linkCount.value})</gw-button
-                    >`
-              }
-              <gw-button
-                size="small"
-                appearance="plain"
-                variant="neutral"
-                labels="auto"
-                labels-below="44rem"
-                label="Issues"
-                icon=${phWarningCircle}
-                title="Pick an open issue across tracked repositories for the general agent"
-                @click=${() => this.#openIssuesSheet()}
-                >Issues</gw-button
-              >
               <gw-button
                 size="small"
                 appearance="plain"
@@ -5057,20 +5161,11 @@ export class UpkeepChat extends LitElement {
                 label="New session"
                 icon=${phPlus}
                 title="Start a new project or coordinator session"
-                @click=${(event: Event) => {
-                  this.#newTitle = "";
-                  this.#newProjectSearch = "";
-                  this.#newMachine = "";
-                  this.#newOrder = null;
-                  this.requestUpdate();
-                  this.#newSessionPopover?.show(
-                    event.currentTarget instanceof Element
-                      ? event.currentTarget
-                      : undefined,
-                  );
-                }}
+                @click=${(event: Event) =>
+                  this.#openNewSession(event.currentTarget)}
                 >New</gw-button
               >
+              ${this.#renderMore(session, actions.overflow, actions.archive)}
               <gw-button
                 class="rail-toggle"
                 size="small"
@@ -5206,9 +5301,6 @@ export class UpkeepChat extends LitElement {
         @open-task=${this.#handleRailOpenTask}
         @open-thread=${this.#handleOpenThread}
         @select-session=${this.#handleRailSelectSession}
-        @open-catch-up=${this.#handleRailOpenCatchUp}
-        @open-issues=${this.#handleRailOpenIssues}
-        @open-settings=${this.#handleRailOpenSettings}
       >
         ${this.#isWide ? nothing : html`<upkeep-rail></upkeep-rail>`}
       </gw-sheet>
