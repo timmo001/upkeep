@@ -6,9 +6,7 @@
  * agent to file what it settled once it pushes (see `wiki.ts`), ends each
  * Inbox thread a session starts with where it is (see `inbox.ts`), pairs
  * each tailnet review link with its public one (see `reviews.ts`), and keeps
- * the coordinator agent's records in front of it (see `coordinator.ts`), and
- * turns a `timeout` or `git commit` that would ask into a denial that names
- * the proper route (see `steer.ts`).
+ * the coordinator agent's records in front of it (see `coordinator.ts`).
  * Modelled on the dotfiles cli-tools plugin.
  */
 import { Plugin } from "@opencode/plugin/effect";
@@ -21,7 +19,6 @@ import * as Coordinator from "./coordinator";
 import * as Inbox from "./inbox";
 import { strictInput } from "./input";
 import * as Reviews from "./reviews";
-import * as Steer from "./steer";
 import { loadManifest, type ManifestTool, runUpkeep } from "./upkeep";
 import * as Wiki from "./wiki";
 
@@ -52,19 +49,6 @@ export default Plugin.define({
   id: "upkeep",
   effect: (context) =>
     Effect.gen(function* () {
-      yield* context.permission.hook("evaluate", (event) =>
-        Effect.sync(() => {
-          if (event.effect !== "ask") return;
-
-          const message = Steer.messageFor(event.action, event.resources);
-
-          if (message === undefined) return;
-
-          event.effect = "deny";
-          event.message = message;
-        }),
-      );
-
       if (Bun.which("upkeep") === null) return;
 
       // Each session's brief, worked out once so its system prompt stays the
