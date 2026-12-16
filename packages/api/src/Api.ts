@@ -15,6 +15,17 @@ import {
   OpenApi,
 } from "effect/http-api";
 import {
+  PutReportEntry,
+  ReportCreate,
+  ReportDefinition,
+  ReportDetail,
+  ReportEntrySummary,
+  ReportId,
+  ReportOverview,
+  ReportUpdate,
+  WorkerReportContext,
+} from "./Reports";
+import {
   Activity,
   AgentModel,
   AgentSetup,
@@ -160,7 +171,7 @@ export class RepoNotScopable extends Schema.TaggedError<RepoNotScopable>()(
  * leaving it stranded until the lost-run sweep. Release in the same rollout
  * as a bump: workers installed from releases can only catch up through one.
  */
-export const protocol = 13;
+export const protocol = 14;
 
 /** A worker claimed work with an older protocol than the server's. */
 export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
@@ -216,6 +227,36 @@ export class TaskNotFound extends Schema.TaggedError<TaskNotFound>()(
 ) {
   override get message() {
     return `There's no task ${this.id}`;
+  }
+}
+
+export class ReportNotFound extends Schema.TaggedError<ReportNotFound>()(
+  "ReportNotFound",
+  { id: Schema.String },
+  { httpApiStatus: 404 },
+) {
+  override get message() {
+    return `There's no report ${this.id}`;
+  }
+}
+
+export class ReportExists extends Schema.TaggedError<ReportExists>()(
+  "ReportExists",
+  { id: Schema.String },
+  { httpApiStatus: 409 },
+) {
+  override get message() {
+    return `Report ${this.id} already exists`;
+  }
+}
+
+export class ReportInvalid extends Schema.TaggedError<ReportInvalid>()(
+  "ReportInvalid",
+  { problems: Schema.Array(Schema.String) },
+  { httpApiStatus: 400 },
+) {
+  override get message() {
+    return this.problems.join("; ");
   }
 }
 
@@ -2482,6 +2523,23 @@ export class WorkGroup extends HttpApiGroup.make("work")
       success: MachineCall,
       error: MachineUnavailable,
     }),
+    /** Read one report's definition and last run context for a worker run. */
+    HttpApiEndpoint.get("reportContext", "/runs/:id/reports/:report", {
+      params: { id: Schema.String, report: ReportId },
+      success: WorkerReportContext,
+      error: [RunNotFound, RunNotClaimed, ReportNotFound],
+    }),
+    /** Save a finished report entry from a worker run. */
+    HttpApiEndpoint.post(
+      "putReportEntry",
+      "/runs/:id/reports/:report/entries",
+      {
+        params: { id: Schema.String, report: ReportId },
+        payload: PutReportEntry,
+        success: ReportEntrySummary,
+        error: [RunNotFound, RunNotClaimed, ReportNotFound],
+      },
+    ),
     /**
      * The events on a machine that may change its headless workers' states,
      * as they happen, through its channel, until it goes offline. The
@@ -4257,6 +4315,55 @@ export class MachinesGroup extends HttpApiGroup.make("machines")
     }),
   ) {}
 
+export class ReportsGroup extends HttpApiGroup.make("reports")
+  .add(
+    /** Every configured report with its latest run summary and active run state. */
+    HttpApiEndpoint.get("list", "/", {
+      success: Schema.Array(ReportOverview),
+    }),
+    /** One report's definition, selected entry (latest by default) and run history. */
+    HttpApiEndpoint.get("get", "/:id", {
+      params: { id: ReportId },
+      query: { entry: Schema.optionalKey(Schema.String) },
+      success: ReportDetail,
+      error: ReportNotFound,
+    }),
+    /** Create a new report configuration in Upkeep. */
+    HttpApiEndpoint.post("create", "/", {
+      payload: ReportCreate,
+      success: ReportDefinition,
+      error: [ReportExists, ReportInvalid],
+    }),
+    /** Edit an existing report configuration. */
+    HttpApiEndpoint.patch("update", "/:id", {
+      params: { id: ReportId },
+      payload: ReportUpdate,
+      success: ReportDefinition,
+      error: [ReportNotFound, ReportInvalid],
+    }),
+    /** Delete a report configuration and its saved run history. */
+    HttpApiEndpoint.delete("remove", "/:id", {
+      params: { id: ReportId },
+      success: HttpApiSchema.NoContent,
+      error: ReportNotFound,
+    }),
+    /** Queue a manual run of a report now. */
+    HttpApiEndpoint.post("run", "/:id/run", {
+      params: { id: ReportId },
+      success: Run,
+      error: ReportNotFound,
+    }),
+  )
+  .middleware(AdminAuthorization)
+  .prefix("/api/reports")
+  .annotateMerge(
+    OpenApi.annotations({
+      title: "Reports",
+      description:
+        "Configured structured and agent reports, their schedules, saved runs and manual triggers",
+    }),
+  ) {}
+
 /** The Upkeep server's HTTP API. */
 export class Api extends HttpApi.make("upkeep")
   .add(MachinesGroup)
@@ -4267,6 +4374,7 @@ export class Api extends HttpApi.make("upkeep")
   .add(StatusGroup)
   .add(AttentionGroup)
   .add(CatchUpGroup)
+  .add(ReportsGroup)
   .add(WorkGroup)
   .add(ReposGroup)
   .add(SkillsGroup)

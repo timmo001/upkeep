@@ -4,6 +4,7 @@
  * milliseconds since the Unix epoch.
  */
 import { Effect, Match, Option, Schema } from "effect";
+import { ReportId } from "./Reports";
 
 /** A job's ID, such as `releases`, used in commands and URLs. */
 export const JobId = Schema.String.check(
@@ -2175,6 +2176,11 @@ export const Command = Schema.Union([
     repo: RepoName,
     number: Schema.Int.check(Schema.isGreaterThan(0)),
   }),
+  /** Run one configured report on a worker, saving its entry and posting to the Inbox. */
+  Schema.Struct({
+    kind: Schema.Literal("report"),
+    reportId: ReportId,
+  }),
 ]);
 
 export type Command = typeof Command.Type;
@@ -2741,6 +2747,7 @@ export const Topic = Schema.Literals([
   "attention",
   "attention-detail",
   "catch-up",
+  "reports",
   "skills",
   "workers",
   "theme",

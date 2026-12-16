@@ -316,6 +316,17 @@ export const catchUp: Job = {
   tracked: false,
 };
 
+export const report: Job = {
+  id: "report",
+  name: "Report",
+  description:
+    "Run a configured report (structured code/GitHub scanners or an agent investigation), save its entry to the Reports dashboard and post a summary to the Inbox",
+  schedule: null,
+  onRelease: false,
+  lane: "checks",
+  tracked: false,
+};
+
 export const attention: Job = {
   id: "attention",
   name: "Attention",
@@ -578,6 +589,7 @@ export const jobs: ReadonlyArray<Job> = [
   change,
   assist,
   catchUp,
+  report,
   attentionContext,
   attentionReview,
   shepherd,
