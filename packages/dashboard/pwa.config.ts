@@ -14,9 +14,10 @@ export default definePwaConfig({
   // leans dark
   mode: "dark",
   shortcuts: [
-    { name: "Capture", url: "./capture" },
-    { name: "Catch up", url: "./" },
+    // Launchers show the first four on a long press, so the daily ones lead
+    { name: "Chat", url: "./" },
     { name: "Attention", url: "./attention" },
+    { name: "Capture", url: "./capture" },
     { name: "Activity", url: "./activity" },
     { name: "Jobs", url: "./jobs" },
     { name: "Releases", url: "./releases" },

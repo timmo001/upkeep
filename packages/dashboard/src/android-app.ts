@@ -4,7 +4,8 @@
  * `undefined`, and the page runs as a browser or installed PWA. Inside the
  * shell, the bridge supplies the paired admin token on startup, routes
  * same-origin deep links through SPA navigation, subscribes to UnifiedPush
- * with the Bearer token, and lets Settings change the server address.
+ * with the Bearer token, publishes the app icon's long-press shortcuts, and
+ * lets Settings change the server address.
  */
 import {
   connectMobile,
@@ -12,8 +13,27 @@ import {
   type MobilePushOptions,
 } from "@timmo001/groundwork-mobile/view";
 import { Predicate, Schema } from "effect";
+import config from "../pwa.config.ts";
 import { registry } from "./AtomController.ts";
+import {
+  phBell,
+  phBriefcase,
+  phChatCircle,
+  phClockCounterClockwise,
+  phNotePencil,
+  phRocketLaunch,
+} from "./icons.ts";
 import { navigate, token } from "./upkeep.ts";
+
+/** Each manifest shortcut's icon, the page's own in the search. */
+const shortcutIcons = {
+  Chat: phChatCircle,
+  Attention: phBell,
+  Capture: phNotePencil,
+  Activity: phClockCounterClockwise,
+  Jobs: phBriefcase,
+  Releases: phRocketLaunch,
+} satisfies Record<string, string>;
 
 const Phone = Schema.Struct({
   name: Schema.String,
@@ -84,6 +104,22 @@ export const connectAndroidApp = async (): Promise<AndroidApp | undefined> => {
   if (bridgeToken !== "" && registry.get(token) !== bridgeToken) {
     registry.set(token, bridgeToken);
   }
+
+  // The app icon's long-press shortcuts: the manifest's, at this server's address
+  void mobile
+    .setShortcuts(
+      (config.shortcuts ?? []).map(({ name, url }) => {
+        const icon = new Map(Object.entries(shortcutIcons)).get(name);
+
+        return {
+          id: name.toLowerCase(),
+          label: name,
+          url: new URL(url, document.baseURI).href,
+          ...(icon !== undefined && { icon }),
+        };
+      }),
+    )
+    .catch(() => 0);
 
   return {
     mobile,
