@@ -5,12 +5,14 @@
  * the server for the Attention page. Each item carries GitHub's signals, such
  * as changes requested, failing checks or conflicts, which decide its section
  * there. Notifications and base branch reads are conditional, so a quiet
- * period costs little.
+ * period costs little. When a search fails, what the page holds that no
+ * search found is read by its own page, so an item closed by hand still goes
+ * and one still open shows where it stands now.
  */
 import { Api, Graphql } from "@timmo001/effect-gh";
 import { Catalogue, Domain } from "@upkeep/api";
 import { homedir } from "node:os";
-import { Clock, Effect, Schema } from "effect";
+import { Clock, Effect, Option, Schema } from "effect";
 import { reason } from "../Failure";
 import * as Kept from "../Kept";
 import * as Names from "../Names";
@@ -30,6 +32,12 @@ const maxPerSearch = 300;
  * repository's at once with a 502.
  */
 const pageSize = 25;
+
+/**
+ * How long before a notification's last update your reply can come and still
+ * answer it, since GitHub may move the thread's time to your own reply's.
+ */
+const replyLag = 60_000;
 
 /** How many of your pull requests have their base branch checked each run. */
 const maxBaseChecks = 30;
@@ -55,6 +63,8 @@ const Common = {
   title: Schema.String,
   createdAt: Schema.String,
   updatedAt: Schema.String,
+  /** `OPEN`, or how it ended: `CLOSED`, or `MERGED` for a pull request. */
+  state: Schema.optionalKey(Schema.String),
   author: Author,
   repository: Schema.Struct({
     nameWithOwner: Schema.String,
@@ -215,53 +225,58 @@ const common = `
   labels(first: 20) { nodes { name color } }
 `;
 
+/** What's read of a pull request or issue, by a search or by its page. */
+const fields = `
+  __typename
+  ... on PullRequest {
+    ${common}
+    state
+    isDraft mergeable reviewDecision authorAssociation
+    headRefOid baseRefName headRefName
+    copilotReview: reviews(author: "copilot-pull-request-reviewer[bot]", last: 1) {
+      nodes { body commit { oid } }
+    }
+    closingIssuesReferences(first: 10) { nodes { url } }
+    commits(last: 1) {
+      nodes {
+        commit {
+          committedDate
+          statusCheckRollup {
+            state
+            contexts(first: 0) {
+              totalCount
+              checkRunCountsByState { state count }
+              statusContextCountsByState { state count }
+            }
+          }
+        }
+      }
+    }
+    reviewRequests(first: 20) { ${reviewRequestFields} }
+    reviewThreads(first: 50) {
+      nodes {
+        isResolved isOutdated
+        comments(last: 1) { nodes { author { __typename login } } }
+      }
+    }
+    latestReviews(first: 20) {
+      nodes { author { __typename login } state submittedAt commit { oid } }
+    }
+  }
+  ... on Issue {
+    ${common}
+    state
+    parent { url }
+    subIssues(first: 20) { nodes { url } }
+    blockedBy(first: 10) { nodes { url } }
+  }
+`;
+
 const document = `
   query ($q: String!, $after: String) {
     search(query: $q, type: ISSUE, first: ${pageSize}, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes {
-        __typename
-        ... on PullRequest {
-          ${common}
-          isDraft mergeable reviewDecision authorAssociation
-          headRefOid baseRefName headRefName
-          copilotReview: reviews(author: "copilot-pull-request-reviewer[bot]", last: 1) {
-            nodes { body commit { oid } }
-          }
-          closingIssuesReferences(first: 10) { nodes { url } }
-          commits(last: 1) {
-            nodes {
-              commit {
-                committedDate
-                statusCheckRollup {
-                  state
-                  contexts(first: 0) {
-                    totalCount
-                    checkRunCountsByState { state count }
-                    statusContextCountsByState { state count }
-                  }
-                }
-              }
-            }
-          }
-          reviewRequests(first: 20) { ${reviewRequestFields} }
-          reviewThreads(first: 50) {
-            nodes {
-              isResolved isOutdated
-              comments(last: 1) { nodes { author { __typename login } } }
-            }
-          }
-          latestReviews(first: 20) {
-            nodes { author { __typename login } state submittedAt commit { oid } }
-          }
-        }
-        ... on Issue {
-          ${common}
-          parent { url }
-          subIssues(first: 20) { nodes { url } }
-          blockedBy(first: 10) { nodes { url } }
-        }
-      }
+      nodes { ${fields} }
     }
   }
 `;
@@ -310,6 +325,68 @@ const searchAll = Effect.fnUntraced(function* (q: string) {
 
   return found;
 });
+
+const Resources = Schema.Record(
+  Schema.String,
+  Schema.NullOr(
+    Schema.StructWithRest(Schema.Struct({ __typename: Schema.String }), [
+      Schema.Record(Schema.String, Schema.Unknown),
+    ]),
+  ),
+);
+
+/**
+ * The pull requests and issues at these pages as they are now, read
+ * `pageSize` at a time, by page; null for one that's closed, merged, gone or
+ * out of reach. Fails when any batch can't be read, since what it held is
+ * then unknown.
+ */
+export const currentOf = Effect.fnUntraced(function* (
+  urls: ReadonlyArray<string>,
+) {
+  const current = new Map<string, Pull | Issue | null>();
+
+  for (let start = 0; start < urls.length; start += pageSize) {
+    const batch = urls.slice(start, start + pageSize);
+
+    const result = yield* Graphql.query(
+      `query (${batch.map((_, index) => `$u${index}: URI!`).join(", ")}) {
+        ${batch.map((_, index) => `r${index}: resource(url: $u${index}) { ${fields} }`).join("\n")}
+      }`,
+      Object.fromEntries(batch.map((url, index) => [`u${index}`, url])),
+      Resources,
+    );
+
+    for (const [index, url] of batch.entries()) {
+      const node = result[`r${index}`] ?? null;
+
+      current.set(
+        url,
+        node !== null &&
+          (node.__typename === "PullRequest" || node.__typename === "Issue")
+          ? yield* decodeItem(node).pipe(
+              Effect.map((item) => (item.state === "OPEN" ? item : null)),
+            )
+          : null,
+      );
+    }
+  }
+
+  return current;
+});
+
+/**
+ * The pull requests and issues the page holds that no search found this run,
+ * which only a read of their own pages can say are still open. A
+ * notification's own item has no page to read: the notifications say.
+ */
+export const leftoversOf = (
+  held: ReadonlyArray<Pick<Domain.AttentionItem, "url" | "kind">>,
+  found: ReadonlyMap<string, unknown>,
+) =>
+  held.flatMap((item) =>
+    item.kind === "notification" || found.has(item.url) ? [] : [item.url],
+  );
 
 /** Whether an author is a bot, such as Renovate or a CI app. */
 const isBot = (author: typeof Author.Type) =>
@@ -453,6 +530,11 @@ interface Read {
     readonly head: string;
     readonly branch: string;
   } | null;
+  /**
+   * When you commented or reviewed, while that's the latest from anyone but
+   * a bot; null when someone else spoke after you, or you haven't.
+   */
+  readonly answeredAt: number | null;
 }
 
 /**
@@ -672,6 +754,7 @@ export const read = (
       github: githubOf(node),
     },
     base,
+    answeredAt: last !== undefined && same(last.who, you) ? last.at : null,
   };
 };
 
@@ -755,20 +838,31 @@ export const pageOf = (thread: Thread) => {
  * so; undefined when that couldn't be read, which keeps it. Only a mention of
  * you is one: a team's is everyone in it, such as a code owners team pinged
  * on every pull request in its area, so it stays a notification only.
+ * `answeredAt` is when you last spoke on its item, while nobody has since: a
+ * reply from then on settles the mention and the unread, as a notification
+ * stays unread when you answer from anywhere but its page.
  */
-const notificationSignals = (
-  thread: Thread,
+export const notificationSignals = (
+  thread: Pick<Thread, "unread" | "reason" | "updated_at">,
   request: ReturnType<typeof requestFor> | undefined,
-): Array<Domain.Signal> => [
-  ...(thread.unread ? [{ kind: "unread" as const, detail: null }] : []),
-  ...(thread.reason === "mention"
-    ? [{ kind: "mentioned" as const, detail: null }]
-    : []),
-  ...(thread.reason === "review_requested" &&
-  (request === undefined || request === "you")
-    ? [{ kind: "review-requested" as const, detail: null }]
-    : []),
-];
+  answeredAt: number | null = null,
+): Array<Domain.Signal> => {
+  const answered =
+    answeredAt !== null && answeredAt >= time(thread.updated_at) - replyLag;
+
+  return [
+    ...(thread.unread && !answered
+      ? [{ kind: "unread" as const, detail: null }]
+      : []),
+    ...(thread.reason === "mention" && !answered
+      ? [{ kind: "mentioned" as const, detail: null }]
+      : []),
+    ...(thread.reason === "review_requested" &&
+    (request === undefined || request === "you")
+      ? [{ kind: "review-requested" as const, detail: null }]
+      : []),
+  ];
+};
 
 const Teams = Schema.Struct({
   viewer: Schema.Struct({
@@ -1112,7 +1206,10 @@ export const attention = Effect.fnUntraced(function* () {
     })),
   );
 
-  let complete = true;
+  // A search that failed leaves what it would have found unknown, until each
+  // item the server holds and no search found is read by its own page
+  let searched = true;
+  let notified = true;
   const found = new Map<string, Read>();
 
   // What each was read as, for how they tie together
@@ -1131,7 +1228,7 @@ export const attention = Effect.fnUntraced(function* () {
         RunLog.warn(`Couldn't search ${search.q}: ${reason(cause)}`).pipe(
           Effect.andThen(
             Effect.sync(() => {
-              complete = false;
+              searched = false;
             }),
           ),
           Effect.as([]),
@@ -1180,6 +1277,50 @@ export const attention = Effect.fnUntraced(function* () {
   yield* RunLog.info(
     `Found ${found.size} pull requests and issues in ${searches.length} searches`,
   );
+
+  // With a search failed, what the page holds that no search found is read
+  // by its own page: one still open keeps its place with what it shows now,
+  // and one closed or merged since goes, rather than staying until a run
+  // where every search works
+  if (!searched) {
+    const rechecked = yield* reporter.attentionPage().pipe(
+      Effect.map((page) => leftoversOf(page.items, found)),
+      Effect.flatMap((urls) => currentOf(urls)),
+      Effect.tap((current) =>
+        RunLog.info(
+          `Read ${current.size} items no search found by their own pages: ${[...current.values()].filter((node) => node === null).length} closed or gone`,
+        ),
+      ),
+      Effect.map(Option.some),
+      Effect.catchCause((cause) =>
+        RunLog.warn(
+          `Couldn't read the items no search found: ${reason(cause)}`,
+        ).pipe(Effect.as(Option.none())),
+      ),
+    );
+
+    if (Option.isSome(rechecked)) {
+      for (const node of rechecked.value.values()) {
+        if (node === null) continue;
+
+        if (
+          node.labels?.nodes.some(
+            (label) =>
+              label !== null && ignoredLabels.has(label.name.toLowerCase()),
+          )
+        ) {
+          ignored.add(node.url);
+
+          continue;
+        }
+
+        found.set(node.url, read(node, login, false, teams, priorityLabels));
+        nodesRead.set(node.url, node);
+      }
+
+      searched = true;
+    }
+  }
 
   // Your own pull requests whose base moved under files they touch
   const bases = [...found.values()]
@@ -1233,7 +1374,7 @@ export const attention = Effect.fnUntraced(function* () {
         RunLog.warn(`Couldn't read notifications: ${reason(cause)}`).pipe(
           Effect.andThen(
             Effect.sync(() => {
-              complete = false;
+              notified = false;
             }),
           ),
           Effect.as([]),
@@ -1272,13 +1413,13 @@ export const attention = Effect.fnUntraced(function* () {
     };
 
     const asked = requests.get(url);
+    const earlier = found.get(url);
 
     const extra = notificationSignals(
       thread,
       asked === undefined ? undefined : requestFor(asked, login, teams),
+      earlier?.answeredAt ?? null,
     );
-
-    const earlier = found.get(url);
 
     if (earlier !== undefined) {
       const kinds = new Set(earlier.item.signals.map((s) => s.kind));
@@ -1327,6 +1468,7 @@ export const attention = Effect.fnUntraced(function* () {
         github: null,
       },
       base: null,
+      answeredAt: null,
     });
   }
 
@@ -1378,6 +1520,7 @@ export const attention = Effect.fnUntraced(function* () {
   );
 
   const sent = new Set(items.map((item) => item.url));
+  const complete = searched && notified;
 
   const result = yield* reporter.attention({
     items,

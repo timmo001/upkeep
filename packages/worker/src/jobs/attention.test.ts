@@ -1,7 +1,11 @@
 /** How the attention job reads GitHub's signals from what it finds. */
 import { expect, test } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
 import {
   labelSearches,
+  leftoversOf,
+  notificationSignals,
   ownedIn,
   type Pull,
   priorityOf,
@@ -262,6 +266,139 @@ test("label searches match any of their labels and stay short", () => {
     'org:some-org is:open label:"integration: component_0","integration: component_1"',
   );
 });
+
+const minute = 60_000;
+const start = Date.parse("2026-12-10T00:00:00Z");
+const iso = (at: number) => new Date(at).toISOString();
+
+propTest(
+  "your reply from a minute before the notification on settles its mention and unread, never its review request",
+  property(
+    gen.constantFrom("mention", "review_requested", "subscribed", "author"),
+    gen.bool(),
+    gen.bool(),
+    gen.int({ min: 0, max: 600 }),
+    gen.int({ min: -300, max: 300 }),
+    (reason, unread, replied, notifiedAt, replyAfter) => {
+      const updated = start + notifiedAt * minute;
+      const answeredAt = replied ? updated + replyAfter * 1_000 : null;
+      const thread = { reason, unread, updated_at: iso(updated) };
+
+      // Worked out here: a reply no more than 60 seconds before it counts
+      const answered = replied && replyAfter >= -60;
+
+      const kinds = notificationSignals(thread, "you", answeredAt).map(
+        (signal) => signal.kind,
+      );
+
+      expect(kinds.includes("unread")).toBe(unread && !answered);
+      expect(kinds.includes("mentioned")).toBe(
+        reason === "mention" && !answered,
+      );
+      expect(kinds.includes("review-requested")).toBe(
+        reason === "review_requested",
+      );
+    },
+  ),
+);
+
+propTest(
+  "you answered an item when your comment or review is the latest, at its time",
+  property(
+    gen.array(
+      gen.tuple(
+        gen.constantFrom("you", "someone", "renovate[bot]"),
+        gen.int({ min: 1, max: 600 }),
+        gen.bool(),
+      ),
+      { maxLength: 5 },
+    ),
+    (events) => {
+      const author = (login: string) => ({
+        __typename: login.endsWith("[bot]") ? "Bot" : "User",
+        login,
+      });
+
+      // Only the latest comment is read, and every latest review
+      const comments = events.filter(([, , comment]) => comment);
+      const latest = comments.toSorted(([, a], [, b]) => a - b).at(-1);
+      const reviews = events.filter(([, , comment]) => !comment);
+
+      const node = pull({
+        comments: {
+          nodes:
+            latest === undefined
+              ? []
+              : [
+                  {
+                    author: author(latest[0]),
+                    createdAt: iso(start + latest[1] * minute),
+                  },
+                ],
+        },
+        latestReviews: {
+          nodes: reviews.map(([login, at]) => ({
+            author: author(login),
+            state: "COMMENTED",
+            submittedAt: iso(start + at * minute),
+          })),
+        },
+      });
+
+      // Worked out here: the latest that isn't a bot's, if it's yours
+      const last = [...(latest === undefined ? [] : [latest]), ...reviews]
+        .filter(([login]) => !login.endsWith("[bot]"))
+        .toSorted(([, a], [, b]) => b - a)[0];
+
+      const sameTime =
+        last !== undefined &&
+        [...(latest === undefined ? [] : [latest]), ...reviews].some(
+          ([login, at]) =>
+            at === last[1] && login !== last[0] && !login.endsWith("[bot]"),
+        );
+
+      // Two people at the same minute have no order to go by
+      if (sameTime) return;
+
+      expect(read(node, "you", false, noTeams).answeredAt).toBe(
+        last?.[0] === "you" ? start + last[1] * minute : null,
+      );
+    },
+  ),
+);
+
+propTest(
+  "what the page holds and no search found is read again, except a notification's own item",
+  property(
+    gen.array(
+      gen.tuple(
+        gen.int({ min: 1, max: 20 }),
+        gen.constantFrom("pull", "issue", "notification"),
+        gen.bool(),
+      ),
+      { maxLength: 12 },
+    ),
+    (held) => {
+      const items = held.map(([number, kind]) => ({
+        url: `https://github.com/octo/app/${kind}/${number}`,
+        kind,
+      }));
+
+      const found = new Map(
+        held.flatMap(([number, kind, seen]) =>
+          seen ? [[`https://github.com/octo/app/${kind}/${number}`, true]] : [],
+        ),
+      );
+
+      expect(leftoversOf(items, found)).toEqual(
+        items
+          .filter((item) => item.kind !== "notification")
+          .filter((item) => !found.has(item.url))
+          .map((item) => item.url),
+      );
+    },
+  ),
+);
 
 test("priority is the place of the first priority label an item carries", () => {
   const labels = ["Marketplace", "AI", "Agents", "Dashboards"];

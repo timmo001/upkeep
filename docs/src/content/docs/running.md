@@ -2338,6 +2338,15 @@ server, which sorts each item into a section by its signals, with no model:
 - **Your backlog** (your drafts, and your issues nobody else has joined) and
   **Watching** (everyone else's), folded away.
 
+Each run reads every item afresh, so what you settle by hand leaves at the
+next run, and opening the page queues one when the last is more than 5
+minutes old. When one of its searches fails, the job reads each item the page
+holds that no search found by its own page: one still open stays with what it
+shows now, and one closed or merged goes, rather than staying until a run
+where every search works. A mention, and a notification being unread, are
+settled once you reply on the item, even from somewhere that leaves GitHub's
+notification unread, such as `gh` or an agent.
+
 On your own items, the shared status labels say more: **Needs Decision** puts
 one under Needs you, **In Progress** keeps it out of the backlog, and
 **Blocked**, **On Hold** or **Future** puts it there, since a Blocked label
