@@ -48,32 +48,60 @@ propTest(
   }),
 );
 
-propTest(
-  "a reason is the request's own message when it has one, and stays short",
-  property(gen.string({ maxLength: 600 }), (message) => {
-    const reason = reasonOf({ message }, []);
+const asked = { action: "shell", resources: ["timeout *"] } as const;
 
-    if (message.trim() === "") expect(reason).toBeNull();
-    else expect((reason ?? "").length).toBeLessThanOrEqual(240);
+propTest(
+  "a reason is the request's own message when it has one, and is always a short line",
+  property(gen.string({ maxLength: 600 }), (message) => {
+    const reason = reasonOf({ message, ...asked }, []);
+
+    expect(reason.trim()).not.toBe("");
+    expect(reason.length).toBeLessThanOrEqual(240);
   }),
 );
 
 propTest(
   "without a message, the text before the tool call explains it, never text after",
   property(gen.constantFrom("before", "after"), (where) => {
+    const call = {
+      type: "tool",
+      id: "t1",
+      name: "read",
+      state: { input: { path: "/var/log/pacman.log" } },
+    };
+
     const parts =
       where === "before"
-        ? [
-            { type: "text", text: "Pushing the fix" },
-            { type: "tool", id: "t1", name: "shell" },
-          ]
-        : [
-            { type: "tool", id: "t1", name: "shell" },
-            { type: "text", text: "Pushing the fix" },
-          ];
+        ? [{ type: "text", text: "Pushing the fix" }, call]
+        : [call, { type: "text", text: "Pushing the fix" }];
 
-    const reason = reasonOf({ source: { messageID: "m", id: "t1" } }, parts);
+    const reason = reasonOf(
+      { source: { messageID: "m", id: "t1" }, ...asked },
+      parts,
+    );
 
-    expect(reason).toBe(where === "before" ? "Pushing the fix" : null);
+    expect(reason).toBe(
+      where === "before" ? "Pushing the fix" : "Reading /var/log/pacman.log",
+    );
   }),
+);
+
+propTest(
+  "a call with no words is described from its tool and input, or the request itself",
+  property(
+    gen.constantFrom(
+      ["shell", { command: "timeout 1 true" }, "Running timeout 1 true"],
+      ["read", { path: "/var/log/pacman.log" }, "Reading /var/log/pacman.log"],
+      ["shell", {}, "Needs shell on timeout *"],
+    ),
+    ([name, input, said]) => {
+      const reason = reasonOf(
+        { source: { messageID: "m", id: "t1" }, ...asked },
+        [{ type: "tool", id: "t1", name, state: { input } }],
+      );
+
+      expect(reason).toBe(said);
+      expect(reasonOf({ ...asked }, [])).toBe("Needs shell on timeout *");
+    },
+  ),
 );

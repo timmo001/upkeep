@@ -104,9 +104,12 @@ export const AskingMessage = Schema.Struct({
  * from its input, else what the agent last said before making the call.
  */
 export const reasonOf = (
-  request: Pick<Watch.PermissionRequest, "message" | "source">,
+  request: Pick<
+    Watch.PermissionRequest,
+    "message" | "source" | "action" | "resources"
+  >,
   parts: ReadonlyArray<typeof ToolPart.Type>,
-): string | null => {
+): string => {
   const given = request.message?.trim() ?? "";
 
   if (given !== "") return clip(given, reasonLimit);
@@ -115,23 +118,53 @@ export const reasonOf = (
     (part) => part.type === "tool" && part.id === request.source?.id,
   );
 
-  if (at < 0) return null;
+  const input = Schema.decodeUnknownOption(CallInput)(parts[at]?.state?.input);
+  const call = Option.getOrUndefined(input);
 
-  const input = Schema.decodeUnknownOption(
-    Schema.Struct({ description: Schema.String }),
-  )(parts[at]?.state?.input);
-
-  if (Option.isSome(input) && input.value.description.trim() !== "")
-    return clip(input.value.description, reasonLimit);
+  if (at >= 0 && (call?.description ?? "").trim() !== "")
+    return clip(call?.description ?? "", reasonLimit);
 
   const said = parts
-    .slice(0, at)
+    .slice(0, Math.max(at, 0))
     .findLast(
       (part) => part.type === "text" && (part.text ?? "").trim() !== "",
     );
 
-  return said === undefined ? null : clip(said.text ?? "", reasonLimit);
+  if (said !== undefined) return clip(said.text ?? "", reasonLimit);
+
+  const target = call?.command ?? call?.path ?? call?.filePath ?? call?.url;
+  const tool = parts[at]?.name;
+
+  if (tool === undefined || tool === null || target === undefined)
+    return clip(
+      `Needs ${request.action} on ${request.resources.join(", ")}`,
+      reasonLimit,
+    );
+
+  return clip(
+    call?.command === undefined
+      ? `${toolVerbs.get(tool) ?? `Using ${tool} on`} ${target}`
+      : `Running ${call.command}`,
+    reasonLimit,
+  );
 };
+
+const CallInput = Schema.Struct({
+  description: Schema.optionalKey(Schema.String),
+  command: Schema.optionalKey(Schema.String),
+  path: Schema.optionalKey(Schema.String),
+  filePath: Schema.optionalKey(Schema.String),
+  url: Schema.optionalKey(Schema.String),
+});
+
+const toolVerbs = new Map([
+  ["read", "Reading"],
+  ["write", "Writing"],
+  ["edit", "Editing"],
+  ["glob", "Searching for files in"],
+  ["grep", "Searching in"],
+  ["webfetch", "Fetching"],
+]);
 
 /** What the Inbox question says: what's wanted, where, why and the choices. */
 export const questionBody = (
