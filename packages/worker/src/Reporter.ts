@@ -3,7 +3,7 @@
  * worker took, so it can queue the jobs that follow and keep a heal's record,
  * or nowhere for one run by hand with `upkeep run --local`.
  */
-import { Api, Client, Domain } from "@upkeep/api";
+import { Api, Client, Domain, type Reports } from "@upkeep/api";
 import { Array as Arr, Clock, Context, Effect, Layer, Option } from "effect";
 import * as RunLog from "./RunLog";
 
@@ -110,6 +110,15 @@ export class Reporter extends Context.Service<
     readonly attentionDetail: (
       detail: Domain.AttentionDetail,
     ) => Effect.Effect<void, unknown>;
+    /** Read one report's definition and last run context from the server. */
+    readonly reportContext: (
+      id: Reports.ReportId,
+    ) => Effect.Effect<Reports.WorkerReportContext, unknown>;
+    /** Save a completed report entry on the server. */
+    readonly putReportEntry: (
+      id: Reports.ReportId,
+      entry: Reports.PutReportEntry,
+    ) => Effect.Effect<Reports.ReportEntrySummary, unknown>;
     /** Send the catch-up job's rules, which the server sorts items by. */
     readonly catchUpRules: (
       rules: Domain.CatchUpRules,
@@ -482,6 +491,13 @@ export class Reporter extends Context.Service<
           shepherdClaim: () => client.work.shepherdClaim({ params }),
           shepherdFinish: (result) =>
             client.work.shepherdFinish({ params, payload: result }),
+          reportContext: (report) =>
+            client.work.reportContext({ params: { ...params, report } }),
+          putReportEntry: (report, entry) =>
+            client.work.putReportEntry({
+              params: { ...params, report },
+              payload: entry,
+            }),
         });
       }),
     );
@@ -651,6 +667,22 @@ export class Reporter extends Context.Service<
           Effect.fail("A Shepherd fix only runs on a worker"),
         shepherdFinish: () =>
           Effect.fail("A Shepherd fix only runs on a worker"),
+        reportContext: () => Effect.fail("Reports are kept on the server"),
+        putReportEntry: (report, entry) =>
+          RunLog.info(`Would save report ${report}: ${entry.headline}`).pipe(
+            Effect.provide(RunLog.RunLog.console),
+            Effect.as({
+              id: "local",
+              reportId: report,
+              runId: entry.runId,
+              at: entry.at,
+              headline: entry.headline,
+              summary: entry.summary,
+              summaryModel: entry.summaryModel,
+              inboxThread: entry.inboxThread ?? null,
+              inboxMessage: entry.inboxMessage ?? null,
+            }),
+          ),
       }),
     );
 }

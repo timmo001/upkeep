@@ -16,6 +16,7 @@ import { labels } from "./jobs/labels";
 import { machine } from "./jobs/machine";
 import { notifications } from "./jobs/notifications";
 import { releases } from "./jobs/releases";
+import { report } from "./jobs/report";
 import { shepherd } from "./jobs/shepherd";
 import { shepherdFix } from "./jobs/shepherd-fix";
 import { skillChange } from "./jobs/skill-changes";
@@ -61,6 +62,7 @@ export const handlers: Handlers = {
   change: (_release, command) => change(command),
   assist: (_release, command) => assist(command),
   "catch-up": () => catchUp(),
+  report: (_release, command) => report(command),
   "attention-context": () => attentionContext(),
   "attention-review": () => attentionReview(),
   shepherd: () => shepherd(),

@@ -656,6 +656,22 @@ export const Settings = Schema.Struct({
       ),
     }),
   ),
+  /** Settings for running structured and agent reports. */
+  reports: Schema.optionalKey(
+    Schema.Struct({
+      /** The OpenCode model and variant that writes agent reports and summaries. */
+      agent: Schema.optionalKey(
+        Schema.Struct({
+          model: Schema.String,
+          variant: Schema.optionalKey(Schema.String),
+        }),
+      ),
+      /** How long an agent report has to run, 20 minutes by default. */
+      sessionMinutes: Schema.optionalKey(
+        Schema.Number.check(Schema.isGreaterThan(0)),
+      ),
+    }),
+  ),
   /**
    * Draft comments for issues and pull requests in a devvm VM of their own,
    * for your approval in the Inbox. Only a worker with these claims assist
