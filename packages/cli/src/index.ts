@@ -2887,6 +2887,70 @@ const shepherd = Command.make("shepherd").pipe(
   ]),
 );
 
+const reportIdArg = Argument.String("report").pipe(
+  Argument.withDescription("The report's ID, from upkeep reports list"),
+);
+
+const reportsList = Command.make(
+  "list",
+  { server },
+  Effect.fn(
+    function* (_input) {
+      const list = yield* (yield* Client).reports.list();
+
+      if (list.length === 0) {
+        yield* Console.log("No reports configured.");
+
+        return;
+      }
+
+      for (const item of list) {
+        const when = item.definition.schedule ?? "manual";
+        const latest = item.latest?.headline ?? "never run";
+
+        yield* Console.log(
+          `${item.definition.id.padEnd(20)}  ${item.definition.kind.padEnd(10)}  ${when.padEnd(15)}  ${item.definition.title}  (${latest})`,
+        );
+      }
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(Command.withDescription("List configured reports"));
+
+const reportsRun = Command.make(
+  "run",
+  { id: reportIdArg, server },
+  Effect.fn(
+    function* (input) {
+      const queued = yield* (yield* Client).reports.run({
+        params: { id: input.id },
+      });
+
+      yield* Console.log(`Queued report ${input.id} (run ${queued.id})`);
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(Command.withDescription("Run a report now"));
+
+const reportsDelete = Command.make(
+  "delete",
+  { id: reportIdArg, server },
+  Effect.fn(
+    function* (input) {
+      yield* (yield* Client).reports.remove({ params: { id: input.id } });
+      yield* Console.log(`Deleted report ${input.id}`);
+    },
+    (effect, input) => Effect.provide(effect, adminClient(input.server)),
+  ),
+).pipe(Command.withDescription("Delete a report and its history"));
+
+const reportsCommand = Command.make("reports").pipe(
+  Command.withDescription(
+    "Configured structured and agent reports, managed in Upkeep",
+  ),
+  Command.withSubcommands([reportsList, reportsRun, reportsDelete]),
+);
+
 const upkeep = Command.make("upkeep").pipe(
   Command.withDescription("Keep repositories and their consumers up to date"),
   Command.withSubcommands([
@@ -2906,6 +2970,7 @@ const upkeep = Command.make("upkeep").pipe(
     pause,
     resume,
     repos,
+    reportsCommand,
     notes,
     tasks,
     moves,

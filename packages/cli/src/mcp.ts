@@ -3,7 +3,7 @@
  * `Jobs` service and server client so an agent sees what a person does.
  */
 import { BunStdio } from "@effect/platform-bun";
-import { Api, Client, Domain } from "@upkeep/api";
+import { Api, Client, Domain, Reports } from "@upkeep/api";
 import { version } from "@upkeep/server";
 import { Remote, Workers } from "@upkeep/worker";
 import { Config, Duration, Effect, Layer, Option, Schema } from "effect";
@@ -669,6 +669,79 @@ const WikiPageTool = Tool.make("wiki_page", {
   failureMode: "return",
 }).annotate(Tool.Readonly, true);
 
+const ReportsTool = Tool.make("reports", {
+  description:
+    "List every report configured in Upkeep (structured scanners and agent reports) with its schedule, latest headline, run count and any active run",
+  success: Schema.Struct({
+    reports: Schema.Array(Reports.ReportOverview),
+  }),
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const ReportGet = Tool.make("report_get", {
+  description:
+    "Read one configured report's definition, its latest saved entry (or a specific past `entry` by ID), and its run history",
+  parameters: Schema.Struct({
+    id: Reports.ReportId,
+    entry: Schema.optionalKey(Schema.String),
+  }),
+  success: Reports.ReportDetail,
+  failure: UpkeepError,
+  failureMode: "return",
+}).annotate(Tool.Readonly, true);
+
+const ReportAdd = Tool.make("report_add", {
+  description:
+    "Create a new report configured directly in Upkeep: either an `agent` report (`prompt`, optional `repos` and `model`) or a `structured` scanner report (`sections` of type `code`, `dependencies`, `github` or `checks`, optional `summary`). Set `schedule` to a 5-field cron expression or null for manual runs. Inbox posting is on by default so finished runs appear on `/reports/<id>` and link from the Inbox.",
+  parameters: Reports.ReportCreate,
+  success: Reports.ReportDefinition,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false);
+
+const ReportEdit = Tool.make("report_edit", {
+  description:
+    "Update an existing Upkeep report's title, description, kind, schedule (5-field cron or null), enabled flag, Inbox target, agent prompt/repos/model or structured sections",
+  parameters: Schema.Struct({
+    id: Reports.ReportId,
+    ...Reports.ReportUpdate.fields,
+  }),
+  success: Reports.ReportDefinition,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
+const ReportDelete = Tool.make("report_delete", {
+  description:
+    "Delete a configured report from Upkeep along with its saved run history",
+  parameters: Schema.Struct({ id: Reports.ReportId }),
+  success: Schema.Struct({ deleted: Schema.Boolean }),
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true);
+
+const ReportRun = Tool.make("report_run", {
+  description:
+    "Queue a manual run of a configured Upkeep report right now, returning the queued worker run",
+  parameters: Schema.Struct({ id: Reports.ReportId }),
+  success: Domain.Run,
+  failure: UpkeepError,
+  failureMode: "return",
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false);
+
 const Proposals = Tool.make("proposals", {
   description:
     "What source reviews proposed each repository should change: those `waiting` for the person's answer or put off (`later`, until `until`), then the latest decided. Each is a decision write-up (`why`, `how`, `tradeOffs`), with a `patch` when it's held as one.",
@@ -860,6 +933,12 @@ export const Tools = Toolkit.make(
   WikiEntries,
   WikiSearch,
   WikiPageTool,
+  ReportsTool,
+  ReportGet,
+  ReportAdd,
+  ReportEdit,
+  ReportDelete,
+  ReportRun,
   Proposals,
   ProposalAnswer,
   ShepherdTool,
@@ -2025,6 +2104,50 @@ export const toolsLayer = Tools.toLayer(
               }),
             ),
           ),
+        ),
+      reports: () =>
+        onServer(
+          Client.use((client) =>
+            client.reports.list().pipe(Effect.map((reports) => ({ reports }))),
+          ),
+        ),
+      report_get: ({
+        id,
+        entry,
+      }: {
+        readonly id: Reports.ReportId;
+        readonly entry?: string | undefined;
+      }) =>
+        onServer(
+          Client.use((client) =>
+            client.reports.get({
+              params: { id },
+              query: entry === undefined ? {} : { entry },
+            }),
+          ),
+        ),
+      report_add: (payload: Reports.ReportCreate) =>
+        onServer(Client.use((client) => client.reports.create({ payload }))),
+      report_edit: ({
+        id,
+        ...payload
+      }: { readonly id: Reports.ReportId } & Reports.ReportUpdate) =>
+        onServer(
+          Client.use((client) =>
+            client.reports.update({ params: { id }, payload }),
+          ),
+        ),
+      report_delete: ({ id }: { readonly id: Reports.ReportId }) =>
+        onServer(
+          Client.use((client) =>
+            client.reports
+              .remove({ params: { id } })
+              .pipe(Effect.as({ deleted: true })),
+          ),
+        ),
+      report_run: ({ id }: { readonly id: Reports.ReportId }) =>
+        onServer(
+          Client.use((client) => client.reports.run({ params: { id } })),
         ),
       proposals: () =>
         onServer(
