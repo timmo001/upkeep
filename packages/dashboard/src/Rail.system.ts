@@ -24,6 +24,8 @@
  * - A task card's summary showing whole while the card is hovered or holds
  *   the focus, clamped to two lines again once left and while the pointer
  *   only passes over it, with a summary that fits never changing height.
+ * - A permission prompt in Needs you offering Allow once, Always (in its
+ *   project) and Deny, sending the chosen decision and leaving once answered.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
@@ -54,8 +56,16 @@ const sessionByTitle = [
 export default dashboardTest({
   id: "dashboard-rail",
   maxSteps: 50,
+  prompt: true,
   choices(w, snap) {
     const out: Array<Choice<Action>> = [...inboxRefreshChoices(w, snap)];
+
+    if (snap.prompts.length > 0)
+      out.push(
+        choice<Action>({ ui: { kind: "answerPrompt", decision: "once" } }, 2),
+        choice<Action>({ ui: { kind: "answerPrompt", decision: "always" } }),
+        choice<Action>({ ui: { kind: "answerPrompt", decision: "reject" } }),
+      );
 
     if (snap.detailsSheetOpen) {
       out.push(choice<Action>({ ui: { kind: "closeSheet" } }));
@@ -120,6 +130,34 @@ export default dashboardTest({
     return out;
   },
   check(w, snap) {
+    // A permission prompt an agent waits on shows in Needs you with Allow
+    // once, Always (saying which project it's saved for) and Deny, and is
+    // gone once an answer has been sent and the status read again
+    const settledNow = !w.calls.some(
+      (call) =>
+        !isSsePath(new URL(call.path, "http://api.tear.localhost").pathname),
+    );
+
+    if (snap.prompts.length > 0)
+      expect(snap.prompts, "needs-you-prompt-offers-allow-always-deny").toEqual(
+        [
+          {
+            id: "per_1",
+            buttons: ["Allow once", "Always, in worktree", "Deny"],
+          },
+        ],
+      );
+
+    if (w.state.promptAnswers.length > 0 && settledNow)
+      expect(snap.prompts, "answered-prompt-leaves-needs-you").toEqual([]);
+
+    if (w.state.promptAnswers.length > 0)
+      assert(
+        ["once", "always", "reject"].includes(w.state.promptAnswers[0] ?? ""),
+        "prompt-answer-is-an-opencode-decision",
+        `sent ${w.state.promptAnswers[0]}`,
+      );
+
     // The status block always lists every row in its fixed order, so
     // Shepherd stays visible at 0 while the waiting proposal has a count
     const proposalsRow = snap.statusRows.find(

@@ -49,6 +49,7 @@ import {
   Parked,
   Period,
   PermissionPrompts,
+  PromptDecision,
   Precedent,
   Impact,
   Proposal,
@@ -159,7 +160,7 @@ export class RepoNotScopable extends Schema.TaggedError<RepoNotScopable>()(
  * leaving it stranded until the lost-run sweep. Release in the same rollout
  * as a bump: workers installed from releases can only catch up through one.
  */
-export const protocol = 12;
+export const protocol = 13;
 
 /** A worker claimed work with an older protocol than the server's. */
 export class WorkerOutdated extends Schema.TaggedError<WorkerOutdated>()(
@@ -282,9 +283,26 @@ export const MachineOp = Schema.Literals([
   "observe",
   "checkout",
   "removeWorktree",
+  "answerPrompt",
 ]);
 
 export type MachineOp = typeof MachineOp.Type;
+
+/**
+ * Your answer to a permission prompt, as the dashboard and the phone
+ * notification send it: the worker on the machine the prompt waits on carries
+ * it out, in the session and request it names.
+ */
+export const PromptAnswer = Schema.Struct({
+  worker: Schema.String,
+  session: Schema.String,
+  id: Schema.String,
+  decision: PromptDecision,
+  /** What a denial tells the agent. */
+  message: Schema.optionalKey(Schema.String),
+});
+
+export interface PromptAnswer extends Schema.Schema.Type<typeof PromptAnswer> {}
 
 const machineCallParams = { machine: Schema.String, op: MachineOp };
 
@@ -1533,6 +1551,16 @@ export class StatusGroup extends HttpApiGroup.make("status")
     HttpApiEndpoint.get("changes", "/changes", {
       success: HttpApiSchema.StreamSse({ data: StateChange }),
     }),
+    /**
+     * Answer a permission prompt an agent waits on: allow once, always or
+     * deny. The machine's worker replies to OpenCode, and the prompt stops
+     * needing you at once. One already answered elsewhere counts as answered.
+     */
+    HttpApiEndpoint.post("answerPrompt", "/prompts/answer", {
+      payload: PromptAnswer,
+      success: HttpApiSchema.NoContent,
+      error: MachineUnavailable,
+    }),
   )
   .middleware(AdminAuthorization)
   .prefix("/api/status")
@@ -2303,6 +2331,12 @@ export class WorkGroup extends HttpApiGroup.make("work")
     HttpApiEndpoint.put("putPrompts", "/prompts", {
       payload: PermissionPrompts,
       success: HttpApiSchema.NoContent,
+    }),
+    /** Answer a permission prompt from a phone notification, as the dashboard does. */
+    HttpApiEndpoint.post("answerPrompt", "/prompts/answer", {
+      payload: PromptAnswer,
+      success: HttpApiSchema.NoContent,
+      error: MachineUnavailable,
     }),
     /**
      * Keep the check-ins on the long turns still running on the worker's

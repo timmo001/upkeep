@@ -1252,7 +1252,7 @@ export const askInbox = Effect.fnUntraced(function* (
 
   yield* run(
     opencode,
-    // Nobody is there to answer a permission prompt; denied ones stay denied
+    // --auto approves each request once unless it's marked required, so nobody needs to answer
     [
       "run",
       "--auto",

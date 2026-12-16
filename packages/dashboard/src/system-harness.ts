@@ -62,6 +62,7 @@ export type UiAction =
   | { kind: "closeRowMenu" }
   | { kind: "openInboxThread" }
   | { kind: "pickInboxChoice"; label: "Local" | "Server" }
+  | { kind: "answerPrompt"; decision: "once" | "always" | "reject" }
   | {
       kind: "openLink";
       id: "link-issue" | "link-pr" | "link-inbox" | "link-inbox-missing";
@@ -244,6 +245,9 @@ const SnapSchema = Schema.Struct({
   ),
   statusRows: Schema.Array(
     Schema.Struct({ label: Schema.String, text: Schema.String }),
+  ),
+  prompts: Schema.Array(
+    Schema.Struct({ id: Schema.String, buttons: Schema.Array(Schema.String) }),
   ),
   headerTitle: Schema.String,
   railSessionTitle: Schema.NullOr(Schema.String),
@@ -443,6 +447,10 @@ export interface Ref {
   readonly userScrolledUp: boolean;
   /** No Plannotator Inbox is connected, so `GET /api/inbox/pairings` is empty. */
   readonly unpaired: boolean;
+  /** A permission prompt waits in Needs you until it's answered. */
+  readonly showPrompt: boolean;
+  /** The decisions sent for it, in order. */
+  readonly promptAnswers: ReadonlyArray<string>;
   /**
    * The task card the last hover action left open, "none" once it left, or
    * null while another action may have moved the pointer or the focus.
@@ -1262,9 +1270,16 @@ const answerOneShot = (
   call: OpenCall,
   activeSession: "ses_coord" | "ses_worker" | "ses_desktop",
   unpaired: boolean,
+  prompt: boolean | null,
 ): ReplyPart => {
   const url = new URL(call.path, "http://api.tear.localhost");
   const { pathname, searchParams } = url;
+
+  if (pathname === "/api/status/prompts/answer" && call.method === "POST")
+    return {
+      kind: "respond",
+      text: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    };
 
   if (pathname === "/api/tasks/capture" && call.method === "POST")
     return reply.json(200, { task: taskFixture, sessionId: activeSession });
@@ -1277,12 +1292,38 @@ const answerOneShot = (
   if (pathname === "/api/theme") return reply.json(200, { theme: null });
 
   if (pathname === "/api/status")
-    return reply.json(200, {
-      health: "ok",
-      needs: [],
-      parked: [],
-      workers: 1,
-    });
+    return reply.json(
+      200,
+      prompt === null
+        ? { health: "ok", needs: [], parked: [], workers: 1 }
+        : {
+            health: "warning",
+            summary: "An agent is waiting on permission",
+            needs: prompt
+              ? [
+                  {
+                    kind: "needs",
+                    title: "Fix auth is waiting on permission",
+                    path: "",
+                    at: 1,
+                    prompt: {
+                      worker: "station",
+                      id: "per_1",
+                      session: "ses_worker",
+                      title: "Fix auth",
+                      directory: "/repo/worktree",
+                      action: "bash",
+                      resources: ["git push origin main"],
+                      reason: "Pushing the fix",
+                    },
+                  },
+                ]
+              : [],
+            parked: [],
+            workers: ["station"],
+            at: 1,
+          },
+    );
 
   if (pathname === "/api/jobs") return reply.json(200, []);
 
@@ -1987,6 +2028,14 @@ export const ui = browser<void, UiAction, Snap>({
 
         return;
 
+      case "answerPrompt":
+        await page
+          .locator('section[aria-label="Needs you"] .prompt gw-button')
+          .nth(["once", "always", "reject"].indexOf(action.decision))
+          .dispatchEvent("click");
+
+        return;
+
       case "openLink":
         await page.locator(`a#${action.id}`).dispatchEvent("click");
 
@@ -2652,6 +2701,16 @@ export const ui = browser<void, UiAction, Snap>({
               text: deepText(row).replaceAll(/\s+/g, " ").trim(),
             }));
 
+      const prompts = deepQueryAll(
+        document,
+        "section[aria-label='Needs you'] .prompt",
+      ).map((card) => ({
+        id: card.getAttribute("data-prompt") ?? "",
+        buttons: deepQueryAll(card, "gw-button").map((button) =>
+          deepText(button).replaceAll(/\s+/g, " ").trim(),
+        ),
+      }));
+
       const railSessionHost = deepQuery("upkeep-session-summary");
 
       const railSessionEl =
@@ -3099,6 +3158,7 @@ export const ui = browser<void, UiAction, Snap>({
         chatsSeen: seen(chat, "tearChatsSeen"),
         railsSeen: seen(railElement, "tearRailsSeen"),
         statusRows,
+        prompts,
         captureSheetOpen: isOpen(deepQuery("gw-sheet.capture")),
         captureHeaderButton:
           deepQuery('.chat-bar gw-button[label="Capture"]') !== null,
@@ -3276,7 +3336,9 @@ const chatFrame = (call: OpenCall, session: string, event: Api.ChatEvent) => {
   });
 };
 
-const initialRef = (unpaired: boolean): Ref => ({
+const initialRef = (unpaired: boolean, showPrompt: boolean): Ref => ({
+  showPrompt,
+  promptAnswers: [],
   startedSse: [],
   chatGetCount: 0,
   chatGetCountAtStreamStart: null,
@@ -3349,7 +3411,12 @@ const serviceChoices = (w: DashboardWorld): Array<Choice<Action>> => {
       choice<Action>(
         apiAction(
           call.id,
-          answerOneShot(call, w.state.activeSession, w.state.unpaired),
+          answerOneShot(
+            call,
+            w.state.activeSession,
+            w.state.unpaired,
+            w.state.showPrompt ? w.state.promptAnswers.length === 0 : null,
+          ),
         ),
         4,
       ),
@@ -3726,7 +3793,7 @@ const act = (w: DashboardWorld, action: Action) => {
       // A reload draws everything afresh and empties the tab's caches, but the
       // window keeps its size and the browser keeps what was saved
       w.state = {
-        ...initialRef(w.state.unpaired),
+        ...initialRef(w.state.unpaired, w.state.showPrompt),
         narrow: w.state.narrow,
         huge: w.state.huge,
         issuesOwner: w.state.issuesOwner,
@@ -3736,7 +3803,7 @@ const act = (w: DashboardWorld, action: Action) => {
       };
     } else if (uiAction.kind === "reloadWithAttachment") {
       w.state = {
-        ...initialRef(w.state.unpaired),
+        ...initialRef(w.state.unpaired, w.state.showPrompt),
         narrow: w.state.narrow,
         huge: w.state.huge,
         issuesOwner: w.state.issuesOwner,
@@ -3916,6 +3983,27 @@ const act = (w: DashboardWorld, action: Action) => {
     w.state = { ...w.state, issuesFresh: true };
   } else if (pathname === "/api/shepherd") {
     w.state = { ...w.state, shepherdAnswered: true };
+  } else if (
+    pathname === "/api/status/prompts/answer" &&
+    call?.method === "POST"
+  ) {
+    const decided = Schema.decodeUnknownOption(
+      Schema.Union([
+        Schema.Struct({ decision: Schema.String }),
+        Schema.fromJsonString(Schema.Struct({ decision: Schema.String })),
+      ]),
+    )(call.body);
+
+    w.state = {
+      ...w.state,
+      promptAnswers: [
+        ...w.state.promptAnswers,
+        Option.match(decided, {
+          onNone: () => "unreadable",
+          onSome: (value) => value.decision,
+        }),
+      ],
+    };
   } else if (
     pathname === "/api/chat/events" &&
     wasStarted &&
@@ -4104,6 +4192,8 @@ export interface AreaSuite {
   readonly maxSteps: number;
   /** Runs with no Plannotator Inbox connected. */
   readonly unpaired?: boolean;
+  /** A permission prompt waits in Needs you until a suite answers it. */
+  readonly prompt?: boolean;
   readonly choices: (w: DashboardWorld, snap: Snap) => Array<Choice<Action>>;
   readonly check: (w: CheckWorld, snap: Snap) => void;
 }
@@ -4120,7 +4210,7 @@ export const dashboardTest = (suite: AreaSuite) =>
     services: ["api"],
     links: { ui: ["api"] },
     hosts: { ui },
-    state: () => initialRef(suite.unpaired ?? false),
+    state: () => initialRef(suite.unpaired ?? false, suite.prompt ?? false),
     choices(w) {
       const settling = serviceChoices(w);
 

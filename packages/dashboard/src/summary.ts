@@ -90,9 +90,11 @@ export const releasesDue = (
   }));
 };
 
-/** Failed runs waiting on you, from the status. */
+/** Failed runs waiting on you, from the status; a permission prompt isn't one. */
 export const failuresWaiting = (status: Domain.Status) =>
-  status.needs.filter((need) => need.kind === "needs").length;
+  status.needs.filter(
+    (need) => need.kind === "needs" && need.prompt === undefined,
+  ).length;
 
 /** Jobs that stopped themselves, and ones you paused. */
 export const jobsHeld = (jobs: ReadonlyArray<Domain.JobStatus>) => ({

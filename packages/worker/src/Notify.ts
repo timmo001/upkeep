@@ -13,6 +13,7 @@ import { Client, type Api, Domain } from "@upkeep/api";
 import { Clock, Config, Effect, FiberMap, Option, Ref, Schema } from "effect";
 import { reason } from "./Failure";
 import { run } from "./jobs/bump";
+import * as Prompts from "./Prompts";
 import * as Settings from "./settings";
 
 /** Something to tell you about: who it is, what it says and its page. */
@@ -208,6 +209,39 @@ export const fillAsk = (
         ],
   );
 
+/** What a permission prompt's notification says, and where its buttons are answered. */
+export const promptQuestion = (
+  prompt: NonNullable<Domain.NeedsYou["prompt"]>,
+) => {
+  const wants = [prompt.action, ...prompt.resources].join(": ");
+
+  return {
+    key: `permission:${prompt.worker}:${prompt.id}`,
+    title: `${prompt.title ?? "An agent"} is waiting on permission`,
+    body: [
+      `Wants ${wants}`,
+      ...(prompt.reason === null ? [] : [prompt.reason]),
+      `In ${prompt.directory} on ${prompt.worker}`,
+    ].join("\n"),
+    path: "",
+  };
+};
+
+/** The buttons for a permission prompt; Always is saved for its project only. */
+export const promptActions = (
+  prompt: NonNullable<Domain.NeedsYou["prompt"]>,
+): ReadonlyArray<Action> => {
+  const choices = Prompts.choicesFor(Prompts.projectOf(prompt.directory));
+
+  return [
+    { key: "once", label: choices.once },
+    { key: "always", label: choices.always },
+    { key: "reject", label: choices.deny },
+  ];
+};
+
+const decodePrompt = Schema.decodeUnknownOption(Domain.PromptDecision);
+
 /** How long a question closed without an answer waits before it's asked again. */
 const askAgainMs = 30 * 60_000;
 
@@ -265,7 +299,10 @@ export const collector = (sources: CollectorSources) =>
 
     const fromStatusNow = sources.status.pipe(
       Effect.flatMap((status) => {
-        const told = status.needs.map(fromStatus);
+        // A permission prompt is asked with buttons, or told once, by `make`
+        const told = status.needs
+          .filter((item) => item.prompt === undefined)
+          .map(fromStatus);
 
         return since(
           statusSeen,
@@ -359,6 +396,7 @@ export const make = Effect.gen(function* () {
   const asking = yield* FiberMap.make<string>();
   const asked = yield* Ref.make<ReadonlySet<string>>(new Set());
   const closedAt = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+  const promptsAsked = yield* Ref.make<ReadonlySet<string>>(new Set());
 
   /**
    * Ask about someone else's pull request until you press a button, then
@@ -465,6 +503,116 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  /**
+   * The permission prompts waiting on you: each asked about with Allow once,
+   * Always and Deny when the settings have an ask command, else told once.
+   * One answered elsewhere stops being asked, which closes its question.
+   */
+  const promptsNow = (notify: Settings.Notify, dashboard: string) =>
+    Effect.gen(function* () {
+      const waiting = (yield* client.work.status()).needs.flatMap((item) =>
+        item.prompt === undefined ? [] : [item.prompt],
+      );
+
+      const keyed = waiting.map(
+        (prompt) => [promptQuestion(prompt).key, prompt] as const,
+      );
+
+      const ids = new Set(keyed.map(([key]) => key));
+      const before = yield* Ref.get(promptsAsked);
+
+      for (const key of before)
+        if (!ids.has(key)) yield* FiberMap.remove(asking, key);
+
+      yield* Ref.set(promptsAsked, ids);
+
+      if (notify.ask === undefined)
+        return keyed
+          .filter(([key]) => !before.has(key))
+          .map(([, prompt]) => promptQuestion(prompt));
+
+      const now = yield* Clock.currentTimeMillis;
+      const closed = yield* Ref.get(closedAt);
+
+      for (const [key, prompt] of keyed) {
+        if (yield* FiberMap.has(asking, key)) continue;
+
+        if (now - (closed.get(key) ?? 0) < askAgainMs) continue;
+
+        yield* FiberMap.run(
+          asking,
+          key,
+          askPrompt(notify.ask, prompt, dashboard),
+          { onlyIfMissing: true },
+        );
+      }
+
+      return [];
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logDebug("Couldn't check the permission prompts", cause).pipe(
+          Effect.as([]),
+        ),
+      ),
+    );
+
+  /** Ask about one prompt until you press a button, then answer it. */
+  const askPrompt = (
+    ask: NonNullable<Settings.Notify["ask"]>,
+    prompt: NonNullable<Domain.NeedsYou["prompt"]>,
+    dashboard: string,
+  ) =>
+    Effect.gen(function* () {
+      const question = promptQuestion(prompt);
+
+      const [program = "", ...args] = fillAsk(
+        ask,
+        question,
+        promptActions(prompt),
+        dashboard,
+      );
+
+      const pressed = yield* run(program, args, {
+        cwd: process.cwd(),
+        trusted: "",
+      });
+
+      const decision = decodePrompt(pressed.trim());
+
+      if (Option.isNone(decision)) {
+        const now = yield* Clock.currentTimeMillis;
+
+        return yield* Ref.update(closedAt, (before) =>
+          new Map(before).set(question.key, now),
+        );
+      }
+
+      yield* client.work.answerPrompt({
+        payload: {
+          worker: prompt.worker,
+          session: prompt.session,
+          id: prompt.id,
+          decision: decision.value,
+        },
+      });
+      yield* Effect.logInfo(
+        `Permission: you picked ${decision.value} for ${question.title}`,
+      );
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning(
+          `Couldn't ask you about ${prompt.id}: ${reason(cause)}`,
+        ).pipe(
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.flatMap((now) =>
+            Ref.update(closedAt, (before) =>
+              new Map(before).set(promptQuestion(prompt).key, now),
+            ),
+          ),
+        ),
+      ),
+    );
+
   return Effect.gen(function* () {
     const settings = yield* Settings.load();
 
@@ -478,6 +626,7 @@ export const make = Effect.gen(function* () {
     const told = [
       ...(yield* collect),
       ...(yield* shepherdNow(notify, dashboard)),
+      ...(yield* promptsNow(notify, dashboard)),
     ];
 
     if (told.length === 0) return;

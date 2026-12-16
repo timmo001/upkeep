@@ -96,6 +96,10 @@ const PermissionRequest = Schema.Struct({
   action: Schema.String,
   resources: Schema.Array(Schema.String),
   message: Schema.optionalKey(Schema.String),
+  /** The tool call that asked, as OpenCode records it. */
+  source: Schema.optionalKey(
+    Schema.Struct({ messageID: Schema.String, id: Schema.String }),
+  ),
 });
 
 export type PermissionRequest = typeof PermissionRequest.Type;

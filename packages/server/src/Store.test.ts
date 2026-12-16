@@ -2823,6 +2823,7 @@ test("a permission prompt needs you once, until it's answered", () =>
         directory: "/work/a",
         action: "bash",
         resources: ["rm -rf dist"],
+        reason: null,
       });
 
       const titles = Effect.map(store.needsYou(), (entries) =>
@@ -2847,6 +2848,7 @@ test("a permission prompt needs you once, until it's answered", () =>
         session: "ses_1",
         directory: "/work/a",
         title: "Fix the build",
+        prompt: prompt("per_2"),
       });
 
       yield* store.dismiss(desk?.id ?? "");

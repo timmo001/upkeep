@@ -38,6 +38,9 @@ export * as Workers from "./workers/Workers";
 /** Headless workers on other machines, and the order that picks where each starts. */
 export * as Remote from "./workers/Remote";
 
+/** Prompts waiting on this machine's OpenCode, answered from elsewhere. */
+export * as Prompts from "./Prompts";
+
 /** How this machine's watcher reads its own headless workers, for one elsewhere. */
 export { observeHere } from "./workers/Watch";
 

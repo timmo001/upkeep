@@ -544,7 +544,7 @@ export const follow = Effect.gen(function* () {
       Effect.flatMap((prompt) =>
         run(
           opencode,
-          // Nobody is there to answer a permission prompt; denied ones stay denied
+          // --auto approves each request once unless it's marked required, so nobody needs to answer
           ["run", "--auto", "--session", waiting.session, prompt],
           options,
         ),

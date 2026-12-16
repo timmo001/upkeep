@@ -506,6 +506,19 @@ export const openSession = Atom.family((_row: string) =>
 );
 
 /**
+ * Answer a permission prompt an agent waits on: allow it once or always, or
+ * deny it. The machine it waits on carries it out, and it leaves Needs you.
+ */
+export const answerPrompt = Atom.family((_row: string) =>
+  UpkeepApi.runtime.fn((payload: Api.PromptAnswer) =>
+    UpkeepApi.use((client) => client.status.answerPrompt({ payload })).pipe(
+      asDefects,
+      Effect.ensuring(Reactivity.invalidate(runsKey)),
+    ),
+  ),
+);
+
+/**
  * Have an agent's session that left work for you ask you what it needs in
  * the Plannotator Inbox, resumed in the background on the worker given.
  */

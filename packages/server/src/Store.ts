@@ -2473,9 +2473,13 @@ const runNeedsKey = (run: string) => `needs:run:${run}`;
 /** The start of the entries for the permission prompts on a worker's machine. */
 const promptPrefix = (worker: string) => `needs:permission:${worker}:`;
 
+/** The entry of one permission prompt. */
+export const promptKey = (worker: string, id: string) =>
+  `${promptPrefix(worker)}${id}`;
+
 /**
  * A prompt's entry, saying which agent waits and what it wants to do, with
- * its session so the dashboard can bring it to the front.
+ * its session and the prompt itself so the dashboard can answer it.
  */
 const promptEntry = (worker: string, prompt: Domain.PermissionPrompt) => {
   const title = prompt.title ?? "An agent";
@@ -2485,12 +2489,13 @@ const promptEntry = (worker: string, prompt: Domain.PermissionPrompt) => {
     session: prompt.session,
     directory: prompt.directory,
     title,
+    prompt,
   };
 
   return {
-    key: `${promptPrefix(worker)}${prompt.id}`,
+    key: promptKey(worker, prompt.id),
     title: `${title} is waiting on permission`,
-    detail: `Wants ${prompt.resources.length === 0 ? prompt.action : `${prompt.action}: ${prompt.resources.join(", ")}`}, in ${prompt.directory} on ${worker}`,
+    detail: `Wants ${prompt.resources.length === 0 ? prompt.action : `${prompt.action}: ${prompt.resources.join(", ")}`}, in ${prompt.directory} on ${worker}${prompt.reason === null ? "" : `. ${prompt.reason}`}`,
     url: null,
     session,
   };

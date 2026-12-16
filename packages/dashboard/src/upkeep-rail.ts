@@ -14,11 +14,12 @@
 import { ContextConsumer } from "@lit/context";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
-import { Api, type Domain } from "@upkeep/api";
+import { Api, Domain } from "@upkeep/api";
 import { Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { ref } from "lit/directives/ref.js";
+import { ActionTracker, saying } from "./ActionTracker.ts";
 import { always, AtomController, registry } from "./AtomController.ts";
 import { plural } from "./entries.ts";
 import { inboxSectionMark } from "./inbox-thread.ts";
@@ -61,6 +62,7 @@ import {
 } from "./contexts.ts";
 import {
   activityHref,
+  answerPrompt,
   attention,
   attentionHref,
   inboxThreads,
@@ -459,6 +461,35 @@ export class UpkeepRail extends LitElement {
         gap: var(--gw-space-2);
       }
 
+      .prompt {
+        display: flex;
+        flex-direction: column;
+        gap: var(--gw-space-1);
+        min-inline-size: 0;
+        padding: var(--gw-space-2);
+        border: 1px solid var(--gw-color-border-default);
+        border-radius: var(--gw-radius-m);
+      }
+
+      .prompt-title {
+        font-size: var(--gw-font-size-s);
+        font-weight: var(--gw-font-weight-strong);
+        overflow-wrap: anywhere;
+      }
+
+      .prompt-reason,
+      .prompt-where {
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        overflow-wrap: anywhere;
+      }
+
+      .prompt-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-1);
+      }
+
       .block-head {
         display: flex;
         align-items: center;
@@ -703,6 +734,7 @@ export class UpkeepRail extends LitElement {
 
   readonly #status = new AtomController(this, () => status, always);
 
+  readonly #tracker = new ActionTracker(this);
   readonly #attention = new AtomController(this, () => attention, always);
 
   readonly #shepherd = new AtomController(this, () => shepherdPage, always);
@@ -1549,11 +1581,90 @@ export class UpkeepRail extends LitElement {
     }
   }
 
+  #renderPrompts() {
+    const status = this.#status.value;
+
+    const prompts = AsyncResult.isSuccess(status)
+      ? status.value.needs.flatMap((need) =>
+          need.prompt === undefined ? [] : [need.prompt],
+        )
+      : [];
+
+    if (prompts.length === 0) return nothing;
+
+    const cards = prompts.map((prompt) => {
+      const key = `prompt:${prompt.worker}:${prompt.id}`;
+
+      const choices = Domain.promptChoices(
+        Domain.promptProject(prompt.directory),
+      );
+
+      const answer = (button: "once" | "always" | "reject", done: string) =>
+        this.#tracker.track(key, button, saying(done), answerPrompt, {
+          worker: prompt.worker,
+          session: prompt.session,
+          id: prompt.id,
+          decision: button,
+        });
+
+      return html`<div class="prompt" data-prompt=${prompt.id}>
+        <div class="prompt-title">
+          ${prompt.title ?? "An agent"} wants
+          ${[prompt.action, ...prompt.resources].join(": ")}
+        </div>
+        ${
+          prompt.reason === null
+            ? nothing
+            : html`<div class="prompt-reason">${prompt.reason}</div>`
+        }
+        <div class="prompt-where">
+          In ${prompt.directory} on ${prompt.worker}
+        </div>
+        <div class="prompt-actions">
+          <gw-button
+            size="xs"
+            variant="success"
+            ?loading=${this.#tracker.busy(key, "once")}
+            @click=${() => answer("once", "Allowed once")}
+            >${choices.once}</gw-button
+          >
+          <gw-button
+            size="xs"
+            appearance="outlined"
+            variant="neutral"
+            ?loading=${this.#tracker.busy(key, "always")}
+            @click=${() => answer("always", "Always allowed")}
+            >${choices.always}</gw-button
+          >
+          <gw-button
+            size="xs"
+            appearance="outlined"
+            variant="danger"
+            ?loading=${this.#tracker.busy(key, "reject")}
+            @click=${() => answer("reject", "Denied")}
+            >${choices.deny}</gw-button
+          >
+        </div>
+        ${this.#tracker.status(key)}
+      </div>`;
+    });
+
+    return html`<section
+        class="block"
+        aria-label="Needs you"
+        data-section="prompts"
+      >
+        <div class="block-head"><h2>Needs you</h2></div>
+        ${cards}
+      </section>
+      <gw-divider></gw-divider>`;
+  }
+
   override render() {
     // The current session joins the grid as a section of its own when the
     // chat slots it in, while the panel lays its sections out side by side
     return html`<div class="sections" ${ref(this.#bindGrid)}>
-      ${this.#renderStatus()}
+      ${this.#renderPrompts()} ${this.#renderStatus()}
       <gw-divider></gw-divider>
       ${this.#renderTasks()}
       <gw-divider></gw-divider>

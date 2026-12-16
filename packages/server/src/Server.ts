@@ -55,7 +55,7 @@ import * as Machines from "./Machines";
 import { Moves } from "./Moves";
 import { Restart } from "./Restart";
 import * as RunStates from "./RunStates";
-import { Store, type NewRun, workerLiveMs } from "./Store";
+import { Store, promptKey, type NewRun, workerLiveMs } from "./Store";
 import * as TakeOn from "./TakeOn";
 import { Tokens } from "./Tokens";
 import { Qmd } from "./Qmd";
@@ -1508,6 +1508,9 @@ export const status = Effect.fn("status")(function* () {
           ? `jobs/${encodeURIComponent(entry.job)}`
           : "",
     at: entry.lastAt,
+    ...(entry.session?.prompt !== undefined && {
+      prompt: { worker: entry.session.worker, ...entry.session.prompt },
+    }),
   }));
 
   // A note an agent flagged as out of date waits for you to keep or drop it
@@ -1634,14 +1637,59 @@ const StatusHandlers = HttpApiBuilder.group(
   "status",
   Effect.fn(function* (handlers) {
     const store = yield* Store;
+    const opencodes = yield* OpenCodes;
 
     return handlers.handleAll({
       get: () =>
         status().pipe(Effect.provideService(Store, store), Effect.orDie),
       changes: () => Effect.succeed(store.changes),
+      answerPrompt: ({ payload }) =>
+        answerPrompt(payload).pipe(
+          Effect.provideService(Store, store),
+          Effect.provideService(OpenCodes, opencodes),
+        ),
     });
   }),
 );
+
+const failedAnswer = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ failed: Schema.String })),
+);
+
+/**
+ * Carry out your answer to a permission prompt on the machine it waits on,
+ * through that machine's worker, then settle its entry so it stops needing
+ * you at once. The worker's next pass withdraws its Inbox question.
+ */
+const answerPrompt = Effect.fn("answerPrompt")(function* (
+  answer: Api.PromptAnswer,
+) {
+  const store = yield* Store;
+
+  const { body } = yield* Machines.call(
+    answer.worker,
+    "answerPrompt",
+    JSON.stringify({
+      session: answer.session,
+      id: answer.id,
+      decision: answer.decision,
+      ...(answer.message !== undefined && { message: answer.message }),
+    }),
+  );
+
+  const failed = failedAnswer(body);
+
+  if (Option.isSome(failed))
+    return yield* new Api.MachineUnavailable({
+      message: failed.value.failed,
+      offline: false,
+    });
+
+  yield* store.settle(promptKey(answer.worker, answer.id)).pipe(Effect.orDie);
+  yield* Effect.logInfo(
+    `Permission prompt ${answer.id} on ${answer.worker}: ${answer.decision}`,
+  );
+});
 
 /**
  * The binary this server runs, for a worker on the same system and
@@ -2469,6 +2517,11 @@ const WorkHandlers = HttpApiBuilder.group(
           `Shepherd: ${payload.answer} for ${params.id}, from a notification`,
         ).pipe(Effect.annotateLogs({ worker: worker.name }));
       }),
+      answerPrompt: ({ payload }) =>
+        answerPrompt(payload).pipe(
+          Effect.provideService(Store, store),
+          Effect.provideService(OpenCodes, opencodes),
+        ),
       machineWorkers: ({ params, payload }) =>
         Machines.call(params.machine, params.op, payload.body).pipe(
           Effect.provideService(OpenCodes, opencodes),

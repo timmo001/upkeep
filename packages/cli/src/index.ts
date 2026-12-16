@@ -9,6 +9,7 @@ import {
   Lookups,
   observeHere,
   Outages,
+  Prompts,
   Relay,
   Remote,
   RunLog,
@@ -321,7 +322,9 @@ const worker = Command.make("worker", { server }, (input) =>
     yield* Relay.maintain({
       server: input.server,
       token: yield* Config.Redacted("UPKEEP_WORKER_TOKEN"),
-      workers: Remote.answer(ownWorkers, observe, yield* Checkouts),
+      workers: Remote.answer(ownWorkers, observe, yield* Checkouts, (reply) =>
+        Prompts.answerHere(reply).pipe(Effect.provideContext(here)),
+      ),
     }).pipe(
       Effect.provide([
         BunSocket.layerWebSocketConstructor,

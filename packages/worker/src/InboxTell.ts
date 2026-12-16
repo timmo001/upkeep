@@ -19,10 +19,18 @@ export interface Message {
   readonly thread?: string;
   readonly subject?: string;
   readonly reply_to?: string;
+  /** Your open questions in the thread that no longer apply, `<message>/<question>`. */
+  readonly supersedes?: ReadonlyArray<string>;
 }
 
 const Sent = Schema.fromJsonString(
-  Schema.Struct({ message_id: Schema.String, thread_id: Schema.String }),
+  Schema.Struct({
+    message_id: Schema.String,
+    thread_id: Schema.String,
+    questions: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ key: Schema.String })),
+    ),
+  }),
 );
 
 /** The folder the Inbox files Upkeep's own threads under. */

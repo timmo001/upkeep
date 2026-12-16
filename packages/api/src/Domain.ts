@@ -2319,12 +2319,61 @@ export const InboxRule = Schema.Struct({
 
 export interface InboxRule extends Schema.Schema.Type<typeof InboxRule> {}
 
+/**
+ * A permission prompt an OpenCode agent on a worker's machine has waited on
+ * for a while: the request, its session, what the agent wants to do and a
+ * short reason for it.
+ */
+export const PermissionPrompt = Schema.Struct({
+  id: Schema.String,
+  session: Schema.String,
+  /** The session's title, or none when it has none yet. */
+  title: Schema.NullOr(Schema.String),
+  directory: Schema.String,
+  action: Schema.String,
+  resources: Schema.Array(Schema.String),
+  /** Why the agent asks, from the request or its latest messages, or none. */
+  reason: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+});
+
+export interface PermissionPrompt extends Schema.Schema.Type<
+  typeof PermissionPrompt
+> {}
+
+/** How a permission prompt is answered, as OpenCode's reply takes it. */
+export const PromptDecision = Schema.Literals(["once", "always", "reject"]);
+
+export type PromptDecision = typeof PromptDecision.Type;
+
+/**
+ * The project OpenCode saves an Always for: the repository a folder belongs
+ * to, which is the folder's own name unless it's a Herdr worktree of one.
+ */
+export const promptProject = (directory: string) => {
+  const parts = directory.split("/").filter((part) => part !== "");
+  const at = parts.lastIndexOf("worktrees");
+
+  return (at >= 0 ? parts[at + 1] : parts.at(-1)) ?? directory;
+};
+
+/** The choices a permission prompt offers; Always is saved for one project, so it says which. */
+export const promptChoices = (project: string) => ({
+  once: "Allow once",
+  always: `Always, in ${project}`,
+  deny: "Deny",
+  note: "Deny with a note",
+});
+
 /** An agent's OpenCode session an entry is about, and the worker it's on. */
 export const EntrySession = Schema.Struct({
   worker: Schema.String,
   session: Schema.String,
   directory: Schema.String,
   title: Schema.String,
+  /** For a permission prompt's entry: the prompt it raises. */
+  prompt: Schema.optionalKey(PermissionPrompt),
 });
 
 export interface EntrySession extends Schema.Schema.Type<typeof EntrySession> {}
@@ -2351,7 +2400,7 @@ export const Entry = Schema.Struct({
   session: Schema.NullOr(EntrySession),
   /**
    * The run whose agent left work for you, when its session can ask you in
-   * the Plannotator Inbox. A permission prompt's agent can't, as it waits.
+   * the Plannotator Inbox.
    */
   ask: Schema.NullOr(Schema.String).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
@@ -2462,6 +2511,10 @@ export const NeedsYou = Schema.Struct({
    */
   path: Schema.String,
   at: Schema.Finite,
+  /** For an agent waiting on a permission prompt: it, and the worker it's on, which can answer it. */
+  prompt: Schema.optionalKey(
+    Schema.Struct({ worker: Schema.String, ...PermissionPrompt.fields }),
+  ),
 });
 
 export interface NeedsYou extends Schema.Schema.Type<typeof NeedsYou> {}
@@ -2556,24 +2609,6 @@ export const decodeChatSettings = (stored: string | null | undefined) =>
     decodeChatSettingsJson(stored ?? "{}"),
     () => defaultChatSettings,
   );
-
-/**
- * A permission prompt an OpenCode agent on a worker's machine has waited on
- * for a while: the request, its session and what the agent wants to do.
- */
-export const PermissionPrompt = Schema.Struct({
-  id: Schema.String,
-  session: Schema.String,
-  /** The session's title, or none when it has none yet. */
-  title: Schema.NullOr(Schema.String),
-  directory: Schema.String,
-  action: Schema.String,
-  resources: Schema.Array(Schema.String),
-});
-
-export interface PermissionPrompt extends Schema.Schema.Type<
-  typeof PermissionPrompt
-> {}
 
 /**
  * The latest check-in on a long turn running on a worker's machine: a line on

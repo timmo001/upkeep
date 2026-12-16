@@ -113,6 +113,14 @@ export const PackInput = Schema.Struct({ directory: Schema.String });
 /** What `remote` is asked: a folder sessions work in. */
 export const RemoteInput = Schema.Struct({ directory: Schema.String });
 
+/** What `answerPrompt` is asked: the permission request to reply to, and how. */
+export const PromptReply = Schema.Struct({
+  session: Schema.String,
+  id: Schema.String,
+  decision: Schema.Literals(["once", "always", "reject"]),
+  message: Schema.optionalKey(Schema.String),
+});
+
 /**
  * What `remote` answers: the repository on GitHub, `owner/name`, that the
  * folder is a checkout of, or that the one checkout in an Upkeep agent's

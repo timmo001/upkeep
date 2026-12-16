@@ -139,6 +139,10 @@ export const answer = (
     linked: ReadonlyArray<string>,
   ) => Effect.Effect<ReadonlyArray<Observed>, WorkerFailed>,
   checkouts?: Checkouts["Service"],
+  /** Reply to a permission prompt on this machine's OpenCode. */
+  reply?: (
+    input: typeof Channel.PromptReply.Type,
+  ) => Effect.Effect<void, WorkerFailed>,
 ): WorkersAnswer => {
   const target = (input: RemoteTarget) => ({ session: input.session });
 
@@ -211,6 +215,16 @@ export const answer = (
         workers.removeWorktree(input.directory, { discard: input.discard }),
       ),
     ],
+    ...(reply === undefined
+      ? []
+      : ([
+          [
+            "answerPrompt",
+            handle(Channel.PromptReply, Schema.Struct({}), (input) =>
+              Effect.as(reply(input), {}),
+            ),
+          ],
+        ] as const)),
     ...(checkouts === undefined
       ? []
       : ([
