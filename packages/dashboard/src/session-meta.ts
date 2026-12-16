@@ -7,8 +7,10 @@
 import { ContextConsumer } from "@lit/context";
 import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import type { Api, Domain } from "@upkeep/api";
+import { AsyncResult } from "effect/reactivity";
 import { css, html, LitElement, nothing, type TemplateResult } from "lit";
 import { ref } from "lit/directives/ref.js";
+import { AtomController, registry } from "./AtomController.ts";
 import {
   chatMetaContext,
   chatSessionsContext,
@@ -16,7 +18,7 @@ import {
   emptyMeta,
   sessionMetaContext,
 } from "./contexts.ts";
-import { phCheck, phCopy } from "./icons.ts";
+import { phArrowsInLineVertical, phCheck, phCopy } from "./icons.ts";
 import {
   formatContextPercent,
   formatCostUsd,
@@ -28,6 +30,7 @@ import {
   sessionStateTone,
 } from "./session-meta-format.ts";
 import { capitalise, shared, time } from "./ui.ts";
+import { compactChat } from "./upkeep.ts";
 import "@timmo001/groundwork-ui/define/gw-badge.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
@@ -188,6 +191,12 @@ export const sessionDetailsStyles = css`
     display: flex;
     flex-direction: column;
     gap: var(--gw-space-4);
+  }
+
+  .session-meta-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-block-end: var(--gw-space-3);
   }
 
   .session-meta-meter {
@@ -529,8 +538,9 @@ export const renderSessionDetailsContent = (
 };
 
 /**
- * Slide-in sheet showing the full metadata for the active chat session.
- * Consumes `sessionMetaContext` so streamed tokens never wake it.
+ * Slide-in sheet showing the full metadata for the active chat session, with
+ * Compact beside the context it frees. Consumes `sessionMetaContext` so
+ * streamed tokens never wake it.
  */
 export class UpkeepSessionDetails extends LitElement {
   static override styles = [shared, sessionDetailsStyles];
@@ -551,6 +561,8 @@ export class UpkeepSessionDetails extends LitElement {
   });
 
   #sheetEl: GwSheet | undefined;
+
+  readonly #compacting = new AtomController(this, () => compactChat);
 
   show() {
     this.#sheetEl?.show();
@@ -580,7 +592,26 @@ export class UpkeepSessionDetails extends LitElement {
       ${
         session === null
           ? html`<p class="muted">No active session yet.</p>`
-          : renderSessionDetailsContent(
+          : html`${
+              session.pane === undefined
+                ? html`<div class="session-meta-actions">
+                    <gw-button
+                      size="small"
+                      appearance="outlined"
+                      variant="neutral"
+                      icon=${phArrowsInLineVertical}
+                      title="Summarise earlier history to free context"
+                      ?loading=${AsyncResult.isWaiting(this.#compacting.value)}
+                      @click=${() =>
+                        registry.set(compactChat, {
+                          session: session.id,
+                          machine: session.machine,
+                        })}
+                      >Compact session</gw-button
+                    >
+                  </div>`
+                : nothing
+            }${renderSessionDetailsContent(
               chatSessionDetails(session, sessions, allSessions),
               {
                 onSelectSession: (id) => {
@@ -604,7 +635,7 @@ export class UpkeepSessionDetails extends LitElement {
                   );
                 },
               },
-            )
+            )}`
       }
     </gw-sheet>`;
   }

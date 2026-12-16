@@ -110,6 +110,13 @@ export class UpkeepSearch extends LitElement {
       display: inline-flex;
       min-width: 0;
     }
+
+    /* A phone's app bar keeps its room for the page name over the hint */
+    @media (max-width: 36rem) {
+      gw-command-button::part(key) {
+        display: none;
+      }
+    }
   `;
 
   readonly #route = new AtomController(this, () => route);

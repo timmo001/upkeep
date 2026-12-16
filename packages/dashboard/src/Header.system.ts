@@ -10,6 +10,8 @@
  * - The session header's context badge sitting clear of the model label.
  * - The session actions inline with no ⋮ on a 2000px window, and those that
  *   don't fit moving into ⋮ at 800px.
+ * - At a phone's 390px, the app bar showing the page name in full, the
+ *   session title readable, and no header or composer controls overlapping.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
@@ -36,13 +38,22 @@ export default dashboardTest({
     } else if (snap.composerVisible) {
       out.push(
         choice<Action>({ ui: { kind: "openCaptureFromMenu", from: "chat" } }),
-        choice<Action>({ ui: { kind: "openCaptureFromMenu", from: "jobs" } }),
       );
+
+      // At the phone width the Jobs page stalls the browser host after Capture
+      // opens there (on main too), so the phone checks stay on the chat
+      if (!w.state.phone)
+        out.push(
+          choice<Action>({ ui: { kind: "openCaptureFromMenu", from: "jobs" } }),
+        );
 
       if (snap.versionButton)
         out.push(choice<Action>({ ui: { kind: "openVersion" } }));
 
       out.push(...resizeChoices(w, 2));
+
+      if (!w.state.phone)
+        out.push(choice<Action>({ ui: { kind: "resize", to: "phone" } }, 2));
     } else if (snap.onJobsPage) {
       out.push(
         choice<Action>(
@@ -119,6 +130,26 @@ export default dashboardTest({
           },
           "narrow-window-actions-overflow-into-more",
         ).toEqual({ overflowed: true, more: true });
+    }
+
+    // A phone upright keeps both headings readable: the page name in full,
+    // the session title beyond a letter, and nothing overlapping
+    if (w.state.phone && snap.composerVisible) {
+      expect(snap.viewportWidth, "phone-viewport").toEqual(390);
+      expect(
+        { label: snap.commandLabel, clipped: snap.commandLabelClipped },
+        "phone-page-name-shown-in-full",
+      ).toEqual({ label: "Chat", clipped: false });
+      // A long title may still end in an ellipsis, but never shrinks to a letter
+      assert(
+        snap.chatTitleWidth >= 96,
+        "phone-session-title-readable",
+        `the title "${snap.chatTitle}" is ${snap.chatTitleWidth}px wide, clipped: ${snap.chatTitleClipped}`,
+      );
+      expect(snap.chatBarOverlap, "phone-chat-header-no-overlap").toEqual(
+        false,
+      );
+      expect(snap.composerOverlap, "phone-composer-no-overlap").toEqual(false);
     }
 
     if (snap.metaGap !== null) {

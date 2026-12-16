@@ -12,9 +12,15 @@
  *   or when the transcript fits in the viewport.
  * - An open thought growing to its full height with no scroll of its own,
  *   and the working line keeping a gap above the message box.
+ * - Send while working: a click steers at once, a right-click opens the
+ *   Steer and Queue menu and the pick sets the delivery, with no Steer,
+ *   Queue or Compact button in the composer and its controls never
+ *   overlapping. Hold opens the same menu through Groundwork's context menu,
+ *   which the clock standing still here can't time.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
+  coordTurnChoices,
   dashboardTest,
   streamChoices,
   tool2RunningStep,
@@ -31,6 +37,34 @@ export default dashboardTest({
   maxSteps: 130,
   choices(w, snap) {
     const out: Array<Choice<Action>> = [...streamChoices(w, snap)];
+
+    // The Steer and Queue menu from Send, once asked for, is answered first
+    if (snap.sendMenuItems.length > 0)
+      return [
+        ...out,
+        choice<Action>({ ui: { kind: "pickSendMenu", pick: "steer" } }, 4),
+        choice<Action>({ ui: { kind: "pickSendMenu", pick: "queue" } }, 4),
+      ];
+
+    if (snap.composerVisible && w.state.activeSession === "ses_coord") {
+      out.push(...coordTurnChoices(w, snap));
+
+      // While the coordinator works and every earlier send is answered, a
+      // click sends at once and a right-click asks for the menu, never over
+      // a draft restored after a reload
+      if (
+        w.state.coordChatWorking === true &&
+        w.state.reloadPhase !== 1 &&
+        w.state.chatSends.length === w.state.sendsExpected.length
+      )
+        out.push(
+          choice<Action>({ ui: { kind: "sendWhileWorking", via: "click" } }, 2),
+          choice<Action>(
+            { ui: { kind: "sendWhileWorking", via: "contextmenu" } },
+            3,
+          ),
+        );
+    }
 
     if (w.state.reloadPhase === 1) {
       out.push(choice<Action>({ ui: { kind: "sendRestored" } }, 5));
@@ -82,6 +116,38 @@ export default dashboardTest({
     return out;
   },
   check(w, snap) {
+    // Steer and Queue live on Send's hold or right-click, never as a button,
+    // and Compact is in the session's details, so the footer keeps to Attach,
+    // the model, Stop and Send without crowding
+    for (const label of snap.composerToolbar)
+      assert(
+        !["Steer", "Queue", "Compact", "Compact session"].includes(label),
+        "no-steer-queue-or-compact-in-composer",
+        `the composer toolbar has ${label}`,
+      );
+
+    expect(snap.composerOverlap, "composer-controls-never-overlap").toEqual(
+      false,
+    );
+
+    // A click sends at once, and only a right-click opens the menu
+    if (snap.sendMenuItems.length > 0) {
+      assert(
+        w.state.sendMenuAsked,
+        "send-menu-opens-only-when-asked",
+        "the Steer and Queue menu opened without a right-click",
+      );
+      expect(snap.sendMenuItems, "send-menu-offers-steer-and-queue").toEqual([
+        "steer",
+        "queue",
+      ]);
+    }
+
+    // Each message carries the delivery that was picked, or Steer by click
+    expect(w.state.chatSends, "send-delivery-matches-pick").toEqual(
+      w.state.sendsExpected.slice(0, w.state.chatSends.length),
+    );
+
     // The New session and Move popovers' controls keep their options while
     // the chat draws again, as a new array redraws and re-measures them each
     // time, which froze the page while a long run streamed

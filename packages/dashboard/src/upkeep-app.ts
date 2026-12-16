@@ -79,10 +79,27 @@ export class UpkeepApp extends LitElement {
         font-size: var(--gw-font-size-s);
       }
 
-      /* A phone's app bar has no room for the reconnecting note */
-      @media (max-width: 30rem) {
+      /* A phone's app bar has no room for the reconnecting note or the name:
+         the logo stays the link, named for assistive tech, and the quick
+         search keeps the room for its page name */
+      @media (max-width: 36rem) {
         .brand .muted {
           display: none;
+        }
+
+        .brand {
+          justify-content: center;
+          min-inline-size: var(--gw-target-min, 2.5rem);
+          min-block-size: var(--gw-target-min, 2.5rem);
+        }
+
+        .brand-name {
+          position: absolute;
+          inline-size: 1px;
+          block-size: 1px;
+          overflow: hidden;
+          clip-path: inset(50%);
+          white-space: nowrap;
         }
       }
 
@@ -140,7 +157,10 @@ export class UpkeepApp extends LitElement {
       <upkeep-notices></upkeep-notices>
       <gw-app-bar size="wide">
         <a slot="brand" class="brand" href=${chatHref}
-          ><img src=${logo} alt="" width="24" height="24" />Upkeep${
+          ><img src=${logo} alt="" width="24" height="24" /><span
+            class="brand-name"
+            >Upkeep</span
+          >${
             AsyncResult.isSuccess(this.#live.value) && !this.#live.value.value
               ? html`<span
                   class="muted"

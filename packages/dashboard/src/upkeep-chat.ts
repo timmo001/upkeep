@@ -107,11 +107,13 @@ import {
   phChatCircle,
   phCpu,
   phCheck,
+  phCompass,
   phCopy,
   phDotsThreeVertical,
   phFile,
   phFolder,
   phGauge,
+  phHourglass,
   phPaperclip,
   phPencilSimple,
   phPlus,
@@ -161,7 +163,6 @@ import {
   chatTargetKey,
   chatTranscript,
   chatWorking,
-  compactChat,
   createChatSession,
   here,
   inboxPairings,
@@ -196,6 +197,7 @@ import "@timmo001/groundwork-ui/define/gw-badge.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-context-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-dialog.ts";
 import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
@@ -260,6 +262,22 @@ const maxFileBytes = 20 * 1024 * 1024;
 
 /** Post-stop cooldown in milliseconds so Stop can't accidentally trigger Send. */
 const stopGuardMs = 500;
+
+/** What hold or right-click on Send offers while the agent is working. */
+const sendMenuItems: ReadonlyArray<MenuItem> = [
+  {
+    value: "steer",
+    label: "Steer",
+    description: "Send before the next model call",
+    icon: phCompass,
+  },
+  {
+    value: "queue",
+    label: "Queue",
+    description: "Send after the current work finishes",
+    icon: phHourglass,
+  },
+];
 
 /** The New session popover's kinds, one array so the control never redraws for it. */
 const sessionKinds: ReadonlyArray<Segment> = [
@@ -640,18 +658,6 @@ export class UpkeepChat extends LitElement {
         padding: 0;
       }
 
-      /* Phone upright: tighten bar padding while keeping every action reachable */
-      @media (max-width: 44rem) {
-        .session-project-chip {
-          display: none;
-        }
-
-        .chat-bar {
-          padding-inline: var(--gw-space-2);
-          gap: var(--gw-space-1);
-        }
-      }
-
       /* Desktop wide: chat + collapsible right rail. The chat grows to its
          reading width (the 46rem column, with room in its header for the
          session actions), and the rail takes every bit of width past that */
@@ -803,6 +809,24 @@ export class UpkeepChat extends LitElement {
       @media (max-width: 44rem) {
         .session-meta-model {
           display: none;
+        }
+
+        /* The machine and project are in the Sessions list and the session's
+           details, so the title gets the room, with tighter padding and gaps
+           while every action stays reachable */
+        .session-project-chip,
+        .session-machine-chip {
+          display: none;
+        }
+
+        .chat-bar {
+          padding-inline: var(--gw-space-1);
+          gap: var(--gw-space-1);
+        }
+
+        .session-switcher,
+        .session-meta-trigger {
+          padding-inline: var(--gw-space-1);
         }
       }
 
@@ -1208,10 +1232,33 @@ export class UpkeepChat extends LitElement {
         min-inline-size: 0;
       }
 
+      /* The model label gives way first, so the controls never overlap */
+      .toolbar-left {
+        flex: 1 1 0;
+      }
+
+      .toolbar-left gw-button {
+        flex: none;
+      }
+
+      .toolbar-right {
+        flex: none;
+      }
+
+      /* Hold or right-click opens the Steer and Queue menu, so a touch screen
+         shows no text selection or callout instead */
+      .send-menu gw-button {
+        -webkit-touch-callout: none;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+
       .model-btn {
         display: inline-flex;
         align-items: center;
         gap: var(--gw-space-1);
+        flex: 0 1 auto;
+        min-inline-size: 0;
         max-inline-size: 16rem;
         min-block-size: var(--gw-space-8);
         padding: 0 var(--gw-space-2);
@@ -1510,8 +1557,6 @@ export class UpkeepChat extends LitElement {
 
   readonly #stopping = new AtomController(this, () => stopChat);
 
-  readonly #compacting = new AtomController(this, () => compactChat);
-
   readonly #switchingModel = new AtomController(this, () => setChatModel);
 
   readonly #creatingSession = new AtomController(this, () => createChatSession);
@@ -1657,9 +1702,6 @@ export class UpkeepChat extends LitElement {
 
   /** Drag counter for reliable drag-and-drop highlight on nested elements. */
   #dragDepth = 0;
-
-  /** Delivery mode used while the agent is working. */
-  #delivery: Api.ChatDelivery = "steer";
 
   /** Timestamp when Stop was last pressed, for the 500ms post-stop guard. */
   #stoppedAt = 0;
@@ -2868,7 +2910,7 @@ export class UpkeepChat extends LitElement {
 
     const working = this.#working.value;
 
-    const delivery = working ? (overrideDelivery ?? this.#delivery) : undefined;
+    const delivery = working ? (overrideDelivery ?? "steer") : undefined;
 
     const targetSession = this.#activeSessionId();
     const targetMachine = this.#activeSessionMachine();
@@ -3430,10 +3472,9 @@ export class UpkeepChat extends LitElement {
     const unavailable = meta.unavailable !== null;
     const sending = AsyncResult.isWaiting(this.#sending.value);
     const stopping = AsyncResult.isWaiting(this.#stopping.value);
-    const compacting = AsyncResult.isWaiting(this.#compacting.value);
     const hasContent = this.#draft.trim() !== "" || this.#files.length > 0;
-    const hasSession = meta.session !== null;
     const showStopPrimary = working && !hasContent;
+    const canChoose = meta.session?.pane === undefined && working && hasContent;
 
     return html`<div
       class="composer-card ${this.#dragDepth > 0 ? "dragging" : ""}"
@@ -3599,61 +3640,23 @@ export class UpkeepChat extends LitElement {
                   >
                     <span class="model-label">${this.#activeModelLabel()}</span>
                     ${icon(phCaretDown)}
-                  </button>
-                  ${
-                    hasSession
-                      ? html`<gw-button
-                          size="small"
-                          appearance="plain"
-                          variant="neutral"
-                          labels="hide"
-                          label="Compact session"
-                          icon=${phArrowsInLineVertical}
-                          ?loading=${compacting}
-                          ?disabled=${unavailable}
-                          title="Summarise earlier history to free context"
-                          @click=${() => {
-                            const session = this.#activeSessionId();
-                            const machine = this.#activeSessionMachine();
-
-                            registry.set(compactChat, {
-                              ...(session !== undefined && { session }),
-                              ...(machine !== undefined && { machine }),
-                            });
-                          }}
-                          >Compact</gw-button
-                        >`
-                      : nothing
-                  }`
+                  </button>`
           }
         </div>
         <div class="toolbar-right">
           ${
             meta.session?.pane === undefined && working && hasContent
               ? html`<gw-button
-                    size="xs"
-                    appearance="outlined"
-                    variant="neutral"
-                    title="Click to switch between Steer (before next model call) and Queue (after current work). Alt+Enter always queues."
-                    @click=${() => {
-                      this.#delivery =
-                        this.#delivery === "steer" ? "queue" : "steer";
-                      this.requestUpdate();
-                    }}
-                  >
-                    ${this.#delivery === "steer" ? "Steer" : "Queue"}
-                  </gw-button>
-                  <gw-button
-                    size="small"
-                    appearance="plain"
-                    variant="danger"
-                    labels="hide"
-                    label="Stop agent"
-                    icon=${phStop}
-                    ?loading=${stopping}
-                    @click=${() => this.#stop()}
-                    >Stop</gw-button
-                  >`
+                  size="small"
+                  appearance="plain"
+                  variant="danger"
+                  labels="hide"
+                  label="Stop agent"
+                  icon=${phStop}
+                  ?loading=${stopping}
+                  @click=${() => this.#stop()}
+                  >Stop</gw-button
+                >`
               : nothing
           }
           ${
@@ -3670,29 +3673,39 @@ export class UpkeepChat extends LitElement {
                   @click=${() => this.#stop()}
                   >Stop</gw-button
                 >`
-              : html`<gw-button
-                  size="small"
-                  appearance="accent"
-                  variant="brand"
-                  labels="hide"
-                  label=${
-                    working
-                      ? this.#delivery === "steer"
-                        ? "Steer agent"
-                        : "Queue message"
-                      : "Send message"
-                  }
-                  icon=${phArrowUp}
-                  title=${
-                    working
-                      ? `${this.#delivery === "steer" ? "Steer" : "Queue"} (Enter · Alt+Enter queues)`
-                      : "Send (Enter)"
-                  }
-                  ?loading=${sending}
-                  ?disabled=${unavailable || !hasContent}
-                  @click=${() => this.#send()}
-                  >Send</gw-button
-                >`
+              : html`<gw-context-menu
+                  class="send-menu"
+                  label="Send as"
+                  long-press="450"
+                  .items=${sendMenuItems}
+                  ?disabled=${!canChoose}
+                  @select=${(event: Event) => {
+                    const picked = chosen(event);
+
+                    if (picked === "steer" || picked === "queue")
+                      this.#send(picked);
+                  }}
+                >
+                  <gw-button
+                    size="small"
+                    appearance="accent"
+                    variant="brand"
+                    labels="hide"
+                    label=${working ? "Steer agent" : "Send message"}
+                    icon=${phArrowUp}
+                    title=${
+                      canChoose
+                        ? "Steer (Enter) · Alt+Enter queues · hold or right-click to choose"
+                        : working
+                          ? "Steer (Enter · Alt+Enter queues)"
+                          : "Send (Enter)"
+                    }
+                    ?loading=${sending}
+                    ?disabled=${unavailable || !hasContent}
+                    @click=${() => this.#send()}
+                    >Send</gw-button
+                  >
+                </gw-context-menu>`
           }
         </div>
       </div>

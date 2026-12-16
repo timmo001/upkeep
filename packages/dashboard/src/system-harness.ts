@@ -47,6 +47,8 @@ export type UiAction =
       machine: "station" | "desktop";
     }
   | { kind: "sendDesktopMessage" }
+  | { kind: "sendWhileWorking"; via: "click" | "contextmenu" }
+  | { kind: "pickSendMenu"; pick: "steer" | "queue" }
   | { kind: "openMove" }
   | { kind: "pickMoveTarget"; to: "station" | "desktop" | "laptop" }
   | { kind: "cancelMove" }
@@ -109,7 +111,7 @@ const summaryTaskTitles: Record<SummaryTask, string> = {
   short: "Fix login flow",
 };
 
-export type ViewportSize = "huge" | "wide" | "narrow";
+export type ViewportSize = "huge" | "wide" | "narrow" | "phone";
 
 const wideViewport = { width: 1280, height: 800 };
 
@@ -121,7 +123,12 @@ const viewports: Record<
   huge: { width: 2000, height: 800 },
   wide: wideViewport,
   narrow: { width: 800, height: 800 },
+  // A phone upright
+  phone: { width: 390, height: 800 },
 };
+
+/** What the Steer and Queue checks send while the agent works. */
+const pingWhileWorking = "ping while working";
 
 /** The side panel's fixed width before it grew into spare width (21rem). */
 export const fixedRailWidth = 336;
@@ -302,6 +309,16 @@ const SnapSchema = Schema.Struct({
     }),
   ),
   brandText: Schema.String,
+  viewportWidth: Schema.Number,
+  commandLabel: Schema.String,
+  commandLabelClipped: Schema.Boolean,
+  chatTitle: Schema.String,
+  chatTitleClipped: Schema.Boolean,
+  chatTitleWidth: Schema.Number,
+  chatBarOverlap: Schema.Boolean,
+  composerToolbar: Schema.Array(Schema.String),
+  composerOverlap: Schema.Boolean,
+  sendMenuItems: Schema.Array(Schema.String),
   versionButton: Schema.Boolean,
   versionSheetOpen: Schema.Boolean,
   versionShown: Schema.NullOr(Schema.String),
@@ -427,7 +444,12 @@ export const resizeChoices = (
   weight?: number,
 ): ReadonlyArray<Choice<Action>> =>
   (["huge", "wide", "narrow"] as const).flatMap((to) =>
-    to === (w.state.huge ? "huge" : w.state.narrow ? "narrow" : "wide")
+    to ===
+    (w.state.huge
+      ? "huge"
+      : w.state.phone || w.state.narrow
+        ? "narrow"
+        : "wide")
       ? []
       : [choice<Action>({ ui: { kind: "resize", to } }, weight)],
   );
@@ -448,6 +470,14 @@ export interface Ref {
   readonly toolPinsStale: boolean;
   /** The viewport is narrow, so the side panel is a drawer. */
   readonly narrow: boolean;
+  /** The viewport is a phone's upright width, narrow as well. */
+  readonly phone: boolean;
+  /** The `delivery` of each message the chat posted, in order. */
+  readonly chatSends: ReadonlyArray<string>;
+  /** The `delivery` each message sent while working should carry, in order. */
+  readonly sendsExpected: ReadonlyArray<string>;
+  /** A right-click on Send asked for the Steer and Queue menu. */
+  readonly sendMenuAsked: boolean;
   /** The viewport is a big monitor's, so the side panel has room to grow. */
   readonly huge: boolean;
   /** "All details" or the menu's "Session details" opened the sheet. */
@@ -1938,6 +1968,41 @@ export const ui = browser<void, UiAction, Snap>({
         return;
       }
 
+      case "sendWhileWorking": {
+        await page
+          .locator("textarea.composer-input")
+          .first()
+          .fill(pingWhileWorking);
+
+        const send = page.locator('gw-button[label="Steer agent"]').first();
+
+        if (action.via === "click") await send.dispatchEvent("click");
+        else await send.click({ button: "right", force: true });
+
+        return;
+      }
+
+      case "pickSendMenu": {
+        const missing = await page
+          .locator("gw-context-menu.send-menu")
+          .first()
+          .evaluate((menu, item) => {
+            const button = menu.shadowRoot?.querySelector(
+              `[role="menu"] button[part="item"][value="${item}"]`,
+            );
+
+            if (!(button instanceof HTMLElement)) return true;
+
+            button.click();
+
+            return false;
+          }, action.pick);
+
+        if (missing) throw new Error(`No ${action.pick} in the Send menu`);
+
+        return;
+      }
+
       case "openMove": {
         // "Move to another machine" is a header button while it fits, else in ⋮
         const inline = page.locator(
@@ -2836,7 +2901,9 @@ export const ui = browser<void, UiAction, Snap>({
       const metaModel = deepQuery(".session-meta-model");
 
       const metaGap =
-        metaChip !== null && metaModel !== null
+        metaChip !== null &&
+        metaModel !== null &&
+        metaModel.getBoundingClientRect().width > 0
           ? metaModel.getBoundingClientRect().left -
             metaChip.getBoundingClientRect().right
           : null;
@@ -3125,6 +3192,54 @@ export const ui = browser<void, UiAction, Snap>({
           ),
       );
 
+      const overlapping = (boxes: ReadonlyArray<DOMRect>) =>
+        boxes.some((a, index) =>
+          boxes
+            .slice(index + 1)
+            .some(
+              (b) =>
+                a.left < b.right - 0.5 &&
+                b.left < a.right - 0.5 &&
+                a.top < b.bottom - 0.5 &&
+                b.top < a.bottom - 0.5,
+            ),
+        );
+
+      const commandLabelElement =
+        deepQuery(
+          'gw-command-button[menu="search"]',
+        )?.shadowRoot?.querySelector(".label") ?? null;
+
+      const chatBar = deepQuery("header.chat-bar");
+
+      const chatTitleElement =
+        chatBar === null ? null : deepQuery(".session-switcher-title", chatBar);
+
+      const chatBarControls =
+        chatBar === null
+          ? []
+          : [
+              ...chatBar.querySelectorAll(
+                ".session-switcher, .session-meta-trigger, div.session-actions > *, .bar-actions > *",
+              ),
+            ].filter(shows);
+
+      const composerToolbar = deepQuery(".composer-toolbar");
+
+      const composerControls =
+        composerToolbar === null
+          ? []
+          : [
+              ...composerToolbar.querySelectorAll(
+                ".toolbar-left > *, .toolbar-right gw-button",
+              ),
+            ].filter(shows);
+
+      const sendMenuSurface =
+        deepQuery("gw-context-menu.send-menu")?.shadowRoot?.querySelector(
+          '[role="menu"]',
+        ) ?? null;
+
       const sessionActions = deepQuery("div.session-actions");
 
       const inlineActions =
@@ -3273,6 +3388,32 @@ export const ui = browser<void, UiAction, Snap>({
         brandText: (deepQuery("a.brand")?.textContent ?? "")
           .replaceAll(/\s+/g, " ")
           .trim(),
+        viewportWidth: window.innerWidth,
+        commandLabel: (commandLabelElement?.textContent ?? "").trim(),
+        commandLabelClipped:
+          commandLabelElement !== null &&
+          commandLabelElement.scrollWidth > commandLabelElement.clientWidth + 1,
+        chatTitle: (chatTitleElement?.textContent ?? "").trim(),
+        chatTitleClipped:
+          chatTitleElement !== null &&
+          chatTitleElement.scrollWidth > chatTitleElement.clientWidth + 1,
+        chatTitleWidth: chatTitleElement?.getBoundingClientRect().width ?? 0,
+        chatBarOverlap: overlapping(
+          chatBarControls.map((control) => control.getBoundingClientRect()),
+        ),
+        composerToolbar: composerControls.map(
+          (control) =>
+            control.getAttribute("label") ?? (control.textContent ?? "").trim(),
+        ),
+        composerOverlap: overlapping(
+          composerControls.map((control) => control.getBoundingClientRect()),
+        ),
+        sendMenuItems: isOpen(sendMenuSurface)
+          ? [
+              ...(sendMenuSurface?.querySelectorAll('button[part="item"]') ??
+                []),
+            ].map((button) => button.getAttribute("value") ?? "")
+          : [],
         versionButton:
           versionHost !== null &&
           deepQuery(
@@ -3530,6 +3671,10 @@ const initialRef = (unpaired: boolean, showPrompt: boolean): Ref => ({
   rowPin: null,
   toolPinsStale: false,
   narrow: false,
+  phone: false,
+  chatSends: [],
+  sendsExpected: [],
+  sendMenuAsked: false,
   huge: false,
   detailsOpened: false,
   captureSubmits: 0,
@@ -4024,15 +4169,34 @@ const act = (w: DashboardWorld, action: Action) => {
     } else if (uiAction.kind === "resize") {
       w.state = {
         ...w.state,
-        narrow: uiAction.to === "narrow",
+        narrow: uiAction.to === "narrow" || uiAction.to === "phone",
+        phone: uiAction.to === "phone",
         huge: uiAction.to === "huge",
         resized: true,
-        railDrawer: uiAction.to === "narrow" && w.state.railDrawer,
+        railDrawer:
+          (uiAction.to === "narrow" || uiAction.to === "phone") &&
+          w.state.railDrawer,
       };
 
       // Room to dock takes Sessions & subagents out of its sheet, kept open
       if (w.state.sessionsOverlay && sessionsRoom(w.state))
         w.state = { ...w.state, sessionsOverlay: false, sessionsHidden: false };
+    } else if (uiAction.kind === "sendWhileWorking") {
+      // A tap or click sends with the default delivery at once; the menu's
+      // pick comes after
+      if (uiAction.via === "click")
+        w.state = {
+          ...w.state,
+          sendMenuAsked: false,
+          sendsExpected: [...w.state.sendsExpected, "steer"],
+        };
+      else w.state = { ...w.state, sendMenuAsked: true };
+    } else if (uiAction.kind === "pickSendMenu") {
+      w.state = {
+        ...w.state,
+        sendMenuAsked: false,
+        sendsExpected: [...w.state.sendsExpected, uiAction.pick],
+      };
     } else if (
       uiAction.kind === "openAllDetails" ||
       uiAction.kind === "pickMenuDetails"
@@ -4058,6 +4222,7 @@ const act = (w: DashboardWorld, action: Action) => {
       w.state = {
         ...initialRef(w.state.unpaired, w.state.showPrompt),
         narrow: w.state.narrow,
+        phone: w.state.phone,
         huge: w.state.huge,
         issuesOwner: w.state.issuesOwner,
         sessionsHidden: w.state.sessionsHidden,
@@ -4068,6 +4233,7 @@ const act = (w: DashboardWorld, action: Action) => {
       w.state = {
         ...initialRef(w.state.unpaired, w.state.showPrompt),
         narrow: w.state.narrow,
+        phone: w.state.phone,
         huge: w.state.huge,
         issuesOwner: w.state.issuesOwner,
         sessionsHidden: w.state.sessionsHidden,
@@ -4152,25 +4318,40 @@ const act = (w: DashboardWorld, action: Action) => {
         chatGetCountAtStreamStart: null,
       }),
     };
-  } else if (
-    pathname === "/api/chat/messages" &&
-    call?.method === "POST" &&
-    w.state.activeSession === "ses_desktop"
-  ) {
+  } else if (pathname === "/api/chat/messages" && call?.method === "POST") {
     const BodyStruct = Schema.Struct({
       machine: Schema.optionalKey(Schema.String),
       session: Schema.optionalKey(Schema.String),
+      text: Schema.optionalKey(Schema.String),
+      delivery: Schema.optionalKey(Schema.String),
     });
 
     const parsed = Schema.decodeUnknownOption(
       Schema.Union([BodyStruct, Schema.fromJsonString(BodyStruct)]),
     )(call.body);
 
+    // Only the sends made while working, for the Steer and Queue checks
+    const sentWhileWorking = Option.match(parsed, {
+      onNone: () => false,
+      onSome: (value) => value.text === pingWhileWorking,
+    });
+
     w.state = {
       ...w.state,
-      desktopMessageMachine: Option.match(parsed, {
-        onNone: () => "",
-        onSome: (value) => value.machine ?? "",
+      ...(sentWhileWorking && {
+        chatSends: [
+          ...w.state.chatSends,
+          Option.match(parsed, {
+            onNone: () => "none",
+            onSome: (value) => value.delivery ?? "none",
+          }),
+        ],
+      }),
+      ...(w.state.activeSession === "ses_desktop" && {
+        desktopMessageMachine: Option.match(parsed, {
+          onNone: () => "",
+          onSome: (value) => value.machine ?? "",
+        }),
       }),
     };
   } else if (pathname === "/api/issues/launch" && call?.method === "POST") {
