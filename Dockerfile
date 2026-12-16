@@ -12,6 +12,7 @@ COPY packages/api/package.json packages/api/
 COPY packages/cli/package.json packages/cli/
 COPY packages/dashboard/package.json packages/dashboard/
 COPY packages/opencode/package.json packages/opencode/
+COPY packages/report-page/package.json packages/report-page/
 COPY packages/server/package.json packages/server/
 COPY packages/worker/package.json packages/worker/
 COPY docs/package.json docs/
