@@ -102,7 +102,7 @@
         "@fontsource-variable/mona-sans": "5.3.1",
         "@lit/context": "1.1.6",
         "@pierre/diffs": "https://github.com/backnotprop/plannotator/raw/73dc0adf973622866fde1fbc45e480481d7eaf0c/vendor/pierre-diffs/pierre-diffs-1.7.2-sem.12.tgz",
-        "@tanstack/lit-virtual": "3.16.0",
+        "@tanstack/lit-virtual": "3.16.1",
         "@timmo001/groundwork-mobile": "0.83.1",
         "@timmo001/groundwork-pwa": "0.83.1",
         "@timmo001/groundwork-tokens": "0.83.1",
@@ -1179,7 +1179,7 @@
 
     "@takumi-rs/wasm": ["@takumi-rs/wasm@2.17.1", "", { "dependencies": { "@takumi-rs/helpers": "2.17.1" }, "peerDependencies": { "csstype": "*" }, "optionalPeers": ["csstype"] }, "sha512-f9gWUUO4afRBhvSRJVpRaqu4WthGYODtareygjgJJjzp6SCJnHLhFXx7AjuHh+kMjNfQyzCjCqpMeGXzIMJLjg=="],
 
-    "@tanstack/lit-virtual": ["@tanstack/lit-virtual@3.16.0", "", { "dependencies": { "@tanstack/virtual-core": "3.21.0" }, "peerDependencies": { "lit": "^3.1.0" } }, "sha512-+FIVMTKfbFS48at6IQUu2oBaI5gbzSS6mBh30GdcJy9s1xSq8mWQNwCPruVprPg9X1L9174e99kcod07XjJEvw=="],
+    "@tanstack/lit-virtual": ["@tanstack/lit-virtual@3.16.1", "", { "dependencies": { "@tanstack/virtual-core": "3.21.1" }, "peerDependencies": { "lit": "^3.1.0" } }, "sha512-0LsdcJwKlXJ4Fc1LkF1TmcQ6K4dkmjalKEhl7vZMImv2fxvFDRfO7tPxIuy+f+Ckp0WWQNrvY0tZXwtHnQJRuQ=="],
 
     "@tanstack/store": ["@tanstack/store@0.11.3", "", {}, "sha512-/Mt3h2Qe67HmRMc5SJ+8jM2Fp7O4fBbwOlS0ujUvx34KgAvkvdLSHrJatv0PJG5fbvlDsACTawMMY4ptCpVI8w=="],
 
@@ -2950,6 +2950,8 @@
     "@tailwindcss/oxide-wasm32-wasi/@tybys/wasm-util": ["@tybys/wasm-util@0.10.5", "", { "dependencies": { "tslib": "^2.4.0" }, "bundled": true }, "sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA=="],
 
     "@tailwindcss/oxide-wasm32-wasi/tslib": ["tslib@2.9.1", "", { "bundled": true }, "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA=="],
+
+    "@tanstack/lit-virtual/@tanstack/virtual-core": ["@tanstack/virtual-core@3.21.1", "", {}, "sha512-a8sbZw5RCeum96phlHMsVxbVscSdnP0lgqrWy17/L6U7j4Pgk9CSB0rSP0P6ouXsV37iqUWDM4aFFe0k5S+2ng=="],
 
     "@timmo001/groundwork-pages/playwright-core": ["playwright-core@1.66.0", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA=="],
 
