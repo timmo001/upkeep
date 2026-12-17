@@ -400,8 +400,8 @@ const railRoomRem = 36;
 
 /**
  * The rail width from which the session joins its sections' grid instead of
- * docking under them: the rail's two-column width plus its padding
- * (`--gw-space-4` each side).
+ * docking under them: the width from which the rail can lay its sections in
+ * two columns plus its padding (`--gw-space-4` each side).
  */
 const railGridRem = railGridMinRem + 2;
 
@@ -1858,8 +1858,9 @@ export class UpkeepChat extends LitElement {
   #railRoom = false;
 
   /**
-   * Whether the shown rail is wide enough to lay its sections out side by
-   * side, so the session joins them as a section rather than docking.
+   * Whether the shown rail is wide enough for two columns of sections, should
+   * they overflow its height in one, so the session joins them as a section
+   * rather than docking.
    */
   #railGrid = false;
 

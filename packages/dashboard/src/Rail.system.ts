@@ -4,10 +4,12 @@
  * - The Upkeep status block listing every row, Shepherd at 0 included, while
  *   another row has a count.
  * - A task's worker count leaving out its coordinator.
- * - On a 2000px window the panel growing past its old fixed width with its
- *   sections side by side, packed as masonry so no section sits further
- *   below the one above it in its column than the gap, and stacking them at
- *   1280px.
+ * - On a 2000px window the panel growing past its old fixed width, its
+ *   sections and session stacking in one column while they fit its height
+ *   (an upright 2400px window) and going into two, never more, only once one
+ *   would overflow it (an 800px window), packed as masonry so no section sits
+ *   further below the one above it in its column than the gap, and stacking
+ *   them at 1280px.
  * - The current session's details docked at the foot of the wide rail and
  *   following the session, with "Session details" out of the session menu,
  *   and back in the menu with no block on a narrow viewport; "All details"
@@ -126,6 +128,9 @@ export default dashboardTest({
 
       out.push(
         ...resizeChoices(w, 2),
+        ...(w.state.tall
+          ? []
+          : [choice<Action>({ ui: { kind: "resize", to: "tall" } }, 6)]),
         choice<Action>({ ui: { kind: "toggleSessions" } }, 2),
       );
     }
@@ -212,19 +217,53 @@ export default dashboardTest({
       ).toEqual(snap.railSessionTitle === null);
     }
 
-    // On a big monitor the side panel grows past its old fixed width and
-    // lays its sections side by side; a narrower panel stacks them
+    // On a big monitor the side panel grows past its old fixed width. Its
+    // sections and session stack in one column while they fit its height,
+    // and go into two, never more, only once one column would overflow it,
+    // folding back only once one leaves railFoldRem (4rem) free; a narrower
+    // panel always stacks them
     if (snap.composerVisible && snap.railColumns > 0) {
-      if (w.state.huge)
-        expect(
-          {
-            wider: snap.railWidth > fixedRailWidth,
-            sideBySide: snap.railColumns >= 2,
-          },
-          "wide-window-rail-grows-into-a-grid",
-        ).toEqual({ wider: true, sideBySide: true });
-      else
+      assert(
+        snap.railColumns <= 2,
+        "rail-never-more-than-two-columns",
+        `the rail has ${snap.railColumns} columns`,
+      );
+
+      if (!w.state.huge)
         expect(snap.railColumns, "narrow-rail-stacks-its-sections").toEqual(1);
+      else {
+        expect(
+          snap.railWidth > fixedRailWidth,
+          "wide-window-rail-grows",
+        ).toEqual(true);
+
+        if (w.state.tall)
+          expect(snap.railColumns, "tall-window-rail-one-column").toEqual(1);
+
+        if (snap.railColumns === 1)
+          assert(
+            snap.railHeight <= snap.railRoom + 1,
+            "wide-rail-one-column-only-while-it-fits",
+            `one column is ${snap.railHeight}px in ${snap.railRoom}px`,
+          );
+        else {
+          // One column as the panel works it out from two: each item's
+          // height there, with a gap, a divider and a gap between each two
+          const items = snap.railSectionHeights.length;
+
+          const oneColumn =
+            snap.railSectionHeights.reduce((sum, height) => sum + height, 0) +
+            Math.max(0, items - 1) * (2 * snap.railGap + 1);
+
+          // Each height is rounded, so allow a pixel each; the panel folds
+          // back once one column leaves railFoldRem (4rem, 64px) free
+          assert(
+            oneColumn > snap.railRoom - 64 - items,
+            "wide-rail-two-columns-only-on-overflow",
+            `one column would be ${oneColumn}px in ${snap.railRoom}px`,
+          );
+        }
+      }
     }
 
     // From two columns up the sections pack as masonry: each sits straight

@@ -112,7 +112,7 @@ const summaryTaskTitles: Record<SummaryTask, string> = {
   short: "Fix login flow",
 };
 
-export type ViewportSize = "huge" | "wide" | "narrow" | "phone";
+export type ViewportSize = "huge" | "tall" | "wide" | "narrow" | "phone";
 
 const wideViewport = { width: 1280, height: 800 };
 
@@ -122,6 +122,8 @@ const viewports: Record<
 > = {
   // A big monitor: the side panel takes the width the chat leaves
   huge: { width: 2000, height: 800 },
+  // A big monitor turned upright, so the panel's sections fit its height
+  tall: { width: 2000, height: 2400 },
   wide: wideViewport,
   narrow: { width: 800, height: 800 },
   // A phone upright
@@ -372,6 +374,7 @@ const SnapSchema = Schema.Struct({
   issuesRepos: Schema.Array(Schema.String),
   issuesRepoOptions: Schema.Array(Schema.String),
   railWidth: Schema.Number,
+  /** How many columns the side panel's sections and session take. */
   railColumns: Schema.Number,
   /**
    * The space above each of the side panel's sections in its column: from
@@ -382,6 +385,10 @@ const SnapSchema = Schema.Struct({
   railSectionHeights: Schema.Array(Schema.Number),
   /** The gap between stacked sections (--gw-space-4), in pixels. */
   railGap: Schema.Number,
+  /** The height the side panel shows without scrolling, in pixels. */
+  railRoom: Schema.Number,
+  /** The height of the side panel's sections as laid out now, in pixels. */
+  railHeight: Schema.Number,
   sessionActionsInline: Schema.Number,
   /** Every item in the chat header's ⋮, in order, with the lines between groups. */
   moreItems: Schema.Array(
@@ -465,11 +472,13 @@ export const resizeChoices = (
 ): ReadonlyArray<Choice<Action>> =>
   (["huge", "wide", "narrow"] as const).flatMap((to) =>
     to ===
-    (w.state.huge
-      ? "huge"
-      : w.state.phone || w.state.narrow
-        ? "narrow"
-        : "wide")
+    (w.state.tall
+      ? "tall"
+      : w.state.huge
+        ? "huge"
+        : w.state.phone || w.state.narrow
+          ? "narrow"
+          : "wide")
       ? []
       : [choice<Action>({ ui: { kind: "resize", to } }, weight)],
   );
@@ -504,6 +513,8 @@ export interface Ref {
   readonly quickSent: ReadonlyArray<string>;
   /** The viewport is a big monitor's, so the side panel has room to grow. */
   readonly huge: boolean;
+  /** That big monitor is upright, tall enough for the panel's sections. */
+  readonly tall: boolean;
   /** "All details" or the menu's "Session details" opened the sheet. */
   readonly detailsOpened: boolean;
   readonly captureSubmits: number;
@@ -757,7 +768,10 @@ const taskFixture: Domain.Task = {
   endedAt: null,
 };
 
-/** A task whose summary runs past the rail card's two lines. */
+/**
+ * A task whose summary runs past the rail card's two lines, even with the
+ * rail one column across a big monitor.
+ */
 const longSummaryTaskFixture: Domain.Task = {
   id: "01TASK00000000000000000002",
   title: summaryTaskTitles.long,
@@ -765,7 +779,10 @@ const longSummaryTaskFixture: Domain.Task = {
   summary:
     "Rewrote the release notes so the changelog groups fixes by package, " +
     "each entry links its pull request, and the release workflow checks " +
-    "every entry has an issue before it tags. Waiting on the last CI run.",
+    "every entry has an issue before it tags. Moved the upgrade notes to " +
+    "the top, split breaking changes out by package, and added a short " +
+    "line on what each release means for people running the app on its " +
+    "own. Waiting on the last CI run before tagging the next release.",
   links: [],
   createdAt: 900,
   updatedAt: 1900,
@@ -3243,19 +3260,6 @@ export const ui = browser<void, UiAction, Snap>({
         element !== undefined &&
         element.getBoundingClientRect().width > 0;
 
-      // How many columns the side panel's sections take: their distinct
-      // left edges
-      const railSections =
-        rail === null
-          ? []
-          : [...new Set(deepQueryAll(rail, "section.block"))].filter(shows);
-
-      const railColumns = new Set(
-        railSections.map((section) =>
-          Math.round(section.getBoundingClientRect().left),
-        ),
-      ).size;
-
       // The panel grid's own items (its sections and the slotted session),
       // grouped into columns by left edge and stacked by top edge
       const railGrid = rail === null ? null : deepQuery("upkeep-rail", rail);
@@ -3294,6 +3298,20 @@ export const ui = browser<void, UiAction, Snap>({
       }
 
       const railTop = railBox?.getBoundingClientRect().top ?? 0;
+
+      // How many columns the panel's items take: their distinct left edges
+      const railColumns = railStacks.size;
+
+      // The height the panel shows without scrolling: its scroller less its
+      // padding
+      const railScroll = rail === null ? null : deepQuery(".rail-scroll", rail);
+
+      const railRoom =
+        railScroll === null
+          ? 0
+          : railScroll.clientHeight -
+            Number.parseFloat(getComputedStyle(railScroll).paddingBlockStart) -
+            Number.parseFloat(getComputedStyle(railScroll).paddingBlockEnd);
 
       const railStackGaps = [...railStacks.values()].flatMap((stack) =>
         stack
@@ -3505,6 +3523,8 @@ export const ui = browser<void, UiAction, Snap>({
         railStackGaps,
         railSectionHeights: railItems.map((box) => Math.round(box.height)),
         railGap,
+        railRoom,
+        railHeight: railBox?.getBoundingClientRect().height ?? 0,
         sessionActionsInline,
         moreItems,
         headerControls,
@@ -3802,6 +3822,7 @@ const initialRef = (unpaired: boolean, showPrompt: boolean): Ref => ({
   quickSent: [],
   sendMenuAsked: false,
   huge: false,
+  tall: false,
   detailsOpened: false,
   captureSubmits: 0,
   captureRequests: 0,
@@ -4297,7 +4318,8 @@ const act = (w: DashboardWorld, action: Action) => {
         ...w.state,
         narrow: uiAction.to === "narrow" || uiAction.to === "phone",
         phone: uiAction.to === "phone",
-        huge: uiAction.to === "huge",
+        huge: uiAction.to === "huge" || uiAction.to === "tall",
+        tall: uiAction.to === "tall",
         resized: true,
         railDrawer:
           (uiAction.to === "narrow" || uiAction.to === "phone") &&
@@ -4355,6 +4377,7 @@ const act = (w: DashboardWorld, action: Action) => {
         narrow: w.state.narrow,
         phone: w.state.phone,
         huge: w.state.huge,
+        tall: w.state.tall,
         issuesOwner: w.state.issuesOwner,
         sessionsHidden: w.state.sessionsHidden,
         railHidden: w.state.railHidden,
@@ -4366,6 +4389,7 @@ const act = (w: DashboardWorld, action: Action) => {
         narrow: w.state.narrow,
         phone: w.state.phone,
         huge: w.state.huge,
+        tall: w.state.tall,
         issuesOwner: w.state.issuesOwner,
         sessionsHidden: w.state.sessionsHidden,
         railHidden: w.state.railHidden,

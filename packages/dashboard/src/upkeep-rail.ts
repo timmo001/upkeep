@@ -7,9 +7,10 @@
  * workers (open coordinator tasks with live running worker counts), and
  * Plannotator Inbox (connected Inboxes with Connect/Unlink controls and the
  * threads that need you, by the Inbox's own Stopped, Holding, Waiting and New
- * sections). The sections sit side by side in a grid while the panel is wide
- * enough for two, packed as masonry so each one sits straight under the one
- * above it in its column, and stack otherwise.
+ * sections). The sections stack in one column while they fit the panel's
+ * height, and only when they don't, and the panel is wide enough for two, go
+ * into two columns, never more, packed as masonry so each one sits straight
+ * under the one above it in its column.
  */
 import { ContextConsumer } from "@lit/context";
 import { GwInput } from "@timmo001/groundwork-ui/gw-input.ts";
@@ -17,7 +18,7 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { Api, Domain } from "@upkeep/api";
 import { Option } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { css, html, LitElement, nothing, unsafeCSS } from "lit";
+import { css, html, LitElement, nothing } from "lit";
 import { ref } from "lit/directives/ref.js";
 import { ActionTracker, saying } from "./ActionTracker.ts";
 import { always, AtomController, registry } from "./AtomController.ts";
@@ -100,12 +101,15 @@ import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
 
-/** The narrowest a section gets before the panel wraps it under the others. */
+/** The narrowest a section gets in a column of two. */
 const railSectionMinRem = 16;
 
 /**
- * The panel width, in rem, from which two sections sit side by side: two
- * section minimums and the column gap between them (`--gw-space-6`).
+ * The panel width, in rem, from which its sections can go in two columns
+ * when they don't fit its height in one: two section minimums and the column
+ * gap between them (`--gw-space-6`). Below it they always stack; at any width
+ * from it they stack while they fit the height. It's the rail's default
+ * width for a panel that can be resized: one column, with room for two.
  */
 export const railGridMinRem = 2 * railSectionMinRem + 1.5;
 
@@ -115,6 +119,13 @@ export const railGridMinRem = 2 * railSectionMinRem + 1.5;
  * is, so the panel doesn't jump while tasks and threads update.
  */
 const railRebalanceRem = 8;
+
+/**
+ * How much room, in rem, one column must leave under it before two columns
+ * fold back into one. It goes to two as soon as one overflows, so content
+ * changing by a line near the panel's height doesn't flip it every update.
+ */
+const railFoldRem = 4;
 
 /** The column with the least in it so far, the leftmost on a tie. */
 const shortestColumn = (heights: ReadonlyArray<number>) =>
@@ -442,31 +453,35 @@ export class UpkeepRail extends LitElement {
         --gw-skeleton-width: 75%;
       }
 
-      /* The panel's own width sets the layout, not the window's, so a narrow
+      /* The panel's own size sets the layout, not the window's, so a narrow
          panel on a wide screen and the drawer both stack */
       :host {
         display: block;
-        container-type: inline-size;
         min-inline-size: 0;
       }
 
-      /* Sections side by side while two or more fit, else one column.
-         Sections keep their own height (align-items: start), so the packing
-         below never changes the sizes it measures */
+      /* One column, the sections in a stack parted by dividers. Sections
+         keep their own height (align-items: start), so the packing below
+         never changes the sizes it measures */
       .sections {
         display: grid;
-        grid-template-columns: repeat(
-          auto-fit,
-          minmax(min(100%, ${unsafeCSS(railSectionMinRem)}rem), 1fr)
-        );
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--gw-space-4) var(--gw-space-6);
         align-items: start;
       }
 
-      /* Masonry from two columns up: one-pixel rows, each section spanning
-         its own height plus the gap (as its bottom margin) in the column
-         #pack gives it, so it sits straight under the one above */
+      /* The session, slotted last, parted like the others */
+      .sections:not(.masonry) > slot::slotted(*) {
+        padding-block-start: var(--gw-space-4);
+        border-block-start: 1px solid var(--gw-color-border-quiet);
+      }
+
+      /* Two columns, set by #pack when one overflows the panel's height:
+         one-pixel rows, each section spanning its own height plus the gap
+         (as its bottom margin) in the column #pack gives it, so it sits
+         straight under the one above, with no dividers */
       .sections.masonry {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         grid-auto-rows: 1px;
         grid-auto-flow: row dense;
         row-gap: 0;
@@ -477,12 +492,8 @@ export class UpkeepRail extends LitElement {
         margin-block-end: var(--gw-space-4);
       }
 
-      /* Dividers only part the sections while they stack: 2 × the section
-         minimum plus the column gap (--gw-space-6) */
-      @container (min-width: ${unsafeCSS(railGridMinRem)}rem) {
-        .sections > gw-divider {
-          display: none;
-        }
+      .sections.masonry > gw-divider {
+        display: none;
       }
 
       .block {
@@ -1407,15 +1418,14 @@ export class UpkeepRail extends LitElement {
 
   #grid: HTMLElement | undefined;
 
-  /** The column each section was given, kept while the column count holds. */
+  /** The column each section was given in two columns; empty in one. */
   #columnOf = new Map<Element, number>();
 
-  #columnCount = 0;
-
   /**
-   * Watches the grid's width (its column count) and each section's height.
-   * #pack only sets where sections go, never their size, so what it writes
-   * can't make this fire again with anything new.
+   * Watches the grid's width and height, each section's height and the
+   * height of the box the panel scrolls in, which together set its column
+   * count. #pack only sets where sections go, never their size, so what it
+   * writes can't make this fire again with anything new.
    */
   readonly #packer = new ResizeObserver(() => this.#pack());
 
@@ -1465,6 +1475,8 @@ export class UpkeepRail extends LitElement {
 
     const targets = new Set<Element>([grid, ...this.#items()]);
 
+    if (this.parentElement !== null) targets.add(this.parentElement);
+
     for (const target of this.#watched) {
       if (!targets.has(target)) {
         this.#packer.unobserve(target);
@@ -1483,43 +1495,74 @@ export class UpkeepRail extends LitElement {
   }
 
   /**
-   * Masonry from two columns up: each section goes in a column and spans
-   * one-pixel rows for its height and the gap under it, so it sits straight
-   * under the one above. New sections and a new column count take the
-   * shortest column in reading order, which keeps the first sections across
-   * the top; otherwise each keeps its column unless moving them would make
-   * the tallest column clearly shorter. One column is the plain grid.
+   * One column while the sections fit the panel's height, else two when it's
+   * wide enough for them (railGridMinRem), never more. One goes to two as
+   * soon as it overflows; two fold back only once one would leave
+   * railFoldRem free under it, so a line coming and going near the panel's
+   * height doesn't flip it. Two columns are masonry: each section goes in a
+   * column and spans one-pixel rows for its height and the gap under it, so
+   * it sits straight under the one above. New sections and a new column
+   * count take the shortest column in reading order, which keeps the first
+   * sections across the top; otherwise each keeps its column unless moving
+   * them would make the tallest column clearly shorter.
    */
   #pack() {
     const grid = this.#grid;
 
     if (grid === undefined) return;
 
-    const items = this.#items();
-
-    // The tracks the grid's auto-fit makes, from its width: its computed
-    // tracks would count the implicit columns a section's old placement
-    // made, and keep the panel in columns after it narrows
-    const style = getComputedStyle(grid);
-
-    const rem = Number.parseFloat(
-      getComputedStyle(document.documentElement).fontSize,
-    );
-
-    const gap = Number.parseFloat(style.columnGap) || 0;
     const width = grid.clientWidth;
 
     // Hidden (a closed drawer): nothing to lay out until it shows
     if (width === 0) return;
 
-    const columns = Math.max(
-      1,
-      Math.floor(
-        (width + gap) / (Math.min(width, railSectionMinRem * rem) + gap),
-      ),
+    const items = this.#items();
+
+    const rem = Number.parseFloat(
+      getComputedStyle(document.documentElement).fontSize,
     );
 
-    if (columns < 2) {
+    // The height the panel shows without scrolling: the box it scrolls in,
+    // less that box's padding
+    const box = this.parentElement;
+    const boxStyle = box === null ? null : getComputedStyle(box);
+
+    const room =
+      box === null || boxStyle === null
+        ? Number.POSITIVE_INFINITY
+        : box.clientHeight -
+          (Number.parseFloat(boxStyle.paddingBlockStart) || 0) -
+          (Number.parseFloat(boxStyle.paddingBlockEnd) || 0);
+
+    // Each section's height and the gap under it, as two columns lay them out
+    const measure = () =>
+      items.map((item) => ({
+        item,
+        height: item.getBoundingClientRect().height,
+        gap: Number.parseFloat(getComputedStyle(item).marginBlockEnd) || 0,
+      }));
+
+    const twoSizes = grid.classList.contains("masonry") ? measure() : null;
+
+    // How tall one column is, or would be from two: each section's height
+    // there (no shorter than in one, being narrower), with a gap, a divider
+    // and a gap between each two
+    const oneColumn =
+      twoSizes === null
+        ? grid.getBoundingClientRect().height
+        : twoSizes.reduce(
+            (sum, size, index) =>
+              sum + size.height + (index === 0 ? 0 : 2 * size.gap + 1),
+            0,
+          );
+
+    const two =
+      width >= railGridMinRem * rem &&
+      (twoSizes === null
+        ? oneColumn > room + 0.5
+        : oneColumn > room - railFoldRem * rem);
+
+    if (!two) {
       grid.classList.remove("masonry");
 
       for (const item of items) {
@@ -1528,33 +1571,24 @@ export class UpkeepRail extends LitElement {
       }
 
       this.#columnOf.clear();
-      this.#columnCount = columns;
 
       return;
     }
 
     grid.classList.add("masonry");
 
-    const sizes = items.map(
-      (item) =>
-        [
-          item,
-          Math.ceil(
-            item.getBoundingClientRect().height +
-              Number.parseFloat(getComputedStyle(item).marginBlockEnd),
-          ),
-        ] as const,
+    const sizes = (twoSizes ?? measure()).map(
+      ({ item, height, gap }) => [item, Math.ceil(height + gap)] as const,
     );
 
     const place = (keep: boolean) => {
-      const heights = Array.from({ length: columns }, () => 0);
+      const heights = [0, 0];
       const columnOf = new Map<Element, number>();
 
       for (const [item, height] of sizes) {
-        const kept = keep ? this.#columnOf.get(item) : undefined;
-
         const column =
-          kept !== undefined && kept < columns ? kept : shortestColumn(heights);
+          (keep ? this.#columnOf.get(item) : undefined) ??
+          shortestColumn(heights);
 
         columnOf.set(item, column);
         heights[column] = (heights[column] ?? 0) + height;
@@ -1566,14 +1600,11 @@ export class UpkeepRail extends LitElement {
     const fresh = place(false);
     const kept = place(true);
 
+    // Kept places are only there while it was already in two columns
     const chosen =
-      columns === this.#columnCount &&
-      kept.tallest - fresh.tallest < railRebalanceRem * rem
-        ? kept
-        : fresh;
+      kept.tallest - fresh.tallest < railRebalanceRem * rem ? kept : fresh;
 
     this.#columnOf = chosen.columnOf;
-    this.#columnCount = columns;
 
     for (const [item, height] of sizes) {
       const column = `${(chosen.columnOf.get(item) ?? 0) + 1}`;
