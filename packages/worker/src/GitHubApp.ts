@@ -25,6 +25,7 @@ import { Catalogue, Client, type Domain } from "@upkeep/api";
 import {
   Clock,
   Context,
+  Duration,
   Effect,
   FileSystem,
   Layer,
@@ -195,6 +196,20 @@ export const gitHubWith = Effect.fnUntraced(function* (
 });
 
 /**
+ * A token read once and reused for `ttl`. A failed read isn't kept, so the
+ * next request reads again, rather than every request failing for the whole
+ * `ttl` after `gh` failed once, as when a broken tool is fixed meanwhile.
+ */
+export const cachedToken = Effect.fnUntraced(function* <E>(
+  read: Effect.Effect<string, E>,
+  ttl: Duration.Input,
+) {
+  const [cached, invalidate] = yield* Effect.cachedInvalidateWithTTL(read, ttl);
+
+  return cached.pipe(Effect.tapError(() => invalidate));
+});
+
+/**
  * GitHub as the machine's login: the token of the account `gh` is signed in
  * to, read when first needed and again every few minutes.
  */
@@ -203,7 +218,7 @@ export const machineLayer = Layer.effect(
   Effect.gen(function* () {
     const gh = yield* Gh;
 
-    const token = yield* Effect.cachedWithTTL(
+    const token = yield* cachedToken(
       Auth.Token.fromGhCli().pipe(
         Effect.provideService(Gh, gh),
         Effect.map(Redacted.value),
@@ -269,7 +284,7 @@ export const make = Effect.gen(function* () {
   const machine = yield* GitHub;
   const machineCli = yield* Gh;
 
-  const machineToken = yield* Effect.cachedWithTTL(
+  const machineToken = yield* cachedToken(
     Auth.Token.fromGhCli().pipe(
       Effect.provideService(Gh, machineCli),
       Effect.map(Redacted.value),
