@@ -2045,10 +2045,9 @@ const WorkHandlers = HttpApiBuilder.group(
 
         yield* Effect.gen(function* () {
           yield* store.claimed(params.id, worker.name);
-          yield* store.settleWikiEntries(params.id, payload);
 
           // A run files a batch at a time, so the rest get a run of their own
-          if ((yield* store.wikiEntriesWaiting()) > 0)
+          if (yield* store.settleWikiEntries(params.id, payload))
             yield* store.queueRun({
               job: Catalogue.wiki.id,
               trigger: "manual",

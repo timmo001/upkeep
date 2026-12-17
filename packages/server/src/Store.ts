@@ -3131,7 +3131,11 @@ export class Store extends Context.Service<
     wikiEntriesWaiting(): Effect.Effect<number, StoreError>;
     /**
      * Settle the run's entries as filed in a commit, failed and why, or
-     * queued again for the next run.
+     * queued again for the next run. Returns whether another run should
+     * follow now, for entries still waiting: only after a run got through its
+     * batch. Entries a run put back, as git, GitHub or a token failed around
+     * the agent, wait for the scheduled run, so a failure that lasts doesn't
+     * have runs fail one after another.
      */
     settleWikiEntries(
       run: string,
@@ -3141,7 +3145,7 @@ export class Store extends Context.Service<
         readonly commit: string | null;
         readonly note: string | null;
       },
-    ): Effect.Effect<void, StoreError>;
+    ): Effect.Effect<boolean, StoreError>;
     /** Replace the wiki's pages, and their search index, with these. */
     putWikiPages(
       pages: ReadonlyArray<Omit<Domain.WikiPage, "at">>,
@@ -6520,20 +6524,21 @@ export class Store extends Context.Service<
         readonly note: string | null;
       },
     ) {
-      if (settled.ids.length === 0) return;
-
       // Queued again, it waits as it did before any run claimed it
       const queued = settled.state === "queued";
 
-      yield* sql`
-        UPDATE wiki_entries SET
-          state = ${settled.state},
-          filing_run = ${queued ? null : run},
-          commit_sha = ${queued ? null : settled.commit},
-          note = ${queued ? null : settled.note}
-        WHERE filing_run = ${run} AND state = 'filing'
-          AND ${sql.in("id", settled.ids)}
-      `;
+      if (settled.ids.length > 0)
+        yield* sql`
+          UPDATE wiki_entries SET
+            state = ${settled.state},
+            filing_run = ${queued ? null : run},
+            commit_sha = ${queued ? null : settled.commit},
+            note = ${queued ? null : settled.note}
+          WHERE filing_run = ${run} AND state = 'filing'
+            AND ${sql.in("id", settled.ids)}
+        `;
+
+      return !queued && (yield* wikiEntriesWaiting()) > 0;
     }, Effect.mapError(storeError));
 
     const putWikiPages = Effect.fn("Store.putWikiPages")(function* (

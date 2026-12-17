@@ -2007,6 +2007,75 @@ test("a wiki entry queued again by a failed run is filed by the next", () =>
     }),
   ));
 
+/** How each run in a row ends: filing its batch, the agent failing it, or a failure around the agent putting it back. */
+const wikiOutcomes = gen.array(gen.constantFrom("filed", "failed", "queued"), {
+  minLength: 1,
+  maxLength: 8,
+});
+
+propTest(
+  "a wiki run that puts its entries back never starts another, so a lasting failure can't loop",
+  // Each case builds a store, so fewer of them, with room on a busy machine
+  { maxRuns: 25, timeout: 30_000 },
+  property(gen.int({ min: 1, max: 12 }), wikiOutcomes, (count, outcomes, cx) =>
+    run(
+      Effect.gen(function* () {
+        const store = yield* Store;
+
+        for (let index = 0; index < count; index += 1)
+          yield* store.addWikiEntry({ about: `Entry ${index}`, text: "x" });
+
+        // As the server does: a run when the entries were sent, then one
+        // more each time the store says one should follow
+        let runs = 0;
+        let follows = true;
+
+        while (follows) {
+          // A row of runs ends within the entries and outcomes there are,
+          // or it's looping
+          expect(runs).toBeLessThanOrEqual(count + outcomes.length);
+
+          const state = outcomes[runs % outcomes.length] ?? "queued";
+
+          yield* store.queueRun({
+            job: "wiki",
+            trigger: "manual",
+            release: null,
+            command: null,
+          });
+
+          const id = Option.getOrThrow(
+            yield* store.claim(["wiki"], "desktop"),
+          ).id;
+
+          const entries = yield* store.claimWikiEntries(id);
+
+          follows = yield* store.settleWikiEntries(id, {
+            ids: entries.map((entry) => entry.id),
+            state,
+            commit: state === "filed" ? "abc1234" : null,
+            note: state === "filed" ? null : "Couldn't get a GitHub token",
+          });
+
+          yield* store.finish(
+            id,
+            "desktop",
+            state === "filed" ? "succeeded" : "failed",
+            null,
+          );
+
+          runs += 1;
+
+          if (state === "queued") {
+            cx.collect("put back");
+            expect(follows).toBe(false);
+          } else expect(follows).toBe((yield* store.wikiEntriesWaiting()) > 0);
+        }
+      }),
+    ),
+  ),
+);
+
 test("a source is pending on first sight and when it moves, until reviewed", () =>
   run(
     Effect.gen(function* () {
