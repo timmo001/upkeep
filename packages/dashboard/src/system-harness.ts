@@ -113,7 +113,58 @@ export type UiAction =
   | { kind: "closeSheet" }
   | { kind: "hoverTask"; task: SummaryTask; by: "pointer" | "focus" }
   | { kind: "passOverTask" }
-  | { kind: "leaveTask" };
+  | { kind: "leaveTask" }
+  | { kind: "resizePanel"; panel: DockedPanel; how: PanelResize };
+
+/** A docked panel with a resize handle on its edge. */
+export type DockedPanel = "sessions" | "rail";
+
+/**
+ * How a resize action moves a docked panel's handle: dragged wider or
+ * narrower by 96px, dragged 800px wider (past its most), one arrow key step
+ * wider or narrower, or reset with a double click.
+ */
+export type PanelResize =
+  "drag-wider" | "drag-narrower" | "drag-far" | "wider" | "narrower" | "reset";
+
+/** How far each resize moves a handle, wider positive, in pixels. */
+const panelSteps: Record<Exclude<PanelResize, "reset">, number> = {
+  "drag-wider": 96,
+  "drag-narrower": -96,
+  "drag-far": 800,
+  wider: 16,
+  narrower: -16,
+};
+
+/** The width a resize action leaves a panel at, from where its handle was. */
+export const panelResized = (
+  how: PanelResize,
+  before: {
+    readonly value: number;
+    readonly min: number;
+    readonly max: number;
+  },
+  fallback: number,
+) =>
+  how === "reset"
+    ? fallback
+    : Math.min(
+        before.max,
+        Math.max(before.min, before.value + panelSteps[how]),
+      );
+
+/**
+ * The width the side panel's sections need for two columns (railGridMinRem,
+ * 33.5rem). Its default is this plus what sits around them (the snapshot's
+ * railInset), rounded up.
+ */
+export const railDefaultWidth = 536;
+
+/** The Sessions & subagents panel's default width docked (22rem). */
+export const sessionsDefaultWidth = 352;
+
+/** The width the chat keeps beside docked panels (46rem). */
+export const chatReadableWidth = 736;
 
 /** The rail's two task cards: one whose summary is cut off, one that fits. */
 export type SummaryTask = "long" | "short";
@@ -385,8 +436,39 @@ const SnapSchema = Schema.Struct({
   issuesRepos: Schema.Array(Schema.String),
   issuesRepoOptions: Schema.Array(Schema.String),
   railWidth: Schema.Number,
+  /**
+   * How much wider the side panel is than its sections: its border, its
+   * scroller's padding and the room it keeps for a scrollbar.
+   */
+  railInset: Schema.Number,
   /** How many columns the side panel's sections and session take. */
   railColumns: Schema.Number,
+  /**
+   * Each docked panel's resize handle: its width and range, where Reset puts
+   * it, how wide the panel is drawn and the width the browser keeps for it.
+   */
+  panelHandles: Schema.Array(
+    Schema.Struct({
+      panel: Schema.String,
+      value: Schema.Number,
+      min: Schema.Number,
+      max: Schema.Number,
+      fallback: Schema.Number,
+      shown: Schema.Number,
+      stored: Schema.NullOr(Schema.String),
+    }),
+  ),
+  /** Where the handle the last resize action moved was before it. */
+  panelBefore: Schema.NullOr(
+    Schema.Struct({
+      panel: Schema.String,
+      value: Schema.Number,
+      min: Schema.Number,
+      max: Schema.Number,
+    }),
+  ),
+  /** How wide the chat is drawn. */
+  chatWidth: Schema.Number,
   /**
    * The space above each of the side panel's sections in its column: from
    * the panel's top for the first, from the bottom of the one above after.
@@ -641,6 +723,13 @@ export interface Ref {
   readonly rowMenu: string | null;
   /** The panel's ⋮ menu is open. */
   readonly panelMoreOpen: boolean;
+  /** The resize action just taken on a docked panel's handle, if the last action was one. */
+  readonly panelResize: {
+    readonly panel: DockedPanel;
+    readonly how: PanelResize;
+  } | null;
+  /** Each docked panel's handle was moved since it was last reset, as the browser keeps it. */
+  readonly panelSet: Readonly<Record<DockedPanel, boolean>>;
   /** The sessions Archive was asked for, from a row's menu or Select, and what was sent. */
   readonly askedArchive: ReadonlyArray<ArchiveAsk> | null;
   readonly sentArchive: ReadonlyArray<ArchiveAsk> | null;
@@ -2931,6 +3020,68 @@ export const ui = browser<void, UiAction, Snap>({
         await page.reload();
 
         return;
+
+      case "resizePanel": {
+        const handle = page.locator(
+          `gw-resize-handle.panel-handle[data-panel="${action.panel}"]`,
+        );
+
+        // Where it starts, for the check to work out where it should land.
+        // Its glide would run on the virtual clock, which stands still during
+        // an action, so a motion this short makes it land at once instead
+        await handle.evaluate((element) => {
+          const data = document.documentElement.dataset;
+
+          if (element instanceof HTMLElement)
+            element.style.setProperty("--gw-motion-fast", "1ms");
+
+          data["tearPanelBefore"] = element.getAttribute("data-panel") ?? "";
+          data["tearPanelBeforeValue"] = String(
+            "value" in element ? element.value : "",
+          );
+          data["tearPanelBeforeMin"] = String(
+            "min" in element ? element.min : "",
+          );
+          data["tearPanelBeforeMax"] = String(
+            "max" in element ? element.max : "",
+          );
+        });
+
+        const how = action.how;
+
+        if (how === "reset") {
+          await handle.locator('[part~="handle"]').dispatchEvent("dblclick");
+
+          return;
+        }
+
+        // The side panel sits on the end side, so it widens toward the start
+        const toward = action.panel === "rail" ? -1 : 1;
+
+        if (how === "wider" || how === "narrower") {
+          await handle.focus();
+          await page.keyboard.press(
+            (how === "wider") === toward > 0 ? "ArrowRight" : "ArrowLeft",
+          );
+
+          return;
+        }
+
+        const box = await handle.boundingBox();
+
+        if (box === null) return;
+
+        const x = box.x + box.width / 2;
+        const y = box.y + box.height / 2;
+
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + toward * panelSteps[how], y, { steps: 8 });
+        await page.mouse.up();
+        await page.mouse.move(0, 0);
+
+        return;
+      }
     }
   },
   observe: (page) =>
@@ -3774,7 +3925,51 @@ export const ui = browser<void, UiAction, Snap>({
           (value) => value !== "",
         ),
         railWidth: rail?.getBoundingClientRect().width ?? 0,
+        railInset: ((body) =>
+          rail === null || body === null
+            ? 0
+            : rail.getBoundingClientRect().width -
+              body.getBoundingClientRect().width)(
+          rail === null ? null : deepQuery("upkeep-rail", rail),
+        ),
         railColumns,
+        panelHandles: deepQueryAll(
+          document,
+          "gw-resize-handle.panel-handle",
+        ).map((handle) => {
+          const panel = handle.getAttribute("data-panel") ?? "";
+
+          const column =
+            panel === "rail" ? rail : deepQuery("aside.sessions-column");
+
+          return {
+            panel,
+            value: "value" in handle ? Number(handle.value) : Number.NaN,
+            min: "min" in handle ? Number(handle.min) : Number.NaN,
+            max: "max" in handle ? Number(handle.max) : Number.NaN,
+            fallback:
+              "defaultValue" in handle
+                ? Number(handle.defaultValue)
+                : Number.NaN,
+            shown: column?.getBoundingClientRect().width ?? 0,
+            stored: localStorage.getItem(
+              panel === "rail"
+                ? "upkeep.chat.railWidth"
+                : "upkeep.chat.sessionsWidth",
+            ),
+          };
+        }),
+        panelBefore: ((data) =>
+          data["tearPanelBefore"] === undefined
+            ? null
+            : {
+                panel: data["tearPanelBefore"],
+                value: Number(data["tearPanelBeforeValue"]),
+                min: Number(data["tearPanelBeforeMin"]),
+                max: Number(data["tearPanelBeforeMax"]),
+              })(document.documentElement.dataset),
+        chatWidth:
+          deepQuery("section.conversation")?.getBoundingClientRect().width ?? 0,
         railStackGaps,
         railSectionHeights: railItems.map((box) => Math.round(box.height)),
         railGap,
@@ -4122,6 +4317,8 @@ const initialRef = (unpaired: boolean, showPrompt: boolean): Ref => ({
   sessionsRepo: "",
   rowMenu: null,
   panelMoreOpen: false,
+  panelResize: null,
+  panelSet: { sessions: false, rail: false },
   askedArchive: null,
   sentArchive: null,
   selecting: false,
@@ -4415,7 +4612,21 @@ const act = (w: DashboardWorld, action: Action) => {
           : uiAction.kind === "leaveTask" || uiAction.kind === "passOverTask"
             ? "none"
             : null,
+      panelResize:
+        uiAction.kind === "resizePanel"
+          ? { panel: uiAction.panel, how: uiAction.how }
+          : null,
     };
+
+    // A moved handle's width is kept on the device until Reset forgets it
+    if (uiAction.kind === "resizePanel")
+      w.state = {
+        ...w.state,
+        panelSet: {
+          ...w.state.panelSet,
+          [uiAction.panel]: uiAction.how !== "reset",
+        },
+      };
 
     if (uiAction.kind === "openTask") {
       w.state = {
@@ -4687,6 +4898,7 @@ const act = (w: DashboardWorld, action: Action) => {
         sessionsHidden: w.state.sessionsHidden,
         railHidden: w.state.railHidden,
         sessionFolds: w.state.sessionFolds,
+        panelSet: w.state.panelSet,
       };
     } else if (uiAction.kind === "reloadWithAttachment") {
       w.state = {
@@ -4699,6 +4911,7 @@ const act = (w: DashboardWorld, action: Action) => {
         sessionsHidden: w.state.sessionsHidden,
         railHidden: w.state.railHidden,
         sessionFolds: w.state.sessionFolds,
+        panelSet: w.state.panelSet,
         reloadPhase: 1,
       };
     } else if (uiAction.kind === "sendRestored") {

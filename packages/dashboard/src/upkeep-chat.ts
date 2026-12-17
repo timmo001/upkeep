@@ -23,6 +23,7 @@ import {
   type OptionItem,
 } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
+import { GwResizeHandle } from "@timmo001/groundwork-ui/gw-resize-handle.ts";
 import {
   GwSegmented,
   type Segment,
@@ -210,6 +211,7 @@ import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-menu-button.ts";
 import "@timmo001/groundwork-ui/define/gw-option-list.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
+import "@timmo001/groundwork-ui/define/gw-resize-handle.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-sheet.ts";
@@ -395,8 +397,11 @@ const branchValues = (
   return values;
 };
 
-/** The Sessions & subagents panel's width, docked or over the chat. */
+/** The Sessions & subagents panel's width over the chat, and docked until its handle sets another. */
 const sessionsPanelRem = 22;
+
+/** The narrowest its handle takes docked Sessions & subagents. */
+const sessionsMinRem = 16;
 
 /** The width the chat keeps for reading beside a docked panel: its column's. */
 const chatReadableRem = 46;
@@ -413,6 +418,53 @@ const railRoomRem = 36;
  * two columns plus its padding (`--gw-space-4` each side).
  */
 const railGridRem = railGridMinRem + 2;
+
+/**
+ * The widths, in pixels, the docked panels' handles were set to on this
+ * device; none while a panel is at its default.
+ */
+const panelWidthKey = (panel: DockedPanel) =>
+  panel === "rail" ? "upkeep.chat.railWidth" : "upkeep.chat.sessionsWidth";
+
+const storedWidth = (key: string) => {
+  const width = Number(localStorage.getItem(key));
+
+  return Number.isFinite(width) && width > 0 ? width : null;
+};
+
+/** The docked panel handle an event came from, and which panel it sizes. */
+const panelHandle = (
+  event: Event,
+): { readonly handle: GwResizeHandle; readonly panel: DockedPanel } | null => {
+  const handle = event.currentTarget;
+
+  if (!(handle instanceof GwResizeHandle)) return null;
+
+  return {
+    handle,
+    panel: handle.dataset["panel"] === "rail" ? "rail" : "sessions",
+  };
+};
+
+/** The root font size in pixels, for widths given in rem. */
+const rootRem = () => {
+  const parsed = Number.parseFloat(
+    getComputedStyle(document.documentElement).fontSize,
+  );
+
+  return Number.isFinite(parsed) ? parsed : 16;
+};
+
+/** A docked panel's width, the range its handle allows and where Reset puts it. */
+interface PanelFit {
+  readonly width: number;
+  readonly min: number;
+  readonly max: number;
+  readonly fallback: number;
+}
+
+/** Which docked panel a handle sizes. */
+type DockedPanel = "sessions" | "rail";
 
 /** A user message shown in the chat until the transcript has it. */
 interface PendingMessage {
@@ -614,6 +666,7 @@ export class UpkeepChat extends LitElement {
       }
 
       .shell {
+        position: relative;
         display: grid;
         grid-template-columns: minmax(0, 1fr);
         block-size: 100%;
@@ -647,11 +700,45 @@ export class UpkeepChat extends LitElement {
       }
 
       /* Sessions & subagents, docked beside the chat while the window has
-         room for it at its reading width */
+         room for it at its reading width, as wide as its handle sets */
       .shell.sessions-docked {
         grid-template-columns:
-          ${unsafeCSS(sessionsPanelRem)}rem
+          var(--sessions-width, ${unsafeCSS(sessionsPanelRem)}rem)
           minmax(0, 1fr);
+      }
+
+      /* Each docked panel's handle sits on its border with the chat */
+      .panel-handle {
+        position: absolute;
+        inset-block: 0;
+        z-index: 2;
+      }
+
+      .panel-handle.sessions {
+        inset-inline-start: calc(
+          var(--sessions-width, ${unsafeCSS(sessionsPanelRem)}rem) - var(
+              --gw-resize-handle-size,
+              1.5rem
+            ) /
+            2
+        );
+      }
+
+      .panel-handle.rail {
+        inset-inline-end: calc(
+          var(--rail-width, ${unsafeCSS(railGridRem)}rem) - var(
+              --gw-resize-handle-size,
+              1.5rem
+            ) /
+            2
+        );
+      }
+
+      /* While a handle is dragged, the resize cursor holds over the whole
+         page and nothing it passes over gets selected */
+      .shell:has(.panel-handle[dragging]) {
+        cursor: col-resize;
+        user-select: none;
       }
 
       .sessions-column {
@@ -717,18 +804,21 @@ export class UpkeepChat extends LitElement {
         padding: 0;
       }
 
-      /* Desktop wide: chat + collapsible right rail. The chat grows to its
-         reading width (the 46rem column, with room in its header for the
-         session actions), and the rail takes every bit of width past that */
+      /* Desktop wide: chat + collapsible right rail. Each docked panel is as
+         wide as its handle sets, the rail by default one column of sections
+         with room for two, and the chat takes what they leave */
       @media (min-width: 68rem) {
         .shell.rail-open {
-          grid-template-columns: minmax(0, 58rem) minmax(21rem, 1fr);
+          grid-template-columns:
+            minmax(0, 1fr)
+            var(--rail-width, ${unsafeCSS(railGridRem)}rem);
         }
 
         .shell.rail-open.sessions-docked {
           grid-template-columns:
-            ${unsafeCSS(sessionsPanelRem)}rem minmax(0, 58rem)
-            minmax(${unsafeCSS(railMinRem)}rem, 1fr);
+            var(--sessions-width, ${unsafeCSS(sessionsPanelRem)}rem)
+            minmax(0, 1fr)
+            var(--rail-width, ${unsafeCSS(railGridRem)}rem);
         }
 
         .shell.rail-open .rail-column {
@@ -753,6 +843,9 @@ export class UpkeepChat extends LitElement {
           flex: 1 1 auto;
           min-block-size: 0;
           overflow-y: auto;
+          /* Its scrollbar keeps its room whether or not it shows, so one
+             column overflowing doesn't narrow the sections out of two */
+          scrollbar-gutter: stable;
           overscroll-behavior: contain;
           padding: var(--gw-space-4);
         }
@@ -1922,12 +2015,7 @@ export class UpkeepChat extends LitElement {
 
   readonly #railSize = new ResizeObserver((entries) => {
     const box = entries.at(-1)?.contentRect;
-
-    const parsed = Number.parseFloat(
-      getComputedStyle(document.documentElement).fontSize,
-    );
-
-    const rem = Number.isFinite(parsed) ? parsed : 16;
+    const rem = rootRem();
     const room = (box?.height ?? 0) >= railRoomRem * rem;
     const grid = (box?.width ?? 0) >= railGridRem * rem;
 
@@ -1947,6 +2035,197 @@ export class UpkeepChat extends LitElement {
     this.#railColumn = element;
 
     if (element !== undefined) this.#railSize.observe(element);
+  };
+
+  /** The widths the docked panels' handles were set to; none while at their defaults. */
+  readonly #panelWidths = new Map<DockedPanel, number | null>([
+    ["sessions", storedWidth(panelWidthKey("sessions"))],
+    ["rail", storedWidth(panelWidthKey("rail"))],
+  ]);
+
+  /** A panel whose handle is gliding back to its default after Reset. */
+  readonly #resetting = new Set<DockedPanel>();
+
+  readonly #panelHandles = new Map<DockedPanel, GwResizeHandle>();
+
+  readonly #bindSessionsHandle = (element: Element | undefined) =>
+    this.#bindPanelHandle("sessions", element);
+
+  readonly #bindRailHandle = (element: Element | undefined) =>
+    this.#bindPanelHandle("rail", element);
+
+  #bindPanelHandle(panel: DockedPanel, element: Element | undefined) {
+    if (element instanceof GwResizeHandle)
+      this.#panelHandles.set(panel, element);
+    else this.#panelHandles.delete(panel);
+  }
+
+  /** The host's width, so the panels' widths follow the window without a render. */
+  #hostWidth = 0;
+
+  readonly #hostSize = new ResizeObserver((entries) => {
+    this.#hostWidth = entries.at(-1)?.contentRect.width ?? 0;
+    this.#fitPanels();
+  });
+
+  /** What #fitPanels last worked from, so it only works them out again on a change. */
+  #fitKey = "";
+
+  /**
+   * Works out each docked panel's width: the one its handle set, or its
+   * default, the side panel one column of sections with room for two. The
+   * chat keeps its reading width, the side panel giving way first, then
+   * Sessions & subagents, never below their least. Writes the widths the
+   * grid takes and each handle's range straight to them, without a render.
+   */
+  #fitPanels() {
+    const sessionsOn = this.#sessionsDocked;
+    const railOn = this.#isWide && !this.#railCollapsed;
+    const setSessions = this.#panelWidths.get("sessions") ?? null;
+    const setRail = this.#panelWidths.get("rail") ?? null;
+
+    const key = [
+      this.#hostWidth,
+      sessionsOn,
+      railOn,
+      setSessions,
+      setRail,
+      this.#panelHandles.has("sessions"),
+      this.#panelHandles.has("rail"),
+    ].join(" ");
+
+    if (key === this.#fitKey || this.#hostWidth === 0) return;
+
+    this.#fitKey = key;
+
+    const rem = rootRem();
+
+    // The rail's sections go into two columns from railGridMinRem, so its
+    // default leaves that inside whatever sits around them: its border, its
+    // scroller's padding and the room kept for a scrollbar, which varies by
+    // platform. Measured once it's drawn, guessed from its padding before
+    const column = this.#railColumn;
+    const body = railOn ? column?.querySelector("upkeep-rail") : null;
+
+    const border =
+      Number.parseFloat(
+        getComputedStyle(this).getPropertyValue("--gw-border-width"),
+      ) || 1;
+
+    const inset =
+      column !== undefined && body instanceof HTMLElement
+        ? column.getBoundingClientRect().width -
+          body.getBoundingClientRect().width
+        : (railGridRem - railGridMinRem) * rem + border;
+
+    const room = this.#hostWidth - chatReadableRem * rem;
+    const sessionsMin = sessionsMinRem * rem;
+    const railMin = railMinRem * rem;
+    const sessionsFallback = sessionsPanelRem * rem;
+    const railFallback = Math.ceil(railGridMinRem * rem + inset);
+
+    const clamp = (width: number, min: number, max: number) =>
+      Math.round(Math.min(Math.max(min, max), Math.max(min, width)));
+
+    const sessionsWidth = clamp(
+      setSessions ?? sessionsFallback,
+      sessionsMin,
+      room - (railOn ? railMin : 0),
+    );
+
+    const railMax = Math.max(railMin, room - (sessionsOn ? sessionsWidth : 0));
+    const railWidth = clamp(setRail ?? railFallback, railMin, railMax);
+
+    const sessionsMax = Math.max(sessionsMin, room - (railOn ? railWidth : 0));
+
+    const fits = new Map<DockedPanel, PanelFit>([
+      [
+        "sessions",
+        {
+          width: sessionsWidth,
+          min: sessionsMin,
+          max: sessionsMax,
+          fallback: clamp(sessionsFallback, sessionsMin, sessionsMax),
+        },
+      ],
+      [
+        "rail",
+        {
+          width: railWidth,
+          min: railMin,
+          max: railMax,
+          fallback: clamp(railFallback, railMin, railMax),
+        },
+      ],
+    ]);
+
+    for (const [panel, fit] of fits) {
+      this.style.setProperty(`--${panel}-width`, `${fit.width}px`);
+
+      const handle = this.#panelHandles.get(panel);
+
+      if (handle === undefined) continue;
+
+      handle.min = fit.min;
+      handle.max = fit.max;
+      handle.defaultValue = fit.fallback;
+
+      if (handle.value !== fit.width) handle.value = fit.width;
+    }
+  }
+
+  /** Draws a docked panel at its handle's width, once a frame while it's dragged. */
+  readonly #onPanelInput = (event: Event) => {
+    const from = panelHandle(event);
+
+    if (from === null) return;
+
+    const width = from.handle.value ?? 0;
+
+    // Reset's glide lands on the default, which isn't kept as a set width
+    if (!this.#resetting.has(from.panel))
+      this.#panelWidths.set(from.panel, width);
+
+    this.style.setProperty(`--${from.panel}-width`, `${width}px`);
+  };
+
+  /** Keeps a docked panel's new width on this device, or forgets it once reset. */
+  readonly #onPanelChange = (event: Event) => {
+    const from = panelHandle(event);
+
+    if (from === null) return;
+
+    const key = panelWidthKey(from.panel);
+
+    if (this.#resetting.delete(from.panel)) {
+      this.#panelWidths.set(from.panel, null);
+      localStorage.removeItem(key);
+    } else {
+      const width = from.handle.value ?? 0;
+
+      this.#panelWidths.set(from.panel, width);
+      localStorage.setItem(key, `${width}`);
+    }
+
+    // The other panel's room changed with it
+    this.#fitPanels();
+  };
+
+  /** A drag Esc or a lost pointer put back keeps the width it had. */
+  readonly #onPanelCancel = (event: Event) => {
+    const from = panelHandle(event);
+
+    if (from === null) return;
+
+    this.#panelWidths.set(from.panel, storedWidth(panelWidthKey(from.panel)));
+    this.#fitPanels();
+  };
+
+  /** Reset glides a panel to its default, which then follows the window. */
+  readonly #onPanelReset = (event: Event) => {
+    const from = panelHandle(event);
+
+    if (from !== null) this.#resetting.add(from.panel);
   };
 
   /**
@@ -2313,6 +2592,7 @@ export class UpkeepChat extends LitElement {
     this.#stopFilling = fillWindow(this);
     this.#stopLinks = hostLinkTabs();
     this.#syncLiveSubscription();
+    this.#hostSize.observe(this);
   }
 
   override disconnectedCallback() {
@@ -2343,6 +2623,8 @@ export class UpkeepChat extends LitElement {
     this.#observed = undefined;
     this.#railSize.disconnect();
     this.#railColumn = undefined;
+    this.#hostSize.disconnect();
+    this.#fitKey = "";
     this.#unsubscribeLive?.();
     this.#unsubscribeLive = undefined;
     this.#liveAtom = undefined;
@@ -3316,6 +3598,9 @@ export class UpkeepChat extends LitElement {
   }
 
   override updated() {
+    // A docked panel or its handle may have come or gone
+    this.#fitPanels();
+
     if (this.#pinned) {
       this.#keepPinned();
     } else if (this.#log !== undefined && isAtBottom(this.#log)) {
@@ -5298,16 +5583,26 @@ export class UpkeepChat extends LitElement {
         ${
           sessionsDocked
             ? html`<aside
-                class="sessions-column"
-                id="sessions-panel"
-                aria-labelledby="sessions-heading"
-              >
-                <div class="sessions-heading">
-                  <h2 id="sessions-heading">Sessions & subagents</h2>
-                  ${this.#renderFoldAll()} ${this.#renderPanelMore()}
-                </div>
-                ${this.#renderSessionsPanel()}
-              </aside>`
+                  class="sessions-column"
+                  id="sessions-panel"
+                  aria-labelledby="sessions-heading"
+                >
+                  <div class="sessions-heading">
+                    <h2 id="sessions-heading">Sessions & subagents</h2>
+                    ${this.#renderFoldAll()} ${this.#renderPanelMore()}
+                  </div>
+                  ${this.#renderSessionsPanel()}
+                </aside>
+                <gw-resize-handle
+                  class="panel-handle sessions"
+                  data-panel="sessions"
+                  label="Resize sessions & subagents"
+                  ${ref(this.#bindSessionsHandle)}
+                  @input=${this.#onPanelInput}
+                  @change=${this.#onPanelChange}
+                  @cancel=${this.#onPanelCancel}
+                  @reset=${this.#onPanelReset}
+                ></gw-resize-handle>`
             : nothing
         }
         <section class="conversation" @click=${this.#onConversationClick}>
@@ -5505,6 +5800,21 @@ export class UpkeepChat extends LitElement {
           </div>
         </section>
 
+        ${
+          this.#isWide && !this.#railCollapsed
+            ? html`<gw-resize-handle
+                class="panel-handle rail"
+                data-panel="rail"
+                grow="start"
+                label="Resize side panel"
+                ${ref(this.#bindRailHandle)}
+                @input=${this.#onPanelInput}
+                @change=${this.#onPanelChange}
+                @cancel=${this.#onPanelCancel}
+                @reset=${this.#onPanelReset}
+              ></gw-resize-handle>`
+            : nothing
+        }
         <aside
           class="rail-column"
           aria-label="Upkeep, tasks and Inbox"

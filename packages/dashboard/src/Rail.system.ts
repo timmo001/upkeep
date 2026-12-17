@@ -10,6 +10,12 @@
  *   would overflow it (an 800px window), packed as masonry so no section sits
  *   further below the one above it in its column than the gap, and stacking
  *   them at 1280px.
+ * - A resize handle on each docked panel's edge with the chat: the panel
+ *   drawn as wide as its handle says, a drag moving it as far as the pointer
+ *   went and an arrow key a step, each within its range so the chat keeps
+ *   its reading width, the width kept on the device and a double click
+ *   resetting it to its default, the side panel's one column of sections
+ *   with room for two, which its column rule holds to at any width.
  * - The current session's details docked at the foot of the wide rail and
  *   following the session, with "Session details" out of the session menu,
  *   and back in the menu with no block on a narrow viewport; "All details"
@@ -33,6 +39,7 @@
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
+  chatReadableWidth,
   dashboardTest,
   desktopCheckIn,
   desktopSummary,
@@ -41,10 +48,14 @@ import {
   inboxRefreshChoices,
   inboxSectionsShown,
   isSsePath,
+  panelResized,
+  railDefaultWidth,
   resizeChoices,
+  sessionsDefaultWidth,
   statusRowLabels,
   waitingPrompt,
   type Action,
+  type PanelResize,
 } from "./system-harness.ts";
 
 /** Each session the rail can show, by its title: its Model line and directory. */
@@ -57,6 +68,20 @@ const sessionByTitle = [
     directory: "/home/dev/frontend",
   },
 ];
+
+/** Each docked panel resize the suite takes, with its weight. */
+const panelResizes: ReadonlyArray<readonly [PanelResize, number]> = [
+  ["drag-wider", 2],
+  ["drag-narrower", 2],
+  ["drag-far", 1],
+  ["wider", 1],
+  ["narrower", 1],
+  ["reset", 2],
+];
+
+/** A width kept between a least and a most, as the panels keep theirs. */
+const within = (width: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, width));
 
 export default dashboardTest({
   id: "dashboard-rail",
@@ -132,6 +157,22 @@ export default dashboardTest({
           ? []
           : [choice<Action>({ ui: { kind: "resize", to: "tall" } }, 6)]),
         choice<Action>({ ui: { kind: "toggleSessions" } }, 2),
+        // Each docked panel's handle: dragged, stepped with the keyboard and
+        // reset
+        ...snap.panelHandles.flatMap(({ panel }) =>
+          panelResizes.map(([how, weight]) =>
+            choice<Action>(
+              {
+                ui: {
+                  kind: "resizePanel",
+                  panel: panel === "rail" ? "rail" : "sessions",
+                  how,
+                },
+              },
+              weight,
+            ),
+          ),
+        ),
       );
     }
 
@@ -220,8 +261,8 @@ export default dashboardTest({
     // On a big monitor the side panel grows past its old fixed width. Its
     // sections and session stack in one column while they fit its height,
     // and go into two, never more, only once one column would overflow it,
-    // folding back only once one leaves railFoldRem (4rem) free; a narrower
-    // panel always stacks them
+    // folding back only once one leaves railFoldRem (4rem) free; a panel too
+    // narrow for two, at its least or resized there, always stacks them
     if (snap.composerVisible && snap.railColumns > 0) {
       assert(
         snap.railColumns <= 2,
@@ -229,13 +270,14 @@ export default dashboardTest({
         `the rail has ${snap.railColumns} columns`,
       );
 
-      if (!w.state.huge)
+      if (snap.railWidth < railDefaultWidth + snap.railInset - 0.5)
         expect(snap.railColumns, "narrow-rail-stacks-its-sections").toEqual(1);
       else {
-        expect(
-          snap.railWidth > fixedRailWidth,
-          "wide-window-rail-grows",
-        ).toEqual(true);
+        if (w.state.huge && !w.state.panelSet.rail)
+          expect(
+            snap.railWidth > fixedRailWidth,
+            "wide-window-rail-grows",
+          ).toEqual(true);
 
         if (w.state.tall)
           expect(snap.railColumns, "tall-window-rail-one-column").toEqual(1);
@@ -279,6 +321,74 @@ export default dashboardTest({
         snap.railStackGaps.filter((gap) => gap > snap.railGap + 1),
         "wide-rail-packs-sections-as-masonry",
       ).toEqual([]);
+
+    // Each docked panel is drawn as wide as its handle says, the chat keeping
+    // its reading width beside them. A handle someone moved keeps its width
+    // on the device, within what the window leaves; one never moved or reset
+    // sits at its default: the side panel one column of sections with room
+    // for two, Sessions & subagents its old 22rem, each within its range
+    for (const handle of snap.panelHandles) {
+      assert(
+        Math.abs(handle.shown - handle.value) <= 1,
+        "docked-panel-follows-its-handle",
+        `${handle.panel} is ${handle.shown}px with its handle at ${handle.value}`,
+      );
+      expect(handle.fallback, `${handle.panel}-default-width`).toEqual(
+        within(
+          handle.panel === "rail"
+            ? Math.ceil(railDefaultWidth + snap.railInset)
+            : sessionsDefaultWidth,
+          handle.min,
+          handle.max,
+        ),
+      );
+
+      if (w.state.panelSet[handle.panel === "rail" ? "rail" : "sessions"])
+        assert(
+          handle.stored !== null &&
+            Math.abs(
+              handle.value -
+                within(Number(handle.stored), handle.min, handle.max),
+            ) <= 1,
+          "moved-panel-keeps-its-width",
+          `${handle.panel} at ${handle.value}, kept as ${handle.stored}`,
+        );
+      else
+        expect(
+          { value: handle.value, stored: handle.stored },
+          "unmoved-panel-at-its-default",
+        ).toEqual({ value: handle.fallback, stored: null });
+    }
+
+    if (snap.panelHandles.length > 0)
+      assert(
+        snap.chatWidth >= chatReadableWidth - 1,
+        "chat-keeps-its-reading-width-beside-docked-panels",
+        `the chat is ${snap.chatWidth}px`,
+      );
+
+    // A drag moves a handle by as far as the pointer went, an arrow key a
+    // step (16px), each within its range, and a double click resets it
+    const resized = w.state.panelResize;
+    const before = snap.panelBefore;
+
+    const moved = snap.panelHandles.find(
+      (handle) => handle.panel === resized?.panel,
+    );
+
+    if (
+      resized !== null &&
+      before !== null &&
+      before.panel === resized.panel &&
+      moved !== undefined
+    )
+      assert(
+        Math.abs(
+          moved.value - panelResized(resized.how, before, moved.fallback),
+        ) <= 1,
+        `panel-${resized.how}-resizes`,
+        `${resized.panel} went from ${before.value} to ${moved.value}`,
+      );
 
     // Where a session runs shows beside its directory, as the machine's name
     // capitalised ("Station" or "Desktop"), in the rail block and the sheet
