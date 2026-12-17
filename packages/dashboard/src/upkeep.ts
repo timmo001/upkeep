@@ -2200,14 +2200,14 @@ export const cancelMove = UpkeepApi.runtime.fn((id: string) =>
   ),
 );
 
-/** Archive an OpenCode session on its machine. */
-export const archiveChatSession = UpkeepApi.runtime.fn(
-  ({ id, machine }: { readonly id: string; readonly machine?: string }) =>
+/**
+ * Archive OpenCode sessions, each on its machine, in one request; the answer
+ * names the ones that couldn't be.
+ */
+export const archiveChatSessions = UpkeepApi.runtime.fn(
+  (sessions: ReadonlyArray<Api.ChatSessionRef>) =>
     UpkeepApi.use((client) =>
-      client.chat.archiveSession({
-        params: { id },
-        query: machine !== undefined && machine !== "" ? { machine } : {},
-      }),
+      client.chat.archiveSessions({ payload: { sessions } }),
     ).pipe(asDefects, Effect.ensuring(Reactivity.invalidate(chatKey))),
 );
 

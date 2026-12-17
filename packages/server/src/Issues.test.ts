@@ -280,6 +280,8 @@ describe("Issues.launch", () => {
               on: (machine) => Effect.succeed(chat(machine)),
               listAllSessions: () =>
                 Effect.succeed({ sessions: [], machines: [] }),
+              archiveSessions: () =>
+                Effect.succeed({ archived: [], failed: [] }),
               events: () => Stream.empty,
             }),
           ),

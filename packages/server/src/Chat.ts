@@ -26,6 +26,7 @@ import {
   PubSub,
   RcRef,
   Ref,
+  Result,
   Schema,
   Scope,
   Semaphore,
@@ -1822,6 +1823,54 @@ export class Chat extends Context.Service<
 }
 
 /**
+ * Archives each session once, by its machine (`local` when it names none)
+ * and ID, however often it's named, at most a few at a time. One that fails
+ * is reported with why, and never stops the rest.
+ */
+export const archiveEach = Effect.fnUntraced(function* (
+  sessions: ReadonlyArray<Api.ChatSessionRef>,
+  local: string,
+  archive: (
+    machine: string,
+    id: string,
+  ) => Effect.Effect<void, Api.ChatUnavailable>,
+) {
+  const unique = [
+    ...new Map(
+      sessions.map((each) => {
+        const machine =
+          each.machine === undefined || each.machine === ""
+            ? local
+            : each.machine;
+
+        return [`${machine}\0${each.id}`, { id: each.id, machine }] as const;
+      }),
+    ).values(),
+  ];
+
+  const results = yield* Effect.forEach(
+    unique,
+    (each) =>
+      archive(each.machine, each.id).pipe(
+        Effect.result,
+        Effect.map((result) => ({ ...each, result })),
+      ),
+    { concurrency: 4 },
+  );
+
+  return {
+    archived: results.flatMap(({ id, machine, result }) =>
+      Result.isSuccess(result) ? [{ id, machine }] : [],
+    ),
+    failed: results.flatMap(({ id, machine, result }) =>
+      Result.isFailure(result)
+        ? [{ id, machine, error: result.failure.message }]
+        : [],
+    ),
+  } satisfies Api.ChatArchived;
+});
+
+/**
  * The chat for any machine, by name. The server's own is `Chat` itself; each
  * other machine's is built the first time it's asked for, with caches and a
  * current session of its own.
@@ -1843,6 +1892,13 @@ export class Chats extends Context.Service<
       readonly includeArchived?: boolean;
       readonly search?: string;
     }) => Effect.Effect<Api.ChatSessionsResponse>;
+    /**
+     * Archive each session once on its machine, however often it's named,
+     * reporting the ones that couldn't be beside the rest.
+     */
+    readonly archiveSessions: (
+      sessions: ReadonlyArray<Api.ChatSessionRef>,
+    ) => Effect.Effect<Api.ChatArchived>;
     /**
      * Every target's events on one stream, each tagged with its target as it
      * was asked for, from one OpenCode connection per machine. A machine that
@@ -2011,7 +2067,15 @@ export class Chats extends Context.Service<
         );
       };
 
-      return Chats.of({ on, listAllSessions, events });
+      const archiveSessions = Effect.fn("Chats.archiveSessions")(function* (
+        sessions: ReadonlyArray<Api.ChatSessionRef>,
+      ) {
+        return yield* archiveEach(sessions, opencodes.local, (machine, id) =>
+          Effect.flatMap(on(machine), (chat) => chat.archiveSession(id)),
+        );
+      });
+
+      return Chats.of({ on, listAllSessions, archiveSessions, events });
     }),
   );
 }

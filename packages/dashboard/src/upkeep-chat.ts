@@ -110,6 +110,7 @@ import {
   phChatCircle,
   phCpu,
   phCheck,
+  phChecks,
   phCompass,
   phCopy,
   phDotsThreeVertical,
@@ -155,7 +156,7 @@ import {
 } from "./ui.ts";
 import {
   agents,
-  archiveChatSession,
+  archiveChatSessions,
   attention,
   cancelMove,
   chatHref,
@@ -214,11 +215,19 @@ import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-sheet.ts";
 import "@timmo001/groundwork-ui/define/gw-sortable.ts";
 import "@timmo001/groundwork-ui/define/gw-spinner.ts";
+import "@timmo001/groundwork-ui/define/gw-toast.ts";
+import { GwToaster } from "@timmo001/groundwork-ui/gw-toast.ts";
 import "./upkeep-catch-up.ts";
 import "./upkeep-inbox-thread.ts";
 import "./upkeep-issues.ts";
 import "./upkeep-link-tabs.ts";
 import { railGridMinRem } from "./upkeep-rail.ts";
+import { canArchive } from "./session-select.ts";
+import {
+  ArchiveSelected,
+  SelectionChange,
+  selectPreset,
+} from "./upkeep-session-select.ts";
 import "./upkeep-tasks.ts";
 
 /** The task ID a link in a reply leads to, if it leads to one. */
@@ -1620,7 +1629,10 @@ export class UpkeepChat extends LitElement {
 
   readonly #renamingSession = new AtomController(this, () => renameChatSession);
 
-  readonly #archiving = new AtomController(this, () => archiveChatSession);
+  readonly #archiving = new AtomController(this, () => archiveChatSessions);
+
+  /** The archive whose failures were last told, so each is told once. */
+  #archiveTold: Api.ChatArchived | null = null;
 
   readonly #moves = new AtomController(this, () => sessionMoves, always);
 
@@ -3223,6 +3235,7 @@ export class UpkeepChat extends LitElement {
 
     this.#syncLiveSubscription();
     this.#syncContexts();
+    this.#tellArchiveFailures();
 
     // The app keeps this one element across the one-page routes, so leaving
     // a task or thread route (Back, a link) closes its sheet here
@@ -3957,6 +3970,16 @@ export class UpkeepChat extends LitElement {
             },
           ]
         : []),
+      ...(canArchive(session)
+        ? [
+            {
+              value: "select-like",
+              label: "Select all like this",
+              description: "Tick every session with this title, to archive",
+              icon: phChecks,
+            },
+          ]
+        : []),
       ...archive,
     ];
   }
@@ -4201,7 +4224,18 @@ export class UpkeepChat extends LitElement {
         });
       }
     } else if (action === "archive") {
-      this.#archiveSession(session.id, session.machine);
+      this.#archiveSessions([{ id: session.id, machine: session.machine }]);
+    } else if (action === "select-like") {
+      this.#select(
+        selectPreset(
+          { kind: "title", title: session.title },
+          this.#sessionsTree().list,
+          this.#sessionsList,
+          AsyncResult.isSuccess(this.#openTasks.value)
+            ? this.#openTasks.value.value
+            : [],
+        ),
+      );
     } else if (action === "move") {
       this.#actionSession = session;
       this.requestUpdate();
@@ -4466,12 +4500,24 @@ export class UpkeepChat extends LitElement {
 
   /**
    * The panel's ⋮ in its title row, beside Collapse all: what acts on the
-   * sessions as a whole, today the Move all moves, and not drawn without any.
+   * sessions as a whole, Select to archive many at once and the Move all
+   * moves.
    */
   #renderPanelMore(slot?: string) {
-    const items = this.#moveAllItems(this.#sessionsTree().list);
+    const moves = this.#moveAllItems(this.#sessionsTree().list);
 
-    if (items.length === 0) return nothing;
+    const items = this.#panelMoreItems.get(
+      moves.map((item) => item.value).join("\n"),
+      () => [
+        {
+          value: "select",
+          label: "Select sessions",
+          description: "Tick sessions to archive many at once",
+          icon: phChecks,
+        },
+        ...moves.map((item, index) => ({ ...item, separator: index === 0 })),
+      ],
+    );
 
     return html`<gw-menu-button
       class="panel-more"
@@ -4484,7 +4530,15 @@ export class UpkeepChat extends LitElement {
       icon=${phDotsThreeVertical}
       .items=${items}
       @select=${(event: Event) => {
-        const [from = "", to = ""] = chosen(event).split("\0");
+        const picked = chosen(event);
+
+        if (picked === "select") {
+          this.#select([]);
+
+          return;
+        }
+
+        const [from = "", to = ""] = picked.split("\0");
 
         if (from === "" || to === "") return;
 
@@ -4494,19 +4548,99 @@ export class UpkeepChat extends LitElement {
     ></gw-menu-button>`;
   }
 
-  #archiveSession(id: string, machine?: string) {
-    registry.set(archiveChatSession, {
-      id,
-      ...(machine !== undefined && machine !== "" && { machine }),
-    });
+  readonly #panelMoreItems = new Keyed<ReadonlyArray<MenuItem>>();
 
-    if (id === this.#sessionId) {
+  /**
+   * Archives sessions, each on its machine, leaving the open one for the
+   * default coordinator when it's among them, and leaves Select.
+   */
+  #archiveSessions(sessions: ReadonlyArray<Api.ChatSessionRef>) {
+    registry.set(archiveChatSessions, sessions);
+
+    if (sessions.some((each) => each.id === this.#sessionId)) {
       this.#sessionId = "";
       this.#sessionMachine = "";
       localStorage.removeItem(sessionKey);
       localStorage.removeItem(machineKey);
     }
+
+    this.#leaveSelect();
   }
+
+  /**
+   * Select in Sessions & subagents: whether it's on, ticking rows instead of
+   * opening them, and the ticked rows' values.
+   */
+  #selecting = false;
+
+  #selected: ReadonlyArray<string> = [];
+
+  /** Turns Select on with these rows ticked. */
+  #select(values: ReadonlyArray<string>) {
+    this.#selecting = true;
+    this.#selected = values;
+    this.requestUpdate();
+  }
+
+  #leaveSelect() {
+    if (!this.#selecting) return;
+
+    this.#selecting = false;
+    this.#selected = [];
+    this.requestUpdate();
+  }
+
+  /** Ticks or unticks a row, one that can be archived, while Select is on. */
+  #toggleSelected(value: string, list: ReadonlyArray<Api.ChatSessionSummary>) {
+    const session = list.find(
+      (each) => encodeSessionOption(each.machine, each.id) === value,
+    );
+
+    if (session === undefined || !canArchive(session)) return;
+
+    this.#selected = this.#selected.includes(value)
+      ? this.#selected.filter((each) => each !== value)
+      : [...this.#selected, value];
+    this.requestUpdate();
+  }
+
+  /** Tells, once, which sessions an archive couldn't archive. */
+  #tellArchiveFailures() {
+    const result = this.#archiving.value;
+
+    if (!AsyncResult.isSuccess(result) || result.value === this.#archiveTold)
+      return;
+
+    this.#archiveTold = result.value;
+
+    const { failed } = result.value;
+    const [first] = failed;
+
+    if (first === undefined) return;
+
+    const titles = new Map(
+      this.#sessionsTree().every.map(
+        (each) =>
+          [encodeSessionOption(each.machine, each.id), each.title] as const,
+      ),
+    );
+
+    const titleOf = (each: { readonly id: string; readonly machine: string }) =>
+      titles.get(encodeSessionOption(each.machine, each.id)) ?? each.id;
+
+    this.#toaster ??= document.body.appendChild(
+      document.createElement("gw-toaster"),
+    );
+
+    this.#toaster.show(
+      failed.length === 1
+        ? `Couldn't archive ${titleOf(first)}: ${first.error}`
+        : `Couldn't archive ${failed.length} sessions: ${failed.map(titleOf).join(", ")}`,
+      "danger",
+    );
+  }
+
+  #toaster: GwToaster | undefined;
 
   /**
    * Sessions & subagents: the search, Repo choice, archived toggle and the
@@ -4533,8 +4667,24 @@ export class UpkeepChat extends LitElement {
 
     const folds = this.#sessionFolds;
     const rows = this.#rowMenus(options, list);
+    const selecting = this.#selecting;
 
-    return html`<div class="sessions-panel">
+    return html`<div
+      class="sessions-panel"
+      @keydown=${(event: KeyboardEvent) => {
+        // Esc leaves Select before it closes the panel over the chat
+        if (
+          event.key !== "Escape" ||
+          !this.#selecting ||
+          event.defaultPrevented
+        )
+          return;
+
+        event.preventDefault();
+        event.stopPropagation();
+        this.#leaveSelect();
+      }}
+    >
       <gw-option-list
         class="sessions-list"
         search
@@ -4544,6 +4694,8 @@ export class UpkeepChat extends LitElement {
         placeholder="Search sessions & subagents…"
         no-match-label="No matching sessions"
         menu-label="Session actions"
+        ?multiple=${selecting}
+        .values=${this.#selected}
         .value=${activeValue}
         .options=${rows}
         .folded=${folds}
@@ -4572,12 +4724,37 @@ export class UpkeepChat extends LitElement {
 
           if (picked === "" || picked.startsWith("offline:")) return;
 
+          if (this.#selecting) {
+            this.#toggleSelected(picked, list);
+
+            return;
+          }
+
           const { machine, id } = decodeSessionOption(picked);
 
           if (id !== "") this.#selectSession(id, machine);
         }}
       >
         <div slot="filters" class="session-filters">
+          ${
+            selecting
+              ? html`<upkeep-session-select
+                  .sessions=${list}
+                  .selected=${this.#selected}
+                  .list=${this.#sessionsList}
+                  ?busy=${AsyncResult.isWaiting(this.#archiving.value)}
+                  @selection-change=${(event: Event) => {
+                    if (event instanceof SelectionChange)
+                      this.#select(event.values);
+                  }}
+                  @selection-done=${() => this.#leaveSelect()}
+                  @archive-selected=${(event: Event) => {
+                    if (event instanceof ArchiveSelected)
+                      this.#archiveSessions(event.sessions);
+                  }}
+                ></upkeep-session-select>`
+              : nothing
+          }
           ${
             loadingMachines.length === 0
               ? nothing

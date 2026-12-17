@@ -1,14 +1,16 @@
 /**
  * Tests `chatMessages` and `toolSummary`: turning OpenCode's user and
  * assistant messages into structured chat turns with text, reasoning, tool
- * parts and user file attachments.
+ * parts and user file attachments; and `archiveEach`, archiving each session
+ * asked for once and reporting the ones that failed.
  */
 import { describe, expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Api, type Domain } from "@upkeep/api";
-import { Option } from "effect";
+import { Effect, Option } from "effect";
 import {
+  archiveEach,
   chatMessages,
   computeSessionContext,
   formatProviderName,
@@ -155,6 +157,73 @@ describe("workerLinksOf", () => {
 
           expect(links.has("ses_coord")).toBe(false);
         }
+      },
+    ),
+  );
+});
+
+describe("archiveEach", () => {
+  const machines = ["", "station", "desktop"] as const;
+  const ids = ["ses_a", "ses_b", "ses_c", "ses_d"] as const;
+
+  propTest(
+    "archives each session named once on its machine, and reports exactly the ones that failed",
+    property(
+      gen.array(
+        gen.tuple(gen.constantFrom(...ids), gen.constantFrom(...machines)),
+        { minLength: 1, maxLength: 8 },
+      ),
+      gen.uniqueArray(gen.constantFrom(...ids), { maxLength: 4 }),
+      async (asked, failingIds) => {
+        const failing: ReadonlyArray<string> = failingIds;
+        const calls: Array<string> = [];
+
+        const outcome = await Effect.runPromise(
+          archiveEach(
+            asked.map(([id, machine]) => ({
+              id,
+              ...(machine !== "" && { machine }),
+            })),
+            "station",
+            (machine, id) =>
+              Effect.suspend(() => {
+                calls.push(`${machine}/${id}`);
+
+                return failing.includes(id)
+                  ? Effect.fail(
+                      new Api.ChatUnavailable({ message: `${id} is gone` }),
+                    )
+                  : Effect.void;
+              }),
+          ),
+        );
+
+        // An unnamed machine is the server's own
+        const expected = [
+          ...new Set(
+            asked.map(
+              ([id, machine]) =>
+                `${machine === "" ? "station" : machine}/${id}`,
+            ),
+          ),
+        ].toSorted();
+
+        expect(calls.toSorted()).toEqual(expected);
+
+        const key = (each: { id: string; machine: string }) =>
+          `${each.machine}/${each.id}`;
+
+        expect(
+          [...outcome.archived.map(key), ...outcome.failed.map(key)].toSorted(),
+        ).toEqual(expected);
+
+        for (const each of outcome.failed) {
+          expect(failing).toContain(each.id);
+          expect(each.error).toBe(`${each.id} is gone`);
+        }
+
+        for (const each of outcome.archived)
+          expect(failing).not.toContain(each.id);
       },
     ),
   );

@@ -3736,10 +3736,7 @@ const ChatHandlers = HttpApiBuilder.group(
         Effect.flatMap(chats.on(query.machine), (chat) =>
           chat.renameSession(params.id, payload.title),
         ),
-      archiveSession: ({ params, query }) =>
-        Effect.flatMap(chats.on(query.machine), (chat) =>
-          chat.archiveSession(params.id),
-        ),
+      archiveSessions: ({ payload }) => chats.archiveSessions(payload.sessions),
       models: ({ query }) =>
         Effect.flatMap(chats.on(query.machine), (chat) => chat.models),
       send: ({ payload }) =>

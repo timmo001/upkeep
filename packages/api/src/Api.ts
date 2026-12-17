@@ -3304,6 +3304,35 @@ export interface ChatSessionsResponse extends Schema.Schema.Type<
   typeof ChatSessionsResponse
 > {}
 
+/** A session to act on, on its machine: the server's own when left out. */
+export const ChatSessionRef = Schema.Struct({
+  id: Schema.NonEmptyString,
+  machine: Schema.optionalKey(Schema.String),
+});
+
+export interface ChatSessionRef extends Schema.Schema.Type<
+  typeof ChatSessionRef
+> {}
+
+/**
+ * What archiving sessions did: each session asked for once, on the machine
+ * it was found on, as archived or failed with why.
+ */
+export const ChatArchived = Schema.Struct({
+  archived: Schema.Array(
+    Schema.Struct({ id: Schema.String, machine: Schema.String }),
+  ),
+  failed: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      machine: Schema.String,
+      error: Schema.String,
+    }),
+  ),
+});
+
+export interface ChatArchived extends Schema.Schema.Type<typeof ChatArchived> {}
+
 /** Parameters for starting a new self-contained project session or coordinator session. */
 export const ChatSessionCreate = Schema.Struct({
   /** The machine it runs on, the server's own by default. */
@@ -3572,12 +3601,16 @@ export class ChatGroup extends HttpApiGroup.make("chat")
       success: HttpApiSchema.NoContent,
       error: ChatUnavailable,
     }),
-    /** Archive a coordinator session so it leaves the active switcher. */
-    HttpApiEndpoint.delete("archiveSession", "/sessions/:id", {
-      params: { id: Schema.String },
-      query: { machine: Schema.optional(Schema.String) },
-      success: HttpApiSchema.NoContent,
-      error: ChatUnavailable,
+    /**
+     * Archive sessions, each on its machine, so they leave the active
+     * switcher; a session's subagents go with it. One that can't be archived
+     * doesn't stop the rest: it comes back in `failed`, with why.
+     */
+    HttpApiEndpoint.post("archiveSessions", "/sessions/archive", {
+      payload: Schema.Struct({
+        sessions: Schema.Array(ChatSessionRef).check(Schema.isMinLength(1)),
+      }),
+      success: ChatArchived,
     }),
     /** The moves going on or just ended, and where a session can move to. */
     HttpApiEndpoint.get("moves", "/moves", { success: SessionMoves }),

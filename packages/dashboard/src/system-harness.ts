@@ -61,7 +61,7 @@ export type UiAction =
   | { kind: "searchSessions"; query: string }
   | { kind: "pickRepo"; value: string }
   | { kind: "openRowMenu"; value: string; by: "right-click" | "more" }
-  | { kind: "pickRowMenu"; value: string; item: "archive" }
+  | { kind: "pickRowMenu"; value: string; item: "archive" | "select-like" }
   | {
       kind: "pickRowMenu";
       value: string;
@@ -69,6 +69,17 @@ export type UiAction =
       session: "ses_coord" | "ses_worker" | "ses_desktop";
     }
   | { kind: "closeRowMenu" }
+  | { kind: "selectSessions" }
+  | { kind: "tickRow"; value: string }
+  | { kind: "openPresets" }
+  | { kind: "pickPreset"; value: string }
+  | { kind: "askArchive" }
+  | {
+      kind: "answerArchive";
+      answer: "archive" | "cancel";
+      ticked: ReadonlyArray<string>;
+    }
+  | { kind: "leaveSelect"; by: "done" | "escape" }
   | { kind: "openInboxThread" }
   | { kind: "pickInboxChoice"; label: "Local" | "Server" }
   | { kind: "answerPrompt"; decision: "once" | "always" | "reject" }
@@ -443,6 +454,32 @@ const SnapSchema = Schema.Struct({
       items: Schema.Array(RowMenuItemSchema),
     }),
   ),
+  /**
+   * Select in Sessions & subagents while its bar shows, or null: the count it
+   * says, the rows the list ticks, the Select menu's items and whether it's
+   * open, and the Archive dialog's heading and titles while it's open.
+   */
+  select: Schema.NullOr(
+    Schema.Struct({
+      count: Schema.String,
+      ticked: Schema.Array(Schema.String),
+      presets: Schema.Array(
+        Schema.Struct({
+          value: Schema.String,
+          label: Schema.String,
+          disabled: Schema.optionalKey(Schema.Boolean),
+        }),
+      ),
+      presetsOpen: Schema.Boolean,
+      archiveDisabled: Schema.Boolean,
+      dialog: Schema.NullOr(
+        Schema.Struct({
+          heading: Schema.String,
+          titles: Schema.Array(Schema.String),
+        }),
+      ),
+    }),
+  ),
   previews: Schema.Array(
     Schema.Struct({
       session: Schema.String,
@@ -604,9 +641,20 @@ export interface Ref {
   readonly rowMenu: string | null;
   /** The panel's ⋮ menu is open. */
   readonly panelMoreOpen: boolean;
-  /** The session Archive was chosen for in a row's menu, and what was asked. */
-  readonly askedArchive: ArchiveAsk | null;
-  readonly sentArchive: ArchiveAsk | null;
+  /** The sessions Archive was asked for, from a row's menu or Select, and what was sent. */
+  readonly askedArchive: ReadonlyArray<ArchiveAsk> | null;
+  readonly sentArchive: ReadonlyArray<ArchiveAsk> | null;
+  /** Select is on in Sessions & subagents. */
+  readonly selecting: boolean;
+  /** Select's menu of presets is open. */
+  readonly presetsOpen: boolean;
+  /** Select's Archive dialog is open. */
+  readonly archiveDialog: boolean;
+  /**
+   * The preset the last step ticked with (a Select menu value, or
+   * `title:<row>` for "Select all like this"), or null after any other step.
+   */
+  readonly lastPreset: string | null;
   /** Whether the coordinator works, as the server's sessions lists say since its last change. */
   readonly coordWorking: boolean;
   /**
@@ -1244,6 +1292,13 @@ const MoveAskSchema = Schema.Struct({
 
 const MoveAllSchema = Schema.Struct({ from: Schema.String, to: Schema.String });
 
+/** What archiving asks for: each session, on its machine. */
+const ArchiveBodySchema = Schema.Struct({
+  sessions: Schema.Array(
+    Schema.Struct({ id: Schema.String, machine: Schema.String }),
+  ),
+});
+
 /** The chat an issue launch names; neither when it leaves it to the default coordinator. */
 export interface IssueLaunchAsk {
   readonly session?: string | undefined;
@@ -1615,11 +1670,19 @@ const answerOneShot = (
       desktopMove(waitingMove.id, "cancelled", "Cancelled"),
     );
 
-  if (pathname.startsWith("/api/chat/sessions/") && call.method === "DELETE")
-    return {
-      kind: "respond",
-      text: "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-    };
+  if (pathname === "/api/chat/sessions/archive" && call.method === "POST")
+    return reply.json(200, {
+      archived: Option.getOrElse(
+        Schema.decodeUnknownOption(
+          Schema.Union([
+            ArchiveBodySchema,
+            Schema.fromJsonString(ArchiveBodySchema),
+          ]),
+        )(call.body).pipe(Option.map((body) => body.sessions)),
+        () => [],
+      ),
+      failed: [],
+    });
 
   if (pathname === "/api/chat/sessions") {
     const machine = searchParams.get("machine");
@@ -2235,6 +2298,142 @@ export const ui = browser<void, UiAction, Snap>({
       }
 
       case "closeRowMenu":
+        await page.keyboard.press("Escape");
+
+        return;
+
+      case "selectSessions": {
+        const missing = await page
+          .locator("gw-menu-button.panel-more")
+          .first()
+          .evaluate((more) => {
+            const item = [
+              ...(more.shadowRoot?.querySelectorAll(
+                '[part="menu"] button[part="item"]',
+              ) ?? []),
+            ].find(
+              (button) =>
+                button.textContent?.includes("Select sessions") === true,
+            );
+
+            if (!(item instanceof HTMLElement)) return true;
+
+            item.click();
+
+            return false;
+          });
+
+        if (missing) throw new Error("No Select sessions in the panel's ⋮");
+
+        return;
+      }
+
+      case "tickRow":
+        await page
+          .locator('gw-option-list[label="Sessions and subagents"]')
+          .first()
+          .evaluate((list, value) => {
+            const label = [
+              ...(list.shadowRoot?.querySelectorAll(".option") ?? []),
+            ]
+              .find(
+                (each) => each.getAttribute("data-key") === `option:${value}`,
+              )
+              ?.querySelector('[part="label"]');
+
+            if (label instanceof HTMLElement) label.click();
+          }, action.value);
+
+        return;
+
+      case "openPresets":
+        await page
+          .locator("upkeep-session-select")
+          .first()
+          .evaluate((select) => {
+            const trigger = select.shadowRoot
+              ?.querySelector("gw-menu-button.presets")
+              ?.shadowRoot?.querySelector('[part="trigger"]');
+
+            if (trigger instanceof HTMLElement) trigger.click();
+          });
+
+        return;
+
+      case "pickPreset": {
+        const missing = await page
+          .locator("upkeep-session-select")
+          .first()
+          .evaluate((select, value) => {
+            const button = select.shadowRoot
+              ?.querySelector("gw-menu-button.presets")
+              ?.shadowRoot?.querySelector(
+                `[part="menu"] button[part="item"][value="${value}"]`,
+              );
+
+            if (!(button instanceof HTMLElement)) return true;
+
+            button.click();
+
+            return false;
+          }, action.value);
+
+        if (missing) throw new Error(`No ${action.value} in Select's menu`);
+
+        return;
+      }
+
+      case "askArchive":
+        await page
+          .locator("upkeep-session-select")
+          .first()
+          .evaluate((select) => {
+            const archive =
+              select.shadowRoot?.querySelector("gw-button.archive");
+
+            if (archive instanceof HTMLElement) archive.click();
+          });
+
+        return;
+
+      case "answerArchive":
+        await page
+          .locator("upkeep-session-select")
+          .first()
+          .evaluate((select, answer) => {
+            const button = select.shadowRoot?.querySelector(
+              `gw-dialog.confirm gw-button[value="${answer === "archive" ? "archive" : ""}"]`,
+            );
+
+            if (button instanceof HTMLElement) button.click();
+          }, action.answer);
+
+        return;
+
+      case "leaveSelect":
+        if (action.by === "done") {
+          await page
+            .locator("upkeep-session-select")
+            .first()
+            .evaluate((select) => {
+              const done = select.shadowRoot?.querySelector("gw-button.done");
+
+              if (done instanceof HTMLElement) done.click();
+            });
+
+          return;
+        }
+
+        // Esc from inside the list, where the focus is while ticking
+        await page
+          .locator('gw-option-list[label="Sessions and subagents"]')
+          .first()
+          .evaluate((list) => {
+            const listbox =
+              list.shadowRoot?.querySelector('[part="listbox"]') ?? list;
+
+            if (listbox instanceof HTMLElement) listbox.focus();
+          });
         await page.keyboard.press("Escape");
 
         return;
@@ -3507,6 +3706,62 @@ export const ui = browser<void, UiAction, Snap>({
         })(),
         sessionsFoot: deepQuery(".sessions-foot") !== null,
         rowMenu,
+        select: ((): {
+          readonly count: string;
+          readonly ticked: ReadonlyArray<string>;
+          readonly presets: ReadonlyArray<{
+            readonly value: string;
+            readonly label: string;
+            readonly disabled?: boolean;
+          }>;
+          readonly presetsOpen: boolean;
+          readonly archiveDisabled: boolean;
+          readonly dialog: {
+            readonly heading: string;
+            readonly titles: ReadonlyArray<string>;
+          } | null;
+        } | null => {
+          const bar = deepQuery("upkeep-session-select");
+
+          if (bar === null) return null;
+
+          const root = bar.shadowRoot;
+          const presets = root?.querySelector("gw-menu-button.presets") ?? null;
+          const dialog = root?.querySelector("gw-dialog.confirm") ?? null;
+
+          return {
+            count: (root?.querySelector(".count")?.textContent ?? "").trim(),
+            ticked:
+              sessionsList !== null &&
+              sessionsList.hasAttribute("multiple") &&
+              "values" in sessionsList &&
+              Array.isArray(sessionsList.values)
+                ? sessionsList.values
+                : [],
+            presets:
+              presets !== null &&
+              "items" in presets &&
+              Array.isArray(presets.items)
+                ? presets.items
+                : [],
+            presetsOpen: isOpen(
+              presets?.shadowRoot?.querySelector('[part="menu"]'),
+            ),
+            archiveDisabled:
+              root
+                ?.querySelector("gw-button.archive")
+                ?.hasAttribute("disabled") ?? true,
+            dialog:
+              dialog === null || !isOpen(dialog)
+                ? null
+                : {
+                    heading: dialog.getAttribute("heading") ?? "",
+                    titles: [...dialog.querySelectorAll("li")].map((item) =>
+                      (item.textContent ?? "").replaceAll(/\s+/g, " ").trim(),
+                    ),
+                  },
+          };
+        })(),
         issuesListed: issuesList !== null,
         issuesOwner:
           issuesOwnerSelect !== undefined && "value" in issuesOwnerSelect
@@ -3869,6 +4124,10 @@ const initialRef = (unpaired: boolean, showPrompt: boolean): Ref => ({
   panelMoreOpen: false,
   askedArchive: null,
   sentArchive: null,
+  selecting: false,
+  presetsOpen: false,
+  archiveDialog: false,
+  lastPreset: null,
   coordWorking: false,
   coordChatWorking: null,
 });
@@ -4100,7 +4359,50 @@ const act = (w: DashboardWorld, action: Action) => {
     if (action.ui.kind === "pickRowMenu" && action.ui.item === "archive") {
       const [machine = "", id = ""] = action.ui.value.split("\0");
 
-      w.state = { ...w.state, askedArchive: { id, machine } };
+      w.state = { ...w.state, askedArchive: [{ id, machine }] };
+    }
+
+    // Select: turned on from the panel's ⋮ or a row's "Select all like
+    // this", ticking with a preset, Archive's dialog, and leaving
+    const ui = action.ui;
+
+    w.state = {
+      ...w.state,
+      lastPreset:
+        ui.kind === "pickPreset"
+          ? ui.value
+          : ui.kind === "pickRowMenu" && ui.item === "select-like"
+            ? `title:${ui.value}`
+            : null,
+    };
+
+    if (ui.kind === "selectSessions") {
+      w.state = { ...w.state, selecting: true, panelMoreOpen: false };
+    } else if (ui.kind === "pickRowMenu" && ui.item === "select-like") {
+      w.state = { ...w.state, selecting: true };
+    } else if (ui.kind === "openPresets") {
+      w.state = { ...w.state, presetsOpen: true };
+    } else if (ui.kind === "pickPreset") {
+      w.state = { ...w.state, presetsOpen: false };
+    } else if (ui.kind === "askArchive") {
+      w.state = { ...w.state, archiveDialog: true };
+    } else if (ui.kind === "answerArchive") {
+      w.state = {
+        ...w.state,
+        archiveDialog: false,
+        selecting: ui.answer === "cancel",
+        ...(ui.answer === "archive" && {
+          askedArchive: ui.ticked.map((value) => {
+            const [machine = "", id = ""] = value.split("\0");
+
+            return { id, machine };
+          }),
+        }),
+      };
+    } else if (ui.kind === "leaveSelect") {
+      w.state = { ...w.state, selecting: false };
+    } else if (ui.kind === "pickRowMenu" && ui.item === "archive") {
+      w.state = { ...w.state, selecting: false };
     }
 
     // Any other action may move the pointer or the focus, so which card is
@@ -4239,6 +4541,9 @@ const act = (w: DashboardWorld, action: Action) => {
         sessionsRepo: "",
         rowMenu: null,
         panelMoreOpen: false,
+        selecting: false,
+        presetsOpen: false,
+        archiveDialog: false,
       };
     }
 
@@ -4565,18 +4870,19 @@ const act = (w: DashboardWorld, action: Action) => {
       sentCancel: decodeURIComponent(pathname.slice("/api/chat/moves/".length)),
     };
   } else if (
-    pathname.startsWith("/api/chat/sessions/") &&
-    call?.method === "DELETE"
+    pathname === "/api/chat/sessions/archive" &&
+    call?.method === "POST"
   ) {
     w.state = {
       ...w.state,
-      sentArchive: {
-        id: decodeURIComponent(pathname.slice("/api/chat/sessions/".length)),
-        machine:
-          new URL(call.path, "http://api.tear.localhost").searchParams.get(
-            "machine",
-          ) ?? "",
-      },
+      sentArchive: Option.getOrNull(
+        Schema.decodeUnknownOption(
+          Schema.Union([
+            ArchiveBodySchema,
+            Schema.fromJsonString(ArchiveBodySchema),
+          ]),
+        )(call.body).pipe(Option.map((body) => body.sessions)),
+      ),
     };
   } else if (call !== undefined && isPreviewRead(call)) {
     // A preview reads its own few messages, apart from the main chat: the

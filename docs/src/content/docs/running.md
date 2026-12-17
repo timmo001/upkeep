@@ -1406,6 +1406,16 @@ session lives on. **New** starts a new self-contained project session or
 coordinator session with a standard title, and the rename button renames the
 active session.
 
+**Select sessions** in the panel's ⋮, or **Select all like this** in a row's
+menu, ticks sessions to archive many at once. Its **Select** menu ticks for
+you: sessions older than a day, three days or a week by their last update,
+idle ones, workers that have finished, ones with the same title as a row, or
+every session on one machine. Those never tick a session that's running a turn
+or a coordinator with open tasks, though you can still tick them yourself.
+**Archive** lists what goes before it archives them, each on its machine with
+its subagents, and says which couldn't be. Esc or **Done** leaves without
+archiving.
+
 When the side panel is open and tall enough, the open session sits at its
 foot: its title, state, model and variant, agent, project and branch, folder
 and linked task. **All details** there, or the context chip in the header,
@@ -1470,7 +1480,9 @@ App's token (falling back to `gh auth token` when no App is configured) and
 caches results in memory for 2 minutes unless refreshed. The API is
 `GET /api/chat` (with optional `?session=`), `GET /api/chat/sessions`,
 `POST /api/chat/sessions` (with the `machine` it runs on and the `machines`
-order its workers start in), `PATCH` and `DELETE /api/chat/sessions/{id}`,
+order its workers start in), `PATCH /api/chat/sessions/{id}`,
+`POST /api/chat/sessions/archive` (a list of sessions, each archived on its
+machine, answering with the ones that couldn't be),
 `GET /api/chat/models`, `POST /api/chat/messages`, `POST /api/chat/model`,
 `POST /api/chat/compact`, `POST /api/chat/stop`, `GET /api/chat/events`,
 `GET /api/tasks/sessions` for resolved task workers, and `GET /api/issues`

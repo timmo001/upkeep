@@ -23,9 +23,15 @@
  * already moving greyed out with its waiting move and Cancel shown, and "Move
  * all" in the panel's ⋮ beside Collapse all, offered only for machines that
  * are on, to Station. Each session row's own menu, opened by a right-click
- * or its ⋮: Open, Rename, Bring to front, Move, Stop while it's running and
- * Archive last, Open picking it and Archive asking for that session, with no
- * foot under the tree.
+ * or its ⋮: Open, Rename, Bring to front, Move, Stop while it's running,
+ * "Select all like this" and Archive last, Open picking it and Archive asking
+ * for that session, with no foot under the tree. Select, from the panel's ⋮
+ * or "Select all like this": its bar shows while it's on with how many are
+ * ticked, a row clicked ticks rather than opens, each preset ticks what it
+ * says among the rows that show and never a working session or the
+ * coordinator with an open task, the Archive dialog lists what goes, Archive
+ * asks for exactly those in one request, and Done or Esc leaves it without
+ * closing the panel over the chat.
  */
 import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
 import {
@@ -93,7 +99,8 @@ const pickableOf = (value: string) =>
 
 /**
  * A session row's menu, in order: Move only once the machines it can go to
- * are in, and Stop only while its row shows it working.
+ * are in, Stop only while its row shows it working, then "Select all like
+ * this" and Archive.
  */
 const rowMenuExpected = (moves: boolean, working: boolean) => [
   "Open",
@@ -101,8 +108,40 @@ const rowMenuExpected = (moves: boolean, working: boolean) => [
   "Bring to front",
   ...(moves ? ["Move to another machine"] : []),
   ...(working ? ["Stop"] : []),
+  "Select all like this",
   "Archive session",
 ];
+
+/** The coordinator with an open task, which no preset ticks. */
+const taskedCoordinator = "station\0ses_coord";
+
+/**
+ * What a preset ticks among the rows that show: each one that isn't working
+ * and isn't the coordinator with an open task, that it matches. No fixture
+ * worker has finished.
+ */
+const presetExpected = (
+  preset: string,
+  shown: ReadonlyArray<SessionTreeNode>,
+  all: ReadonlyArray<SessionTreeNode>,
+) => {
+  const likeLabel = preset.startsWith("title:")
+    ? all.find((node) => node.value === preset.slice("title:".length))?.label
+    : undefined;
+
+  return shown.flatMap((node) =>
+    !node.value.startsWith("offline:") &&
+    node.chipBusy !== true &&
+    node.value !== taskedCoordinator &&
+    (preset === "idle" ||
+      preset.startsWith("older:") ||
+      (preset.startsWith("machine:") &&
+        node.value.startsWith(`${preset.slice("machine:".length)}\0`)) ||
+      (likeLabel !== undefined && node.label === likeLabel))
+      ? [node.value]
+      : [],
+  );
+};
 
 /** The Repo options' values: each repository's, as its machine reads it. */
 const upkeepRepo = `repo:${sessionRepos[0]?.repo ?? ""}`;
@@ -159,7 +198,7 @@ export default dashboardTest({
     const rows = valuesOf(snap.sessionTree);
 
     const picks =
-      snap.sessionsSearch === ""
+      snap.sessionsSearch === "" && !w.state.selecting
         ? (
             [
               ["ses_coord", "station\0ses_coord", 2],
@@ -179,17 +218,58 @@ export default dashboardTest({
         : [];
 
     // "Move all" is in the panel's ⋮, once, after which the ⋮ still opens;
-    // while its menu is open it holds the page: Move all, or Esc
+    // while its menu is open it holds the page: Move all, Select sessions,
+    // or Esc
     if (w.state.panelMoreOpen)
       return [
-        ...(w.state.askedMoveAll === null
+        ...(w.state.askedMoveAll === null &&
+        snap.panelMore?.items.some(
+          (item) => item.label === "Move Desktop's to Station",
+        ) === true
           ? [choice<Action>({ ui: { kind: "moveAll" } }, 3)]
           : []),
+        ...(w.state.selecting
+          ? []
+          : [choice<Action>({ ui: { kind: "selectSessions" } }, 3)]),
         choice<Action>({ ui: { kind: "closePanelMore" } }),
       ];
 
+    // Select's Archive dialog holds the page: Archive what it lists, unless
+    // that's the open session, or Cancel
+    const ticked = snap.select?.ticked ?? [];
+    const activeRow = `${machineOfSession[w.state.activeSession]}\0${w.state.activeSession}`;
+
+    if (w.state.archiveDialog)
+      return [
+        ...(ticked.includes(activeRow)
+          ? []
+          : [
+              choice<Action>(
+                { ui: { kind: "answerArchive", answer: "archive", ticked } },
+                3,
+              ),
+            ]),
+        choice<Action>({
+          ui: { kind: "answerArchive", answer: "cancel", ticked },
+        }),
+      ];
+
+    // Select's menu holds the page while it's open: a preset, picked once
+    // the open tasks are in so the coordinator with one is known
+    const presetsReady =
+      w.state.tasksReplies > 0 &&
+      snap.sessionsSearch === "" &&
+      !snap.sessionsLoading;
+
+    if (w.state.presetsOpen)
+      return (snap.select?.presets ?? [])
+        .filter((item) => item.disabled !== true)
+        .map((item) =>
+          choice<Action>({ ui: { kind: "pickPreset", value: item.value } }),
+        );
+
     const moveAll =
-      snap.panelMore !== null && snap.panelMore.items.length > 0
+      snap.panelMore !== null
         ? [
             choice<Action>(
               { ui: { kind: "openPanelMore" } },
@@ -198,10 +278,9 @@ export default dashboardTest({
           ]
         : [];
 
-    // A row's menu holds the page while it's open: Open, Archive for a
-    // session other than the open one, once, or Esc
-    const activeRow = `${machineOfSession[w.state.activeSession]}\0${w.state.activeSession}`;
-
+    // A row's menu holds the page while it's open: Open, "Select all like
+    // this" once the open tasks are in, Archive for a session other than the
+    // open one, once, or Esc
     if (w.state.rowMenu !== null) {
       const value = w.state.rowMenu;
       const session = pickableOf(value);
@@ -215,6 +294,14 @@ export default dashboardTest({
                 ui: { kind: "pickRowMenu", value, item: "show", session },
               }),
             ]),
+        ...(presetsReady
+          ? [
+              choice<Action>(
+                { ui: { kind: "pickRowMenu", value, item: "select-like" } },
+                3,
+              ),
+            ]
+          : []),
         ...(w.state.askedArchive === null && value !== activeRow
           ? [
               choice<Action>(
@@ -225,6 +312,30 @@ export default dashboardTest({
           : []),
       ];
     }
+
+    // While Select is on: tick a row that shows, open its menu of presets,
+    // Archive once something's ticked, or leave with Done or Esc
+    const selectChoices =
+      snap.select === null || snap.sessionsLoading
+        ? []
+        : [
+            ...(snap.sessionsSearch === ""
+              ? shownNodes(snap.sessionTree, snap.sessionsFolded)
+              : []
+            )
+              .filter((node) => !node.value.startsWith("offline:"))
+              .map((node) =>
+                choice<Action>({ ui: { kind: "tickRow", value: node.value } }),
+              ),
+            ...(presetsReady
+              ? [choice<Action>({ ui: { kind: "openPresets" } }, 3)]
+              : []),
+            ...(snap.select.archiveDisabled
+              ? []
+              : [choice<Action>({ ui: { kind: "askArchive" } }, 2)]),
+            choice<Action>({ ui: { kind: "leaveSelect", by: "done" } }),
+            choice<Action>({ ui: { kind: "leaveSelect", by: "escape" } }),
+          ];
 
     // A session row's menu opens on a right-click on any row that shows, or
     // on the open session's ⋮, while no search filters the rows
@@ -306,13 +417,14 @@ export default dashboardTest({
         ...picks,
         ...folds,
         ...rowMenus,
+        ...selectChoices,
         choice<Action>({ ui: { kind: "closeSheet" } }),
       );
     } else if (snap.railDrawerOpen) {
       out.push(choice<Action>({ ui: { kind: "closeSheet" } }));
     } else if (snap.composerVisible) {
       if (snap.sessionsDocked)
-        out.push(...moveAll, ...picks, ...folds, ...rowMenus);
+        out.push(...moveAll, ...picks, ...folds, ...rowMenus, ...selectChoices);
 
       if (
         w.state.activeSession === "ses_desktop" &&
@@ -638,7 +750,12 @@ export default dashboardTest({
         expect(
           snap.panelMore.items.map((item) => item.label),
           "move-all-only-from-machines-that-are-on",
-        ).toEqual(["Move Desktop's to Station"]);
+        ).toEqual([
+          "Select sessions",
+          ...(snap.panelMore.items.length > 1
+            ? ["Move Desktop's to Station"]
+            : []),
+        ]);
       }
 
       // Its menu is open only while it was opened
@@ -721,11 +838,96 @@ export default dashboardTest({
       });
     }
 
-    // Archive in a row's menu asks for that row's session, on its machine
-    if (w.state.sentArchive !== null)
+    // Archive, from a row's menu or Select, asks for those sessions, each on
+    // its machine, in one request
+    if (w.state.sentArchive !== null) {
+      const key = (each: { readonly id: string; readonly machine: string }) =>
+        `${each.machine}\0${each.id}`;
+
       expect(
-        { asked: w.state.askedArchive, sent: w.state.sentArchive },
-        "row-menu-archive-asks-for-that-session",
-      ).toEqual({ asked: w.state.sentArchive, sent: w.state.sentArchive });
+        sorted((w.state.sentArchive ?? []).map(key)),
+        "archive-asks-for-those-sessions",
+      ).toEqual(sorted((w.state.askedArchive ?? []).map(key)));
+    }
+
+    if (snap.switcherOpen || snap.sessionsDocked) {
+      // Select's bar shows exactly while it's on, named, with how many are
+      // ticked among the rows the list holds and Archive only with some
+      expect(snap.select !== null, "select-bar-while-selecting").toEqual(
+        w.state.selecting,
+      );
+
+      if (snap.select !== null) {
+        const rows = valuesOf(snap.sessionTree);
+
+        const count = snap.select.ticked.filter((value) =>
+          rows.includes(value),
+        ).length;
+
+        expect(
+          { count: snap.select.count, disabled: snap.select.archiveDisabled },
+          "select-says-how-many",
+        ).toEqual({ count: `${count} selected`, disabled: count === 0 });
+
+        // Its dialog lists each ticked session before it archives them
+        if (snap.select.dialog !== null) {
+          const nodes = nodesOf(snap.sessionTree);
+
+          const titles = snap.select.ticked.flatMap((value) => {
+            const node = nodes.find((each) => each.value === value);
+            const [machine = ""] = value.split("\0");
+
+            return node === undefined
+              ? []
+              : [
+                  `${node.label ?? ""} · ${machine.slice(0, 1).toUpperCase()}${machine.slice(1)}`,
+                ];
+          });
+
+          expect(
+            {
+              heading: snap.select.dialog.heading,
+              titles: sorted(snap.select.dialog.titles),
+            },
+            "archive-dialog-lists-what-goes",
+          ).toEqual({
+            heading: `Archive ${titles.length} session${titles.length === 1 ? "" : "s"}?`,
+            titles: sorted(titles),
+          });
+        }
+
+        // A preset ticks what it says among the rows that show, never one
+        // that's working or the coordinator with an open task
+        if (w.state.lastPreset !== null && w.state.lastPreset !== "clear") {
+          const nodes = nodesOf(snap.sessionTree);
+
+          for (const value of snap.select.ticked) {
+            const node = nodes.find((each) => each.value === value);
+
+            assert(
+              node?.chipBusy !== true && value !== taskedCoordinator,
+              "preset-never-ticks-a-running-session",
+              `${w.state.lastPreset} ticked ${value}`,
+            );
+          }
+
+          expect(
+            sorted(snap.select.ticked),
+            "preset-ticks-what-it-says",
+          ).toEqual(
+            sorted(
+              presetExpected(
+                w.state.lastPreset,
+                shownNodes(snap.sessionTree, snap.sessionsFolded),
+                nodes,
+              ),
+            ),
+          );
+        }
+
+        if (w.state.lastPreset === "clear")
+          expect(snap.select.ticked, "clear-unticks-all").toEqual([]);
+      }
+    }
   },
 });
