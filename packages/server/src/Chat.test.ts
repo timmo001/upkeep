@@ -1,8 +1,9 @@
 /**
  * Tests `chatMessages` and `toolSummary`: turning OpenCode's user and
  * assistant messages into structured chat turns with text, reasoning, tool
- * parts and user file attachments; and `archiveEach`, archiving each session
- * asked for once and reporting the ones that failed.
+ * parts and user file attachments; `archiveEach`, archiving each session
+ * asked for once and reporting the ones that failed; and `archiveTree`,
+ * archiving a session with every subagent under it.
  */
 import { describe, expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
@@ -11,6 +12,7 @@ import { Api, type Domain } from "@upkeep/api";
 import { Effect, Option } from "effect";
 import {
   archiveEach,
+  archiveTree,
   chatMessages,
   computeSessionContext,
   formatProviderName,
@@ -224,6 +226,78 @@ describe("archiveEach", () => {
 
         for (const each of outcome.archived)
           expect(failing).not.toContain(each.id);
+      },
+    ),
+  );
+});
+
+describe("archiveTree", () => {
+  propTest(
+    "archives a session and everything under it, deepest first, and nothing else",
+    property(
+      gen.array(gen.tuple(gen.int({ min: 0, max: 99 }), gen.bool()), {
+        minLength: 1,
+        maxLength: 14,
+      }),
+      gen.int({ min: 0, max: 99 }),
+      async (nodes, pick) => {
+        // Each session's parent is an earlier one, or none
+        const sessions = nodes.map(([choice, archived], index) => ({
+          id: `ses_${index}`,
+          parent:
+            choice % (index + 1) === 0
+              ? null
+              : `ses_${(choice % (index + 1)) - 1}`,
+          archived,
+        }));
+
+        const root = `ses_${pick % sessions.length}`;
+        const calls: Array<string> = [];
+
+        const archived = await Effect.runPromise(
+          archiveTree(
+            root,
+            (id) =>
+              Effect.succeed(
+                sessions
+                  .filter((each) => each.parent === id)
+                  .map(({ id: child, archived: done }) => ({
+                    id: child,
+                    archived: done,
+                  })),
+              ),
+            (id) => Effect.sync(() => void calls.push(id)),
+          ),
+        );
+
+        const under = new Set([root]);
+
+        for (const each of sessions)
+          if (each.parent !== null && under.has(each.parent))
+            under.add(each.id);
+
+        const expected = sessions
+          .filter(
+            (each) =>
+              under.has(each.id) && (each.id === root || !each.archived),
+          )
+          .map((each) => each.id);
+
+        expect(calls.toSorted()).toEqual(expected.toSorted());
+        expect(archived).toEqual(calls);
+        expect(calls.at(-1)).toBe(root);
+
+        // A subagent goes before the session above it
+        for (const [index, id] of calls.entries()) {
+          let parent = sessions.find((each) => each.id === id)?.parent ?? null;
+
+          while (parent !== null && parent !== root) {
+            if (calls.includes(parent))
+              expect(calls.indexOf(parent)).toBeGreaterThan(index);
+            parent =
+              sessions.find((each) => each.id === parent)?.parent ?? null;
+          }
+        }
       },
     ),
   );

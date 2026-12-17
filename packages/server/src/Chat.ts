@@ -1765,7 +1765,7 @@ export class Chat extends Context.Service<
       id: string,
       title: string,
     ) => Effect.Effect<void, Api.ChatUnavailable>;
-    /** Archive a coordinator session. */
+    /** Archive a session and every subagent under it. */
     readonly archiveSession: (
       id: string,
     ) => Effect.Effect<void, Api.ChatUnavailable>;
@@ -1821,6 +1821,50 @@ export class Chat extends Context.Service<
     }),
   );
 }
+
+/**
+ * Archives a session and every session under it, its subagents' subagents
+ * too, since OpenCode's archive doesn't reach them. The deepest go first, so
+ * one that fails leaves its parent there to be archived again. Ones already
+ * archived are walked through, for the subagents left under them, but not
+ * archived again. Returns the IDs it archived.
+ */
+export const archiveTree = Effect.fnUntraced(function* <E>(
+  root: string,
+  children: (id: string) => Effect.Effect<
+    ReadonlyArray<{
+      readonly id: string;
+      readonly archived: boolean;
+    }>,
+    E
+  >,
+  archive: (id: string) => Effect.Effect<void, E>,
+) {
+  const tree: Array<{ readonly id: string; readonly archived: boolean }> = [
+    { id: root, archived: false },
+  ];
+
+  const seen = new Set([root]);
+
+  for (let index = 0; index < tree.length; index += 1) {
+    const parent = tree[index];
+
+    if (parent === undefined) continue;
+
+    for (const child of yield* children(parent.id)) {
+      if (seen.has(child.id)) continue;
+
+      seen.add(child.id);
+      tree.push(child);
+    }
+  }
+
+  const doomed = tree.filter((each) => !each.archived).toReversed();
+
+  for (const each of doomed) yield* archive(each.id);
+
+  return doomed.map((each) => each.id);
+});
 
 /**
  * Archives each session once, by its machine (`local` when it names none)
@@ -1894,7 +1938,8 @@ export class Chats extends Context.Service<
     }) => Effect.Effect<Api.ChatSessionsResponse>;
     /**
      * Archive each session once on its machine, however often it's named,
-     * reporting the ones that couldn't be beside the rest.
+     * with every subagent under it, reporting the ones that couldn't be beside
+     * the rest.
      */
     readonly archiveSessions: (
       sessions: ReadonlyArray<Api.ChatSessionRef>,
@@ -3406,10 +3451,46 @@ const make = (machine: string) =>
     ) {
       const client = yield* service;
 
-      yield* patchEmpty(client, `/api/session/${encodeURIComponent(id)}`, {
-        archived: true,
+      const children = Effect.fnUntraced(function* (parent: string) {
+        const found: Array<{ id: string; archived: boolean }> = [];
+        let cursor: string | null = null;
+
+        do {
+          const page: Schema.Schema.Type<typeof SessionPage> = yield* getJson(
+            client,
+            SessionPage,
+            "/api/session",
+            [
+              ["parentID", parent],
+              ["limit", "200"],
+              ...(cursor === null ? [] : [["cursor", cursor] as const]),
+            ],
+          );
+
+          found.push(
+            ...page.data.map((each) => ({
+              id: each.id,
+              archived:
+                each.time?.archived !== undefined &&
+                each.time.archived !== null,
+            })),
+          );
+          cursor =
+            page.data.length === 0 ||
+            page.cursor?.next === undefined ||
+            page.cursor.next === ""
+              ? null
+              : page.cursor.next;
+        } while (cursor !== null);
+
+        return found;
       });
-      yield* invalidateSessionCaches(id);
+
+      yield* archiveTree(id, children, (each) =>
+        patchEmpty(client, `/api/session/${encodeURIComponent(each)}`, {
+          archived: true,
+        }),
+      ).pipe(Effect.ensuring(invalidateSessionCaches()));
     });
 
     const readModelState = fs.readFileString(modelStateFile).pipe(
