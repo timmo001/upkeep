@@ -15,7 +15,9 @@ import {
   Api,
   Auth,
   GitHub,
+  GitHubNetworkError,
   layerHttpClient,
+  type GitHubError,
   type Interface as GitHubInterface,
 } from "@timmo001/effect-gh";
 import { Gh, layer as ghLayer } from "@timmo001/effect-gh/cli";
@@ -27,6 +29,7 @@ import {
   FileSystem,
   Layer,
   Option,
+  Predicate,
   Redacted,
   Schema,
   SynchronizedRef,
@@ -114,6 +117,32 @@ export const withMachineLogin = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     }),
   );
 
+/**
+ * The worker couldn't read a token, such as when `gh` itself fails, so the
+ * request never left the machine and says nothing about GitHub.
+ */
+export class TokenUnavailable extends Schema.TaggedError<TokenUnavailable>()(
+  "TokenUnavailable",
+  { cause: Schema.Defect() },
+) {
+  override get message() {
+    const why = Predicate.isError(this.cause)
+      ? this.cause.message
+      : String(this.cause);
+
+    return `Couldn't get a GitHub token${why === "" ? "" : `: ${why}`}`;
+  }
+}
+
+/** The token failure behind a GitHub request that never left the worker. */
+export const tokenFailure = (error: GitHubError) =>
+  error instanceof GitHubNetworkError &&
+  HttpClientError.isHttpClientError(error.cause) &&
+  Predicate.isTagged(error.cause.reason, "TransportError") &&
+  error.cause.reason.cause instanceof TokenUnavailable
+    ? Option.some(error.cause.reason.cause)
+    : Option.none<TokenUnavailable>();
+
 /** A client that signs each request with the token current when it's sent. */
 const signed = (
   client: HttpClient.HttpClient,
@@ -127,7 +156,7 @@ const signed = (
           new HttpClientError.HttpClientError({
             reason: new HttpClientError.TransportError({
               request,
-              cause,
+              cause: new TokenUnavailable({ cause }),
               description: "Couldn't get a GitHub token",
             }),
           }),
@@ -142,7 +171,7 @@ const requestTimeout = "2 minutes";
  * GitHub's API with a token read as each request is sent, so a long run
  * carries on past the hour an App token lasts.
  */
-const gitHubWith = Effect.fnUntraced(function* (
+export const gitHubWith = Effect.fnUntraced(function* (
   token: Effect.Effect<string, unknown>,
 ) {
   const client = yield* HttpClient.HttpClient;

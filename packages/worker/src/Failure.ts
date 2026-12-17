@@ -8,7 +8,8 @@ import {
   GitHubNetworkError,
   GitHubTimeoutError,
 } from "@timmo001/effect-gh";
-import { Cause, Duration, Predicate } from "effect";
+import { Cause, Duration, Option, Predicate } from "effect";
+import { tokenFailure } from "./GitHubApp";
 
 type GitHubFailure =
   | GitHubHttpError
@@ -31,7 +32,11 @@ export const gitHubReason = (error: GitHubFailure) => {
     return `GitHub: ${error.errors.map(({ message }) => message).join("; ")}`;
 
   if (error instanceof GitHubNetworkError)
-    return `GitHub: couldn't connect${Predicate.isError(error.cause) ? `: ${error.cause.message}` : ""}`;
+    return Option.match(tokenFailure(error), {
+      onNone: () =>
+        `GitHub: couldn't connect${Predicate.isError(error.cause) ? `: ${error.cause.message}` : ""}`,
+      onSome: (token) => token.message,
+    });
 
   return `GitHub: ${error.message} (HTTP ${error.status})`;
 };

@@ -20,6 +20,7 @@ import { Catalogue } from "@upkeep/api";
 import { Clock, Duration, Effect, Option, Schema, Stream } from "effect";
 import { HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as GitHubApp from "./GitHubApp";
 import * as RunLog from "./RunLog";
 
 export const parts = [
@@ -99,10 +100,14 @@ const timeout = Duration.seconds(30);
 /**
  * Whether GitHub gave no answer: the request timed out, the network failed,
  * or it got a 5xx. A spent rate limit is an answer, which the rate limit
- * handling waits out.
+ * handling waits out. A request the worker couldn't send, as it had no
+ * token, never reached GitHub, so it's no sign of an outage: the run fails
+ * on its own error instead of waiting hours for GitHub to come back.
  */
-const unanswered = (error: GitHubError) =>
-  !isRateLimited(error) && isTransient(error);
+export const unanswered = (error: GitHubError) =>
+  !isRateLimited(error) &&
+  isTransient(error) &&
+  Option.isNone(GitHubApp.tokenFailure(error));
 
 const answered = <A, R>(request: Effect.Effect<A, GitHubError, R>) =>
   request.pipe(
@@ -115,7 +120,10 @@ const answered = <A, R>(request: Effect.Effect<A, GitHubError, R>) =>
 const read = (endpoint: string) =>
   answered(Api.empty({ endpoint, method: "GET" }));
 
-/** Whether `git ls-remote` reaches GitHub. */
+/**
+ * Whether `git ls-remote` reaches GitHub. A git the worker can't start says
+ * nothing about GitHub, so only a timeout or git's own failure counts.
+ */
 const git = Effect.scoped(
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -144,8 +152,11 @@ const git = Effect.scoped(
     return Number(exitCode) === 0;
   }),
 ).pipe(
-  Effect.timeout(timeout),
-  Effect.orElseSucceed(() => false),
+  Effect.timeoutOrElse({
+    duration: timeout,
+    orElse: () => Effect.succeed(false),
+  }),
+  Effect.orElseSucceed(() => true),
 );
 
 /** Whether a part of GitHub answers, as the run's login. */

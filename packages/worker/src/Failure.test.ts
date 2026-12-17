@@ -2,11 +2,14 @@
 import {
   GitHubGraphQLError,
   GitHubHttpError,
+  GitHubNetworkError,
   GitHubTimeoutError,
 } from "@timmo001/effect-gh";
 import { expect, test } from "bun:test";
 import { Cause, Schema } from "effect";
+import { HttpClientError, HttpClientRequest } from "effect/http";
 import { pretty, reason } from "./Failure";
+import { TokenUnavailable } from "./GitHubApp";
 
 const failure = (status: number, message: string) =>
   new GitHubHttpError({
@@ -39,6 +42,24 @@ test("a GitHub timeout says how long it waited", () => {
   expect(
     reason(Cause.fail(new GitHubTimeoutError({ timeoutMs: 120_000 }))),
   ).toBe("GitHub: timed out after 2m");
+});
+
+test("a request with no token reads as the token's failure, not as GitHub", () => {
+  const request = HttpClientRequest.get("https://api.github.com/user");
+
+  const error = new GitHubNetworkError({
+    cause: new HttpClientError.HttpClientError({
+      reason: new HttpClientError.TransportError({
+        request,
+        cause: new TokenUnavailable({ cause: new Error("gh exited with 1") }),
+        description: "Couldn't get a GitHub token",
+      }),
+    }),
+  });
+
+  expect(reason(Cause.fail(error))).toBe(
+    "Couldn't get a GitHub token: gh exited with 1",
+  );
 });
 
 test("a run's error names GitHub's reason on its first line", () => {
