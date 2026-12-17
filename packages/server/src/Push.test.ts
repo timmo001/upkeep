@@ -1,19 +1,28 @@
 /**
  * Tests for Web Push persistence, VAPID key reuse, subscription lifecycle,
  * admin-token revocation cleanup, 404/410 pruning, closes reaching only the
- * phone app, what's on the phone kept in the store, and Inbox quick-answer
- * payload construction.
+ * phone app, what's on the phone kept in the store, each device's
+ * notification settings kept and deciding who gets a push and when it
+ * expires, and Inbox quick-answer payload construction.
  */
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
 import { BunServices } from "@effect/platform-bun";
-import type { PushSubscription } from "@timmo001/groundwork-pwa/push";
+import type {
+  PushPayload,
+  PushSubscription,
+} from "@timmo001/groundwork-pwa/push";
+import { Domain } from "@upkeep/api";
 import { expect, test } from "bun:test";
 import { Effect, Layer, Option } from "effect";
 import * as webPush from "web-push";
 import { buildQuickAnswerReply } from "./Inbox";
 import { Push, type PushSender } from "./Push";
 import {
+  addressed,
   decodeSeen,
   deliveryOf,
+  type Device,
   emptySeen,
   encodeSeen,
   type Outgoing,
@@ -217,6 +226,7 @@ test("a close reaches only the phone app, and what's on the phone outlives a res
       const close: Outgoing = {
         payload: { close: ["task:t1"] },
         urgency: "normal",
+        category: null,
       };
 
       yield* push.send(close.payload, deliveryOf(close));
@@ -247,6 +257,189 @@ test("a close reaches only the phone app, and what's on the phone outlives a res
     ),
   );
 });
+
+test("each device keeps its own notification settings, every kind at its default until saved", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const store = yield* Store;
+
+      expect(yield* store.notificationSettingsOf("phone")).toEqual(
+        Domain.defaultNotificationSettings,
+      );
+
+      const quiet = {
+        ...Domain.defaultNotificationSettings,
+        prompts: { on: false, closeMinutes: 30 },
+      };
+
+      yield* store.putNotificationSettings("phone", quiet);
+
+      expect(yield* store.notificationSettingsOf("phone")).toEqual(quiet);
+      expect(yield* store.notificationSettingsOf("laptop")).toEqual(
+        Domain.defaultNotificationSettings,
+      );
+      expect([...(yield* store.notificationSettings())]).toEqual([
+        ["phone", quiet],
+      ]);
+
+      // A record from before a kind existed takes that kind's default
+      expect(
+        Domain.decodeNotificationSettings(
+          JSON.stringify({ prompts: { on: false, closeMinutes: 30 } }),
+        ),
+      ).toEqual(quiet);
+    }).pipe(
+      Effect.provide(Store.layerFile(":memory:")),
+      Effect.provide(BunServices.layer),
+    ),
+  );
+});
+
+const categories = Domain.NotificationCategory.literals;
+
+const ruleGen = gen.record({
+  on: gen.bool(),
+  closeMinutes: gen.constantFrom(1, 15, 60, 240),
+});
+
+const devicesGen = gen
+  .array(
+    gen.record({
+      platform: gen.constantFrom<Device["platform"]>("web", "android"),
+      rules: gen.array(ruleGen, {
+        minLength: categories.length,
+        maxLength: categories.length,
+      }),
+    }),
+    { maxLength: 4 },
+  )
+  .map((each) =>
+    each.map(({ platform, rules }, index): Device => ({
+      client: `d${index}`,
+      platform,
+      settings: {
+        ...Domain.defaultNotificationSettings,
+        ...Object.fromEntries(
+          categories.map((category, at) => [
+            category,
+            rules[at] ?? Domain.defaultNotificationRules[category],
+          ]),
+        ),
+      },
+    })),
+  );
+
+const outgoingGen = gen.oneOf(
+  gen.constantFrom<Outgoing>({
+    payload: { close: ["prompt:m:p1"] },
+    urgency: "normal",
+    category: null,
+  }),
+  gen.constantFrom(...categories).map((category): Outgoing => ({
+    payload: { title: "Urgent", tag: `${category}:1`, level: "alert" },
+    urgency: "high",
+    category,
+  })),
+  gen
+    .constantFrom("runningTasks", "runningWorkers")
+    .map((category): Outgoing => ({
+      payload: {
+        title: "Work",
+        ongoing: { id: `${category}:1`, status: "Working", started: 1 },
+      },
+      urgency: "normal",
+      category,
+    })),
+  gen
+    .constantFrom("runningTasks", "runningWorkers")
+    .map((category): Outgoing => ({
+      payload: {
+        title: "Work",
+        ongoing: {
+          id: `${category}:1`,
+          status: "Done",
+          done: true,
+          cancel: true,
+        },
+      },
+      urgency: "normal",
+      category,
+    })),
+);
+
+const expiresOf = (payload: PushPayload) => Number(payload.data?.["expires"]);
+
+propTest(
+  "a push reaches only the devices with its kind on, each closing it after its own time, and ended work closes at once",
+  property(
+    outgoingGen,
+    devicesGen,
+    gen.int({ min: 0, max: 10 }),
+    (outgoing, devices, now, cx) => {
+      const sent = addressed(outgoing, devices, now);
+      const { payload, category } = outgoing;
+
+      if ("close" in payload || category === null) {
+        cx.collect("close");
+        expect(sent).toEqual([{ payload, options: deliveryOf(outgoing) }]);
+
+        return;
+      }
+
+      if (payload.ongoing?.cancel === true) {
+        cx.collect("ended");
+
+        const want = devices
+          .filter(
+            (device) =>
+              device.settings[category].on || device.platform === "android",
+          )
+          .map((device) => device.client);
+
+        expect(sent.length).toBe(want.length === 0 ? 0 : 1);
+
+        for (const each of sent) {
+          expect(each.options.clients).toEqual(want);
+          expect("close" in each.payload).toBe(false);
+
+          if (!("close" in each.payload))
+            expect(expiresOf(each.payload)).toBe(now);
+        }
+
+        return;
+      }
+
+      cx.collect(payload.ongoing === undefined ? "urgent" : "live");
+
+      const reached = sent.flatMap((each) => each.options.clients ?? []);
+
+      expect(reached.toSorted()).toEqual(
+        devices
+          .filter((device) => device.settings[category].on)
+          .map((device) => device.client)
+          .toSorted(),
+      );
+
+      for (const each of sent) {
+        if ("close" in each.payload) throw new Error("a kind sent a close");
+
+        const { data, ...rest } = each.payload;
+        const minutes = (expiresOf(each.payload) - now) / 60_000;
+
+        expect(rest).toEqual(payload);
+        expect(data).toEqual({ expires: String(now + minutes * 60_000) });
+        expect(each.options.ttl).toBeLessThanOrEqual(minutes * 60);
+
+        for (const client of each.options.clients ?? [])
+          expect(
+            devices.find((device) => device.client === client)?.settings[
+              category
+            ].closeMinutes,
+          ).toBe(minutes);
+      }
+    },
+  ),
+);
 
 test("buildQuickAnswerReply builds question answers and plain word replies", () => {
   const threadWithQuestion = {

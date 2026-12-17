@@ -1625,6 +1625,17 @@ const migrationSteps = {
       )
     `;
   }),
+  // Each device's notification settings, by its push client id
+  "0098_push_settings": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE push_settings (
+        client_id TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )
+    `;
+  }),
 };
 
 const migrations = SqliteMigrator.fromRecord(migrationSteps);
@@ -3576,6 +3587,19 @@ export class Store extends Context.Service<
       ReadonlyArray<StoredPushSubscription>,
       StoreError
     >;
+    /** Every device's saved notification settings, by push client id. */
+    notificationSettings(): Effect.Effect<
+      ReadonlyMap<string, Domain.NotificationSettings>,
+      StoreError
+    >;
+    /** One device's notification settings, the defaults when it saved none. */
+    notificationSettingsOf(
+      client: string,
+    ): Effect.Effect<Domain.NotificationSettings, StoreError>;
+    putNotificationSettings(
+      client: string,
+      settings: Domain.NotificationSettings,
+    ): Effect.Effect<Domain.NotificationSettings, StoreError>;
     /**
      * Write a consistent copy of the whole store to `path`, which mustn't
      * exist yet, while it stays in use.
@@ -8611,6 +8635,48 @@ export class Store extends Context.Service<
       Effect.mapError(storeError),
     );
 
+    const notificationSettings = Effect.fn("Store.notificationSettings")(
+      function* () {
+        const rows = yield* sql<{ clientId: string; value: string }>`
+          SELECT client_id, value FROM push_settings
+        `;
+
+        return new Map(
+          rows.map((row) => [
+            row.clientId,
+            Domain.decodeNotificationSettings(row.value),
+          ]),
+        );
+      },
+      Effect.mapError(storeError),
+    );
+
+    const notificationSettingsOf = Effect.fn("Store.notificationSettingsOf")(
+      function* (client: string) {
+        const rows = yield* sql<{ value: string }>`
+          SELECT value FROM push_settings WHERE client_id = ${client}
+        `;
+
+        return Domain.decodeNotificationSettings(rows[0]?.value);
+      },
+      Effect.mapError(storeError),
+    );
+
+    const putNotificationSettings = Effect.fn("Store.putNotificationSettings")(
+      function* (client: string, settings: Domain.NotificationSettings) {
+        yield* sql`
+          INSERT INTO push_settings ${sql.insert({
+            clientId: client,
+            value: JSON.stringify(settings),
+          })}
+          ON CONFLICT (client_id) DO UPDATE SET value = excluded.value
+        `;
+
+        return settings;
+      },
+      Effect.mapError(storeError),
+    );
+
     const copyTo = Effect.fn("Store.copyTo")(function* (path: string) {
       yield* sql`VACUUM INTO ${path}`;
     }, Effect.mapError(storeError));
@@ -8912,6 +8978,9 @@ export class Store extends Context.Service<
       upsertPushSubscription,
       deletePushSubscription,
       pushSubscriptions,
+      notificationSettings,
+      notificationSettingsOf,
+      putNotificationSettings,
       copyTo,
       shepherd: yield* Shepherd.make.pipe(
         Effect.map((shepherd) => {

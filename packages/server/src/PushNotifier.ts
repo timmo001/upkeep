@@ -5,7 +5,9 @@
  * sends urgent pushes, with answer-in-place buttons where a question is small,
  * and Live Updates for work in progress. What it has on the phone is kept in
  * the store, and a notification whose item has gone is taken back, even when
- * it went while the server was down. The diff is pure so Tear can drive it.
+ * it went while the server was down. Each push has a kind, which goes only to
+ * the devices whose notification settings have it on, and carries when that
+ * device closes it. The diff is pure so Tear can drive it.
  */
 import type {
   PushAction,
@@ -22,16 +24,22 @@ import {
   PubSub,
   Ref,
   Schema,
+  Struct,
 } from "effect";
 import { Chats } from "./Chat";
 import { Inbox } from "./Inbox";
 import { Push, type SendOptions } from "./Push";
-import { Store } from "./Store";
+import { Store, type StoredPushSubscription } from "./Store";
 
-/** One push to send: its payload and how urgently the push service delivers it. */
+/**
+ * One push to send: its payload, how urgently the push service delivers it,
+ * and its kind, which each device's settings let through or not. A push that
+ * takes notifications back has no kind, and reaches every phone.
+ */
 export interface Outgoing {
   readonly payload: PushPayload | PushClose;
   readonly urgency: "high" | "normal";
+  readonly category: Domain.NotificationCategory | null;
 }
 
 /** A thread waiting on the person, with its detail once it has been read. */
@@ -345,6 +353,19 @@ const inboxPayload = (
   };
 };
 
+/**
+ * An Inbox thread's kind: a question answered from the notification's
+ * buttons, or any other thread waiting on you, such as a plain message or a
+ * question too big for a notification.
+ */
+export const inboxCategory = (
+  waiting: WaitingThread,
+): Domain.NotificationCategory =>
+  openQuestions(waiting.thread).length > 0 &&
+  inboxActions(waiting.item, waiting.thread).length > 0
+    ? "questions"
+    : "inboxMessages";
+
 const isWorkerSession = (session: Api.ChatSessionSummary) =>
   !session.isCoordinator && !session.archived && session.title.trim() !== "";
 
@@ -369,6 +390,7 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
   const urgent = (
     key: string,
     payload: PushPayload & { readonly tag: string },
+    category: Domain.NotificationCategory,
     from: string | null = null,
   ) => {
     const now = shown.get(payload.tag);
@@ -382,7 +404,7 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
 
     if (seen.shown.get(payload.tag)?.keys.has(key) === true) return;
 
-    sends.push({ payload, urgency: "high" });
+    sends.push({ payload, urgency: "high", category });
   };
 
   const prompts = snapshot.needs.flatMap((item) =>
@@ -392,30 +414,38 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
   for (const item of snapshot.needs) {
     if (item.prompt !== undefined || item.title.trim() === "") continue;
 
-    urgent(`needs:${item.kind}:${item.path}:${item.at}`, {
-      title: item.title,
-      tone: "warning",
-      level: "alert",
-      tag: `needs:${item.kind}:${item.path}`,
-      ...(item.path !== "" && { link: item.path }),
-    });
+    urgent(
+      `needs:${item.kind}:${item.path}:${item.at}`,
+      {
+        title: item.title,
+        tone: "warning",
+        level: "alert",
+        tag: `needs:${item.kind}:${item.path}`,
+        ...(item.path !== "" && { link: item.path }),
+      },
+      "attention",
+    );
   }
 
   for (const prompt of prompts)
-    urgent(promptKey(prompt), promptPayload(prompt));
+    urgent(promptKey(prompt), promptPayload(prompt), "prompts");
 
   for (const task of snapshot.tasks) {
     if (task.state !== "needs-you" || task.title.trim() === "") continue;
 
-    urgent(`task:${task.id}:${task.updatedAt}`, {
-      title: task.title,
-      ...(task.summary !== null &&
-        task.summary.trim() !== "" && { body: clip(task.summary) }),
-      tone: "warning",
-      level: "alert",
-      tag: `task:${task.id}`,
-      link: `tasks/${task.id}`,
-    });
+    urgent(
+      `task:${task.id}:${task.updatedAt}`,
+      {
+        title: task.title,
+        ...(task.summary !== null &&
+          task.summary.trim() !== "" && { body: clip(task.summary) }),
+        tone: "warning",
+        level: "alert",
+        tag: `task:${task.id}`,
+        link: `tasks/${task.id}`,
+      },
+      "needsYouTasks",
+    );
   }
 
   for (const session of snapshot.sessions) {
@@ -443,6 +473,7 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
         tag: `blocked:${session.machine}:${session.id}`,
         link: sessionLink(session.machine, session.id),
       },
+      "blockedSessions",
       `machine:${session.machine}`,
     );
   }
@@ -453,6 +484,7 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
     urgent(
       inboxKey(waiting.item),
       inboxPayload(waiting),
+      inboxCategory(waiting),
       `inbox:${waiting.item.pairing}`,
     );
   }
@@ -477,7 +509,8 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
     close.push(tag);
   }
 
-  if (close.length > 0) sends.push({ payload: { close }, urgency: "normal" });
+  if (close.length > 0)
+    sends.push({ payload: { close }, urgency: "normal", category: null });
 
   const tasks = new Map<string, { title: string; digest: string }>();
 
@@ -494,6 +527,7 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
 
     sends.push({
       urgency: "normal",
+      category: "runningTasks",
       payload: {
         title: task.title,
         ...(body !== undefined && { body: clip(body) }),
@@ -514,6 +548,7 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
 
     sends.push({
       urgency: "normal",
+      category: "runningTasks",
       payload: {
         title: before.title,
         ongoing: {
@@ -548,6 +583,7 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
 
     sends.push({
       urgency: "normal",
+      category: "runningWorkers",
       payload: {
         title: session.title,
         ...(body !== null && body !== undefined && { body }),
@@ -568,6 +604,7 @@ export const diff = (seen: Seen, snapshot: Snapshot): Diff => {
 
     sends.push({
       urgency: "normal",
+      category: "runningWorkers",
       payload: {
         title: before.title,
         ongoing: { id, status: "Done", done: true, cancel: true },
@@ -604,6 +641,81 @@ export const deliveryOf = ({ payload, urgency }: Outgoing): SendOptions =>
               ? 3600
               : 120,
       };
+
+/** A device with push, and what it's notified about. */
+export interface Device {
+  readonly client: string;
+  readonly platform: StoredPushSubscription["client"]["platform"];
+  readonly settings: Domain.NotificationSettings;
+}
+
+/** A push as it goes out: what it carries, and how and to whom it's sent. */
+export interface Addressed {
+  readonly payload: PushPayload | PushClose;
+  readonly options: SendOptions;
+}
+
+const minuteMs = 60_000;
+
+const expiring = (payload: PushPayload, expires: number): PushPayload =>
+  Struct.assign(payload, {
+    data: { ...payload.data, expires: String(expires) },
+  });
+
+/**
+ * Who gets a push, and when it closes itself on each. A kind goes only to the
+ * devices that have it on, carrying in `data.expires` (Unix milliseconds)
+ * when that device's close time runs out, which the phone app times it out
+ * by and the browser closes it by; devices with the same close time share one
+ * push, which the push service gives up on once it would arrive expired. A
+ * Live Update that ends goes to the devices that have its kind on and every
+ * phone, where ending one that isn't there shows nothing, already expired, so
+ * it closes at once rather than waiting on a timer. A push that takes
+ * notifications back goes to every phone.
+ */
+export const addressed = (
+  outgoing: Outgoing,
+  devices: ReadonlyArray<Device>,
+  now: number,
+): ReadonlyArray<Addressed> => {
+  const { payload, category } = outgoing;
+  const options = deliveryOf(outgoing);
+
+  if ("close" in payload || category === null) return [{ payload, options }];
+
+  if (payload.ongoing?.cancel === true) {
+    const clients = devices.flatMap((device) =>
+      device.settings[category].on || device.platform === "android"
+        ? [device.client]
+        : [],
+    );
+
+    return clients.length === 0
+      ? []
+      : [{ payload: expiring(payload, now), options: { ...options, clients } }];
+  }
+
+  const byClose = new Map<number, Array<string>>();
+
+  for (const { client, settings } of devices) {
+    const rule = settings[category];
+
+    if (rule.on)
+      byClose.set(rule.closeMinutes, [
+        ...(byClose.get(rule.closeMinutes) ?? []),
+        client,
+      ]);
+  }
+
+  return [...byClose].map(([minutes, clients]) => ({
+    payload: expiring(payload, now + minutes * minuteMs),
+    options: {
+      ...options,
+      ttl: Math.min(options.ttl ?? minutes * 60, minutes * 60),
+      clients,
+    },
+  }));
+};
 
 /** The parts of the server's state a pass reads, as the store announces them. */
 const topics: ReadonlySet<string> = new Set([
@@ -709,11 +821,24 @@ export const layer = (status: Effect.Effect<Domain.Status, never, Store>) =>
 
         yield* Ref.set(seen, Option.some(next.seen));
 
-        yield* Effect.forEach(
-          next.sends,
-          (outgoing) => push.send(outgoing.payload, deliveryOf(outgoing)),
-          { discard: true },
-        );
+        if (next.sends.length > 0) {
+          const subscriptions = yield* push.subscriptions;
+          const settings = yield* store.notificationSettings();
+          const now = yield* Clock.currentTimeMillis;
+
+          const devices = subscriptions.map(({ client }): Device => ({
+            client: client.id,
+            platform: client.platform,
+            settings:
+              settings.get(client.id) ?? Domain.defaultNotificationSettings,
+          }));
+
+          yield* Effect.forEach(
+            next.sends.flatMap((outgoing) => addressed(outgoing, devices, now)),
+            ({ payload, options }) => push.send(payload, options),
+            { discard: true },
+          );
+        }
 
         // Kept once sent, so a restart between the two repeats a push rather
         // than missing one

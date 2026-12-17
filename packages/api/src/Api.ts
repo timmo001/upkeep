@@ -55,6 +55,7 @@ import {
   LogLine,
   Note,
   NoteScope,
+  NotificationSettings,
   OmarchyTheme,
   Outcome,
   Parked,
@@ -4246,13 +4247,25 @@ export class SettingsGroup extends HttpApiGroup.make("settings")
       payload: ChatSettings,
       success: ChatSettings,
     }),
+    /** One device's notification settings, by its push client id, every kind at its default until changed. */
+    HttpApiEndpoint.get("notifications", "/notifications/:client", {
+      params: { client: Schema.String },
+      success: NotificationSettings,
+    }),
+    /** Replace one device's notification settings. */
+    HttpApiEndpoint.put("putNotifications", "/notifications/:client", {
+      params: { client: Schema.String },
+      payload: NotificationSettings,
+      success: NotificationSettings,
+    }),
   )
   .middleware(AdminAuthorization)
   .prefix("/api/settings")
   .annotateMerge(
     OpenApi.annotations({
       title: "Settings",
-      description: "How the dashboard's chat shows the agent's work",
+      description:
+        "How the dashboard's chat shows the agent's work, and what each device is notified about",
     }),
   ) {}
 

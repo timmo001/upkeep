@@ -2682,6 +2682,111 @@ export const decodeChatSettings = (stored: string | null | undefined) =>
   );
 
 /**
+ * The kinds of notification Upkeep sends, each a switch and a close time on
+ * every device: running tasks (a Live Update per task), permission prompts,
+ * Inbox questions answered from the notification's buttons, then the status
+ * updates, off by default: each agent session's running Live Update, blocked
+ * sessions, tasks that need you, Needs you items, and Inbox threads with no
+ * question to answer from the notification.
+ */
+export const NotificationCategory = Schema.Literals([
+  "runningTasks",
+  "prompts",
+  "questions",
+  "runningWorkers",
+  "blockedSessions",
+  "needsYouTasks",
+  "attention",
+  "inboxMessages",
+]);
+
+export type NotificationCategory = typeof NotificationCategory.Type;
+
+/** The longest a notification can be set to stay, a day, in minutes. */
+export const maxNotificationCloseMinutes = 1440;
+
+/**
+ * Whether a device gets one kind of notification, and how many minutes after
+ * it arrives it closes itself. A running task's or session's Live Update
+ * counts from its last update, and closes at once when the work ends.
+ */
+export const NotificationRule = Schema.Struct({
+  on: Schema.Boolean,
+  closeMinutes: Schema.Int.check(
+    Schema.isBetween({ minimum: 1, maximum: maxNotificationCloseMinutes }),
+  ),
+});
+
+export interface NotificationRule extends Schema.Schema.Type<
+  typeof NotificationRule
+> {}
+
+/**
+ * Each kind's default: running tasks, prompts and Inbox questions on, the
+ * status updates off. What you answer stays 4 hours, a running task 1 hour
+ * after its last update, as does a running session, whose update only comes
+ * when its title or task changes, and the rest 15 minutes.
+ */
+export const defaultNotificationRules: Readonly<
+  Record<NotificationCategory, NotificationRule>
+> = {
+  runningTasks: { on: true, closeMinutes: 60 },
+  prompts: { on: true, closeMinutes: 240 },
+  questions: { on: true, closeMinutes: 240 },
+  runningWorkers: { on: false, closeMinutes: 60 },
+  blockedSessions: { on: false, closeMinutes: 15 },
+  needsYouTasks: { on: false, closeMinutes: 15 },
+  attention: { on: false, closeMinutes: 15 },
+  inboxMessages: { on: false, closeMinutes: 15 },
+};
+
+const ruleOf = (category: NotificationCategory) =>
+  NotificationRule.pipe(
+    Schema.withDecodingDefaultKey(
+      Effect.succeed(defaultNotificationRules[category]),
+    ),
+  );
+
+/**
+ * One device's notification settings, kept on the server by the push client
+ * id its browser or app keeps, so each device has its own. Every kind falls
+ * back to its default, so a device that saved none, or an older record, still
+ * decodes.
+ */
+export const NotificationSettings = Schema.Struct({
+  runningTasks: ruleOf("runningTasks"),
+  prompts: ruleOf("prompts"),
+  questions: ruleOf("questions"),
+  runningWorkers: ruleOf("runningWorkers"),
+  blockedSessions: ruleOf("blockedSessions"),
+  needsYouTasks: ruleOf("needsYouTasks"),
+  attention: ruleOf("attention"),
+  inboxMessages: ruleOf("inboxMessages"),
+});
+
+export type NotificationSettings = Schema.Schema.Type<
+  typeof NotificationSettings
+>;
+
+/** The notification settings of a device that saved none. */
+export const defaultNotificationSettings: NotificationSettings =
+  defaultNotificationRules;
+
+const decodeNotificationSettingsJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(NotificationSettings),
+);
+
+/**
+ * Notification settings read from stored JSON. Kinds it lacks take their
+ * defaults, and a missing or unreadable record is all defaults.
+ */
+export const decodeNotificationSettings = (stored: string | null | undefined) =>
+  Option.getOrElse(
+    decodeNotificationSettingsJson(stored ?? "{}"),
+    () => defaultNotificationSettings,
+  );
+
+/**
  * The latest check-in on a long turn running on a worker's machine: a line on
  * how it's going, written by a throwaway agent that read its recent messages.
  */

@@ -23,6 +23,8 @@ export interface SendOptions {
   readonly platforms?: ReadonlyArray<
     StoredPushSubscription["client"]["platform"]
   >;
+  /** Only these push client ids, every client by default. */
+  readonly clients?: ReadonlyArray<string>;
 }
 
 /** Function that delivers one Web Push notification; overridable in tests. */
@@ -53,7 +55,7 @@ export class Push extends Context.Service<
     readonly subscriptions: Effect.Effect<
       ReadonlyArray<StoredPushSubscription>
     >;
-    /** Send a push payload to all subscriptions, removing 404/410 ones. */
+    /** Send a push payload to all subscriptions, or those `opts` names, removing 404/410 ones. */
     readonly send: (
       payload: PushPayload | PushClose,
       opts?: SendOptions,
@@ -99,11 +101,13 @@ export class Push extends Context.Service<
           payload: PushPayload | PushClose,
           opts: SendOptions = {},
         ) {
-          const { platforms } = opts;
+          const { platforms, clients } = opts;
 
           const all = (yield* subscriptions).filter(
             ({ client }) =>
-              platforms === undefined || platforms.includes(client.platform),
+              (platforms === undefined ||
+                platforms.includes(client.platform)) &&
+              (clients === undefined || clients.includes(client.id)),
           );
 
           if (all.length === 0) return;

@@ -4124,6 +4124,14 @@ const SettingsHandlers = HttpApiBuilder.group(
       .handle("get", () => store.chatSettings().pipe(Effect.orDie))
       .handle("put", ({ payload }) =>
         store.putChatSettings(payload).pipe(Effect.orDie),
+      )
+      .handle("notifications", ({ params }) =>
+        store.notificationSettingsOf(params.client).pipe(Effect.orDie),
+      )
+      .handle("putNotifications", ({ params, payload }) =>
+        store
+          .putNotificationSettings(params.client, payload)
+          .pipe(Effect.orDie),
       );
   }),
 );

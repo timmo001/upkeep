@@ -2,13 +2,16 @@
  * A Tear model of the push notifier's diff: seeded sequences of prompts, needs,
  * tasks, sessions and paired Inbox threads appearing, changing and going
  * between passes, with the machine going offline, the Inbox not answering and
- * the server restarting from what it kept. It checks that the first pass says
- * nothing, that a pass repeated on the same state says nothing, that each
- * change is told exactly once and as the right kind (urgent with the right
- * buttons, or a Live Update that starts, updates when its words change and
- * ends), that every urgent notification whose item has gone is taken back in
- * one push, even after a restart, and that nothing still there, or about a
- * machine or Inbox that couldn't be asked, is taken back.
+ * the server restarting from what it kept, and two devices, a phone and a
+ * browser, changing their notification settings. It checks that the first
+ * pass says nothing, that a pass repeated on the same state says nothing, that
+ * each change is told exactly once and as the right kind (urgent with the
+ * right buttons, or a Live Update that starts, updates when its words change
+ * and ends), that every urgent notification whose item has gone is taken back
+ * in one push, even after a restart, and that nothing still there, or about a
+ * machine or Inbox that couldn't be asked, is taken back. Each push carries
+ * its kind, reaches exactly the devices with that kind on, each expiring after
+ * its own close time, and ended work reaches them already expired.
  */
 import {
   assert,
@@ -19,10 +22,12 @@ import {
   type Choice,
 } from "@anomaly/tear/mbt";
 import { PushClose, PushPayload } from "@timmo001/groundwork-pwa/push";
-import type { Api, Domain } from "@upkeep/api";
+import { Domain, type Api } from "@upkeep/api";
 import { Option, Schema } from "effect";
 import {
+  addressed,
   decodeSeen,
+  type Device,
   diff,
   emptySeen,
   encodeSeen,
@@ -89,12 +94,29 @@ type Act =
   | { op: "inbox-answered"; n: number }
   | { op: "offline"; offline: boolean }
   | { op: "unanswered"; unanswered: boolean }
+  | {
+      op: "settings";
+      device: DeviceName;
+      category: Domain.NotificationCategory;
+      on: boolean;
+      closeMinutes: number;
+    }
   | { op: "restart" }
-  | { op: "tick" };
+  | { op: "tick"; now: number };
+
+type DeviceName = "phone" | "browser";
+
+const deviceNames: ReadonlyArray<DeviceName> = ["phone", "browser"];
+
+const platformOf: Record<DeviceName, Device["platform"]> = {
+  phone: "android",
+  browser: "web",
+};
 
 interface Expect {
   readonly kind: "urgent" | "live" | "done";
   readonly id: string;
+  readonly category: Domain.NotificationCategory;
   readonly actions?: Array<string>;
 }
 
@@ -104,6 +126,10 @@ interface Expected {
   readonly close: Array<string>;
   /** The tags that stay up, which nothing may take back. */
   readonly up: Array<string>;
+  /** When the pass ran. */
+  readonly now: number;
+  /** Each device's settings as the pass read them. */
+  readonly devices: Record<DeviceName, Domain.NotificationSettings>;
 }
 
 interface TaskModel {
@@ -141,6 +167,8 @@ interface State {
   sessions: Record<string, SessionModel>;
   /** What's up on the phone: each urgent tag and the key it was sent for. */
   shown: Record<string, string>;
+  /** Each device's notification settings, as its last change left them. */
+  devices: Record<DeviceName, Domain.NotificationSettings>;
   expected: Array<Expected>;
 }
 
@@ -160,6 +188,12 @@ const buttonsFor: Record<Variant, Array<string>> = {
   picture: [],
   twoQuestions: [],
 };
+
+/** A thread with a question answered from its buttons is a question; any other is a message. */
+const inboxKindOf = (variant: Variant): Domain.NotificationCategory =>
+  variant !== "plain" && buttonsFor[variant].length > 0
+    ? "questions"
+    : "inboxMessages";
 
 const question = (
   key: string,
@@ -220,6 +254,7 @@ interface App {
   tasks: Map<number, Domain.Task>;
   sessions: Map<number, Api.ChatSessionSummary>;
   waiting: Array<WaitingThread>;
+  devices: Map<DeviceName, Domain.NotificationSettings>;
 }
 
 const taskFor = (
@@ -298,6 +333,14 @@ const Reply = Schema.Struct({
     Schema.Struct({
       payload: Schema.Union([PushClose, PushPayload]),
       urgency: Schema.Literals(["high", "normal"]),
+      category: Schema.NullOr(Domain.NotificationCategory),
+    }),
+  ),
+  addressed: Schema.Array(
+    Schema.Struct({
+      of: Schema.Number,
+      payload: Schema.Union([PushClose, PushPayload]),
+      clients: Schema.NullOr(Schema.Array(Schema.String)),
     }),
   ),
   again: Schema.Number,
@@ -318,6 +361,9 @@ const pushHost = host<App, Act, unknown, object>({
     tasks: new Map(),
     sessions: new Map(),
     waiting: [],
+    devices: new Map(
+      deviceNames.map((name) => [name, Domain.defaultNotificationSettings]),
+    ),
   }),
   act: async (app, a) => {
     // Acts run two at a time can carry the same number, and the first wins
@@ -432,6 +478,18 @@ const pushHost = host<App, Act, unknown, object>({
         app.unanswered = a.unanswered;
 
         return {};
+      case "settings": {
+        const before =
+          app.devices.get(a.device) ?? Domain.defaultNotificationSettings;
+
+        app.devices.set(a.device, {
+          ...before,
+          [a.category]: { on: a.on, closeMinutes: a.closeMinutes },
+        });
+
+        return {};
+      }
+
       case "restart":
         // A new server has only what the store kept
         if (app.seeded)
@@ -445,7 +503,7 @@ const pushHost = host<App, Act, unknown, object>({
           app.seen = seed(snapshot);
           app.seeded = true;
 
-          return { sends: [], again: 0 };
+          return { sends: [], addressed: [], again: 0 };
         }
 
         const first = diff(app.seen, snapshot);
@@ -453,8 +511,21 @@ const pushHost = host<App, Act, unknown, object>({
 
         app.seen = second.seen;
 
+        const devices = [...app.devices].map(([name, settings]): Device => ({
+          client: name,
+          platform: platformOf[name],
+          settings,
+        }));
+
         return {
           sends: first.sends satisfies ReadonlyArray<Outgoing>,
+          addressed: first.sends.flatMap((outgoing, of) =>
+            addressed(outgoing, devices, a.now).map(({ payload, options }) => ({
+              of,
+              payload,
+              clients: options.clients ?? null,
+            })),
+          ),
           again: second.sends.length,
         };
       }
@@ -464,13 +535,21 @@ const pushHost = host<App, Act, unknown, object>({
   close: async () => {},
 });
 
-/** Each urgent item the next pass sees, by tag, with its key and buttons. */
+/** Each urgent item the next pass sees, by tag, with its key, kind and buttons. */
 const urgentNow = (s: State) => {
-  const now = new Map<string, { key: string; actions?: Array<string> }>();
+  const now = new Map<
+    string,
+    {
+      key: string;
+      category: Domain.NotificationCategory;
+      actions?: Array<string>;
+    }
+  >();
 
   for (const prompt of s.prompts)
     now.set(`prompt:${machine}:pr${prompt.n}`, {
       key: `prompt:${machine}:pr${prompt.n}`,
+      category: "prompts",
       actions: prompt.savesAlways
         ? ["Allow", "Always", "Reject"]
         : ["Allow", "Reject"],
@@ -479,11 +558,15 @@ const urgentNow = (s: State) => {
   for (const need of s.needs)
     now.set(`needs:${need.kind}:p${need.n}`, {
       key: `needs:${need.kind}:p${need.n}:${need.n}`,
+      category: "attention",
     });
 
   for (const [key, task] of Object.entries(s.tasks))
     if (task.state === "needs-you")
-      now.set(`task:t${key}`, { key: `task:t${key}:${task.stamp}` });
+      now.set(`task:t${key}`, {
+        key: `task:t${key}:${task.stamp}`,
+        category: "needsYouTasks",
+      });
 
   if (!s.offline)
     for (const [key, session] of Object.entries(s.sessions)) {
@@ -492,6 +575,7 @@ const urgentNow = (s: State) => {
       if (session.state === "blocked" && session.titled && !covered)
         now.set(`blocked:${machine}:s${key}`, {
           key: `blocked:${machine}:s${key}:${session.stamp}`,
+          category: "blockedSessions",
         });
     }
 
@@ -500,6 +584,7 @@ const urgentNow = (s: State) => {
       if (!thread.permission)
         now.set(`inbox:${pairing}:th${thread.n}`, {
           key: `inbox:${pairing}:th${thread.n}:${thread.lastAt}`,
+          category: inboxKindOf(thread.variant),
           actions: buttonsFor[thread.variant],
         });
 
@@ -510,6 +595,10 @@ const urgentNow = (s: State) => {
 const quiet = (s: State, tag: string) =>
   (s.offline && tag.startsWith(`blocked:${machine}:`)) ||
   (s.unanswered && tag.startsWith(`inbox:${pairing}:`));
+
+const categories = Domain.NotificationCategory.literals;
+
+const closeChoices = [1, 15, 60, 240];
 
 export default test<Act, State, { push: typeof pushHost }>({
   id: "push-notifier",
@@ -527,15 +616,48 @@ export default test<Act, State, { push: typeof pushHost }>({
     tasks: {},
     sessions: {},
     shown: {},
+    devices: {
+      phone: Domain.defaultNotificationSettings,
+      browser: Domain.defaultNotificationSettings,
+    },
     expected: [],
   }),
   choices(w): Array<Choice<Act>> {
     const s = w.state;
     const n = s.seq;
     const stamp = s.seq;
+    const turned = categories[s.seq % categories.length] ?? "prompts";
 
     return [
-      choice<Act>({ op: "tick" }, 4),
+      choice<Act>({ op: "tick", now: s.seq * 60_000 }, 4),
+      ...deviceNames.flatMap((device) => [
+        ...categories.map((category) => {
+          const rule = s.devices[device][category];
+
+          return choice<Act>(
+            {
+              op: "settings",
+              device,
+              category,
+              on: !rule.on,
+              closeMinutes: rule.closeMinutes,
+            },
+            1,
+          );
+        }),
+        choice<Act>(
+          {
+            op: "settings",
+            device,
+            category: turned,
+            on: s.devices[device][turned].on,
+            closeMinutes:
+              closeChoices[s.seq % closeChoices.length] ??
+              Domain.defaultNotificationRules[turned].closeMinutes,
+          },
+          1,
+        ),
+      ]),
       choice<Act>({ op: "restart" }, 1),
       choice<Act>({ op: "offline", offline: !s.offline }, 1),
       choice<Act>({ op: "unanswered", unanswered: !s.unanswered }, 1),
@@ -632,6 +754,15 @@ export default test<Act, State, { push: typeof pushHost }>({
       case "unanswered":
         s.unanswered = a.unanswered;
         break;
+      case "settings":
+        s.devices = {
+          ...s.devices,
+          [a.device]: {
+            ...s.devices[a.device],
+            [a.category]: { on: a.on, closeMinutes: a.closeMinutes },
+          },
+        };
+        break;
       case "restart":
         break;
       case "task": {
@@ -668,13 +799,14 @@ export default test<Act, State, { push: typeof pushHost }>({
         const now = urgentNow(s);
         const shown: Record<string, string> = {};
 
-        for (const [tag, { key, actions }] of now) {
+        for (const [tag, { key, category, actions }] of now) {
           shown[tag] = key;
 
           if (s.seeded && s.shown[tag] !== key)
             sends.push({
               kind: "urgent",
               id: tag,
+              category,
               ...(actions !== undefined && { actions }),
             });
         }
@@ -689,14 +821,17 @@ export default test<Act, State, { push: typeof pushHost }>({
         s.shown = shown;
 
         for (const [key, task] of Object.entries(s.tasks)) {
+          const id = `task:t${key}`;
+
           if (task.state === "working") {
             if (s.seeded && (!task.live || task.liveSummary !== task.summary))
-              sends.push({ kind: "live", id: `task:t${key}` });
+              sends.push({ kind: "live", id, category: "runningTasks" });
 
             task.live = true;
             task.liveSummary = task.summary;
           } else if (task.live) {
-            if (s.seeded) sends.push({ kind: "done", id: `task:t${key}` });
+            if (s.seeded)
+              sends.push({ kind: "done", id, category: "runningTasks" });
 
             task.live = false;
           }
@@ -705,16 +840,18 @@ export default test<Act, State, { push: typeof pushHost }>({
         // An offline machine's work is neither started nor ended
         if (!s.offline)
           for (const [key, session] of Object.entries(s.sessions)) {
+            const id = `worker:${machine}:s${key}`;
+
             const live =
               session.state === "working" &&
               session.titled &&
               !session.coordinator;
 
             if (s.seeded && live && !session.live)
-              sends.push({ kind: "live", id: `worker:${machine}:s${key}` });
+              sends.push({ kind: "live", id, category: "runningWorkers" });
 
             if (s.seeded && !live && session.live)
-              sends.push({ kind: "done", id: `worker:${machine}:s${key}` });
+              sends.push({ kind: "done", id, category: "runningWorkers" });
 
             session.live = live;
           }
@@ -723,6 +860,8 @@ export default test<Act, State, { push: typeof pushHost }>({
           sends,
           close: close.toSorted(),
           up: Object.keys(shown),
+          now: a.now,
+          devices: s.devices,
         });
         s.seeded = true;
         break;
@@ -736,11 +875,11 @@ export default test<Act, State, { push: typeof pushHost }>({
 
     const reply = Option.getOrThrow(decodeReply(raw));
     const expected = w.state.expected.shift();
-    const left = [...reply.sends];
+    const left = reply.sends.map((send, index) => ({ ...send, index }));
 
     expect(reply.again, "repeated-pass-says-nothing").toEqual(0);
 
-    const closes = reply.sends.flatMap(({ payload, urgency }) => {
+    const closes = reply.sends.flatMap(({ payload, urgency, category }) => {
       if (!isClose(payload)) return [];
 
       assert(
@@ -748,6 +887,7 @@ export default test<Act, State, { push: typeof pushHost }>({
         "taking-back-is-normal",
         payload.close.join(", "),
       );
+      assert(category === null, "taking-back-has-no-kind", String(category));
 
       return [payload.close];
     });
@@ -834,6 +974,9 @@ export default test<Act, State, { push: typeof pushHost }>({
 
       const [send] = left.splice(at, 1);
 
+      if (send !== undefined)
+        expect(send.category, `kind-of-${want.id}`).toEqual(want.category);
+
       if (want.actions !== undefined && send !== undefined)
         expect(
           isClose(send.payload)
@@ -850,5 +993,72 @@ export default test<Act, State, { push: typeof pushHost }>({
       "nothing-else-is-told",
       JSON.stringify(rest.map((send) => send.payload)),
     );
+
+    if (expected === undefined) return;
+
+    // Each push reaches exactly the devices with its kind on, each closing it
+    // after its own time; ended work reaches them and every phone at once
+    reply.sends.forEach((send, of) => {
+      const out = reply.addressed.filter((each) => each.of === of);
+      const { payload, category } = send;
+
+      if (isClose(payload) || category === null) {
+        expect(
+          out.map((each) => each.clients),
+          "taking-back-reaches-every-phone",
+        ).toEqual([null]);
+
+        return;
+      }
+
+      const on = deviceNames.filter(
+        (name) => expected.devices[name][category].on,
+      );
+
+      if (payload.ongoing?.cancel === true) {
+        const want = deviceNames.filter(
+          (name) => on.includes(name) || platformOf[name] === "android",
+        );
+
+        expect(
+          out.map((each) => each.clients),
+          "ended-reaches-its-devices",
+        ).toEqual([want]);
+
+        for (const each of out)
+          if (!isClose(each.payload))
+            expect(
+              each.payload.data?.["expires"],
+              "ended-closes-at-once",
+            ).toEqual(String(expected.now));
+
+        return;
+      }
+
+      expect(
+        out.flatMap((each) => each.clients ?? []).toSorted(),
+        "kind-reaches-devices-with-it-on",
+      ).toEqual(on.toSorted());
+
+      for (const each of out) {
+        if (isClose(each.payload)) continue;
+
+        for (const client of each.clients ?? []) {
+          const name = deviceNames.find((device) => device === client);
+
+          if (name === undefined) continue;
+
+          expect(
+            each.payload.data?.["expires"],
+            "closes-after-the-devices-time",
+          ).toEqual(
+            String(
+              expected.now +
+                expected.devices[name][category].closeMinutes * 60_000,
+            ),
+          );
+        }
+      }
+    });
   },
 });
