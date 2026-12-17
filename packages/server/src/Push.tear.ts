@@ -18,7 +18,7 @@ import {
   test,
   type Choice,
 } from "@anomaly/tear/mbt";
-import { PushPayload } from "@timmo001/groundwork-pwa/push";
+import { PushClose, PushPayload } from "@timmo001/groundwork-pwa/push";
 import type { Api, Domain } from "@upkeep/api";
 import { Option, Schema } from "effect";
 import {
@@ -293,12 +293,10 @@ const snapshotOf = (app: App): Snapshot => ({
   unanswered: new Set(app.unanswered ? [pairing] : []),
 });
 
-const Close = Schema.Struct({ close: Schema.Array(Schema.String) });
-
 const Reply = Schema.Struct({
   sends: Schema.Array(
     Schema.Struct({
-      payload: Schema.Union([Close, PushPayload]),
+      payload: Schema.Union([PushClose, PushPayload]),
       urgency: Schema.Literals(["high", "normal"]),
     }),
   ),
@@ -307,7 +305,7 @@ const Reply = Schema.Struct({
 
 const decodeReply = Schema.decodeUnknownOption(Reply);
 
-const isClose = Schema.is(Close);
+const isClose = Schema.is(PushClose);
 
 const pushHost = host<App, Act, unknown, object>({
   open: async () => ({

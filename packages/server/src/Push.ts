@@ -5,6 +5,7 @@
  * payloads at bounded concurrency while pruning 404/410 subscriptions.
  */
 import type {
+  PushClose,
   PushPayload,
   PushSubscription,
 } from "@timmo001/groundwork-pwa/push";
@@ -13,14 +14,6 @@ import * as webPush from "web-push";
 import { Store, type StoredPushSubscription } from "./Store";
 
 const vapidSubject = "https://github.com/timmo001/upkeep";
-
-/**
- * Takes away the notifications with these tags on every client, once what
- * they were about no longer needs you, as Groundwork's push contract has it.
- */
-export interface PushClose {
-  readonly close: ReadonlyArray<string>;
-}
 
 /** Delivery options passed through to Web Push. */
 export interface SendOptions {

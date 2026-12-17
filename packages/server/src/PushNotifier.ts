@@ -7,7 +7,11 @@
  * the store, and a notification whose item has gone is taken back, even when
  * it went while the server was down. The diff is pure so Tear can drive it.
  */
-import type { PushAction, PushPayload } from "@timmo001/groundwork-pwa/push";
+import type {
+  PushAction,
+  PushClose,
+  PushPayload,
+} from "@timmo001/groundwork-pwa/push";
 import { Domain, type Api } from "@upkeep/api";
 import {
   Clock,
@@ -21,7 +25,7 @@ import {
 } from "effect";
 import { Chats } from "./Chat";
 import { Inbox } from "./Inbox";
-import { Push, type PushClose, type SendOptions } from "./Push";
+import { Push, type SendOptions } from "./Push";
 import { Store } from "./Store";
 
 /** One push to send: its payload and how urgently the push service delivers it. */
