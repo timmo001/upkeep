@@ -1,16 +1,10 @@
 /**
- * The unified Settings dialog, opened from the chat header's ⋮: Chat display settings,
- * Push notifications (both inside the Android app and in a browser/PWA), and
- * Phone & tokens (one-time phone pairing via `<gw-pairing>`, admin token list
- * and revocation, and the Android app's server address).
+ * The unified Settings dialog, opened from the chat header's ⋮: Chat display
+ * settings, Notifications for this device (`<upkeep-notification-settings>`,
+ * inside the Android app and in a browser/PWA alike), and Phone & tokens
+ * (one-time phone pairing via `<gw-pairing>`, admin token list and
+ * revocation, and the Android app's server address).
  */
-import {
-  pushState,
-  subscribePush,
-  unsubscribePush,
-  type PushServiceOptions,
-  type PushState,
-} from "@timmo001/groundwork-pwa/view";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-dialog.ts";
@@ -33,7 +27,7 @@ import {
   changeChatSettings,
   followChatSettings,
 } from "./chat-settings.ts";
-import { pwa } from "./pwa.ts";
+import { UpkeepNotificationSettings } from "./upkeep-notification-settings.ts";
 import {
   adminTokens,
   apiUrl,
@@ -41,26 +35,6 @@ import {
   revokeAdminToken,
   token,
 } from "./upkeep.ts";
-
-const pushClientIdKey = "upkeep-push-client-id";
-
-const getPushClientId = (): string => {
-  const existing = localStorage.getItem(pushClientIdKey);
-
-  if (existing !== null && existing !== "") return existing;
-
-  const created = crypto.randomUUID();
-
-  localStorage.setItem(pushClientIdKey, created);
-
-  return created;
-};
-
-const browserClientName = (): string => {
-  const platform = navigator.platform || "Browser";
-
-  return `Upkeep (${platform})`;
-};
 
 /** Pass on a switch's new state. */
 const toggled = (event: Event, then: (on: boolean) => void) => {
@@ -71,24 +45,6 @@ const toggled = (event: Event, then: (on: boolean) => void) => {
 const slid = (event: Event, then: (value: number) => void) => {
   if (event.target instanceof HTMLInputElement)
     then(event.target.valueAsNumber);
-};
-
-const pushHint = (state: PushState): string => {
-  switch (state) {
-    case "subscribed":
-      return "Notifications are turned on for this device.";
-
-    case "default":
-      return "Get alerts on this device when something needs you.";
-
-    case "denied":
-      return "Notifications are blocked. Allow them in your browser or system settings.";
-
-    case "unsupported":
-      return window.isSecureContext
-        ? "This browser cannot receive push notifications."
-        : "Push notifications require HTTPS.";
-  }
 };
 
 const decodePairingCode = Schema.decodeUnknownPromise(Api.PairingCode);
@@ -213,9 +169,7 @@ export class UpkeepChatSettings extends LitElement {
 
   #android: AndroidApp | undefined;
 
-  #pushState: PushState = "default";
-
-  #pushBusy = false;
+  #notifications: UpkeepNotificationSettings | undefined;
 
   #pairingOpen = false;
 
@@ -225,81 +179,19 @@ export class UpkeepChatSettings extends LitElement {
 
   /** Open the Settings dialog. */
   show() {
+    // Open before, it reads this device's notifications again; the first
+    // time, turning it active does
+    if (this.#opened) this.#notifications?.reload();
+
     this.#opened = true;
     followChatSettings();
     this.requestUpdate();
     this.#dialog?.show();
     registry.set(refreshAdminTokens, undefined);
-    void this.#syncPushAndAndroid();
-  }
-
-  async #syncPushAndAndroid() {
-    const app = await androidApp;
-
-    this.#android = app;
-
-    this.#pushState =
-      app !== undefined
-        ? await app.mobile.pushState().catch((): PushState => "unsupported")
-        : await pushState(await pwa.worker).catch(
-            (): PushState => "unsupported",
-          );
-
-    this.requestUpdate();
-  }
-
-  #browserPushOptions(): PushServiceOptions {
-    const bearer = registry.get(token);
-
-    return {
-      service: new URL("./", apiUrl("")).href,
-      client: {
-        id: getPushClientId(),
-        name: browserClientName(),
-        platform: "web",
-      },
-      ...(bearer !== "" && {
-        headers: { Authorization: `Bearer ${bearer}` },
-      }),
-    };
-  }
-
-  async #togglePush(on: boolean) {
-    if (this.#pushBusy) return;
-
-    this.#pushBusy = true;
-    this.requestUpdate();
-
-    try {
-      const app = await androidApp;
-      const clientId = getPushClientId();
-
-      if (app !== undefined) {
-        const options = app.pushOptions(clientId);
-
-        if (on) {
-          this.#pushState = await app.mobile.subscribePush(options);
-        } else {
-          await app.mobile.unsubscribePush(options);
-          this.#pushState = await app.mobile.pushState();
-        }
-      } else {
-        const worker = await pwa.worker;
-        const options = this.#browserPushOptions();
-
-        if (on) {
-          this.#pushState = await subscribePush(worker, options);
-        } else {
-          await unsubscribePush(worker, options);
-          this.#pushState = await pushState(worker);
-        }
-      }
-    } catch {
-      await this.#syncPushAndAndroid();
-    } finally {
-      this.#pushBusy = false;
+    void androidApp.then((app) => {
+      this.#android = app;
       this.requestUpdate();
-    }
+    });
   }
 
   readonly #makePairingCode = async (): Promise<PairingOffer> => {
@@ -348,11 +240,6 @@ export class UpkeepChatSettings extends LitElement {
     if (!revokingWaiting && this.#revokingName !== null) {
       this.#revokingName = null;
     }
-
-    const pushDisabled =
-      this.#pushBusy ||
-      this.#pushState === "unsupported" ||
-      this.#pushState === "denied";
 
     // Every control saves as it changes, so closing never asks to discard and
     // a press on the backdrop always closes it
@@ -416,14 +303,15 @@ export class UpkeepChatSettings extends LitElement {
 
         <section class="section">
           <h3>Notifications</h3>
-          <gw-switch
-            label="Push notifications"
-            ?checked=${this.#pushState === "subscribed"}
-            ?disabled=${pushDisabled}
-            @change=${(event: Event) =>
-              toggled(event, (on) => void this.#togglePush(on))}
-          ></gw-switch>
-          <p class="hint">${pushHint(this.#pushState)}</p>
+          <upkeep-notification-settings
+            .active=${this.#opened}
+            ${ref((element) => {
+              this.#notifications =
+                element instanceof UpkeepNotificationSettings
+                  ? element
+                  : undefined;
+            })}
+          ></upkeep-notification-settings>
         </section>
 
         <section class="section">

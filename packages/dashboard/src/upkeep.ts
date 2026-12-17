@@ -218,6 +218,25 @@ export const saveChatSettings = UpkeepApi.runtime.fn(
     UpkeepApi.use((client) => client.settings.put({ payload })).pipe(asDefects),
 );
 
+/** One device's notification settings as the server has them, by its push client id. */
+export const notificationSettings = Atom.family((client: string) =>
+  UpkeepApi.query("settings", "notifications", { params: { client } }),
+);
+
+/** Keep one device's notification settings on the server. */
+export const saveNotificationSettings = UpkeepApi.runtime.fn(
+  ({
+    client,
+    settings,
+  }: {
+    readonly client: string;
+    readonly settings: Domain.NotificationSettings;
+  }) =>
+    UpkeepApi.use((api) =>
+      api.settings.putNotifications({ params: { client }, payload: settings }),
+    ).pipe(asDefects),
+);
+
 /** How many runs each list, and each older page of it, holds. */
 export const runsPage = 50;
 

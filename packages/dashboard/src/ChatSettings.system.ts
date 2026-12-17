@@ -7,7 +7,10 @@
  * change made on another device arrives through the server's `settings`
  * change without a reload, and changing the hold slider controls when a
  * finished auto-opened tool closes while keeping the transcript pinned to the
- * bottom with no "Jump to latest" pill.
+ * bottom with no "Jump to latest" pill. Its Notifications part shows this
+ * device's kinds of notification, running tasks, prompts and Inbox questions
+ * on and the status updates off until changed, and each switch and close time
+ * saves for this device's push client id and survives a reload.
  */
 import {
   assert,
@@ -31,6 +34,12 @@ type UiAction =
   | { kind: "toggleTools" }
   | { kind: "setHoldSeconds"; value: 0 | 2 | 30 }
   | { kind: "setCloseMs"; value: 0 | 500 }
+  | { kind: "toggleKind"; category: Domain.NotificationCategory }
+  | {
+      kind: "setKindClose";
+      category: Domain.NotificationCategory;
+      minutes: number;
+    }
   | { kind: "pairPhone" }
   | { kind: "revokeToken"; name: string }
   | { kind: "toggleToolGroup" }
@@ -56,7 +65,17 @@ const SnapSchema = Schema.Struct({
   thinkingChecked: Schema.NullOr(Schema.Boolean),
   holdSeconds: Schema.NullOr(Schema.Number),
   closeMs: Schema.NullOr(Schema.Number),
-  pushSwitchPresent: Schema.Boolean,
+  deviceSwitchPresent: Schema.Boolean,
+  oldPushSwitchPresent: Schema.Boolean,
+  kinds: Schema.NullOr(
+    Schema.Array(
+      Schema.Struct({
+        kind: Schema.String,
+        on: Schema.NullOr(Schema.Boolean),
+        close: Schema.String,
+      }),
+    ),
+  ),
   pairingCode: Schema.NullOr(Schema.String),
   tokenNames: Schema.Array(Schema.String),
   toolGroupPresent: Schema.Boolean,
@@ -98,7 +117,25 @@ interface Ref {
   readonly settingsShown: boolean;
   /** Whether a setting changed since Settings opened, which is no edit to keep. */
   readonly changedSinceOpen: boolean;
+  /** This device's notification settings as the stand-in server holds them. */
+  readonly notifyServer: Domain.NotificationSettings;
+  /** This device's notification settings as the page should show them. */
+  readonly notifyLocal: Domain.NotificationSettings;
 }
+
+/** The push client id the page keeps, set before it loads. */
+const deviceId = "tear-device";
+
+const notificationsPath = `/api/settings/notifications/${deviceId}`;
+
+const kindsShown = (settings: Domain.NotificationSettings) =>
+  Domain.NotificationCategory.literals.map((kind) => ({
+    kind,
+    on: settings[kind].on,
+    close: String(settings[kind].closeMinutes),
+  }));
+
+const closeMinutes = [5, 15, 60, 240];
 
 const emptyContext: Api.SessionContext = {
   usedTokens: null,
@@ -202,6 +239,7 @@ const answerOneShot = (
   call: OpenCall,
   server: Domain.ChatSettings,
   tokens: ReadonlyArray<Api.Token>,
+  notifications: Domain.NotificationSettings,
 ) => {
   const pathname = pathOf(call);
 
@@ -213,6 +251,14 @@ const answerOneShot = (
         : server,
     );
   }
+
+  if (pathname === notificationsPath)
+    return reply.json(
+      200,
+      call.method === "PUT"
+        ? Domain.decodeNotificationSettings(JSON.stringify(call.body))
+        : notifications,
+    );
 
   if (pathname === "/api/tokens/admin" && call.method === "GET")
     return reply.json(200, tokens);
@@ -266,6 +312,7 @@ const ui = browser<void, UiAction, Snap>({
   initScript: (ctx) =>
     `if (location.protocol === "http:" || location.protocol === "https:") {
        localStorage.setItem("upkeep-admin-token", JSON.stringify("tear-token"));
+       localStorage.setItem("upkeep-push-client-id", ${JSON.stringify(deviceId)});
        sessionStorage.setItem("upkeep-api-base", ${JSON.stringify(ctx.urls["api"] ?? "")});
      }`,
   act: async (page, action) => {
@@ -341,6 +388,29 @@ const ui = browser<void, UiAction, Snap>({
               );
             }
           }, action.value);
+
+        return;
+
+      case "toggleKind":
+        await page
+          .locator(
+            `upkeep-notification-settings li[data-kind="${action.category}"] gw-switch input`,
+          )
+          .dispatchEvent("click");
+
+        return;
+
+      case "setKindClose":
+        await page
+          .locator(
+            `upkeep-notification-settings li[data-kind="${action.category}"] gw-select`,
+          )
+          .evaluate((element, minutes) => {
+            if ("value" in element) {
+              element.value = String(minutes);
+              element.dispatchEvent(new Event("change", { bubbles: true }));
+            }
+          }, action.minutes);
 
         return;
 
@@ -424,9 +494,35 @@ const ui = browser<void, UiAction, Snap>({
         return input instanceof HTMLInputElement ? input.valueAsNumber : null;
       };
 
-      const pushSwitch =
+      const deviceSwitch =
+        deepQueryAll(
+          document,
+          'gw-switch[label="Notifications on this device"]',
+        )[0] ?? null;
+
+      const oldPushSwitch =
         settingsRoot?.querySelector('gw-switch[label="Push notifications"]') ??
         null;
+
+      const panel = deepQueryAll(document, "upkeep-notification-settings")[0];
+      const rows = [...(panel?.shadowRoot?.querySelectorAll("li.kind") ?? [])];
+
+      const kinds =
+        rows.length === 0
+          ? null
+          : rows.map((row) => {
+              const input = row.querySelector("gw-switch input");
+              const select = row.querySelector("gw-select");
+
+              return {
+                kind: row.getAttribute("data-kind") ?? "",
+                on: input instanceof HTMLInputElement ? input.checked : null,
+                close:
+                  select !== null && "value" in select
+                    ? String(select.value)
+                    : "",
+              };
+            });
 
       const pairing = settingsRoot?.querySelector("gw-pairing") ?? null;
 
@@ -459,7 +555,9 @@ const ui = browser<void, UiAction, Snap>({
         thinkingChecked: checked("Open thinking while it streams"),
         holdSeconds: rangeValue("Keep finished items open for"),
         closeMs: rangeValue("Close slowly over"),
-        pushSwitchPresent: pushSwitch !== null,
+        deviceSwitchPresent: deviceSwitch !== null,
+        oldPushSwitchPresent: oldPushSwitch !== null,
+        kinds,
         pairingCode,
         tokenNames,
         toolGroupPresent: toolGroup !== null,
@@ -495,6 +593,8 @@ export default test<Action, Ref, { ui: typeof ui }>({
     pairingOpen: false,
     settingsShown: false,
     changedSinceOpen: false,
+    notifyServer: Domain.defaultNotificationSettings,
+    notifyLocal: Domain.defaultNotificationSettings,
   }),
   choices(w): Choice<Action>[] {
     const snap = decodeSnap(w.snapshots.ui);
@@ -506,7 +606,12 @@ export default test<Action, Ref, { ui: typeof ui }>({
         choice<Action>(
           apiAction(
             call.id,
-            answerOneShot(call, w.state.server, w.state.tokens),
+            answerOneShot(
+              call,
+              w.state.server,
+              w.state.tokens,
+              w.state.notifyServer,
+            ),
           ),
           4,
         ),
@@ -523,7 +628,10 @@ export default test<Action, Ref, { ui: typeof ui }>({
       );
 
     const saved =
-      !w.state.unsaved && settingsEqual(w.state.server, w.state.local);
+      !w.state.unsaved &&
+      settingsEqual(w.state.server, w.state.local) &&
+      JSON.stringify(w.state.notifyServer) ===
+        JSON.stringify(w.state.notifyLocal);
 
     const out: Array<Choice<Action>> = [];
 
@@ -583,6 +691,34 @@ export default test<Action, Ref, { ui: typeof ui }>({
         ),
       );
 
+      if (snap.kinds !== null) {
+        const kinds = Domain.NotificationCategory.literals;
+        const at = w.state.streamStep + w.step;
+        const category = kinds[at % kinds.length] ?? "prompts";
+        const rule = w.state.notifyLocal[category];
+
+        out.push(
+          choice<Action>({ ui: { kind: "toggleKind", category } }, 3),
+          ...(rule.on
+            ? [
+                choice<Action>(
+                  {
+                    ui: {
+                      kind: "setKindClose",
+                      category,
+                      minutes:
+                        closeMinutes.find(
+                          (minutes) => minutes !== rule.closeMinutes,
+                        ) ?? 15,
+                    },
+                  },
+                  3,
+                ),
+              ]
+            : []),
+        );
+      }
+
       if (!w.state.pairingOpen) {
         out.push(choice<Action>({ ui: { kind: "pairPhone" } }, 6));
       }
@@ -633,11 +769,37 @@ export default test<Action, Ref, { ui: typeof ui }>({
       else if (
         kind === "toggleTools" ||
         kind === "setHoldSeconds" ||
-        kind === "setCloseMs"
+        kind === "setCloseMs" ||
+        kind === "toggleKind" ||
+        kind === "setKindClose"
       )
         w.state = { ...w.state, changedSinceOpen: true };
 
-      if (action.ui.kind === "toggleTools") {
+      if (action.ui.kind === "toggleKind") {
+        const { category } = action.ui;
+        const rule = w.state.notifyLocal[category];
+
+        w.state = {
+          ...w.state,
+          notifyLocal: {
+            ...w.state.notifyLocal,
+            [category]: { ...rule, on: !rule.on },
+          },
+        };
+      } else if (action.ui.kind === "setKindClose") {
+        const { category, minutes } = action.ui;
+
+        w.state = {
+          ...w.state,
+          notifyLocal: {
+            ...w.state.notifyLocal,
+            [category]: {
+              ...w.state.notifyLocal[category],
+              closeMinutes: minutes,
+            },
+          },
+        };
+      } else if (action.ui.kind === "toggleTools") {
         const openTools = !w.state.local.openTools;
 
         w.state = {
@@ -702,6 +864,7 @@ export default test<Action, Ref, { ui: typeof ui }>({
           groupPin: null,
           unsaved: false,
           pairingOpen: false,
+          notifyLocal: w.state.notifyServer,
         };
       }
 
@@ -760,6 +923,13 @@ export default test<Action, Ref, { ui: typeof ui }>({
         unsaved: false,
         server: Domain.decodeChatSettings(JSON.stringify(call.body)),
       };
+    } else if (call?.method === "PUT" && pathOf(call) === notificationsPath) {
+      w.state = {
+        ...w.state,
+        notifyServer: Domain.decodeNotificationSettings(
+          JSON.stringify(call.body),
+        ),
+      };
     } else if (
       call?.method === "DELETE" &&
       pathOf(call).startsWith("/api/tokens/admin/")
@@ -806,7 +976,14 @@ export default test<Action, Ref, { ui: typeof ui }>({
       expect(snap.holdSeconds, "hold-slider-follows-setting").toEqual(
         w.state.local.holdSeconds,
       );
-      expect(snap.pushSwitchPresent, "push-switch-rendered").toEqual(true);
+      expect(snap.deviceSwitchPresent, "device-switch-rendered").toEqual(true);
+      expect(
+        snap.oldPushSwitchPresent,
+        "one-notifications-panel-no-old-switch",
+      ).toEqual(false);
+      expect(snap.kinds, "kinds-follow-this-devices-settings").toEqual(
+        kindsShown(w.state.notifyLocal),
+      );
       expect(snap.tokenNames, "admin-tokens-match-server").toEqual(
         w.state.tokens.map((each) => each.name),
       );
