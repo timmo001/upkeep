@@ -1416,6 +1416,15 @@ or a coordinator with open tasks, though you can still tick them yourself.
 its subagents, and says which couldn't be. Esc or **Done** leaves without
 archiving.
 
+The sessions jobs' agents work in archive themselves, with their subagents,
+once their run is resolved: it finished, and nothing on it waits for you, such
+as a run left needing you, a failure still being healed, a held Shepherd fix,
+or a proposal or skill change still open. One settled later, by **Dismiss**, a
+later run passing or your answer, goes on the next sweep. The server sweeps
+each machine once a minute and as soon as its worker connects. It never
+archives a coordinator, a session linked to a task (a coordinator's worker,
+or one you took on), one with a turn running, or one no run knows.
+
 When the side panel is open and tall enough, the open session sits at its
 foot: its title, state, model and variant, agent, project and branch, folder
 and linked task. **All details** there, or the context chip in the header,
@@ -1482,7 +1491,8 @@ caches results in memory for 2 minutes unless refreshed. The API is
 `POST /api/chat/sessions` (with the `machine` it runs on and the `machines`
 order its workers start in), `PATCH /api/chat/sessions/{id}`,
 `POST /api/chat/sessions/archive` (a list of sessions, each archived on its
-machine, answering with the ones that couldn't be),
+machine with every subagent under it, answering with the ones that couldn't
+be),
 `GET /api/chat/models`, `POST /api/chat/messages`, `POST /api/chat/model`,
 `POST /api/chat/compact`, `POST /api/chat/stop`, `GET /api/chat/events`,
 `GET /api/tasks/sessions` for resolved task workers, and `GET /api/issues`

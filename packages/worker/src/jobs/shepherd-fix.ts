@@ -29,6 +29,7 @@ import {
 } from "effect";
 import { run } from "../Command";
 import { pretty } from "../Failure";
+import * as JobSessions from "../JobSessions";
 import * as Lane from "../Lane";
 import * as Notes from "../Notes";
 import * as Wiki from "../Wiki";
@@ -753,6 +754,7 @@ const sessionFor = Effect.fnUntraced(function* (
 
   if (pr.fork !== null && (yield* exists(pr.fork))) {
     yield* moveHere(pr.fork);
+    yield* JobSessions.mark(opencode, pr.fork, options);
 
     return { session: pr.fork, from: "reused" as const };
   }
@@ -776,6 +778,8 @@ const sessionFor = Effect.fnUntraced(function* (
       const copy = yield* fork(pr.session);
 
       yield* moveHere(copy);
+      // The copy carries the original's metadata; it's this run's now
+      yield* JobSessions.mark(opencode, copy, options);
 
       return { session: copy, from: "copied" as const };
     }

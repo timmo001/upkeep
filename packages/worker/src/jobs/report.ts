@@ -19,6 +19,7 @@ import { homedir, tmpdir } from "node:os";
 import { run as exec } from "../Command";
 import { reason } from "../Failure";
 import * as InboxTell from "../InboxTell";
+import { ask } from "../JobSessions";
 import * as Notify from "../Notify";
 import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
@@ -102,16 +103,13 @@ const summariseStructured = Effect.fn("report.summariseStructured")(function* (
   ].join("\n");
 
   const args = [
-    "run",
     "--model",
     agent.model,
     ...(agent.variant !== undefined ? ["--variant", agent.variant] : []),
-    "--title",
-    `Upkeep report summary: ${title}`,
     prompt,
   ];
 
-  const text = yield* exec(opencode, args, {
+  const text = yield* ask(opencode, `Upkeep report summary: ${title}`, args, {
     cwd: tmpdir(),
     trusted: tmpdir(),
   }).pipe(

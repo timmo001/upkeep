@@ -5,6 +5,7 @@
  */
 import { Api } from "@timmo001/effect-gh";
 import { Effect, Option, Schedule, Schema } from "effect";
+import * as JobSessions from "../JobSessions";
 import { pushed } from "../Reporter";
 import type * as Settings from "../settings";
 import { run } from "./bump";
@@ -167,7 +168,8 @@ export const signed = Effect.fnUntraced(function* (
 /**
  * Create the session with its model set, and check OpenCode kept both. With
  * no model it gets OpenCode's default. `extra` gives it a title, and metadata
- * OpenCode keeps for whoever reads it back.
+ * OpenCode keeps for whoever reads it back; without any, it's marked as the
+ * run's, so it's archived once the run is resolved.
  */
 export const createSession = Effect.fnUntraced(function* (
   opencode: string,
@@ -194,6 +196,7 @@ export const createSession = Effect.fnUntraced(function* (
         location: { directory: options.cwd },
         ...(model !== null && { model }),
         ...extra,
+        metadata: extra.metadata ?? (yield* JobSessions.metadata),
       }),
     ],
     options,

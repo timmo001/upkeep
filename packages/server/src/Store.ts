@@ -3431,6 +3431,21 @@ export class Store extends Context.Service<
     runSchedules(
       id: string,
     ): Effect.Effect<Domain.RunSchedules, Api.RunNotFound | StoreError>;
+    /**
+     * Of these job sessions, each with the run it works for (null for one
+     * outside a run), or none to look the run up by the session it kept, the
+     * ones whose work is resolved: the run finished and nothing on it waits
+     * for you. Not a run left needing you, a failure still being healed or
+     * whose heal needs you, a needs-you item still raised for it, a proposal
+     * or skill change still open on the session, a held Shepherd fix on a
+     * pull request it works for, or a schedule on it.
+     */
+    resolvedJobSessions(
+      sessions: ReadonlyArray<{
+        readonly session: string;
+        readonly run: string | null | undefined;
+      }>,
+    ): Effect.Effect<ReadonlySet<string>, StoreError>;
     /** Delete read or dismissed entries last changed before `before`. */
     pruneInbox(before: number): Effect.Effect<number, StoreError>;
     /**
@@ -7517,6 +7532,85 @@ export class Store extends Context.Service<
       `;
     }, Effect.mapError(storeError));
 
+    const resolvedJobSessions = Effect.fn("Store.resolvedJobSessions")(
+      function* (
+        sessions: ReadonlyArray<{
+          readonly session: string;
+          readonly run: string | null | undefined;
+        }>,
+      ) {
+        const resolved = new Set<string>();
+
+        for (const { session, run: given } of sessions) {
+          // An unmarked session is a job's only when a run kept it
+          const run =
+            given !== undefined
+              ? given
+              : (yield* sql<{ id: string }>`
+                  SELECT id FROM runs WHERE heal_session = ${session}
+                  ORDER BY queued_at DESC LIMIT 1
+                `)[0]?.id;
+
+          if (run === undefined) continue;
+
+          const held = sql`
+            fix.state = 'done' AND fix.outcome IN ('ask', 'follow-up')
+            AND fix.pushed = 0 AND fix.settled IS NULL
+            AND fix.pr IN (SELECT id FROM shepherd_prs)
+          `;
+
+          const forRun =
+            run === null
+              ? sql`0`
+              : sql`
+                  NOT EXISTS (
+                    SELECT 1 FROM runs
+                    WHERE id = ${run} AND finished_at IS NOT NULL AND attention = 0
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM runs
+                    WHERE heal_of = ${run} AND (finished_at IS NULL OR attention = 1)
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM entries
+                    WHERE kind = 'needs' AND dismissed_at IS NULL AND run = ${run}
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM shepherd_fixes AS fix
+                    WHERE fix.run = ${run} AND ${held}
+                  )
+                `;
+
+          const [row] = yield* sql<{ waiting: number }>`
+            SELECT (
+              ${forRun}
+              OR EXISTS (
+                SELECT 1 FROM proposals
+                WHERE session = ${session}
+                  AND state IN ('waiting', 'building', 'applying')
+              )
+              OR EXISTS (
+                SELECT 1 FROM skill_changes
+                WHERE session = ${session}
+                  AND state IN ('working', 'waiting', 'applying')
+              )
+              OR EXISTS (
+                SELECT 1 FROM shepherd_fixes AS fix
+                JOIN shepherd_prs AS pr ON pr.id = fix.pr
+                WHERE pr.fork = ${session} AND ${held}
+              )
+              OR EXISTS (SELECT 1 FROM schedules WHERE session = ${session})
+            ) AS waiting
+          `;
+
+          if (row?.waiting === 0) resolved.add(session);
+        }
+
+        return resolved;
+      },
+      Effect.mapError(storeError),
+    );
+
     const putSchedules = Effect.fn("Store.putSchedules")(
       function* (
         worker: string,
@@ -8935,6 +9029,7 @@ export class Store extends Context.Service<
       putSessionMove: announce(touches("workers"), putSessionMove),
       sessionMoves,
       workerSessions,
+      resolvedJobSessions,
       putSchedules: announce(touches("schedules"), putSchedules),
       runSchedules,
       pruneInbox: announce(

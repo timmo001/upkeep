@@ -14,10 +14,10 @@ import { tmpdir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
 import { Effect, Option, Schema } from "effect";
 import { reason } from "../Failure";
+import { ask } from "../JobSessions";
 import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
-import { run } from "./bump";
 
 /** The most pull requests one run writes up, highest priority first. */
 const maxReviews = 8;
@@ -367,16 +367,10 @@ export const attentionReview = Effect.fnUntraced(function* () {
     `Asking ${model} to write up ${reads.length} pull requests`,
   );
 
-  const output = yield* run(
+  const output = yield* ask(
     settings.heal?.opencode ?? "opencode2",
-    [
-      "run",
-      "--model",
-      model,
-      "--title",
-      "Upkeep attention review",
-      promptFor(page, reads),
-    ],
+    "Upkeep attention review",
+    ["--model", model, promptFor(page, reads)],
     { cwd: tmpdir(), trusted: tmpdir() },
   );
 

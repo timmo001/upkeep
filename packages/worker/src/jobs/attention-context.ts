@@ -13,10 +13,10 @@ import { tmpdir } from "node:os";
 import { stripVTControlCharacters } from "node:util";
 import { Effect, Option, Schema } from "effect";
 import { reason } from "../Failure";
+import { ask } from "../JobSessions";
 import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
-import { run } from "./bump";
 
 /** The most items one run asks about, most urgent first. */
 const maxItems = 20;
@@ -453,16 +453,10 @@ export const attentionContext = Effect.fnUntraced(function* () {
     `Asking ${model} about ${asked.items.length} items and ${asked.comments.length} comments`,
   );
 
-  const output = yield* run(
+  const output = yield* ask(
     settings.heal?.opencode ?? "opencode2",
-    [
-      "run",
-      "--model",
-      model,
-      "--title",
-      "Upkeep attention context",
-      promptFor(page, asked, threads, Date.now()),
-    ],
+    "Upkeep attention context",
+    ["--model", model, promptFor(page, asked, threads, Date.now())],
     { cwd: tmpdir(), trusted: tmpdir() },
   );
 

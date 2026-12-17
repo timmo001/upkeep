@@ -64,6 +64,7 @@ import { framing } from "./Framing";
 import { GitHubApp } from "./GitHubApp";
 import { Inbox } from "./Inbox";
 import { Issues } from "./Issues";
+import { JobSessions, sweeper as jobSessionSweeper } from "./JobSessions";
 import * as Machines from "./Machines";
 import { Moves } from "./Moves";
 import { Pairing, originOf } from "./Pairing";
@@ -4304,6 +4305,7 @@ const channelRoute = HttpRouter.add(
     const opencodes = yield* OpenCodes;
     const store = yield* Store;
     const moves = yield* Moves;
+    const jobSessions = yield* JobSessions;
     const authorization = request.headers["authorization"] ?? "";
 
     const worker = yield* tokens
@@ -4317,6 +4319,16 @@ const channelRoute = HttpRouter.add(
 
     const socket = yield* request.upgrade;
 
+    // Once its worker is connected, what a restart left on the machine goes
+    const sweepIfOnline = opencodes.online.pipe(
+      Effect.flatMap((online) =>
+        online.includes(worker.value)
+          ? Effect.forkDetach(jobSessions.sweep(worker.value))
+          : Effect.void,
+      ),
+      Effect.asVoid,
+    );
+
     // The channel outlives this request, which has handed the connection over
     yield* Effect.forkDetach(
       opencodes.attach(
@@ -4326,7 +4338,7 @@ const channelRoute = HttpRouter.add(
         // carries on once it's back
         store
           .announce({ topic: "workers" })
-          .pipe(Effect.andThen(moves.reconcile)),
+          .pipe(Effect.andThen(moves.reconcile), Effect.andThen(sweepIfOnline)),
       ),
     );
 
@@ -5172,6 +5184,7 @@ export const layer = (options: ServeOptions) =>
     retryGitHubDown,
     pruneRuns,
     pullEvents,
+    jobSessionSweeper,
     PushNotifier.layer(status().pipe(Effect.orDie)),
   ).pipe(
     Layer.provide(Issues.layer),
@@ -5184,7 +5197,10 @@ export const layer = (options: ServeOptions) =>
       Events.layer,
       GitHubApp.layer,
       Bot.layer,
-      Chats.layer.pipe(Layer.provideMerge(Chat.layer)),
+      JobSessions.layer.pipe(
+        Layer.provideMerge(Chats.layer),
+        Layer.provideMerge(Chat.layer),
+      ),
       Inbox.layer,
       Backups.Backups.layer,
       Moves.layer,

@@ -11,7 +11,7 @@ import {
 import { TypeSafeClient, TypeSafeDecisionModel } from "@effect/ai-typesafe";
 import { tmpdir } from "node:os";
 import { Config, Effect, Layer, Schema } from "effect";
-import { run as exec } from "./Command";
+import { ask } from "./JobSessions";
 import * as Settings from "./settings";
 
 /** The longest line the model reads, such as a log line or an error. */
@@ -58,16 +58,10 @@ export const decideByAgent = <A>(options: {
   readonly model: Settings.DecisionModel;
   readonly opencode: string;
 }) =>
-  exec(
+  ask(
     options.opencode,
-    [
-      "run",
-      "--model",
-      options.model.model,
-      "--title",
-      options.title,
-      options.prompt,
-    ],
+    options.title,
+    ["--model", options.model.model, options.prompt],
     { cwd: tmpdir(), trusted: tmpdir() },
   ).pipe(
     Effect.flatMap((output) =>

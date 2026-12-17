@@ -2821,6 +2821,23 @@ export const isCheckInSession = Schema.is(
   Schema.Struct({ upkeep: Schema.Struct({ checkIn: Schema.Literal(true) }) }),
 );
 
+/**
+ * The metadata marking a session a job's agent works in, with the run it
+ * works for when it's in one, so the server archives it once that run is
+ * resolved.
+ */
+export const jobSessionMetadata = (run: string | null) => ({
+  upkeep: run === null ? { job: true } : { job: true, run },
+});
+
+/** A job session's metadata, as `jobSessionMetadata` marks it. */
+export const JobSessionMetadata = Schema.Struct({
+  upkeep: Schema.Struct({
+    job: Schema.Literal(true),
+    run: Schema.optionalKey(Schema.String),
+  }),
+});
+
 /** The check-ins on every long turn still running on a worker's machine, replacing the last set. */
 export const CheckIns = Schema.Struct({ checkIns: Schema.Array(CheckIn) });
 
