@@ -319,7 +319,8 @@ const Notify = Schema.Struct({
    * `{url}` replaced, and an argument that's exactly `{actions}` replaced by
    * `action` once for each button, with `{key}` and `{label}` filled in. It
    * prints the key of the button pressed, and nothing when the question was
-   * closed, which asks again in half an hour. For `notify-send`:
+   * closed, which asks again in half an hour, unless it closed itself once
+   * its time ran out. For `notify-send`:
    * `["notify-send", "--wait", "--urgency=critical", "{actions}", "{title}", "{body}"]`
    * with `["--action={key}={label}"]`. Without it, `command` tells you once
    * and the dashboard has the buttons.
@@ -330,6 +331,17 @@ const Notify = Schema.Struct({
       action: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
     }),
   ),
+  /**
+   * Which kinds of notification this worker tells you about and how long
+   * each stays, as each device's Notifications settings in the dashboard do:
+   * a kind left out takes its default. Permission prompts and questions with
+   * buttons (`ask`) are on and close after 4 hours; the status updates (Needs
+   * you items, tasks that need you, and Inbox threads, which have no buttons
+   * here) are off and close after 15 minutes once turned on. The close time
+   * reaches `command` and `ask.command` as `{expire}` in milliseconds and
+   * `{expireSeconds}`, and `notify-send` gets `--expire-time` by itself.
+   */
+  categories: Schema.optionalKey(Domain.NotificationSettings),
 });
 
 export type Notify = typeof Notify.Type;

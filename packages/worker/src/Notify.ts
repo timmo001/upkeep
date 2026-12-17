@@ -7,7 +7,9 @@
  * start only records what's there, so a restart doesn't repeat old
  * notifications. Someone else's pull request joining Shepherd is a question
  * instead, with a button for each setting and Remove, which stays until you
- * answer it here or elsewhere.
+ * answer it here or elsewhere. Each item has a kind, which the worker's
+ * `notify.categories` turns on or off as each device's settings do, and closes
+ * itself once that kind's time runs out.
  */
 import { Client, type Api, Domain } from "@upkeep/api";
 import { Clock, Config, Effect, FiberMap, Option, Ref, Schema } from "effect";
@@ -23,6 +25,8 @@ export interface Told {
   readonly title: string;
   /** Its dashboard page, relative to the dashboard. */
   readonly path: string;
+  /** Its kind, which the settings turn on or off. */
+  readonly category: Domain.NotificationCategory;
 }
 
 /** What needs you on the status, to tell. */
@@ -30,6 +34,7 @@ export const fromStatus = (item: Domain.NeedsYou): Told => ({
   key: `${item.kind}:${item.path}:${item.title}`,
   title: item.title,
   path: item.path,
+  category: "attention",
 });
 
 /** The signals that put an item in Needs you, as its notification says them. */
@@ -69,6 +74,7 @@ export const fromAttention = (page: Domain.Attention) => {
           key: `attention:${item.url}`,
           title: `${item.repo}${number}: ${item.title} (${reasons.join(", ")})`,
           path: "attention",
+          category: "attention",
         };
       }),
   };
@@ -91,13 +97,15 @@ export const fromTasks = (
             ? `Task needs you: ${task.title}`
             : `Task needs you: ${task.title} (${summary})`,
         path: `tasks/${encodeURIComponent(task.id)}`,
+        category: "needsYouTasks",
       },
     ];
   });
 
 /**
  * Inbox threads waiting on you, to tell. A new message in a waiting thread is
- * told again, as it's a new thing to answer.
+ * told again, as it's a new thing to answer. Told here, a thread has no
+ * buttons, so it's one of the other Inbox messages.
  */
 export const fromInbox = (
   waiting: ReadonlyArray<Api.InboxWaiting>,
@@ -106,6 +114,7 @@ export const fromInbox = (
     key: `inbox:${thread.pairing}:${thread.thread}:${thread.lastAt}`,
     title: `Inbox needs you: ${thread.subject}`,
     path: `threads/${encodeURIComponent(thread.thread)}`,
+    category: "inboxMessages",
   }));
 
 /** The items in `now` that weren't in `before`. */
@@ -123,6 +132,43 @@ export const fill = (
       .replaceAll("{title}", item.title)
       .replaceAll("{url}", `${dashboard.replace(/\/+$/, "")}/${item.path}`),
   );
+
+/** How each kind is set: the worker's own `notify.categories`, else the defaults. */
+export const rulesOf = (notify: Settings.Notify) =>
+  notify.categories ?? Domain.defaultNotificationSettings;
+
+const isExpireArg = (arg: string) =>
+  arg === "-t" || arg.startsWith("--expire-time");
+
+/**
+ * A command's arguments with `{expire}` (milliseconds) and `{expireSeconds}`
+ * filled in from a close time in minutes. `notify-send` without either, or
+ * an expire time of its own, gets `--expire-time` after its name.
+ */
+export const withExpiry = (
+  args: ReadonlyArray<string>,
+  closeMinutes: number,
+): ReadonlyArray<string> => {
+  const ms = closeMinutes * 60_000;
+
+  const placed = args.some(
+    (arg) => arg.includes("{expire}") || arg.includes("{expireSeconds}"),
+  );
+
+  const filled = args.map((arg) =>
+    arg
+      .replaceAll("{expireSeconds}", String(ms / 1000))
+      .replaceAll("{expire}", String(ms)),
+  );
+
+  const [program = "", ...rest] = filled;
+
+  return placed ||
+    program.split("/").at(-1) !== "notify-send" ||
+    rest.some(isExpireArg)
+    ? filled
+    : [program, `--expire-time=${ms}`, ...rest];
+};
 
 /**
  * Where the dashboard's pages are: `dashboard`, `notify.dashboard`,
@@ -167,7 +213,9 @@ const decodeAnswer = Schema.decodeUnknownOption(
 );
 
 /** Someone else's pull request, as its question says it. */
-export const shepherdQuestion = (pr: Domain.ShepherdPr) => {
+export const shepherdQuestion = (
+  pr: Domain.ShepherdPr,
+): Told & { readonly body: string } => {
   const name =
     pr.number === null ? `${pr.repo} ${pr.branch}` : `${pr.repo}#${pr.number}`;
 
@@ -176,6 +224,8 @@ export const shepherdQuestion = (pr: Domain.ShepherdPr) => {
     title: `Shepherd: ${name}${pr.title === null ? "" : ` ${pr.title}`}`,
     body: "Someone else's pull request you pushed to. Shepherd looks after it at Strict until you pick a setting, or remove it.",
     path: "shepherd",
+    // Told once with no buttons, it's a Needs you item; asked, a question
+    category: "attention",
   };
 };
 
@@ -224,7 +274,7 @@ export const fillAsk = (
  */
 export const promptQuestion = (
   prompt: NonNullable<Domain.NeedsYou["prompt"]>,
-) => ({
+): Told & { readonly body: string } => ({
   key: `permission:${prompt.worker}:${prompt.id}`,
   title: `${prompt.title ?? "An agent"} wants ${Domain.promptWants(prompt)}`,
   body: [
@@ -236,6 +286,7 @@ export const promptQuestion = (
     ...(prompt.reason === null ? [] : [`Why: ${prompt.reason}`]),
   ].join("\n"),
   path: "",
+  category: "prompts",
 });
 
 /** The buttons for a permission prompt; Always is saved for its project only, and left out when nothing is saved. */
@@ -272,6 +323,16 @@ export const askRun = (program: string, args: ReadonlyArray<string>) =>
 
 /** How long a question closed without an answer waits before it's asked again. */
 const askAgainMs = 30 * 60_000;
+
+/**
+ * Whether a question closed itself, as it stayed up for its whole close time,
+ * give or take a few seconds, rather than being closed by you.
+ */
+export const expired = (
+  startedAt: number,
+  closedAt: number,
+  closeMinutes: number,
+) => closedAt - startedAt >= closeMinutes * 60_000 - 5_000;
 
 /** The four polling sources `collector` deduplicates across passes. */
 export interface CollectorSources {
@@ -427,6 +488,28 @@ export const make = Effect.gen(function* () {
   const promptsAsked = yield* Ref.make<ReadonlySet<string>>(new Set());
 
   /**
+   * A question closed without an answer: asked again later when you closed
+   * it, and never again once it closed itself as its time ran out.
+   */
+  const closedWithout = (
+    key: string,
+    startedAt: number,
+    closeMinutes: number,
+  ) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) =>
+        Ref.update(closedAt, (before) =>
+          new Map(before).set(
+            key,
+            expired(startedAt, now, closeMinutes)
+              ? Number.POSITIVE_INFINITY
+              : now,
+          ),
+        ),
+      ),
+    );
+
+  /**
    * Ask about someone else's pull request until you press a button, then
    * send the answer. Closed without one, it's asked again later.
    */
@@ -434,28 +517,23 @@ export const make = Effect.gen(function* () {
     ask: NonNullable<Settings.Notify["ask"]>,
     pr: Domain.ShepherdPr,
     dashboard: string,
+    closeMinutes: number,
   ) =>
     Effect.gen(function* () {
       const question = shepherdQuestion(pr);
 
-      const [program = "", ...args] = fillAsk(
-        ask,
-        question,
-        shepherdActions,
-        dashboard,
+      const [program = "", ...args] = withExpiry(
+        fillAsk(ask, question, shepherdActions, dashboard),
+        closeMinutes,
       );
 
+      const startedAt = yield* Clock.currentTimeMillis;
       const pressed = yield* askRun(program, args);
 
       const answer = decodeAnswer(pressed.trim());
 
-      if (Option.isNone(answer)) {
-        const now = yield* Clock.currentTimeMillis;
-
-        return yield* Ref.update(closedAt, (before) =>
-          new Map(before).set(pr.id, now),
-        );
-      }
+      if (Option.isNone(answer))
+        return yield* closedWithout(pr.id, startedAt, closeMinutes);
 
       yield* client.work.shepherdAnswer({
         params: { id: pr.id },
@@ -479,8 +557,8 @@ export const make = Effect.gen(function* () {
 
   /**
    * Someone else's pull requests waiting for a setting: each asked about with
-   * buttons when the settings have an ask command, else told once. One
-   * answered elsewhere stops being asked.
+   * buttons when the settings have an ask command and questions on, else told
+   * once as a Needs you item. One answered elsewhere stops being asked.
    */
   const shepherdNow = (notify: Settings.Notify, dashboard: string) =>
     Effect.gen(function* () {
@@ -503,6 +581,10 @@ export const make = Effect.gen(function* () {
           .map((pr) => shepherdQuestion(pr));
       }
 
+      const rule = rulesOf(notify).questions;
+
+      if (!rule.on) return [];
+
       const now = yield* Clock.currentTimeMillis;
       const closed = yield* Ref.get(closedAt);
 
@@ -514,7 +596,7 @@ export const make = Effect.gen(function* () {
         yield* FiberMap.run(
           asking,
           pr.id,
-          askShepherd(notify.ask, pr, dashboard),
+          askShepherd(notify.ask, pr, dashboard, rule.closeMinutes),
           { onlyIfMissing: true },
         );
       }
@@ -556,6 +638,10 @@ export const make = Effect.gen(function* () {
           .filter(([key]) => !before.has(key))
           .map(([, prompt]) => promptQuestion(prompt));
 
+      const rule = rulesOf(notify).prompts;
+
+      if (!rule.on) return [];
+
       const now = yield* Clock.currentTimeMillis;
       const closed = yield* Ref.get(closedAt);
 
@@ -567,7 +653,7 @@ export const make = Effect.gen(function* () {
         yield* FiberMap.run(
           asking,
           key,
-          askPrompt(notify.ask, prompt, dashboard),
+          askPrompt(notify.ask, prompt, dashboard, rule.closeMinutes),
           { onlyIfMissing: true },
         );
       }
@@ -586,28 +672,23 @@ export const make = Effect.gen(function* () {
     ask: NonNullable<Settings.Notify["ask"]>,
     prompt: NonNullable<Domain.NeedsYou["prompt"]>,
     dashboard: string,
+    closeMinutes: number,
   ) =>
     Effect.gen(function* () {
       const question = promptQuestion(prompt);
 
-      const [program = "", ...args] = fillAsk(
-        ask,
-        question,
-        promptActions(prompt),
-        dashboard,
+      const [program = "", ...args] = withExpiry(
+        fillAsk(ask, question, promptActions(prompt), dashboard),
+        closeMinutes,
       );
 
+      const startedAt = yield* Clock.currentTimeMillis;
       const pressed = yield* askRun(program, args);
 
       const decision = decodePrompt(pressed.trim());
 
-      if (Option.isNone(decision)) {
-        const now = yield* Clock.currentTimeMillis;
-
-        return yield* Ref.update(closedAt, (before) =>
-          new Map(before).set(question.key, now),
-        );
-      }
+      if (Option.isNone(decision))
+        return yield* closedWithout(question.key, startedAt, closeMinutes);
 
       yield* client.work.answerPrompt({
         payload: {
@@ -641,19 +722,25 @@ export const make = Effect.gen(function* () {
     if (settings.notify === undefined) return;
 
     const notify = settings.notify;
+    const rules = rulesOf(notify);
 
     const dashboard = yield* dashboardOf(settings);
 
+    // What's off is still read, so it counts as seen and doesn't all arrive
+    // once it's turned on
     const told = [
       ...(yield* collect),
       ...(yield* shepherdNow(notify, dashboard)),
       ...(yield* promptsNow(notify, dashboard)),
-    ];
+    ].filter((item) => rules[item.category].on);
 
     if (told.length === 0) return;
 
     for (const item of told) {
-      const [program = "", ...args] = fill(notify.command, item, dashboard);
+      const [program = "", ...args] = withExpiry(
+        fill(notify.command, item, dashboard),
+        rules[item.category].closeMinutes,
+      );
 
       yield* run(program, args, { cwd: process.cwd(), trusted: "" }).pipe(
         Effect.andThen(Effect.logInfo(`Told you: ${item.title}`)),

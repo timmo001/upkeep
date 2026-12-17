@@ -1,9 +1,13 @@
-/** Which items are new to tell you about, and the command run for each. */
+/**
+ * Which items are new to tell you about, the command run for each, and which
+ * kinds are told and how long each stays before it closes itself.
+ */
 import { expect, test } from "bun:test";
-import type { Domain } from "@upkeep/api";
+import { Domain } from "@upkeep/api";
 import { ConfigProvider, Effect } from "effect";
 import {
   dashboardOf,
+  expired,
   fill,
   fillAsk,
   fresh,
@@ -11,8 +15,49 @@ import {
   fromInbox,
   fromStatus,
   fromTasks,
+  rulesOf,
   shepherdActions,
+  withExpiry,
 } from "./Notify";
+
+test("notify-send closes itself after the kind's time, and other commands get it as a placeholder", () => {
+  expect(withExpiry(["notify-send", "-a", "Upkeep", "{title}"], 15)).toEqual([
+    "notify-send",
+    "--expire-time=900000",
+    "-a",
+    "Upkeep",
+    "{title}",
+  ]);
+  expect(
+    withExpiry(["/usr/bin/notify-send", "--expire-time=5000", "x"], 15),
+  ).toEqual(["/usr/bin/notify-send", "--expire-time=5000", "x"]);
+  expect(withExpiry(["notify-send", "-t", "{expire}", "x"], 240)).toEqual([
+    "notify-send",
+    "-t",
+    "14400000",
+    "x",
+  ]);
+  expect(withExpiry(["ha-notify", "--timeout={expireSeconds}"], 60)).toEqual([
+    "ha-notify",
+    "--timeout=3600",
+  ]);
+});
+
+test("a question that stayed up its whole time closed itself, one closed sooner was closed by you", () => {
+  expect(expired(0, 15 * 60_000, 15)).toBe(true);
+  expect(expired(0, 15 * 60_000 - 2_000, 15)).toBe(true);
+  expect(expired(0, 60_000, 15)).toBe(false);
+});
+
+test("by default only prompts and questions with buttons are told on the desktop", () => {
+  const rules = rulesOf({ command: ["notify-send"] });
+
+  expect(
+    Domain.NotificationCategory.literals.filter((kind) => rules[kind].on),
+  ).toEqual(["runningTasks", "prompts", "questions"]);
+  expect(rules.prompts.closeMinutes).toBe(240);
+  expect(rules.inboxMessages).toEqual({ on: false, closeMinutes: 15 });
+});
 
 test("the dashboard resolves from settings, notify, the dashboard variable, then the server", async () => {
   const resolve = (
@@ -189,6 +234,7 @@ test("Attention tells its Needs you items, and work ones only in work time", () 
       key: "attention:https://github.com/octo/app/pull/7",
       title: "octo/app#7: Fix the thing (review requested)",
       path: "attention",
+      category: "attention",
     },
   ]);
 
@@ -234,11 +280,13 @@ test("coordinator tasks tell only needs-you items, linking to their sheet", () =
       key: "task:01TASKA",
       title: "Task needs you: Deploy server (Waiting on token)",
       path: "tasks/01TASKA",
+      category: "needsYouTasks",
     },
     {
       key: "task:01TASKB",
       title: "Task needs you: Check logs",
       path: "tasks/01TASKB",
+      category: "needsYouTasks",
     },
   ]);
 

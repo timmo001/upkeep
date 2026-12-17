@@ -159,6 +159,29 @@ button pressed, as `notify-send --wait` does. Closed without an answer, the
 question comes back in half an hour, and one answered on another machine or
 the dashboard stops being asked. Without `ask`, `command` tells you once.
 
+`categories` picks which kinds of notification the worker tells you about
+and how long each stays, with the same kinds and defaults as each device's
+Notifications settings in the dashboard: `prompts` and `questions` (asked
+through `ask`) are on and close after 240 minutes; `attention` (Needs you
+items and someone else's pull request told without `ask`), `needsYouTasks`
+and `inboxMessages` (every Inbox thread, as a desktop notification has no
+buttons to answer it with) are off and close after 15 minutes once on. A kind
+left out keeps its default:
+
+```json
+{
+  "notify": {
+    "command": ["notify-send", "-a", "Upkeep", "{title}", "{url}"],
+    "categories": { "inboxMessages": { "on": true, "closeMinutes": 30 } }
+  }
+}
+```
+
+The close time reaches `command` and `ask.command` as `{expire}`, in
+milliseconds, and `{expireSeconds}`; `notify-send` without either gets
+`--expire-time` added. A question that closes itself that way isn't asked
+again.
+
 ## Dashboard
 
 The server serves the dashboard at its root, such as
