@@ -90,7 +90,7 @@ Rules every contract follows (from `effect-service-design`):
 - Remit matching, cron and catch-up, definition parsing, the gate's decision, output parsing and held ordering are pure modules, not services. Services own I/O, tables or lifecycle.
 - The server provides each service's `layerSql` (its own tables only); clients use `layerRemote`; tests use `layerSql` over `:memory:`, not hand-written fakes.
 - Clock, ids and randomness come from Effect's `Clock` and `Random`, so Tear can replay a whole system.
-- One `effect` version across every package; the plugin moves from 4.1.0 to the rest's 4.2.1.
+- One `effect` version across every package but the OpenCode plugin: `@opencode/plugin` pins 4.1.0, so the plugin stays on 4.1.0 with `@effect/tsgo` 0.78.0 and calls the `upkeep` binary for typed work instead of importing `@upkeep/api`.
 
 The shapes that carry his decisions:
 
@@ -160,7 +160,7 @@ Prove Effect RPC both ways over the one WebSocket a worker dials out (worker to 
 ### 0.7 The spec
 
 - `spec/contracts.md`: the services above, the protocol, the step registry, the pure modules, the error shapes.
-- `spec/<part>.md` for each of the 29 parts: what it owns, the operations it implements, the tests it must add (named, sized to the part), and what it must not touch.
+- `spec/<part>.md` for each of the 31 parts: what it owns (a `paths` block, checked disjoint by `scripts/check-spec-paths.ts`), the operations it implements, the tests it must add (named, sized to the part), and what it must not touch.
 - `spec/run-volume.md`: the cuts below, each with the part that builds it and its check.
 - `spec/coordinators.md`: the seven descriptions, the remits, the brief, the fresh-session handover rule.
 - `spec/ported-fixes.md`: empty, filled as emergencies land on `main`.
@@ -225,6 +225,8 @@ Size: about 6-8k lines including the harness.
 - A wave's builders start together, from the branch after the previous milestone merged and passed its checks. Nobody starts a later wave's part early, so no work is done twice when a contract moves.
 - Each builder owns only the paths in its spec, tests its service with `layerSql` over `:memory:` and small local fakes for neighbours, and reports test runs to Checks once it exists. A deviation is flagged to Coordinator: Upkeep and the builder carries on with what doesn't depend on it; the integrator alone changes contracts.
 - The integrator merges finished parts in the order listed, swaps neighbours' fakes for the real layers, runs `mise run check`, `test` and the touched Tear models in the background, and starts a reviewer on each merge. Fixes go back to the part's builder; a second review only if the fix was large.
+- Each part's exact paths are the `paths` block in its `spec/<part>.md`; the tables below summarise them. `mise run check:spec-paths` proves no two parts own one path.
+- The system harness and the wave 2 to 4 system suites (`runs`, `agents`, `steps`) are the integrator's, written at each wave's merge; X2 owns only its named suites in wave 6.
 - A contract gap found in wave N is fixed by the integrator before wave N+1 starts, and the specs for N+1 are updated to match. That's the cost of waves: one wave, not a rework.
 - Failures go to an investigator, never back to the builder to guess.
 
@@ -233,38 +235,40 @@ Size: about 6-8k lines including the harness.
 | Part                                                                                                         | Owns                                                  | Size |
 | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- | ---- |
 | S1 Infra: SQL layer, baseline, settings, profiles map, tokens, pairing, backups                              | `server/src/{store,settings,tokens,pairing,backups}/` | M    |
-| S4 Log: append, read, roll-ups, retention, wording rules, day feed                                           | `server/src/log/`                                     | S    |
+| S4 Log: append, read, roll-ups, retention, wording rules, day feed, search                                   | `server/src/log/`                                     | S    |
 | S2 Coordinators: records, remits, routing, messages, one bounce then General, retire, fresh-session handover | `server/src/coordinators/`                            | M    |
-| S3 Work: tree, stages, states, flow options, links, `workOn` with the two hard stops, fan-out                | `server/src/work/`                                    | M    |
-| S5 Held: kinds, lifecycle, supersede, first answer stands, Send to Inbox payload                             | `server/src/held/`                                    | M    |
+| S3 Work: tree, stages, states, flow options, links, `workOn` with the two hard stops, fan-out, search        | `server/src/work/`                                    | M    |
+| S5 Held: kinds, lifecycle, supersede, first answer stands, Send to Inbox payload                             | `server/src/held/`, `api/src/held/order.ts`           | M    |
 | S13 Checks: report, freshness (24 h full suite, session for fast, CI pass on the commit counts)              | `server/src/checks/`                                  | S    |
 
 Proves: the server boots, routes work to the right coordinator (System Bridge's Core integration included), holds and logs. Checks: property tests for route ranks, held ordering and check freshness; Tear models `Coordinators.tear.ts` (deterministic routing, one bounce then General), `Work.tear.ts` (hard stops: same branch claimed, Shepherd fix running), `Held.tear.ts` (first answer stands).
 
 ### Wave 2 · A script runs
 
-| Part                                                                                                                                         | Owns                            | Size |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ---- |
-| S6 Automations: definition parser and validator, index from the wiki, Try it                                                                 | `server/src/automations/`       | M    |
-| S7 Runs: queue, the gate, one scheduler with catch-up, work-time calendar, triggers, Upkeep events, coalescing, leases, parks per repository | `server/src/runs/`              | L    |
-| S8 Machines and the server side of the channel                                                                                               | `server/src/machines/`          | M    |
-| S12 GitHub ingress, Attention cache per remit, and Notifier                                                                                  | `server/src/{github,notifier}/` | M    |
-| W4 Checkouts: worktrees, one bare-clone cache, leased push, push tagging with the run                                                        | `worker/src/checkouts/`         | M    |
-| W1 Runtime: connection, hello, assignments, lanes, retry, log streaming                                                                      | `worker/src/runtime/`           | L    |
-| W5a Labels step (the first real step)                                                                                                        | `worker/src/steps/labels/`      | S    |
+| Part                                                                                                                                         | Owns                                                           | Size |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ---- |
+| S6 Automations: definition parser and validator, index from the wiki, Try it, step state                                                     | `server/src/automations/`, `api/src/automations/definition.ts` | M    |
+| S7 Runs: queue, the gate, one scheduler with catch-up, work-time calendar, triggers, Upkeep events, coalescing, leases, parks per repository | `server/src/runs/`, `api/src/runs/bind.ts`                     | L    |
+| S8 Machines and the server side of the channel                                                                                               | `server/src/machines/`                                         | M    |
+| S12 GitHub ingress, Attention cache per remit, Shepherd's records, and Notifier                                                              | `server/src/{github,notifier}/`, `api/src/notifier/decide.ts`  | M    |
+| W4 Checkouts: worktrees, one bare-clone cache, leased push, push tagging with the run                                                        | `worker/src/checkouts/`                                        | M    |
+| W1 Runtime: connection, hello, assignments, lanes, retry, log streaming                                                                      | `worker/src/runtime/`                                          | L    |
+| W5a Labels step (the first real step)                                                                                                        | `worker/src/steps/labels/`                                     | S    |
 
 Proves: a scheduled script automation runs end to end on a worker through the gate; a disabled one is refused on every path, by hand included. Checks: `Runs.tear.ts` (no double queue across restart, lease and requeue once, the gate refuses every path, own pushes don't queue); property tests for cron catch-up, the gate and coalescing; the first system suite over the built binary (`test:tear:system runs`): server plus two workers, concurrent claims, a worker killed mid-run, a protocol mismatch refused.
 
 ### Wave 3 · An agent asks and is answered
 
-| Part                                                                                                                | Owns                                                      | Size |
-| ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ---- |
-| W2 `@upkeep/opencode-client` and Runner adapters (headless, Herdr), relay                                           | `packages/opencode-client/`, `worker/src/agents/runners/` | L    |
-| W3 AgentRun: workspaces, prompt composer, output contracts, time-box, outage wait, throwaway asks, check reporting  | `worker/src/agents/run/`                                  | L    |
-| S9 Sessions and Live: registry, owner chain, wakes, compaction and fresh sessions, the live view with why and until | `server/src/{sessions,live}/`                             | L    |
-| S10 Wiki: index, briefs by remit, proposals, landing, notices, verify stamps, the brief rebuilt after compaction    | `server/src/wiki/`                                        | L    |
-| S11 Inbox: one client, doors, reply routing both ways, questions from Held, withdraw                                | `server/src/inbox/`                                       | L    |
-| C4 CLI, ops layer, agent tools, plugin, `upkeep selftest`                                                           | `packages/cli/`, `packages/opencode/`                     | M    |
+| Part                                                                                                                             | Owns                                                                          | Size |
+| -------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | ---- |
+| S9 Sessions and Live: registry, owner chain, wakes, compaction and fresh sessions, transcripts, the live view with why and until | `server/src/{sessions,live}/`                                                 | L    |
+| S10 Wiki: index, briefs by remit, proposals, landing, notices, verify stamps, the brief rebuilt after compaction                 | `server/src/wiki/`                                                            | L    |
+| S11 Inbox: one client, doors, reply routing both ways, questions from Held, withdraw                                             | `server/src/inbox/`                                                           | L    |
+| W2 `@upkeep/opencode-client` and Runner adapters (headless, Herdr), relay, the worker end of the Inbox door                      | `packages/opencode-client/`, `worker/src/agents/runners/`, `worker/src/door/` | L    |
+| W3 AgentRun: workspaces, prompt composer, output contracts, time-box, outage wait, throwaway asks, check reporting               | `worker/src/agents/run/`, `worker/src/steps/{agent,review}/`                  | L    |
+| C4 CLI, ops layer, agent tools, plugin, `upkeep selftest`, the `noop` step                                                       | `packages/cli/`, `packages/opencode/`, `worker/src/steps/noop/`               | M    |
+
+S9 merges first: W2 and W3's models run on its real layer, and S10 and S11 register with the hooks it fills.
 
 Proves: a session under its coordinator asks, is answered once in the session and once in the Inbox, carries on both times, and the Inbox question is withdrawn; a worker started by a worker inherits its owner; compaction rebuilds the brief. Checks: `Sessions.tear.ts` (a reply of his is never archived away; no unowned session goes anywhere but General, flagged), `Inbox.tear.ts` (no reply lost or delivered twice), `Wiki.tear.ts` (rewrite in place, landing guard); system suite `agents` with the OpenCode and Inbox stand-ins; `upkeep selftest` in CI.
 
@@ -276,18 +280,20 @@ Proves: a session under its coordinator asks, is answered once in the session an
 | W6 Steps: releases (lifted policy), ci, notifications, activity, Daily summary, catch-up             | `worker/src/steps/{releases,ci,notifications,activity,summary,catch-up}/` | L    |
 | W7 Steps: drift (pins, sources, branches), skills, model check                                       | `worker/src/steps/{drift,skills,models}/`                                 | L    |
 | W5 Steps: deps (lifted engine), bump, sync, stalled updates                                          | `worker/src/steps/{deps,bump,sync,stalled}/`                              | L    |
-| W8 Steps: Shepherd (watch, fix, restack and PR rules lifted, push policy)                            | `worker/src/steps/shepherd/`                                              | L    |
+| W8 Steps: Shepherd (watch, fix, restack and PR rules lifted, push policy), and its fixing skill      | `worker/src/steps/shepherd/`, `skills/upkeep-shepherd-fixing/`            | L    |
 | C5 One report renderer; `events` and `android` re-pointed                                            | `packages/{report-page,events,android}/`                                  | S    |
 
 Proves: every automation definition validates and runs dry in Try it, with each gate check deciding without a model. Checks: the lifted engines' own tests, reshaped; property tests for each gate check (Drift's sources, CI red-only, catch-up's change rules); Tear model for Shepherd's restack; system suite `steps` with the GitHub stand-in replaying a recorded burst (a release storm becomes one bump per consumer).
 
 ### Wave 5 · Home
 
-| Part                                                                                                                  | Owns                                                | Size |
-| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ---- |
-| C1 Chat, composer, the left column (coordinators, their work, workers under them)                                     | `dashboard/src/{chat,sessions}/`                    | L    |
-| C2 Right column: Now (live view, summary and detail), coordinator panel, Automations sheet, Log, GitHub panel         | `dashboard/src/{rail,live,automations,log,github}/` | L    |
-| C3 Work panel, Decisions (with Send to Inbox, permissions' three choices, the personal/work filter), Settings, Search | `dashboard/src/{work,decisions,settings,search}/`   | L    |
+| Part                                                                                                                                      | Owns                                                | Size |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ---- |
+| C1 Chat, composer, the left column (coordinators, their work, workers under them)                                                         | `dashboard/src/{chat,sessions}/`                    | L    |
+| C2 Right column: Now (live view, summary and detail), coordinator panel, Automations sheet, Log, GitHub panel                             | `dashboard/src/{rail,live,automations,log,github}/` | L    |
+| C3 Work panel, Decisions (with Send to Inbox, permissions' three choices, the personal/work filter), Settings, Search, the `Header` suite | `dashboard/src/{work,decisions,settings,search}/`   | L    |
+
+The shell (`dashboard/src/shell/`), its contexts and the browser harness are the integrator's. Each part owns its areas' browser suites: C1 `Chat` and `Sessions`; C2 `Now`, `Automations`, `Log` and `GitHub` (the coordinator panel's checks sit in `Now`); C3 `Work`, `Decisions`, `Settings` and `Header`.
 
 Proves: the dashboard is the one page; nothing unmounts the chat; old routes 404. Checks: browser suites by area against the real server (`mise run test:tear:dashboard <Area>`), each with `checkEverywhere`; first paint measured against today's 6.6 MB.
 
@@ -295,11 +301,11 @@ Proves: the dashboard is the one page; nothing unmounts the chat; old routes 404
 
 ### Wave 6 · Switch-ready
 
-| Part                                                                                                                                                                                      | Owns                                   | Size |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- | ---- |
-| X2 System suites and the trial kit (separate port and state, no event queue or keys, outputs held, event replay from the backup copy)                                                     | `test/system/`, `scripts/trial/`       | M    |
-| X1 Import tool and the cut runbook: manifest, ledger, export of dropped data, log and Decisions prefill, definitions and wiki changes as one landing, coordinator seeding, rollback steps | `packages/migrate/`, `scripts/switch/` | L    |
-| X3 Docs site and the skills Upkeep ships (`upkeep`, `upkeep-shepherd`, `upkeep-shepherd-fixing`, and the repo's `.agents/skills/upkeep-*`)                                                | `docs/`, `skills/`, `.agents/skills/`  | M    |
+| Part                                                                                                                                                                                      | Owns                                                                                          | Size |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ---- |
+| X2 System suites and the trial kit (separate port and state, no event queue or keys, outputs held, event replay from the backup copy)                                                     | `test/system/<suite>.system.ts` (its named suites), `test/system/fixtures/`, `scripts/trial/` | M    |
+| X1 Import tool and the cut runbook: manifest, ledger, export of dropped data, log and Decisions prefill, definitions and wiki changes as one landing, coordinator seeding, rollback steps | `packages/migrate/`, `scripts/switch/`                                                        | L    |
+| X3 Docs site and the skills Upkeep ships (`upkeep`, `upkeep-shepherd`, and the repo's `.agents/skills/upkeep-*`); it checks W8's `upkeep-shepherd-fixing`                                 | `docs/`, `skills/{upkeep,upkeep-shepherd}/`, `.agents/skills/`                                | M    |
 
 Proves: system suites green; the import rehearsed on a fresh copy of the live store with the ledger balancing per table; docs current. Checks: `Import.tear.ts` (ledger sums equal the manifest; a rerun changes nothing), `test:tear:system` for every area, `mise run docs:check`.
 
@@ -433,26 +439,26 @@ Revert the merge on `main` and push (a downgrade alone would be reinstalled by `
 ```text
 timmo001/upkeep (branch rebuild)
 ├── AGENTS.md                                   rewritten (0.8)
-├── spec/                                       new, Phase 0 (contracts, 29 parts, run-volume, coordinators, ported-fixes, wiki-sort)
+├── spec/                                       new, Phase 0 (contracts, 31 parts, models, run-volume, coordinators, ported-fixes, wiki-sort)
 ├── mise.toml                                   test:tear:system added
 ├── .github/workflows/ci.yml                    selftest step (wave 3)
 ├── home-assistant/app/                         deleted
 ├── packages/
-│   ├── api/src/<domain>/{Schema,Service,Rpc}.ts, protocol.ts, steps.ts
+│   ├── api/src/<domain>/{Schema,Service,Rpc}.ts, protocol.ts, mux.ts, channel.ts, steps.ts, search.ts
 │   ├── opencode-client/                        new (W2)
 │   ├── server/src/{host,store,settings,tokens,pairing,backups,coordinators,work,log,held,checks,
 │   │               automations,runs,machines,github,notifier,sessions,live,wiki,inbox}/
-│   ├── worker/src/{runtime,checkouts,agents/{runners,run},steps/<step>}/
+│   ├── worker/src/{runtime,checkouts,door,agents/{runners,run},steps/<step>}/
 │   ├── dashboard/src/{shell,chat,sessions,rail,live,automations,log,github,work,decisions,settings,search}/
 │   │               <Area>.system.ts, system-harness.ts
 │   ├── cli/, opencode/                         rewritten (C4)
 │   ├── report-page/, events/, android/         re-pointed (C5)
 │   ├── migrate/                                new, deleted 14 days after the switch (X1)
 │   └── extension/                              deleted
-├── test/system/                                new (Phase 0 harness, X2 suites)
+├── test/system/                                new (Phase 0 harness; runs, agents, steps suites by the integrator; X2's suites)
 ├── scripts/{trial,switch}/                     new (X2, X1)
 ├── docs/                                       rewritten (X3)
-└── skills/, .agents/skills/                    rewritten (X3)
+└── skills/, .agents/skills/                    rewritten (X3; upkeep-shepherd-fixing by W8)
 
 timmo001/skills: testing (Phase 0); coordinator-agent, session-coordination, inbox-reporting,
                  change-review-handoff, groundwork-presenting (with the switch)
