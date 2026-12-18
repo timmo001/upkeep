@@ -298,7 +298,7 @@ export default test<Act, State, { tasks: typeof tasks }>({
           op: "take",
           task: task.n,
           kind: "pane",
-          ref: "w1:p2",
+          ref: "t2",
           machine: "desktop",
           coordinator: "ses_coord_2",
         }),

@@ -639,7 +639,7 @@ test("nested overrides are read as Renovate reads them and written in place", ()
       {
         dependencies: { effect: "4.1.2" },
         overrides: {
-          "@timmo001/effect-herdr": {
+          "@timmo001/groundwork-tokens": {
             effect: overridden,
             "@effect/platform-node-shared": "4.1.2",
           },

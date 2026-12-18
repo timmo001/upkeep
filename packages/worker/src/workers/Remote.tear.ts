@@ -712,7 +712,7 @@ const remoteApp = host<App, Act, Reply, Snap>({
                     mode: "pane" as const,
                     kind: "opencode" as const,
                     session: latest,
-                    pane: "w9:p1",
+                    pane: "t9",
                     name: null,
                     machine: null,
                     directory: about?.directory ?? null,

@@ -1954,11 +1954,12 @@ export const Command = Schema.Union([
     prompt: Schema.NullOr(Schema.String.check(Schema.isMaxLength(4000))),
   }),
   /**
-   * Bring a worker's session to the front on `worker`: a Herdr pane worker
-   * (with `pane`, and `machine` when it's on another machine) is focused with
-   * `herdr agent focus`, through `herdr --machine` when remote; a headless
-   * session is opened in a Herdr pane attached to `opencode --session <id>`,
-   * over SSH when it's on another machine, and focused.
+   * Bring a worker's session to the front on `worker`: a pane worker (with
+   * `pane`, its hc terminal such as `t7`, and `machine` when it's on another
+   * machine) is shown with `herdr-app do agent.focus --terminal <t7>`, as
+   * `<machine>/t7` when remote; a headless session is focused where a
+   * terminal already runs it, or opened in a new Herdr space running
+   * `opencode --session <id>`, on its machine through hc.
    */
   Schema.Struct({
     kind: Schema.Literal("open-session"),
@@ -3438,8 +3439,8 @@ export const taskEnded = (state: TaskState) =>
 
 /**
  * What a task's link points at: a Plannotator Inbox `thread` id, an OpenCode
- * `session` id, a Herdr `pane` id, an `issue` or `pull` request as
- * `owner/repo#123` or its URL, or an Upkeep `run` id.
+ * `session` id, an hc terminal's `pane` address (such as `t7`), an `issue` or
+ * `pull` request as `owner/repo#123` or its URL, or an Upkeep `run` id.
  */
 export const TaskLinkKind = Schema.Literals([
   "thread",
@@ -3457,8 +3458,9 @@ export const TaskLink = Schema.Struct({
   kind: TaskLinkKind,
   ref: Schema.String.pipe(Schema.check(Schema.isMinLength(1))),
   /**
-   * The machine a session or pane is on, by its Herdr machine label, or null
-   * when it's on this one or it doesn't apply.
+   * The machine a session or pane is on, by its name (matched against hc's
+   * machines ignoring case), or null when it's on this one or it doesn't
+   * apply.
    */
   machine: Schema.NullOr(Schema.String),
   at: Schema.Finite,

@@ -149,12 +149,15 @@ export const githubOf = (kind: "issue" | "pull", value: string) => {
 };
 
 /**
- * The command that brings a Herdr pane to the front, run on its machine.
- * A pane on another machine has none: `herdr --machine` takes Herdr's own
- * name for it, which only that machine's worker can look up.
+ * The command that brings a pane's terminal to the front in the Herdr
+ * window, run on its machine. A pane on another machine has none: its
+ * address there is `<machine>/t7` with hc's own name for the machine, which
+ * only a worker can look up.
  */
 const focusCommand = (pane: string, machine: string | null) =>
-  machine === null || machine === "" ? `herdr agent focus ${pane}` : null;
+  machine === null || machine === ""
+    ? `herdr-app do agent.focus --terminal ${pane}`
+    : null;
 
 /**
  * A published Inbox to open a thread in: the one on the link's machine, or

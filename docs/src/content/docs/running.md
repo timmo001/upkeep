@@ -923,24 +923,23 @@ of left for you.
 
 The page of any run with an agent's session shows it as the
 `opencode2 --session` command that resumes it, with a button to copy it, the
-worker and folder to run it in, and **Bring to front**, which opens a Herdr
-pane attached to `opencode --session <id>` and focuses it on the machine
-you're at (or focuses the pane already running it). When a heal ends with a
+worker and folder to run it in, and **Bring to front**, which opens a new
+Herdr space running `opencode --session <id>` and shows it on the machine
+you're at (or shows the terminal already running it). When a heal ends with a
 session that needs you, the worker shares it with the server
 (`opencode session export`), so another worker imports it before opening it.
 A session that wasn't shared opens live from the machine that has it: the
-machine you're at opens a Herdr pane that runs `opencode --session <id>` there
-over SSH, so it's in front of you and you can type into it. A worker running
-in a Herdr pane (such as on a task page) uses the same button to run
-`herdr agent focus`, through `herdr --machine` when it's on another machine,
-which focuses it under that machine in Herdr's sidebar.
+machine you're at opens a Herdr space on that machine, through hc, that runs
+`opencode --session <id>` there, so it's in front of you and you can type
+into it. A worker running in an hc terminal (such as on a task page) uses the
+same button to run `herdr-app do agent.focus --terminal <t7>`, as
+`<machine>/t7` when it's on another machine.
 
-Both reach the other machine through Herdr's saved machines on the machine
-you're at (`herdr machine list`). Upkeep finds the one whose label is the
-worker's name, ignoring case, or else the one whose SSH host is, and uses its
-id and SSH target. When there's none, or it's turned off, the button says so
-and how to add it (`herdr machine add`) or turn it on
-(`herdr machine enable`).
+Both reach the other machine through the machines hc has added on the machine
+you're at (`hc machine ls`). Upkeep finds the one whose name is the worker's
+name, ignoring case, or else the one whose SSH host is. When there's none, or
+it isn't connected, the button says so and how to add it
+(`hc machine add`) or log in again (`hc machine login`).
 
 When the heal left something for you, the page also has **Ask me in the
 Inbox**. It resumes the session in the background on the worker that ran it,
@@ -1315,13 +1314,14 @@ what belongs to it:
 | --------- | ---------------------------------------------- |
 | `thread`  | A Plannotator Inbox thread's ID                |
 | `session` | An OpenCode session's ID                       |
-| `pane`    | A Herdr pane's ID                              |
+| `pane`    | An hc terminal's address, such as `t7`         |
 | `issue`   | An issue, as `owner/name#123` or its URL       |
 | `pull`    | A pull request, as `owner/name#123` or its URL |
 | `run`     | An Upkeep run's ID                             |
 
-A session or pane link can say which machine it's on, by its Herdr machine
-label. Linking the same kind and ref again only changes that. A task that
+A session or pane link can say which machine it's on, by its name, which is
+matched against hc's machines ignoring case. Linking the same kind and ref
+again only changes that. A task that
 moves to done or failed keeps when it ended, and `list` leaves it out unless
 you give `--all`.
 
@@ -1331,8 +1331,8 @@ upkeep tasks show <task>
 upkeep tasks add "Fix the flaky sync" --summary "Reading the logs" --link pull=timmo001/kestrel#12
 upkeep tasks edit <task> --state needs-you --summary "Waiting on which fix to take"
 upkeep tasks edit <task> --clear-summary
-upkeep tasks link <task> pane w1:p2 --machine <label>
-upkeep tasks unlink <task> pane w1:p2
+upkeep tasks link <task> pane t7 --machine <machine>
+upkeep tasks unlink <task> pane t7
 upkeep tasks delete <task>
 ```
 
@@ -1342,13 +1342,13 @@ A worker is an agent session the coordinator starts for part of a task, through
 the `worker_*` tools. These are a different thing from Upkeep's own worker,
 which runs jobs. A worker runs headless on an OpenCode service, on the
 coordinator's machine or another machine whose Upkeep worker is connected to
-the server, or in a Herdr pane, which can also be on another machine Herdr has
-saved. Only OpenCode runs headless; in a pane it can be `opencode`, `pi`,
-`claude` or `codex`. Given a repository, a worker gets a new worktree of the
-checkout on the machine it runs on, on a branch of its own from the default
-branch; given a directory, it works there as it is. A pane worker on another
-machine gets its worktree from that machine's Upkeep worker, so on a machine
-Herdr has saved that doesn't run Upkeep it needs the directory.
+the server, or in a terminal of Herdr Core (`hc`), which can also be on another
+machine hc has added. Only OpenCode runs headless; in a terminal it can be
+`opencode`, `pi`, `claude` or `codex`. Given a repository, a worker gets a new
+worktree of the checkout on the machine it runs on, on a branch of its own
+from the default branch; given a directory, it works there as it is. A pane
+worker on another machine gets its worktree from that machine's Upkeep worker,
+so on a machine hc has added that doesn't run Upkeep it needs the directory.
 
 A coordinator made with **New** keeps the machine it runs on and an order of
 machines for its workers. Each new worker starts on the first machine in that
@@ -1356,7 +1356,7 @@ order that's online, its own always counting as online, unless `worker_start`
 is given a `machine`, which wins. Offline machines are skipped, and when none
 in the order is online nothing starts and the result says so. A pane worker
 goes to the first of them that can make its worktree, skipping any that
-can't, and opens in Herdr there. A swarm's headless workers all start where
+can't, and opens in an hc terminal there. A swarm's headless workers all start where
 its first would, and its pane workers follow the order the same way. A
 headless worker on
 another machine is started and driven by that machine's own Upkeep worker,
@@ -1366,17 +1366,18 @@ over. While its machine is offline it reads as `unreachable`, never gone, and
 that machine's own watcher nudges it when it stalls. The coordinator itself
 stays on its machine.
 
-A headless worker is found by its OpenCode session, a pane worker by its pane
-ID or agent name, each with its machine when it's elsewhere. Given `task`,
+A headless worker is found by its OpenCode session, a pane worker by its
+terminal's address or name, each with its machine when it's elsewhere. Given `task`,
 `worker_start` links that to the task along with the calling session, so the
 dashboard shows the worker under the coordinator in Sessions & subagents;
 `swarm_start` does the same for each of its workers. When the caller's session
 isn't known, only the worker is linked and the result's `note` says so.
-`worker_focus` brings one to the front on the coordinator's machine: a pane
-worker is focused in Herdr, and a headless one gets a pane attached to its
-session, over SSH when it runs on another machine, as **Bring to front** does
-for a session there.
-Stopping one archives its session or closes its workspace.
+`worker_focus` brings one to the front in the Herdr window on the
+coordinator's machine: a pane worker's terminal is shown, and a headless one
+is shown where a terminal already runs its session or gets a new Herdr space
+running it, on its own machine through hc, as **Bring to front** does for a
+session there.
+Stopping one archives its session or ends its terminal.
 Asked to remove its worktree too, Upkeep keeps the worktree when it has changes
 that aren't committed or commits that aren't pushed, and says so.
 
@@ -1399,7 +1400,7 @@ coordinators pinned first, project filter chips, and a toggle to include
 archived and former sessions so any past session can be read and continued.
 Each machine's sessions arrive as its worker answers, and a machine whose worker
 is offline appears under **Offline** without holding up the rest. Claude Code,
-Pi and Codex running in Herdr panes on any machine appear in the same list too,
+Pi and Codex running in hc terminals on any machine appear in the same list too,
 and can be read and typed into directly. Every action (chat, stop, compact,
 model switch, rename, archive and Bring to front) goes to the machine the active
 session lives on. **New** starts a new self-contained project session or

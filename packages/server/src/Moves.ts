@@ -278,7 +278,7 @@ const Progress = Schema.Struct({
   tree: Schema.Array(Member),
   /**
    * Workers under it left where they are: sessions on other machines, and
-   * Herdr pane agents, which never move, by their pane.
+   * agents in hc terminals, which never move, by their terminal.
    */
   left: Schema.Array(
     Schema.Struct({
@@ -1160,7 +1160,7 @@ export const make = Effect.fnUntraced(function* (
             `Workers on other machines stayed there, so reach them with their machine: ${kept.progress.left
               .map((other) =>
                 other.pane === true
-                  ? `the agent in Herdr pane ${other.id} on ${capitalise(other.machine)} (pane: "${other.id}", machine: "${other.machine}")`
+                  ? `the agent in hc terminal ${other.id} on ${capitalise(other.machine)} (pane: "${other.id}", machine: "${other.machine}")`
                   : `${other.id} on ${capitalise(other.machine)} (machine: "${other.machine}")`,
               )
               .join("; ")}.`,

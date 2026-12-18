@@ -263,10 +263,10 @@ export const placed = Effect.fnUntraced(function* <A, E, R>(
 });
 
 /**
- * For a worktree something else makes, such as Herdr for an agent in a pane:
- * the repository's checkout here, or its shared clone, with origin's `branch`
- * fetched to `origin/<branch>`, and the directory the worktree goes in, as
- * `checkout` would put it.
+ * For a worktree something else makes, such as the hc connector for an agent
+ * in a terminal: the repository's checkout here, or its shared clone, with
+ * origin's `branch` fetched to `origin/<branch>`, and the directory the
+ * worktree goes in, as `checkout` would put it.
  */
 export const prepared = (repo: string, branch: string, place: Place) =>
   placed(repo, place, (found) =>

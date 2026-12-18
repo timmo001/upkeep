@@ -54,7 +54,7 @@ const makePaneWorker = (
   ),
   mode: "pane",
   session: null,
-  pane: "w1:p1",
+  pane: "t1",
   name: "upkeep-1",
   machine: null,
   title: "Fix widget",
@@ -422,7 +422,7 @@ test("wakes coordinator only on worker state transitions to blocked, done, faile
 
   const alreadyDone = makePaneWorker({
     name: "upkeep-old",
-    pane: "w9:p1",
+    pane: "t9",
     state: "done",
   });
 
@@ -470,7 +470,7 @@ test("wakes coordinator only on worker state transitions to blocked, done, faile
     "failed",
   ]);
 
-  // Pass 4: pane worker vanishes while Herdr is reachable -> wakes coordinator with gone
+  // Pass 4: pane worker vanishes while hc is reachable -> wakes coordinator with gone
   const p4 = evaluate(
     p3.memory,
     p3.persisted,
@@ -492,7 +492,7 @@ test("wakes coordinator only on worker state transitions to blocked, done, faile
   expect(p4.coordinatorUpdates[0]?.to).toBe("gone");
 });
 
-test("unreachable Herdr machine does not falsely report its workers as gone", () => {
+test("unreachable hc machine does not falsely report its workers as gone", () => {
   const remoteWorker = makePaneWorker({
     machine: "laptop",
     name: "upkeep-remote",
@@ -586,7 +586,7 @@ test("classifies headless states and builds prompts and notices cleanly", () => 
   expect(taskForSession([task], "ses_9")?.id).toBe("tsk_9");
   expect(
     taskForPane([task], {
-      pane: "w2:p1",
+      pane: "t5",
       name: "upkeep-9",
       kind: "opencode",
       machine: "desktop",
@@ -724,15 +724,15 @@ test("panes linked to open tasks but not listed are asked for by their links", (
     id: "tsk_1",
     title: "Task",
     links: [
-      { kind: "pane", ref: "w1:p2", machine: null, at: 1 },
+      { kind: "pane", ref: "t2", machine: null, at: 1 },
       { kind: "pane", ref: "upkeep-3", machine: null, at: 1 },
-      { kind: "pane", ref: "w2:p1", machine: "desktop", at: 1 },
+      { kind: "pane", ref: "t5", machine: "desktop", at: 1 },
     ],
   });
 
   const listed = [
     {
-      pane: "w1:p3",
+      pane: "t3",
       name: "upkeep-3",
       kind: "pi" as const,
       machine: null,
@@ -745,9 +745,9 @@ test("panes linked to open tasks but not listed are asked for by their links", (
   ];
 
   expect(unlistedPaneLinks([task], null, listed)).toEqual([
-    { pane: "w1:p2", machine: null },
+    { pane: "t2", machine: null },
   ]);
   expect(unlistedPaneLinks([task], "desktop", [])).toEqual([
-    { pane: "w2:p1", machine: "desktop" },
+    { pane: "t5", machine: "desktop" },
   ]);
 });

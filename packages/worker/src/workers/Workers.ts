@@ -425,11 +425,12 @@ export class Workers extends Context.Service<
       target: Target,
     ) => Effect.Effect<Inspection, WorkerFailed>;
     /**
-     * Bring a worker to the front in Herdr: a pane worker is focused directly,
-     * and a headless worker gets a pane attached to its session and focused.
-     * One on another machine opens here as the dashboard opens any session
-     * there, a pane running its OpenCode over SSH, in `about`'s directory,
-     * which that machine's Upkeep knows and this one doesn't.
+     * Bring a worker to the front in the Herdr window: a pane worker is
+     * focused directly, and a headless worker is focused in the terminal
+     * already running its session, or gets a new one running it. One on
+     * another machine opens there through hc, as the dashboard opens any
+     * session there, in `about`'s directory, which that machine's Upkeep
+     * knows and this one doesn't.
      */
     readonly focus: (
       target: Target,
@@ -611,7 +612,7 @@ export class Workers extends Context.Service<
 
         if (!inPane && input.kind !== "opencode")
           return yield* new WorkerFailed({
-            message: `Only OpenCode runs headless; pass pane: true to start ${input.kind} in a Herdr pane`,
+            message: `Only OpenCode runs headless; pass pane: true to start ${input.kind} in an hc terminal`,
           });
 
         // Another machine's Upkeep starts a headless worker there, so this one

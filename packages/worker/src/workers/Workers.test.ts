@@ -51,7 +51,7 @@ const workerGen = gen
   .record({
     headless: gen.bool(),
     session: gen.option(gen.constantFrom("ses_a", "ses_b", "ses_me")),
-    pane: gen.option(gen.constantFrom("w1:p1", "w1:p2")),
+    pane: gen.option(gen.constantFrom("t1", "t2")),
     machine: gen.option(gen.constantFrom("other")),
   })
   .map((one): Worker => ({
@@ -150,12 +150,12 @@ test("a target names exactly one of a session or a pane", () => {
     pane: "upkeep-1a2b3c4d",
     machine: null,
   });
-  expect(targetOf({ pane: "w1:p2", machine: "other" })).toEqual({
-    pane: "w1:p2",
+  expect(targetOf({ pane: "t2", machine: "other" })).toEqual({
+    pane: "t2",
     machine: "other",
   });
   expect(targetOf({})).toBeInstanceOf(WorkerFailed);
-  expect(targetOf({ session: "ses_1", pane: "w1:p2" })).toBeInstanceOf(
+  expect(targetOf({ session: "ses_1", pane: "t2" })).toBeInstanceOf(
     WorkerFailed,
   );
   // A headless worker on another machine is found there
@@ -232,7 +232,7 @@ test("focusing a pane worker forwards its pane and machine to the pane connector
   const focused: Array<PaneTarget> = [];
 
   const sample: PaneWorker = {
-    pane: "w1:p2",
+    pane: "t2",
     name: "upkeep-1a2b3c4d",
     kind: "opencode",
     machine: "other",
@@ -267,13 +267,13 @@ test("focusing a pane worker forwards its pane and machine to the pane connector
       const panes = yield* Panes;
 
       yield* panes.focus({ pane: "upkeep-1a2b3c4d", machine: "other" });
-      yield* panes.focus({ pane: "w1:p2", machine: null });
+      yield* panes.focus({ pane: "t2", machine: null });
     }).pipe(Effect.provide(fakePanes)),
   );
 
   expect(focused).toEqual([
     { pane: "upkeep-1a2b3c4d", machine: "other" },
-    { pane: "w1:p2", machine: null },
+    { pane: "t2", machine: null },
   ]);
 });
 
@@ -287,7 +287,7 @@ test("the sessions and panes open tasks link to are the ones taken on, a session
       links: [
         { kind: "session", ref: "ses_1", machine: null, at: 1 },
         { kind: "session", ref: "ses_far", machine: "desktop", at: 1 },
-        { kind: "pane", ref: "w1:p2", machine: "desktop", at: 1 },
+        { kind: "pane", ref: "t2", machine: "desktop", at: 1 },
         { kind: "thread", ref: "msg_1", machine: null, at: 1 },
       ],
       createdAt: 1,
@@ -298,13 +298,13 @@ test("the sessions and panes open tasks link to are the ones taken on, a session
 
   expect(taken).toEqual([
     { session: "ses_1" },
-    { pane: "w1:p2", machine: "desktop" },
+    { pane: "t2", machine: "desktop" },
   ]);
 
   const pane = {
     mode: "pane" as const,
     session: null,
-    pane: "w1:p2",
+    pane: "t2",
     name: "claude",
     machine: "desktop",
   };

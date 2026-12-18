@@ -136,10 +136,10 @@ describe("buildSessionTreeOptions", () => {
           updatedAt: 2000,
         }),
         summary({
-          id: "pane:w1:p2",
+          id: "pane:t2",
           machine: "desktop",
           kind: "claude",
-          pane: "w1:p2",
+          pane: "t2",
           title: "Refactor auth",
           agent: "Claude Code",
           project: "upkeep",
@@ -168,12 +168,12 @@ describe("buildSessionTreeOptions", () => {
 
     const paneOpt = options[2];
 
-    expect(paneOpt?.value).toBe(encodeSessionOption("desktop", "pane:w1:p2"));
+    expect(paneOpt?.value).toBe(encodeSessionOption("desktop", "pane:t2"));
     expect(paneOpt?.description).toBe(
-      "Desktop · Claude Code · upkeep · pane w1:p2",
+      "Desktop · Claude Code · upkeep · pane t2",
     );
     expect(paneOpt?.keywords).toContain("claude");
-    expect(paneOpt?.keywords).toContain("w1:p2");
+    expect(paneOpt?.keywords).toContain("t2");
 
     const offlineOpt = options[3];
 

@@ -427,7 +427,7 @@ test("tasks keep their links, end and reopen, and hide once over", () =>
         summary: "Reading the logs",
         links: [
           { kind: "thread", ref: "thread-1" },
-          { kind: "pane", ref: "w1:p2", machine: "other" },
+          { kind: "pane", ref: "t2", machine: "other" },
           { kind: "thread", ref: "thread-1" },
         ],
       });
@@ -443,7 +443,7 @@ test("tasks keep their links, end and reopen, and hide once over", () =>
         fix.links.map((link) => [link.kind, link.ref, link.machine]),
       ).toEqual([
         ["thread", "thread-1", null],
-        ["pane", "w1:p2", "other"],
+        ["pane", "t2", "other"],
       ]);
       expect((yield* store.tasks()).map((task) => task.id)).toEqual([fix.id]);
       expect((yield* store.tasks(true)).length).toBe(2);
@@ -469,7 +469,7 @@ test("tasks keep their links, end and reopen, and hide once over", () =>
 
       const moved = yield* store.linkTask(fix.id, {
         kind: "pane",
-        ref: "w1:p2",
+        ref: "t2",
         machine: null,
       });
 
@@ -484,7 +484,7 @@ test("tasks keep their links, end and reopen, and hide once over", () =>
 
       const unlinked = yield* store.unlinkTask(fix.id, {
         kind: "pane",
-        ref: "w1:p2",
+        ref: "t2",
       });
 
       expect(unlinked.links.map((link) => link.kind)).toEqual([

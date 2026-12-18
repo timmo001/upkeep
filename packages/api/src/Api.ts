@@ -2834,7 +2834,7 @@ export class NotesGroup extends HttpApiGroup.make("notes")
 
 /**
  * A link to add to a task. `machine` is the machine a session or pane is on,
- * by its Herdr machine label, left out or null for here.
+ * by its name (matched against hc's machines), left out or null for here.
  */
 export const TaskLinkInput = Schema.Struct({
   kind: TaskLink.fields.kind,
@@ -2847,10 +2847,11 @@ export interface TaskLinkInput extends Schema.Schema.Type<
 > {}
 
 /**
- * Take an OpenCode session or a Herdr pane agent on as a worker of a task:
- * `ref` is the session id or the pane id, `machine` the machine it's on, left
- * out for the server's own, and `coordinator` the taking coordinator's own
- * session, linked to the task so it owns the worker's updates.
+ * Take an OpenCode session, or an agent in an hc terminal, on as a worker
+ * of a task: `ref` is the session id or the terminal's address, `machine`
+ * the machine it's on, left out for the server's own, and `coordinator` the
+ * taking coordinator's own session, linked to the task so it owns the
+ * worker's updates.
  */
 export const TaskTake = Schema.Struct({
   kind: Schema.Literals(["session", "pane"]),
@@ -3230,14 +3231,14 @@ export const ChatSessionKind = Schema.Literals([
 
 export type ChatSessionKind = Schema.Schema.Type<typeof ChatSessionKind>;
 
-/** One session (OpenCode session or Herdr pane agent), for the merged Sessions list. */
+/** One session (OpenCode session or pane agent in an hc terminal), for the merged Sessions list. */
 export const ChatSessionSummary = Schema.Struct({
   id: Schema.String,
-  /** The machine whose OpenCode or Herdr holds the session: its worker's name. */
+  /** The machine whose OpenCode or hc holds the session: its worker's name. */
   machine: Schema.String,
-  /** Defaults to `"opencode"` when omitted; `"claude"`, `"pi"`, or `"codex"` for Herdr pane agents. */
+  /** Defaults to `"opencode"` when omitted; `"claude"`, `"pi"`, or `"codex"` for pane agents. */
   kind: Schema.optionalKey(ChatSessionKind),
-  /** Herdr pane ID (such as `w1:p2`) when backed by a pane agent. */
+  /** The hc terminal's address on its machine (such as `t7`) when backed by a pane agent. */
   pane: Schema.optionalKey(Schema.String),
   parentID: Schema.NullOr(Schema.String),
   /** Coordinator session that started this worker via a shared Upkeep task, or null. */
@@ -3574,8 +3575,8 @@ export class ChatGroup extends HttpApiGroup.make("chat")
     }),
     /**
      * List sessions across every known machine (or one machine when `machine`
-     * is given), including non-OpenCode Herdr pane agents and offline machine
-     * states.
+     * is given), including non-OpenCode agents in hc terminals and offline
+     * machine states.
      */
     HttpApiEndpoint.get("sessions", "/sessions", {
       query: {

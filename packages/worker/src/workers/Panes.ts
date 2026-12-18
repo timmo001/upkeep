@@ -1,9 +1,9 @@
 /**
  * What a worker in a terminal pane runs through: a connector that starts an
- * agent of a kind in a pane of its own, on this machine or another, and
- * lists, reads, prompts and stops it. Herdr is the one there is now, in
- * `Herdr.ts`; `Workers` only knows this interface, so another can take its
- * place. The words every worker shares, its kind and state, live here too.
+ * agent of a kind in a terminal of its own, on this machine or another, and
+ * lists, reads, prompts and stops it. Herdr Core's `hc` is the one there is
+ * now, in `Hc.ts`; `Workers` only knows this interface, so another can take
+ * its place. The words every worker shares, its kind and state, live here too.
  */
 import { Context, type Effect, Schema } from "effect";
 
@@ -59,7 +59,7 @@ export interface PaneWorker {
   readonly directory: string | null;
   readonly title: string | null;
   readonly state: WorkerState;
-  /** The linked worktree its workspace is open in, if any. */
+  /** The linked worktree it was started in, if any. */
   readonly worktree: string | null;
 }
 
@@ -76,7 +76,7 @@ export type PanePlace =
 
 export interface PaneStart {
   readonly kind: WorkerKind;
-  /** The agent's name, unique on its machine. */
+  /** The agent's name, unique among the live terminals on its machine. */
   readonly name: string;
   readonly prompt: string;
   readonly machine: string | null;
@@ -129,8 +129,8 @@ export class Panes extends Context.Service<
       input: PaneAttach,
     ) => Effect.Effect<PaneWorker, WorkerFailed>;
     /**
-     * Close its pane and the workspace it was started in, and with
-     * `removeWorktree` the worktree that workspace is open in.
+     * End its terminal, and with `removeWorktree` the worktree it was
+     * started in.
      */
     readonly stop: (
       target: PaneTarget,

@@ -151,7 +151,7 @@ const taskOfApp = (app: App, id: TaskId): Domain.Task => {
       if (app.taskOf.get(worker) !== id) return [];
 
       return worker === "pane_agent"
-        ? [{ kind: "pane", ref: "w1:p9", machine: null, at: 30 + index }]
+        ? [{ kind: "pane", ref: "t8", machine: null, at: 30 + index }]
         : [
             {
               kind: "session",
@@ -250,7 +250,7 @@ const buildSnapshot = (app: App): Snapshot => {
   const paneState = app.states.get("pane_agent") ?? "working";
 
   const paneWorker: PaneWorker = {
-    pane: "w1:p9",
+    pane: "t8",
     name: null,
     kind: "claude",
     machine: null,

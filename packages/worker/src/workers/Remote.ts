@@ -6,8 +6,8 @@
  * headless one on another machine is started and driven by that machine's
  * own Upkeep worker, which makes the worktree from its own checkout and runs
  * it on its own OpenCode, reached through the server down the machine's
- * channel; a pane one gets its worktree there the same way, and opens in
- * Herdr there. This holds both ends of those calls: `answer` on the machine
+ * channel; a pane one gets its worktree there the same way, and opens in an
+ * hc terminal there. This holds both ends of those calls: `answer` on the machine
  * that runs the workers, and `remote` for the coordinator's tools and
  * watcher.
  */
@@ -615,7 +615,7 @@ export const focusThere = Effect.fnUntraced(function* (
 
 /**
  * Start a pane worker on the first of `candidates` that can take it: here, or
- * in Herdr on another machine, whose own Upkeep makes the worktree from its
+ * in an hc terminal on another machine, whose own Upkeep makes the worktree from its
  * own checkout when it's given `repo`. A machine that can't make the worktree
  * is skipped for the next, and when none can, nothing starts and the failure
  * says why for each.
@@ -631,7 +631,7 @@ export const startPane = Effect.fnUntraced(function* (
       machine: string,
       input: { readonly repo: string; readonly branch?: string | undefined },
     ) => Effect.Effect<{ readonly directory: string }, WorkerFailed>;
-    /** Open its pane in Herdr on `input.machine`, in `input.directory`. */
+    /** Open its terminal through hc on `input.machine`, in `input.directory`. */
     readonly there: (input: StartInput) => Effect.Effect<Worker, WorkerFailed>;
   },
 ) {

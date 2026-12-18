@@ -1700,7 +1700,7 @@ const taskLinkKind = Argument.Literals(
 
 const taskLinkRef = Argument.String("ref").pipe(
   Argument.withDescription(
-    "Its ID, or for an issue or pull request owner/repo#123 or its URL",
+    "Its ID (for a pane, its hc terminal's address such as t7), or for an issue or pull request owner/repo#123 or its URL",
   ),
 );
 
@@ -1887,7 +1887,7 @@ const tasksLink = Command.make(
     ref: taskLinkRef,
     machine: Flag.String("machine").pipe(
       Flag.withDescription(
-        "The Herdr machine label a session or pane is on, when it isn't this one",
+        "The machine a session or pane is on, as hc's machines name it, when it isn't this one",
       ),
       Flag.optional,
     ),

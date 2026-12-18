@@ -124,8 +124,8 @@ test("a blocked session says what it waits on, and a pane gives the end of its s
   expect(blocked).toContain("Waiting on: question: Which branch?");
 
   const pane = catchUpOf(
-    chat({ kind: "claude", pane: "w1:p2", id: "pane:w1:p2" }, [
-      text("assistant", "pane:w1:p2", "line 1\n\nline 2"),
+    chat({ kind: "claude", pane: "t2", id: "pane:t2" }, [
+      text("assistant", "pane:t2", "line 1\n\nline 2"),
     ]),
   );
 

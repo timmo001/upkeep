@@ -541,7 +541,7 @@ const openApp = async (): Promise<App> => {
           { kind: "session", ref: "ses_worker", machine: null },
           { kind: "session", ref: "ses_far", machine: "desktop" },
           // A pane worker on Station, which never moves
-          { kind: "pane", ref: "w1:p2", machine: null },
+          { kind: "pane", ref: "t2", machine: null },
         ],
       });
 
@@ -719,7 +719,7 @@ const observe = async (app: App): Promise<Snap> => {
             ? null
             : each.handoffs.some(
                 (handoff) =>
-                  handoff.text.includes('pane: "w1:p2"') &&
+                  handoff.text.includes('pane: "t2"') &&
                   handoff.text.includes('machine: "station"'),
               ),
         placement: upkeep.machine,
@@ -993,7 +993,7 @@ export default test<Act, State, { moves: typeof moves }>({
 
     for (const link of snap.links) {
       // The pane worker never moves off Station, wherever its coordinator goes
-      if (link.ref === "w1:p2") {
+      if (link.ref === "t2") {
         if (coordinatorAt !== undefined)
           expect(
             link.machine ?? coordinatorAt,

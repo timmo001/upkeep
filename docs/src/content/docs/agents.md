@@ -142,7 +142,7 @@ turn ends, so the session stays small as work finishes.
 
 Upkeep's worker also watches every coordinator session and the workers they
 started (headless on this machine's OpenCode service or another machine's, or
-in Herdr panes here and on other machines). A worker is a session marked as
+in hc terminals here and on other machines). A worker is a session marked as
 one or linked to an open task. Headless workers on other machines, started
 there or taken on, are followed by their machine's session events through the
 server, and nudged by that machine's own watcher; while their machine is
@@ -155,7 +155,7 @@ coordinator, so you can start a fresh coordinator for unrelated work while
 another runs.
 
 - When a worker goes idle without finishing its task, the worker nudges that
-  same session in place (`herdr agent prompt` for a pane, or
+  same session in place (`hc send` for a pane, or
   `POST /api/session/:id/prompt` on OpenCode's service for a headless one),
   never starting a new session. If the nudge doesn't take, it tells you in the
   Plannotator Inbox.
@@ -212,8 +212,8 @@ another runs.
 ## Taking a session on
 
 A coordinator can pick up a session it has no memory of with `worker_take`: an
-OpenCode session by `session`, or a Claude Code, Pi, Codex or OpenCode agent in a
-Herdr pane by `pane`, with `machine` for one on another machine. It reads the
+OpenCode session by `session`, or a Claude Code, Pi, Codex or OpenCode agent in an
+hc terminal by `pane` (its address, such as `t7`), with `machine` for one on another machine. It reads the
 session's history for you, in compact form: what it is, where, its state, the
 person's latest requests, what it last said and did, and what it waits on, so
 you never read the whole of it. Then it links the session to the task and your
@@ -266,7 +266,7 @@ copy was taken is left there unarchived, so nothing you typed is lost.
 
 In **Sessions & subagents**, a button per machine moves every session it used in
 the last day to the server's own machine, each with what's under it, for the end
-of the day. Only OpenCode sessions move: agents in Herdr panes stay where they
+of the day. Only OpenCode sessions move: agents in hc terminals stay where they
 are, and so do workers on other machines. A machine whose worker only keeps
 itself current, such as the NAS, isn't a move target.
 

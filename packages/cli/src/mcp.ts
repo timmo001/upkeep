@@ -352,7 +352,7 @@ const NoteKeep = Tool.make("note_keep", {
   .annotate(Tool.Idempotent, true);
 
 const taskLinks =
-  "Each link has a `kind` and a `ref`: `thread` a Plannotator Inbox thread id, `session` an OpenCode session id, `pane` a Herdr pane id, `issue` or `pull` an issue or pull request as owner/repo#123 or its URL, and `run` an Upkeep run id. `machine` is the Herdr machine label a session or pane is on, left out for this machine.";
+  "Each link has a `kind` and a `ref`: `thread` a Plannotator Inbox thread id, `session` an OpenCode session id, `pane` an hc terminal's address such as `t7`, `issue` or `pull` an issue or pull request as owner/repo#123 or its URL, and `run` an Upkeep run id. `machine` is the machine a session or pane is on, as hc's machines name it ignoring case, left out for this machine.";
 
 const Tasks = Tool.make("tasks", {
   description: `The coordinator's tasks: each piece of work handed to the coordinator agent, its \`state\` (working, needs-you, done or failed), a one-line \`summary\` of where it stands and its \`links\` to what belongs to it. Only the open ones, newest updated first, unless \`all\`. ${taskLinks}`,
@@ -436,7 +436,7 @@ const TaskDelete = Tool.make("task_delete", {
   .annotate(Tool.Idempotent, false);
 
 const workerAbout =
-  "A worker is an agent session the coordinator starts for part of a task, or takes on with `worker_take`: headless on an OpenCode service, which only OpenCode can do, on this machine or another machine running Upkeep, or in a Herdr pane, as opencode, pi, claude or codex, on this machine or one of Herdr's saved machines. A worker is found by `session`, a headless one's OpenCode session id, or by `pane`, its Herdr pane id or agent name, with `machine` for one on another machine: the machine its start or take named. A headless one whose machine isn't connected is `unreachable`, not gone.";
+  "A worker is an agent session the coordinator starts for part of a task, or takes on with `worker_take`: headless on an OpenCode service, which only OpenCode can do, on this machine or another machine running Upkeep, or in an hc terminal, as opencode, pi, claude or codex, on this machine or one of the machines hc has added. A worker is found by `session`, a headless one's OpenCode session id, or by `pane`, its terminal's address (such as `t7`) or name, with `machine` for one on another machine: the machine its start or take named. A headless one whose machine isn't connected is `unreachable`, not gone.";
 
 const targetFields = {
   session: Schema.optionalKey(Schema.String),
@@ -445,7 +445,7 @@ const targetFields = {
 };
 
 const WorkerStart = Tool.make("worker_start", {
-  description: `Start a worker on part of a task and send it its prompt, returning once the prompt is queued or typed, not when the worker finishes. Give exactly one of \`repo\`, owner/name, to work in a new worktree of the machine's own checkout on \`branch\` (upkeep/worker-<id> by default) from the default branch, or \`directory\`, an absolute path on that machine to work in as it is. Headless unless \`pane\` is true; only \`kind\` opencode runs headless, where \`model\` (provider/model) and \`variant\` pick its model. A worker starts on the first machine in your session's machine order that's online (set when the session was made), or on \`machine\` when you give it; when none of them is online nothing starts and the call says so. A pane worker goes to the first of them whose Upkeep can make its worktree, skipping any that can't, and opens in Herdr there; one given \`machine\` opens in Herdr on that machine as asked, where it needs \`directory\`, a checkout's path there, unless that machine runs Upkeep to make the worktree. The result's \`machine\` says where it landed, null for this machine. \`args\` go to a pane agent's command, \`title\` names its workspace or session. Always give \`task\`, the id of the task it works on: once it starts, its session (or its pane) with its machine and your own session are linked to that task, so it shows under you on the dashboard and its updates and the task's Inbox replies wake you, not another coordinator. When your session isn't known, only the worker is linked and \`note\` says so; when linking fails, the worker still runs and \`note\` says why. ${workerAbout}`,
+  description: `Start a worker on part of a task and send it its prompt, returning once the prompt is queued or typed, not when the worker finishes. Give exactly one of \`repo\`, owner/name, to work in a new worktree of the machine's own checkout on \`branch\` (upkeep/worker-<id> by default) from the default branch, or \`directory\`, an absolute path on that machine to work in as it is. Headless unless \`pane\` is true; only \`kind\` opencode runs headless, where \`model\` (provider/model) and \`variant\` pick its model. A worker starts on the first machine in your session's machine order that's online (set when the session was made), or on \`machine\` when you give it; when none of them is online nothing starts and the call says so. A pane worker goes to the first of them whose Upkeep can make its worktree, skipping any that can't, and opens in an hc terminal there; one given \`machine\` opens in an hc terminal on that machine as asked, where it needs \`directory\`, a checkout's path there, unless that machine runs Upkeep to make the worktree. The result's \`machine\` says where it landed, null for this machine. \`args\` go to a pane agent's command, \`title\` names its session. Always give \`task\`, the id of the task it works on: once it starts, its session (or its pane) with its machine and your own session are linked to that task, so it shows under you on the dashboard and its updates and the task's Inbox replies wake you, not another coordinator. When your session isn't known, only the worker is linked and \`note\` says so; when linking fails, the worker still runs and \`note\` says why. ${workerAbout}`,
   parameters: Schema.Struct({
     ...Workers.StartInput.fields,
     task: Schema.optionalKey(Schema.String),
@@ -513,7 +513,7 @@ const WorkerSend = Tool.make("worker_send", {
   .annotate(Tool.Idempotent, false);
 
 const WorkerTake = Tool.make("worker_take", {
-  description: `Take on a session you didn't start, so it becomes your worker under a task: an OpenCode session by \`session\`, or a Claude Code, Pi, Codex or OpenCode agent in a Herdr pane by \`pane\`, each with \`machine\` when it's not on the server's machine. It returns a \`catchUp\` of its history in compact form: what it is, the person's latest requests, what it last said and did, and what it waits on. Read that instead of the whole session, then \`worker_read\` for more. From then on \`workers\`, \`worker\`, \`worker_read\`, \`worker_send\` and \`worker_stop\` treat it as one of your workers, and its updates wake you. Your own session is linked to \`task\`, which must be open, as the newest link, so you own the worker's updates. When another coordinator already followed it, it moves over to you, and that coordinator is told which one has it now; \`movedFrom\` lists the tasks it left. A coordinator's own session is refused, since a coordinator is never a worker. To let go of one, \`task_unlink\` it from its task. A pane agent can be shown, read, typed into and taken on, but not moved between machines. ${workerAbout}`,
+  description: `Take on a session you didn't start, so it becomes your worker under a task: an OpenCode session by \`session\`, or a Claude Code, Pi, Codex or OpenCode agent in an hc terminal by \`pane\`, each with \`machine\` when it's not on the server's machine. It returns a \`catchUp\` of its history in compact form: what it is, the person's latest requests, what it last said and did, and what it waits on. Read that instead of the whole session, then \`worker_read\` for more. From then on \`workers\`, \`worker\`, \`worker_read\`, \`worker_send\` and \`worker_stop\` treat it as one of your workers, and its updates wake you. Your own session is linked to \`task\`, which must be open, as the newest link, so you own the worker's updates. When another coordinator already followed it, it moves over to you, and that coordinator is told which one has it now; \`movedFrom\` lists the tasks it left. A coordinator's own session is refused, since a coordinator is never a worker. To let go of one, \`task_unlink\` it from its task. A pane agent can be shown, read, typed into and taken on, but not moved between machines. ${workerAbout}`,
   parameters: Schema.Struct({ task: Schema.String, ...targetFields }),
   success: Schema.Struct({
     ...Api.TaskTaken.fields,
@@ -527,7 +527,7 @@ const WorkerTake = Tool.make("worker_take", {
   .annotate(Tool.Idempotent, true);
 
 const WorkerFocus = Tool.make("worker_focus", {
-  description: `Bring a worker to the front in Herdr: a pane worker is focused with \`herdr agent focus\` (through \`herdr --machine\` when remote), and a headless worker gets a pane here attached to \`opencode --session <id>\` and focused, over SSH (\`ssh -t … opencode --session <id>\`) when it runs on another machine, as the dashboard opens a session there. ${workerAbout}`,
+  description: `Bring a worker to the front in the Herdr window: a pane worker's terminal is shown with \`herdr-app do agent.focus --terminal <t7>\` (\`<machine>/t7\` when remote), and a headless worker is shown where a terminal already runs its session, or gets a new Herdr space running \`opencode --session <id>\` on its own machine through hc, as the dashboard opens a session there. ${workerAbout}`,
   parameters: Schema.Struct(targetFields),
   success: Workers.Worker,
   failure: UpkeepError,
@@ -1091,7 +1091,7 @@ export const toolsLayer = Tools.toLayer(
       return Remote.candidatesOf({ explicit, placement, online });
     });
 
-    /** A pane given `machine` and `directory`, which opens in Herdr there as asked, on a machine that may not run Upkeep. */
+    /** A pane given `machine` and `directory`, which opens in an hc terminal there as asked, on a machine that may not run Upkeep. */
     const asAsked = (input: Workers.StartInput) =>
       input.pane === true &&
       input.machine !== undefined &&
@@ -1273,7 +1273,7 @@ export const toolsLayer = Tools.toLayer(
 
     /**
      * The workers here, on `machines` and on every machine an open task links
-     * a session on: their panes through Herdr and their headless ones,
+     * a session on: their panes through hc and their headless ones,
      * started or taken on, through their own Upkeep. A machine is
      * unreachable only when neither could be read.
      */
@@ -1409,7 +1409,7 @@ export const toolsLayer = Tools.toLayer(
       const inspected = yield* Effect.forEach(targets, (target) =>
         inspect(target).pipe(
           Effect.map((inspection) => ({ target, inspection })),
-          // A link to a worker that's gone from OpenCode or Herdr isn't in the swarm
+          // A link to a worker that's gone from OpenCode or hc isn't in the swarm
           Effect.catch(() => Effect.succeed(null)),
         ),
       );
@@ -1859,7 +1859,7 @@ export const toolsLayer = Tools.toLayer(
             if ((input.session === undefined) === (input.pane === undefined))
               return yield* new Workers.WorkerFailed({
                 message:
-                  "Give one of session, an OpenCode session id, or pane, a Herdr pane id, with machine for one on another machine",
+                  "Give one of session, an OpenCode session id, or pane, an hc terminal's address such as t7, with machine for one on another machine",
               });
 
             const caller = (yield* callerSession) ?? "";

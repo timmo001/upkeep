@@ -1,7 +1,7 @@
 /**
  * Watches the coordinator agents' own sessions and the workers they started
  * or took on (headless on this machine's OpenCode service or another
- * machine's, or in Herdr panes here and on other machines). Another machine's
+ * machine's, or in hc terminals here and on other machines). Another machine's
  * headless workers are followed through `Follow` and nudged by that machine's
  * own watcher. It keeps its own persisted list of working sessions so an
  * OpenCode restart doesn't leave them stranded, nudges idle-but-unfinished
@@ -579,7 +579,7 @@ export const stuckWakePrompt = (
     "Inspect it with `worker_read` or `worker` and help it on or update its task.",
   ].join("\n");
 
-/** One snapshot of OpenCode, Herdr and open tasks for `evaluate`. */
+/** One snapshot of OpenCode, hc and open tasks for `evaluate`. */
 export interface Snapshot {
   readonly openCodeUp: boolean;
   readonly serviceUrl: string | null;
@@ -660,7 +660,7 @@ export const workerLabel = (worker: {
   return where !== null && where !== name ? `${name} (${where})` : name;
 };
 
-/** The remote Herdr machines referenced by open tasks' pane links. */
+/** The remote machines, reached through hc, that open tasks' pane links name. */
 export const remoteMachines = (
   tasks: ReadonlyArray<Domain.Task>,
 ): ReadonlyArray<string> => [
