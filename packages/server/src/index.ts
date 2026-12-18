@@ -8,6 +8,10 @@ import { BunHttpServer } from "@effect/platform-bun";
 import { Duration, Layer } from "effect";
 import * as Bundled from "./host/bundled.ts";
 import * as Host from "./host/Host.ts";
+import * as Services from "./host/services.ts";
+import * as Config from "./store/Config.ts";
+import * as Store from "./store/Store.ts";
+import * as Secrets from "./tokens/Secrets.ts";
 
 export { version } from "./version.ts";
 
@@ -16,10 +20,14 @@ export interface ServeOptions {
   readonly port: number;
 }
 
-/** Runs the server until it's interrupted. */
+/** Runs the server until it's interrupted, over the store `ServerConfig` names. */
 export const serve = (options: ServeOptions) =>
   Host.layer.pipe(
     Layer.provide(Bundled.layer),
+    Layer.provideMerge(Services.layer),
+    Layer.provide(Secrets.layer),
+    Layer.provideMerge(Store.layer),
+    Layer.provideMerge(Config.layer),
     Layer.provide(
       BunHttpServer.layer({
         hostname: options.hostname,

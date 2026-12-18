@@ -18,12 +18,16 @@
  * here, seeds the server's store through `serverHost({ seed })`, and drives
  * the system through the hosts' actions and the stand-ins' replies.
  */
+import { BunFileSystem } from "@effect/platform-bun";
 import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { effect, effectHost } from "@anomaly/tear/host/effect";
 import { MachineId } from "@upkeep/api/ids";
 import * as Host from "@upkeep/server/host/Host";
 import { DashboardFiles } from "@upkeep/server/host/DashboardFiles";
+import * as Services from "@upkeep/server/host/services";
 import { baseline, generation } from "@upkeep/server/store/baseline";
+import * as Config from "@upkeep/server/store/Config";
+import * as Secrets from "@upkeep/server/tokens/Secrets";
 import * as Runtime from "@upkeep/worker/runtime/Runtime";
 import { Effect, Layer, Redacted, Schema } from "effect";
 import type { SqlClient, SqlError } from "effect/sql";
@@ -65,8 +69,10 @@ export interface ServerOptions {
 }
 
 /**
- * The server: the host's routes on Tear's HTTP server, over a store in the
- * trial's data folder that the baseline set up and the suite seeded.
+ * The server: the host's routes on Tear's HTTP server, with the services
+ * behind them, over a store in the trial's data folder that the baseline set
+ * up and the suite seeded. Token secrets and pairing codes come from Tear's
+ * `Random`, so a trial replays.
  */
 export const serverHost = (options: ServerOptions = {}) =>
   effectHost({
@@ -75,6 +81,11 @@ export const serverHost = (options: ServerOptions = {}) =>
     layer: (tear) => {
       const store = SqliteClient.layer({
         filename: `${tear.dataDir}/server.db`,
+      });
+
+      const config = Config.layerTest({
+        stateDir: tear.dataDir,
+        wikiDir: `${tear.dataDir}/wiki`,
       });
 
       const seeded = Layer.effectDiscard(
@@ -91,7 +102,11 @@ export const serverHost = (options: ServerOptions = {}) =>
         seeded,
       ).pipe(
         Layer.provide(tear.httpServer),
+        Layer.provideMerge(Services.layer),
+        Layer.provide(Secrets.layerRandom),
+        Layer.provide(config),
         Layer.provideMerge(store),
+        Layer.provide(BunFileSystem.layer),
         Layer.provideMerge(tear.runtime),
       );
     },

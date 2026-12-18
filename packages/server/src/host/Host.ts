@@ -3,23 +3,29 @@
  * and pairing, and RPC for everything else: `ServerRpcs` at `rpcPath` and
  * each worker's channel at `channelPath`. Every route but health, the
  * pairing completion and the dashboard's files needs the bearer token in
- * `authHeader`. Phase 0 serves health and the dashboard, and answers 503 on
- * the routes whose services haven't landed; the integrator wires each one
- * as its part merges (RPC and pairing in wave 1, the channel in wave 2).
+ * `authHeader`. The RPC route answers each part's group as it merges, Infra
+ * first, until it's the whole of `ServerRpcs`; the channel answers 503 until
+ * S8 lands in wave 2. The services the routes call come from the caller,
+ * through `services.ts`.
  *
  * The dashboard is one page at `/`. Its panels and sheets open from the
  * page, never from paths, so any other path that isn't a built file is a
  * 404, old routes included.
  */
-import {
-  channelPath,
-  pairingPaths,
-  protocol,
-  rpcPath,
-} from "@upkeep/api/protocol";
+import { Authenticated } from "@upkeep/api/auth";
+import { Rpcs as InfraRpcs } from "@upkeep/api/infra/Rpc";
+import { channelPath, protocol, rpcPath } from "@upkeep/api/protocol";
 import { fileResponse } from "@timmo001/groundwork-pwa/server";
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
+import { RpcSerialization, RpcServer } from "effect/rpc";
+import * as BackupsHandlers from "../backups/Handlers.ts";
+import * as BackupsHttp from "../backups/Http.ts";
+import * as PairingHandlers from "../pairing/Handlers.ts";
+import * as PairingHttp from "../pairing/Http.ts";
+import * as SettingsHandlers from "../settings/Handlers.ts";
+import * as Authenticate from "../tokens/Authenticated.ts";
+import * as TokensHandlers from "../tokens/Handlers.ts";
 import { version } from "../version.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
 
@@ -29,13 +35,27 @@ const health = HttpRouter.add(
   HttpServerResponse.jsonUnsafe({ version, protocol }),
 );
 
-const notYet = HttpServerResponse.empty({ status: 503 });
+const rpc = RpcServer.layerHttp({
+  group: InfraRpcs.middleware(Authenticated),
+  path: rpcPath,
+  protocol: "http",
+}).pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      SettingsHandlers.layer,
+      TokensHandlers.layer,
+      PairingHandlers.layer,
+      BackupsHandlers.layer,
+      Authenticate.layer,
+      RpcSerialization.layerNdjson,
+    ),
+  ),
+);
 
-const pending = Layer.mergeAll(
-  HttpRouter.add("POST", rpcPath, notYet),
-  HttpRouter.add("GET", channelPath, notYet),
-  HttpRouter.add("POST", pairingPaths.start, notYet),
-  HttpRouter.add("POST", pairingPaths.complete, notYet),
+const pending = HttpRouter.add(
+  "GET",
+  channelPath,
+  HttpServerResponse.empty({ status: 503 }),
 );
 
 const notFound = HttpServerResponse.empty({ status: 404 });
@@ -60,6 +80,13 @@ const dashboard = Layer.unwrap(
 
 /** The routes, served on whichever `HttpServer` the caller provides. */
 export const layer = HttpRouter.serve(
-  Layer.mergeAll(health, pending, dashboard),
+  Layer.mergeAll(
+    health,
+    rpc,
+    PairingHttp.routes,
+    BackupsHttp.route,
+    pending,
+    dashboard,
+  ),
   { disableListenLog: true },
 );
