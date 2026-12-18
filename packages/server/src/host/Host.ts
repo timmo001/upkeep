@@ -14,6 +14,7 @@
  */
 import { Authenticated } from "@upkeep/api/auth";
 import { Rpcs as InfraRpcs } from "@upkeep/api/infra/Rpc";
+import { Rpcs as LogRpcs } from "@upkeep/api/log/Rpc";
 import { channelPath, protocol, rpcPath } from "@upkeep/api/protocol";
 import { fileResponse } from "@timmo001/groundwork-pwa/server";
 import { Effect, Layer } from "effect";
@@ -21,6 +22,7 @@ import { HttpRouter, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import * as BackupsHandlers from "../backups/Handlers.ts";
 import * as BackupsHttp from "../backups/Http.ts";
+import * as LogHandlers from "../log/Handlers.ts";
 import * as PairingHandlers from "../pairing/Handlers.ts";
 import * as PairingHttp from "../pairing/Http.ts";
 import * as SettingsHandlers from "../settings/Handlers.ts";
@@ -36,7 +38,7 @@ const health = HttpRouter.add(
 );
 
 const rpc = RpcServer.layerHttp({
-  group: InfraRpcs.middleware(Authenticated),
+  group: InfraRpcs.merge(LogRpcs).middleware(Authenticated),
   path: rpcPath,
   protocol: "http",
 }).pipe(
@@ -46,6 +48,7 @@ const rpc = RpcServer.layerHttp({
       TokensHandlers.layer,
       PairingHandlers.layer,
       BackupsHandlers.layer,
+      LogHandlers.layer,
       Authenticate.layer,
       RpcSerialization.layerNdjson,
     ),
