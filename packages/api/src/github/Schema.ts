@@ -104,6 +104,17 @@ export const AttentionOf = Schema.Struct({ coordinator: CoordinatorId });
 
 export interface AttentionOf extends Schema.Schema.Type<typeof AttentionOf> {}
 
+/**
+ * One change to a coordinator's Attention rows: an item added or changed, or
+ * one gone (a cleared CI failure, a closed pull request), by its `url`.
+ */
+export const AttentionChange = Schema.TaggedUnion({
+  Upsert: { item: AttentionItem },
+  Remove: { coordinator: CoordinatorId, url: Schema.NonEmptyString },
+});
+
+export type AttentionChange = typeof AttentionChange.Type;
+
 export const EventFilter = Schema.Struct({
   repo: Schema.optionalKey(RepoSlug),
   since: Schema.optionalKey(Instant),

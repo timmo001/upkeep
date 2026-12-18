@@ -85,6 +85,8 @@ Checks, Sessions, Work, Coordinators (records and messages), Held and
 GitHub's Attention (per coordinator) each have one, and Log has `tail`.
 Live builds its view from them. A stream starts at the moment it's
 subscribed; a caller loads the current state first, then applies changes.
+Where rows can go, the stream says so: Live's `LiveChange` and GitHub's
+`AttentionChange` are each `Upsert` or `Remove`.
 
 ### Idempotency keys
 
@@ -309,11 +311,13 @@ checks the promise before a step runs. `UpkeepEvent` carries `package`,
 A run can be placed on one machine: `Definition.machine`, or `Queue.machine`
 over it, sets `Run.machine`, and only that machine's claim leases it.
 
-`agent` and `review` have no script check of their own (`agentOnlySteps`),
-so a definition can't start with one. `agentSteps` also names `shepherd`
-and `wiki-check`, whose `act` starts an agent for what their check found;
-a machine that can't run agents doesn't take them. `timeBox` is minutes an
-agent may take before it's stopped and the step fails.
+`agent` has no script check of its own (`agentOnlySteps`), so a definition
+can't start with it. `review` has one (it resolves the pull request, branch
+or range and finds nothing in an empty one), so a by-hand review automation
+such as Bugbot starts with it. `agentSteps` names `agent`, `review`,
+`shepherd` and `wiki-check`, whose `act` starts an agent for what their
+check found; a machine that can't run agents doesn't take them. `timeBox` is
+minutes an agent may take before it's stopped and the step fails.
 
 A step is declared with `defineStep({ id, check, act })`: `check` is a
 script that returns findings, and `act` runs only when `check` found

@@ -9,6 +9,7 @@
 import { Context, type Effect, type Stream } from "effect";
 import type {
   AddShepherd,
+  AttentionChange,
   AttentionItem,
   AttentionOf,
   Event,
@@ -42,10 +43,10 @@ export interface Interface {
   readonly refreshAttention: (
     input: AttentionOf,
   ) => Effect.Effect<ReadonlyArray<AttentionItem>, GitHubUnavailable>;
-  /** The coordinator's Attention items as they change, from an in-process pubsub. */
+  /** The coordinator's Attention rows as they change or go, from an in-process pubsub. */
   readonly attentionChanges: (
     input: AttentionOf,
-  ) => Stream.Stream<AttentionItem>;
+  ) => Stream.Stream<AttentionChange>;
   readonly shepherdList: (
     input: ShepherdFilter,
   ) => Effect.Effect<ReadonlyArray<ShepherdPr>>;

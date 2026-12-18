@@ -187,7 +187,7 @@ export const isBound = (call: StepCall): call is BoundCall =>
   (requiredBindings[call._tag] ?? []).every((field) => field in call);
 
 /** Steps with no script check of their own; a definition can't start with one. */
-export const agentOnlySteps: ReadonlyArray<StepId> = ["agent", "review"];
+export const agentOnlySteps: ReadonlyArray<StepId> = ["agent"];
 
 /**
  * Steps that may start an agent session: the agent-only steps, and script

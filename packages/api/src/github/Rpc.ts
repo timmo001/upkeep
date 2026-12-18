@@ -7,6 +7,7 @@ import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { call, stream } from "../remote.ts";
 import {
   AddShepherd,
+  AttentionChange,
   AttentionItem,
   AttentionOf,
   Event,
@@ -50,7 +51,7 @@ export class Rpcs extends RpcGroup.make(
   }),
   Rpc.make("github.attentionChanges", {
     payload: AttentionOf,
-    success: AttentionItem,
+    success: AttentionChange,
     stream: true,
   }),
   Rpc.make("github.shepherdList", {

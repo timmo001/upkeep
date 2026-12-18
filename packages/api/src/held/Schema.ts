@@ -40,7 +40,7 @@ export const Choice = Schema.Struct({
 
 export interface Choice extends Schema.Schema.Type<typeof Choice> {}
 
-/** A permission's three answers, and the scopes "Allow for" takes. */
+/** The scopes a permission's "Allow for" answer takes. */
 export const PermissionScope = Schema.Literals([
   "these-repos",
   "all-repos",
