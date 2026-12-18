@@ -4,6 +4,7 @@
  */
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
+import { Authenticated } from "../auth.ts";
 import { call } from "../remote.ts";
 import {
   Decision,
@@ -32,7 +33,7 @@ export class Rpcs extends RpcGroup.make(
 export const layerRemote = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const client = yield* RpcClient.make(Rpcs);
+    const client = yield* RpcClient.make(Rpcs.middleware(Authenticated));
 
     return Service.of({
       notify: (input) => call(client["notifier.notify"](input)),

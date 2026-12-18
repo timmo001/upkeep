@@ -4,7 +4,8 @@
  */
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
-import { call } from "../remote.ts";
+import { Authenticated } from "../auth.ts";
+import { call, callKeepingUnauthorized } from "../remote.ts";
 import {
   AccessToken,
   Backup,
@@ -60,7 +61,7 @@ export class Rpcs extends RpcGroup.make(
 export const layerRemote = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const client = yield* RpcClient.make(Rpcs);
+    const client = yield* RpcClient.make(Rpcs.middleware(Authenticated));
 
     return Service.of({
       settings: () => call(client["infra.settings"]()),
@@ -70,7 +71,7 @@ export const layerRemote = Layer.effect(
       tokens: () => call(client["infra.tokens"]()),
       issueToken: (input) => call(client["infra.issueToken"](input)),
       revokeToken: (input) => call(client["infra.revokeToken"](input)),
-      verify: (input) => call(client["infra.verify"](input)),
+      verify: (input) => callKeepingUnauthorized(client["infra.verify"](input)),
       startPairing: (input) => call(client["infra.startPairing"](input)),
       completePairing: (input) => call(client["infra.completePairing"](input)),
       backups: () => call(client["infra.backups"]()),

@@ -4,6 +4,7 @@
  */
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
+import { Authenticated } from "../auth.ts";
 import { call, stream } from "../remote.ts";
 import { LinkFailed, NoRunner, Session } from "../sessions/Schema.ts";
 import {
@@ -116,7 +117,7 @@ export class Rpcs extends RpcGroup.make(
 export const layerRemote = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const client = yield* RpcClient.make(Rpcs);
+    const client = yield* RpcClient.make(Rpcs.middleware(Authenticated));
 
     return Service.of({
       list: () => call(client["coordinators.list"]()),

@@ -18,10 +18,15 @@ Each service has one folder, `packages/api/src/<domain>/`:
 - `Service.ts`: `Interface`, with one struct payload per method, and
   `class Service extends Context.Service<Service, Interface>()("@upkeep/api/<domain>/Service")`.
 - `Rpc.ts`: `class Rpcs extends RpcGroup.make(...)`, with tags
-  `"<domain>.<op>"`, and `layerRemote`, built from the group with `call()`
-  and `stream()` from `src/remote.ts`. Over the wire, a transport failure is
-  a defect, not a typed error, so `layerRemote` has the same interface as
-  the server's layer. The CLI, plugin and dashboard catch it at their edge.
+  `"<domain>.<op>"`, and `layerRemote`, built from
+  `Rpcs.middleware(Authenticated)` (the group as the server serves it) with
+  `call()` and `stream()` from `src/remote.ts`. Over the wire, a transport
+  failure and a refused token or scope (`Unauthorized`) are defects, not
+  typed errors, so `layerRemote` has the same interface as the server's
+  layer; the refusal is the decoded `Unauthorized`, which `unauthorized()`
+  finds in the cause. `infra.verify`, whose answer is `Unauthorized`, keeps
+  it typed with `callKeepingUnauthorized()`. The CLI, plugin and dashboard
+  catch both at their edge.
 
 The server implements each service as `layerSql` in
 `server/src/<domain>/`, over its own tables only (one owner per table). The
