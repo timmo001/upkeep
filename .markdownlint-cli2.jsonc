@@ -4,5 +4,6 @@
     "MD013": false,
   },
   "globs": ["**/*.md"],
+  "gitignore": true,
   "ignores": ["**/node_modules/**", "**/dist/**", ".agents/**"],
 }
