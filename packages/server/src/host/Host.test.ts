@@ -1,0 +1,387 @@
+/**
+ * The host's front door over a real Bun server on a spare port, with the
+ * real services behind it: a missing or unknown token is refused as a typed
+ * `Unauthorized` through every service's `layerRemote`, the backup download
+ * route answers before the dashboard's catch-all, `held.answer` only credits
+ * an answer to the surface the token belongs to, and each service's handlers
+ * refuse the scopes that may not call them.
+ */
+import { expect, test } from "bun:test";
+import { BunFileSystem, BunHttpServer } from "@effect/platform-bun";
+import * as Checks from "@upkeep/api/checks/Rpc";
+import { Ran, StartCheck } from "@upkeep/api/checks/Schema";
+import { Service as ChecksService } from "@upkeep/api/checks/Service";
+import * as Coordinators from "@upkeep/api/coordinators/Rpc";
+import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
+import * as Held from "@upkeep/api/held/Rpc";
+import { MarkSent } from "@upkeep/api/held/Schema";
+import { Service as HeldService } from "@upkeep/api/held/Service";
+import { CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
+import * as Infra from "@upkeep/api/infra/Rpc";
+import { Service as InfraService } from "@upkeep/api/infra/Service";
+import * as Log from "@upkeep/api/log/Rpc";
+import { Service as LogService } from "@upkeep/api/log/Service";
+import { rpcPath } from "@upkeep/api/protocol";
+import { unauthorized } from "@upkeep/api/remote";
+import * as Work from "@upkeep/api/work/Rpc";
+import { ClaimForRun } from "@upkeep/api/work/Schema";
+import { Service as WorkService } from "@upkeep/api/work/Service";
+import {
+  Cause,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Option,
+  Redacted,
+  Schema,
+} from "effect";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  HttpServer,
+} from "effect/http";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+import { backupsPath } from "../backups/Http.ts";
+import * as Config from "../store/Config.ts";
+import * as Store from "../store/Store.ts";
+import * as Secrets from "../tokens/Secrets.ts";
+import { DashboardFiles } from "./DashboardFiles.ts";
+import * as Host from "./Host.ts";
+import * as Services from "./services.ts";
+
+const files = Layer.succeed(
+  DashboardFiles,
+  new Map([["index.html", "<!doctype html><title>Upkeep</title>"]]),
+);
+
+/** The host as the binary serves it, over a store in `stateDir`. */
+const server = (stateDir: string) =>
+  Host.layer.pipe(
+    Layer.provide(files),
+    Layer.provideMerge(Services.layer),
+    Layer.provide(Secrets.layerRandom),
+    Layer.provideMerge(Store.layer),
+    Layer.provideMerge(Config.layerTest({ stateDir })),
+    Layer.provideMerge(BunHttpServer.layerTest),
+  );
+
+/** Every landed service's `layerRemote`, calling the server at `server` with `token`. */
+const remote = (server: string, token: string | undefined) =>
+  Layer.mergeAll(
+    Checks.layerRemote,
+    Coordinators.layerRemote,
+    Held.layerRemote,
+    Infra.layerRemote,
+    Log.layerRemote,
+    Work.layerRemote,
+  ).pipe(
+    Layer.provide(
+      RpcClient.layerProtocolHttp({
+        url: new URL(rpcPath, server).href,
+        transformClient:
+          token === undefined
+            ? (client) => client
+            : HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
+      }),
+    ),
+    Layer.provide(RpcSerialization.layerNdjson),
+    Layer.provide(FetchHttpClient.layer),
+  );
+
+type Remote = Layer.Success<ReturnType<typeof remote>>;
+
+/** How a remote call ended: `ok`, `Unauthorized: <message>`, or anything else. */
+const outcome = <A, E>(effect: Effect.Effect<A, E, Remote>, token?: string) =>
+  HttpServer.addressFormattedWith((server) =>
+    effect.pipe(Effect.provide(remote(server, token)), Effect.exit),
+  ).pipe(
+    Effect.map((exit) =>
+      Exit.isSuccess(exit)
+        ? "ok"
+        : Option.match(unauthorized(exit.cause), {
+            onNone: () => `other: ${Cause.pretty(exit.cause)}`,
+            onSome: (error) => `Unauthorized: ${error.message}`,
+          }),
+    ),
+  );
+
+const get = (path: string, token?: string) =>
+  Effect.gen(function* () {
+    const http = yield* HttpClient.HttpClient;
+    const request = HttpClientRequest.get(path);
+
+    const response = yield* http.execute(
+      token === undefined
+        ? request
+        : request.pipe(HttpClientRequest.bearerToken(token)),
+    );
+
+    return {
+      status: response.status,
+      text: yield* response.text,
+    };
+  });
+
+const start = Schema.decodeUnknownSync(StartCheck)({
+  key: "host-test",
+  repo: "timmo001/upkeep",
+  commit: "0123456789abcdef0123456789abcdef01234567",
+  name: "mise run test",
+  kind: "test",
+  speed: "full",
+  inputs: "lock-1",
+  ran: Ran.cases.Run.make({ run: RunId.make("run_host") }),
+});
+
+const sent = Schema.decodeUnknownSync(MarkSent);
+
+const claim = Schema.decodeUnknownSync(ClaimForRun)({
+  repo: "timmo001/upkeep",
+  branch: "fix",
+  run: "run_1",
+  machine: "other",
+});
+
+const run = <A, E>(
+  body: Effect.Effect<A, E, Layer.Success<ReturnType<typeof server>>>,
+) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped();
+
+        return yield* body.pipe(Effect.provide(server(stateDir)));
+      }),
+    ).pipe(Effect.provide(BunFileSystem.layer)),
+  );
+
+/** Issues a token of each scope in process, as `upkeep token issue` would. */
+const tokens = Effect.gen(function* () {
+  const infra = yield* InfraService;
+
+  const issue = (scope: "dashboard" | "cli" | "plugin") =>
+    infra
+      .issueToken({ name: scope, scope })
+      .pipe(Effect.map((issued) => Redacted.value(issued.secret)));
+
+  const worker = yield* infra.issueToken({
+    name: "worker",
+    scope: "worker",
+    machine: MachineId.make("box"),
+  });
+
+  return {
+    dashboard: yield* issue("dashboard"),
+    cli: yield* issue("cli"),
+    plugin: yield* issue("plugin"),
+    worker: Redacted.value(worker.secret),
+  };
+});
+
+test("a missing or unknown token is refused as Unauthorized through layerRemote", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard } = yield* tokens;
+      const list = Effect.flatMap(WorkService, (work) => work.projects());
+      const read = Effect.flatMap(LogService, (log) => log.read({ limit: 5 }));
+
+      return {
+        none: yield* outcome(list),
+        unknown: yield* outcome(read, "upk_nothing"),
+        known: yield* outcome(list, dashboard),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    none: "Unauthorized: Missing bearer token",
+    unknown: "Unauthorized: Unknown token",
+    known: "ok",
+  });
+});
+
+test("a backup download matches its own route before the dashboard's catch-all", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard } = yield* tokens;
+
+      const backup = yield* Effect.flatMap(InfraService, (infra) =>
+        infra.backup(),
+      );
+
+      const download = yield* get(`${backupsPath}/${backup.id}`, dashboard);
+
+      return {
+        download: [download.status, download.text.slice(0, 15)],
+        noToken: (yield* get(`${backupsPath}/${backup.id}`)).status,
+        page: (yield* get("/")).status,
+        missing: (yield* get("/no-such-file")).status,
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    download: [200, "SQLite format 3"],
+    noToken: 401,
+    page: 200,
+    missing: 404,
+  });
+});
+
+test("held.answer credits only the token's own surface, and only writers hold, withdraw and send", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+
+      const item = yield* Effect.flatMap(HeldService, (held) =>
+        held.hold({
+          kind: "decision",
+          coordinator: CoordinatorId.make("general"),
+          title: "Ship it?",
+          summary: "",
+          recommendation: "yes",
+          choices: [
+            { id: "yes", label: "Yes" },
+            { id: "no", label: "No" },
+          ],
+          about: {},
+        }),
+      );
+
+      const answer = (from: "dashboard" | "inbox" | "session" | "cli") =>
+        Effect.flatMap(HeldService, (held) =>
+          held.answer({ held: item.id, from, choice: "yes" }),
+        );
+
+      const withHeld = <A, E>(
+        f: (held: HeldService["Service"]) => Effect.Effect<A, E>,
+      ) => Effect.flatMap(HeldService, f);
+
+      return {
+        dashboardAsInbox: yield* outcome(answer("inbox"), scoped.dashboard),
+        cliAsDashboard: yield* outcome(answer("dashboard"), scoped.cli),
+        pluginAsCli: yield* outcome(answer("cli"), scoped.plugin),
+        dashboardAsSession: yield* outcome(answer("session"), scoped.dashboard),
+        worker: yield* outcome(answer("session"), scoped.worker),
+        dashboardHolds: yield* outcome(
+          withHeld((held) =>
+            held.hold({
+              kind: "failure",
+              coordinator: CoordinatorId.make("general"),
+              title: "From the page",
+              summary: "",
+              choices: [],
+              about: {},
+            }),
+          ),
+          scoped.dashboard,
+        ),
+        dashboardWithdraws: yield* outcome(
+          withHeld((held) => held.withdraw({ held: item.id })),
+          scoped.dashboard,
+        ),
+        dashboardSends: yield* outcome(
+          withHeld((held) =>
+            held.markSent(
+              sent({ held: item.id, thread: "thr_1", message: "msg_1" }),
+            ),
+          ),
+          scoped.dashboard,
+        ),
+        cliAsCli: yield* outcome(answer("cli"), scoped.cli),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    dashboardAsInbox: "Unauthorized: A dashboard token can't answer as inbox",
+    cliAsDashboard: "Unauthorized: A cli token can't answer as dashboard",
+    pluginAsCli: "Unauthorized: A plugin token can't answer as cli",
+    dashboardAsSession:
+      "Unauthorized: A dashboard token can't answer as session",
+    worker: "Unauthorized: A worker token can't do this",
+    dashboardHolds: "Unauthorized: A dashboard token can't do this",
+    dashboardWithdraws: "Unauthorized: A dashboard token can't do this",
+    dashboardSends: "Unauthorized: A dashboard token can't do this",
+    cliAsCli: "ok",
+  });
+});
+
+test("each service's handlers refuse the scopes that may not call them", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+
+      return {
+        infraIssue: yield* outcome(
+          Effect.flatMap(InfraService, (infra) =>
+            infra.issueToken({ name: "more", scope: "cli" }),
+          ),
+          scoped.plugin,
+        ),
+        logAppend: yield* outcome(
+          Effect.flatMap(LogService, (log) =>
+            log.append({
+              kind: "system",
+              text: "hello",
+              notable: false,
+              level: "info",
+            }),
+          ),
+          scoped.dashboard,
+        ),
+        logPrune: yield* outcome(
+          Effect.flatMap(LogService, (log) => log.prune()),
+          scoped.worker,
+        ),
+        coordinatorsRetire: yield* outcome(
+          Effect.flatMap(CoordinatorsService, (coordinators) =>
+            coordinators.retire({
+              coordinator: CoordinatorId.make("kestrel"),
+              successor: CoordinatorId.make("general"),
+            }),
+          ),
+          scoped.plugin,
+        ),
+        workCreate: yield* outcome(
+          Effect.flatMap(WorkService, (work) =>
+            work.create({
+              kind: "task",
+              title: "From a worker",
+              stages: [],
+              coordinator: CoordinatorId.make("general"),
+            }),
+          ),
+          scoped.worker,
+        ),
+        workClaimForRun: yield* outcome(
+          Effect.flatMap(WorkService, (work) => work.claimForRun(claim)),
+          scoped.worker,
+        ),
+        checksStart: yield* outcome(
+          Effect.flatMap(ChecksService, (checks) => checks.start(start)),
+          scoped.dashboard,
+        ),
+        checksStartAsWorker: yield* outcome(
+          Effect.flatMap(ChecksService, (checks) => checks.start(start)),
+          scoped.worker,
+        ),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    infraIssue: "Unauthorized: A plugin token can't do this",
+    logAppend: "Unauthorized: A dashboard token can't do this",
+    logPrune: "Unauthorized: A worker token can't do this",
+    coordinatorsRetire: "Unauthorized: A plugin token can't do this",
+    workCreate: "Unauthorized: A worker token can't do this",
+    workClaimForRun:
+      "Unauthorized: This token is for another machine than other",
+    checksStart: "Unauthorized: A dashboard token can't do this",
+    checksStartAsWorker: "ok",
+  });
+});
