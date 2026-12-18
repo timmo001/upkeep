@@ -1,8 +1,10 @@
 /**
  * A Tear model of Held over its real layer and tables in memory: seeded,
  * overlapping holds (some superseding, some repeating a key), answers from
- * every source at once, withdraws and sends. Log and Work are the stand-ins
- * Held's tests use.
+ * every source at once, withdraws and sends. Log and Work are the real
+ * layers over the same store. Each call runs under a `Random` seeded by the
+ * trial and the call's turn, on a test clock set before the services build,
+ * so a replay makes the same ids.
  *
  * It checks that an answered item's answer never changes; that exactly one
  * of any set of concurrent answers wins and every loser is told what stood;
@@ -28,18 +30,18 @@ import type {
 } from "@upkeep/api/held/Schema";
 import { Service } from "@upkeep/api/held/Service";
 import { CoordinatorId, InboxMessageId, InboxThreadId } from "@upkeep/api/ids";
-import type { NewEntry } from "@upkeep/api/log/Schema";
 import {
   Effect,
   Exit,
   Layer,
   ManagedRuntime,
+  Random,
   Result,
   Schema,
   Stream,
 } from "effect";
 import { TestClock } from "effect/testing";
-import { harness, type Mutable } from "./stand-ins.ts";
+import { layer, type Mutable } from "./testing.ts";
 
 const coordinator = Schema.decodeUnknownSync(CoordinatorId);
 const thread = Schema.decodeUnknownSync(InboxThreadId);
@@ -124,13 +126,41 @@ interface State {
   closedHits: Record<string, number>;
 }
 
+/**
+ * A test clock that never moves, set before the services build: Work forks
+ * an hourly claim sweep, and jumping the clock past it later would wake it
+ * once for every hour since 1970.
+ */
+const start = Date.parse("2026-03-10T12:00:00Z");
+
+const makeRuntime = () =>
+  ManagedRuntime.make(
+    layer().pipe(
+      Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(start))),
+      Layer.provideMerge(TestClock.layer()),
+    ),
+  );
+
 interface App {
-  readonly runtime: ManagedRuntime.ManagedRuntime<Service, unknown>;
+  readonly runtime: ReturnType<typeof makeRuntime>;
+  readonly seed: string;
+  readonly calls: { n: number };
   readonly ids: Array<Held["id"]>;
   readonly numbers: Map<string, number>;
   readonly kinds: Map<string, Kind>;
   readonly changes: Array<Held>;
 }
+
+/** Runs one call with a `Random` seeded by the trial and the call's turn, so a replay makes the same ids. */
+const on = <A, E>(
+  app: App,
+  f: (held: Service["Service"]) => Effect.Effect<A, E>,
+) =>
+  app.runtime.runPromiseExit(
+    Effect.flatMap(Service, f).pipe(
+      Random.withSeed(`${app.seed}:${app.calls.n++}`),
+    ),
+  );
 
 const yesNo: ReadonlyArray<HeldChoice> = [
   { id: "yes", label: "Yes" },
@@ -210,13 +240,11 @@ const number = (app: App, held: Held) => {
 };
 
 const heldHost = host<App, Act, Reply, Snap>({
-  open: async () => {
-    const entries: Array<NewEntry> = [];
-
+  open: async (ctx) => {
     const app: App = {
-      runtime: ManagedRuntime.make(
-        harness(entries).pipe(Layer.provideMerge(TestClock.layer())),
-      ),
+      runtime: makeRuntime(),
+      seed: ctx.seed.toString(),
+      calls: { n: 0 },
       ids: [],
       numbers: new Map(),
       kinds: new Map(),
@@ -241,9 +269,6 @@ const heldHost = host<App, Act, Reply, Snap>({
     return app;
   },
   act: async (app, a): Promise<Reply> => {
-    const run = <A, E>(f: (held: Service["Service"]) => Effect.Effect<A, E>) =>
-      app.runtime.runPromiseExit(Effect.flatMap(Service, f));
-
     switch (a.op) {
       case "hold": {
         const input: Mutable<NewHeld> = {
@@ -262,7 +287,7 @@ const heldHost = host<App, Act, Reply, Snap>({
 
         if (a.key !== null) input.key = a.key;
 
-        const exit = await run((held) => held.hold(input));
+        const exit = await on(app, (held) => held.hold(input));
 
         if (!Exit.isSuccess(exit)) throw new Error("hold failed");
 
@@ -276,13 +301,13 @@ const heldHost = host<App, Act, Reply, Snap>({
 
         if (id === undefined) throw new Error(`No item ${a.n}`);
 
-        const result = await app.runtime.runPromise(
-          Effect.flatMap(Service, (held) =>
-            Effect.result(
-              held.answer(answerFor(id, app.kinds.get(id), a.from)),
-            ),
-          ),
+        const exit = await on(app, (held) =>
+          Effect.result(held.answer(answerFor(id, app.kinds.get(id), a.from))),
         );
+
+        if (!Exit.isSuccess(exit)) throw new Error("answer failed");
+
+        const result = exit.value;
 
         if (Result.isSuccess(result))
           return {
@@ -309,7 +334,7 @@ const heldHost = host<App, Act, Reply, Snap>({
 
         if (id === undefined) throw new Error(`No item ${a.n}`);
 
-        const exit = await run((held) =>
+        const exit = await on(app, (held) =>
           a.op === "withdraw"
             ? held.withdraw({ held: id })
             : held.markSent({
@@ -328,13 +353,15 @@ const heldHost = host<App, Act, Reply, Snap>({
   observe: async (app): Promise<Snap> => {
     await settle(app);
 
-    const items = await app.runtime.runPromise(
-      Effect.flatMap(Service, (held) =>
-        held.list({
-          states: ["open", "answered", "superseded", "withdrawn"],
-        }),
-      ),
+    const listed = await on(app, (held) =>
+      held.list({
+        states: ["open", "answered", "superseded", "withdrawn"],
+      }),
     );
+
+    if (!Exit.isSuccess(listed)) throw new Error("list failed");
+
+    const items = listed.value;
 
     const numberOf = (id: string) => app.numbers.get(id) ?? -1;
 

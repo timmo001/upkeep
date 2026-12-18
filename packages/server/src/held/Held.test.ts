@@ -2,8 +2,8 @@
  * Held over its real tables in an in-memory store: permission choices, the
  * answer rules and the first answer standing, supersede chains, keys,
  * ordering, withdrawing and sending, and the Inbox message. Log and Work are
- * small stand-ins here: Held only appends to one and reads a thread from the
- * other.
+ * the real layers over the same store; `entries` keeps the rows Held
+ * appended, in order.
  */
 import { expect, test } from "bun:test";
 import {
@@ -24,7 +24,7 @@ import {
 import type { NewEntry } from "@upkeep/api/log/Schema";
 import { Effect, type Scope, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
-import { harness, threaded, unthreaded } from "./stand-ins.ts";
+import { harness, Pieces, workThread } from "./testing.ts";
 
 const coordinator = Schema.decodeUnknownSync(CoordinatorId);
 const heldId = Schema.decodeUnknownSync(HeldId);
@@ -35,7 +35,7 @@ const message = Schema.decodeUnknownSync(InboxMessageId);
 const run = <A, E>(
   body: (
     entries: Array<NewEntry>,
-  ) => Effect.Effect<A, E, Service | Scope.Scope>,
+  ) => Effect.Effect<A, E, Service | Pieces | Scope.Scope>,
 ) => {
   const entries: Array<NewEntry> = [];
 
@@ -143,6 +143,7 @@ test("holding writes a notable row, of kind work when it is about work", async (
   const entries = await run((entries) =>
     Effect.gen(function* () {
       const service = yield* Service;
+      const { threaded } = yield* Pieces;
 
       yield* service.hold(decision("Plain"));
       yield* service.hold(
@@ -467,6 +468,7 @@ test("inboxPayload: a question with choices, one without, and one on work with a
   const payloads = await run(() =>
     Effect.gen(function* () {
       const service = yield* Service;
+      const { threaded, unthreaded } = yield* Pieces;
 
       const choices = yield* service.hold(decision("Ship it?"));
 
@@ -535,7 +537,7 @@ test("inboxPayload: a question with choices, one without, and one on work with a
   );
   expect(payloads.plain.body).not.toContain("Recommended");
   expect(payloads.plain.thread).toBeUndefined();
-  expect(payloads.onWork.thread).toBe(thread("thr_work"));
+  expect(payloads.onWork.thread).toBe(workThread);
   expect(payloads.gone.thread).toBeUndefined();
 });
 
