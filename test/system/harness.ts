@@ -62,7 +62,7 @@ export type ServerSnapshot = typeof ServerSnapshot.Type;
 export const decodeServer = Schema.decodeUnknownSync(ServerSnapshot);
 
 export interface ServerOptions {
-  /** Rows a suite starts from, written after the baseline. */
+  /** Rows a suite starts from, written after the baseline and the services' own seeds, such as the seven coordinators. */
   readonly seed?: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>;
   /** A built dashboard's folder to serve; none by default, as only the browser suites load the page. */
   readonly dashboard?: string;
@@ -79,18 +79,18 @@ export const serverHost = (options: ServerOptions = {}) =>
     name: "server",
     runtime: effect({ patchBuiltins: true }),
     layer: (tear) => {
-      const store = SqliteClient.layer({
-        filename: `${tear.dataDir}/server.db`,
-      });
+      const store = Layer.effectDiscard(baseline).pipe(
+        Layer.provideMerge(
+          SqliteClient.layer({ filename: `${tear.dataDir}/server.db` }),
+        ),
+      );
 
       const config = Config.layerTest({
         stateDir: tear.dataDir,
         wikiDir: `${tear.dataDir}/wiki`,
       });
 
-      const seeded = Layer.effectDiscard(
-        Effect.andThen(baseline, options.seed ?? Effect.void),
-      );
+      const seeded = Layer.effectDiscard(options.seed ?? Effect.void);
 
       const dashboard =
         options.dashboard === undefined
