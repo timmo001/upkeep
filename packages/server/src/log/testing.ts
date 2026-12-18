@@ -4,7 +4,8 @@
  * config and a test clock.
  */
 import { NewEntry, Read } from "@upkeep/api/log/Schema";
-import { DateTime, Layer, Schema } from "effect";
+import { Service as Log } from "@upkeep/api/log/Service";
+import { DateTime, Effect, Layer, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import * as Config from "../store/Config.ts";
 import * as Store from "../store/Store.ts";
@@ -53,4 +54,26 @@ export const layer = (options: Options = {}) =>
       Layer.effectDiscard(TestClock.setTime(options.now ?? 0)),
     ),
     Layer.provideMerge(TestClock.layer()),
+  );
+
+/**
+ * The Log already in context, with each row appended through it also kept
+ * in `entries`, in the order appended. Provide it to one service alone to
+ * check that service's rows in order: the Log reads rows back by id, and ids
+ * made in one millisecond don't keep their order.
+ */
+export const recording = (entries: Array<NewEntry>) =>
+  Layer.effect(
+    Log,
+    Effect.gen(function* () {
+      const log = yield* Log;
+
+      return Log.of({
+        ...log,
+        append: (entry) =>
+          log
+            .append(entry)
+            .pipe(Effect.tap(() => Effect.sync(() => entries.push(entry)))),
+      });
+    }),
   );

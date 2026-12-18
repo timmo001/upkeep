@@ -1,23 +1,24 @@
 /**
- * The Checks service on its real `layerSql` over `:memory:` with `TestClock`:
- * start, finish and fresh; a repeated start key makes one check; the first
- * finish stands; changes arrive as checks start and end; and the hourly
- * sweep fails an abandoned check and prunes old ones, keeping the newest per
- * name. The Log is a local stand-in until S4 merges, which only records what
- * is appended.
+ * The Checks service on its real `layerSql` over S1's `:memory:` store and
+ * the real Log, with `TestClock`: start, finish and fresh; a repeated start
+ * key makes one check; the first finish stands; changes arrive as checks
+ * start and end; and the hourly sweep fails an abandoned check and prunes
+ * old ones, keeping the newest per name. `entries` keeps, in order, the rows
+ * Checks appended to the Log.
  */
 import { expect, test } from "bun:test";
-import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { Freshness, Ran, StartCheck } from "@upkeep/api/checks/Schema";
 import { Service } from "@upkeep/api/checks/Service";
-import { CheckId, LogEntryId, SessionId } from "@upkeep/api/ids";
+import { CheckId, SessionId } from "@upkeep/api/ids";
 import type { NewEntry } from "@upkeep/api/log/Schema";
-import { Service as Log } from "@upkeep/api/log/Service";
-import { DateTime, Effect, Fiber, Layer, Schema, Stream } from "effect";
+import { Effect, Fiber, Layer, Schema, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
+import { layerSqlWithoutHousekeeping as logLayer } from "../log/Sql.ts";
+import { recording } from "../log/testing.ts";
+import * as Config from "../store/Config.ts";
+import * as Store from "../store/Store.ts";
 import { layerSql } from "./Sql.ts";
-import { statements } from "./schema.ts";
 
 const start = Date.parse("2026-12-18T12:00:00.000Z");
 const hour = 60 * 60 * 1000;
@@ -26,7 +27,6 @@ const day = 24 * hour;
 const sha = "0123456789abcdef0123456789abcdef01234567";
 
 const decodeStart = Schema.decodeUnknownSync(StartCheck);
-const logId = Schema.decodeUnknownSync(LogEntryId)("log_1");
 const session = Schema.decodeUnknownSync(SessionId)("ses_1");
 const missingCheck = Schema.decodeUnknownSync(CheckId)("chk_missing");
 
@@ -51,42 +51,12 @@ const input = (
     ...overrides,
   });
 
-const unused = Effect.die("unused in Checks tests");
-
-const logOf = (entries: Array<NewEntry>) =>
-  Layer.succeed(
-    Log,
-    Log.of({
-      append: ({ key: _key, at: _at, ...fields }) =>
-        Effect.sync(() => {
-          entries.push({ ...fields });
-
-          return { ...fields, id: logId, at: DateTime.makeUnsafe(start) };
-        }),
-      read: () => unused,
-      day: () => unused,
-      rollUp: () => unused,
-      keepRaw: () => unused,
-      raw: () => unused,
-      prune: () => unused,
-      tail: () => Stream.empty,
-      search: () => unused,
-    }),
-  );
-
-const store = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-
-    for (const statement of statements) yield* sql.unsafe(statement);
-  }),
-).pipe(Layer.provideMerge(SqliteClient.layer({ filename: ":memory:" })));
-
 /** The test clock, already at `start` before any service is built, so the hourly sweep isn't woken once per hour since 1970. */
 const clock = Layer.effectDiscard(TestClock.setTime(start)).pipe(
   Layer.provideMerge(TestClock.layer()),
 );
 
+/** Only Checks sees the recording Log, so `entries` holds its rows alone. */
 const run = <A, E>(
   entries: Array<NewEntry>,
   body: Effect.Effect<A, E, Service | SqlClient.SqlClient>,
@@ -95,7 +65,10 @@ const run = <A, E>(
     body.pipe(
       Effect.provide(
         layerSql.pipe(
-          Layer.provideMerge(Layer.mergeAll(store, logOf(entries))),
+          Layer.provide(recording(entries)),
+          Layer.provideMerge(logLayer),
+          Layer.provideMerge(Store.layerMemory),
+          Layer.provideMerge(Config.layerTest()),
           Layer.provideMerge(clock),
         ),
       ),
