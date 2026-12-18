@@ -10,6 +10,7 @@ import { Schema } from "effect";
 import { Definition } from "../automations/Schema.ts";
 import {
   AutomationId,
+  CoordinatorId,
   DeliveryId,
   Instant,
   Json,
@@ -109,6 +110,13 @@ export const Run = Schema.Struct({
   /** The definition's steps with the firing's bindings filled in. */
   steps: Schema.NonEmptyArray(StepCall),
   bindings: Bindings,
+  /**
+   * Who the run belongs to, settled when it's queued: the definition's
+   * coordinator, or for a `by-repo` definition the one `coordinators.route`
+   * gives for the bound repository (General with none). Sessions, Live and
+   * the Log read this, never `definition.coordinator`.
+   */
+  coordinator: CoordinatorId,
   fired: Fired,
   /** Other firings merged into this run by coalescing. */
   merged: Schema.Int,

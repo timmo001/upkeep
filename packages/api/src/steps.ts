@@ -80,6 +80,23 @@ export const StepCall = Schema.TaggedUnion({
     mode: Schema.Literals(["changes", "consumers"]),
   },
   "model-check": {},
+  /**
+   * Commits on the default branch since the step's cursor, by people rather
+   * than bots, leaving out docs- and lockfile-only changes; with `paths`,
+   * only commits touching them. Without `repo`: the firing's repository,
+   * else every tracked one.
+   */
+  "commits-since": {
+    repo: Schema.optionalKey(RepoSlug),
+    paths: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+    ignoreActors: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+  },
+  /** Public repositories of `owner` made or pushed since the cursor, for an agent to weigh against a site's project list. */
+  "projects-candidates": { owner: Schema.NonEmptyString },
+  /** New or regressed triage issues with these labels (`worth` when absent) not already passed on. */
+  triage: { labels: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)) },
+  /** Kestrel's sources, clocks, storage and recording gaps past their thresholds. */
+  "kestrel-health": {},
   deps: { repo: Schema.optionalKey(RepoSlug) },
   bump: {
     repo: Schema.optionalKey(RepoSlug),
@@ -154,7 +171,6 @@ export interface Bindings extends Schema.Schema.Type<typeof Bindings> {}
 export const bindable = {
   labels: ["repo"],
   ci: ["repo", "sha"],
-  deps: ["repo"],
   bump: ["repo", "package", "version"],
   sync: ["repo"],
   review: ["repo", "target"],

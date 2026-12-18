@@ -8,10 +8,13 @@ import { Schema } from "effect";
 
 const slug = /^[a-z0-9][a-z0-9-]*$/;
 
-/** A coordinator, such as `general` or `home-assistant`. */
-export const CoordinatorId = Schema.String.check(Schema.isPattern(slug)).pipe(
-  Schema.brand("CoordinatorId"),
-);
+/**
+ * A coordinator, such as `general` or `home-assistant`. `by-repo` is never
+ * one: an automation names it to route each run by its repository.
+ */
+export const CoordinatorId = Schema.String.check(
+  Schema.isPattern(/^(?!by-repo$)[a-z0-9][a-z0-9-]*$/),
+).pipe(Schema.brand("CoordinatorId"));
 
 export type CoordinatorId = typeof CoordinatorId.Type;
 

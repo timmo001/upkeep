@@ -29,6 +29,12 @@ export const Event = Schema.Struct({
   repo: RepoSlug,
   sha: Schema.optionalKey(Sha),
   ref: Schema.optionalKey(Schema.String),
+  /**
+   * Whether the event's branch is the repository's default branch, from the
+   * payload's `repository.default_branch`: a push's ref, a workflow run's or
+   * check suite's head branch. Absent for events with no branch of their own.
+   */
+  defaultBranch: Schema.optionalKey(Schema.Boolean),
   number: Schema.optionalKey(Schema.Int),
   conclusion: Schema.optionalKey(Schema.String),
   workflow: Schema.optionalKey(Schema.String),

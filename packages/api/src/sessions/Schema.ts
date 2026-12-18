@@ -2,7 +2,7 @@
  * The sessions' shapes: every agent session with its role, owner chain, why
  * it's running and the model profile it runs on. A session's owner comes
  * from its parent session, its work, or the run that started it (the run's
- * automation's coordinator). One with none of those is General's, flagged
+ * `coordinator`). One with none of those is General's, flagged
  * as unowned, never guessed.
  */
 import { Schema } from "effect";

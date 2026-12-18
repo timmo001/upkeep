@@ -40,12 +40,34 @@ export const Trigger = Schema.TaggedUnion({
      * one and every other green build queues nothing.
      */
     onlyIf: Schema.optionalKey(Schema.Literal("open-failure")),
+    /** For `workflow_run` and `check_suite`: only the workflow with this name. */
+    workflow: Schema.optionalKey(Schema.NonEmptyString),
+    /**
+     * Only events on the repository's default branch: a push to it, or a
+     * workflow or check suite that ran on it. Pull request events carry no
+     * branch of their own and ignore it.
+     */
+    defaultBranch: Schema.optionalKey(Schema.Boolean),
   },
-  Upkeep: { event: Schema.NonEmptyString },
+  Upkeep: {
+    event: Schema.NonEmptyString,
+    /** Only events about these repositories, such as one repository's releases. */
+    repos: Schema.optionalKey(Schema.Array(RepoSlug)),
+  },
   ByHand: {},
 });
 
 export type Trigger = typeof Trigger.Type;
+
+/**
+ * Who a definition's runs belong to: a coordinator, or `by-repo`, for
+ * automations across repositories, where each run belongs to the coordinator
+ * `coordinators.route({ repo })` gives for its bound repository, and to
+ * General when it has none. `CoordinatorId` never takes the name.
+ */
+export const Owner = Schema.Union([Schema.Literal("by-repo"), CoordinatorId]);
+
+export type Owner = typeof Owner.Type;
 
 /** How bursts fold into one run. */
 export const Coalesce = Schema.Literals([
@@ -61,7 +83,7 @@ export const Definition = Schema.Struct({
   id: AutomationId,
   title: Schema.NonEmptyString,
   description: Schema.String,
-  coordinator: CoordinatorId,
+  coordinator: Owner,
   /** Whether the definition asks to be on; the store's state wins once set. */
   enabled: Schema.Boolean,
   triggers: Schema.Array(Trigger),
@@ -103,7 +125,8 @@ export interface AutomationRef extends Schema.Schema.Type<
 > {}
 
 export const AutomationFilter = Schema.Struct({
-  coordinator: Schema.optionalKey(CoordinatorId),
+  /** A coordinator's own automations, or `by-repo` for those routed by repository. */
+  coordinator: Schema.optionalKey(Owner),
   enabled: Schema.optionalKey(Schema.Boolean),
 });
 

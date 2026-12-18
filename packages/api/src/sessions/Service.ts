@@ -1,7 +1,7 @@
 /**
  * The Sessions service: every agent session Upkeep starts or links, with its
  * owner chain. A worker's worker inherits its work and coordinator; a
- * session a run started belongs to the run's automation's coordinator; a
+ * session a run started belongs to the run's `coordinator`; a
  * session with no parent, work or run is General's, flagged, and shows in
  * Decisions. There is no "newest coordinator" path: a link that can't place
  * a session fails with `LinkFailed`. Compaction and periodic fresh sessions

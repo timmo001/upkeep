@@ -76,7 +76,7 @@ profiles, which Infra seeds.
 The shapes that carry his decisions are in the plan (0.3) and in the
 schemas: `Work` with only the stages it needs and its flow options;
 `sessions.start`, where the owner comes from the parent session, then the
-work, then the run's automation's coordinator, then General flagged as
+work, then the run's `coordinator`, then General flagged as
 unowned, never the newest coordinator, and a failed link is the typed
 `LinkFailed`; `work.workOn` with its two hard stops, `BranchClaimed` and
 `ShepherdFixRunning`.
@@ -270,31 +270,35 @@ the `runs` system suite covers two workers.
 input, as the `StepCall` tagged union. The definition parser decodes each
 step call with it, so a wrong input is a validation error, not a failed run.
 
-| Step              | Input (bound fields in bold)                                                   | Part                      | Folder                  |
-| ----------------- | ------------------------------------------------------------------------------ | ------------------------- | ----------------------- |
-| `noop`            | nothing                                                                        | C4, for `upkeep selftest` | `steps/noop/`           |
-| `labels`          | **`repo`**                                                                     | W5a                       | `steps/labels/`         |
-| `wiki-filing`     | `batch?`                                                                       | W9                        | `steps/wiki/`           |
-| `wiki-check`      | `coordinator?`                                                                 | W9                        | `steps/wiki-check/`     |
-| `decision-check`  | `range`: day or week                                                           | W9                        | `steps/decision-check/` |
-| `machine-stages`  | `stage`, `machine?`                                                            | W9                        | `steps/machines/`       |
-| `hass-scan`       | `repo?`, `sections?`                                                           | W9                        | `steps/hass/`           |
-| `releases`        | `repo?`, `mode`: released or unreleased                                        | W6                        | `steps/releases/`       |
-| `ci`              | **`repo`**, **`sha`**, `workflow?`                                             | W6                        | `steps/ci/`             |
-| `notifications`   | nothing                                                                        | W6                        | `steps/notifications/`  |
-| `activity`        | `coordinator?`                                                                 | W6                        | `steps/activity/`       |
-| `daily-summary`   | nothing                                                                        | W6                        | `steps/summary/`        |
-| `catch-up`        | `coordinator`, `areas?`                                                        | W6                        | `steps/catch-up/`       |
-| `drift`           | `repo?`, `parts`: pins, sources, branches                                      | W7                        | `steps/drift/`          |
-| `skills`          | `repo?`, `mode`: changes or consumers                                          | W7                        | `steps/skills/`         |
-| `model-check`     | nothing                                                                        | W7                        | `steps/models/`         |
-| `deps`            | **`repo`**                                                                     | W5                        | `steps/deps/`           |
-| `bump`            | **`repo`**, **`package`**, **`version`**                                       | W5                        | `steps/bump/`           |
-| `sync`            | **`repo`**                                                                     | W5                        | `steps/sync/`           |
-| `stalled-updates` | `repo?`                                                                        | W5                        | `steps/stalled/`        |
-| `shepherd`        | `repo?`, `pr?`, `mode`: watch, fix or sweep                                    | W8                        | `steps/shepherd/`       |
-| `review`          | **`repo`**, **`target`** (a PR, a branch or a range), `timeBox?`               | W3                        | `steps/review/`         |
-| `agent`           | `role`, `prompt`, `prompts?` (per finding kind), `output`, `repo?`, `timeBox?` | W3                        | `steps/agent/`          |
+| Step                  | Input (bound fields in bold)                                                   | Part                      | Folder                  |
+| --------------------- | ------------------------------------------------------------------------------ | ------------------------- | ----------------------- |
+| `noop`                | nothing                                                                        | C4, for `upkeep selftest` | `steps/noop/`           |
+| `labels`              | **`repo`**                                                                     | W5a                       | `steps/labels/`         |
+| `wiki-filing`         | `batch?`                                                                       | W9                        | `steps/wiki/`           |
+| `wiki-check`          | `coordinator?`                                                                 | W9                        | `steps/wiki-check/`     |
+| `decision-check`      | `range`: day or week                                                           | W9                        | `steps/decision-check/` |
+| `machine-stages`      | `stage`, `machine?`                                                            | W9                        | `steps/machines/`       |
+| `hass-scan`           | `repo?`, `sections?`                                                           | W9                        | `steps/hass/`           |
+| `releases`            | `repo?`, `mode`: released or unreleased                                        | W6                        | `steps/releases/`       |
+| `ci`                  | **`repo`**, **`sha`**, `workflow?`                                             | W6                        | `steps/ci/`             |
+| `notifications`       | nothing                                                                        | W6                        | `steps/notifications/`  |
+| `activity`            | `coordinator?`                                                                 | W6                        | `steps/activity/`       |
+| `daily-summary`       | nothing                                                                        | W6                        | `steps/summary/`        |
+| `catch-up`            | `coordinator`, `areas?`                                                        | W6                        | `steps/catch-up/`       |
+| `drift`               | `repo?`, `parts`: pins, sources, branches                                      | W7                        | `steps/drift/`          |
+| `skills`              | `repo?`, `mode`: changes or consumers                                          | W7                        | `steps/skills/`         |
+| `model-check`         | nothing                                                                        | W7                        | `steps/models/`         |
+| `commits-since`       | `repo?`, `paths?`, `ignoreActors?`                                             | W6                        | `steps/commits/`        |
+| `projects-candidates` | `owner`                                                                        | W6                        | `steps/projects/`       |
+| `triage`              | `labels?`                                                                      | W9                        | `steps/triage/`         |
+| `kestrel-health`      | nothing                                                                        | W9                        | `steps/kestrel/`        |
+| `deps`                | `repo?`                                                                        | W5                        | `steps/deps/`           |
+| `bump`                | **`repo`**, **`package`**, **`version`**                                       | W5                        | `steps/bump/`           |
+| `sync`                | **`repo`**                                                                     | W5                        | `steps/sync/`           |
+| `stalled-updates`     | `repo?`                                                                        | W5                        | `steps/stalled/`        |
+| `shepherd`            | `repo?`, `pr?`, `mode`: watch, fix or sweep                                    | W8                        | `steps/shepherd/`       |
+| `review`              | **`repo`**, **`target`** (a PR, a branch or a range), `timeBox?`               | W3                        | `steps/review/`         |
+| `agent`               | `role`, `prompt`, `prompts?` (per finding kind), `output`, `repo?`, `timeBox?` | W3                        | `steps/agent/`          |
 
 Folders are under `packages/worker/src/`. Where a folder's name differs
 from the id, the registry in `steps/registry.ts` maps the id to it.
@@ -308,6 +312,10 @@ actor; an Upkeep event's repository, package, version and payload; what he
 gave by hand) and `bind` fills each left-out field from them, never one the
 definition set (`review.target` takes `{ pr }`). A field still missing
 refuses the run as `unbound`, so a step never runs on a half-filled input.
+A step whose `repo` is optional and left out reads the firing's repository
+from `CurrentRun.fired` when it has one, and otherwise works over every
+tracked repository, so `deps` on a push runs on the pushed repository and
+on its overnight schedule on them all.
 The claimed `Run` carries the `definition` it was queued with and its
 `steps` bound, and the worker runs those, not the wiki's latest; `isBound`
 checks the promise before a step runs. `UpkeepEvent` carries `package`,
@@ -344,8 +352,20 @@ A `GitHub` trigger can filter by actor (`actors`, `ignoreActors`), so a
 push by GitHub Actions to a followed branch fires nothing, and can say
 `onlyIf: open-failure`: it then fires only while the repository has an
 open CI failure in GitHub's Attention cache. That keeps green builds out of
-the queue except the one that clears a failure (the run-volume cut). S12's
-`match` applies both before anything is queued.
+the queue except the one that clears a failure (the run-volume cut). It can
+also name one `workflow` (for `workflow_run` and `check_suite`), and say
+`defaultBranch: true` to take only events on the repository's default
+branch, so a failure on a feature branch or a push to one queues nothing.
+S12's `match` applies all of these before anything is queued. An `Upkeep`
+trigger can name `repos`, so it fires only for events about them, such as
+one repository's `release.found`.
+
+An automation's `coordinator` is a coordinator or `by-repo`. A `by-repo`
+automation works across repositories, and each of its runs belongs to the
+coordinator `coordinators.route({ repo })` gives for the run's bound
+repository, or General when it has none. Runs settles it when it queues the
+run, as `Run.coordinator`, which everything after reads. `CoordinatorId`
+never matches `by-repo`, so no coordinator can take the name.
 
 An agent step is held to one of the output contracts: `findings`, `change`,
 `review`, `report`, `wiki-proposals` or `answer`.
