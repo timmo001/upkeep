@@ -793,3 +793,290 @@ test("every message is also a notable talk row", async () => {
     }),
   );
 });
+
+test("a handover re-sent while General's bounced one is still open stays in the chain, so the next decline bounces", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const item = yield* newWork("upkeep");
+
+      const send = (to: string) =>
+        coordinators.send({
+          kind: "handover",
+          from: id("upkeep"),
+          to: id(to),
+          work: item.id,
+          body: "A task for you",
+        });
+
+      const decline = (message: MessageId, by: string) =>
+        coordinators.decline({ message, by: id(by), reason: `${by} says no` });
+
+      const first = yield* send("kestrel");
+
+      expect((yield* decline(first.id, "kestrel")).state).toBe("declined");
+
+      const second = yield* send("groundwork");
+
+      expect((yield* decline(second.id, "groundwork")).state).toBe("bounced");
+
+      const forwarded = (yield* coordinators.messages({
+        coordinator: id("general"),
+      })).find((m) => m.kind === "handover");
+
+      expect(forwarded?.state).toBe("open");
+
+      const third = yield* send("machines");
+
+      expect((yield* decline(third.id, "machines")).state).toBe("bounced");
+
+      const toGeneral = (yield* coordinators.messages({
+        coordinator: id("general"),
+      })).filter((m) => m.kind === "handover");
+
+      expect(toGeneral).toHaveLength(2);
+    }),
+  );
+});
+
+test("only an accepted handover starts a new chain", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const item = yield* newWork("upkeep");
+
+      const first = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "Take it",
+      });
+
+      yield* coordinators.accept({ message: first.id });
+
+      const second = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "Take it again",
+      });
+
+      const declined = yield* coordinators.decline({
+        message: second.id,
+        by: id("kestrel"),
+        reason: "No",
+      });
+
+      expect(declined.state).toBe("declined");
+    }),
+  );
+});
+
+test("General's decision shows each earlier decline reason once", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const { held } = yield* Recorder;
+      const item = yield* newWork("upkeep");
+
+      const first = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "A task for you",
+      });
+
+      yield* coordinators.decline({
+        message: first.id,
+        by: id("kestrel"),
+        reason: "Not cameras",
+      });
+
+      const second = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("groundwork"),
+        work: item.id,
+        body: "A task for you",
+      });
+
+      yield* coordinators.decline({
+        message: second.id,
+        by: id("groundwork"),
+        reason: "Not the library",
+      });
+
+      const forwarded = (yield* coordinators.messages({
+        coordinator: id("general"),
+      })).find((m) => m.kind === "handover");
+
+      yield* coordinators.decline({
+        message: forwarded?.id ?? first.id,
+        by: id("general"),
+        reason: "Nobody",
+      });
+
+      const summary = (yield* Ref.get(held))[0]?.summary ?? "";
+
+      expect(summary.split("Declined by kestrel: Not cameras")).toHaveLength(2);
+      expect(
+        summary.split("Declined by groundwork: Not the library"),
+      ).toHaveLength(2);
+      expect(summary.split("Declined by general: Nobody")).toHaveLength(2);
+    }),
+  );
+});
+
+test("a retired coordinator is never routed to, by name or by remit", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      yield* coordinators.retire({
+        coordinator: id("kestrel"),
+        successor: id("upkeep"),
+      });
+
+      expect(yield* coordinators.route({ coordinator: id("kestrel") })).toEqual(
+        { coordinator: id("general"), by: "general" },
+      );
+      expect(
+        yield* coordinators.route({ repo: RepoSlug.make("timmo001/kestrel") }),
+      ).toEqual({ coordinator: id("general"), by: "general" });
+    }),
+  );
+});
+
+test("a refused retire moves no work and no messages", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const work = yield* Work.Service;
+
+      yield* coordinators.retire({
+        coordinator: id("kestrel"),
+        successor: id("upkeep"),
+      });
+
+      const owned = yield* newWork("machines");
+      const heldByGeneral = yield* newWork("general");
+
+      const message = yield* coordinators.send({
+        kind: "fyi",
+        from: id("upkeep"),
+        to: id("machines"),
+        body: "Stay",
+      });
+
+      const refused = [
+        yield* coordinators
+          .retire({ coordinator: id("machines"), successor: id("kestrel") })
+          .pipe(Effect.flip),
+        yield* coordinators
+          .retire({ coordinator: id("machines"), successor: id("machines") })
+          .pipe(Effect.flip),
+        yield* coordinators
+          .retire({ coordinator: id("general"), successor: id("upkeep") })
+          .pipe(Effect.flip),
+      ];
+
+      expect(refused.map((error) => error._tag)).toEqual([
+        "CannotRetire",
+        "CannotRetire",
+        "CannotRetire",
+      ]);
+      expect((yield* work.get({ work: owned.id })).coordinator).toBe(
+        id("machines"),
+      );
+      expect((yield* work.get({ work: heldByGeneral.id })).coordinator).toBe(
+        id("general"),
+      );
+      expect(
+        (yield* coordinators.messages({ coordinator: id("machines") })).some(
+          (m) => m.id === message.id,
+        ),
+      ).toBe(true);
+      expect(
+        (yield* coordinators.get({ coordinator: id("machines") })).state,
+      ).toBe("active");
+    }),
+  );
+});
+
+test("a reply to a handover or an FYI leaves it open", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const item = yield* newWork("upkeep");
+
+      const handover = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "Take it",
+      });
+
+      const fyi = yield* coordinators.send({
+        kind: "fyi",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        body: "Note",
+      });
+
+      for (const original of [handover, fyi]) {
+        const answer = yield* coordinators.reply({
+          message: original.id,
+          from: id("kestrel"),
+          body: "Noted",
+        });
+
+        expect(answer.replyTo).toBe(original.id);
+        expect(answer.state).toBe("answered");
+      }
+
+      const sent = yield* coordinators.messages({ coordinator: id("kestrel") });
+
+      expect(sent.find((m) => m.id === handover.id)?.state).toBe("open");
+      expect(sent.find((m) => m.id === fyi.id)?.state).toBe("open");
+    }),
+  );
+});
+
+test("accepting an ask or an FYI closes it without moving any work", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const work = yield* Work.Service;
+      const item = yield* newWork("upkeep");
+
+      const ask = yield* coordinators.send({
+        kind: "ask",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "Question",
+      });
+
+      const fyi = yield* coordinators.send({
+        kind: "fyi",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        body: "Note",
+      });
+
+      expect((yield* coordinators.accept({ message: ask.id })).state).toBe(
+        "accepted",
+      );
+      expect((yield* coordinators.accept({ message: fyi.id })).state).toBe(
+        "accepted",
+      );
+      expect((yield* work.get({ work: item.id })).coordinator).toBe(
+        id("upkeep"),
+      );
+    }),
+  );
+});

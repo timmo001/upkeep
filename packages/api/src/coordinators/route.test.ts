@@ -330,6 +330,36 @@ propTest(
 );
 
 propTest(
+  "the longer repository path entry wins when two match the same path",
+  property(
+    gen.constantFrom("src", "docs"),
+    gen.constantFrom("a.ts", "x/y.ts"),
+    gen.bool(),
+    (shorter, file, flip) => {
+      const shortOwner = flip ? "kestrel" : "upkeep";
+      const longOwner = flip ? "upkeep" : "kestrel";
+      const longer = `${shorter}/deep`;
+
+      const answer = route({
+        subject: { repo: subjectRepo, path: `${longer}/${file}` },
+        coordinators: [
+          coordinator("general"),
+          coordinator(shortOwner, {
+            paths: [{ repo: subjectRepo, path: shorter }],
+          }),
+          coordinator(longOwner, {
+            paths: [{ repo: subjectRepo, path: longer }],
+          }),
+        ],
+        openWork: [],
+      });
+
+      expect(answer).toEqual({ coordinator: id(longOwner), by: "repo-path" });
+    },
+  ),
+);
+
+propTest(
   "the owner glob with the most literal characters wins",
   property(maskGen, maskGen, (maskA, maskB, cx) => {
     cx.assume(literals(maskA) !== literals(maskB));

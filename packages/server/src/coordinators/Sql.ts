@@ -471,10 +471,7 @@ export const layerSql = Layer.effect(
 
             const latest = prior[0];
 
-            if (
-              latest !== undefined &&
-              (latest.state === "declined" || latest.state === "bounced")
-            ) {
+            if (latest !== undefined && latest.state !== "accepted") {
               chain = latest.chain;
             }
           }
@@ -602,23 +599,14 @@ export const layerSql = Layer.effect(
     ) {
       const active = yield* activeCoordinators;
 
-      const earlier = yield* sql<{
-        readonly declined: string | null;
-      }>`SELECT declined FROM coordinator_messages
-        WHERE chain = (SELECT chain FROM coordinator_messages WHERE id = ${message.id})
-          AND kind = 'handover' AND id != ${message.id} AND state IN ('declined', 'bounced')
-        ORDER BY at, rowid`;
-
       yield* held.hold({
         key: `decline:${message.id}`,
         kind: "decision",
         coordinator: general,
         title: `Who takes ${message.work ?? "this handover"} from ${yield* nameOf(message.from)}?`,
-        summary: [
-          message.body,
-          ...earlier.map(reasonLine),
-          `Declined by ${general}: ${reason}`,
-        ].join("\n\n"),
+        summary: [message.body, `Declined by ${general}: ${reason}`].join(
+          "\n\n",
+        ),
         recommendation: active.some((c) => c.id === message.from)
           ? message.from
           : "keep",
@@ -903,40 +891,29 @@ export const layerSql = Layer.effect(
     });
 
     const retire = Effect.fn("Coordinators.retire")(function* (input: Retire) {
-      const row = yield* requireCoordinator(input.coordinator);
-      const successor = yield* requireCoordinator(input.successor);
-
-      const refusal =
-        row.id === general
-          ? "general"
-          : input.successor === input.coordinator
-            ? "own-successor"
-            : row.state === "retired"
-              ? "already-retired"
-              : successor.state === "retired"
-                ? "successor-retired"
-                : undefined;
-
-      if (refusal !== undefined) {
-        return yield* new CannotRetire({
-          coordinator: input.coordinator,
-          reason: refusal,
-        });
-      }
-
-      const owned = yield* works.list({
-        coordinator: input.coordinator,
-        states: openStates,
-      });
-
-      yield* Effect.forEach(
-        owned,
-        (item) => moveWork(item.id, input.successor),
-        { discard: true },
-      );
-
       const result = yield* sql.withTransaction(
         Effect.gen(function* () {
+          const row = yield* requireCoordinator(input.coordinator);
+          const successor = yield* requireCoordinator(input.successor);
+
+          const refusal =
+            row.id === general
+              ? "general"
+              : input.successor === input.coordinator
+                ? "own-successor"
+                : row.state === "retired"
+                  ? "already-retired"
+                  : successor.state === "retired"
+                    ? "successor-retired"
+                    : undefined;
+
+          if (refusal !== undefined) {
+            return yield* new CannotRetire({
+              coordinator: input.coordinator,
+              reason: refusal,
+            });
+          }
+
           yield* sql`UPDATE coordinators SET state = 'retired', successor = ${input.successor} WHERE id = ${input.coordinator}`;
 
           const open = yield* sql<{
@@ -950,6 +927,7 @@ export const layerSql = Layer.effect(
             coordinator: coordinatorOf(
               yield* requireCoordinator(input.coordinator),
             ),
+            successorName: successor.name,
             moved: yield* Effect.forEach(open, (message) =>
               storedMessage(MessageId.make(message.id)).pipe(
                 Effect.map(messageOf),
@@ -959,10 +937,21 @@ export const layerSql = Layer.effect(
         }),
       );
 
+      const owned = yield* works.list({
+        coordinator: input.coordinator,
+        states: openStates,
+      });
+
+      yield* Effect.forEach(
+        owned,
+        (item) => moveWork(item.id, input.successor),
+        { discard: true },
+      );
+
       yield* publishCoordinator(result.coordinator);
       yield* Effect.forEach(result.moved, publishMessage, { discard: true });
       yield* talk(
-        `Retired ${result.coordinator.name} into ${successor.name}`,
+        `Retired ${result.coordinator.name} into ${result.successorName}`,
         input.coordinator,
       );
 
