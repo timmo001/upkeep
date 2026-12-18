@@ -419,6 +419,9 @@ test("search finds notable entries only, newest first, for one coordinator when 
       expect(yield* texts({ text: "router", limit: 1 })).toHaveLength(1);
       expect(yield* texts({ text: "quiet", limit: 10 })).toEqual([]);
       expect(yield* texts({ text: 'AND "NEAR( -', limit: 10 })).toEqual([]);
+      expect(yield* texts({ text: "   ", limit: 10 })).toEqual([]);
+      expect(yield* texts({ text: "\0", limit: 10 })).toEqual([]);
+      expect(yield* texts({ text: "rou\0ter", limit: 10 })).toEqual([]);
     }),
   );
 });

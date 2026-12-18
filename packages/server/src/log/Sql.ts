@@ -168,6 +168,7 @@ const matches = (input: Read) => (entry: Entry) =>
 /** A match expression that reads each word literally, so no input is FTS syntax. */
 const literalMatch = (text: string) =>
   text
+    .replaceAll("\0", " ")
     .split(/\s+/)
     .filter((word) => word !== "")
     .map((word) => `"${word.replaceAll('"', '""')}"`)
@@ -422,11 +423,14 @@ const make = Effect.gen(function* () {
 
   const search = Effect.fn("Log.search")(function* (input: SearchQuery) {
     const limit = clamp(input.limit, 1, 50);
+    const match = literalMatch(input.text);
+
+    if (match === "") return [];
 
     const rows = yield* sql<EntryRow>`
       SELECT e.* FROM log_search
       JOIN log_entries e ON e.id = log_search.entry
-      WHERE log_search MATCH ${literalMatch(input.text)}
+      WHERE log_search MATCH ${match}
         AND ${input.coordinator === undefined ? sql`1 = 1` : sql`e.coordinator = ${input.coordinator}`}
       ORDER BY e.id DESC LIMIT ${limit}`;
 
