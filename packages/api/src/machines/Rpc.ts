@@ -16,6 +16,7 @@ import {
   ProtocolMismatch,
   SetPlacement,
   Welcome,
+  WrongMachine,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
 
@@ -29,7 +30,7 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("machines.hello", {
     payload: Hello,
     success: Welcome,
-    error: ProtocolMismatch,
+    error: Schema.Union([ProtocolMismatch, WrongMachine]),
   }),
   Rpc.make("machines.setPlacement", {
     payload: SetPlacement,

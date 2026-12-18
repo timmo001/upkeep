@@ -20,7 +20,10 @@ export interface DueInput {
 /** The one firing due now, the latest missed, or nothing. */
 export type Due = (input: DueInput) => DateTime.Utc | undefined;
 
-/** The work-time calendar, from `dot work-time`'s ranges and his away days. */
+/**
+ * The work-time calendar: the hours from `Settings.workTime` and his leave
+ * from the work-time command.
+ */
 export interface WorkTime {
   readonly allows: (when: When, at: DateTime.Utc) => boolean;
   /** The next time `when` allows, from `at`. */

@@ -42,6 +42,7 @@
         "effect": "4.2.1",
       },
       "devDependencies": {
+        "@anomaly/tear": "0.4.0",
         "@effect/tsgo": "0.78.0",
         "@oxlint/plugins": "1.98.0",
         "@timmo001/oxlint-rules": "0.7.1",
@@ -80,6 +81,7 @@
         "@effect/platform-bun": "4.2.1",
         "@timmo001/effect-gh": "1.0.1",
         "@upkeep/api": "workspace:*",
+        "@upkeep/migrate": "workspace:*",
         "@upkeep/server": "workspace:*",
         "@upkeep/worker": "workspace:*",
         "effect": "4.2.1",
@@ -144,6 +146,7 @@
       },
       "devDependencies": {
         "@alchemy.run/cloudflare": "2.0.0-beta.88",
+        "@anomaly/tear": "0.4.0",
         "@effect/platform-bun": "4.2.1",
         "@effect/tsgo": "0.78.0",
         "@oxlint/plugins": "1.98.0",
@@ -233,6 +236,7 @@
         "xss": "1.0.17",
       },
       "devDependencies": {
+        "@anomaly/tear": "0.4.0",
         "@effect/tsgo": "0.78.0",
         "@oxlint/plugins": "1.98.0",
         "@timmo001/oxlint-rules": "0.7.1",
@@ -295,6 +299,7 @@
         "@timmo001/oxlint-rules": "0.7.1",
         "@types/bun": "1.4.5",
         "@types/semver": "7.8.0",
+        "@upkeep/server": "workspace:*",
         "oxlint": "1.98.0",
         "oxlint-tsgolint": "7.0.2009",
         "typescript": "7.0.2",

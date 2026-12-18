@@ -4,7 +4,7 @@
  */
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
-import { call } from "../remote.ts";
+import { call, stream } from "../remote.ts";
 import {
   Check,
   CheckFilter,
@@ -28,6 +28,7 @@ export class Rpcs extends RpcGroup.make(
     payload: CheckFilter,
     success: Schema.Array(Check),
   }),
+  Rpc.make("checks.changes", { success: Check, stream: true }),
 ) {}
 
 export const layerRemote = Layer.effect(
@@ -40,6 +41,7 @@ export const layerRemote = Layer.effect(
       finish: (input) => call(client["checks.finish"](input)),
       fresh: (input) => call(client["checks.fresh"](input)),
       list: (input) => call(client["checks.list"](input)),
+      changes: () => stream(client["checks.changes"]()),
     });
   }),
 );

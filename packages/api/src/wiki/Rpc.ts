@@ -6,9 +6,11 @@ import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { CoordinatorRef } from "../coordinators/Schema.ts";
 import { call } from "../remote.ts";
+import { SearchQuery } from "../search.ts";
 import {
   BriefPages,
   IndexEntry,
+  Land,
   Landed,
   LandingFailed,
   NewProposal,
@@ -21,7 +23,6 @@ import {
   ProposalNotFound,
   ProposalRef,
   Rely,
-  Search,
   Stamp,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
@@ -34,13 +35,17 @@ export class Rpcs extends RpcGroup.make(
     error: PageNotFound,
   }),
   Rpc.make("wiki.search", {
-    payload: Search,
+    payload: SearchQuery,
     success: Schema.Array(IndexEntry),
   }),
   Rpc.make("wiki.brief", { payload: CoordinatorRef, success: BriefPages }),
   Rpc.make("wiki.propose", { payload: NewProposal, success: Proposal }),
   Rpc.make("wiki.proposals", { success: Schema.Array(Proposal) }),
-  Rpc.make("wiki.land", { success: Landed, error: LandingFailed }),
+  Rpc.make("wiki.land", {
+    payload: Land,
+    success: Landed,
+    error: LandingFailed,
+  }),
   Rpc.make("wiki.reject", {
     payload: ProposalRef,
     success: Proposal,
@@ -76,7 +81,7 @@ export const layerRemote = Layer.effect(
       brief: (input) => call(client["wiki.brief"](input)),
       propose: (input) => call(client["wiki.propose"](input)),
       proposals: () => call(client["wiki.proposals"]()),
-      land: () => call(client["wiki.land"]()),
+      land: (input) => call(client["wiki.land"](input)),
       reject: (input) => call(client["wiki.reject"](input)),
       approve: (input) => call(client["wiki.approve"](input)),
       rely: (input) => call(client["wiki.rely"](input)),

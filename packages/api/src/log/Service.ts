@@ -5,6 +5,7 @@
  * `server/src/log/`.
  */
 import { Context, type Effect, type Stream } from "effect";
+import type { SearchQuery } from "../search.ts";
 import type {
   Day,
   DayFeed,
@@ -31,6 +32,8 @@ export interface Interface {
   readonly prune: () => Effect.Effect<Pruned>;
   /** New entries as they're appended, for the dashboard's Log. */
   readonly tail: (input: Read) => Stream.Stream<Entry>;
+  /** Entries whose text matches, newest first. */
+  readonly search: (input: SearchQuery) => Effect.Effect<ReadonlyArray<Entry>>;
 }
 
 export class Service extends Context.Service<Service, Interface>()(

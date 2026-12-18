@@ -4,12 +4,14 @@
  */
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
-import { call } from "../remote.ts";
+import { call, stream } from "../remote.ts";
+import { SearchQuery } from "../search.ts";
 import {
   Advance,
   BranchClaim,
   BranchClaimed,
   BranchRef,
+  ClaimForRun,
   FanOut,
   Goal,
   GoalNotFound,
@@ -97,6 +99,16 @@ export class Rpcs extends RpcGroup.make(
     success: WorkOwner,
     error: WorkNotFound,
   }),
+  Rpc.make("work.claimForRun", {
+    payload: ClaimForRun,
+    success: BranchClaim,
+    error: BranchClaimed,
+  }),
+  Rpc.make("work.search", {
+    payload: SearchQuery,
+    success: Schema.Array(Work),
+  }),
+  Rpc.make("work.changes", { success: Work, stream: true }),
 ) {}
 
 export const layerRemote = Layer.effect(
@@ -121,6 +133,9 @@ export const layerRemote = Layer.effect(
       release: (input) => call(client["work.release"](input)),
       claims: (input) => call(client["work.claims"](input)),
       ownerOf: (input) => call(client["work.ownerOf"](input)),
+      claimForRun: (input) => call(client["work.claimForRun"](input)),
+      search: (input) => call(client["work.search"](input)),
+      changes: () => stream(client["work.changes"]()),
     });
   }),
 );

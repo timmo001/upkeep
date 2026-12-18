@@ -10,6 +10,8 @@ import {
   AutomationId,
   CoordinatorId,
   Instant,
+  Json,
+  MachineId,
   RepoSlug,
   WikiPath,
 } from "../ids.ts";
@@ -28,6 +30,16 @@ export const Trigger = Schema.TaggedUnion({
     repos: Schema.optionalKey(Schema.Array(RepoSlug)),
     /** For `workflow_run` and `check_suite`: only these conclusions. */
     conclusions: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+    /** Only events by these actors, such as `github-actions[bot]`. */
+    actors: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+    /** Never events by these actors. */
+    ignoreActors: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+    /**
+     * `open-failure`: only while the repository has an open CI failure in
+     * GitHub's Attention cache, so a green build fires only when it clears
+     * one and every other green build queues nothing.
+     */
+    onlyIf: Schema.optionalKey(Schema.Literal("open-failure")),
   },
   Upkeep: { event: Schema.NonEmptyString },
   ByHand: {},
@@ -57,6 +69,8 @@ export const Definition = Schema.Struct({
   coalesce: Coalesce,
   /** The first step is always a script check. */
   steps: Schema.NonEmptyArray(StepCall),
+  /** Runs only on this machine, such as a machine's own stages. */
+  machine: Schema.optionalKey(MachineId),
   /** Where the definition came from, such as `grok-build`. Imports land off. */
   source: Schema.optionalKey(Schema.NonEmptyString),
 });
@@ -127,6 +141,55 @@ export const Reloaded = Schema.Struct({
 
 export interface Reloaded extends Schema.Schema.Type<typeof Reloaded> {}
 
+/** An edited definition to write back to the wiki, as he saved it. */
+export const Save = Schema.Struct({
+  path: WikiPath,
+  text: Schema.String,
+});
+
+export interface Save extends Schema.Schema.Type<typeof Save> {}
+
+/**
+ * State an automation's steps keep between runs, by key: cursors (`cursor/
+ * <step>/<repo>`), release reviews (`release-review/<repo>@<version>`),
+ * source state (`source/<repo>`) and repository consumers
+ * (`consumers/<repo>`). Automations owns it; Shepherd's pull requests are
+ * GitHub's, and branch claims are Work's.
+ */
+export const StepState = Schema.Struct({
+  automation: AutomationId,
+  key: Schema.NonEmptyString,
+  value: Json,
+  updatedAt: Instant,
+});
+
+export interface StepState extends Schema.Schema.Type<typeof StepState> {}
+
+export const StateRef = Schema.Struct({
+  automation: AutomationId,
+  key: Schema.NonEmptyString,
+});
+
+export interface StateRef extends Schema.Schema.Type<typeof StateRef> {}
+
+export const StateOf = Schema.Struct({
+  automation: AutomationId,
+  /** Only keys starting with this. */
+  prefix: Schema.optionalKey(Schema.String),
+});
+
+export interface StateOf extends Schema.Schema.Type<typeof StateOf> {}
+
+export const SetState = Schema.Struct({
+  automation: AutomationId,
+  key: Schema.NonEmptyString,
+  value: Json,
+  /** Only for imported state, which keeps its original time. */
+  at: Schema.optionalKey(Instant),
+});
+
+export interface SetState extends Schema.Schema.Type<typeof SetState> {}
+
 export class AutomationNotFound extends Schema.TaggedError<AutomationNotFound>()(
   "AutomationNotFound",
   { automation: AutomationId },
@@ -135,4 +198,15 @@ export class AutomationNotFound extends Schema.TaggedError<AutomationNotFound>()
 export class InvalidDefinition extends Schema.TaggedError<InvalidDefinition>()(
   "InvalidDefinition",
   { path: WikiPath, issues: Schema.Array(Issue) },
+) {}
+
+/** The wiki couldn't take the saved file; nothing changed. */
+export class SaveFailed extends Schema.TaggedError<SaveFailed>()("SaveFailed", {
+  path: WikiPath,
+  message: Schema.String,
+}) {}
+
+export class StateNotFound extends Schema.TaggedError<StateNotFound>()(
+  "StateNotFound",
+  { automation: AutomationId, key: Schema.NonEmptyString },
 ) {}

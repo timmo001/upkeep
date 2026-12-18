@@ -1,13 +1,15 @@
 /**
  * The sessions' shapes: every agent session with its role, owner chain, why
  * it's running and the model profile it runs on. A session's owner comes
- * from its parent session or its work; one with neither is General's,
- * flagged as unowned, never guessed.
+ * from its parent session, its work, or the run that started it (the run's
+ * automation's coordinator). One with none of those is General's, flagged
+ * as unowned, never guessed.
  */
 import { Schema } from "effect";
 import {
   CoordinatorId,
   Instant,
+  Json,
   MachineId,
   RunId,
   SessionId,
@@ -25,6 +27,16 @@ export const Role = Schema.Literals([
 ]);
 
 export type Role = typeof Role.Type;
+
+/**
+ * A model profile, written `<provider>/<id>#<variant>`, such as
+ * `github-copilot/claude-opus-5.5#high`. The variant is optional.
+ */
+export const Profile = Schema.String.check(
+  Schema.isPattern(/^[^/#\s]+\/[^#\s]+(#[^#\s]+)?$/),
+).pipe(Schema.brand("Profile"));
+
+export type Profile = typeof Profile.Type;
 
 export const Runner = Schema.Literals(["headless", "herdr"]);
 
@@ -61,7 +73,7 @@ export const Session = Schema.Struct({
   why: Schema.String,
   /** Why it's still there, when it's waiting or idle. */
   until: Schema.optionalKey(Schema.String),
-  profile: Schema.NonEmptyString,
+  profile: Profile,
   machine: MachineId,
   runner: Runner,
   directory: Schema.String,
@@ -101,6 +113,7 @@ export const SessionFilter = Schema.Struct({
   machine: Schema.optionalKey(MachineId),
   states: Schema.optionalKey(Schema.Array(SessionState)),
   flagged: Schema.optionalKey(Schema.Boolean),
+  run: Schema.optionalKey(RunId),
 });
 
 export interface SessionFilter extends Schema.Schema.Type<
@@ -115,6 +128,11 @@ export const Link = Schema.Struct({
   coordinator: Schema.optionalKey(CoordinatorId),
   role: Schema.optionalKey(Role),
   why: Schema.optionalKey(Schema.String),
+  /** Where the session runs, as the linking plugin sees it. */
+  machine: MachineId,
+  runner: Runner,
+  directory: Schema.String,
+  title: Schema.optionalKey(Schema.String),
 });
 
 export interface Link extends Schema.Schema.Type<typeof Link> {}
@@ -122,11 +140,62 @@ export interface Link extends Schema.Schema.Type<typeof Link> {}
 /** Wakes a session with a message. An FYI never wakes; this is for real asks. */
 export const Wake = Schema.Struct({
   session: SessionId,
-  reason: Schema.Literals(["reply", "handover", "ask", "permission", "check"]),
+  reason: Schema.Literals([
+    "reply",
+    "handover",
+    "ask",
+    "permission",
+    "check",
+    "review-findings",
+    "wiki-change",
+  ]),
   message: Schema.String,
 });
 
 export interface Wake extends Schema.Schema.Type<typeof Wake> {}
+
+/** One message in a session's transcript, as OpenCode keeps it. */
+export const TranscriptMessage = Schema.Struct({
+  id: Schema.NonEmptyString,
+  role: Schema.Literals(["user", "assistant", "system"]),
+  text: Schema.String,
+  /** Tool calls and other parts, as OpenCode gives them. */
+  parts: Schema.optionalKey(Json),
+  at: Instant,
+});
+
+export interface TranscriptMessage extends Schema.Schema.Type<
+  typeof TranscriptMessage
+> {}
+
+/** Reads a transcript recent first: messages before `before`, at most `limit`. */
+export const ReadTranscript = Schema.Struct({
+  session: SessionId,
+  before: Schema.optionalKey(Schema.NonEmptyString),
+  limit: Schema.Int,
+});
+
+export interface ReadTranscript extends Schema.Schema.Type<
+  typeof ReadTranscript
+> {}
+
+export const Transcript = Schema.Struct({
+  session: SessionId,
+  messages: Schema.Array(TranscriptMessage),
+  next: Schema.optionalKey(Schema.NonEmptyString),
+});
+
+export interface Transcript extends Schema.Schema.Type<typeof Transcript> {}
+
+/** A message he sends a session from the dashboard or CLI. */
+export const Say = Schema.Struct({
+  /** Repeating a key sends nothing new. */
+  key: Schema.NonEmptyString,
+  session: SessionId,
+  text: Schema.NonEmptyString,
+});
+
+export interface Say extends Schema.Schema.Type<typeof Say> {}
 
 /** A change the worker saw on a running session. */
 export const Observed = Schema.Struct({
@@ -157,6 +226,7 @@ export class LinkFailed extends Schema.TaggedError<LinkFailed>()("LinkFailed", {
     "parent-unknown",
     "work-unknown",
     "coordinator-unknown",
+    "run-unknown",
     "conflict",
   ]),
   message: Schema.String,

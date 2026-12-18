@@ -49,6 +49,8 @@ export const Check = Schema.Struct({
 export interface Check extends Schema.Schema.Type<typeof Check> {}
 
 export const StartCheck = Schema.Struct({
+  /** Repeating a key returns the check already started for it. */
+  key: Schema.NonEmptyString,
   repo: RepoSlug,
   commit: Sha,
   name: Schema.NonEmptyString,

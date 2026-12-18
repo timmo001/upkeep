@@ -26,6 +26,16 @@ export const Door = Schema.Struct({
 
 export interface Door extends Schema.Schema.Type<typeof Door> {}
 
+export const DoorRef = Schema.Struct({ machine: MachineId });
+
+export interface DoorRef extends Schema.Schema.Type<typeof DoorRef> {}
+
+/** No worker on that machine has a door. */
+export class DoorNotFound extends Schema.TaggedError<DoorNotFound>()(
+  "DoorNotFound",
+  { machine: MachineId },
+) {}
+
 export const Thread = Schema.Struct({
   id: InboxThreadId,
   subject: Schema.String,
@@ -37,10 +47,7 @@ export const Thread = Schema.Struct({
 
 export interface Thread extends Schema.Schema.Type<typeof Thread> {}
 
-export const Send = Schema.Struct({
-  /** A new thread with this subject, or a reply into `thread`. */
-  subject: Schema.optionalKey(Schema.NonEmptyString),
-  thread: Schema.optionalKey(InboxThreadId),
+const sendFields = {
   replyTo: Schema.optionalKey(InboxMessageId),
   body: Schema.NonEmptyString,
   coordinator: Schema.optionalKey(CoordinatorId),
@@ -48,9 +55,15 @@ export const Send = Schema.Struct({
   session: Schema.optionalKey(SessionId),
   /** The held item this message asks, so its answer reaches Held. */
   held: Schema.optionalKey(HeldId),
-});
+};
 
-export interface Send extends Schema.Schema.Type<typeof Send> {}
+/** A new thread with a subject, or a reply into a thread: always one of them. */
+export const Send = Schema.Union([
+  Schema.Struct({ subject: Schema.NonEmptyString, ...sendFields }),
+  Schema.Struct({ thread: InboxThreadId, ...sendFields }),
+]);
+
+export type Send = typeof Send.Type;
 
 export const Sent = Schema.Struct({
   thread: InboxThreadId,

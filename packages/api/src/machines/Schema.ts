@@ -43,8 +43,13 @@ export const Machine = Schema.Struct({
 
 export interface Machine extends Schema.Schema.Type<typeof Machine> {}
 
-/** The worker's first call on a new connection. Its identity comes from the login on the upgrade, not from this. */
+/**
+ * The worker's first call on a new connection. Its identity comes from the
+ * login on the upgrade; `machine` is checked against it, so a worker set up
+ * with another machine's token is refused rather than taking its runs.
+ */
 export const Hello = Schema.Struct({
+  machine: MachineId,
   protocol: Schema.Int,
   version: Schema.String,
   capabilities: Capabilities,
@@ -91,6 +96,12 @@ export class MachineNotFound extends Schema.TaggedError<MachineNotFound>()(
 export class ProtocolMismatch extends Schema.TaggedError<ProtocolMismatch>()(
   "ProtocolMismatch",
   { server: Schema.Int, worker: Schema.Int },
+) {}
+
+/** A hello naming another machine than the token it logged in with. */
+export class WrongMachine extends Schema.TaggedError<WrongMachine>()(
+  "WrongMachine",
+  { login: MachineId, hello: MachineId },
 ) {}
 
 export class NoMachine extends Schema.TaggedError<NoMachine>()("NoMachine", {

@@ -5,11 +5,23 @@
  * legacy store can never be restored into this build.
  */
 import { Schema } from "effect";
-import { CoordinatorId, Instant, MachineId } from "../ids.ts";
-import { Role } from "../sessions/Schema.ts";
+import { CoordinatorId, Instant, MachineId, RepoSlug } from "../ids.ts";
+import { Profile, Role } from "../sessions/Schema.ts";
 
 /** The generation the rebuild's baseline writes. Legacy stores have none. */
 export const schemaGeneration = "rebuild-1";
+
+export const Weekday = Schema.Literals([
+  "mon",
+  "tue",
+  "wed",
+  "thu",
+  "fri",
+  "sat",
+  "sun",
+]);
+
+export type Weekday = typeof Weekday.Type;
 
 /** Settings he can change. Every time and rule is a setting, never hard-coded. */
 export const Settings = Schema.Struct({
@@ -26,23 +38,35 @@ export const Settings = Schema.Struct({
   wikiBatch: Schema.Struct({ entries: Schema.Int, hours: Schema.Int }),
   /** The personal/work split's default follows work time. */
   quietFollowsWorkTime: Schema.Boolean,
+  /**
+   * His working hours, in the server's zone: weekdays 07:00 to 22:00 by
+   * default. Leave comes from the work-time command, not from here.
+   */
+  workTime: Schema.Struct({
+    days: Schema.Array(Weekday),
+    /** Local time, such as `07:00`. */
+    start: Schema.NonEmptyString,
+    end: Schema.NonEmptyString,
+  }),
   /** The Herdr connector's optional terminal opener. */
   terminalOpener: Schema.optionalKey(Schema.String),
+  /** The Herdr workspace each coordinator's visible sessions open in. */
+  herdrSpaces: Schema.Record(CoordinatorId, Schema.NonEmptyString),
   /** Coordinators whose fresh session is due after this many days. */
   freshSessionDays: Schema.Int,
+  /** Local backups kept; the oldest beyond this are deleted. Defaults to 7. */
+  backupsKept: Schema.Int,
+  /** Every repository Upkeep follows; those in no remit show as unclaimed. */
+  repos: Schema.Array(RepoSlug),
+  /** Repositories whose agent changes push first and are reviewed after. */
+  pushFirst: Schema.Array(RepoSlug),
+  /** What catch-up reads for him beyond his repositories, in plain words. */
+  interests: Schema.Array(Schema.NonEmptyString),
 });
 
 export interface Settings extends Schema.Schema.Type<typeof Settings> {}
 
-export const Profile = Schema.Struct({
-  provider: Schema.NonEmptyString,
-  model: Schema.NonEmptyString,
-  variant: Schema.optionalKey(Schema.NonEmptyString),
-});
-
-export interface Profile extends Schema.Schema.Type<typeof Profile> {}
-
-/** One model per role, from the approved models table. No model picks another. */
+/** One model per role, from the approved models table in `spec/models.md`. No model picks another. */
 export const Profiles = Schema.Struct({
   roles: Schema.Record(Role, Profile),
   /** Per coordinator overrides, rarely used. */
@@ -79,13 +103,20 @@ export const IssuedToken = Schema.Struct({
 
 export interface IssuedToken extends Schema.Schema.Type<typeof IssuedToken> {}
 
-export const NewToken = Schema.Struct({
-  name: Schema.NonEmptyString,
-  scope: TokenScope,
-  machine: Schema.optionalKey(MachineId),
-});
+/** A worker token names its machine; no other scope does. */
+export const NewToken = Schema.Union([
+  Schema.Struct({
+    name: Schema.NonEmptyString,
+    scope: Schema.Literals(["dashboard", "cli", "plugin"]),
+  }),
+  Schema.Struct({
+    name: Schema.NonEmptyString,
+    scope: Schema.Literal("worker"),
+    machine: MachineId,
+  }),
+]);
 
-export interface NewToken extends Schema.Schema.Type<typeof NewToken> {}
+export type NewToken = typeof NewToken.Type;
 
 export const TokenRef = Schema.Struct({ id: Schema.NonEmptyString });
 
@@ -112,12 +143,13 @@ export const Pairing = Schema.Struct({
 
 export interface Pairing extends Schema.Schema.Type<typeof Pairing> {}
 
-export const StartPairing = Schema.Struct({
-  scope: TokenScope,
-  machine: Schema.optionalKey(MachineId),
-});
+/** As for `NewToken`: pairing a worker names its machine. */
+export const StartPairing = Schema.Union([
+  Schema.Struct({ scope: Schema.Literals(["dashboard", "cli", "plugin"]) }),
+  Schema.Struct({ scope: Schema.Literal("worker"), machine: MachineId }),
+]);
 
-export interface StartPairing extends Schema.Schema.Type<typeof StartPairing> {}
+export type StartPairing = typeof StartPairing.Type;
 
 export const CompletePairing = Schema.Struct({
   code: Schema.NonEmptyString,

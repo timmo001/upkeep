@@ -4,13 +4,15 @@
  */
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
-import { call } from "../remote.ts";
-import { Session } from "../sessions/Schema.ts";
+import { call, stream } from "../remote.ts";
+import { LinkFailed, NoRunner, Session } from "../sessions/Schema.ts";
 import {
   AlreadyDeclined,
   AttachSession,
   Brief,
+  CannotRetire,
   Coordinator,
+  CoordinatorChange,
   CoordinatorExists,
   CoordinatorNotFound,
   CoordinatorRef,
@@ -23,6 +25,7 @@ import {
   MessageRef,
   MessagesOf,
   NewCoordinator,
+  RemitClash,
   Reply,
   Retire,
   Routed,
@@ -42,12 +45,12 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("coordinators.create", {
     payload: NewCoordinator,
     success: Coordinator,
-    error: CoordinatorExists,
+    error: Schema.Union([CoordinatorExists, RemitClash]),
   }),
   Rpc.make("coordinators.update", {
     payload: UpdateCoordinator,
     success: Coordinator,
-    error: CoordinatorNotFound,
+    error: Schema.Union([CoordinatorNotFound, RemitClash]),
   }),
   Rpc.make("coordinators.route", { payload: RouteSubject, success: Routed }),
   Rpc.make("coordinators.send", {
@@ -92,12 +95,21 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("coordinators.freshSession", {
     payload: FreshSession,
     success: Session,
-    error: Schema.Union([CoordinatorNotFound, CoordinatorRetired]),
+    error: Schema.Union([
+      CoordinatorNotFound,
+      CoordinatorRetired,
+      NoRunner,
+      LinkFailed,
+    ]),
   }),
   Rpc.make("coordinators.retire", {
     payload: Retire,
     success: Coordinator,
-    error: CoordinatorNotFound,
+    error: Schema.Union([CoordinatorNotFound, CannotRetire]),
+  }),
+  Rpc.make("coordinators.changes", {
+    success: CoordinatorChange,
+    stream: true,
   }),
 ) {}
 
@@ -123,6 +135,7 @@ export const layerRemote = Layer.effect(
         call(client["coordinators.attachSession"](input)),
       freshSession: (input) => call(client["coordinators.freshSession"](input)),
       retire: (input) => call(client["coordinators.retire"](input)),
+      changes: () => stream(client["coordinators.changes"]()),
     });
   }),
 );

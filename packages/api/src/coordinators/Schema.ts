@@ -175,6 +175,8 @@ export const Send = Schema.Struct({
   work: Schema.optionalKey(WorkId),
   body: Schema.NonEmptyString,
   wiki: Schema.optionalKey(Schema.Array(WikiPath)),
+  /** Only for imported messages, which keep their original time. */
+  at: Schema.optionalKey(Instant),
 });
 
 export interface Send extends Schema.Schema.Type<typeof Send> {}
@@ -256,6 +258,39 @@ export class AlreadyDeclined extends Schema.TaggedError<AlreadyDeclined>()(
   "AlreadyDeclined",
   { message: MessageId },
 ) {}
+
+/**
+ * Two remits claiming one thing: the same repository, an identical owner
+ * glob or path, or the same machine. Overlapping globs are fine; `route`
+ * ranks them.
+ */
+export class RemitClash extends Schema.TaggedError<RemitClash>()("RemitClash", {
+  coordinator: CoordinatorId,
+  other: CoordinatorId,
+  entry: Schema.NonEmptyString,
+}) {}
+
+/** General can't be retired, nor a coordinator into itself, a retired one or one already retired. */
+export class CannotRetire extends Schema.TaggedError<CannotRetire>()(
+  "CannotRetire",
+  {
+    coordinator: CoordinatorId,
+    reason: Schema.Literals([
+      "general",
+      "own-successor",
+      "already-retired",
+      "successor-retired",
+    ]),
+  },
+) {}
+
+/** A coordinator record or one of its messages, as it changes. */
+export const CoordinatorChange = Schema.TaggedUnion({
+  Coordinator: { coordinator: Coordinator },
+  Message: { message: Message },
+});
+
+export type CoordinatorChange = typeof CoordinatorChange.Type;
 
 /** A reply, accept or decline on a message that isn't open. */
 export class MessageClosed extends Schema.TaggedError<MessageClosed>()(

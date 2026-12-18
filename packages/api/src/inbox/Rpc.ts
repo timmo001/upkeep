@@ -8,6 +8,8 @@ import { HeldNotFound } from "../held/Schema.ts";
 import { call } from "../remote.ts";
 import {
   Door,
+  DoorNotFound,
+  DoorRef,
   IncomingReply,
   InboxUnreachable,
   Routed,
@@ -23,6 +25,11 @@ import { Service } from "./Service.ts";
 
 export class Rpcs extends RpcGroup.make(
   Rpc.make("inbox.doors", { success: Schema.Array(Door) }),
+  Rpc.make("inbox.setPrimary", {
+    payload: DoorRef,
+    success: Door,
+    error: DoorNotFound,
+  }),
   Rpc.make("inbox.send", {
     payload: Send,
     success: Sent,
@@ -51,6 +58,7 @@ export const layerRemote = Layer.effect(
 
     return Service.of({
       doors: () => call(client["inbox.doors"]()),
+      setPrimary: (input) => call(client["inbox.setPrimary"](input)),
       send: (input) => call(client["inbox.send"](input)),
       sendHeld: (input) => call(client["inbox.sendHeld"](input)),
       withdraw: (input) => call(client["inbox.withdraw"](input)),

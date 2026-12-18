@@ -6,7 +6,7 @@
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { AutomationNotFound } from "../automations/Schema.ts";
-import { call } from "../remote.ts";
+import { call, stream } from "../remote.ts";
 import {
   Claim,
   Finished,
@@ -18,11 +18,13 @@ import {
   Queue,
   Queued,
   Run,
+  RunChange,
   RunFilter,
   RunNotFound,
   RunRef,
   Unpark,
   UpkeepEvent,
+  WorkTimeStatus,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
 
@@ -57,6 +59,8 @@ export class Rpcs extends RpcGroup.make(
     payload: UpkeepEvent,
     success: Schema.Array(Queued),
   }),
+  Rpc.make("runs.workTime", { success: WorkTimeStatus }),
+  Rpc.make("runs.changes", { success: RunChange, stream: true }),
 ) {}
 
 export const layerRemote = Layer.effect(
@@ -77,6 +81,8 @@ export const layerRemote = Layer.effect(
       unpark: (input) => call(client["runs.unpark"](input)),
       parks: () => call(client["runs.parks"]()),
       emit: (input) => call(client["runs.emit"](input)),
+      workTime: () => call(client["runs.workTime"]()),
+      changes: () => stream(client["runs.changes"]()),
     });
   }),
 );

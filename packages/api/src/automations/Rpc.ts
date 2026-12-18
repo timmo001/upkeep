@@ -14,7 +14,14 @@ import {
   Definition,
   InvalidDefinition,
   Reloaded,
+  Save,
+  SaveFailed,
   SetEnabled,
+  SetState,
+  StateNotFound,
+  StateOf,
+  StateRef,
+  StepState,
   TryIt,
   Validate,
 } from "./Schema.ts";
@@ -36,6 +43,11 @@ export class Rpcs extends RpcGroup.make(
     success: Definition,
     error: InvalidDefinition,
   }),
+  Rpc.make("automations.save", {
+    payload: Save,
+    success: Automation,
+    error: Schema.Union([InvalidDefinition, SaveFailed]),
+  }),
   Rpc.make("automations.setEnabled", {
     payload: SetEnabled,
     success: Automation,
@@ -46,6 +58,21 @@ export class Rpcs extends RpcGroup.make(
     success: Queued,
     error: AutomationNotFound,
   }),
+  Rpc.make("automations.state", {
+    payload: StateRef,
+    success: StepState,
+    error: StateNotFound,
+  }),
+  Rpc.make("automations.states", {
+    payload: StateOf,
+    success: Schema.Array(StepState),
+  }),
+  Rpc.make("automations.setState", {
+    payload: SetState,
+    success: StepState,
+    error: AutomationNotFound,
+  }),
+  Rpc.make("automations.clearState", { payload: StateRef }),
 ) {}
 
 export const layerRemote = Layer.effect(
@@ -58,8 +85,13 @@ export const layerRemote = Layer.effect(
       get: (input) => call(client["automations.get"](input)),
       reload: () => call(client["automations.reload"]()),
       validate: (input) => call(client["automations.validate"](input)),
+      save: (input) => call(client["automations.save"](input)),
       setEnabled: (input) => call(client["automations.setEnabled"](input)),
       tryIt: (input) => call(client["automations.tryIt"](input)),
+      state: (input) => call(client["automations.state"](input)),
+      states: (input) => call(client["automations.states"](input)),
+      setState: (input) => call(client["automations.setState"](input)),
+      clearState: (input) => call(client["automations.clearState"](input)),
     });
   }),
 );

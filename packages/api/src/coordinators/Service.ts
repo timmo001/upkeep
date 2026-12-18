@@ -4,12 +4,14 @@
  * handovers. There is no "newest coordinator": anything `route` can't place
  * goes to General. The server implements it in `server/src/coordinators/`.
  */
-import { Context, type Effect } from "effect";
+import { Context, type Effect, type Stream } from "effect";
 import type {
   AlreadyDeclined,
   AttachSession,
   Brief,
+  CannotRetire,
   Coordinator,
+  CoordinatorChange,
   CoordinatorExists,
   CoordinatorNotFound,
   CoordinatorRef,
@@ -22,6 +24,7 @@ import type {
   MessageRef,
   MessagesOf,
   NewCoordinator,
+  RemitClash,
   Reply,
   Retire,
   Routed,
@@ -29,7 +32,7 @@ import type {
   Send,
   UpdateCoordinator,
 } from "./Schema.ts";
-import type { Session } from "../sessions/Schema.ts";
+import type { LinkFailed, NoRunner, Session } from "../sessions/Schema.ts";
 
 export interface Interface {
   readonly list: () => Effect.Effect<ReadonlyArray<Coordinator>>;
@@ -39,10 +42,10 @@ export interface Interface {
   /** General suggests a new coordinator; he adds it. */
   readonly create: (
     input: NewCoordinator,
-  ) => Effect.Effect<Coordinator, CoordinatorExists>;
+  ) => Effect.Effect<Coordinator, CoordinatorExists | RemitClash>;
   readonly update: (
     input: UpdateCoordinator,
-  ) => Effect.Effect<Coordinator, CoordinatorNotFound>;
+  ) => Effect.Effect<Coordinator, CoordinatorNotFound | RemitClash>;
   /** Deterministic: the pure `route` over the remits and open work. */
   readonly route: (input: RouteSubject) => Effect.Effect<Routed>;
   /** A handover, FYI or ask. An FYI is read, never woken on. */
@@ -77,10 +80,15 @@ export interface Interface {
   /** Starts a new session from a written handover; the old one stays readable. */
   readonly freshSession: (
     input: FreshSession,
-  ) => Effect.Effect<Session, CoordinatorNotFound | CoordinatorRetired>;
+  ) => Effect.Effect<
+    Session,
+    CoordinatorNotFound | CoordinatorRetired | NoRunner | LinkFailed
+  >;
   readonly retire: (
     input: Retire,
-  ) => Effect.Effect<Coordinator, CoordinatorNotFound>;
+  ) => Effect.Effect<Coordinator, CoordinatorNotFound | CannotRetire>;
+  /** Records and messages as they change, from an in-process pubsub. */
+  readonly changes: () => Stream.Stream<CoordinatorChange>;
 }
 
 export class Service extends Context.Service<Service, Interface>()(

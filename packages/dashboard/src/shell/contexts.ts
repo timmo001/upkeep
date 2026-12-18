@@ -14,9 +14,29 @@
  *   refetches or redraws the whole list.
  */
 import { createContext } from "@lit/context";
+import type { CoordinatorId } from "@upkeep/api/ids";
+import type { Remote } from "./remote.ts";
 
 /** The server's base URL: the page's own origin, or `?server=` in tests and dev. */
 export const serverContext = createContext<string>(Symbol("upkeep.server"));
+
+/**
+ * The services, over RPC to the server; absent until the page is paired.
+ * Every area runs its calls and streams on this one runtime.
+ */
+export const remoteContext = createContext<Remote | undefined>(
+  Symbol("upkeep.remote"),
+);
+
+/** The coordinator whose chat is open, kept in the page's `?coordinator=`. */
+export interface Selected {
+  readonly coordinator: CoordinatorId;
+  readonly select: (coordinator: CoordinatorId) => void;
+}
+
+export const selectedContext = createContext<Selected>(
+  Symbol("upkeep.selected"),
+);
 
 /** Which sheet is open over the page, if any, kept in the page's `?sheet=`. */
 export interface Open {

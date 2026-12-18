@@ -20,6 +20,7 @@
     "xss": "1.0.17"
   },
   "devDependencies": {
+    "@anomaly/tear": "0.4.0",
     "@effect/tsgo": "0.78.0",
     "@oxlint/plugins": "1.98.0",
     "@timmo001/oxlint-rules": "0.7.1",

@@ -95,6 +95,8 @@ export const Proposal = Schema.Struct({
 export interface Proposal extends Schema.Schema.Type<typeof Proposal> {}
 
 export const NewProposal = Schema.Struct({
+  /** Repeating a key returns the proposal already made for it. */
+  key: Schema.optionalKey(Schema.NonEmptyString),
   path: WikiPath,
   kind: ProposalKind,
   text: Schema.String,
@@ -102,6 +104,8 @@ export const NewProposal = Schema.Struct({
   why: Schema.String,
   by: Proposal.fields.by,
   urgent: Schema.optionalKey(Schema.Boolean),
+  /** Only for imported proposals, which keep their original time. */
+  at: Schema.optionalKey(Instant),
 });
 
 export interface NewProposal extends Schema.Schema.Type<typeof NewProposal> {}
@@ -121,13 +125,13 @@ export const PathRef = Schema.Struct({ path: WikiPath });
 
 export interface PathRef extends Schema.Schema.Type<typeof PathRef> {}
 
-export const Search = Schema.Struct({
-  query: Schema.NonEmptyString,
-  coordinator: Schema.optionalKey(CoordinatorId),
-  limit: Schema.Int,
+/** Which queued or approved proposals one `land` takes: up to `batch`, oldest first, or the ones named. */
+export const Land = Schema.Struct({
+  batch: Schema.optionalKey(Schema.Int),
+  proposals: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
 });
 
-export interface Search extends Schema.Schema.Type<typeof Search> {}
+export interface Land extends Schema.Schema.Type<typeof Land> {}
 
 export const ProposalRef = Schema.Struct({ proposal: Schema.NonEmptyString });
 

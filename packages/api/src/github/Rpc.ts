@@ -4,8 +4,9 @@
  */
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
-import { call } from "../remote.ts";
+import { call, stream } from "../remote.ts";
 import {
+  AddShepherd,
   AttentionItem,
   AttentionOf,
   Event,
@@ -13,9 +14,17 @@ import {
   GitHubUnavailable,
   Ingest,
   Ingested,
+  NewShepherdEvent,
   NoInstallation,
+  NotShepherded,
+  ShepherdEvent,
+  ShepherdEventsOf,
+  ShepherdFilter,
+  ShepherdPr,
+  ShepherdRef,
   Token,
   TokenRequest,
+  UpdateShepherd,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
 
@@ -39,6 +48,35 @@ export class Rpcs extends RpcGroup.make(
     success: Schema.Array(AttentionItem),
     error: GitHubUnavailable,
   }),
+  Rpc.make("github.attentionChanges", {
+    payload: AttentionOf,
+    success: AttentionItem,
+    stream: true,
+  }),
+  Rpc.make("github.shepherdList", {
+    payload: ShepherdFilter,
+    success: Schema.Array(ShepherdPr),
+  }),
+  Rpc.make("github.shepherdAdd", { payload: AddShepherd, success: ShepherdPr }),
+  Rpc.make("github.shepherdUpdate", {
+    payload: UpdateShepherd,
+    success: ShepherdPr,
+    error: NotShepherded,
+  }),
+  Rpc.make("github.shepherdStop", {
+    payload: ShepherdRef,
+    success: ShepherdPr,
+    error: NotShepherded,
+  }),
+  Rpc.make("github.shepherdRecord", {
+    payload: NewShepherdEvent,
+    success: ShepherdEvent,
+    error: NotShepherded,
+  }),
+  Rpc.make("github.shepherdEvents", {
+    payload: ShepherdEventsOf,
+    success: Schema.Array(ShepherdEvent),
+  }),
 ) {}
 
 export const layerRemote = Layer.effect(
@@ -53,6 +91,14 @@ export const layerRemote = Layer.effect(
       attention: (input) => call(client["github.attention"](input)),
       refreshAttention: (input) =>
         call(client["github.refreshAttention"](input)),
+      attentionChanges: (input) =>
+        stream(client["github.attentionChanges"](input)),
+      shepherdList: (input) => call(client["github.shepherdList"](input)),
+      shepherdAdd: (input) => call(client["github.shepherdAdd"](input)),
+      shepherdUpdate: (input) => call(client["github.shepherdUpdate"](input)),
+      shepherdStop: (input) => call(client["github.shepherdStop"](input)),
+      shepherdRecord: (input) => call(client["github.shepherdRecord"](input)),
+      shepherdEvents: (input) => call(client["github.shepherdEvents"](input)),
     });
   }),
 );

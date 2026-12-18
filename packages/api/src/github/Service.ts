@@ -1,11 +1,14 @@
 /**
  * The GitHub service: webhook ingress from the events queue with
- * de-duplication, App tokens for workers, and the Attention cache per remit,
- * Core included. Ingested events fire automations through Runs' gate. The
- * server implements it in `server/src/github/`.
+ * de-duplication, App tokens for workers, the Attention cache per remit,
+ * Core included, and Shepherd's records: the pull requests handed to it,
+ * how it lands fixes on each, and what it did. Ingested events fire
+ * automations through Runs' gate. The server implements it in
+ * `server/src/github/`.
  */
-import { Context, type Effect } from "effect";
+import { Context, type Effect, type Stream } from "effect";
 import type {
+  AddShepherd,
   AttentionItem,
   AttentionOf,
   Event,
@@ -13,9 +16,17 @@ import type {
   GitHubUnavailable,
   Ingest,
   Ingested,
+  NewShepherdEvent,
   NoInstallation,
+  NotShepherded,
+  ShepherdEvent,
+  ShepherdEventsOf,
+  ShepherdFilter,
+  ShepherdPr,
+  ShepherdRef,
   Token,
   TokenRequest,
+  UpdateShepherd,
 } from "./Schema.ts";
 
 export interface Interface {
@@ -31,6 +42,28 @@ export interface Interface {
   readonly refreshAttention: (
     input: AttentionOf,
   ) => Effect.Effect<ReadonlyArray<AttentionItem>, GitHubUnavailable>;
+  /** The coordinator's Attention items as they change, from an in-process pubsub. */
+  readonly attentionChanges: (
+    input: AttentionOf,
+  ) => Stream.Stream<AttentionItem>;
+  readonly shepherdList: (
+    input: ShepherdFilter,
+  ) => Effect.Effect<ReadonlyArray<ShepherdPr>>;
+  /** Hands a pull request to Shepherd; adding one already there changes its mode. */
+  readonly shepherdAdd: (input: AddShepherd) => Effect.Effect<ShepherdPr>;
+  readonly shepherdUpdate: (
+    input: UpdateShepherd,
+  ) => Effect.Effect<ShepherdPr, NotShepherded>;
+  /** Takes it away from Shepherd; its events stay for the timeline. */
+  readonly shepherdStop: (
+    input: ShepherdRef,
+  ) => Effect.Effect<ShepherdPr, NotShepherded>;
+  readonly shepherdRecord: (
+    input: NewShepherdEvent,
+  ) => Effect.Effect<ShepherdEvent, NotShepherded>;
+  readonly shepherdEvents: (
+    input: ShepherdEventsOf,
+  ) => Effect.Effect<ReadonlyArray<ShepherdEvent>>;
 }
 
 export class Service extends Context.Service<Service, Interface>()(

@@ -5,18 +5,34 @@
  * it's shown. Nothing here unmounts the chat: sheets open over it.
  */
 import { ContextProvider } from "@lit/context";
+import { CoordinatorId } from "@upkeep/api/ids";
+import { Option, Schema } from "effect";
 import { css, html, LitElement, nothing } from "lit";
 import { html as staticHtml, unsafeStatic } from "lit/static-html.js";
 import {
   type Open,
   openContext,
+  remoteContext,
+  type Selected,
+  selectedContext,
   serverContext,
   serverUrl,
 } from "./contexts.ts";
 import { type Area, areasIn, type Place, sheet } from "./registry.ts";
+import { remote, tokenKey } from "./remote.ts";
 
 const element = (area: Area) =>
   staticHtml`<${unsafeStatic(area.tag)}></${unsafeStatic(area.tag)}>`;
+
+const general = Schema.decodeSync(CoordinatorId)("general");
+
+const coordinatorIn = (url: URL) =>
+  Option.getOrElse(
+    Schema.decodeUnknownOption(CoordinatorId)(
+      url.searchParams.get("coordinator"),
+    ),
+    () => general,
+  );
 
 export class App extends LitElement {
   static override readonly properties = { open: { state: true } };
@@ -52,14 +68,27 @@ export class App extends LitElement {
     context: openContext,
   });
 
+  private readonly selectedProvider = new ContextProvider(this, {
+    context: selectedContext,
+  });
+
   constructor() {
     super();
     this.open = new URL(location.href).searchParams.get("sheet") ?? undefined;
+
+    const server = serverUrl(location);
+    const token = localStorage.getItem(tokenKey);
+
     new ContextProvider(this, {
       context: serverContext,
-      initialValue: serverUrl(location),
+      initialValue: server,
+    });
+    new ContextProvider(this, {
+      context: remoteContext,
+      initialValue: token === null ? undefined : remote(server, token),
     });
     this.provideOpen();
+    this.provideSelected(coordinatorIn(new URL(location.href)));
   }
 
   override connectedCallback() {
@@ -89,6 +118,21 @@ export class App extends LitElement {
     };
 
     this.openProvider.setValue(value);
+  }
+
+  private provideSelected(coordinator: CoordinatorId) {
+    const value: Selected = {
+      coordinator,
+      select: (id) => {
+        const url = new URL(location.href);
+
+        url.searchParams.set("coordinator", id);
+        history.replaceState(null, "", url);
+        this.provideSelected(id);
+      },
+    };
+
+    this.selectedProvider.setValue(value);
   }
 
   private place(place: Place) {

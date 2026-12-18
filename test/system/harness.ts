@@ -20,20 +20,25 @@
  */
 import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { effect, effectHost } from "@anomaly/tear/host/effect";
+import { MachineId } from "@upkeep/api/ids";
 import * as Host from "@upkeep/server/host/Host";
 import { DashboardFiles } from "@upkeep/server/host/DashboardFiles";
 import { baseline, generation } from "@upkeep/server/store/baseline";
 import * as Runtime from "@upkeep/worker/runtime/Runtime";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Redacted, Schema } from "effect";
 import type { SqlClient, SqlError } from "effect/sql";
 
 /** The stand-ins every suite declares. */
 export const services = ["opencode", "github", "events", "inbox", "shell"];
 
-/** The two workers' machine names, as the server knows them. */
+/** The two workers' node names in a trial. */
 export const machines = ["workerA", "workerB"] as const;
 
 export type Machine = (typeof machines)[number];
+
+/** The machine name each worker connects as, which its token names. */
+export const machineId = (machine: Machine): MachineId =>
+  Schema.decodeSync(MachineId)(machine === "workerA" ? "worker-a" : "worker-b");
 
 /** Who may call whom: the server reaches GitHub and the events queue; workers reach everything else. */
 export const links = {
@@ -100,16 +105,17 @@ export interface WorkerSnapshot {
   readonly machine: Machine;
 }
 
-/** A worker on `machine`, dialling the server's channel. */
+/** A worker on `machine`, dialling the server's channel with its seeded token. */
 export const workerHost = (machine: Machine) =>
   effectHost({
     name: machine,
     runtime: effect({ patchBuiltins: true }),
     layer: (tear) =>
-      Runtime.layer({ server: tear.urls["server"] ?? "", machine }).pipe(
-        Layer.provide(tear.httpClient),
-        Layer.provideMerge(tear.runtime),
-      ),
+      Runtime.layer({
+        server: tear.urls["server"] ?? "",
+        machine: machineId(machine),
+        token: Redacted.make(`${machineId(machine)}-token`),
+      }).pipe(Layer.provide(tear.httpClient), Layer.provideMerge(tear.runtime)),
     observe: () => Effect.succeed<WorkerSnapshot>({ machine }),
   });
 

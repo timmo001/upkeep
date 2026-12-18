@@ -28,7 +28,14 @@ import {
 } from "./ids.ts";
 import { Send as InboxSend, InboxUnreachable } from "./inbox/Schema.ts";
 import { Notification } from "./notifier/Schema.ts";
-import { Session, StartSpec } from "./sessions/Schema.ts";
+import {
+  Profile,
+  ReadTranscript,
+  Session,
+  StartSpec,
+  Transcript,
+  TranscriptMessage,
+} from "./sessions/Schema.ts";
 
 /** What the worker runs now. */
 export const Described = Schema.Struct({
@@ -47,13 +54,15 @@ export const RunSession = Schema.Struct({
   /** Repeating a key returns the session already started for it. */
   key: Schema.NonEmptyString,
   spec: StartSpec,
-  profile: Schema.NonEmptyString,
+  profile: Profile,
   brief: Schema.optionalKey(Schema.String),
 });
 
 export interface RunSession extends Schema.Schema.Type<typeof RunSession> {}
 
 export const SessionMessage = Schema.Struct({
+  /** Repeating a key sends nothing new. */
+  key: Schema.NonEmptyString,
   session: SessionId,
   message: Schema.String,
 });
@@ -151,6 +160,18 @@ export class WorkerRpcs extends RpcGroup.make(
   Rpc.make("worker.message", {
     payload: SessionMessage,
     error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  Rpc.make("worker.transcript", {
+    payload: ReadTranscript,
+    success: Transcript,
+    error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  /** New transcript messages as the runner writes them. */
+  Rpc.make("worker.followSession", {
+    payload: WorkerSessionRef,
+    success: TranscriptMessage,
+    error: Schema.Union([NotRunningHere, RunnerFailed]),
+    stream: true,
   }),
   Rpc.make("worker.compact", {
     payload: WorkerSessionRef,

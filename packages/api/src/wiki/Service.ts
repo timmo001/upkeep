@@ -6,9 +6,11 @@
  * implements it in `server/src/wiki/`.
  */
 import { Context, type Effect } from "effect";
+import type { SearchQuery } from "../search.ts";
 import type {
   BriefPages,
   IndexEntry,
+  Land,
   Landed,
   LandingFailed,
   NewProposal,
@@ -21,7 +23,6 @@ import type {
   ProposalNotFound,
   ProposalRef,
   Rely,
-  Search,
   Stamp,
 } from "./Schema.ts";
 import type { CoordinatorRef } from "../coordinators/Schema.ts";
@@ -29,13 +30,15 @@ import type { CoordinatorRef } from "../coordinators/Schema.ts";
 export interface Interface {
   readonly index: () => Effect.Effect<ReadonlyArray<IndexEntry>>;
   readonly page: (input: PathRef) => Effect.Effect<Page, PageNotFound>;
-  readonly search: (input: Search) => Effect.Effect<ReadonlyArray<IndexEntry>>;
+  readonly search: (
+    input: SearchQuery,
+  ) => Effect.Effect<ReadonlyArray<IndexEntry>>;
   readonly brief: (input: CoordinatorRef) => Effect.Effect<BriefPages>;
   /** Queues a fix to land, or holds a decision change for him. */
   readonly propose: (input: NewProposal) => Effect.Effect<Proposal>;
   readonly proposals: () => Effect.Effect<ReadonlyArray<Proposal>>;
-  /** Lands what's queued or approved as one commit, then sends notices. */
-  readonly land: () => Effect.Effect<Landed, LandingFailed>;
+  /** Lands a batch of what's queued or approved as one commit, then sends notices. */
+  readonly land: (input: Land) => Effect.Effect<Landed, LandingFailed>;
   readonly reject: (
     input: ProposalRef,
   ) => Effect.Effect<Proposal, ProposalNotFound>;

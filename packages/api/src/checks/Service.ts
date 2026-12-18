@@ -4,7 +4,7 @@
  * it reports. CI results count once Upkeep sees them. The server implements
  * it in `server/src/checks/`, with the pure freshness rule beside it.
  */
-import { Context, type Effect } from "effect";
+import { Context, type Effect, type Stream } from "effect";
 import type {
   Check,
   CheckFilter,
@@ -20,6 +20,8 @@ export interface Interface {
   readonly finish: (input: FinishCheck) => Effect.Effect<Check, CheckNotFound>;
   readonly fresh: (input: FreshQuery) => Effect.Effect<Freshness>;
   readonly list: (input: CheckFilter) => Effect.Effect<ReadonlyArray<Check>>;
+  /** Every check as it starts and ends, from an in-process pubsub; nothing polls. */
+  readonly changes: () => Stream.Stream<Check>;
 }
 
 export class Service extends Context.Service<Service, Interface>()(

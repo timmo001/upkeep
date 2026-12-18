@@ -5,6 +5,7 @@
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { call, stream } from "../remote.ts";
+import { SearchQuery } from "../search.ts";
 import {
   Day,
   DayFeed,
@@ -29,6 +30,10 @@ export class Rpcs extends RpcGroup.make(
   Rpc.make("log.raw", { payload: RawRef, success: RawLog, error: RawLogGone }),
   Rpc.make("log.prune", { success: Pruned }),
   Rpc.make("log.tail", { payload: Read, success: Entry, stream: true }),
+  Rpc.make("log.search", {
+    payload: SearchQuery,
+    success: Schema.Array(Entry),
+  }),
 ) {}
 
 export const layerRemote = Layer.effect(
@@ -45,6 +50,7 @@ export const layerRemote = Layer.effect(
       raw: (input) => call(client["log.raw"](input)),
       prune: () => call(client["log.prune"]()),
       tail: (input) => stream(client["log.tail"](input)),
+      search: (input) => call(client["log.search"](input)),
     });
   }),
 );

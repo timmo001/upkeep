@@ -16,13 +16,16 @@ import type {
   ProtocolMismatch,
   SetPlacement,
   Welcome,
+  WrongMachine,
 } from "./Schema.ts";
 
 export interface Interface {
   readonly list: () => Effect.Effect<ReadonlyArray<Machine>>;
   readonly get: (input: MachineRef) => Effect.Effect<Machine, MachineNotFound>;
-  /** Records the connection; refuses a worker on another protocol. */
-  readonly hello: (input: Hello) => Effect.Effect<Welcome, ProtocolMismatch>;
+  /** Records the connection; refuses another protocol, or a hello naming another machine than its login. */
+  readonly hello: (
+    input: Hello,
+  ) => Effect.Effect<Welcome, ProtocolMismatch | WrongMachine>;
   readonly setPlacement: (
     input: SetPlacement,
   ) => Effect.Effect<Machine, MachineNotFound>;

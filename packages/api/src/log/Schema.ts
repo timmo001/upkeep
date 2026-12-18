@@ -52,9 +52,16 @@ export const Entry = Schema.Struct({
 
 export interface Entry extends Schema.Schema.Type<typeof Entry> {}
 
-export const NewEntry = Entry.mapFields(
-  ({ id: _id, at: _at, ...fields }) => fields,
-);
+/**
+ * A row to append. `key` makes the append idempotent: repeating a key returns
+ * the row already written for it. `at` is only for imported rows, which keep
+ * their original time; everything else is stamped now.
+ */
+export const NewEntry = Entry.mapFields(({ id: _id, at: _at, ...fields }) => ({
+  ...fields,
+  key: Schema.optionalKey(Schema.NonEmptyString),
+  at: Schema.optionalKey(Instant),
+}));
 
 export interface NewEntry extends Schema.Schema.Type<typeof NewEntry> {}
 

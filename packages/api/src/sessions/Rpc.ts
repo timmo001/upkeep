@@ -5,7 +5,8 @@
 import { Effect, Layer, Schema } from "effect";
 import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
 import { CoordinatorNotFound } from "../coordinators/Schema.ts";
-import { call } from "../remote.ts";
+import { call, stream } from "../remote.ts";
+import { SearchQuery } from "../search.ts";
 import { WorkNotFound } from "../work/Schema.ts";
 import {
   Fresh,
@@ -14,12 +15,16 @@ import {
   NoRunner,
   Observed,
   Owner,
+  ReadTranscript,
+  Say,
   Session,
   SessionEnded,
   SessionFilter,
   SessionNotFound,
   SessionRef,
   StartSpec,
+  Transcript,
+  TranscriptMessage,
   Wake,
 } from "./Schema.ts";
 import { Service } from "./Service.ts";
@@ -73,6 +78,26 @@ export class Rpcs extends RpcGroup.make(
     success: Session,
     error: SessionNotFound,
   }),
+  Rpc.make("sessions.transcript", {
+    payload: ReadTranscript,
+    success: Transcript,
+    error: Schema.Union([SessionNotFound, NoRunner]),
+  }),
+  Rpc.make("sessions.follow", {
+    payload: SessionRef,
+    success: TranscriptMessage,
+    error: Schema.Union([SessionNotFound, NoRunner]),
+    stream: true,
+  }),
+  Rpc.make("sessions.say", {
+    payload: Say,
+    error: Schema.Union([SessionNotFound, SessionEnded, NoRunner]),
+  }),
+  Rpc.make("sessions.search", {
+    payload: SearchQuery,
+    success: Schema.Array(Session),
+  }),
+  Rpc.make("sessions.changes", { success: Session, stream: true }),
 ) {}
 
 export const layerRemote = Layer.effect(
@@ -91,6 +116,11 @@ export const layerRemote = Layer.effect(
       fresh: (input) => call(client["sessions.fresh"](input)),
       end: (input) => call(client["sessions.end"](input)),
       observe: (input) => call(client["sessions.observe"](input)),
+      transcript: (input) => call(client["sessions.transcript"](input)),
+      follow: (input) => stream(client["sessions.follow"](input)),
+      say: (input) => call(client["sessions.say"](input)),
+      search: (input) => call(client["sessions.search"](input)),
+      changes: () => stream(client["sessions.changes"]()),
     });
   }),
 );

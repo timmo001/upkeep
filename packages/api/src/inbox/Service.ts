@@ -9,6 +9,8 @@ import { Context, type Effect } from "effect";
 import type { HeldNotFound } from "../held/Schema.ts";
 import type {
   Door,
+  DoorNotFound,
+  DoorRef,
   IncomingReply,
   InboxUnreachable,
   Routed,
@@ -22,7 +24,10 @@ import type {
 } from "./Schema.ts";
 
 export interface Interface {
+  /** Every worker's door; the primary one is the only one Upkeep sends through. */
   readonly doors: () => Effect.Effect<ReadonlyArray<Door>>;
+  /** Makes this machine's door the primary one; it's the one place that's set. */
+  readonly setPrimary: (input: DoorRef) => Effect.Effect<Door, DoorNotFound>;
   readonly send: (
     input: Send,
   ) => Effect.Effect<Sent, InboxUnreachable | ThreadNotFound>;

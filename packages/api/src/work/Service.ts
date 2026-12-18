@@ -5,12 +5,14 @@
  * stops: a branch another piece of work holds, and a Shepherd fix running on
  * it. The server implements it in `server/src/work/`.
  */
-import { Context, type Effect } from "effect";
+import { Context, type Effect, type Stream } from "effect";
+import type { SearchQuery } from "../search.ts";
 import type {
   Advance,
   BranchClaim,
   BranchClaimed,
   BranchRef,
+  ClaimForRun,
   FanOut,
   Goal,
   GoalNotFound,
@@ -73,6 +75,18 @@ export interface Interface {
     input: RepoFilter,
   ) => Effect.Effect<ReadonlyArray<BranchClaim>>;
   readonly ownerOf: (input: WorkRef) => Effect.Effect<WorkOwner, WorkNotFound>;
+  /**
+   * Claims a branch for a running Shepherd fix, from the worker. Work that
+   * holds the branch fails it with `BranchClaimed`; while the run holds it,
+   * `workOn` fails with `ShepherdFixRunning`. `release` frees it.
+   */
+  readonly claimForRun: (
+    input: ClaimForRun,
+  ) => Effect.Effect<BranchClaim, BranchClaimed>;
+  /** Work whose title or body matches, newest first. */
+  readonly search: (input: SearchQuery) => Effect.Effect<ReadonlyArray<Work>>;
+  /** Every created or changed piece of work, from an in-process pubsub. */
+  readonly changes: () => Stream.Stream<Work>;
 }
 
 export class Service extends Context.Service<Service, Interface>()(

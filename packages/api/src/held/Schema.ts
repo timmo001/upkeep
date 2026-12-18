@@ -107,6 +107,8 @@ export const Held = Schema.Struct({
 export interface Held extends Schema.Schema.Type<typeof Held> {}
 
 export const NewHeld = Schema.Struct({
+  /** Repeating a key returns the item already held for it. */
+  key: Schema.optionalKey(Schema.NonEmptyString),
   kind: HeldKind,
   coordinator: CoordinatorId,
   title: Schema.NonEmptyString,
@@ -115,9 +117,12 @@ export const NewHeld = Schema.Struct({
   choices: Schema.Array(Choice),
   about: About,
   urgent: Schema.optionalKey(Schema.Boolean),
+  /** Defaults to `work` for the `home-assistant` coordinator, `personal` for every other. */
   area: Schema.optionalKey(Schema.Literals(["personal", "work"])),
   /** Older items this one replaces. */
   supersedes: Schema.optionalKey(Schema.Array(HeldId)),
+  /** Only for imported items, which keep their original time. */
+  at: Schema.optionalKey(Instant),
 });
 
 export interface NewHeld extends Schema.Schema.Type<typeof NewHeld> {}

@@ -10,6 +10,7 @@ import {
   GoalId,
   InboxThreadId,
   Instant,
+  MachineId,
   ProjectId,
   RepoSlug,
   RunId,
@@ -109,10 +110,16 @@ export const Work = Schema.Struct({
 
 export interface Work extends Schema.Schema.Type<typeof Work> {}
 
+/**
+ * A branch held by a piece of work, or by a running Shepherd fix. Either
+ * stops `workOn` on the branch: the work with `BranchClaimed`, the fix with
+ * `ShepherdFixRunning`.
+ */
 export const BranchClaim = Schema.Struct({
   repo: RepoSlug,
   branch: Schema.NonEmptyString,
-  work: WorkId,
+  work: Schema.optionalKey(WorkId),
+  run: Schema.optionalKey(RunId),
   session: Schema.optionalKey(SessionId),
   since: Instant,
 });
@@ -129,6 +136,8 @@ export const NewWork = Schema.Struct({
   repos: Schema.optionalKey(Schema.Array(RepoSlug)),
   flow: Schema.optionalKey(Flow),
   links: Schema.optionalKey(Schema.Array(Link)),
+  /** Only for imported work, which keeps its original time. */
+  at: Schema.optionalKey(Instant),
 });
 
 export interface NewWork extends Schema.Schema.Type<typeof NewWork> {}
@@ -168,6 +177,16 @@ export const WorkOn = Schema.Struct({
 });
 
 export interface WorkOn extends Schema.Schema.Type<typeof WorkOn> {}
+
+/** A Shepherd fix claiming its branch for the run, from the worker. */
+export const ClaimForRun = Schema.Struct({
+  repo: RepoSlug,
+  branch: Schema.NonEmptyString,
+  run: RunId,
+  machine: MachineId,
+});
+
+export interface ClaimForRun extends Schema.Schema.Type<typeof ClaimForRun> {}
 
 /** Who owns a piece of work, for the session owner chain. */
 export const WorkOwner = Schema.Struct({

@@ -2,20 +2,24 @@
  * The runs' shapes. A run is one firing of an automation. The `runs` table
  * holds only open runs; a finished run becomes log rows. Every way of
  * queueing goes through the one gate, by hand included, and the gate's
- * decision is shown wherever a run was asked for.
+ * decision is shown wherever a run was asked for. A run carries the
+ * definition it was queued with and its steps bound to the firing, so a
+ * worker runs what was decided at queueing even if the wiki file changes.
  */
 import { Schema } from "effect";
+import { Definition } from "../automations/Schema.ts";
 import {
   AutomationId,
   DeliveryId,
   Instant,
+  Json,
   MachineId,
   RepoSlug,
   RunId,
   SessionId,
   Sha,
 } from "../ids.ts";
-import { Output, StepOutcome } from "../steps.ts";
+import { Bindings, Output, StepCall, StepOutcome } from "../steps.ts";
 
 /** What fired a run. Pushes Upkeep made carry the run that made them. */
 export const Fired = Schema.TaggedUnion({
@@ -26,21 +30,44 @@ export const Fired = Schema.TaggedUnion({
     action: Schema.optionalKey(Schema.String),
     repo: RepoSlug,
     sha: Schema.optionalKey(Sha),
+    branch: Schema.optionalKey(Schema.NonEmptyString),
+    pr: Schema.optionalKey(Schema.Int),
+    workflow: Schema.optionalKey(Schema.NonEmptyString),
+    package: Schema.optionalKey(Schema.NonEmptyString),
+    version: Schema.optionalKey(Schema.NonEmptyString),
+    actor: Schema.optionalKey(Schema.NonEmptyString),
     /** Set when the event is an echo of Upkeep's own push. */
     madeBy: Schema.optionalKey(RunId),
   },
-  Upkeep: { event: Schema.NonEmptyString, repo: Schema.optionalKey(RepoSlug) },
+  Upkeep: {
+    event: Schema.NonEmptyString,
+    repo: Schema.optionalKey(RepoSlug),
+    package: Schema.optionalKey(Schema.NonEmptyString),
+    version: Schema.optionalKey(Schema.NonEmptyString),
+    payload: Schema.optionalKey(Json),
+  },
   ByHand: {
     by: Schema.Literals(["dashboard", "cli", "session"]),
     session: Schema.optionalKey(SessionId),
     repo: Schema.optionalKey(RepoSlug),
+    /** Anything else he gives, bound like an event's. */
+    bindings: Schema.optionalKey(Bindings),
   },
-  TryIt: { repo: Schema.optionalKey(RepoSlug) },
+  TryIt: {
+    repo: Schema.optionalKey(RepoSlug),
+    bindings: Schema.optionalKey(Bindings),
+  },
 });
 
 export type Fired = typeof Fired.Type;
 
-export const Refusal = Schema.Literals(["off", "parked", "own push"]);
+/** `unbound`: a step still lacks a field the firing should have supplied. */
+export const Refusal = Schema.Literals([
+  "off",
+  "parked",
+  "own push",
+  "unbound",
+]);
 
 export type Refusal = typeof Refusal.Type;
 
@@ -77,12 +104,19 @@ export const Run = Schema.Struct({
   automation: AutomationId,
   /** The definition's spec hash at queueing. */
   spec: Schema.NonEmptyString,
+  /** The definition as it was at queueing; the worker runs this, not the wiki's latest. */
+  definition: Definition,
+  /** The definition's steps with the firing's bindings filled in. */
+  steps: Schema.NonEmptyArray(StepCall),
+  bindings: Bindings,
   fired: Fired,
   /** Other firings merged into this run by coalescing. */
   merged: Schema.Int,
   state: RunState,
   /** Outputs forced to held: Try it, and every run in the trial. */
   hold: Schema.Boolean,
+  /** Only this machine may claim it, such as for a machine's own stages. */
+  machine: Schema.optionalKey(MachineId),
   queuedAt: Instant,
   deferredUntil: Schema.optionalKey(Instant),
   lease: Schema.optionalKey(Lease),
@@ -95,6 +129,8 @@ export interface Run extends Schema.Schema.Type<typeof Run> {}
 export const Queue = Schema.Struct({
   automation: AutomationId,
   fired: Fired,
+  /** Places the run on this machine, over the definition's own `machine`. */
+  machine: Schema.optionalKey(MachineId),
 });
 
 export interface Queue extends Schema.Schema.Type<typeof Queue> {}
@@ -132,6 +168,8 @@ export const LeaseRef = Schema.Struct({ run: RunId, machine: MachineId });
 export interface LeaseRef extends Schema.Schema.Type<typeof LeaseRef> {}
 
 export const Progress = Schema.Struct({
+  /** Repeating a key changes nothing more. */
+  key: Schema.NonEmptyString,
   run: RunId,
   machine: MachineId,
   step: Schema.Int,
@@ -141,6 +179,8 @@ export const Progress = Schema.Struct({
 export interface Progress extends Schema.Schema.Type<typeof Progress> {}
 
 export const Finished = Schema.Struct({
+  /** Repeating a key after the run finished succeeds without finishing it again. */
+  key: Schema.NonEmptyString,
   run: RunId,
   machine: MachineId,
   result: Schema.Literals(["nothing", "done", "held", "failed", "cancelled"]),
@@ -182,13 +222,41 @@ export const Unpark = Schema.Struct({
 
 export interface Unpark extends Schema.Schema.Type<typeof Unpark> {}
 
-/** An Upkeep event, which automations can be triggered by. */
+/** An Upkeep event, which automations can be triggered by. Its fields bind into the steps it fires. */
 export const UpkeepEvent = Schema.Struct({
   event: Schema.NonEmptyString,
   repo: Schema.optionalKey(RepoSlug),
+  package: Schema.optionalKey(Schema.NonEmptyString),
+  version: Schema.optionalKey(Schema.NonEmptyString),
+  payload: Schema.optionalKey(Json),
 });
 
 export interface UpkeepEvent extends Schema.Schema.Type<typeof UpkeepEvent> {}
+
+/** Whether now is work time, for the dashboard and the notifier. */
+export const WorkTimeStatus = Schema.Struct({
+  workTime: Schema.Boolean,
+  /** The hours say work, but he's on leave. */
+  away: Schema.Boolean,
+  /** When work time next starts or ends. */
+  changesAt: Instant,
+});
+
+export interface WorkTimeStatus extends Schema.Schema.Type<
+  typeof WorkTimeStatus
+> {}
+
+/** A change to an open run, or its end, from an in-process pubsub. */
+export const RunChange = Schema.TaggedUnion({
+  Changed: { run: Run },
+  Ended: {
+    run: RunId,
+    automation: AutomationId,
+    result: Finished.fields.result,
+  },
+});
+
+export type RunChange = typeof RunChange.Type;
 
 export class RunNotFound extends Schema.TaggedError<RunNotFound>()(
   "RunNotFound",
