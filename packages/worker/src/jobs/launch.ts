@@ -18,7 +18,7 @@ import * as Names from "../Names";
 import { Reporter, summary } from "../Reporter";
 import * as RunLog from "../RunLog";
 import * as Settings from "../settings";
-import { layer as herdrLayer } from "../workers/Herdr";
+import { layer as hcLayer } from "../workers/Hc";
 import { Panes } from "../workers/Panes";
 import { signed } from "./agent";
 import { run } from "./bump";
@@ -1190,7 +1190,7 @@ export const resume = Effect.fnUntraced(function* (
   const title = command.title ?? command.session;
 
   yield* RunLog.info(
-    `Opening session ${command.session} on ${remoteMachine} through Herdr`,
+    `Opening session ${command.session} on ${remoteMachine} through hc`,
   );
   yield* panes.attach({
     session: command.session,
@@ -1201,7 +1201,7 @@ export const resume = Effect.fnUntraced(function* (
   yield* summary(
     `Opened session ${command.session} on ${remoteMachine} for ${title}`,
   );
-}, Effect.provide(herdrLayer));
+}, Effect.provide(hcLayer));
 
 /** What an agent is told when you ask it to put its questions in the Inbox. */
 const askInboxPrompt = (run: string | undefined) =>

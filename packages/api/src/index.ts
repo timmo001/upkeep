@@ -11,4 +11,6 @@ export * as Domain from "./Domain";
 
 export * as EventJobs from "./EventJobs";
 
+export * as Hc from "./Hc";
+
 export * as Reports from "./Reports";

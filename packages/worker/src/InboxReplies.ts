@@ -5,7 +5,7 @@
  * worker moves or you reply in the Inbox.
  *
  * One watcher handles both:
- * - Every 15 seconds it reads this machine's OpenCode service, Herdr panes
+ * - Every 15 seconds it reads this machine's OpenCode service, hc terminals
  *   (here, and on remote machines linked to open tasks) and the server's open
  *   tasks, and takes what it last heard of headless workers on other
  *   machines, which it follows by their events through the server rather
@@ -41,7 +41,7 @@ import * as InboxTell from "./InboxTell";
 import { run } from "./jobs/bump";
 import * as Settings from "./settings";
 import * as CheckIns from "./workers/CheckIns";
-import { layer as herdrLayer } from "./workers/Herdr";
+import { layer as hcLayer } from "./workers/Hc";
 import * as Follow from "./workers/Follow";
 import { Panes, type PaneWorker } from "./workers/Panes";
 import * as Remote from "./workers/Remote";
@@ -652,7 +652,7 @@ export const follow = Effect.gen(function* () {
       ? openCodeRead.value.active
       : new Set();
 
-    // Only a machine hosting a coordinator watches remote Herdr machines
+    // Only a machine hosting a coordinator watches the remote machines hc reaches
     const machines: ReadonlyArray<string | null> =
       coordinators.length === 0
         ? [null]
@@ -685,7 +685,7 @@ export const follow = Effect.gen(function* () {
           })),
           Effect.catch((error) =>
             Effect.logDebug(
-              `Couldn't list Herdr workers on ${machine ?? "this machine"}: ${error.message}`,
+              `Couldn't list hc workers on ${machine ?? "this machine"}: ${error.message}`,
             ).pipe(
               Effect.as({
                 machine,
@@ -1008,4 +1008,4 @@ export const follow = Effect.gen(function* () {
   });
 
   yield* check.pipe(Effect.repeat(Schedule.spaced("15 seconds")));
-}).pipe(Effect.scoped, Effect.provide(herdrLayer));
+}).pipe(Effect.scoped, Effect.provide(hcLayer));
