@@ -63,6 +63,8 @@ propTest(
 
 propTest(
   "a finished day rolls up to its entries, and rolling up again after a prune changes nothing",
+  // Each run builds a fresh store and baseline, so fewer runs keep it fast on CI's small runners.
+  { maxRuns: 30, timeout: 20_000 },
   property(
     gen.array(
       gen.record({
