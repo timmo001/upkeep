@@ -21,6 +21,7 @@ on:
   push:
     branches:
       - main
+      - rebuild
     paths:
       - .github/workflows/android.yml
       - bun.lock
