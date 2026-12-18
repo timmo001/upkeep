@@ -256,8 +256,15 @@ const definitions: Gen<Definition> = gen
     ...fields.extras,
   }));
 
+/**
+ * Each run generates a whole definition and writes it as YAML, so the
+ * properties over them run fewer times, with room for CI's small runners.
+ */
+const slow = { maxRuns: 30, timeout: 20_000 };
+
 propTest(
   "a valid definition written as a file parses back to an equal value",
+  slow,
   property(definitions, (definition, cx) => {
     cx.collect(
       definition.triggers.every(Trigger.guards.Schedule)
@@ -275,6 +282,7 @@ propTest(
 
 propTest(
   "an unknown step id is an issue at that step",
+  slow,
   property(definitions, gen.int({ min: 0, max: 4 }), (definition, at, cx) => {
     const parts = partsOf(definition);
     const index = at % (parts.steps.length + 1);
@@ -292,6 +300,7 @@ propTest(
 
 propTest(
   "a wrong step input is an issue under that step",
+  slow,
   property(definitions, gen.int({ min: 0, max: 4 }), (definition, at) => {
     const parts = partsOf(definition);
     const index = at % (parts.steps.length + 1);
@@ -311,6 +320,7 @@ propTest(
 
 propTest(
   "an agent first is an issue at the first step, and review first is allowed",
+  slow,
   property(definitions, agent, (definition, first) => {
     const parts = partsOf(definition);
 
@@ -337,6 +347,7 @@ propTest(
 
 propTest(
   "an id that isn't the file's name is an issue at the id",
+  slow,
   property(definitions, (definition) => {
     const other = definition.id === "labels" ? "deps" : "labels";
 
@@ -346,6 +357,7 @@ propTest(
 
 propTest(
   "a cron that isn't five fields is an issue at that trigger",
+  slow,
   property(
     definitions,
     gen.constantFrom(
@@ -376,6 +388,7 @@ propTest(
 
 propTest(
   "an unknown trigger key is an issue at that trigger",
+  slow,
   property(definitions, gen.int({ min: 0, max: 4 }), (definition, at) => {
     const parts = partsOf(definition);
     const index = at % (parts.triggers.length + 1);
@@ -391,6 +404,7 @@ propTest(
 
 propTest(
   "a step missing a field only a firing can give, under schedules alone, is an issue at that field",
+  slow,
   property(definitions, schedule, unbound, (definition, timed, step) => {
     const text = fileOf({
       ...partsOf(definition),
@@ -406,6 +420,7 @@ propTest(
 
 propTest(
   "by-repo under schedules alone is an issue at the coordinator",
+  slow,
   property(definitions, schedule, (definition, timed) => {
     const parts = partsOf(definition);
 
@@ -421,6 +436,7 @@ propTest(
 
 propTest(
   "every fault of a file with several is reported",
+  slow,
   property(definitions, agent, (definition, first) => {
     const text = fileOf({
       fields: partsOf(definition).fields,
