@@ -1,0 +1,568 @@
+/**
+ * The Held service over SQL: one queue of everything waiting on him. The
+ * first answer stands, wherever it came from, and every write is announced on
+ * `changes` once it has committed, in commit order, because writes take one
+ * lock and publish before they release it.
+ *
+ * Log rows: holding an item is notable (`Held for you: <title>`), as is an
+ * answer; withdrawing, and the two warnings (a decision with no
+ * recommendation, a `supersedes` id that can't be superseded), are not.
+ * Rows are written after the write has committed, so a failed log never
+ * undoes a decision.
+ */
+import {
+  AlreadyAnswered,
+  HeldClosed,
+  HeldNotFound,
+  InvalidAnswer,
+  Answer,
+  Held,
+} from "@upkeep/api/held/Schema";
+import type {
+  AnswerHeld,
+  Choice,
+  HeldRef,
+  HeldFilter,
+  InboxPayload,
+  MarkSent,
+  NewHeld,
+} from "@upkeep/api/held/Schema";
+import type { NewEntry } from "@upkeep/api/log/Schema";
+import { heldOrder } from "@upkeep/api/held/order";
+import { Service } from "@upkeep/api/held/Service";
+import { HeldId } from "@upkeep/api/ids";
+import * as Log from "@upkeep/api/log/Service";
+import * as Work from "@upkeep/api/work/Service";
+import {
+  DateTime,
+  Effect,
+  Layer,
+  PubSub,
+  Schema,
+  Semaphore,
+  Stream,
+} from "effect";
+import { SqlClient } from "effect/sql";
+import { newId } from "../store/ids.ts";
+
+interface Row {
+  readonly id: string;
+  readonly key: string | null;
+  readonly kind: string;
+  readonly coordinator: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly recommendation: string | null;
+  readonly choices: string;
+  readonly about: string;
+  readonly urgent: number;
+  readonly area: string;
+  readonly state: string;
+  readonly answer: string | null;
+  readonly superseded_by: string | null;
+  readonly sent_thread: string | null;
+  readonly sent_message: string | null;
+  readonly created_at: string;
+}
+
+const decodeHeld = Schema.decodeUnknownSync(Held);
+const decodeId = Schema.decodeUnknownSync(HeldId);
+const encodeAnswer = Schema.encodeSync(Answer);
+
+/** A value with its fields writable, to build up field by field. */
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+/** What a row decodes from: `Held`'s encoded form, with the SQL text for the JSON fields parsed. */
+interface EncodedHeld {
+  id: string;
+  kind: string;
+  coordinator: string;
+  title: string;
+  summary: string;
+  recommendation?: string;
+  choices: unknown;
+  about: unknown;
+  urgent: boolean;
+  area: string;
+  state: string;
+  answer?: unknown;
+  supersededBy?: string;
+  sent?: { thread: string; message: string };
+  createdAt: string;
+}
+
+const toHeld = (row: Row): Held => {
+  const encoded: EncodedHeld = {
+    id: row.id,
+    kind: row.kind,
+    coordinator: row.coordinator,
+    title: row.title,
+    summary: row.summary,
+    choices: JSON.parse(row.choices),
+    about: JSON.parse(row.about),
+    urgent: row.urgent === 1,
+    area: row.area,
+    state: row.state,
+    createdAt: row.created_at,
+  };
+
+  if (row.recommendation !== null) encoded.recommendation = row.recommendation;
+
+  if (row.answer !== null) encoded.answer = JSON.parse(row.answer);
+
+  if (row.superseded_by !== null) encoded.supersededBy = row.superseded_by;
+
+  if (row.sent_thread !== null && row.sent_message !== null)
+    encoded.sent = { thread: row.sent_thread, message: row.sent_message };
+
+  return decodeHeld(encoded);
+};
+
+/** What a hold did: the item, and what it superseded or couldn't. */
+interface Outcome {
+  readonly held: Held;
+  readonly created: boolean;
+  readonly superseded: ReadonlyArray<Held>;
+  readonly skipped: ReadonlyArray<string>;
+}
+
+/** A hold that repeated a key: the item already there, and nothing new. */
+const outcomeOf = (held: Held): Outcome => ({
+  held,
+  created: false,
+  superseded: [],
+  skipped: [],
+});
+
+const standardPermission: ReadonlyArray<Choice> = [
+  { id: "allow-once", label: "Allow once" },
+  { id: "allow-always", label: "Allow always" },
+  { id: "allow-for", label: "Allow for…" },
+  { id: "deny", label: "Deny" },
+];
+
+/** The error for an item that can't be answered because it isn't open. */
+const settled = (held: Held) =>
+  held.state === "answered" && held.answer !== undefined
+    ? new AlreadyAnswered({ held: held.id, answer: held.answer })
+    : new HeldClosed({ held: held.id, state: held.state });
+
+const newestFirst = (a: Held, b: Held) =>
+  DateTime.toEpochMillis(b.createdAt) - DateTime.toEpochMillis(a.createdAt) ||
+  (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+
+/** The Inbox's detail separator: a spaced em-dash. */
+const separator = " \u2014 ";
+
+const inboxBody = (held: Held) => {
+  const labelOf = (id: string) =>
+    held.choices.find((choice) => choice.id === id)?.label ?? id;
+
+  const lines = [
+    held.summary,
+    "",
+    held.choices.length === 0 ? ":::question-text" : ":::question",
+    held.title,
+    "",
+    ...held.choices.map(
+      (choice) =>
+        `- [ ] ${choice.label}${choice.detail === undefined || choice.detail === "" ? "" : separator + choice.detail}`,
+    ),
+    ...(held.choices.length === 0 ? [] : [""]),
+    ...(held.recommendation === undefined
+      ? []
+      : [`Recommended: ${labelOf(held.recommendation)}`]),
+    ":::",
+  ];
+
+  return lines.join("\n");
+};
+
+export const layerSql = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const log = yield* Log.Service;
+    const work = yield* Work.Service;
+
+    const changes = yield* Effect.acquireRelease(
+      PubSub.unbounded<Held>(),
+      PubSub.shutdown,
+    );
+
+    const lock = yield* Semaphore.make(1);
+
+    const find = (id: string) =>
+      sql<Row>`SELECT * FROM held WHERE id = ${id}`.pipe(
+        Effect.map((rows) =>
+          rows[0] === undefined ? undefined : toHeld(rows[0]),
+        ),
+        Effect.catchTag("SqlError", Effect.die),
+      );
+
+    const note = (
+      held: Held,
+      text: string,
+      options: { readonly notable: boolean; readonly warn?: boolean },
+    ) => {
+      const entry: Mutable<NewEntry> = {
+        kind: held.about.work === undefined || options.warn ? "system" : "work",
+        text,
+        notable: options.notable,
+        level: options.warn ? "warn" : "info",
+        coordinator: held.coordinator,
+      };
+
+      if (held.about.work !== undefined) entry.work = held.about.work;
+
+      if (held.about.run !== undefined) entry.run = held.about.run;
+
+      if (held.about.session !== undefined) entry.session = held.about.session;
+
+      return log.append(entry);
+    };
+
+    const hold = Effect.fn("Held.hold")(function* (input: NewHeld) {
+      const outcome = yield* lock
+        .withPermit(
+          Effect.gen(function* () {
+            const result = yield* sql.withTransaction(
+              Effect.gen(function* () {
+                if (input.key !== undefined) {
+                  const rows =
+                    yield* sql<Row>`SELECT * FROM held WHERE key = ${input.key}`;
+
+                  const first = rows[0];
+
+                  if (first !== undefined) return outcomeOf(toHeld(first));
+                }
+
+                const id = decodeId(yield* newId("held"));
+                const at = input.at ?? (yield* DateTime.now);
+
+                const permission =
+                  input.kind === "permission" && input.choices.length === 0;
+
+                const choices = permission ? standardPermission : input.choices;
+
+                const recommendation =
+                  input.recommendation ??
+                  (permission ? "allow-once" : undefined);
+
+                const area =
+                  input.area ??
+                  (input.coordinator === "home-assistant"
+                    ? "work"
+                    : "personal");
+
+                yield* sql`INSERT INTO held (
+                  id, key, kind, coordinator, title, summary, recommendation,
+                  choices, about, about_work, about_session, about_repo,
+                  about_number, urgent, area, state, created_at
+                ) VALUES (
+                  ${id}, ${input.key ?? null}, ${input.kind}, ${input.coordinator},
+                  ${input.title}, ${input.summary}, ${recommendation ?? null},
+                  ${JSON.stringify(choices)}, ${JSON.stringify(input.about)},
+                  ${input.about.work ?? null}, ${input.about.session ?? null},
+                  ${input.about.repo ?? null}, ${input.about.number ?? null},
+                  ${input.urgent === true ? 1 : 0}, ${area}, 'open',
+                  ${DateTime.formatIso(at)}
+                )`;
+
+                const superseded: Array<Held> = [];
+                const skipped: Array<string> = [];
+
+                for (const older of input.supersedes ?? []) {
+                  const rows = yield* sql<Row>`UPDATE held
+                  SET state = 'superseded', superseded_by = ${id}
+                  WHERE id = ${older} AND state = 'open' RETURNING *`;
+
+                  const row = rows[0];
+
+                  if (row === undefined) skipped.push(older);
+                  else superseded.push(toHeld(row));
+                }
+
+                const created = yield* find(id);
+
+                if (created === undefined)
+                  return yield* Effect.die(
+                    `Held ${id} vanished after its insert`,
+                  );
+
+                return {
+                  held: created,
+                  created: true,
+                  superseded,
+                  skipped,
+                } satisfies Outcome;
+              }),
+            );
+
+            if (result.created) {
+              yield* PubSub.publish(changes, result.held);
+
+              for (const each of result.superseded)
+                yield* PubSub.publish(changes, each);
+            }
+
+            return result;
+          }),
+        )
+        .pipe(Effect.catchTag("SqlError", Effect.die));
+
+      if (outcome.created) {
+        const { held } = outcome;
+
+        if (held.kind === "decision" && held.recommendation === undefined)
+          yield* note(
+            held,
+            `Held decision has no recommendation: ${held.title}`,
+            {
+              notable: false,
+              warn: true,
+            },
+          );
+
+        for (const id of outcome.skipped)
+          yield* note(
+            held,
+            `Held couldn't supersede ${id}: not open, or unknown`,
+            {
+              notable: false,
+              warn: true,
+            },
+          );
+
+        yield* note(held, `Held for you: ${held.title}`, { notable: true });
+      }
+
+      return outcome.held;
+    });
+
+    const get = Effect.fn("Held.get")(function* (input: HeldRef) {
+      const held = yield* find(input.held);
+
+      if (held === undefined)
+        return yield* new HeldNotFound({ held: input.held });
+
+      return held;
+    });
+
+    const list = Effect.fn("Held.list")(function* (input: HeldFilter) {
+      const states = input.states ?? ["open"];
+
+      const rows = yield* sql<Row>`SELECT * FROM held WHERE ${sql.and([
+        sql.in("state", states),
+        ...(input.coordinator === undefined
+          ? []
+          : [sql`coordinator = ${input.coordinator}`]),
+        ...(input.kinds === undefined ? [] : [sql.in("kind", input.kinds)]),
+        ...(input.area === undefined || input.area === "all"
+          ? []
+          : [sql`area = ${input.area}`]),
+      ])}`.pipe(Effect.catchTag("SqlError", Effect.die));
+
+      const items = rows.map(toHeld);
+
+      return [
+        ...heldOrder(items),
+        ...items
+          .filter(
+            (item) => item.state === "superseded" || item.state === "withdrawn",
+          )
+          .toSorted(newestFirst),
+      ];
+    });
+
+    const answer = Effect.fn("Held.answer")(function* (input: AnswerHeld) {
+      const answered = yield* lock.withPermit(
+        Effect.gen(function* () {
+          const current = yield* find(input.held);
+
+          if (current === undefined)
+            return yield* new HeldNotFound({ held: input.held });
+
+          if (current.state !== "open") return yield* settled(current);
+
+          const invalid = (message: string) =>
+            new InvalidAnswer({ held: current.id, message });
+
+          if (current.choices.length > 0) {
+            if (!current.choices.some((choice) => choice.id === input.choice))
+              return yield* invalid(
+                `Answer with one of: ${current.choices.map((choice) => choice.id).join(", ")}`,
+              );
+          } else if (input.choice !== undefined) {
+            return yield* invalid("This has no choices to answer with");
+          } else if ((input.text ?? "").trim() === "") {
+            return yield* invalid("Answer with some text");
+          }
+
+          if (
+            current.kind === "permission" &&
+            input.choice === "allow-for" &&
+            input.scope === undefined
+          )
+            return yield* invalid(
+              "Allow for needs a scope: these-repos, all-repos or globally",
+            );
+
+          const at = yield* DateTime.now;
+
+          const answer: Mutable<Answer> = { from: input.from, at };
+
+          if (input.choice !== undefined) answer.choice = input.choice;
+
+          if (input.text !== undefined) answer.text = input.text;
+
+          if (input.scope !== undefined) answer.scope = input.scope;
+
+          const stored = encodeAnswer(answer);
+
+          const rows = yield* sql<Row>`UPDATE held
+            SET state = 'answered', answer = ${JSON.stringify(stored)}
+            WHERE id = ${current.id} AND state = 'open' RETURNING *`.pipe(
+            Effect.catchTag("SqlError", Effect.die),
+          );
+
+          const row = rows[0];
+
+          if (row === undefined) {
+            const latest = yield* find(current.id);
+
+            if (latest === undefined)
+              return yield* new HeldNotFound({ held: current.id });
+
+            return yield* settled(latest);
+          }
+
+          const held = toHeld(row);
+
+          yield* PubSub.publish(changes, held);
+
+          return held;
+        }),
+      );
+
+      const reply =
+        answered.answer?.text !== undefined &&
+        answered.answer.text.trim() !== ""
+          ? answered.answer.text
+          : undefined;
+
+      const label =
+        answered.choices.find((choice) => choice.id === answered.answer?.choice)
+          ?.label ??
+        reply?.slice(0, 80) ??
+        "";
+
+      yield* note(
+        answered,
+        `${input.from} answered ${answered.title}: ${label}`,
+        { notable: true },
+      );
+
+      return answered;
+    });
+
+    const withdraw = Effect.fn("Held.withdraw")(function* (input: HeldRef) {
+      const result = yield* lock.withPermit(
+        Effect.gen(function* () {
+          const rows = yield* sql<Row>`UPDATE held SET state = 'withdrawn'
+            WHERE id = ${input.held} AND state = 'open' RETURNING *`.pipe(
+            Effect.catchTag("SqlError", Effect.die),
+          );
+
+          const row = rows[0];
+
+          if (row !== undefined) {
+            const held = toHeld(row);
+
+            yield* PubSub.publish(changes, held);
+
+            return { held, changed: true };
+          }
+
+          const held = yield* find(input.held);
+
+          if (held === undefined)
+            return yield* new HeldNotFound({ held: input.held });
+
+          return { held, changed: false };
+        }),
+      );
+
+      if (result.changed)
+        yield* note(result.held, `Withdrew ${result.held.title}`, {
+          notable: false,
+        });
+
+      return result.held;
+    });
+
+    const inboxPayload = Effect.fn("Held.inboxPayload")(function* (
+      input: HeldRef,
+    ): Effect.fn.Return<InboxPayload, HeldNotFound> {
+      const held = yield* get(input);
+
+      const thread =
+        held.about.work === undefined
+          ? undefined
+          : yield* work.get({ work: held.about.work }).pipe(
+              Effect.map((found) => found.thread),
+              Effect.catchTag("WorkNotFound", () => Effect.succeed(undefined)),
+            );
+
+      const payload: Mutable<InboxPayload> = {
+        held: held.id,
+        subject: held.title,
+        body: inboxBody(held),
+      };
+
+      if (thread !== undefined) payload.thread = thread;
+
+      return payload;
+    });
+
+    const markSent = Effect.fn("Held.markSent")(function* (input: MarkSent) {
+      return yield* lock.withPermit(
+        Effect.gen(function* () {
+          const rows = yield* sql<Row>`UPDATE held
+            SET sent_thread = ${input.thread}, sent_message = ${input.message}
+            WHERE id = ${input.held} AND sent_thread IS NULL RETURNING *`.pipe(
+            Effect.catchTag("SqlError", Effect.die),
+          );
+
+          const row = rows[0];
+
+          if (row !== undefined) {
+            const held = toHeld(row);
+
+            yield* PubSub.publish(changes, held);
+
+            return held;
+          }
+
+          const held = yield* find(input.held);
+
+          if (held === undefined)
+            return yield* new HeldNotFound({ held: input.held });
+
+          return held;
+        }),
+      );
+    });
+
+    return Service.of({
+      hold,
+      get,
+      list,
+      answer,
+      withdraw,
+      inboxPayload,
+      markSent,
+      changes: () => Stream.fromPubSub(changes),
+    });
+  }),
+);

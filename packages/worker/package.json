@@ -5,7 +5,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    "./*": "./src/*.ts"
   },
   "scripts": {
     "test": "bun test --pass-with-no-tests",
@@ -16,23 +16,26 @@
   "dependencies": {
     "@effect/ai-cloudflare": "4.2.1",
     "@effect/ai-typesafe": "4.2.1",
+    "@effect/platform-bun": "4.2.1",
     "@plannotator/sem-jiff": "0.2.6",
     "@timmo001/effect-gh": "1.0.1",
     "@upkeep/api": "workspace:*",
+    "@upkeep/opencode-client": "workspace:*",
     "@upkeep/report-page": "workspace:*",
     "effect": "4.2.1",
     "jsonata": "2.3.3",
     "minimatch": "11.0.13",
-    "semver": "7.8.6"
+    "semver": "7.8.6",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@anomaly/tear": "0.4.0",
-    "@effect/platform-bun": "4.2.1",
     "@effect/tsgo": "0.78.0",
     "@oxlint/plugins": "1.98.0",
     "@timmo001/oxlint-rules": "0.7.1",
     "@types/bun": "1.4.5",
     "@types/semver": "7.8.0",
+    "@upkeep/server": "workspace:*",
     "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2"

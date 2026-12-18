@@ -1,6 +1,6 @@
 # Maintainer: Aidan Timson (Timmo) <aidan@timmo.dev>
 # The upkeep binary built from main, for the machines that run workers, the CLI
-# or the server. The server also ships as a Home Assistant app.
+# or the server.
 pkgname=upkeep-git
 pkgver=0.0.0.r1.gabc1234
 pkgrel=1
@@ -47,8 +47,7 @@ build() {
   local zip="${url##*/}"
   export PATH="$srcdir/${zip%.zip}:$PATH"
   bun --version
-  bun install --frozen-lockfile --filter @upkeep/cli --filter @upkeep/extension --ignore-scripts
-  (cd packages/extension && bun run build)
+  bun install --frozen-lockfile --filter @upkeep/cli --ignore-scripts
   cd packages/cli
   UPKEEP_BUILD_VERSION="$pkgver" bun run build
   local shell
@@ -66,10 +65,4 @@ package() {
   install -Dm644 packages/cli/upkeep.bash "$pkgdir/usr/share/bash-completion/completions/upkeep"
   install -Dm644 packages/cli/upkeep.fish "$pkgdir/usr/share/fish/vendor_completions.d/upkeep.fish"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  # The Chromium extension, loaded unpacked from here, and its native host
-  local extension="$pkgdir/usr/share/upkeep/chromium-extension"
-  install -Dm644 -t "$extension" packages/extension/manifest.json packages/extension/popup.html packages/extension/popup.css
-  install -Dm644 -t "$extension/dist" packages/extension/dist/*.js
-  install -Dm644 -t "$extension/icons" packages/extension/icons/*.png
-  install -Dm755 .scripts/linux/native-host "$pkgdir/usr/lib/upkeep/native-host"
 }

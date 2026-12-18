@@ -1,7 +1,6 @@
 ---
 # Builds the upkeep-git Arch package on each push to main that changes the
-# binary or the Chromium extension, for the machines that run workers. The Home Assistant app is
-# released separately, through release.yml.
+# binary, for the machines that run workers, the CLI or the server.
 name: Publish Arch git package
 
 # yamllint disable-line rule:truthy
@@ -12,8 +11,6 @@ on:
     paths:
       - packages/*/src/**
       - packages/*/package.json
-      # The extension's manifest, popup and icons ship in the package too
-      - packages/extension/**
       - package.json
       - bun.lock
       - LICENSE

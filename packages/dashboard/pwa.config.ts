@@ -14,16 +14,16 @@ export default definePwaConfig({
   // leans dark
   mode: "dark",
   shortcuts: [
-    // Launchers show the first four on a long press, so the daily ones lead
+    // Launchers show the first four on a long press, so the daily ones lead.
+    // Sheets open over the one page from `?sheet=`; there are no other routes
     { name: "Chat", url: "./" },
-    { name: "Attention", url: "./attention" },
-    { name: "Capture", url: "./capture" },
-    { name: "Activity", url: "./activity" },
-    { name: "Jobs", url: "./jobs" },
-    { name: "Releases", url: "./releases" },
+    { name: "Decisions", url: "./?sheet=decisions" },
+    { name: "Work", url: "./?sheet=work" },
+    { name: "Search", url: "./?sheet=search" },
+    { name: "Automations", url: "./?sheet=automations" },
   ],
-  // Shares from a phone or browser open the Capture sheet on the one-page app
-  shareTarget: { action: "./capture" },
+  // Shares from a phone or browser open the chat, where they're sent on
+  shareTarget: { action: "./" },
   offline: {
     // The built files are added by the build, which knows their hashed names
     shell: [

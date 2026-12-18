@@ -19,6 +19,7 @@
     "@effect/platform-bun": "4.2.1",
     "@timmo001/effect-gh": "1.0.1",
     "@upkeep/api": "workspace:*",
+    "@upkeep/migrate": "workspace:*",
     "@upkeep/server": "workspace:*",
     "@upkeep/worker": "workspace:*",
     "effect": "4.2.1"

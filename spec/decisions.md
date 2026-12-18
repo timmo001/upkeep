@@ -1,0 +1,197 @@
+# Upkeep rebuild: settled decisions
+
+Every settled decision, current answer only, one line each. Phase 0's spec is written from this list. Where two lines touch the same point, the newer answer is the one given here.
+
+Each line names its source: "interview" is his answer or a read-back he said yes to; "report" is a "Decided, and how it works now" line from the choices report he didn't change; "research" is named only where the decision was made on its recommendation and he let it stand.
+
+## Out of date in the choices report
+
+These choices were answered differently from the report's recommendation, or a Decided line has since changed. Phase 0 follows the answers below, not the report.
+
+- **Naming (choice 1):** the report recommended Project > Initiative > Item > Sub-item. He rejected every option; the answer is Project › Goal › Task, Bug, Feature or Research, with stages Research, Spec, Build, Review, only the ones the work needs. (interview)
+- **Coordinators (choice 2):** the report recommended the four plus Kestrel. The answer is seven: General, Upkeep, Home Assistant, Groundwork, Kestrel, Machines and System Bridge. (interview)
+- **Builders (choice 5):** the report recommended 6 at once. The answer is waves, one per milestone, with no duplicated work; quota isn't a concern. (interview)
+- **Attention (choice 3):** the report said a GitHub "sheet" and "Waiting on you". The answer is a GitHub panel per coordinator, Core included, with asks-you rows also in Decisions, which is his name for the one queue. (interview)
+- **Off-site backup (choice 6):** the report made it a step of the cut. The answer is its own task, fixed in parallel, plus a good copy on the NAS or desktop now. (interview)
+- **"Costs" (choice 8):** dropped. The catch-up is grouped by area across codebases instead. (interview)
+- **Decided line on dotfiles and machines** ("sit with General until a Machines coordinator exists", report): out of date. Machines exists at the switch and owns dotfiles. (interview)
+- **Decided line on Home Assistant's remit** (report): still true for the house, but the remit is now his whole Home Assistant workspace, and System Bridge's Core integration moves out of it. (interview)
+- **Decided line on fresh coordinator sessions** (report): still true, and widened: coordinators also get fresh sessions from handovers now and then, not only compaction. (interview)
+
+## Words and structure
+
+- Levels: Project › Goal › Task, Bug, Feature or Research. "Work" is the generic word. (interview)
+- Stages under a piece of work: Research, Spec, Build, Review, only the ones it needs. Research-only work stops at findings; a write-up ends with the task or issue written (backlog or GitHub), with no Build. (interview)
+- Each firing of an automation is a run; "automations" is the name, not "jobs". (interview)
+- Everything has a state, Kanban-like: backlog, to do (needs him), in progress, review, done, plus stale conversations that need to go back. State names are ours to pick. (interview)
+
+## Coordinators
+
+- Coordinators are the way in for everything; each has a remit, and any coordinator hands work to the right one if it lands in the wrong place. (interview)
+- Seven at the switch: General, Upkeep, Home Assistant, Groundwork, Kestrel, Machines, System Bridge. (interview)
+- Each starts as a brand-new session from a written handover; old sessions stay readable. (interview, report)
+- Coordinators also get a fresh session from a handover now and then, so old context doesn't linger; the design goes in the spec. (interview)
+- Each coordinator has a description, shown in the UI and in its brief; the drafts were sent as Decided and stay editable. (interview)
+- Home Assistant: everything in his Home Assistant workspace (core, frontend, home-assistant.io docs, my.home-assistant.io, contributors site, installer, apps, bots, webawesome, his cards, dashboards and integrations, ha-bridge, app-opencode) plus the house (automations, ESPHome, the HA Green). Bots replaces Service Hub. (interview, report)
+- System Bridge: System Bridge in full, including its Home Assistant Core integration and its own dashboards, in System Bridge's remit, not Home Assistant's. (interview)
+- Machines: machine changes including dotfiles; a machine change that touches another part hands to or tells that part's coordinator, or General, or does it itself. (interview)
+- Groundwork owns the library only; each app stays with its own coordinator, and a library fix found in an app becomes work handed to Groundwork. (report)
+- Upkeep owns the tooling repositories: skills, workflows, renovate-config, oxlint-rules, agent-checks. (report)
+- General is the general manager, the other coordinators team leaders, workers do the work. (interview)
+- General can reach every coordinator; coordinators message each other; handovers can be FYI only; FYIs don't wake the receiver. (interview)
+- Each coordinator checks ongoing work before starting, so worktrees don't collide. (interview)
+- Handovers carry wiki updates; the wiki tells coordinators when an entry they rely on changes. (interview)
+- Coordinators compact on their own once their work finishes, with no prompt, then re-read the wiki and current state. (interview)
+- The coordinator is the one that knows what changed and tells its agents to re-read. (interview)
+- Every session has an owner chain: a worker started by a worker inherits its work and coordinator; nothing falls back to the newest coordinator; anything unowned goes to General, flagged; link calls fail loudly. (interview)
+
+## How work flows (every coordinator)
+
+- Don't jump to a job: gather his messages, ask what's missing, read it back, start on his yes. (interview)
+- Research and planning are swarmed before any build; the build worker gets a written spec: "here's the spec, do the spec". (interview)
+- A coordinator does single-prompt work itself; delegation is for research across areas. Handoffs are succinct; a confused agent asks rather than guesses. (interview)
+- An unsure worker asks the coordinator that gave it the work. Agents on a task share its Inbox thread and can read each other. (interview)
+- Workers read the task's Inbox thread; only the coordinator posts there. (report)
+- New questions go to a research agent on a big high-thinking model; only real decisions reach him. He is the last resort. (interview)
+- A deviation from the spec: the worker flags it and carries on where it can. (interview)
+- Lint and checks run in the background throughout, reporting status; review goes off meanwhile. (interview)
+- Bugs and failures go to an investigator on a high-thinking model, not the build worker; small clear asks just get done. (interview)
+- Always a separate, fast review after every change, by a review agent. (interview)
+- That review-after rule applies to work under Upkeep's coordinators; other sessions keep today's rule. (report)
+- Push-first repos: dotfiles, Groundwork, Upkeep and Kestrel: light research if needed, do it, push, then a post-push review. Each repo's own rollout rule is the one list; Cardstock and two private repos stay push-first. (interview, report)
+- Skip boxes: "Don't research, just do it", "Do it all in one" and "Don't review, I'm happy with it" as plan card Decision rows at read-back, plus "Don't review" beside "Commit only" on guided reviews. Defaults are the full flow; the coordinator recommends per task. (interview, report)
+- Every decision, in the Inbox or Upkeep, comes with a recommendation. (interview)
+- He can interrupt any time; it's written down and passed on. Out-of-remit asks queue for the end or start a new session, never duplicate work; related asks get linked. (interview)
+- Never ask him to decide from an unknown. Obvious changes that don't affect him are just done and shown in the summary. (interview)
+- The reviewer usually wins unless he pushes, and his push is backed by evidence that still holds. (interview)
+- Permissions: "Allow once / Allow always / Allow for X" (these repos, all repos, globally). The job carries on at once; the coordinator makes the config change itself and reports "done". (interview)
+- Agents resume after restarts without fuss and re-read a changed role, skill or wiki entry. (interview)
+
+## Models
+
+- Research and investigation on a big thinking model; build workers on a smaller one with a full spec; review separate. (interview, report)
+- No model picks another model. Choices come from research on real-world use; a check runs when things change, as an automation. (interview)
+- The models review fills each role in one table before the build starts. (report)
+
+## Tests
+
+- Tests earn their place; size follows the change; suites split; smoke tests their own suite or runnable alone. (interview)
+- Real-world tests (Tear) over mocked ones; the `testing` skill gets a slight update to say so. (interview)
+- A throwaway check becomes a permanent test only after asking him. (interview)
+- Big suites run occasionally from automations; test runs self-report to one place, so a recently run suite isn't run again. (interview)
+- A full suite counts as recently run for 24 hours at the same inputs, a fast one for the session, and a CI pass on the same commit counts. Failures are never skipped. (report)
+
+## One system: dashboard, Inbox, Decisions
+
+- Dashboard home, Inbox doorbell; Upkeep reports to the Inbox on a decision and report model, not a flood. (interview)
+- Chat sessions are the coordinated sessions; review and watch work there, no menus. (interview)
+- The Inbox holds conversations: what he started and decisions he made. Its thread is linked to the dashboard, not mirrored. Any reply there reaches the agent. (interview)
+- Inbox gets only what he triggered, or urgent things that break others; non-urgent decisions stay in the dashboard until sent. (interview)
+- Every decision on the dashboard has "Send to Inbox": the message is made without an agent and sent only when he clicks. (interview)
+- One Decisions section in the dashboard, not split across pages. (interview)
+- The dashboard shows each held item with a data summary ("held because this job's failing, needs your say"). (interview)
+- Separate pages become drawers or panels that link back to the coordinator or work; legacy areas are removed, replaced or moved in. (interview)
+- Attention becomes a GitHub panel per coordinator, Core included; asks-you rows also in Decisions. (interview)
+- Proposals, Assist, Change `--script`, Activity and the wiki log tab are removed; Assist's sandboxed-VM design is kept as a wiki note. (report, interview)
+- The wiki tree browser goes; pages open in a sheet from links, search and each coordinator's knowledge list. (report)
+- His custom terminal opener stays as one optional setting in the Herdr connector. (report)
+- Old dashboard links 404 at the switch, with no exception. (report, interview)
+- A live view of every piece of work: who is on it, CI, tests, tools, and why each worker is running and why it's still there. A summary view for him, a detail view for agents. (interview)
+- Quiet items wait in the dashboard under the existing personal/work split: the default follows work time, All always there. (interview)
+- A conversation he started or joined is active and can draw attention at any hour; otherwise nights and weekends are quiet. (interview)
+- Plannotator: plan cards only, for spec sign-off; nothing else of its swarm features. (interview, report)
+
+## The log
+
+- One log for every coordinator, filtered per coordinator; needs-you is current state, not log rows. (interview)
+- Notable entries kept for good, daily roll-ups 1 year, raw logs only for failed or needs-you runs, for 7 days. (interview, report)
+- The log never goes in briefs; agents read it only when asked, recent first. (interview)
+
+## The wiki
+
+- The wiki is the knowledge store, used by every coordinator. (interview)
+- Entries are verified against the real world; design decisions are marked as his. (interview)
+- A change rewrites the entry to the current fact, never stacks history. (interview)
+- Fixes go in, decisions wait. Wiki review stays out of his way, in the dashboard. (interview)
+- Wiki decision changes reach him per coordinator at 10 entries or 24 hours, urgent ones at once. (report)
+- A Wiki check automation finds stale work and remarks and updates the wiki. (interview)
+- The 225 decisions are sorted in three bulk ticks (57 confirmed as his, 99 demoted) plus about 45 unclear rows he sees one by one, after an agent has searched the Inbox for them. (report)
+- `log.md` and the 46 source pages that only restate upstream docs are dropped; the 301 broad ones are trimmed to lines that touch his repos; the 5 duplicates fold into their repo pages. Git keeps everything. (report)
+
+## Automations
+
+- Jobs are automations: renamed and merged, logs brought forward, prefilled where needed, some started from scratch, a record kept. (interview)
+- Each automation is a wiki file (`automations/<id>.md`), cached by the store; live state stays in the store; each run stamps the spec it ran. (report)
+- Every automation runs a programmatic check first and starts an agent only when there's something to do. (interview)
+- Automations get a full spec that changes over time, says what runs, and knows what ran recently. (interview)
+- Drift and Home Assistant release tracking fold into automations. (interview)
+- The sources jobs fold into Drift, each step parking on its own. (report)
+- His ESPHome device configs repository is tracked, so Drift checks ESPHome releases against his device configs. (report)
+- Heals fold into coordinators: a heal is a session under the repo's coordinator. (interview)
+- Heal fixes in review-first repos are held for him after the reviewer passes them; push-first repos push. (report, interview)
+- Bugbot becomes a by-hand review automation: any PR, branch or commit range on demand, findings in the coordinator's chat, nothing posted to GitHub without his say. (report)
+- Of the 13 suggested automations, 4 land switched off (post-merge bug sweep, triage to fix proposal, Kestrel health if its own alerts don't reach him, docs drift), 6 fold into existing ones, release notes draft comes on ask, 2 are dropped. (report)
+- Imported Grok Build automations land disabled, in plain sight; he turns them on. No activeFrom or off-until dates. (interview)
+- When he turns the imported HA Bridge monthly check on, it folds into Drift. (report)
+- Run-volume cuts go into the rebuild's spec; today's Upkeep is left frozen, not patched. (interview)
+- Nights and weekends lighter, no attention drawn; overnight only self-fixes that need no say. No snapshot or rollback machinery for runs. (interview)
+
+## Summaries and catch-ups
+
+- A Daily summary replaces Catch up: first what happened without his say-so, then what he asked for, in detail; skipped when nothing important happened. (interview)
+- It reads like release notes: changed behaviour on top, patch updates and fixes folded. (interview)
+- Visual, not a wall of text: pictures by default, videos only if he asks; not a copy of the OHF daily. (interview)
+- A Decision check automation recaps decisions over a day or week and checks for regressions, changes and lost decisions. (interview)
+- Daily summary at 21:30 on days with something to say; Decision check Mondays 08:00 and on demand. Both are settings. (report)
+- Time-away handling stays fluid: settings, not hard-coded rules. (interview)
+- Home Assistant catch-up is its own report, run by Coordinator: Home Assistant, shown as a folded card in the Daily summary; it starts switched off. Reports link to and build on each other. (report, interview)
+- The catch-up is grouped by area across codebases (Core, frontend, docs, bots and so on), covering every area he follows; frontend first. (interview)
+- Off Friday means every other Friday; time away comes from `dot work-time`, with a range version if the catch-up needs one. (interview)
+- His interest areas move to one private wiki page, his answers marked as his, replacing the three config copies. (report)
+- Anything assigned to him becomes an interest, with the area around it; when he dabbles in a new area, the agent asks "interested, or one-off?". (interview)
+- `read:project` is added to the gh token when the catch-up is built, as a one-step action for him then. (report)
+
+## Herdr spaces
+
+- One space per coordinator, plus a command to open all, close all and restore missing ones; a second way to talk to the same session. Lower priority. (interview)
+- A coordinator space he closes stays closed until he runs restore. (report)
+- The command is `upkeep spaces open|close|restore|ls`. (report)
+
+## Build
+
+- Full refactor: wipe legacy code and start again; one system with shared interfaces (Effect services). (interview)
+- Keep the tested pure logic (deps engine, release policy, restack, PR rules, release scanner), reshaped and reviewed like new code. Everything with I/O or policy is rewritten. (interview)
+- Build alongside on its own branch against one spec; today's Upkeep frozen bar emergencies. (interview)
+- Builders run in waves, one per milestone; no duplicated work. (interview)
+- Upkeep's AGENTS.md rule "Upkeep changes; it doesn't add" goes into the rebuild's AGENTS.md and the coordinator brief. (interview)
+- The Home Assistant app's server mode is dropped; the server lives beside OpenCode on the server machine. (report)
+
+## Trial and switch
+
+- Tests and a trial on one machine, then backup, sweep and switch every machine at once; old code deleted. (interview)
+- The trial runs on the desktop for 3 work days, on its own port with every output held, and must pass all 12 proofs. (report, interview)
+- Don't sweep in place: import into a new store and keep the old one as the rollback point. (interview)
+- The cut runs as a runbook in a visible pane on the desktop, not inside Coordinator: Upkeep. (interview)
+- Shepherd's watched PRs are paused for the cut and resumed after; OpenCode automations that call Upkeep's tools are paused. (interview)
+- One tag name for the switch, `pre-switch`, on Upkeep's main and on the wiki. (interview)
+- The old store, backups and caches stay 14 days after the switch; the pinned NAS snapshot and the deleted-data export stay until he unpins them. (report)
+- The off-site backup fix is its own task, in parallel, plus a good copy on the NAS or desktop now. (interview)
+
+## After the switch
+
+- Groundwork's "agents sign off their own CI checks" spec, timmo001/groundwork#154, could replace the `ci` automation; it's a step after the rebuild. (interview)
+
+## Settled by this plan (spec-author calls, reversible)
+
+These were left to the coordinator or spec author by the research. The plan picks one so Phase 0 can start; each can change before the contracts freeze.
+
+- The work tree service is **Work** (projects, goals, work, stages); the one log is **Log** (table `log`), replacing the names `record` and `events`; the one queue is **Held** in code and **Decisions** in the UI. (research)
+- Run history: the `runs` table holds only open work; a finished run becomes log rows. There are no `## Record` sections in wiki files. (research)
+- Compaction and periodic fresh sessions are triggered by the server's Sessions service; the plugin only rebuilds the brief. (research)
+- Work across several repositories is owned by the coordinator that started it, or whose remit holds the source of the change, never General by default; the others get an FYI. (research)
+- Coordinators' standing notes move to each coordinator's wiki page; FYIs are log rows. The `notes` table goes. (interview, research)
+- A handover can be declined once, with a reason; after that it goes to General, then to him. (research)
+- Worker and server talk Effect RPC both ways over the one outbound WebSocket, proved by a one-day spike in Phase 0; if it fails, RPC worker to server and the framed channel back. (research)
+- Remits are by repository, with one exception: a path entry for System Bridge's Core integration, ranked above owner patterns, so it routes to System Bridge. (interview, research)
+- Two tags in Upkeep's repo: `pre-rebuild` at the branch point, which builders read as reference, and `pre-switch` at the cut. The wiki gets only `pre-switch`. (research, interview)
+- The automated bump and deps pushes to Upkeep's main keep landing during the build; the branch owns its own `package.json`. (research)

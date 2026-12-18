@@ -42,6 +42,7 @@
         "effect": "4.2.1",
       },
       "devDependencies": {
+        "@anomaly/tear": "0.4.0",
         "@effect/tsgo": "0.78.0",
         "@oxlint/plugins": "1.98.0",
         "@timmo001/oxlint-rules": "0.7.1",
@@ -57,8 +58,10 @@
       "version": "0.0.0",
       "dependencies": {
         "effect": "4.2.1",
+        "yaml": "2.9.1",
       },
       "devDependencies": {
+        "@anomaly/tear": "0.4.0",
         "@effect/tsgo": "0.78.0",
         "@oxlint/plugins": "1.98.0",
         "@timmo001/oxlint-rules": "0.7.1",
@@ -78,6 +81,7 @@
         "@effect/platform-bun": "4.2.1",
         "@timmo001/effect-gh": "1.0.1",
         "@upkeep/api": "workspace:*",
+        "@upkeep/migrate": "workspace:*",
         "@upkeep/server": "workspace:*",
         "@upkeep/worker": "workspace:*",
         "effect": "4.2.1",
@@ -126,6 +130,7 @@
         "@phosphor-icons/core": "2.1.1",
         "@timmo001/oxlint-rules": "0.7.1",
         "@types/bun": "1.4.5",
+        "@upkeep/system-test": "workspace:*",
         "oxlint": "1.98.0",
         "oxlint-tsgolint": "7.0.2009",
         "svgpath": "2.7.2",
@@ -141,6 +146,7 @@
       },
       "devDependencies": {
         "@alchemy.run/cloudflare": "2.0.0-beta.88",
+        "@anomaly/tear": "0.4.0",
         "@effect/platform-bun": "4.2.1",
         "@effect/tsgo": "0.78.0",
         "@oxlint/plugins": "1.98.0",
@@ -152,19 +158,23 @@
         "typescript": "7.0.2",
       },
     },
-    "packages/extension": {
-      "name": "@upkeep/extension",
+    "packages/migrate": {
+      "name": "@upkeep/migrate",
       "version": "0.0.0",
       "dependencies": {
+        "@effect/platform-bun": "4.2.1",
+        "@effect/sql-sqlite-bun": "4.2.1",
         "@upkeep/api": "workspace:*",
+        "@upkeep/server": "workspace:*",
         "effect": "4.2.1",
+        "yaml": "2.9.1",
       },
       "devDependencies": {
+        "@anomaly/tear": "0.4.0",
         "@effect/tsgo": "0.78.0",
         "@oxlint/plugins": "1.98.0",
         "@timmo001/oxlint-rules": "0.7.1",
         "@types/bun": "1.4.5",
-        "@types/chrome": "0.3.10",
         "oxlint": "1.98.0",
         "oxlint-tsgolint": "7.0.2009",
         "typescript": "7.0.2",
@@ -179,7 +189,7 @@
         "effect": "4.1.0",
       },
       "devDependencies": {
-        "@effect/tsgo": "0.64.1",
+        "@effect/tsgo": "0.78.0",
         "@opentui/core": "0.9.18",
         "@opentui/solid": "0.9.18",
         "@oxlint/plugins": "1.98.0",
@@ -196,6 +206,25 @@
         "solid-js": ">=1.9.0",
       },
     },
+    "packages/opencode-client": {
+      "name": "@upkeep/opencode-client",
+      "version": "0.0.0",
+      "dependencies": {
+        "@upkeep/api": "workspace:*",
+        "effect": "4.2.1",
+      },
+      "devDependencies": {
+        "@anomaly/tear": "0.4.0",
+        "@effect/platform-bun": "4.2.1",
+        "@effect/tsgo": "0.78.0",
+        "@oxlint/plugins": "1.98.0",
+        "@timmo001/oxlint-rules": "0.7.1",
+        "@types/bun": "1.4.5",
+        "oxlint": "1.98.0",
+        "oxlint-tsgolint": "7.0.2009",
+        "typescript": "7.0.2",
+      },
+    },
     "packages/report-page": {
       "name": "@upkeep/report-page",
       "version": "0.0.0",
@@ -207,6 +236,7 @@
         "xss": "1.0.17",
       },
       "devDependencies": {
+        "@anomaly/tear": "0.4.0",
         "@effect/tsgo": "0.78.0",
         "@oxlint/plugins": "1.98.0",
         "@timmo001/oxlint-rules": "0.7.1",
@@ -230,6 +260,7 @@
         "@upkeep/report-page": "workspace:*",
         "effect": "4.2.1",
         "web-push": "4.0.0",
+        "yaml": "2.9.1",
       },
       "devDependencies": {
         "@anomaly/tear": "0.4.0",
@@ -249,23 +280,48 @@
       "dependencies": {
         "@effect/ai-cloudflare": "4.2.1",
         "@effect/ai-typesafe": "4.2.1",
+        "@effect/platform-bun": "4.2.1",
         "@plannotator/sem-jiff": "0.2.6",
         "@timmo001/effect-gh": "1.0.1",
         "@upkeep/api": "workspace:*",
+        "@upkeep/opencode-client": "workspace:*",
         "@upkeep/report-page": "workspace:*",
         "effect": "4.2.1",
         "jsonata": "2.3.3",
         "minimatch": "11.0.13",
         "semver": "7.8.6",
+        "yaml": "2.9.1",
       },
       "devDependencies": {
         "@anomaly/tear": "0.4.0",
-        "@effect/platform-bun": "4.2.1",
         "@effect/tsgo": "0.78.0",
         "@oxlint/plugins": "1.98.0",
         "@timmo001/oxlint-rules": "0.7.1",
         "@types/bun": "1.4.5",
         "@types/semver": "7.8.0",
+        "@upkeep/server": "workspace:*",
+        "oxlint": "1.98.0",
+        "oxlint-tsgolint": "7.0.2009",
+        "typescript": "7.0.2",
+      },
+    },
+    "test/system": {
+      "name": "@upkeep/system-test",
+      "version": "0.0.0",
+      "dependencies": {
+        "@anomaly/tear": "0.4.0",
+        "@effect/platform-bun": "4.2.1",
+        "@effect/sql-sqlite-bun": "4.2.1",
+        "@upkeep/api": "workspace:*",
+        "@upkeep/server": "workspace:*",
+        "@upkeep/worker": "workspace:*",
+        "effect": "4.2.1",
+      },
+      "devDependencies": {
+        "@effect/tsgo": "0.78.0",
+        "@oxlint/plugins": "1.98.0",
+        "@timmo001/oxlint-rules": "0.7.1",
+        "@types/bun": "1.4.5",
         "oxlint": "1.98.0",
         "oxlint-tsgolint": "7.0.2009",
         "typescript": "7.0.2",
@@ -1267,8 +1323,6 @@
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
-    "@types/chrome": ["@types/chrome@0.3.10", "", { "dependencies": { "@types/har-format": "*" } }, "sha512-hDbSZEGS5M89m2NiUliZNYjaLE9f2cKuJnjlk3gVMwtvTNvPA3xm3K8t0Pa6V5X9xsrvqJz3A5lGqUdaccoslw=="],
-
     "@types/culori": ["@types/culori@4.0.1", "", {}, "sha512-43M51r/22CjhbOXyGT361GZ9vncSVQ39u62x5eJdBQFviI8zWp2X5jzqg7k4M6PVgDQAClpy2bUe2dtwEgEDVQ=="],
 
     "@types/debug": ["@types/debug@4.1.13", "", { "dependencies": { "@types/ms": "*" } }, "sha512-KSVgmQmzMwPlmtljOomayoR89W4FynCAi3E8PPs7vmDVPe84hT+vGPKkJfThkmXs0x0jAaa9U8uW8bbfyS2fWw=="],
@@ -1276,8 +1330,6 @@
     "@types/estree": ["@types/estree@1.0.11", "", {}, "sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg=="],
 
     "@types/estree-jsx": ["@types/estree-jsx@1.0.5", "", { "dependencies": { "@types/estree": "*" } }, "sha512-52CcUVNFyfb1A2ALocQw/Dd1BQFNmSdkuC3BkZ6iqhdMfQz7JWOFRuJFloOzjk+6WijU56m9oKXFAXc7o3Towg=="],
-
-    "@types/har-format": ["@types/har-format@1.2.16", "", {}, "sha512-fluxdy7ryD3MV6h8pTfTYpy/xQzCFC7m89nOH9y94cNqJ1mDIDPut7MnRHI3F6qRmh/cT2fUjG1MLdCNb4hE9A=="],
 
     "@types/hast": ["@types/hast@3.0.5", "", { "dependencies": { "@types/unist": "*" } }, "sha512-rp/ezSWaD1m44dPKICGhiskI13nVr7qTloFwDa/IYkhhf5nzwP+zIQcIJh3WIFSBOy/H1PzB40jPjMDksN4F+g=="],
 
@@ -1367,13 +1419,17 @@
 
     "@upkeep/events": ["@upkeep/events@workspace:packages/events"],
 
-    "@upkeep/extension": ["@upkeep/extension@workspace:packages/extension"],
+    "@upkeep/migrate": ["@upkeep/migrate@workspace:packages/migrate"],
 
     "@upkeep/opencode": ["@upkeep/opencode@workspace:packages/opencode"],
+
+    "@upkeep/opencode-client": ["@upkeep/opencode-client@workspace:packages/opencode-client"],
 
     "@upkeep/report-page": ["@upkeep/report-page@workspace:packages/report-page"],
 
     "@upkeep/server": ["@upkeep/server@workspace:packages/server"],
+
+    "@upkeep/system-test": ["@upkeep/system-test@workspace:test/system"],
 
     "@upkeep/worker": ["@upkeep/worker@workspace:packages/worker"],
 
@@ -2787,6 +2843,8 @@
 
     "@opencode/ai/effect": ["effect@4.1.0", "", {}, "sha512-lGx2MJJyrXA8RZb2UpQ/0Nkb5Utaimby7oD92+18noBxLPE85IFOvptdzau8dvcxAOwfwHo9iqapbKeFzqQM/Q=="],
 
+    "@opencode/client/effect": ["effect@4.1.0", "", {}, "sha512-lGx2MJJyrXA8RZb2UpQ/0Nkb5Utaimby7oD92+18noBxLPE85IFOvptdzau8dvcxAOwfwHo9iqapbKeFzqQM/Q=="],
+
     "@opencode/plugin/effect": ["effect@4.1.0", "", {}, "sha512-lGx2MJJyrXA8RZb2UpQ/0Nkb5Utaimby7oD92+18noBxLPE85IFOvptdzau8dvcxAOwfwHo9iqapbKeFzqQM/Q=="],
 
     "@opencode/protocol/effect": ["effect@4.1.0", "", {}, "sha512-lGx2MJJyrXA8RZb2UpQ/0Nkb5Utaimby7oD92+18noBxLPE85IFOvptdzau8dvcxAOwfwHo9iqapbKeFzqQM/Q=="],
@@ -2830,8 +2888,6 @@
     "@timmo001/groundwork-pages/playwright-core": ["playwright-core@1.66.0", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-VjAtmvoI0E5oNYeas7l4sVNybr2Q0fW67YLQGdXQgYvG4YV2DivtSDRaKnVuJuRYhqE6lBs/Mbq7B0FELupSjA=="],
 
     "@tufjs/models/minimatch": ["minimatch@10.2.5", "", { "dependencies": { "brace-expansion": "^5.0.5" } }, "sha512-MULkVLfKGYDFYejP07QOurDLLQpcjk7Fw+7jXS2R2czRQzR56yHRveU5NDJEOviH+hETZKSkIk5c+T23GjFUMg=="],
-
-    "@upkeep/opencode/@effect/tsgo": ["@effect/tsgo@0.64.1", "", { "optionalDependencies": { "@effect/tsgo-darwin-arm64": "0.64.1", "@effect/tsgo-darwin-x64": "0.64.1", "@effect/tsgo-linux-arm": "0.64.1", "@effect/tsgo-linux-arm64": "0.64.1", "@effect/tsgo-linux-x64": "0.64.1", "@effect/tsgo-win32-arm64": "0.64.1", "@effect/tsgo-win32-x64": "0.64.1" }, "bin": { "effect-tsgo": "dist/effect-tsgo.cjs" } }, "sha512-MtBw+qO1IJdZklc80rBXIMgAZBmNTH1NeEHgJu5LiCFocDR0X56cFYUyKItYY7+D9ROzNIS3bD/sL1Tku6mMpQ=="],
 
     "@upkeep/opencode/effect": ["effect@4.1.0", "", {}, "sha512-lGx2MJJyrXA8RZb2UpQ/0Nkb5Utaimby7oD92+18noBxLPE85IFOvptdzau8dvcxAOwfwHo9iqapbKeFzqQM/Q=="],
 
@@ -3058,20 +3114,6 @@
     "@opencode/util/@effect/platform-node/@effect/platform-node-shared": ["@effect/platform-node-shared@4.2.1", "", { "dependencies": { "@types/ws": "^8.18.2", "ws": "^8.23.1" }, "peerDependencies": { "effect": "^4.2.1" } }, "sha512-c2dtjIuXQZ9O5NfizsFnV5ecIDGx/AekcS8dMXT1WVAf+hreBypVyYnpWYjkKqCxaJUqBfFkByJWsm8yruzsMQ=="],
 
     "@opencode/util/@effect/platform-node/undici": ["undici@8.14.1", "", {}, "sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ=="],
-
-    "@upkeep/opencode/@effect/tsgo/@effect/tsgo-darwin-arm64": ["@effect/tsgo-darwin-arm64@0.64.1", "", { "os": "darwin", "cpu": "arm64" }, "sha512-/T4E1JzKiCaXL1dNyNDB2K+7Wot35Pt+FttrrQ5XV5W2p6A62FhCzpZvPaNZ/NQvT/Ldw6wNMtprivpE0mKTdQ=="],
-
-    "@upkeep/opencode/@effect/tsgo/@effect/tsgo-darwin-x64": ["@effect/tsgo-darwin-x64@0.64.1", "", { "os": "darwin", "cpu": "x64" }, "sha512-K6GwVVbudxEG3vuf3x4ooAsL667T/uf5XQXNkKzlxNDqHv6i/h8eRIArRk0flV1Z1H97YQmHTryoeffjKAgbAQ=="],
-
-    "@upkeep/opencode/@effect/tsgo/@effect/tsgo-linux-arm": ["@effect/tsgo-linux-arm@0.64.1", "", { "os": "linux", "cpu": "arm" }, "sha512-DKpAPkIEm1avo0II4wdpkzQXyHYRDYoVbTBs/2KROnKtT20ZVJHLJUAlfEbHZjFi5nhg1s8UgeUNPsR1kamNJA=="],
-
-    "@upkeep/opencode/@effect/tsgo/@effect/tsgo-linux-arm64": ["@effect/tsgo-linux-arm64@0.64.1", "", { "os": "linux", "cpu": "arm64" }, "sha512-sVmjJzl1aqliVkHkBhgZgQMrxI2eaD2IFYXaz4FWVgOOENqE92xBEJrpnwhsKVEwxMZCDoEG6yEHZQJ2m4vGmw=="],
-
-    "@upkeep/opencode/@effect/tsgo/@effect/tsgo-linux-x64": ["@effect/tsgo-linux-x64@0.64.1", "", { "os": "linux", "cpu": "x64" }, "sha512-mHSsYFFgEsOiGo2E/G0T0kKmphb88oJZnJMx8IaO0/wVIdEAUKIMN30o13cC9gXJpeCrNox6ZilrzFOA+VllFg=="],
-
-    "@upkeep/opencode/@effect/tsgo/@effect/tsgo-win32-arm64": ["@effect/tsgo-win32-arm64@0.64.1", "", { "os": "win32", "cpu": "arm64" }, "sha512-Av6WBMiQIu1jyKgU8Cy8fLOnKBvJAk94Hb2vpFzgwRNItFgC9cFUhvUGa+QVZRx60xwx0cWBs4HpEDXpFuqNyA=="],
-
-    "@upkeep/opencode/@effect/tsgo/@effect/tsgo-win32-x64": ["@effect/tsgo-win32-x64@0.64.1", "", { "os": "win32", "cpu": "x64" }, "sha512-fDozqyqyT15T/RcGswIqr8yVOMDhAAnsDZ8o0UP2OAaXzIf5lO6SvUbS+A5A0KE0ddCCBYWPF/8Rw1N9y7sVNQ=="],
 
     "@vercel/nft/glob/path-scurry": ["path-scurry@3.0.3", "", { "dependencies": { "lru-cache": "^11.0.0", "minipass": "^7.1.2" } }, "sha512-Ie3c3F+7WJOUCr0r8V8uEunY5Sj4PGFDoBZvFw7JmHJs/+H5GZK+GsIM8tHMcZy7c27Zj+U1NOcVzqlC7tBJpg=="],
 

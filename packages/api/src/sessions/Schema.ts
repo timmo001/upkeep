@@ -1,0 +1,250 @@
+/**
+ * The sessions' shapes: every agent session with its role, owner chain, why
+ * it's running and the model profile it runs on. A session's owner comes
+ * from its parent session, its work, or the run that started it (the run's
+ * automation's coordinator). One with none of those is General's, flagged
+ * as unowned, never guessed.
+ */
+import { Schema } from "effect";
+import {
+  CoordinatorId,
+  Instant,
+  Json,
+  MachineId,
+  RunId,
+  SessionId,
+  WorkId,
+} from "../ids.ts";
+
+/** The roles the models table fills; the profiles map gives each a model. */
+export const Role = Schema.Literals([
+  "coordinator",
+  "researcher",
+  "investigator",
+  "builder",
+  "reviewer",
+  "quick",
+]);
+
+export type Role = typeof Role.Type;
+
+/**
+ * A model profile, written `<provider>/<id>#<variant>`, such as
+ * `github-copilot/claude-opus-5.5#high`. The variant is optional.
+ */
+export const Profile = Schema.String.check(
+  Schema.isPattern(/^[^/#\s]+\/[^#\s]+(#[^#\s]+)?$/),
+).pipe(Schema.brand("Profile"));
+
+export type Profile = typeof Profile.Type;
+
+export const Runner = Schema.Literals(["headless", "herdr"]);
+
+export type Runner = typeof Runner.Type;
+
+export const Owner = Schema.Struct({
+  coordinator: CoordinatorId,
+  work: Schema.optionalKey(WorkId),
+  parent: Schema.optionalKey(SessionId),
+  run: Schema.optionalKey(RunId),
+  /** Set when nothing owned it and it went to General. Shown in Decisions. */
+  flagged: Schema.optionalKey(Schema.Literal("unowned")),
+});
+
+export interface Owner extends Schema.Schema.Type<typeof Owner> {}
+
+export const SessionState = Schema.Literals([
+  "starting",
+  "running",
+  "waiting",
+  "idle",
+  "compacting",
+  "ended",
+]);
+
+export type SessionState = typeof SessionState.Type;
+
+export const Session = Schema.Struct({
+  id: SessionId,
+  title: Schema.String,
+  role: Role,
+  owner: Owner,
+  /** Why it was started, in a line. */
+  why: Schema.String,
+  /** Why it's still there, when it's waiting or idle. */
+  until: Schema.optionalKey(Schema.String),
+  profile: Profile,
+  machine: MachineId,
+  runner: Runner,
+  directory: Schema.String,
+  state: SessionState,
+  startedAt: Instant,
+  endedAt: Schema.optionalKey(Instant),
+  /** The session this one replaced, after a fresh-session handover. */
+  replaces: Schema.optionalKey(SessionId),
+});
+
+export interface Session extends Schema.Schema.Type<typeof Session> {}
+
+/** What `start` takes. `coordinator` is only for a coordinator's own session. */
+export const StartSpec = Schema.Struct({
+  title: Schema.NonEmptyString,
+  role: Role,
+  why: Schema.NonEmptyString,
+  prompt: Schema.String,
+  parent: Schema.optionalKey(SessionId),
+  work: Schema.optionalKey(WorkId),
+  run: Schema.optionalKey(RunId),
+  coordinator: Schema.optionalKey(CoordinatorId),
+  machine: Schema.optionalKey(MachineId),
+  runner: Schema.optionalKey(Runner),
+  directory: Schema.optionalKey(Schema.String),
+});
+
+export interface StartSpec extends Schema.Schema.Type<typeof StartSpec> {}
+
+export const SessionRef = Schema.Struct({ session: SessionId });
+
+export interface SessionRef extends Schema.Schema.Type<typeof SessionRef> {}
+
+export const SessionFilter = Schema.Struct({
+  coordinator: Schema.optionalKey(CoordinatorId),
+  work: Schema.optionalKey(WorkId),
+  machine: Schema.optionalKey(MachineId),
+  states: Schema.optionalKey(Schema.Array(SessionState)),
+  flagged: Schema.optionalKey(Schema.Boolean),
+  run: Schema.optionalKey(RunId),
+});
+
+export interface SessionFilter extends Schema.Schema.Type<
+  typeof SessionFilter
+> {}
+
+/** Links a session OpenCode started outside Upkeep into the owner chain. */
+export const Link = Schema.Struct({
+  session: SessionId,
+  parent: Schema.optionalKey(SessionId),
+  work: Schema.optionalKey(WorkId),
+  coordinator: Schema.optionalKey(CoordinatorId),
+  role: Schema.optionalKey(Role),
+  why: Schema.optionalKey(Schema.String),
+  /** Where the session runs, as the linking plugin sees it. */
+  machine: MachineId,
+  runner: Runner,
+  directory: Schema.String,
+  title: Schema.optionalKey(Schema.String),
+});
+
+export interface Link extends Schema.Schema.Type<typeof Link> {}
+
+/**
+ * Wakes a session with a message. An FYI never wakes; this is for real asks.
+ * `worker`: one of the coordinator's worker sessions went idle, is waiting on
+ * him, or ended. `permission`: he allowed a permission always or for a scope,
+ * so the coordinator makes the wider config change.
+ */
+export const Wake = Schema.Struct({
+  session: SessionId,
+  reason: Schema.Literals([
+    "reply",
+    "handover",
+    "ask",
+    "permission",
+    "check",
+    "review-findings",
+    "wiki-change",
+    "worker",
+  ]),
+  message: Schema.String,
+});
+
+export interface Wake extends Schema.Schema.Type<typeof Wake> {}
+
+/** One message in a session's transcript, as OpenCode keeps it. */
+export const TranscriptMessage = Schema.Struct({
+  id: Schema.NonEmptyString,
+  role: Schema.Literals(["user", "assistant", "system"]),
+  text: Schema.String,
+  /** Tool calls and other parts, as OpenCode gives them. */
+  parts: Schema.optionalKey(Json),
+  at: Instant,
+});
+
+export interface TranscriptMessage extends Schema.Schema.Type<
+  typeof TranscriptMessage
+> {}
+
+/** Reads a transcript recent first: messages before `before`, at most `limit`. */
+export const ReadTranscript = Schema.Struct({
+  session: SessionId,
+  before: Schema.optionalKey(Schema.NonEmptyString),
+  limit: Schema.Int,
+});
+
+export interface ReadTranscript extends Schema.Schema.Type<
+  typeof ReadTranscript
+> {}
+
+export const Transcript = Schema.Struct({
+  session: SessionId,
+  messages: Schema.Array(TranscriptMessage),
+  next: Schema.optionalKey(Schema.NonEmptyString),
+});
+
+export interface Transcript extends Schema.Schema.Type<typeof Transcript> {}
+
+/** A message he sends a session from the dashboard or CLI. */
+export const Say = Schema.Struct({
+  /** Repeating a key sends nothing new. */
+  key: Schema.NonEmptyString,
+  session: SessionId,
+  text: Schema.NonEmptyString,
+});
+
+export interface Say extends Schema.Schema.Type<typeof Say> {}
+
+/** A change the worker saw on a running session. */
+export const Observed = Schema.Struct({
+  session: SessionId,
+  state: SessionState,
+  until: Schema.optionalKey(Schema.String),
+  title: Schema.optionalKey(Schema.String),
+});
+
+export interface Observed extends Schema.Schema.Type<typeof Observed> {}
+
+export const Fresh = Schema.Struct({
+  session: SessionId,
+  handover: Schema.NonEmptyString,
+});
+
+export interface Fresh extends Schema.Schema.Type<typeof Fresh> {}
+
+export class SessionNotFound extends Schema.TaggedError<SessionNotFound>()(
+  "SessionNotFound",
+  { session: SessionId },
+) {}
+
+/** A link call that couldn't place the session. It fails loudly; nothing is guessed. */
+export class LinkFailed extends Schema.TaggedError<LinkFailed>()("LinkFailed", {
+  session: Schema.optionalKey(SessionId),
+  reason: Schema.Literals([
+    "parent-unknown",
+    "work-unknown",
+    "coordinator-unknown",
+    "run-unknown",
+    "conflict",
+  ]),
+  message: Schema.String,
+}) {}
+
+/** No connected machine can run the session. */
+export class NoRunner extends Schema.TaggedError<NoRunner>()("NoRunner", {
+  runner: Schema.optionalKey(Runner),
+  machine: Schema.optionalKey(MachineId),
+}) {}
+
+export class SessionEnded extends Schema.TaggedError<SessionEnded>()(
+  "SessionEnded",
+  { session: SessionId },
+) {}

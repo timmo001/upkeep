@@ -1,18 +1,21 @@
 # Upkeep
 
 Keeps my repositories and their consumers up to date, and shows what needs
-doing: a worker that runs jobs, and a web dashboard built on groundwork. The
-first build was tracked in timmo001/upkeep#1, now closed, with its working
-document attached; read it for why things are the way they are. Open
-decisions are the issues labelled Needs Decision, and work that depends on one
-waits for it.
+doing: a server that holds the work, coordinators and automations, workers
+that run them, and a web dashboard built on groundwork. It's being rebuilt on
+the `rebuild` branch, to the plan in `spec/plan.md` and the decisions in
+`spec/decisions.md`; `spec/contracts.md` has the services and protocol, and
+`spec/<part>.md` each part's brief. The first build was tracked in
+timmo001/upkeep#1, now closed. Open decisions are the issues labelled Needs
+Decision, and work that depends on one waits for it.
 
 ## Stack
 
 - Runtime, package manager and compiler: Bun.
-- TypeScript with Effect v4. Read the installed `effect` source before writing
-  Effect code, and prefer the Effect platform services from
-  `@effect/platform-bun` over hand-written Node or Bun wrappers.
+- TypeScript with Effect v4 (4.2.1 in every package but the OpenCode plugin,
+  which stays on the version `@opencode/plugin` pins). Read the installed
+  `effect` source before writing Effect code, and prefer the Effect platform
+  services from `@effect/platform-bun` over hand-written Node or Bun wrappers.
 - Task runner: mise.
 
 ## Repository
@@ -23,15 +26,74 @@ waits for it.
   `package.json` files, and pin dependencies to exact versions (`bun add -E`).
 - Run project tasks through mise. Use `mise run format` and `mise run check`
   for validation.
-- Each part is a private Bun workspace package under `packages/<name>/`; the
-  `upkeep-packages` skill has their layout and lint setup.
+- Each part is a private Bun workspace package under `packages/<name>/`, plus
+  the system harness in `test/system/`; the `upkeep-packages` skill has their
+  layout and lint setup.
 - Use lowercase filenames for config and scripts, with kebab-case for
   multiword names. Effect modules are named after their service, such as
-  `src/jobs/Runner.ts`.
+  `src/work/Service.ts`.
 - Open each hand-written source file with a short header comment saying what
   it is and, where it isn't obvious, why it's there: a `/** */` block before
   the imports in TypeScript, the file's own comment syntax elsewhere. Skip
   generated files, data files and one-line configs.
+
+## The words
+
+- Work is a tree: a **Project** has **Goals**, and a goal has work, each a
+  **Task**, **Bug**, **Feature** or **Research**. Work has only the
+  **stages** it needs, from research, spec, build and review, and a state:
+  backlog, todo, in progress, review or done.
+- Every piece of work and every session belongs to a **coordinator**: one of
+  the seven, or General when nothing else matches. Nothing guesses an owner.
+- An **automation** is a definition: when it fires and the steps it runs. A
+  **run** is one firing of it. A **step** is a script check, then an agent
+  only for what the check found.
+- **Held** is everything waiting on him, shown as **Decisions**.
+
+## Services
+
+The server is a set of services, each with its contract in
+`packages/api/src/<domain>/` and its implementation in
+`packages/server/src/<domain>/`. Each service owns its own tables, declared in
+its `schema.ts`, and nothing else reads or writes them: another service
+calls it.
+
+| Service | Owns |
+| --- | --- |
+| Infra (`store`, `settings`, `tokens`, `pairing`, `backups`) | SQL, the baseline, settings, the model profiles map, tokens, pairing, backups |
+| Coordinators | The seven records, remits, routing, messages between them, handover |
+| Work | Projects, goals, work, stages, links, branch claims |
+| Sessions | Every agent session, its role, owner chain, wakes and compaction |
+| Machines | Connected workers, capabilities, placement, the server side of the channel |
+| Automations | Definitions from the wiki files, validation, Try it |
+| Runs | The queue, the one gate, the one scheduler, leases, parks, Upkeep events |
+| Held | Everything waiting on him; first answer stands; Send to Inbox |
+| Log | The one log: notable rows, roll-ups, coordinator talk, check results |
+| Live | Who's running, on what, why, and why still there |
+| Checks | Test, lint and suite runs, and how fresh they are |
+| Wiki | Index, briefs by remit, proposals, landing, notices, verify stamps |
+| Inbox | The one Plannotator client: doors, reply routing, questions from Held |
+| GitHub | Webhook ingress, App tokens, the Attention cache per remit |
+| Notifier | Phone and desktop pushes from one decider |
+
+Decisions that don't need I/O (routing, definition parsing, held order, the
+notification decider, output parsing, the gate and the schedule) are pure
+modules, not services, and are property-tested. The worker runs steps
+(`worker/src/steps/<id>/`, one per id in `api/src/steps.ts`), agents and
+checkouts; the CLI, plugin and dashboard call the server over RPC through
+each service's `layerRemote`.
+
+## Building a part
+
+- A builder touches only the paths its part owns, as `spec/<part>.md` lists.
+  Contracts in `packages/api/`, the baseline order, package manifests and the
+  shared harnesses belong to the integrator.
+- When the spec or contract doesn't fit, flag it in the part's report and
+  carry on with what doesn't depend on it. Don't change a contract to make a
+  part build.
+- Test the service's real `layerSql` over `:memory:`, never a hand-written
+  fake, and read time, ids and randomness through Effect's `Clock` and
+  `Random`, so Tear can replay it.
 
 ## Replace, don't add beside
 
@@ -41,17 +103,22 @@ is how it gathers debt, so:
 - Upkeep changes; it doesn't add. A request for something new starts with a
   short question and answer with the person on where it goes in what already
   exists: which view, service, automation or store it changes. Nothing becomes
-  a new page, job, store or command until they've answered.
-
-- Before building, find what already does part of it (a page, element, atom,
-  endpoint, command or job) and change or fold that in, rather than adding a
-  second one beside it.
-- A change that supersedes something removes it in the same change: its page,
-  route, element, atom, endpoint, command, docs and tests. Never keep the old
-  one under a new path, behind a link or "for now".
-- The dashboard is one app around the chat with the general agent: Upkeep's
-  status, tasks, workers and Inbox threads sit in that one page. A new view
-  goes into it, not onto a page of its own, unless its issue asks for one.
+  a new page, service, automation, store or command until they've answered.
+- Before building, find what already does part of it (an area, element,
+  service, operation, command, step or automation) and change or fold that
+  in, rather than adding a second one beside it.
+- A change that supersedes something removes it in the same change: its area,
+  element, operation, command, step, docs and tests. Never keep the old one
+  under a new path, behind a link or "for now".
+- The dashboard is one page around the chat with a coordinator: the
+  coordinators, their work, what's running, Decisions and the Log sit in that
+  one page, and sheets open over it. A new view is an area in the shell's
+  registry (`dashboard/src/shell/registry.ts`), not a page or route of its
+  own, unless its issue asks for one. Nothing unmounts the chat.
+- Shared dashboard state goes in a Lit context (`@lit/context`), never a
+  module-level variable. Memoise derived values, subscribe to the smallest
+  stream that answers the question, and apply streams incrementally: an
+  update changes one row; nothing refetches or redraws the whole list.
 - Leave nothing unused behind: no dead routes, redirects for old paths, unused
   exports or compatibility code, unless the `protocol` rule below needs it.
 - When an issue's words and what was built differ, follow the issue, or ask
@@ -66,37 +133,44 @@ is how it gathers debt, so:
   hk pre-push hook runs the shared Markdown, YAML, Actions and shell lints;
   run them by hand with `hk check --all`. Oxlint runs per package through
   `mise run lint`.
-- Tear models (`*.tear.ts`) and browser system tests (`*.system.ts`) drive the
-  store's run lifecycle, heals and coordinator tasks, the worker's watcher and
-  notification deduplication, and the dashboard's action tracker and Chromium UI
-  (`@anomaly/tear-browser` with Tear's in-band stand-in API/SSE service)
-  through seeded, overlapping actions. They run with `mise run test:tear`, not
-  in CI (slower and needs Chromium for the browser host). Stateless invariants
-  live as Tear property tests (`@anomaly/tear/pbt/bun`) inside `mise run test`.
-  Any change to what the dashboard, server or worker does adds or updates a
-  Tear model or property test.
-- The dashboard's browser tests are one suite per area, `Chat`, `Rail`,
-  `TaskDrawer`, `Links`, `Header`, `Sessions`, `ChatSettings` and `Reports`
-  (`packages/dashboard/src/<Area>.system.ts`), sharing
-  `src/system-harness.ts`. Put a new check in its area's suite, or in the
-  harness's `checkEverywhere` when it must hold in every area, and run only
-  that suite: `mise run test:tear:dashboard <Area>`.
+- Tests by layer, all on Tear:
+  - Property tests (`@anomaly/tear/pbt/bun`) for every pure module and
+    stateless invariant, inside `mise run test`, in CI.
+  - One Tear model (`<Service>.tear.ts`) per stateful service, driving its
+    real layer through seeded, overlapping actions.
+  - System suites (`test/system/<area>.system.ts`) over the real server and
+    two workers, with stand-ins speaking the real protocols for OpenCode,
+    GitHub (API and events), the Inbox door and `gh`, sharing
+    `test/system/harness.ts`. Run one with `mise run test:tear:system <area>`.
+  - Browser suites by area against the real built server over a seeded store,
+    one per area: `Chat`, `Sessions`, `Now`, `Work`, `Decisions`,
+    `Automations`, `Log`, `GitHub`, `Settings` and `Header`
+    (`packages/dashboard/src/<Area>.system.ts`), sharing
+    `src/system-harness.ts`. Put a new check in its area's suite, or in the
+    harness's `checkEverywhere` when it must hold in every area, and run only
+    that suite: `mise run test:tear:dashboard <Area>`.
+- Models and suites run with `mise run test:tear`, not in CI (slower, and the
+  browser suites need Chromium). Any change to what the dashboard, server or
+  worker does adds or updates a property test, model or suite. No Playwright
+  tests outside Tear's browser host.
 
 ## Rollout
 
 Changes made here are pushed as they land, with no go-ahead needed and no
-Plannotator review. Once `mise run check` passes for a change:
+Plannotator review. Until the switch, rebuild work goes to the `rebuild`
+branch, never `main`; `main` takes only emergency fixes, each with a row in
+`spec/ported-fixes.md`. Once `mise run check` passes for a change:
 
 1. Commit the session's own changes through `dot git commit`, leaving other
    sessions' work alone, and push.
-2. When the change touches what the server or dashboard serves, check the
-   server picked it up, forcing its update when it hasn't, as the
+2. When the change touches what the server or dashboard serves on `main`,
+   check the server picked it up, forcing its update when it hasn't, as the
    `upkeep-release` skill says. A push to main is what updates it, not a
-   release.
-3. When the change raises `protocol` in `packages/api/src/Api.ts`, release
-   in the same rollout, as the `upkeep-release` skill says. The server refuses
-   older workers, and those installed from releases through mise can only
-   catch up through a new one.
+   release. Pushes to `rebuild` update nothing live.
+3. When the change raises `protocol` in `packages/api/src/protocol.ts` on
+   `main`, release in the same rollout, as the `upkeep-release` skill says.
+   The server refuses older workers, and those installed from releases
+   through mise can only catch up through a new one.
 4. When the change has an issue, tick it off there, with a link to the commit.
 5. Report what landed and anything flagged.
 

@@ -5,7 +5,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
   },
   "scripts": {
     "test": "bun test --pass-with-no-tests",
@@ -23,7 +24,8 @@
     "@upkeep/dashboard": "workspace:*",
     "@upkeep/report-page": "workspace:*",
     "effect": "4.2.1",
-    "web-push": "4.0.0"
+    "web-push": "4.0.0",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@anomaly/tear": "0.4.0",

@@ -1,0 +1,128 @@
+/**
+ * The Inbox's shapes: the one Plannotator client. A door is one machine's
+ * Inbox; threads are linked to work, not mirrored. Replies route both ways:
+ * to the session that asked, and to Held when they answer a question that
+ * came from Decisions, where the first answer stands.
+ */
+import { Schema } from "effect";
+import {
+  CoordinatorId,
+  HeldId,
+  InboxMessageId,
+  InboxThreadId,
+  Instant,
+  MachineId,
+  SessionId,
+  WorkId,
+} from "../ids.ts";
+
+/** One machine's Plannotator Inbox. */
+export const Door = Schema.Struct({
+  machine: MachineId,
+  /** The one Upkeep sends through; the others are read for replies. */
+  primary: Schema.Boolean,
+  reachable: Schema.Boolean,
+});
+
+export interface Door extends Schema.Schema.Type<typeof Door> {}
+
+export const DoorRef = Schema.Struct({ machine: MachineId });
+
+export interface DoorRef extends Schema.Schema.Type<typeof DoorRef> {}
+
+/** No worker on that machine has a door. */
+export class DoorNotFound extends Schema.TaggedError<DoorNotFound>()(
+  "DoorNotFound",
+  { machine: MachineId },
+) {}
+
+export const Thread = Schema.Struct({
+  id: InboxThreadId,
+  subject: Schema.String,
+  coordinator: Schema.optionalKey(CoordinatorId),
+  work: Schema.optionalKey(WorkId),
+  session: Schema.optionalKey(SessionId),
+  door: MachineId,
+});
+
+export interface Thread extends Schema.Schema.Type<typeof Thread> {}
+
+const sendFields = {
+  replyTo: Schema.optionalKey(InboxMessageId),
+  body: Schema.NonEmptyString,
+  coordinator: Schema.optionalKey(CoordinatorId),
+  work: Schema.optionalKey(WorkId),
+  session: Schema.optionalKey(SessionId),
+  /** The held item this message asks, so its answer reaches Held. */
+  held: Schema.optionalKey(HeldId),
+};
+
+/** A new thread with a subject, or a reply into a thread: always one of them. */
+export const Send = Schema.Union([
+  Schema.Struct({ subject: Schema.NonEmptyString, ...sendFields }),
+  Schema.Struct({ thread: InboxThreadId, ...sendFields }),
+]);
+
+export type Send = typeof Send.Type;
+
+export const Sent = Schema.Struct({
+  thread: InboxThreadId,
+  message: InboxMessageId,
+});
+
+export interface Sent extends Schema.Schema.Type<typeof Sent> {}
+
+/** A reply he wrote, as a worker's door watcher reads it. */
+export const IncomingReply = Schema.Struct({
+  door: MachineId,
+  thread: InboxThreadId,
+  message: InboxMessageId,
+  inReplyTo: Schema.optionalKey(InboxMessageId),
+  text: Schema.String,
+  /** Answers to question cards: question key to choice or text. */
+  answers: Schema.Record(Schema.String, Schema.String),
+  at: Instant,
+});
+
+export interface IncomingReply extends Schema.Schema.Type<
+  typeof IncomingReply
+> {}
+
+/** Where a reply went. A reply is delivered once, never twice. */
+export const Routed = Schema.TaggedUnion({
+  Session: { session: SessionId },
+  Held: { held: HeldId },
+  Coordinator: { coordinator: CoordinatorId },
+  Duplicate: { message: InboxMessageId },
+});
+
+export type Routed = typeof Routed.Type;
+
+export const SendHeld = Schema.Struct({ held: HeldId });
+
+export interface SendHeld extends Schema.Schema.Type<typeof SendHeld> {}
+
+export const Withdraw = Schema.Struct({
+  thread: InboxThreadId,
+  message: InboxMessageId,
+  reason: Schema.String,
+});
+
+export interface Withdraw extends Schema.Schema.Type<typeof Withdraw> {}
+
+export const ThreadFilter = Schema.Struct({
+  coordinator: Schema.optionalKey(CoordinatorId),
+  work: Schema.optionalKey(WorkId),
+});
+
+export interface ThreadFilter extends Schema.Schema.Type<typeof ThreadFilter> {}
+
+export class InboxUnreachable extends Schema.TaggedError<InboxUnreachable>()(
+  "InboxUnreachable",
+  { door: Schema.optionalKey(MachineId), message: Schema.String },
+) {}
+
+export class ThreadNotFound extends Schema.TaggedError<ThreadNotFound>()(
+  "ThreadNotFound",
+  { thread: InboxThreadId },
+) {}

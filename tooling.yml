@@ -6,17 +6,14 @@ tools:
   - repo: backnotprop/plannotator
     reviewed: v0.29.46
     review: >-
-      The worker resumes heal sessions you answer in the Plannotator Inbox
-      (packages/worker/src/InboxReplies.ts), reading each session's threads
-      with `plannotator inbox call --session <id> read_thread` and its
-      `threads[].unread`, `last_person_message_id` and `include_resolved`.
-      Check that still works. Since v0.29.34 an OpenCode shell running
+      The rebuild's Inbox service (packages/server/src/inbox/) and the
+      workers' door watchers read the Plannotator Inbox; check they still
+      work against this release. Since v0.29.34 an OpenCode shell running
       `plannotator inbox` carries `PLANNOTATOR_SESSION_TAG`, and a
       `--session` that differs from it is refused, so check the worker and
-      server still run those calls without one. Check that the ask-inbox
-      prompt in packages/worker/src/jobs/launch.ts and the `inbox` and
-      `stopped` rules in packages/worker/src/jobs/fix.ts still match how the
-      Inbox tool behaves. Since v0.29.33 a Skip on a question without a
+      server still run those calls without one. Check that the agent
+      prompts' Inbox rules (packages/worker/src/agents/run/) still match how
+      the Inbox tool behaves. Since v0.29.33 a Skip on a question without a
       `Stopped:` line sends no reply, so those prompts ask for one; check a
       Stopped skip still comes back as a reply. Since v0.29.8 a saved answer
       has a Resume button
