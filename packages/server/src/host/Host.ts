@@ -13,6 +13,7 @@
  * 404, old routes included.
  */
 import { Authenticated } from "@upkeep/api/auth";
+import { Rpcs as ChecksRpcs } from "@upkeep/api/checks/Rpc";
 import { Rpcs as CoordinatorsRpcs } from "@upkeep/api/coordinators/Rpc";
 import { Rpcs as HeldRpcs } from "@upkeep/api/held/Rpc";
 import { Rpcs as InfraRpcs } from "@upkeep/api/infra/Rpc";
@@ -25,6 +26,7 @@ import { HttpRouter, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import * as BackupsHandlers from "../backups/Handlers.ts";
 import * as BackupsHttp from "../backups/Http.ts";
+import * as ChecksHandlers from "../checks/Handlers.ts";
 import * as CoordinatorsHandlers from "../coordinators/Handlers.ts";
 import * as HeldHandlers from "../held/Handlers.ts";
 import * as LogHandlers from "../log/Handlers.ts";
@@ -49,6 +51,7 @@ const rpc = RpcServer.layerHttp({
     CoordinatorsRpcs,
     WorkRpcs,
     HeldRpcs,
+    ChecksRpcs,
   ).middleware(Authenticated),
   path: rpcPath,
   protocol: "http",
@@ -63,6 +66,7 @@ const rpc = RpcServer.layerHttp({
       CoordinatorsHandlers.layer,
       WorkHandlers.layer,
       HeldHandlers.layer,
+      ChecksHandlers.layer,
       Authenticate.layer,
       RpcSerialization.layerNdjson,
     ),
