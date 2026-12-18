@@ -430,7 +430,7 @@ Revert the merge on `main` and push (a downgrade alone would be reinstalled by `
 
 ## Files
 
-```
+```text
 timmo001/upkeep (branch rebuild)
 ├── AGENTS.md                                   rewritten (0.8)
 ├── spec/                                       new, Phase 0 (contracts, 29 parts, run-volume, coordinators, ported-fixes, wiki-sort)
