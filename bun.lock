@@ -152,24 +152,6 @@
         "typescript": "7.0.2",
       },
     },
-    "packages/extension": {
-      "name": "@upkeep/extension",
-      "version": "0.0.0",
-      "dependencies": {
-        "@upkeep/api": "workspace:*",
-        "effect": "4.2.1",
-      },
-      "devDependencies": {
-        "@effect/tsgo": "0.78.0",
-        "@oxlint/plugins": "1.98.0",
-        "@timmo001/oxlint-rules": "0.7.1",
-        "@types/bun": "1.4.5",
-        "@types/chrome": "0.3.10",
-        "oxlint": "1.98.0",
-        "oxlint-tsgolint": "7.0.2009",
-        "typescript": "7.0.2",
-      },
-    },
     "packages/opencode": {
       "name": "@upkeep/opencode",
       "version": "0.0.0",
@@ -1267,8 +1249,6 @@
 
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
-    "@types/chrome": ["@types/chrome@0.3.10", "", { "dependencies": { "@types/har-format": "*" } }, "sha512-hDbSZEGS5M89m2NiUliZNYjaLE9f2cKuJnjlk3gVMwtvTNvPA3xm3K8t0Pa6V5X9xsrvqJz3A5lGqUdaccoslw=="],
-
     "@types/culori": ["@types/culori@4.0.1", "", {}, "sha512-43M51r/22CjhbOXyGT361GZ9vncSVQ39u62x5eJdBQFviI8zWp2X5jzqg7k4M6PVgDQAClpy2bUe2dtwEgEDVQ=="],
 
     "@types/debug": ["@types/debug@4.1.13", "", { "dependencies": { "@types/ms": "*" } }, "sha512-KSVgmQmzMwPlmtljOomayoR89W4FynCAi3E8PPs7vmDVPe84hT+vGPKkJfThkmXs0x0jAaa9U8uW8bbfyS2fWw=="],
@@ -1276,8 +1256,6 @@
     "@types/estree": ["@types/estree@1.0.11", "", {}, "sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg=="],
 
     "@types/estree-jsx": ["@types/estree-jsx@1.0.5", "", { "dependencies": { "@types/estree": "*" } }, "sha512-52CcUVNFyfb1A2ALocQw/Dd1BQFNmSdkuC3BkZ6iqhdMfQz7JWOFRuJFloOzjk+6WijU56m9oKXFAXc7o3Towg=="],
-
-    "@types/har-format": ["@types/har-format@1.2.16", "", {}, "sha512-fluxdy7ryD3MV6h8pTfTYpy/xQzCFC7m89nOH9y94cNqJ1mDIDPut7MnRHI3F6qRmh/cT2fUjG1MLdCNb4hE9A=="],
 
     "@types/hast": ["@types/hast@3.0.5", "", { "dependencies": { "@types/unist": "*" } }, "sha512-rp/ezSWaD1m44dPKICGhiskI13nVr7qTloFwDa/IYkhhf5nzwP+zIQcIJh3WIFSBOy/H1PzB40jPjMDksN4F+g=="],
 
@@ -1366,8 +1344,6 @@
     "@upkeep/dashboard": ["@upkeep/dashboard@workspace:packages/dashboard"],
 
     "@upkeep/events": ["@upkeep/events@workspace:packages/events"],
-
-    "@upkeep/extension": ["@upkeep/extension@workspace:packages/extension"],
 
     "@upkeep/opencode": ["@upkeep/opencode@workspace:packages/opencode"],
 
