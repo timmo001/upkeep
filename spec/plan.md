@@ -287,11 +287,11 @@ Proves: every automation definition validates and runs dry in Try it, with each 
 
 ### Wave 5 · Home
 
-| Part                                                                                                                                      | Owns                                                | Size |
-| ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ---- |
-| C1 Chat, composer, the left column (coordinators, their work, workers under them)                                                         | `dashboard/src/{chat,sessions}/`                    | L    |
-| C2 Right column: Now (live view, summary and detail), coordinator panel, Automations sheet, Log, GitHub panel                             | `dashboard/src/{rail,live,automations,log,github}/` | L    |
-| C3 Work panel, Decisions (with Send to Inbox, permissions' three choices, the personal/work filter), Settings, Search, the `Header` suite | `dashboard/src/{work,decisions,settings,search}/`   | L    |
+| Part                                                                                                                                                      | Owns                                                | Size |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ---- |
+| C1 Chat, composer, the left column (coordinators, their work, workers under them)                                                                         | `dashboard/src/{chat,sessions}/`                    | L    |
+| C2 Right column: Now (live view, summary and detail), coordinator panel, Automations sheet, Log, GitHub panel                                             | `dashboard/src/{rail,live,automations,log,github}/` | L    |
+| C3 Work panel, Decisions (with Send to Inbox, permissions' three allow choices plus Deny, the personal/work filter), Settings, Search, the `Header` suite | `dashboard/src/{work,decisions,settings,search}/`   | L    |
 
 The shell (`dashboard/src/shell/`), its contexts and the browser harness are the integrator's. Each part owns its areas' browser suites: C1 `Chat` and `Sessions`; C2 `Now`, `Automations`, `Log` and `GitHub` (the coordinator panel's checks sit in `Now`); C3 `Work`, `Decisions`, `Settings` and `Header`.
 
