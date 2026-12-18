@@ -13,6 +13,7 @@
  * 404, old routes included.
  */
 import { Authenticated } from "@upkeep/api/auth";
+import { Rpcs as AutomationsRpcs } from "@upkeep/api/automations/Rpc";
 import { Rpcs as ChecksRpcs } from "@upkeep/api/checks/Rpc";
 import { Rpcs as CoordinatorsRpcs } from "@upkeep/api/coordinators/Rpc";
 import { Rpcs as HeldRpcs } from "@upkeep/api/held/Rpc";
@@ -24,6 +25,7 @@ import { fileResponse } from "@timmo001/groundwork-pwa/server";
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
+import * as AutomationsHandlers from "../automations/Handlers.ts";
 import * as BackupsHandlers from "../backups/Handlers.ts";
 import * as BackupsHttp from "../backups/Http.ts";
 import * as ChecksHandlers from "../checks/Handlers.ts";
@@ -52,6 +54,7 @@ const rpc = RpcServer.layerHttp({
     WorkRpcs,
     HeldRpcs,
     ChecksRpcs,
+    AutomationsRpcs,
   ).middleware(Authenticated),
   path: rpcPath,
   protocol: "http",
@@ -67,6 +70,7 @@ const rpc = RpcServer.layerHttp({
       WorkHandlers.layer,
       HeldHandlers.layer,
       ChecksHandlers.layer,
+      AutomationsHandlers.layer,
       Authenticate.layer,
       RpcSerialization.layerNdjson,
     ),

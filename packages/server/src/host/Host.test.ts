@@ -8,6 +8,8 @@
  */
 import { expect, test } from "bun:test";
 import { BunFileSystem, BunHttpServer } from "@effect/platform-bun";
+import * as Automations from "@upkeep/api/automations/Rpc";
+import { Service as AutomationsService } from "@upkeep/api/automations/Service";
 import * as Checks from "@upkeep/api/checks/Rpc";
 import { Ran, StartCheck } from "@upkeep/api/checks/Schema";
 import { Service as ChecksService } from "@upkeep/api/checks/Service";
@@ -70,6 +72,7 @@ const server = (stateDir: string) =>
 /** Every landed service's `layerRemote`, calling the server at `server` with `token`. */
 const remote = (server: string, token: string | undefined) =>
   Layer.mergeAll(
+    Automations.layerRemote,
     Checks.layerRemote,
     Coordinators.layerRemote,
     Held.layerRemote,
@@ -369,6 +372,24 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(ChecksService, (checks) => checks.start(start)),
           scoped.worker,
         ),
+        automationsReload: yield* outcome(
+          Effect.flatMap(AutomationsService, (automations) =>
+            automations.reload(),
+          ),
+          scoped.worker,
+        ),
+        automationsReloadAsPlugin: yield* outcome(
+          Effect.flatMap(AutomationsService, (automations) =>
+            automations.reload(),
+          ),
+          scoped.plugin,
+        ),
+        automationsList: yield* outcome(
+          Effect.flatMap(AutomationsService, (automations) =>
+            automations.list({}),
+          ),
+          scoped.worker,
+        ),
       };
     }),
   );
@@ -383,5 +404,8 @@ test("each service's handlers refuse the scopes that may not call them", async (
       "Unauthorized: This token is for another machine than other",
     checksStart: "Unauthorized: A dashboard token can't do this",
     checksStartAsWorker: "ok",
+    automationsReload: "Unauthorized: A worker token can't do this",
+    automationsReloadAsPlugin: "ok",
+    automationsList: "ok",
   });
 });
