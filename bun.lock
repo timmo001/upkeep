@@ -102,7 +102,7 @@
         "@fontsource-variable/mona-sans": "5.3.1",
         "@lit/context": "1.1.6",
         "@pierre/diffs": "https://github.com/backnotprop/plannotator/raw/73dc0adf973622866fde1fbc45e480481d7eaf0c/vendor/pierre-diffs/pierre-diffs-1.7.2-sem.12.tgz",
-        "@tanstack/lit-virtual": "3.16.2",
+        "@tanstack/lit-virtual": "3.16.3",
         "@timmo001/groundwork-mobile": "0.84.0",
         "@timmo001/groundwork-pwa": "0.84.0",
         "@timmo001/groundwork-tokens": "0.84.0",
@@ -1253,7 +1253,7 @@
 
     "@takumi-rs/wasm": ["@takumi-rs/wasm@2.17.1", "", { "dependencies": { "@takumi-rs/helpers": "2.17.1" }, "peerDependencies": { "csstype": "*" }, "optionalPeers": ["csstype"] }, "sha512-f9gWUUO4afRBhvSRJVpRaqu4WthGYODtareygjgJJjzp6SCJnHLhFXx7AjuHh+kMjNfQyzCjCqpMeGXzIMJLjg=="],
 
-    "@tanstack/lit-virtual": ["@tanstack/lit-virtual@3.16.2", "", { "dependencies": { "@tanstack/virtual-core": "3.22.0" }, "peerDependencies": { "lit": "^3.1.0" } }, "sha512-Za81tQLX2fo0SXNJcnNY8R9pgej7zUdsr/aWvS9KYpuWWlghzT778QyEVtHJ1WAmjhVQsJ8ZIWiqHK82Vp6UnA=="],
+    "@tanstack/lit-virtual": ["@tanstack/lit-virtual@3.16.3", "", { "dependencies": { "@tanstack/virtual-core": "3.22.1" }, "peerDependencies": { "lit": "^3.1.0" } }, "sha512-cW8nkDB8D28hcAP5eXe6XH1TdSym/2jV56gxYxj19hg+yr5pwrKJ3mkE+DCG2B0PTeT9vyl1o65jWLxdulImxA=="],
 
     "@tanstack/store": ["@tanstack/store@0.11.3", "", {}, "sha512-/Mt3h2Qe67HmRMc5SJ+8jM2Fp7O4fBbwOlS0ujUvx34KgAvkvdLSHrJatv0PJG5fbvlDsACTawMMY4ptCpVI8w=="],
 
@@ -3025,7 +3025,7 @@
 
     "@tailwindcss/oxide-wasm32-wasi/tslib": ["tslib@2.9.1", "", { "bundled": true }, "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA=="],
 
-    "@tanstack/lit-virtual/@tanstack/virtual-core": ["@tanstack/virtual-core@3.22.0", "", {}, "sha512-3Uej9W/UNzSpO931leTY82LeYfUNkRoZwwh57/ceAqvmq72Hk/LknLOapQEmEskKVX6+nTXMZSJwMtSVH32qSg=="],
+    "@tanstack/lit-virtual/@tanstack/virtual-core": ["@tanstack/virtual-core@3.22.1", "", {}, "sha512-2J0eSn/KcSCY9uhKQ9FjCKX3itD2U3rHDbI1cJt6c+0VmQI8Al1urfRsUsRlSS7KuFB4iKNdxg870nazEGUW8A=="],
 
     "@timmo001/groundwork-pages/mermaid": ["mermaid@12.4.1", "", { "dependencies": { "@braintree/sanitize-url": "^7.1.2", "@iconify/utils": "^3.0.2", "@mermaid-js/parser": "^2.0.1", "@types/d3": "^7.4.3", "@upsetjs/venn.js": "^2.0.0", "chevrotain": "~13.2.0", "cytoscape": "^3.34.0", "cytoscape-cose-bilkent": "^4.1.0", "cytoscape-fcose": "^2.2.0", "d3": "^7.9.0", "d3-sankey": "^0.12.3", "dagre-d3-es": "7.0.14", "dayjs": "^1.11.21", "dompurify": "^3.4.17", "elkjs": "^0.12.0", "es-toolkit": "^1.45.1", "katex": "^0.18.0", "khroma": "^2.1.0", "marked": "^16.3.0", "roughjs": "^4.6.6", "stylis": "^4.3.6", "ts-dedent": "^2.2.0" } }, "sha512-8uCLCSeow+N6CrNzAB54lbNFipC1DOPXZeOTeSlfvJaNUohg0A9eebmJNxs4Ik/OyEDqmF2thvyCzkwkmNnTtg=="],
 
