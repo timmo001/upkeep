@@ -1,0 +1,44 @@
+/**
+ * The Inbox service: the one Plannotator client. It sends what he triggered,
+ * urgent things and Decisions he chose to send, routes his replies both ways
+ * (no reply lost or delivered twice), and withdraws a question once it's
+ * answered elsewhere. The server implements it in `server/src/inbox/`;
+ * workers watch their machine's door and hand replies to `ingest`.
+ */
+import { Context, type Effect } from "effect";
+import type { HeldNotFound } from "../held/Schema.ts";
+import type {
+  Door,
+  IncomingReply,
+  InboxUnreachable,
+  Routed,
+  Send,
+  SendHeld,
+  Sent,
+  Thread,
+  ThreadFilter,
+  ThreadNotFound,
+  Withdraw,
+} from "./Schema.ts";
+
+export interface Interface {
+  readonly doors: () => Effect.Effect<ReadonlyArray<Door>>;
+  readonly send: (
+    input: Send,
+  ) => Effect.Effect<Sent, InboxUnreachable | ThreadNotFound>;
+  /** Send to Inbox: Held's payload, sent as is, and the item marked sent. */
+  readonly sendHeld: (
+    input: SendHeld,
+  ) => Effect.Effect<Sent, HeldNotFound | InboxUnreachable>;
+  readonly withdraw: (
+    input: Withdraw,
+  ) => Effect.Effect<void, InboxUnreachable | ThreadNotFound>;
+  readonly ingest: (input: IncomingReply) => Effect.Effect<Routed>;
+  readonly threads: (
+    input: ThreadFilter,
+  ) => Effect.Effect<ReadonlyArray<Thread>>;
+}
+
+export class Service extends Context.Service<Service, Interface>()(
+  "@upkeep/api/inbox/Service",
+) {}

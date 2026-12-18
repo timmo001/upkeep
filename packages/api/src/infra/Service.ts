@@ -1,0 +1,55 @@
+/**
+ * The Infra service: settings, the model profiles map, access tokens,
+ * pairing and backups. The SQL layer and the baseline migration are also
+ * Infra's, but server-only, in `server/src/store/`. The server implements
+ * the rest in `server/src/{settings,tokens,pairing,backups}/`.
+ */
+import { Context, type Effect } from "effect";
+import type {
+  AccessToken,
+  Backup,
+  BackupFailed,
+  BackupNotFound,
+  BackupRef,
+  Caller,
+  CompletePairing,
+  IssuedToken,
+  NewToken,
+  Pairing,
+  PairingExpired,
+  Profiles,
+  RestoreCheck,
+  RestoreRefused,
+  Settings,
+  StartPairing,
+  TokenNotFound,
+  TokenRef,
+  Unauthorized,
+  Verify,
+} from "./Schema.ts";
+
+export interface Interface {
+  readonly settings: () => Effect.Effect<Settings>;
+  readonly setSettings: (input: Settings) => Effect.Effect<Settings>;
+  readonly profiles: () => Effect.Effect<Profiles>;
+  readonly setProfiles: (input: Profiles) => Effect.Effect<Profiles>;
+  readonly tokens: () => Effect.Effect<ReadonlyArray<AccessToken>>;
+  readonly issueToken: (input: NewToken) => Effect.Effect<IssuedToken>;
+  readonly revokeToken: (input: TokenRef) => Effect.Effect<void, TokenNotFound>;
+  /** Used by the RPC middleware and the HTTP host on every request. */
+  readonly verify: (input: Verify) => Effect.Effect<Caller, Unauthorized>;
+  readonly startPairing: (input: StartPairing) => Effect.Effect<Pairing>;
+  readonly completePairing: (
+    input: CompletePairing,
+  ) => Effect.Effect<IssuedToken, PairingExpired>;
+  readonly backups: () => Effect.Effect<ReadonlyArray<Backup>>;
+  /** A consistent copy with its hash and integrity check. */
+  readonly backup: () => Effect.Effect<Backup, BackupFailed>;
+  readonly checkRestore: (
+    input: BackupRef,
+  ) => Effect.Effect<RestoreCheck, BackupNotFound | RestoreRefused>;
+}
+
+export class Service extends Context.Service<Service, Interface>()(
+  "@upkeep/api/infra/Service",
+) {}

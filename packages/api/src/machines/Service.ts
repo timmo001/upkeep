@@ -1,0 +1,37 @@
+/**
+ * The Machines service: connected workers, their capabilities and where work
+ * is placed. `hello` is the server side of a worker's handshake, called on
+ * each new connection with the machine its login named. The server
+ * implements it in `server/src/machines/`, beside the channel's server end.
+ */
+import { Context, type Effect } from "effect";
+import type { MachineId } from "../ids.ts";
+import type {
+  Hello,
+  Machine,
+  MachineNotFound,
+  MachineRef,
+  NoMachine,
+  PlaceRequest,
+  ProtocolMismatch,
+  SetPlacement,
+  Welcome,
+} from "./Schema.ts";
+
+export interface Interface {
+  readonly list: () => Effect.Effect<ReadonlyArray<Machine>>;
+  readonly get: (input: MachineRef) => Effect.Effect<Machine, MachineNotFound>;
+  /** Records the connection; refuses a worker on another protocol. */
+  readonly hello: (input: Hello) => Effect.Effect<Welcome, ProtocolMismatch>;
+  readonly setPlacement: (
+    input: SetPlacement,
+  ) => Effect.Effect<Machine, MachineNotFound>;
+  /** Picks a connected machine for a run's step or a session. */
+  readonly place: (input: PlaceRequest) => Effect.Effect<MachineId, NoMachine>;
+  /** Forgets a machine that has gone for good. */
+  readonly forget: (input: MachineRef) => Effect.Effect<void, MachineNotFound>;
+}
+
+export class Service extends Context.Service<Service, Interface>()(
+  "@upkeep/api/machines/Service",
+) {}

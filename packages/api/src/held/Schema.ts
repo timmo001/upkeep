@@ -1,0 +1,186 @@
+/**
+ * The held items' shapes: everything waiting on him, shown in the dashboard
+ * as Decisions. The first answer stands, wherever it came from; a newer item
+ * can supersede an older one; each can be sent to the Inbox, with a message
+ * made without an agent.
+ */
+import { Schema } from "effect";
+import {
+  CoordinatorId,
+  HeldId,
+  InboxMessageId,
+  InboxThreadId,
+  Instant,
+  RepoSlug,
+  RunId,
+  SessionId,
+  WikiPath,
+  WorkId,
+} from "../ids.ts";
+
+export const HeldKind = Schema.Literals([
+  "decision",
+  "permission",
+  "review",
+  "failure",
+  "output",
+  "wiki-change",
+  "unowned-session",
+  "asks-you",
+  "landing",
+]);
+
+export type HeldKind = typeof HeldKind.Type;
+
+export const Choice = Schema.Struct({
+  id: Schema.NonEmptyString,
+  label: Schema.NonEmptyString,
+  detail: Schema.optionalKey(Schema.String),
+});
+
+export interface Choice extends Schema.Schema.Type<typeof Choice> {}
+
+/** A permission's three answers, and the scopes "Allow for" takes. */
+export const PermissionScope = Schema.Literals([
+  "these-repos",
+  "all-repos",
+  "globally",
+]);
+
+export type PermissionScope = typeof PermissionScope.Type;
+
+export const Answer = Schema.Struct({
+  choice: Schema.optionalKey(Schema.NonEmptyString),
+  text: Schema.optionalKey(Schema.String),
+  scope: Schema.optionalKey(PermissionScope),
+  from: Schema.Literals(["dashboard", "inbox", "session", "cli"]),
+  at: Instant,
+});
+
+export interface Answer extends Schema.Schema.Type<typeof Answer> {}
+
+export const HeldState = Schema.Literals([
+  "open",
+  "answered",
+  "superseded",
+  "withdrawn",
+]);
+
+export type HeldState = typeof HeldState.Type;
+
+/** What the item is about, for its links and the GitHub panel. */
+export const About = Schema.Struct({
+  work: Schema.optionalKey(WorkId),
+  run: Schema.optionalKey(RunId),
+  session: Schema.optionalKey(SessionId),
+  repo: Schema.optionalKey(RepoSlug),
+  number: Schema.optionalKey(Schema.Int),
+  wiki: Schema.optionalKey(WikiPath),
+});
+
+export interface About extends Schema.Schema.Type<typeof About> {}
+
+export const Held = Schema.Struct({
+  id: HeldId,
+  kind: HeldKind,
+  coordinator: CoordinatorId,
+  title: Schema.NonEmptyString,
+  /** The data summary: "held because this job's failing, needs your say". */
+  summary: Schema.String,
+  /** Every decision comes with one. */
+  recommendation: Schema.optionalKey(Schema.NonEmptyString),
+  choices: Schema.Array(Choice),
+  about: About,
+  /** Urgent things that break others may reach the Inbox on their own. */
+  urgent: Schema.Boolean,
+  /** Personal or work, for the dashboard's split; default follows work time. */
+  area: Schema.Literals(["personal", "work"]),
+  state: HeldState,
+  answer: Schema.optionalKey(Answer),
+  supersededBy: Schema.optionalKey(HeldId),
+  sent: Schema.optionalKey(
+    Schema.Struct({ thread: InboxThreadId, message: InboxMessageId }),
+  ),
+  createdAt: Instant,
+});
+
+export interface Held extends Schema.Schema.Type<typeof Held> {}
+
+export const NewHeld = Schema.Struct({
+  kind: HeldKind,
+  coordinator: CoordinatorId,
+  title: Schema.NonEmptyString,
+  summary: Schema.String,
+  recommendation: Schema.optionalKey(Schema.NonEmptyString),
+  choices: Schema.Array(Choice),
+  about: About,
+  urgent: Schema.optionalKey(Schema.Boolean),
+  area: Schema.optionalKey(Schema.Literals(["personal", "work"])),
+  /** Older items this one replaces. */
+  supersedes: Schema.optionalKey(Schema.Array(HeldId)),
+});
+
+export interface NewHeld extends Schema.Schema.Type<typeof NewHeld> {}
+
+export const HeldRef = Schema.Struct({ held: HeldId });
+
+export interface HeldRef extends Schema.Schema.Type<typeof HeldRef> {}
+
+export const HeldFilter = Schema.Struct({
+  coordinator: Schema.optionalKey(CoordinatorId),
+  kinds: Schema.optionalKey(Schema.Array(HeldKind)),
+  states: Schema.optionalKey(Schema.Array(HeldState)),
+  area: Schema.optionalKey(Schema.Literals(["personal", "work", "all"])),
+});
+
+export interface HeldFilter extends Schema.Schema.Type<typeof HeldFilter> {}
+
+export const AnswerHeld = Schema.Struct({
+  held: HeldId,
+  choice: Schema.optionalKey(Schema.NonEmptyString),
+  text: Schema.optionalKey(Schema.String),
+  scope: Schema.optionalKey(PermissionScope),
+  from: Answer.fields.from,
+});
+
+export interface AnswerHeld extends Schema.Schema.Type<typeof AnswerHeld> {}
+
+/** The Inbox message for an item, made without an agent. */
+export const InboxPayload = Schema.Struct({
+  held: HeldId,
+  subject: Schema.NonEmptyString,
+  body: Schema.String,
+  thread: Schema.optionalKey(InboxThreadId),
+});
+
+export interface InboxPayload extends Schema.Schema.Type<typeof InboxPayload> {}
+
+export const MarkSent = Schema.Struct({
+  held: HeldId,
+  thread: InboxThreadId,
+  message: InboxMessageId,
+});
+
+export interface MarkSent extends Schema.Schema.Type<typeof MarkSent> {}
+
+export class HeldNotFound extends Schema.TaggedError<HeldNotFound>()(
+  "HeldNotFound",
+  { held: HeldId },
+) {}
+
+/** The first answer stands; a later one gets this, with the answer that stood. */
+export class AlreadyAnswered extends Schema.TaggedError<AlreadyAnswered>()(
+  "AlreadyAnswered",
+  { held: HeldId, answer: Answer },
+) {}
+
+/** An answer to an item that was superseded or withdrawn. */
+export class HeldClosed extends Schema.TaggedError<HeldClosed>()("HeldClosed", {
+  held: HeldId,
+  state: HeldState,
+}) {}
+
+export class InvalidAnswer extends Schema.TaggedError<InvalidAnswer>()(
+  "InvalidAnswer",
+  { held: HeldId, message: Schema.String },
+) {}

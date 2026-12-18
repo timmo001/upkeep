@@ -1,0 +1,174 @@
+/**
+ * The worker channel: one WebSocket each worker dials out to the server, with
+ * Effect RPC both ways over it. The worker calls `ServerRpcs` (the same group
+ * every client calls); the server calls `WorkerRpcs`, below, on the same
+ * socket. A small multiplexer we own prefixes each frame with the side that
+ * made the call (`W` or `S`); Effect's stock socket client and server
+ * protocols run unchanged above it.
+ *
+ * What the link guarantees, from the spike:
+ * - A call in flight when the link drops fails; it is not replayed. Calls
+ *   that change state carry a `key`, so a retry after a drop is safe.
+ * - A call made while disconnected fails at once. Callers that should wait
+ *   retry with a schedule.
+ * - The ping timeout closes the real WebSocket, so a half-open link redials.
+ * - Handlers only see a connection number; a worker's identity comes from
+ *   its login on the upgrade, kept per connection.
+ * - The server keeps one `WorkerRpcs` client per connection, looked up by
+ *   machine.
+ */
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import {
+  InboxMessageId,
+  InboxThreadId,
+  MachineId,
+  RunId,
+  SessionId,
+} from "./ids.ts";
+import { Send as InboxSend, InboxUnreachable } from "./inbox/Schema.ts";
+import { Notification } from "./notifier/Schema.ts";
+import { Session, StartSpec } from "./sessions/Schema.ts";
+
+/** What the worker runs now. */
+export const Described = Schema.Struct({
+  machine: MachineId,
+  version: Schema.String,
+  protocol: Schema.Int,
+  freeLanes: Schema.Int,
+  runs: Schema.Array(RunId),
+  sessions: Schema.Array(SessionId),
+});
+
+export interface Described extends Schema.Schema.Type<typeof Described> {}
+
+/** A session for the worker to start; it answers with OpenCode's session id. */
+export const RunSession = Schema.Struct({
+  /** Repeating a key returns the session already started for it. */
+  key: Schema.NonEmptyString,
+  spec: StartSpec,
+  profile: Schema.NonEmptyString,
+  brief: Schema.optionalKey(Schema.String),
+});
+
+export interface RunSession extends Schema.Schema.Type<typeof RunSession> {}
+
+export const SessionMessage = Schema.Struct({
+  session: SessionId,
+  message: Schema.String,
+});
+
+export interface SessionMessage extends Schema.Schema.Type<
+  typeof SessionMessage
+> {}
+
+export const WorkerSessionRef = Schema.Struct({ session: SessionId });
+
+export interface WorkerSessionRef extends Schema.Schema.Type<
+  typeof WorkerSessionRef
+> {}
+
+export const WorkerRunRef = Schema.Struct({ run: RunId });
+
+export interface WorkerRunRef extends Schema.Schema.Type<typeof WorkerRunRef> {}
+
+export const LogLine = Schema.Struct({
+  run: RunId,
+  line: Schema.String,
+});
+
+export interface LogLine extends Schema.Schema.Type<typeof LogLine> {}
+
+export const KeyedInboxSend = Schema.Struct({
+  key: Schema.NonEmptyString,
+  send: InboxSend,
+});
+
+export interface KeyedInboxSend extends Schema.Schema.Type<
+  typeof KeyedInboxSend
+> {}
+
+export const InboxSent = Schema.Struct({
+  thread: InboxThreadId,
+  message: InboxMessageId,
+});
+
+export interface InboxSent extends Schema.Schema.Type<typeof InboxSent> {}
+
+export const InboxWithdraw = Schema.Struct({
+  thread: InboxThreadId,
+  message: InboxMessageId,
+  reason: Schema.String,
+});
+
+export interface InboxWithdraw extends Schema.Schema.Type<
+  typeof InboxWithdraw
+> {}
+
+export const SelfUpdate = Schema.Struct({ version: Schema.NonEmptyString });
+
+export interface SelfUpdate extends Schema.Schema.Type<typeof SelfUpdate> {}
+
+export class NotRunningHere extends Schema.TaggedError<NotRunningHere>()(
+  "NotRunningHere",
+  {
+    session: Schema.optionalKey(SessionId),
+    run: Schema.optionalKey(RunId),
+  },
+) {}
+
+/** The runner couldn't start the session: OpenCode down, Herdr missing. */
+export class RunnerFailed extends Schema.TaggedError<RunnerFailed>()(
+  "RunnerFailed",
+  { message: Schema.String },
+) {}
+
+export class UpdateFailed extends Schema.TaggedError<UpdateFailed>()(
+  "UpdateFailed",
+  { message: Schema.String },
+) {}
+
+export class WorkerRpcs extends RpcGroup.make(
+  Rpc.make("worker.describe", { success: Described }),
+  /** There may be runs to claim; the worker calls `runs.claim`. */
+  Rpc.make("worker.nudge"),
+  Rpc.make("worker.cancelRun", {
+    payload: WorkerRunRef,
+    error: NotRunningHere,
+  }),
+  /** The run's log as it's written, from the start. */
+  Rpc.make("worker.followRun", {
+    payload: WorkerRunRef,
+    success: LogLine,
+    error: NotRunningHere,
+    stream: true,
+  }),
+  Rpc.make("worker.startSession", {
+    payload: RunSession,
+    success: Session,
+    error: RunnerFailed,
+  }),
+  Rpc.make("worker.message", {
+    payload: SessionMessage,
+    error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  Rpc.make("worker.compact", {
+    payload: WorkerSessionRef,
+    error: Schema.Union([NotRunningHere, RunnerFailed]),
+  }),
+  Rpc.make("worker.stopSession", {
+    payload: WorkerSessionRef,
+    error: NotRunningHere,
+  }),
+  Rpc.make("worker.notify", { payload: Notification }),
+  Rpc.make("worker.inboxSend", {
+    payload: KeyedInboxSend,
+    success: InboxSent,
+    error: InboxUnreachable,
+  }),
+  Rpc.make("worker.inboxWithdraw", {
+    payload: InboxWithdraw,
+    error: InboxUnreachable,
+  }),
+  Rpc.make("worker.selfUpdate", { payload: SelfUpdate, error: UpdateFailed }),
+) {}

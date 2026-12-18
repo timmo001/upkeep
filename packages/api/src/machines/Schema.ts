@@ -1,0 +1,98 @@
+/**
+ * The machines' shapes: each connected worker, what it can run, and where a
+ * run or session is placed. A worker says hello with its protocol and
+ * capabilities when its WebSocket opens; the server refuses one on another
+ * protocol.
+ */
+import { Schema } from "effect";
+import { Instant, MachineId } from "../ids.ts";
+import { Runner } from "../sessions/Schema.ts";
+
+export const Capabilities = Schema.Struct({
+  os: Schema.Literals(["linux", "darwin"]),
+  arch: Schema.Literals(["x64", "arm64"]),
+  runners: Schema.Array(Runner),
+  /** Command-line tools it has, such as `gh`, `hc` or `plannotator`. */
+  tools: Schema.Array(Schema.NonEmptyString),
+  /** Steps it can run; empty means every step. */
+  steps: Schema.Array(Schema.NonEmptyString),
+});
+
+export interface Capabilities extends Schema.Schema.Type<typeof Capabilities> {}
+
+/** How much a machine takes on, set from the dashboard. */
+export const Placement = Schema.Struct({
+  lanes: Schema.Int,
+  takesRuns: Schema.Boolean,
+  takesSessions: Schema.Boolean,
+  /** The one machine for Herdr sessions, unless a spec names another. */
+  herdrHome: Schema.Boolean,
+});
+
+export interface Placement extends Schema.Schema.Type<typeof Placement> {}
+
+export const Machine = Schema.Struct({
+  id: MachineId,
+  version: Schema.String,
+  protocol: Schema.Int,
+  capabilities: Capabilities,
+  placement: Placement,
+  connected: Schema.Boolean,
+  lastSeen: Instant,
+});
+
+export interface Machine extends Schema.Schema.Type<typeof Machine> {}
+
+/** The worker's first call on a new connection. Its identity comes from the login on the upgrade, not from this. */
+export const Hello = Schema.Struct({
+  protocol: Schema.Int,
+  version: Schema.String,
+  capabilities: Capabilities,
+});
+
+export interface Hello extends Schema.Schema.Type<typeof Hello> {}
+
+export const Welcome = Schema.Struct({
+  machine: MachineId,
+  serverVersion: Schema.String,
+  placement: Placement,
+});
+
+export interface Welcome extends Schema.Schema.Type<typeof Welcome> {}
+
+export const MachineRef = Schema.Struct({ machine: MachineId });
+
+export interface MachineRef extends Schema.Schema.Type<typeof MachineRef> {}
+
+export const SetPlacement = Schema.Struct({
+  machine: MachineId,
+  placement: Placement,
+});
+
+export interface SetPlacement extends Schema.Schema.Type<typeof SetPlacement> {}
+
+/** What has to be placed: a step of a run, or a session. */
+export const PlaceRequest = Schema.Struct({
+  kind: Schema.Literals(["run", "session"]),
+  step: Schema.optionalKey(Schema.NonEmptyString),
+  runner: Schema.optionalKey(Runner),
+  tools: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+  machine: Schema.optionalKey(MachineId),
+});
+
+export interface PlaceRequest extends Schema.Schema.Type<typeof PlaceRequest> {}
+
+export class MachineNotFound extends Schema.TaggedError<MachineNotFound>()(
+  "MachineNotFound",
+  { machine: MachineId },
+) {}
+
+/** A worker on another protocol. It updates itself and connects again. */
+export class ProtocolMismatch extends Schema.TaggedError<ProtocolMismatch>()(
+  "ProtocolMismatch",
+  { server: Schema.Int, worker: Schema.Int },
+) {}
+
+export class NoMachine extends Schema.TaggedError<NoMachine>()("NoMachine", {
+  request: PlaceRequest,
+}) {}

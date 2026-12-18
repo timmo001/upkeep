@@ -1,0 +1,46 @@
+/**
+ * The Held service: one queue of everything waiting on him, shown as
+ * Decisions. The first answer stands, from the dashboard, the Inbox, a
+ * session or the CLI; the item's owner is told. The server implements it in
+ * `server/src/held/`.
+ */
+import { Context, type Effect, type Stream } from "effect";
+import type {
+  AlreadyAnswered,
+  AnswerHeld,
+  Held,
+  HeldClosed,
+  HeldFilter,
+  HeldNotFound,
+  HeldRef,
+  InboxPayload,
+  InvalidAnswer,
+  MarkSent,
+  NewHeld,
+} from "./Schema.ts";
+
+export interface Interface {
+  /** Holds an item, superseding the ones it names. */
+  readonly hold: (input: NewHeld) => Effect.Effect<Held>;
+  readonly get: (input: HeldRef) => Effect.Effect<Held, HeldNotFound>;
+  /** In the pure held order: urgent, then oldest asks, then the rest. */
+  readonly list: (input: HeldFilter) => Effect.Effect<ReadonlyArray<Held>>;
+  readonly answer: (
+    input: AnswerHeld,
+  ) => Effect.Effect<
+    Held,
+    HeldNotFound | AlreadyAnswered | HeldClosed | InvalidAnswer
+  >;
+  readonly withdraw: (input: HeldRef) => Effect.Effect<Held, HeldNotFound>;
+  /** The Send to Inbox message, made without an agent. */
+  readonly inboxPayload: (
+    input: HeldRef,
+  ) => Effect.Effect<InboxPayload, HeldNotFound>;
+  readonly markSent: (input: MarkSent) => Effect.Effect<Held, HeldNotFound>;
+  /** Every change, for the dashboard's Decisions and the Inbox's withdraws. */
+  readonly changes: () => Stream.Stream<Held>;
+}
+
+export class Service extends Context.Service<Service, Interface>()(
+  "@upkeep/api/held/Service",
+) {}

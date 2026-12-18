@@ -1,0 +1,50 @@
+/**
+ * The Log service's RPC group, and `layerRemote`, the service answered by
+ * the server over whichever RPC protocol the caller provides.
+ */
+import { Effect, Layer, Schema } from "effect";
+import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
+import { call, stream } from "../remote.ts";
+import {
+  Day,
+  DayFeed,
+  Entry,
+  NewEntry,
+  Page,
+  Pruned,
+  RawLog,
+  RawLogGone,
+  RawRef,
+  Read,
+  Rollup,
+} from "./Schema.ts";
+import { Service } from "./Service.ts";
+
+export class Rpcs extends RpcGroup.make(
+  Rpc.make("log.append", { payload: NewEntry, success: Entry }),
+  Rpc.make("log.read", { payload: Read, success: Page }),
+  Rpc.make("log.day", { payload: Day, success: DayFeed }),
+  Rpc.make("log.rollUp", { payload: Day, success: Schema.Array(Rollup) }),
+  Rpc.make("log.keepRaw", { payload: RawLog }),
+  Rpc.make("log.raw", { payload: RawRef, success: RawLog, error: RawLogGone }),
+  Rpc.make("log.prune", { success: Pruned }),
+  Rpc.make("log.tail", { payload: Read, success: Entry, stream: true }),
+) {}
+
+export const layerRemote = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const client = yield* RpcClient.make(Rpcs);
+
+    return Service.of({
+      append: (input) => call(client["log.append"](input)),
+      read: (input) => call(client["log.read"](input)),
+      day: (input) => call(client["log.day"](input)),
+      rollUp: (input) => call(client["log.rollUp"](input)),
+      keepRaw: (input) => call(client["log.keepRaw"](input)),
+      raw: (input) => call(client["log.raw"](input)),
+      prune: () => call(client["log.prune"]()),
+      tail: (input) => stream(client["log.tail"](input)),
+    });
+  }),
+);

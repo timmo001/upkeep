@@ -1,0 +1,178 @@
+/**
+ * The wiki's shapes: the index, pages, briefs by remit, proposals, landing,
+ * change notices and verify stamps. A change rewrites an entry to the
+ * current fact; history is git's. Fixes land, decisions wait for him.
+ */
+import { Schema } from "effect";
+import {
+  CoordinatorId,
+  HeldId,
+  Instant,
+  MessageId,
+  SessionId,
+  WikiPath,
+} from "../ids.ts";
+
+export const PageKind = Schema.Literals([
+  "repo",
+  "source",
+  "coordinator",
+  "automation",
+  "interests",
+  "machine",
+  "note",
+]);
+
+export type PageKind = typeof PageKind.Type;
+
+export const IndexEntry = Schema.Struct({
+  path: WikiPath,
+  title: Schema.NonEmptyString,
+  kind: PageKind,
+  summary: Schema.String,
+  /** The coordinators whose remit the page falls in. */
+  coordinators: Schema.Array(CoordinatorId),
+  verifiedAt: Schema.optionalKey(Instant),
+  updatedAt: Instant,
+});
+
+export interface IndexEntry extends Schema.Schema.Type<typeof IndexEntry> {}
+
+export const Decision = Schema.Struct({
+  heading: Schema.NonEmptyString,
+  text: Schema.String,
+  /** His decision, not an agent's. */
+  his: Schema.Boolean,
+});
+
+export interface Decision extends Schema.Schema.Type<typeof Decision> {}
+
+export const Page = Schema.Struct({
+  entry: IndexEntry,
+  markdown: Schema.String,
+  decisions: Schema.Array(Decision),
+});
+
+export interface Page extends Schema.Schema.Type<typeof Page> {}
+
+/** The pages a coordinator's brief carries: decisions and fresh facts only. */
+export const BriefPages = Schema.Struct({
+  coordinator: CoordinatorId,
+  pages: Schema.Array(
+    Schema.Struct({
+      path: WikiPath,
+      title: Schema.String,
+      decisions: Schema.Array(Decision),
+      facts: Schema.String,
+    }),
+  ),
+});
+
+export interface BriefPages extends Schema.Schema.Type<typeof BriefPages> {}
+
+export const ProposalKind = Schema.Literals(["fix", "decision", "new-page"]);
+
+export type ProposalKind = typeof ProposalKind.Type;
+
+export const Proposal = Schema.Struct({
+  id: Schema.NonEmptyString,
+  path: WikiPath,
+  kind: ProposalKind,
+  /** The entry as it should read now, replacing what's there. */
+  text: Schema.String,
+  heading: Schema.optionalKey(Schema.String),
+  why: Schema.String,
+  by: Schema.Struct({
+    coordinator: CoordinatorId,
+    session: Schema.optionalKey(SessionId),
+    handover: Schema.optionalKey(MessageId),
+  }),
+  state: Schema.Literals(["queued", "held", "landed", "rejected"]),
+  held: Schema.optionalKey(HeldId),
+  at: Instant,
+});
+
+export interface Proposal extends Schema.Schema.Type<typeof Proposal> {}
+
+export const NewProposal = Schema.Struct({
+  path: WikiPath,
+  kind: ProposalKind,
+  text: Schema.String,
+  heading: Schema.optionalKey(Schema.String),
+  why: Schema.String,
+  by: Proposal.fields.by,
+  urgent: Schema.optionalKey(Schema.Boolean),
+});
+
+export interface NewProposal extends Schema.Schema.Type<typeof NewProposal> {}
+
+/** Told to each coordinator relying on an entry that changed. */
+export const Notice = Schema.Struct({
+  path: WikiPath,
+  heading: Schema.optionalKey(Schema.String),
+  summary: Schema.String,
+  coordinators: Schema.Array(CoordinatorId),
+  at: Instant,
+});
+
+export interface Notice extends Schema.Schema.Type<typeof Notice> {}
+
+export const PathRef = Schema.Struct({ path: WikiPath });
+
+export interface PathRef extends Schema.Schema.Type<typeof PathRef> {}
+
+export const Search = Schema.Struct({
+  query: Schema.NonEmptyString,
+  coordinator: Schema.optionalKey(CoordinatorId),
+  limit: Schema.Int,
+});
+
+export interface Search extends Schema.Schema.Type<typeof Search> {}
+
+export const ProposalRef = Schema.Struct({ proposal: Schema.NonEmptyString });
+
+export interface ProposalRef extends Schema.Schema.Type<typeof ProposalRef> {}
+
+export const Rely = Schema.Struct({
+  coordinator: CoordinatorId,
+  path: WikiPath,
+});
+
+export interface Rely extends Schema.Schema.Type<typeof Rely> {}
+
+export const Stamp = Schema.Struct({
+  path: WikiPath,
+  by: CoordinatorId,
+});
+
+export interface Stamp extends Schema.Schema.Type<typeof Stamp> {}
+
+export const Landed = Schema.Struct({
+  proposals: Schema.Array(Proposal),
+  notices: Schema.Array(Notice),
+  commit: Schema.optionalKey(Schema.String),
+});
+
+export interface Landed extends Schema.Schema.Type<typeof Landed> {}
+
+export class PageNotFound extends Schema.TaggedError<PageNotFound>()(
+  "PageNotFound",
+  { path: WikiPath },
+) {}
+
+export class ProposalNotFound extends Schema.TaggedError<ProposalNotFound>()(
+  "ProposalNotFound",
+  { proposal: Schema.NonEmptyString },
+) {}
+
+/** The landing guard: a decision change needs his approval first. */
+export class NotApproved extends Schema.TaggedError<NotApproved>()(
+  "NotApproved",
+  { proposal: Schema.NonEmptyString, held: Schema.optionalKey(HeldId) },
+) {}
+
+/** Landing failed to write or push; the proposals go back in the queue. */
+export class LandingFailed extends Schema.TaggedError<LandingFailed>()(
+  "LandingFailed",
+  { message: Schema.String },
+) {}

@@ -1,0 +1,29 @@
+/**
+ * The Notifier service: phone and desktop pushes from one decider. Phone
+ * pushes go out as web pushes from the server; desktop ones go to a worker,
+ * which shows them. The server implements it in `server/src/notifier/`.
+ */
+import { Context, type Effect } from "effect";
+import type {
+  Decision,
+  Notification,
+  Subscribed,
+  Subscription,
+  SubscriptionNotFound,
+  SubscriptionRef,
+} from "./Schema.ts";
+
+export interface Interface {
+  readonly notify: (input: Notification) => Effect.Effect<Decision>;
+  readonly subscribe: (input: Subscription) => Effect.Effect<Subscribed>;
+  readonly unsubscribe: (
+    input: SubscriptionRef,
+  ) => Effect.Effect<void, SubscriptionNotFound>;
+  readonly subscriptions: () => Effect.Effect<ReadonlyArray<Subscribed>>;
+  /** The server's VAPID public key, for the dashboard to subscribe with. */
+  readonly publicKey: () => Effect.Effect<string>;
+}
+
+export class Service extends Context.Service<Service, Interface>()(
+  "@upkeep/api/notifier/Service",
+) {}
