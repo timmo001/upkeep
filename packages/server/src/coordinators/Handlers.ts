@@ -1,0 +1,196 @@
+/**
+ * The Coordinators RPC handlers: each tag checks the caller's scope, then
+ * calls the service. Reading is open to every scope; sending, replying and
+ * the like to the dashboard, CLI and plugin; and changing a coordinator's
+ * record to the dashboard and CLI, since agents only propose remit changes,
+ * through Held.
+ */
+import { ServerRpcs } from "@upkeep/api/server";
+import { Service } from "@upkeep/api/coordinators/Service";
+import { Effect, Layer, Stream } from "effect";
+import { requireScope } from "../tokens/scope.ts";
+
+const anyScope = ["dashboard", "cli", "plugin", "worker"] as const;
+const messaging = ["dashboard", "cli", "plugin"] as const;
+const records = ["dashboard", "cli"] as const;
+
+export const layer = Layer.mergeAll(
+  ServerRpcs.toLayerHandler(
+    "coordinators.list",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return () =>
+        requireScope(...anyScope).pipe(
+          Effect.andThen(() => coordinators.list()),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.get",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...anyScope).pipe(
+          Effect.andThen(() => coordinators.get(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.route",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...anyScope).pipe(
+          Effect.andThen(() => coordinators.route(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.messages",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...anyScope).pipe(
+          Effect.andThen(() => coordinators.messages(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.brief",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...anyScope).pipe(
+          Effect.andThen(() => coordinators.brief(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.changes",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return () =>
+        Stream.unwrap(
+          requireScope(...anyScope).pipe(
+            Effect.map(() => coordinators.changes()),
+          ),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.send",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...messaging).pipe(
+          Effect.andThen(() => coordinators.send(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.reply",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...messaging).pipe(
+          Effect.andThen(() => coordinators.reply(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.accept",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...messaging).pipe(
+          Effect.andThen(() => coordinators.accept(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.decline",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...messaging).pipe(
+          Effect.andThen(() => coordinators.decline(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.markRead",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...messaging).pipe(
+          Effect.andThen(() => coordinators.markRead(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.attachSession",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...messaging).pipe(
+          Effect.andThen(() => coordinators.attachSession(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.freshSession",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...messaging).pipe(
+          Effect.andThen(() => coordinators.freshSession(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.create",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...records).pipe(
+          Effect.andThen(() => coordinators.create(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.update",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...records).pipe(
+          Effect.andThen(() => coordinators.update(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
+    "coordinators.retire",
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      return (input) =>
+        requireScope(...records).pipe(
+          Effect.andThen(() => coordinators.retire(input)),
+        );
+    }),
+  ),
+);
