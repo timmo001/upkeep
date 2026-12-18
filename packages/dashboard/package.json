@@ -37,7 +37,7 @@
     "xss": "1.0.17"
   },
   "devDependencies": {
-    "@anomaly/tear": "0.3.1",
+    "@anomaly/tear": "0.4.0",
     "@anomaly/tear-browser": "0.3.1",
     "@effect/tsgo": "0.78.0",
     "@happy-dom/global-registrator": "21.0.4",
