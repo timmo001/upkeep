@@ -1,10 +1,11 @@
 /**
  * The notification decider, a pure module: whether and where a notification
- * goes. Named here for the Notifier part (S12) to implement and
- * property-test.
+ * goes. A duplicate or untargeted one is quiet; an urgent or active one is
+ * sent at any hour; the rest are quiet while he's away, at night and at
+ * weekends.
  */
-import type { DateTime } from "effect";
-import type { Decision, Notification, Target } from "./Schema.ts";
+import { DateTime } from "effect";
+import { Decision, type Notification, type Target } from "./Schema.ts";
 
 export interface DecideInput {
   readonly notification: Notification;
@@ -18,3 +19,36 @@ export interface DecideInput {
 }
 
 export type Decide = (input: DecideInput) => Decision;
+
+const sent = (targets: ReadonlyArray<Target>) =>
+  Decision.cases.Sent.make({ targets });
+
+const quiet = (reason: Extract<Decision, { _tag: "Quiet" }>["reason"]) =>
+  Decision.cases.Quiet.make({ reason });
+
+const isWeekend = (now: DateTime.Zoned) => {
+  const day = DateTime.toParts(now).weekDay;
+
+  return day === 0 || day === 6;
+};
+
+export const decide: Decide = ({
+  notification,
+  now,
+  workTime,
+  away,
+  targets,
+  recentKeys,
+}) => {
+  if (recentKeys.includes(notification.key)) return quiet("duplicate");
+
+  if (targets.length === 0) return quiet("muted");
+
+  if (notification.urgent || notification.active) return sent(targets);
+
+  if (away) return quiet("away");
+
+  if (!workTime) return quiet(isWeekend(now) ? "weekend" : "night");
+
+  return sent(targets);
+};
