@@ -1,0 +1,299 @@
+/**
+ * Machines' operations on the real `layerSql` over an in-memory store, the
+ * real Log and in-memory sockets: a first hello adds the machine with the
+ * default placement and a notable row, the same version again a quiet one;
+ * `list` and `get` report who's connected; setting `herdrHome` clears it on
+ * the others; `place` picks by what the request needs; `forget` closes the
+ * connection and deletes the row; and unknown machines are `MachineNotFound`.
+ */
+import { expect, test } from "bun:test";
+import { Service as Log } from "@upkeep/api/log/Service";
+import { Service as Machines } from "@upkeep/api/machines/Service";
+import { Effect, Option, type Scope, Stream } from "effect";
+import { Channel } from "./Channel.ts";
+import {
+  attach,
+  capabilities,
+  layer,
+  machineId,
+  sayHello,
+  serverHooks,
+  until,
+} from "./testing.ts";
+
+const run = <A, E>(
+  body: Effect.Effect<A, E, Channel | Machines | Log | Scope.Scope>,
+) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const hooks = yield* serverHooks;
+
+        return yield* body.pipe(Effect.provide(layer(hooks)));
+      }),
+    ),
+  );
+
+const placement = {
+  lanes: 2,
+  takesRuns: true,
+  takesSessions: true,
+  herdrHome: false,
+};
+
+test("a hello adds the machine with the default placement, and only a new machine or version is notable", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const log = yield* Log;
+      const worker = yield* attach(machineId("box"));
+
+      const welcome = yield* sayHello(worker);
+      const listed = yield* machines.list();
+
+      yield* worker.drop;
+      yield* until(machines.list(), (all) => all.every((m) => !m.connected));
+
+      const again = yield* attach(machineId("box"));
+
+      yield* sayHello(again);
+
+      const upgraded = yield* attach(machineId("box"));
+
+      yield* sayHello(upgraded, { version: "2.0.0" });
+
+      const rows = yield* log.read({ limit: 10, kinds: ["system"] });
+      const got = yield* machines.get({ machine: machineId("box") });
+
+      return {
+        welcome,
+        listed: listed.map((m) => ({
+          id: String(m.id),
+          connected: m.connected,
+          version: m.version,
+          placement: m.placement,
+        })),
+        got: { version: got.version, connected: got.connected },
+        rows: rows.entries
+          .toReversed()
+          .map(({ text, notable }) => ({ text, notable })),
+      };
+    }),
+  );
+
+  expect(result.welcome).toMatchObject({ machine: "box", placement });
+  expect(result.listed).toEqual([
+    { id: "box", connected: true, version: "1.0.0", placement },
+  ]);
+  expect(result.got).toEqual({ version: "2.0.0", connected: true });
+  expect(result.rows).toEqual([
+    { text: "box connected (version 1.0.0)", notable: true },
+    { text: "box connected (version 1.0.0)", notable: false },
+    { text: "box connected (version 2.0.0)", notable: true },
+  ]);
+});
+
+test("a second hello on the same connection leaves it connected, announcing nothing new", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const channel = yield* Channel;
+      const worker = yield* attach(machineId("box"));
+      const seen: Array<string> = [];
+
+      yield* channel.changes.pipe(
+        Stream.runForEach((change) =>
+          Effect.sync(() => {
+            seen.push(`${change.machine}:${change.connected ? "up" : "down"}`);
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Effect.sleep("20 millis");
+
+      yield* sayHello(worker);
+      yield* sayHello(worker);
+      yield* Effect.sleep("50 millis");
+
+      return {
+        seen,
+        open: worker.link.isOpen(),
+        connected: (yield* channel.connected).map(String),
+      };
+    }),
+  );
+
+  expect(result).toEqual({ seen: ["box:up"], open: true, connected: ["box"] });
+});
+
+test("an unknown machine is MachineNotFound for get, setPlacement and forget", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const missing = machineId("nobody");
+
+      return [
+        yield* Effect.flip(machines.get({ machine: missing })),
+        yield* Effect.flip(
+          machines.setPlacement({ machine: missing, placement }),
+        ),
+        yield* Effect.flip(machines.forget({ machine: missing })),
+      ].map((error) => error._tag);
+    }),
+  );
+
+  expect(result).toEqual([
+    "MachineNotFound",
+    "MachineNotFound",
+    "MachineNotFound",
+  ]);
+});
+
+test("setting herdrHome clears it on the other machines, and writes a notable row", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const log = yield* Log;
+      const a = yield* attach(machineId("alpha"));
+      const b = yield* attach(machineId("beta"));
+
+      yield* sayHello(a);
+      yield* sayHello(b);
+
+      yield* machines.setPlacement({
+        machine: machineId("alpha"),
+        placement: { ...placement, herdrHome: true },
+      });
+      yield* machines.setPlacement({
+        machine: machineId("beta"),
+        placement: { ...placement, lanes: 4, herdrHome: true },
+      });
+
+      const listed = yield* machines.list();
+
+      const rows = yield* log.read({
+        limit: 10,
+        kinds: ["system"],
+        notableOnly: true,
+      });
+
+      return {
+        listed: listed.map((m) => ({
+          id: String(m.id),
+          lanes: m.placement.lanes,
+          home: m.placement.herdrHome,
+        })),
+        placementRows: rows.entries.filter((e) =>
+          e.text.startsWith("Placement"),
+        ).length,
+      };
+    }),
+  );
+
+  expect(result.listed).toEqual([
+    { id: "alpha", lanes: 2, home: false },
+    { id: "beta", lanes: 4, home: true },
+  ]);
+  expect(result.placementRows).toBe(2);
+});
+
+test("place picks a connected machine that can take the request, and NoMachine when none can", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const idle = machineId("idle");
+      const a = yield* attach(machineId("alpha"));
+      const b = yield* attach(machineId("beta"));
+
+      yield* sayHello(a, {
+        capabilities: {
+          ...capabilities,
+          runners: ["headless", "herdr"],
+          tools: ["gh", "hc"],
+        },
+      });
+      yield* sayHello(b, { capabilities: { ...capabilities, tools: ["gh"] } });
+
+      const ask = (request: Parameters<Machines["Service"]["place"]>[0]) =>
+        machines.place(request).pipe(
+          Effect.map(String),
+          Effect.catchTag("NoMachine", (error) => Effect.succeed(error._tag)),
+        );
+
+      const first = yield* ask({ kind: "run" });
+      const needsHc = yield* ask({ kind: "run", tools: ["hc"] });
+      const herdr = yield* ask({ kind: "session", runner: "herdr" });
+      const impossible = yield* ask({ kind: "run", tools: ["missing"] });
+      const named = yield* ask({ kind: "run", machine: machineId("beta") });
+      const unknown = yield* ask({ kind: "run", machine: idle });
+
+      yield* machines.setPlacement({
+        machine: machineId("beta"),
+        placement: { ...placement, lanes: 5, takesRuns: false },
+      });
+      yield* machines.setPlacement({
+        machine: machineId("alpha"),
+        placement: { ...placement, lanes: 1, takesSessions: false },
+      });
+
+      return {
+        first,
+        needsHc,
+        herdr,
+        impossible,
+        named,
+        unknown,
+        runAfter: yield* ask({ kind: "run" }),
+        sessionAfter: yield* ask({ kind: "session" }),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    first: "alpha",
+    needsHc: "alpha",
+    herdr: "alpha",
+    impossible: "NoMachine",
+    named: "beta",
+    unknown: "NoMachine",
+    runAfter: "alpha",
+    sessionAfter: "beta",
+  });
+});
+
+test("forget closes the connection, deletes the row and announces the drop", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const channel = yield* Channel;
+      const worker = yield* attach(machineId("box"));
+
+      yield* sayHello(worker);
+
+      yield* machines.forget({ machine: machineId("box") });
+
+      const gone = yield* until(
+        channel.worker(machineId("box")),
+        Option.isNone,
+      );
+
+      return {
+        usable: Option.isSome(gone),
+        listed: yield* machines.list(),
+        open: yield* until(
+          Effect.sync(() => worker.link.isOpen()),
+          (isOpen) => !isOpen,
+        ),
+        missing: (yield* Effect.flip(
+          machines.get({ machine: machineId("box") }),
+        ))._tag,
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    usable: false,
+    listed: [],
+    open: false,
+    missing: "MachineNotFound",
+  });
+});
