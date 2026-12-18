@@ -1,6 +1,6 @@
 /**
  * Coordinators as a Tear model: the real `layerSql` over S1's `:memory:`
- * store, the real Log and Work, a stand-in for Held and recording hooks,
+ * store, the real Log, Work and Held, and recording hooks,
  * driven by seeded, overlapping sends, accepts, declines, replies and
  * routes. The invariants
  * hold at every quiet point: a chain is declined at most once before General,
@@ -15,7 +15,7 @@ import { Effect, Layer, ManagedRuntime, Random, Ref, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { type Wake } from "./Hooks.ts";
-import { Recorder, recordSessions, testLayer } from "./stand-ins.ts";
+import { heldItems, recordSessions, testLayer } from "./testing.ts";
 
 type Kind = "handover" | "ask" | "fyi";
 
@@ -269,7 +269,6 @@ const observe = (app: App) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const coordinators = yield* Service;
-    const { held } = yield* Recorder;
 
     const rows =
       yield* sql<Row>`SELECT id, chain, kind, from_id, to_id, work, state
@@ -308,7 +307,7 @@ const observe = (app: App) =>
       }
     }
 
-    const decisions = yield* Ref.get(held);
+    const decisions = yield* heldItems;
 
     return {
       openHandovers: rows.filter(

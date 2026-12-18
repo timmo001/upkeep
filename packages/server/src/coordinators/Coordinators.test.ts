@@ -1,6 +1,6 @@
 /**
  * Coordinators over its real `layerSql`, S1's `:memory:` store and the real
- * Log and Work, with a local stand-in for Held: seeding, messages, declines
+ * Log, Work and Held: seeding, messages, declines
  * and bounces, retiring, remit clashes, briefs, fresh sessions and the
  * change stream.
  */
@@ -28,7 +28,7 @@ import {
 import { CoordinatorHooks } from "./Hooks.ts";
 import * as Log from "@upkeep/api/log/Service";
 import * as Work from "@upkeep/api/work/Service";
-import { recordSessions, Recorder, testLayer } from "./stand-ins.ts";
+import { heldItems, recordSessions, testLayer } from "./testing.ts";
 import { layerSql } from "./Sql.ts";
 
 const id = (value: string) => CoordinatorId.make(value);
@@ -281,7 +281,6 @@ test("a declined handover goes back, a second decline bounces to General, and Ge
     Effect.gen(function* () {
       const coordinators = yield* Service;
       const work = yield* Work.Service;
-      const { held } = yield* Recorder;
       const { wakes } = yield* recordSessions;
       const item = yield* newWork("upkeep");
 
@@ -352,7 +351,7 @@ test("a declined handover goes back, a second decline bounces to General, and Ge
         reason: "Nobody should have it",
       });
 
-      const decisions = yield* Ref.get(held);
+      const decisions = yield* heldItems;
 
       expect(decisions).toHaveLength(1);
       expect(decisions[0]?.kind).toBe("decision");
@@ -878,7 +877,6 @@ test("General's decision shows each earlier decline reason once", async () => {
   await run(
     Effect.gen(function* () {
       const coordinators = yield* Service;
-      const { held } = yield* Recorder;
       const item = yield* newWork("upkeep");
 
       const first = yield* coordinators.send({
@@ -919,7 +917,7 @@ test("General's decision shows each earlier decline reason once", async () => {
         reason: "Nobody",
       });
 
-      const summary = (yield* Ref.get(held))[0]?.summary ?? "";
+      const summary = (yield* heldItems)[0]?.summary ?? "";
 
       expect(summary.split("Declined by kestrel: Not cameras")).toHaveLength(2);
       expect(
