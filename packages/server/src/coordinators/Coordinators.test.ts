@@ -1,6 +1,6 @@
 /**
  * Coordinators over its real `layerSql`, S1's `:memory:` store and the real
- * Log, with local stand-ins for Work and Held: seeding, messages, declines
+ * Log and Work, with a local stand-in for Held: seeding, messages, declines
  * and bounces, retiring, remit clashes, briefs, fresh sessions and the
  * change stream.
  */

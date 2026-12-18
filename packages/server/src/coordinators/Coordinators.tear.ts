@@ -1,8 +1,8 @@
 /**
  * Coordinators as a Tear model: the real `layerSql` over S1's `:memory:`
- * store and the real Log, with stand-ins for Work and Held and recording
- * hooks, driven by seeded,
- * overlapping sends, accepts, declines, replies and routes. The invariants
+ * store, the real Log and Work, a stand-in for Held and recording hooks,
+ * driven by seeded, overlapping sends, accepts, declines, replies and
+ * routes. The invariants
  * hold at every quiet point: a chain is declined at most once before General,
  * General's decline holds exactly one decision, an FYI never wakes anyone, no
  * message is in two states, and routing a subject twice gives one answer.
@@ -69,11 +69,21 @@ interface ApiMessage {
   readonly state: string;
 }
 
-/** A test clock that never moves, so ids and times come only from the trial's seed. */
+/**
+ * A test clock that never moves, so ids and times come only from the
+ * trial's seed. It's set before the services build: Work forks an hourly
+ * claim sweep, and jumping the clock past it later would wake it once for
+ * every hour since 1970.
+ */
 const start = Date.parse("2026-03-10T12:00:00Z");
 
 const makeRuntime = () =>
-  ManagedRuntime.make(testLayer.pipe(Layer.provideMerge(TestClock.layer())));
+  ManagedRuntime.make(
+    testLayer.pipe(
+      Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(start))),
+      Layer.provideMerge(TestClock.layer()),
+    ),
+  );
 
 interface App {
   readonly runtime: ReturnType<typeof makeRuntime>;
@@ -335,8 +345,6 @@ const observe = (app: App) =>
 const coordinatorsHost = host<App, Act, Reply, Snap>({
   open: async (ctx) => {
     const runtime = makeRuntime();
-
-    await runtime.runPromise(TestClock.setTime(start));
 
     const { wakes } = await runtime.runPromise(
       recordSessions.pipe(Random.withSeed(`${ctx.seed}:open`)),

@@ -1,27 +1,21 @@
 /**
  * Local stand-ins for the neighbours Coordinators calls that haven't merged
- * yet (Work, Held), for its tests and Tear model beside the real Log and
- * S1's store, and for the host (`host/services.ts`) until they land. Each
+ * yet (Held), for its tests and Tear model beside the real Log, Work and
+ * S1's store, and for the host (`host/services.ts`) until it lands. It
  * implements only what Coordinators uses, over in-memory state a test can
- * read back through `Recorder`. The integrator swaps each for its real
- * `layerSql` as S3 and S5 merge, then deletes this file.
+ * read back through `Recorder`. The integrator swaps it for S5's real
+ * `layerSql` when S5 merges, then deletes this file.
  */
-import { HeldId, MachineId, SessionId, WorkId } from "@upkeep/api/ids";
+import { HeldId, MachineId, SessionId } from "@upkeep/api/ids";
 import * as Held from "@upkeep/api/held/Service";
 import type { Held as HeldItem, NewHeld } from "@upkeep/api/held/Schema";
 import { Profile, type Session } from "@upkeep/api/sessions/Schema";
-import * as Work from "@upkeep/api/work/Service";
-import {
-  defaultFlow,
-  type NewWork,
-  type Work as WorkItem,
-  WorkNotFound,
-} from "@upkeep/api/work/Schema";
 import { Context, DateTime, Effect, Layer, Ref, Stream } from "effect";
 import { layerSqlWithoutHousekeeping as logLayer } from "../log/Sql.ts";
 import * as Config from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import * as Store from "../store/Store.ts";
+import * as Work from "../work/Sql.ts";
 import { layerSql } from "./Sql.ts";
 import {
   CoordinatorHooks,
@@ -32,10 +26,7 @@ import {
 
 export class Recorder extends Context.Service<
   Recorder,
-  {
-    readonly held: Ref.Ref<ReadonlyArray<HeldItem>>;
-    readonly works: Ref.Ref<ReadonlyMap<WorkId, WorkItem>>;
-  }
+  { readonly held: Ref.Ref<ReadonlyArray<HeldItem>> }
 >()("@upkeep/server/coordinators/stand-ins/Recorder") {}
 
 export const recorder = Layer.effect(
@@ -43,7 +34,6 @@ export const recorder = Layer.effect(
   Effect.gen(function* () {
     return Recorder.of({
       held: yield* Ref.make<ReadonlyArray<HeldItem>>([]),
-      works: yield* Ref.make<ReadonlyMap<WorkId, WorkItem>>(new Map()),
     });
   }),
 );
@@ -86,93 +76,6 @@ export const recordSessions = Effect.gen(function* () {
 
   return { wakes, started };
 });
-
-export const workStandIn = Layer.effect(
-  Work.Service,
-  Effect.gen(function* () {
-    const { works } = yield* Recorder;
-
-    const get = (id: WorkId) =>
-      Ref.get(works).pipe(
-        Effect.flatMap((all) => {
-          const found = all.get(id);
-
-          return found === undefined
-            ? Effect.fail(new WorkNotFound({ work: id }))
-            : Effect.succeed(found);
-        }),
-      );
-
-    return Work.Service.of({
-      projects: unused,
-      createProject: unused,
-      goals: unused,
-      createGoal: unused,
-      get: (input) => get(input.work),
-      list: (input) =>
-        Ref.get(works).pipe(
-          Effect.map((all) =>
-            [...all.values()].filter(
-              (item) =>
-                (input.coordinator === undefined ||
-                  item.coordinator === input.coordinator) &&
-                (input.repo === undefined || item.repos.includes(input.repo)) &&
-                (input.states === undefined ||
-                  input.states.includes(item.state)),
-            ),
-          ),
-        ),
-      create: (input: NewWork) =>
-        Effect.gen(function* () {
-          const now = yield* DateTime.now;
-
-          const item: WorkItem = {
-            id: WorkId.make(yield* newId("work")),
-            kind: input.kind,
-            title: input.title,
-            body: input.body ?? "",
-            stages: input.stages,
-            state: "todo",
-            stale: false,
-            coordinator: input.coordinator,
-            repos: input.repos ?? [],
-            flow: input.flow ?? defaultFlow,
-            links: input.links ?? [],
-            createdAt: now,
-            updatedAt: now,
-          };
-
-          yield* Ref.update(works, (all) => new Map(all).set(item.id, item));
-
-          return item;
-        }),
-      update: (input) =>
-        Effect.gen(function* () {
-          const current = yield* get(input.work);
-
-          const next: WorkItem = Object.assign({}, current, {
-            coordinator: input.patch.coordinator ?? current.coordinator,
-            state: input.patch.state ?? current.state,
-          });
-
-          yield* Ref.update(works, (all) => new Map(all).set(next.id, next));
-
-          return next;
-        }),
-      advance: unused,
-      link: unused,
-      unlink: unused,
-      fanOut: unused,
-      workOn: unused,
-      release: unused,
-      claims: unused,
-      ownerOf: unused,
-      claimForRun: unused,
-      search: unused,
-      changes: () => Stream.empty,
-    });
-  }),
-);
 
 export const heldStandIn = Layer.effect(
   Held.Service,
@@ -226,20 +129,22 @@ export const heldStandIn = Layer.effect(
   }),
 );
 
-const neighbours = Layer.mergeAll(workStandIn, heldStandIn).pipe(
-  Layer.provideMerge(recorder),
-);
-
-const logAndStore = logLayer.pipe(
+const workLogAndStore = Work.layerSql.pipe(
+  Layer.provideMerge(logLayer),
   Layer.provideMerge(Store.layerMemory),
   Layer.provideMerge(Config.layerTest()),
 );
 
-/** The real `layerSql` over S1's `:memory:` store and the real Log, with stand-ins for Work and Held. */
+/** The real `layerSql` over S1's `:memory:` store, the real Log and Work, with a stand-in for Held. */
 export const testLayer = layerSql.pipe(
   Layer.provideMerge(
     hooksLayer.pipe(
-      Layer.provideMerge(Layer.mergeAll(logAndStore, neighbours)),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          workLogAndStore,
+          heldStandIn.pipe(Layer.provideMerge(recorder)),
+        ),
+      ),
     ),
   ),
 );
