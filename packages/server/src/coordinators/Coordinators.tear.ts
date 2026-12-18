@@ -1,6 +1,7 @@
 /**
- * Coordinators as a Tear model: the real `layerSql` over `:memory:`, with
- * stand-ins for Log, Work and Held and recording hooks, driven by seeded,
+ * Coordinators as a Tear model: the real `layerSql` over S1's `:memory:`
+ * store and the real Log, with stand-ins for Work and Held and recording
+ * hooks, driven by seeded,
  * overlapping sends, accepts, declines, replies and routes. The invariants
  * hold at every quiet point: a chain is declined at most once before General,
  * General's decline holds exactly one decision, an FYI never wakes anyone, no
@@ -10,8 +11,9 @@ import { assert, choice, host, test, type Choice } from "@anomaly/tear/mbt";
 import { Service } from "@upkeep/api/coordinators/Service";
 import { CoordinatorId, MessageId, RepoSlug } from "@upkeep/api/ids";
 import * as Work from "@upkeep/api/work/Service";
-import { Effect, ManagedRuntime, Ref, Schema } from "effect";
+import { Effect, Layer, ManagedRuntime, Random, Ref, Schema } from "effect";
 import { SqlClient } from "effect/sql";
+import { TestClock } from "effect/testing";
 import { type Wake } from "./Hooks.ts";
 import { Recorder, recordSessions, testLayer } from "./stand-ins.ts";
 
@@ -67,12 +69,31 @@ interface ApiMessage {
   readonly state: string;
 }
 
-const makeRuntime = () => ManagedRuntime.make(testLayer);
+/** A test clock that never moves, so ids and times come only from the trial's seed. */
+const start = Date.parse("2026-03-10T12:00:00Z");
+
+const makeRuntime = () =>
+  ManagedRuntime.make(testLayer.pipe(Layer.provideMerge(TestClock.layer())));
 
 interface App {
   readonly runtime: ReturnType<typeof makeRuntime>;
   readonly wakes: Ref.Ref<ReadonlyArray<Wake>>;
+  readonly seed: string;
+  readonly calls: { n: number };
 }
+
+/** Runs one call with a `Random` seeded by the trial and the call's turn, so a replay makes the same ids. */
+const on = <A>(
+  app: App,
+  effect: Effect.Effect<
+    A,
+    never,
+    ManagedRuntime.ManagedRuntime.Services<App["runtime"]>
+  >,
+) =>
+  app.runtime.runPromise(
+    effect.pipe(Random.withSeed(`${app.seed}:${app.calls.n++}`)),
+  );
 
 const participants = ["upkeep", "kestrel", "groundwork", "general"] as const;
 const kinds: ReadonlyArray<Kind> = ["handover", "ask", "fyi"];
@@ -312,14 +333,19 @@ const observe = (app: App) =>
   }).pipe(Effect.orDie);
 
 const coordinatorsHost = host<App, Act, Reply, Snap>({
-  open: async () => {
+  open: async (ctx) => {
     const runtime = makeRuntime();
-    const { wakes } = await runtime.runPromise(recordSessions);
 
-    return { runtime, wakes };
+    await runtime.runPromise(TestClock.setTime(start));
+
+    const { wakes } = await runtime.runPromise(
+      recordSessions.pipe(Random.withSeed(`${ctx.seed}:open`)),
+    );
+
+    return { runtime, wakes, seed: ctx.seed.toString(), calls: { n: 0 } };
   },
-  act: (app, action) => app.runtime.runPromise(act(action).pipe(Effect.orDie)),
-  observe: (app) => app.runtime.runPromise(observe(app)),
+  act: (app, action) => on(app, act(action).pipe(Effect.orDie)),
+  observe: (app) => on(app, observe(app)),
   close: (app) => app.runtime.dispose(),
 });
 
