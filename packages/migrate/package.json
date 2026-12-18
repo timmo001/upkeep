@@ -1,0 +1,34 @@
+{
+  "name": "@upkeep/migrate",
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "test": "bun test --pass-with-no-tests",
+    "test:tear": "tear test --runs 50",
+    "lint": "oxlint .",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.2.1",
+    "@effect/sql-sqlite-bun": "4.2.1",
+    "@upkeep/api": "workspace:*",
+    "@upkeep/server": "workspace:*",
+    "effect": "4.2.1",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "0.4.0",
+    "@effect/tsgo": "0.78.0",
+    "@oxlint/plugins": "1.98.0",
+    "@timmo001/oxlint-rules": "0.7.1",
+    "@types/bun": "1.4.5",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "typescript": "7.0.2"
+  }
+}

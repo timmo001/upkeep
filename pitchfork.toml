@@ -8,9 +8,11 @@ run = 'exec mise run dev'
 ready_delay = 1
 retry = true
 
-# The server in watch mode, at https://server.upkeep.localhost, with its own
-# throwaway database and an admin token for local use only. Point the CLI at it
-# with UPKEEP_SERVER=https://server.upkeep.localhost and the same token as
+# The server in watch mode, at https://server.upkeep.localhost. The store and
+# the admin token below are for local use only; the server reads them once
+# the rebuild's store and tokens land (S1, wave 1), and until then serves only
+# the dashboard and /api/health. Point the CLI at it with
+# UPKEEP_SERVER=https://server.upkeep.localhost and the same token as
 # UPKEEP_ADMIN_TOKEN.
 [daemons.server]
 run = 'exec bun run --watch packages/cli/src/index.ts serve --port "$PORT"'

@@ -1,0 +1,4 @@
+/** The Log, a placeholder until C2 builds it in wave 5. */
+import { placeholder } from "../shell/placeholder.ts";
+
+placeholder("upkeep-log", "Log");

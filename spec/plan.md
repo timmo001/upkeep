@@ -26,16 +26,16 @@ One Upkeep where every piece of work belongs to a coordinator and a piece of wor
 
 ## Who does what
 
-| Role | Who | Does |
-| --- | --- | --- |
-| Owner of the rebuild | Coordinator: Upkeep | Runs every phase, writes and keeps the spec, answers builders, routes questions, reports to the task's thread. Only it posts there. |
-| Contracts author | One session on the investigator role (big thinking model) | Writes Phase 0's contracts, scaffolds, table files and test setup; becomes the integrator. |
-| Researcher | Researcher role (big thinking model) | Models review, wiki decision sort, any question the spec can't answer. Keeps its own context. |
-| Build workers | Build role (smaller model) with the part's spec | One per part, in a worktree, touching only its paths. "Here's the spec, do the spec." |
-| Integrator | The contracts author's session | Merges parts in order, swaps fakes for real layers, runs checks in the background, owns contract changes. |
-| Reviewer | Reviewer role, a separate session per merge | Reads each merge against its spec, light regression check, findings back to the builder. No loops. |
-| Investigator | Investigator role | Any failing check or bug a builder hits. |
-| Him | | Signs off the spec; approves the model table and the skill wording; answers the wiki sort; uses the trial; picks the cut window; OKs the clean-up. |
+| Role                 | Who                                                       | Does                                                                                                                                               |
+| -------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Owner of the rebuild | Coordinator: Upkeep                                       | Runs every phase, writes and keeps the spec, answers builders, routes questions, reports to the task's thread. Only it posts there.                |
+| Contracts author     | One session on the investigator role (big thinking model) | Writes Phase 0's contracts, scaffolds, table files and test setup; becomes the integrator.                                                         |
+| Researcher           | Researcher role (big thinking model)                      | Models review, wiki decision sort, any question the spec can't answer. Keeps its own context.                                                      |
+| Build workers        | Build role (smaller model) with the part's spec           | One per part, in a worktree, touching only its paths. "Here's the spec, do the spec."                                                              |
+| Integrator           | The contracts author's session                            | Merges parts in order, swaps fakes for real layers, runs checks in the background, owns contract changes.                                          |
+| Reviewer             | Reviewer role, a separate session per merge               | Reads each merge against its spec, light regression check, findings back to the builder. No loops.                                                 |
+| Investigator         | Investigator role                                         | Any failing check or bug a builder hits.                                                                                                           |
+| Him                  |                                                           | Signs off the spec; approves the model table and the skill wording; answers the wiki sort; uses the trial; picks the cut window; OKs the clean-up. |
 
 All of these run as top-level sessions under Coordinator: Upkeep on the server machine, in worktrees, never in the live plugin checkout (that checkout is the live plugin on every machine). Every session is started with its work and coordinator linked by `ref`, and every link call's result is checked, because today's Upkeep still sends an unlinked worker's wake to the newest coordinator.
 
@@ -66,24 +66,24 @@ The pure engines kept by his decision (deps engine, release policy and evidence,
 
 One folder per service, `packages/api/src/<domain>/{Schema,Service,Rpc}.ts`: the schemas, ids and typed errors, the `Context.Service` tag and interface, the RPC group, and `layerRemote` built from it. Pure: no runtime code. `src/protocol.ts` sets `protocol = 15`; `src/steps.ts` holds the step registry ids and each step's input schema.
 
-| Service | Owns | Replaces |
-| --- | --- | --- |
-| Coordinators | The seven records, descriptions, remits, routing, handover, FYI, ask and reply, fresh-session handovers | `findCoordinator`, the coordinator env var, newest-link ownership |
-| Work | Projects, goals, work (Task, Bug, Feature, Research) with stages, states, flow options (skip boxes), links, branch claims | `tasks`, `takeTask`, the collision check |
-| Sessions | Every agent session: role, owner chain, why, profile; wakes, compaction and fresh sessions | About 12 session stores, the watcher's guessing |
-| Machines | Connected workers, capabilities, placement | `worker_agents`, `Settings.takes` |
-| Automations | Definitions from the wiki files, validation, Try it | `Catalogue.ts`, `report_definitions`, `paused` |
-| Runs | The queue, the one gate, the one scheduler, leases, Upkeep events | Three schedulers, four queue paths, `parked` |
-| Held | Everything waiting on him, shown as Decisions; first answer stands; Send to Inbox | Seven approval stores, `entries` |
-| Log | The one log: notable rows, roll-ups, coordinator talk, wiki notices, check results | `activity`, `log.md`, run history, task history |
-| Live | Who is running, on what, why, and why still there | The rail's counts, `watcher-state.json` |
-| Checks | Test, lint and suite runs reported by whoever ran them; freshness | Nothing today |
-| Wiki | Index, briefs by remit, proposals, landing, change notices, verify stamps | `wiki_pages`, `wiki_entries`, `notes` |
-| Inbox | The one Plannotator client: doors, reply routing, questions from Held | `InboxTell`, `InboxReplies` and the other wrappers |
-| GitHub | Webhook ingress and de-duplication, App tokens, the Attention cache per remit, Core included | `github_events` bodies, Attention's own path |
-| Notifier | Phone and desktop pushes from one decider | `PushNotifier` plus worker `Notify` |
-| Infra | SQL, baseline migration, settings, the model profiles map, tokens, pairing, backups | Nine single-row tables |
-| Steps (worker) | `defineStep` and each script step's typed input | `handlers.ts`, `jobsFor` |
+| Service        | Owns                                                                                                                      | Replaces                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Coordinators   | The seven records, descriptions, remits, routing, handover, FYI, ask and reply, fresh-session handovers                   | `findCoordinator`, the coordinator env var, newest-link ownership |
+| Work           | Projects, goals, work (Task, Bug, Feature, Research) with stages, states, flow options (skip boxes), links, branch claims | `tasks`, `takeTask`, the collision check                          |
+| Sessions       | Every agent session: role, owner chain, why, profile; wakes, compaction and fresh sessions                                | About 12 session stores, the watcher's guessing                   |
+| Machines       | Connected workers, capabilities, placement                                                                                | `worker_agents`, `Settings.takes`                                 |
+| Automations    | Definitions from the wiki files, validation, Try it                                                                       | `Catalogue.ts`, `report_definitions`, `paused`                    |
+| Runs           | The queue, the one gate, the one scheduler, leases, Upkeep events                                                         | Three schedulers, four queue paths, `parked`                      |
+| Held           | Everything waiting on him, shown as Decisions; first answer stands; Send to Inbox                                         | Seven approval stores, `entries`                                  |
+| Log            | The one log: notable rows, roll-ups, coordinator talk, wiki notices, check results                                        | `activity`, `log.md`, run history, task history                   |
+| Live           | Who is running, on what, why, and why still there                                                                         | The rail's counts, `watcher-state.json`                           |
+| Checks         | Test, lint and suite runs reported by whoever ran them; freshness                                                         | Nothing today                                                     |
+| Wiki           | Index, briefs by remit, proposals, landing, change notices, verify stamps                                                 | `wiki_pages`, `wiki_entries`, `notes`                             |
+| Inbox          | The one Plannotator client: doors, reply routing, questions from Held                                                     | `InboxTell`, `InboxReplies` and the other wrappers                |
+| GitHub         | Webhook ingress and de-duplication, App tokens, the Attention cache per remit, Core included                              | `github_events` bodies, Attention's own path                      |
+| Notifier       | Phone and desktop pushes from one decider                                                                                 | `PushNotifier` plus worker `Notify`                               |
+| Infra          | SQL, baseline migration, settings, the model profiles map, tokens, pairing, backups                                       | Nine single-row tables                                            |
+| Steps (worker) | `defineStep` and each script step's typed input                                                                           | `handlers.ts`, `jobsFor`                                          |
 
 Rules every contract follows (from `effect-service-design`):
 
@@ -112,12 +112,12 @@ Work    { id, goal?, kind, stages: Stage[]   // only the stages this work needs
 
 ```ts
 // packages/api/src/sessions/Service.ts, implemented in server/src/sessions/Sql.ts
-start(spec) =
-  owner =
-    spec.parent ? sessions.ownerOf(spec.parent)       // a worker's worker inherits work and coordinator
-    : spec.work ? work.ownerOf(spec.work)
-    : { coordinator: "general", flagged: "unowned" }  // shown in Decisions, never guessed
-  // there is no "newest coordinator" path; a failed link is a typed LinkFailed error
+start(spec) = owner = spec.parent
+  ? sessions.ownerOf(spec.parent) // a worker's worker inherits work and coordinator
+  : spec.work
+    ? work.ownerOf(spec.work)
+    : { coordinator: "general", flagged: "unowned" }; // shown in Decisions, never guessed
+// there is no "newest coordinator" path; a failed link is a typed LinkFailed error
 ```
 
 ```ts
@@ -176,15 +176,15 @@ Rewritten on the branch, keeping what holds and replacing what changes:
 
 Drafts as sent to him, editable; the spec carries the final text.
 
-| Coordinator | Description |
-| --- | --- |
-| General | The general manager. Takes anything, owns what no remit claims, can reach every coordinator, suggests a new one when a topic keeps coming. |
-| Upkeep | Upkeep itself and the tooling that keeps repositories current: skills, workflows, renovate-config, oxlint-rules, agent-checks; automations, models and the agent workflow. |
+| Coordinator    | Description                                                                                                                                                                                                                                            |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| General        | The general manager. Takes anything, owns what no remit claims, can reach every coordinator, suggests a new one when a topic keeps coming.                                                                                                             |
+| Upkeep         | Upkeep itself and the tooling that keeps repositories current: skills, workflows, renovate-config, oxlint-rules, agent-checks; automations, models and the agent workflow.                                                                             |
 | Home Assistant | Everything in the Home Assistant workspace (core, frontend, docs, my links, contributors site, installer, apps, bots, webawesome, his cards, dashboards and integrations, ha-bridge, app-opencode) plus the house: automations, ESPHome, the HA Green. |
-| Groundwork | The Groundwork library only; apps on it stay with their own coordinator and hand library fixes here. |
-| Kestrel | Kestrel: cameras, recordings, its server, Android app and popup. |
-| Machines | The machines and dotfiles: setup, services, disks, OpenCode, Herdr and Plannotator setup, packages. Hands app causes to their owner. |
-| System Bridge | System Bridge in full, including its Home Assistant Core integration and its own dashboards. |
+| Groundwork     | The Groundwork library only; apps on it stay with their own coordinator and hand library fixes here.                                                                                                                                                   |
+| Kestrel        | Kestrel: cameras, recordings, its server, Android app and popup.                                                                                                                                                                                       |
+| Machines       | The machines and dotfiles: setup, services, disks, OpenCode, Herdr and Plannotator setup, packages. Hands app causes to their owner.                                                                                                                   |
+| System Bridge  | System Bridge in full, including its Home Assistant Core integration and its own dashboards.                                                                                                                                                           |
 
 The brief is built by the server at start and after every compaction or fresh session: who it is, its description and remit, every coordinator's description, its open work, others' work on its repositories, unread handovers, and its remit's wiki pages (decisions and fresh facts only). The log is never in it. The stable prompt is the coordinator prompt wording drafted in research, with the model line removed (Sessions sets it from the profiles map) and "Upkeep changes; it doesn't add" added for Coordinator: Upkeep.
 
@@ -194,15 +194,15 @@ A researcher fills one role table (coordinator, researcher, investigator, builde
 
 ### 0.11 Wording owed outside this repository
 
-| Change | Where | When |
-| --- | --- | --- |
-| `testing`: throwaway checks ask first; size to the change; real over mocked; split suites; big suites by automation; post-push light regression | timmo001/skills `testing` | Phase 0 (true today) |
-| Rollout becomes push-first, with a post-push review | dotfiles `AGENTS.md` Rollout | Phase 0 (he named dotfiles push-first; today it's review-first) |
-| `coordinator-agent`: the team and roles, take work, research then spec, build on the spec, review after, skip boxes, who answers, when he steps in, live view, handovers; notes move to the coordinator's wiki page | timmo001/skills `coordinator-agent` | Drafted in Phase 0, lands in the switch rollout |
-| `session-coordination`: roles from the table under Upkeep; one review after every change under a coordinator; workers report to the coordinator | timmo001/skills `session-coordination` | With the switch |
-| `inbox-reporting`, `change-review-handoff`, `groundwork-presenting` questions: workers under a coordinator don't post; "Don't review" beside "Commit only" | timmo001/skills | With the switch |
-| Global AGENTS.md: coordinated work follows `coordinator-agent`'s review and Inbox rules | The private dotfiles overlay | With the switch |
-| Coordinator prompt | The private dotfiles overlay | With the switch |
+| Change                                                                                                                                                                                                              | Where                                  | When                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------- |
+| `testing`: throwaway checks ask first; size to the change; real over mocked; split suites; big suites by automation; post-push light regression                                                                     | timmo001/skills `testing`              | Phase 0 (true today)                                            |
+| Rollout becomes push-first, with a post-push review                                                                                                                                                                 | dotfiles `AGENTS.md` Rollout           | Phase 0 (he named dotfiles push-first; today it's review-first) |
+| `coordinator-agent`: the team and roles, take work, research then spec, build on the spec, review after, skip boxes, who answers, when he steps in, live view, handovers; notes move to the coordinator's wiki page | timmo001/skills `coordinator-agent`    | Drafted in Phase 0, lands in the switch rollout                 |
+| `session-coordination`: roles from the table under Upkeep; one review after every change under a coordinator; workers report to the coordinator                                                                     | timmo001/skills `session-coordination` | With the switch                                                 |
+| `inbox-reporting`, `change-review-handoff`, `groundwork-presenting` questions: workers under a coordinator don't post; "Don't review" beside "Commit only"                                                          | timmo001/skills                        | With the switch                                                 |
+| Global AGENTS.md: coordinated work follows `coordinator-agent`'s review and Inbox rules                                                                                                                             | The private dotfiles overlay           | With the switch                                                 |
+| Coordinator prompt                                                                                                                                                                                                  | The private dotfiles overlay           | With the switch                                                 |
 
 The wording is drafted from research. Anything that names the new tools lands with the switch, so today's coordinators never read instructions for a system that isn't there yet.
 
@@ -230,64 +230,64 @@ Size: about 6-8k lines including the harness.
 
 ### Wave 1 · Core
 
-| Part | Owns | Size |
-| --- | --- | --- |
-| S1 Infra: SQL layer, baseline, settings, profiles map, tokens, pairing, backups | `server/src/{store,settings,tokens,pairing,backups}/` | M |
-| S4 Log: append, read, roll-ups, retention, wording rules, day feed | `server/src/log/` | S |
-| S2 Coordinators: records, remits, routing, messages, one bounce then General, retire, fresh-session handover | `server/src/coordinators/` | M |
-| S3 Work: tree, stages, states, flow options, links, `workOn` with the two hard stops, fan-out | `server/src/work/` | M |
-| S5 Held: kinds, lifecycle, supersede, first answer stands, Send to Inbox payload | `server/src/held/` | M |
-| S13 Checks: report, freshness (24 h full suite, session for fast, CI pass on the commit counts) | `server/src/checks/` | S |
+| Part                                                                                                         | Owns                                                  | Size |
+| ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- | ---- |
+| S1 Infra: SQL layer, baseline, settings, profiles map, tokens, pairing, backups                              | `server/src/{store,settings,tokens,pairing,backups}/` | M    |
+| S4 Log: append, read, roll-ups, retention, wording rules, day feed                                           | `server/src/log/`                                     | S    |
+| S2 Coordinators: records, remits, routing, messages, one bounce then General, retire, fresh-session handover | `server/src/coordinators/`                            | M    |
+| S3 Work: tree, stages, states, flow options, links, `workOn` with the two hard stops, fan-out                | `server/src/work/`                                    | M    |
+| S5 Held: kinds, lifecycle, supersede, first answer stands, Send to Inbox payload                             | `server/src/held/`                                    | M    |
+| S13 Checks: report, freshness (24 h full suite, session for fast, CI pass on the commit counts)              | `server/src/checks/`                                  | S    |
 
 Proves: the server boots, routes work to the right coordinator (System Bridge's Core integration included), holds and logs. Checks: property tests for route ranks, held ordering and check freshness; Tear models `Coordinators.tear.ts` (deterministic routing, one bounce then General), `Work.tear.ts` (hard stops: same branch claimed, Shepherd fix running), `Held.tear.ts` (first answer stands).
 
 ### Wave 2 · A script runs
 
-| Part | Owns | Size |
-| --- | --- | --- |
-| S6 Automations: definition parser and validator, index from the wiki, Try it | `server/src/automations/` | M |
-| S7 Runs: queue, the gate, one scheduler with catch-up, work-time calendar, triggers, Upkeep events, coalescing, leases, parks per repository | `server/src/runs/` | L |
-| S8 Machines and the server side of the channel | `server/src/machines/` | M |
-| S12 GitHub ingress, Attention cache per remit, and Notifier | `server/src/{github,notifier}/` | M |
-| W4 Checkouts: worktrees, one bare-clone cache, leased push, push tagging with the run | `worker/src/checkouts/` | M |
-| W1 Runtime: connection, hello, assignments, lanes, retry, log streaming | `worker/src/runtime/` | L |
-| W5a Labels step (the first real step) | `worker/src/steps/labels/` | S |
+| Part                                                                                                                                         | Owns                            | Size |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- | ---- |
+| S6 Automations: definition parser and validator, index from the wiki, Try it                                                                 | `server/src/automations/`       | M    |
+| S7 Runs: queue, the gate, one scheduler with catch-up, work-time calendar, triggers, Upkeep events, coalescing, leases, parks per repository | `server/src/runs/`              | L    |
+| S8 Machines and the server side of the channel                                                                                               | `server/src/machines/`          | M    |
+| S12 GitHub ingress, Attention cache per remit, and Notifier                                                                                  | `server/src/{github,notifier}/` | M    |
+| W4 Checkouts: worktrees, one bare-clone cache, leased push, push tagging with the run                                                        | `worker/src/checkouts/`         | M    |
+| W1 Runtime: connection, hello, assignments, lanes, retry, log streaming                                                                      | `worker/src/runtime/`           | L    |
+| W5a Labels step (the first real step)                                                                                                        | `worker/src/steps/labels/`      | S    |
 
 Proves: a scheduled script automation runs end to end on a worker through the gate; a disabled one is refused on every path, by hand included. Checks: `Runs.tear.ts` (no double queue across restart, lease and requeue once, the gate refuses every path, own pushes don't queue); property tests for cron catch-up, the gate and coalescing; the first system suite over the built binary (`test:tear:system runs`): server plus two workers, concurrent claims, a worker killed mid-run, a protocol mismatch refused.
 
 ### Wave 3 · An agent asks and is answered
 
-| Part | Owns | Size |
-| --- | --- | --- |
-| W2 `@upkeep/opencode-client` and Runner adapters (headless, Herdr), relay | `packages/opencode-client/`, `worker/src/agents/runners/` | L |
-| W3 AgentRun: workspaces, prompt composer, output contracts, time-box, outage wait, throwaway asks, check reporting | `worker/src/agents/run/` | L |
-| S9 Sessions and Live: registry, owner chain, wakes, compaction and fresh sessions, the live view with why and until | `server/src/{sessions,live}/` | L |
-| S10 Wiki: index, briefs by remit, proposals, landing, notices, verify stamps, the brief rebuilt after compaction | `server/src/wiki/` | L |
-| S11 Inbox: one client, doors, reply routing both ways, questions from Held, withdraw | `server/src/inbox/` | L |
-| C4 CLI, ops layer, agent tools, plugin, `upkeep selftest` | `packages/cli/`, `packages/opencode/` | M |
+| Part                                                                                                                | Owns                                                      | Size |
+| ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ---- |
+| W2 `@upkeep/opencode-client` and Runner adapters (headless, Herdr), relay                                           | `packages/opencode-client/`, `worker/src/agents/runners/` | L    |
+| W3 AgentRun: workspaces, prompt composer, output contracts, time-box, outage wait, throwaway asks, check reporting  | `worker/src/agents/run/`                                  | L    |
+| S9 Sessions and Live: registry, owner chain, wakes, compaction and fresh sessions, the live view with why and until | `server/src/{sessions,live}/`                             | L    |
+| S10 Wiki: index, briefs by remit, proposals, landing, notices, verify stamps, the brief rebuilt after compaction    | `server/src/wiki/`                                        | L    |
+| S11 Inbox: one client, doors, reply routing both ways, questions from Held, withdraw                                | `server/src/inbox/`                                       | L    |
+| C4 CLI, ops layer, agent tools, plugin, `upkeep selftest`                                                           | `packages/cli/`, `packages/opencode/`                     | M    |
 
 Proves: a session under its coordinator asks, is answered once in the session and once in the Inbox, carries on both times, and the Inbox question is withdrawn; a worker started by a worker inherits its owner; compaction rebuilds the brief. Checks: `Sessions.tear.ts` (a reply of his is never archived away; no unowned session goes anywhere but General, flagged), `Inbox.tear.ts` (no reply lost or delivered twice), `Wiki.tear.ts` (rewrite in place, landing guard); system suite `agents` with the OpenCode and Inbox stand-ins; `upkeep selftest` in CI.
 
 ### Wave 4 · Every step
 
-| Part | Owns | Size |
-| --- | --- | --- |
-| W9 Steps: wiki filing (with backoff), Wiki check, Decision check, machine stages, hass scan (lifted) | `worker/src/steps/{wiki,wiki-check,decision-check,machines,hass}/` | M |
-| W6 Steps: releases (lifted policy), ci, notifications, activity, Daily summary, catch-up | `worker/src/steps/{releases,ci,notifications,activity,summary,catch-up}/` | L |
-| W7 Steps: drift (pins, sources, branches), skills, model check | `worker/src/steps/{drift,skills,models}/` | L |
-| W5 Steps: deps (lifted engine), bump, sync, stalled updates | `worker/src/steps/{deps,bump,sync,stalled}/` | L |
-| W8 Steps: Shepherd (watch, fix, restack and PR rules lifted, push policy) | `worker/src/steps/shepherd/` | L |
-| C5 One report renderer; `events` and `android` re-pointed | `packages/{report-page,events,android}/` | S |
+| Part                                                                                                 | Owns                                                                      | Size |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ---- |
+| W9 Steps: wiki filing (with backoff), Wiki check, Decision check, machine stages, hass scan (lifted) | `worker/src/steps/{wiki,wiki-check,decision-check,machines,hass}/`        | M    |
+| W6 Steps: releases (lifted policy), ci, notifications, activity, Daily summary, catch-up             | `worker/src/steps/{releases,ci,notifications,activity,summary,catch-up}/` | L    |
+| W7 Steps: drift (pins, sources, branches), skills, model check                                       | `worker/src/steps/{drift,skills,models}/`                                 | L    |
+| W5 Steps: deps (lifted engine), bump, sync, stalled updates                                          | `worker/src/steps/{deps,bump,sync,stalled}/`                              | L    |
+| W8 Steps: Shepherd (watch, fix, restack and PR rules lifted, push policy)                            | `worker/src/steps/shepherd/`                                              | L    |
+| C5 One report renderer; `events` and `android` re-pointed                                            | `packages/{report-page,events,android}/`                                  | S    |
 
 Proves: every automation definition validates and runs dry in Try it, with each gate check deciding without a model. Checks: the lifted engines' own tests, reshaped; property tests for each gate check (Drift's sources, CI red-only, catch-up's change rules); Tear model for Shepherd's restack; system suite `steps` with the GitHub stand-in replaying a recorded burst (a release storm becomes one bump per consumer).
 
 ### Wave 5 · Home
 
-| Part | Owns | Size |
-| --- | --- | --- |
-| C1 Chat, composer, the left column (coordinators, their work, workers under them) | `dashboard/src/{chat,sessions}/` | L |
-| C2 Right column: Now (live view, summary and detail), coordinator panel, Automations sheet, Log, GitHub panel | `dashboard/src/{rail,live,automations,log,github}/` | L |
-| C3 Work panel, Decisions (with Send to Inbox, permissions' three choices, the personal/work filter), Settings, Search | `dashboard/src/{work,decisions,settings,search}/` | L |
+| Part                                                                                                                  | Owns                                                | Size |
+| --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ---- |
+| C1 Chat, composer, the left column (coordinators, their work, workers under them)                                     | `dashboard/src/{chat,sessions}/`                    | L    |
+| C2 Right column: Now (live view, summary and detail), coordinator panel, Automations sheet, Log, GitHub panel         | `dashboard/src/{rail,live,automations,log,github}/` | L    |
+| C3 Work panel, Decisions (with Send to Inbox, permissions' three choices, the personal/work filter), Settings, Search | `dashboard/src/{work,decisions,settings,search}/`   | L    |
 
 Proves: the dashboard is the one page; nothing unmounts the chat; old routes 404. Checks: browser suites by area against the real server (`mise run test:tear:dashboard <Area>`), each with `checkEverywhere`; first paint measured against today's 6.6 MB.
 
@@ -295,11 +295,11 @@ Proves: the dashboard is the one page; nothing unmounts the chat; old routes 404
 
 ### Wave 6 · Switch-ready
 
-| Part | Owns | Size |
-| --- | --- | --- |
-| X2 System suites and the trial kit (separate port and state, no event queue or keys, outputs held, event replay from the backup copy) | `test/system/`, `scripts/trial/` | M |
-| X1 Import tool and the cut runbook: manifest, ledger, export of dropped data, log and Decisions prefill, definitions and wiki changes as one landing, coordinator seeding, rollback steps | `packages/migrate/`, `scripts/switch/` | L |
-| X3 Docs site and the skills Upkeep ships (`upkeep`, `upkeep-shepherd`, `upkeep-shepherd-fixing`, and the repo's `.agents/skills/upkeep-*`) | `docs/`, `skills/`, `.agents/skills/` | M |
+| Part                                                                                                                                                                                      | Owns                                   | Size |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- | ---- |
+| X2 System suites and the trial kit (separate port and state, no event queue or keys, outputs held, event replay from the backup copy)                                                     | `test/system/`, `scripts/trial/`       | M    |
+| X1 Import tool and the cut runbook: manifest, ledger, export of dropped data, log and Decisions prefill, definitions and wiki changes as one landing, coordinator seeding, rollback steps | `packages/migrate/`, `scripts/switch/` | L    |
+| X3 Docs site and the skills Upkeep ships (`upkeep`, `upkeep-shepherd`, `upkeep-shepherd-fixing`, and the repo's `.agents/skills/upkeep-*`)                                                | `docs/`, `skills/`, `.agents/skills/`  | M    |
 
 Proves: system suites green; the import rehearsed on a fresh copy of the live store with the ledger balancing per table; docs current. Checks: `Import.tear.ts` (ledger sums equal the manifest; a rerun changes nothing), `test:tear:system` for every area, `mise run docs:check`.
 
@@ -309,18 +309,18 @@ Meanwhile (from wave 4): a researcher prepares the wiki decision sort (three bul
 
 Today is about 2,200 runs a day (30-day mean), 65% finding nothing. The target is under 600.
 
-| Cut | Built in | Check |
-| --- | --- | --- |
-| `ci` only on a red workflow (plus green on a repo with an open failure), debounced per head SHA | S7, W6 | Replayed burst queues one run per red head SHA |
-| Upkeep's own pushes don't queue `watch`, `sync` or branch drift | W4 (push tagging), S7 (own-echo refusal) | Gate property test; replay of a bot push queues nothing |
-| Deps daily overnight; one bump per consumer per release burst | Deps definition, S7 coalescing | Replayed release storm |
-| Shepherd on events plus an hourly sweep in work time; no schedule while it's off | Shepherd definition, S7 | `Runs.tear.ts`: an off automation never queues |
-| Polling reads in work time only; `unreleased` on push; `notifications` hourly; no `releases` schedule | Definitions, S7 work-time calendar from `dot work-time` | Scheduler property test across a weekend |
-| Wiki filing backs off after a failure and caps requeues per hour | W9, S7 | Model test: a failing filing can't loop |
-| Machine stages less often; `first-party` on publish events, debounced hourly, daily safety net | W9, machine definitions | Replay of a day's publish events |
-| skill-consumers on events only | Definition | Validation |
-| Every run first runs its script check; an agent starts only for what it found; the run records whether it started one | W3, every definition | Try it shows "no agent" on a quiet repo |
-| Overnight only fixes (deps, bump, heals); reads and Shepherd wait for work time | Work-time calendar on every definition | Scheduler property test |
+| Cut                                                                                                                   | Built in                                                | Check                                                   |
+| --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------- |
+| `ci` only on a red workflow (plus green on a repo with an open failure), debounced per head SHA                       | S7, W6                                                  | Replayed burst queues one run per red head SHA          |
+| Upkeep's own pushes don't queue `watch`, `sync` or branch drift                                                       | W4 (push tagging), S7 (own-echo refusal)                | Gate property test; replay of a bot push queues nothing |
+| Deps daily overnight; one bump per consumer per release burst                                                         | Deps definition, S7 coalescing                          | Replayed release storm                                  |
+| Shepherd on events plus an hourly sweep in work time; no schedule while it's off                                      | Shepherd definition, S7                                 | `Runs.tear.ts`: an off automation never queues          |
+| Polling reads in work time only; `unreleased` on push; `notifications` hourly; no `releases` schedule                 | Definitions, S7 work-time calendar from `dot work-time` | Scheduler property test across a weekend                |
+| Wiki filing backs off after a failure and caps requeues per hour                                                      | W9, S7                                                  | Model test: a failing filing can't loop                 |
+| Machine stages less often; `first-party` on publish events, debounced hourly, daily safety net                        | W9, machine definitions                                 | Replay of a day's publish events                        |
+| skill-consumers on events only                                                                                        | Definition                                              | Validation                                              |
+| Every run first runs its script check; an agent starts only for what it found; the run records whether it started one | W3, every definition                                    | Try it shows "no agent" on a quiet repo                 |
+| Overnight only fixes (deps, bump, heals); reads and Shepherd wait for work time                                       | Work-time calendar on every definition                  | Scheduler property test                                 |
 
 ---
 
@@ -401,30 +401,30 @@ Revert the merge on `main` and push (a downgrade alone would be reinstalled by `
 
 ## Risks and their checks
 
-| Risk | Check |
-| --- | --- |
-| The RPC spike fails | Fallback set in 0.6; contracts change in one place before wave 1 |
-| A contract gap mid-wave | Builders flag and carry on; the integrator fixes before the next wave; costs one wave |
-| Two builders touch one file | Disjoint paths checked by script in Phase 0; the integrator refuses a merge outside its paths |
-| Builders' wakes misrouted by today's Upkeep | Every session started linked by `ref`; each link call's result checked; strays reported to Coordinator: Upkeep |
-| A build runs in the live plugin checkout and breaks the live plugin | Worktrees only, said in every builder's brief |
-| Old context or skills bring old behaviour back | Fresh coordinator sessions; new wording lands with the switch; notes only through his review |
-| Stale wiki text treated as fact | Briefs carry only his decisions and fresh verified facts; the Wiki check automation; the decision sort before the switch |
-| The trial takes live webhooks, pushes or notifies | No event, App, bot, Triage or push keys in its environment; outputs held; live event count unchanged |
-| Emergency fix on `main` lost at the merge | `spec/ported-fixes.md`; `git log pre-rebuild..main` before the merge |
-| No good off-site copy at the cut | The cut waits for the backup task; journal, not status files |
-| The NAS doesn't answer when awake | `kopia repository status` checked before the window |
-| Import loses rows | Ledger per table equals the manifest; rehearsed in wave 6 and the trial |
-| Restore accepts a store from the wrong generation | Schema generation marker; the new restore refuses legacy stores |
-| Secrets in exports | Three secret columns left out; grep the export before the snapshot |
-| The runbook dies with an OpenCode restart | Plain terminal script, not an agent session; desktop restarts last |
-| The NAS worker can't take runs | Release with `protocol = 15` in the same rollout |
-| Plugin and binary out of step on a machine | Step 7's check: a new session lists the new tools |
-| OpenCode automations call renamed tools | Listed and paused in step 2, resumed or recreated in step 9 |
-| Events lost if the window outlasts the queue | Retention read before the window |
-| Rollback undone by `first-party` | Rollback starts with the revert on `main`; rehearsed in the trial |
-| Run volume creeps back | Proof 12's replayed-day budget; the gate's own-echo and coalescing tests |
-| Dashboard or Android app keeps the old UI | Version shown after reload matches the new build |
+| Risk                                                                | Check                                                                                                                    |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| The RPC spike fails                                                 | Fallback set in 0.6; contracts change in one place before wave 1                                                         |
+| A contract gap mid-wave                                             | Builders flag and carry on; the integrator fixes before the next wave; costs one wave                                    |
+| Two builders touch one file                                         | Disjoint paths checked by script in Phase 0; the integrator refuses a merge outside its paths                            |
+| Builders' wakes misrouted by today's Upkeep                         | Every session started linked by `ref`; each link call's result checked; strays reported to Coordinator: Upkeep           |
+| A build runs in the live plugin checkout and breaks the live plugin | Worktrees only, said in every builder's brief                                                                            |
+| Old context or skills bring old behaviour back                      | Fresh coordinator sessions; new wording lands with the switch; notes only through his review                             |
+| Stale wiki text treated as fact                                     | Briefs carry only his decisions and fresh verified facts; the Wiki check automation; the decision sort before the switch |
+| The trial takes live webhooks, pushes or notifies                   | No event, App, bot, Triage or push keys in its environment; outputs held; live event count unchanged                     |
+| Emergency fix on `main` lost at the merge                           | `spec/ported-fixes.md`; `git log pre-rebuild..main` before the merge                                                     |
+| No good off-site copy at the cut                                    | The cut waits for the backup task; journal, not status files                                                             |
+| The NAS doesn't answer when awake                                   | `kopia repository status` checked before the window                                                                      |
+| Import loses rows                                                   | Ledger per table equals the manifest; rehearsed in wave 6 and the trial                                                  |
+| Restore accepts a store from the wrong generation                   | Schema generation marker; the new restore refuses legacy stores                                                          |
+| Secrets in exports                                                  | Three secret columns left out; grep the export before the snapshot                                                       |
+| The runbook dies with an OpenCode restart                           | Plain terminal script, not an agent session; desktop restarts last                                                       |
+| The NAS worker can't take runs                                      | Release with `protocol = 15` in the same rollout                                                                         |
+| Plugin and binary out of step on a machine                          | Step 7's check: a new session lists the new tools                                                                        |
+| OpenCode automations call renamed tools                             | Listed and paused in step 2, resumed or recreated in step 9                                                              |
+| Events lost if the window outlasts the queue                        | Retention read before the window                                                                                         |
+| Rollback undone by `first-party`                                    | Rollback starts with the revert on `main`; rehearsed in the trial                                                        |
+| Run volume creeps back                                              | Proof 12's replayed-day budget; the gate's own-echo and coalescing tests                                                 |
+| Dashboard or Android app keeps the old UI                           | Version shown after reload matches the new build                                                                         |
 
 ---
 
