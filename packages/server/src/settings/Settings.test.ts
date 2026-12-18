@@ -1,0 +1,123 @@
+/**
+ * Settings answer their defaults without writing them, what's set reads
+ * back, and a change writes one notable `system` log row. The profiles map
+ * starts as the approved models table.
+ */
+import { expect, test } from "bun:test";
+import type { Settings } from "@upkeep/api/infra/Schema";
+import * as Infra from "@upkeep/api/infra/Service";
+import type { NewEntry } from "@upkeep/api/log/Schema";
+import { Profile } from "@upkeep/api/sessions/Schema";
+import { Effect, Schema, Struct } from "effect";
+import { SqlClient } from "effect/sql";
+import { layerMemory } from "./testing.ts";
+
+const run = <A, E>(
+  effect: Effect.Effect<A, E, Infra.Service | SqlClient.SqlClient>,
+  rows: Array<NewEntry> = [],
+) => Effect.runPromise(effect.pipe(Effect.provide(layerMemory(rows))));
+
+test("with no row, settings are the defaults and nothing is written", async () => {
+  const [settings, stored] = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const sql = yield* SqlClient.SqlClient;
+
+      return [
+        yield* infra.settings(),
+        yield* sql<{
+          readonly total: number;
+        }>`SELECT count(*) AS total FROM settings`,
+      ] as const;
+    }),
+  );
+
+  expect(settings.dailySummary).toEqual({ enabled: true, at: "21:30" });
+  expect(settings.decisionCheck).toEqual({ enabled: true, cron: "0 8 * * 1" });
+  expect(settings.wikiBatch).toEqual({ entries: 10, hours: 24 });
+  expect(settings.workTime).toEqual({
+    days: ["mon", "tue", "wed", "thu", "fri"],
+    start: "07:00",
+    end: "22:00",
+  });
+  expect(settings.backupsKept).toBe(7);
+  expect(settings.freshSessionDays).toBe(7);
+  expect(stored[0]?.total).toBe(0);
+});
+
+test("settings read back as set, and a change writes one notable system row naming what differs", async () => {
+  const rows: Array<NewEntry> = [];
+
+  const changed = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const before = yield* infra.settings();
+
+      const next: Settings = Struct.assign(before, {
+        backupsKept: 3,
+        dailySummary: { enabled: false, at: "20:00" },
+      });
+
+      const stored = yield* infra.setSettings(next);
+
+      return { next, stored, again: yield* infra.settings() };
+    }),
+    rows,
+  );
+
+  expect(changed.stored).toEqual(changed.next);
+  expect(changed.again).toEqual(changed.next);
+  expect(rows).toEqual([
+    {
+      kind: "system",
+      text: "Settings changed: backupsKept, dailySummary",
+      notable: true,
+      level: "info",
+    },
+  ]);
+});
+
+test("profiles start as the approved table and a change replaces the map and writes a row", async () => {
+  const rows: Array<NewEntry> = [];
+
+  const [seed, stored] = await run(
+    Effect.gen(function* () {
+      const infra = yield* Infra.Service;
+      const seed = yield* infra.profiles();
+
+      yield* infra.setProfiles(
+        Struct.assign(seed, {
+          roles: Struct.assign(seed.roles, {
+            builder: Schema.decodeUnknownSync(Profile)(
+              "github-copilot/claude-haiku-5.5#high",
+            ),
+          }),
+        }),
+      );
+
+      return [seed, yield* infra.profiles()] as const;
+    }),
+    rows,
+  );
+
+  expect(Object.keys(seed.roles).toSorted()).toEqual([
+    "builder",
+    "coordinator",
+    "investigator",
+    "quick",
+    "researcher",
+    "reviewer",
+  ]);
+  expect<string>(seed.roles.reviewer).toBe(
+    "github-copilot/gemini-4-neon#medium",
+  );
+  expect<string>(seed.roles.builder).toBe(
+    "github-copilot/claude-sonnet-5.5#high",
+  );
+  expect<string>(stored.roles.builder).toBe(
+    "github-copilot/claude-haiku-5.5#high",
+  );
+  expect(rows.map((row) => row.text)).toEqual([
+    "Model profiles changed: roles.builder",
+  ]);
+});
