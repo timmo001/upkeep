@@ -1,0 +1,1272 @@
+/**
+ * Every git checkout the worker makes: one bare clone per repository in a
+ * cache, worktrees from it for runs and agents, installing a worktree's tools
+ * and packages, committing with the run's trailer, and pushing only on what it
+ * read. The trailer is how the server tells Upkeep's own pushes from anyone
+ * else's, so they don't queue `watch`, `sync` or branch drift again.
+ *
+ * All git work on one mirror runs one at a time (one worker process per
+ * machine); different repositories run in parallel. A worktree is removed
+ * when its scope closes unless it was kept, and a sweep at start and every
+ * six hours removes what a run that died left behind.
+ */
+import { Instant, RepoSlug, type RunId, Sha } from "@upkeep/api/ids";
+import { Output } from "@upkeep/api/steps";
+import {
+  Clock,
+  Context,
+  DateTime,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Random,
+  Schema,
+  type Scope,
+  Semaphore,
+} from "effect";
+import type { CheckoutsConfig } from "./Config.ts";
+import { resolve } from "./Config.ts";
+import { GitAuth } from "./GitAuth.ts";
+import * as Git from "./Git.ts";
+import * as Paths from "./paths.ts";
+import * as Porcelain from "./porcelain.ts";
+import * as Sweeping from "./sweep.ts";
+import * as Trailer from "./trailer.ts";
+
+export class InstallFailed extends Schema.TaggedError<InstallFailed>()(
+  "InstallFailed",
+  {
+    repo: Schema.String,
+    command: Schema.String,
+    message: Schema.String,
+  },
+) {}
+
+/** A commit carrying another run's trailer, which is never rewritten. */
+export class ForeignCommit extends Schema.TaggedError<ForeignCommit>()(
+  "ForeignCommit",
+  {
+    repo: Schema.String,
+    sha: Schema.String,
+    run: Schema.String,
+  },
+) {}
+
+/** A push that didn't land; never retried here, the step decides. */
+export class PushRejected extends Schema.TaggedError<PushRejected>()(
+  "PushRejected",
+  {
+    repo: Schema.String,
+    branch: Schema.String,
+    reason: Schema.Literals(["moved", "protected", "denied", "other"]),
+    message: Schema.String,
+  },
+) {}
+
+export class NotKept extends Schema.TaggedError<NotKept>()("NotKept", {
+  path: Schema.String,
+}) {}
+
+/** A ref, branch, name or run id that git or a shell would take for something else. */
+export class InvalidInput extends Schema.TaggedError<InvalidInput>()(
+  "InvalidInput",
+  { message: Schema.String },
+) {}
+
+export const WouldPush = Schema.TaggedStruct("WouldPush", {
+  title: Schema.String,
+  summary: Schema.String,
+});
+
+export type WouldPush = typeof WouldPush.Type;
+
+export type Pushed = typeof Output.cases.Push.Type;
+
+export interface WorktreeInput {
+  readonly repo: RepoSlug;
+  /** A branch, `refs/pull/<n>/head` or a SHA; the remote's default branch when absent. */
+  readonly ref?: string;
+  readonly name: string;
+  readonly run?: RunId;
+}
+
+export interface Worktree {
+  readonly repo: RepoSlug;
+  readonly path: string;
+  /** Where it started. */
+  readonly base: Sha;
+  readonly ref: string;
+  /** The branch `ref` named, and its tip on the remote then. */
+  readonly branch?: string;
+  readonly remoteTip?: Sha;
+}
+
+export interface CommitInfo {
+  readonly sha: Sha;
+  readonly subject: string;
+  readonly run?: string;
+}
+
+export interface CommitInput {
+  readonly message: string;
+  readonly run: RunId;
+  readonly paths?: ReadonlyArray<string>;
+}
+
+export interface PushInput {
+  readonly branch: string;
+  readonly run: RunId;
+  /** Push nothing and say what would go. */
+  readonly hold: boolean;
+  /**
+   * Only for a rebase: a non-fast-forward is allowed, but only over the tip
+   * that was read. Git's `--force` would drop the lease, so it isn't passed.
+   */
+  readonly force?: boolean;
+}
+
+export interface PushMove {
+  readonly worktree: Worktree;
+  readonly branch: string;
+  /** The branch's tip on the remote as read, or absent for a branch that must not exist yet. */
+  readonly expected?: Sha;
+}
+
+export interface Swept {
+  readonly worktrees: number;
+  readonly mirrors: number;
+}
+
+type Failure = Git.GitFailed | InvalidInput;
+
+type PushFailure = Failure | ForeignCommit | PushRejected;
+
+export interface Interface {
+  /** The repository's bare clone, made or fetched. */
+  readonly mirror: (repo: RepoSlug) => Effect.Effect<string, Failure>;
+  /** Fetches one more ref, such as `refs/pull/<n>/head`, and returns its commit. */
+  readonly fetchRef: (
+    repo: RepoSlug,
+    ref: string,
+  ) => Effect.Effect<Sha, Failure>;
+  /** A detached worktree, removed when the scope closes unless kept. */
+  readonly worktree: (
+    input: WorktreeInput,
+  ) => Effect.Effect<Worktree, Failure, Scope.Scope>;
+  /** Lets the worktree outlive its scope until `until` or `release`. */
+  readonly keep: (
+    worktree: Worktree,
+    until: DateTime.Utc,
+  ) => Effect.Effect<void>;
+  readonly release: (worktree: Worktree) => Effect.Effect<void>;
+  /** Finds a kept worktree again by its path. */
+  readonly open: (path: string) => Effect.Effect<Worktree, NotKept>;
+  readonly install: (worktree: Worktree) => Effect.Effect<void, InstallFailed>;
+  /** Commits with the run's trailer; nothing staged gives none. */
+  readonly commit: (
+    worktree: Worktree,
+    input: CommitInput,
+  ) => Effect.Effect<Option.Option<Sha>, Failure>;
+  /** The commits since the worktree started, oldest first. */
+  readonly commits: (
+    worktree: Worktree,
+  ) => Effect.Effect<ReadonlyArray<CommitInfo>, Failure>;
+  readonly push: (
+    worktree: Worktree,
+    input: PushInput,
+  ) => Effect.Effect<Pushed | WouldPush, PushFailure>;
+  /** One atomic push of several branches of one repository, each leased on its own expected tip. */
+  readonly pushMany: (
+    run: RunId,
+    moves: ReadonlyArray<PushMove>,
+  ) => Effect.Effect<ReadonlyArray<Pushed>, PushFailure>;
+  readonly sweep: () => Effect.Effect<Swept>;
+}
+
+export class Checkouts extends Context.Service<Checkouts, Interface>()(
+  "@upkeep/worker/checkouts/Checkouts",
+) {}
+
+const Stored = Schema.Struct({
+  repo: RepoSlug,
+  base: Sha,
+  ref: Schema.String,
+  branch: Schema.optionalKey(Schema.String),
+  remoteTip: Schema.optionalKey(Sha),
+  created: Schema.Number,
+  run: Schema.optionalKey(Schema.String),
+});
+
+const Keep = Schema.Struct({
+  until: Instant,
+  run: Schema.optionalKey(Schema.String),
+});
+
+const storedJson = Schema.fromJsonString(Stored);
+const keepJson = Schema.fromJsonString(Keep);
+const decodeSha = Schema.decodeUnknownSync(Sha);
+
+const storedFile = "upkeep-worktree.json";
+const keepFile = "upkeep-keep.json";
+const usedFile = "upkeep-used";
+
+/** Names git would take for an option or a path out of the repository. */
+const nameOk = (name: string) =>
+  /^[A-Za-z0-9._/+-]+$/.test(name) &&
+  !name.includes("..") &&
+  !name.includes("//") &&
+  !name.startsWith("-") &&
+  !name.startsWith("/") &&
+  !name.endsWith("/") &&
+  !name.endsWith(".lock");
+
+const lockfiles: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+  ["bun.lock", ["bun", "install", "--frozen-lockfile"]],
+  ["bun.lockb", ["bun", "install", "--frozen-lockfile"]],
+  ["pnpm-lock.yaml", ["pnpm", "install", "--frozen-lockfile"]],
+  ["package-lock.json", ["npm", "ci"]],
+  ["yarn.lock", ["yarn", "install", "--immutable"]],
+];
+
+const pullRef = /^refs\/pull\/\d+\/head$/;
+const fullSha = /^[0-9a-f]{40}$/;
+
+export const make = (config: CheckoutsConfig) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const auth = yield* GitAuth;
+    const git = yield* Git.make;
+    const cfg = yield* resolve(config).pipe(Effect.orDie);
+
+    const locks = new Map<string, Semaphore.Semaphore>();
+    const held = new Map<string, Worktree>();
+    const pushed = new Map<string, Sha>();
+
+    const lockOf = (mirror: string) => {
+      const known = locks.get(mirror);
+
+      if (known !== undefined) return known;
+
+      const made = Semaphore.makeUnsafe(1);
+
+      locks.set(mirror, made);
+
+      return made;
+    };
+
+    const locked = <A, E, R>(repo: RepoSlug, effect: Effect.Effect<A, E, R>) =>
+      lockOf(Paths.mirror(cfg.mirrors, repo)).withPermit(effect);
+
+    const tokenFor = (repo: RepoSlug, use: "read" | "push") =>
+      auth.token({ repo, use }).pipe(Effect.map(Option.getOrUndefined));
+
+    const options = (
+      cwd: string | undefined,
+      token?: Parameters<typeof Git.authEnv>[0],
+      env?: Readonly<Record<string, string>>,
+    ): Git.Options => ({
+      ...(cwd !== undefined && { cwd }),
+      ...(token !== undefined && { token }),
+      ...(env !== undefined && { env }),
+    });
+
+    const authorEnv: Readonly<Record<string, string>> =
+      cfg.author === undefined
+        ? {}
+        : {
+            GIT_AUTHOR_NAME: cfg.author.name,
+            GIT_AUTHOR_EMAIL: cfg.author.email,
+            GIT_COMMITTER_NAME: cfg.author.name,
+            GIT_COMMITTER_EMAIL: cfg.author.email,
+          };
+
+    const exists = (target: string) => fs.exists(target).pipe(Effect.orDie);
+
+    const ensure = Effect.fnUntraced(function* (repo: RepoSlug) {
+      const directory = Paths.mirror(cfg.mirrors, repo);
+      const token = yield* tokenFor(repo, "read");
+      const remote = cfg.remote.replaceAll("{repo}", repo);
+
+      if (yield* exists(directory)) {
+        yield* git.run(
+          ["fetch", "--prune", "--quiet", "origin"],
+          options(directory, token),
+        );
+      } else {
+        const partial = `${directory}.partial`;
+
+        yield* fs
+          .remove(partial, { recursive: true, force: true })
+          .pipe(Effect.orDie);
+        yield* fs
+          .makeDirectory(path.dirname(directory), { recursive: true })
+          .pipe(Effect.orDie);
+        yield* git.run(
+          ["clone", "--quiet", "--bare", remote, partial],
+          options(undefined, token),
+        );
+        yield* git.run(
+          [
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+          ],
+          options(partial),
+        );
+        yield* git.run(
+          ["fetch", "--prune", "--quiet", "origin"],
+          options(partial, token),
+        );
+        yield* git.attempt(
+          ["remote", "set-head", "origin", "--auto"],
+          options(partial, token),
+        );
+        yield* fs.rename(partial, directory).pipe(Effect.orDie);
+      }
+
+      yield* fs
+        .writeFileString(
+          `${directory}/${usedFile}`,
+          String(yield* Clock.currentTimeMillis),
+        )
+        .pipe(Effect.orDie);
+
+      return directory;
+    });
+
+    const fetchRefIn = Effect.fnUntraced(function* (
+      repo: RepoSlug,
+      directory: string,
+      ref: string,
+    ) {
+      const token = yield* tokenFor(repo, "read");
+      const into = `refs/upkeep/${ref.replace(/^refs\//, "")}`;
+
+      yield* git.run(
+        ["fetch", "--quiet", "origin", `+${ref}:${into}`],
+        options(directory, token),
+      );
+
+      return decodeSha(
+        (yield* git.run(
+          ["rev-parse", "--verify", `${into}^{commit}`],
+          options(directory),
+        )).trim(),
+      );
+    });
+
+    const resolveRef = Effect.fnUntraced(function* (
+      repo: RepoSlug,
+      directory: string,
+      ref: string | undefined,
+    ) {
+      const rev = (name: string) =>
+        git
+          .run(
+            ["rev-parse", "--verify", `${name}^{commit}`],
+            options(directory),
+          )
+          .pipe(Effect.map((out) => decodeSha(out.trim())));
+
+      if (ref !== undefined && pullRef.test(ref))
+        return { base: yield* fetchRefIn(repo, directory, ref), ref } as const;
+
+      if (ref !== undefined && fullSha.test(ref)) {
+        const have = () =>
+          git.attempt(
+            ["cat-file", "-e", `${ref}^{commit}`],
+            options(directory),
+          );
+
+        if ((yield* have()).exitCode !== 0) {
+          yield* git.attempt(
+            ["fetch", "--quiet", "origin", ref],
+            options(directory, yield* tokenFor(repo, "read")),
+          );
+        }
+
+        return { base: yield* rev(ref), ref } as const;
+      }
+
+      const branch =
+        ref === undefined
+          ? (yield* git.run(
+              ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+              options(directory),
+            ))
+              .trim()
+              .replace(/^origin\//, "")
+          : ref.replace(/^refs\/heads\//, "");
+
+      const base = yield* rev(`refs/remotes/origin/${branch}`);
+
+      return { base, ref: branch, branch, remoteTip: base } as const;
+    });
+
+    const adminOf = (target: string) =>
+      fs.readFileString(`${target}/.git`).pipe(
+        Effect.map((text) => text.replace(/^gitdir:\s*/, "").trim()),
+        Effect.option,
+      );
+
+    const removeIn = Effect.fnUntraced(function* (
+      repo: RepoSlug,
+      target: string,
+    ) {
+      const directory = Paths.mirror(cfg.mirrors, repo);
+
+      const removed = yield* git.attempt(
+        ["worktree", "remove", "--force", target],
+        options(directory),
+      );
+
+      if (removed.exitCode !== 0)
+        yield* fs
+          .remove(target, { recursive: true, force: true })
+          .pipe(Effect.orDie);
+
+      yield* git.attempt(["worktree", "prune"], options(directory));
+    });
+
+    const readStored = (target: string) =>
+      Effect.gen(function* () {
+        const admin = yield* adminOf(target);
+
+        if (Option.isNone(admin)) return Option.none();
+
+        const text = yield* fs
+          .readFileString(`${admin.value}/${storedFile}`)
+          .pipe(Effect.option);
+
+        if (Option.isNone(text)) return Option.none();
+
+        return yield* Schema.decodeUnknownEffect(storedJson)(text.value).pipe(
+          Effect.option,
+        );
+      });
+
+    const readKeep = (target: string) =>
+      Effect.gen(function* () {
+        const admin = yield* adminOf(target);
+
+        if (Option.isNone(admin)) return Option.none();
+
+        const text = yield* fs
+          .readFileString(`${admin.value}/${keepFile}`)
+          .pipe(Effect.option);
+
+        if (Option.isNone(text)) return Option.none();
+
+        return yield* Schema.decodeUnknownEffect(keepJson)(text.value).pipe(
+          Effect.option,
+        );
+      });
+
+    const close = (worktree: Worktree) =>
+      Effect.gen(function* () {
+        held.delete(worktree.path);
+
+        if (Option.isSome(yield* readKeep(worktree.path))) return;
+
+        yield* locked(worktree.repo, removeIn(worktree.repo, worktree.path));
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning(
+            `Couldn't remove the worktree ${worktree.path}`,
+            cause,
+          ),
+        ),
+      );
+
+    const mirror = Effect.fn("Checkouts.mirror")(function* (repo: RepoSlug) {
+      return yield* locked(repo, ensure(repo));
+    });
+
+    const fetchRef = Effect.fn("Checkouts.fetchRef")(function* (
+      repo: RepoSlug,
+      ref: string,
+    ) {
+      if (!nameOk(ref))
+        return yield* new InvalidInput({ message: `Not a ref: ${ref}` });
+
+      return yield* locked(
+        repo,
+        Effect.gen(function* () {
+          const directory = yield* ensure(repo);
+
+          return yield* fetchRefIn(repo, directory, ref);
+        }),
+      );
+    });
+
+    const worktree = Effect.fn("Checkouts.worktree")(function* (
+      input: WorktreeInput,
+    ) {
+      if (input.ref !== undefined && !nameOk(input.ref))
+        return yield* new InvalidInput({ message: `Not a ref: ${input.ref}` });
+
+      if (input.run !== undefined && !Trailer.isSafe(input.run))
+        return yield* new InvalidInput({
+          message: `Not a usable run id: ${input.run}`,
+        });
+
+      const resolved = yield* locked(
+        input.repo,
+        Effect.gen(function* () {
+          const directory = yield* ensure(input.repo);
+
+          return yield* resolveRef(input.repo, directory, input.ref);
+        }),
+      );
+
+      return yield* Effect.acquireRelease(
+        locked(
+          input.repo,
+          Effect.gen(function* () {
+            const directory = Paths.mirror(cfg.mirrors, input.repo);
+            let target = "";
+
+            for (let tries = 0; tries < 16; tries += 1) {
+              const id = (yield* Random.nextIntBetween(0, 0xfffffffe))
+                .toString(16)
+                .padStart(8, "0");
+
+              target = Paths.worktree(
+                cfg.worktrees,
+                input.repo,
+                input.name,
+                id,
+              );
+
+              if (!(yield* exists(target)) && !held.has(target)) break;
+            }
+
+            yield* fs
+              .makeDirectory(path.dirname(target), { recursive: true })
+              .pipe(Effect.orDie);
+            yield* git.run(
+              ["worktree", "add", "--quiet", "--detach", target, resolved.base],
+              options(directory),
+            );
+
+            const made: Worktree = {
+              repo: input.repo,
+              path: target,
+              base: resolved.base,
+              ref: resolved.ref,
+              ...("branch" in resolved && {
+                branch: resolved.branch,
+                remoteTip: resolved.remoteTip,
+              }),
+            };
+
+            const admin = yield* adminOf(target);
+
+            if (Option.isSome(admin))
+              yield* fs
+                .writeFileString(
+                  `${admin.value}/${storedFile}`,
+                  Schema.encodeSync(storedJson)({
+                    repo: made.repo,
+                    base: made.base,
+                    ref: made.ref,
+                    ...(made.branch !== undefined && { branch: made.branch }),
+                    ...(made.remoteTip !== undefined && {
+                      remoteTip: made.remoteTip,
+                    }),
+                    created: yield* Clock.currentTimeMillis,
+                    ...(input.run !== undefined && { run: input.run }),
+                  }),
+                )
+                .pipe(Effect.orDie);
+
+            held.set(target, made);
+
+            return made;
+          }),
+        ),
+        close,
+      );
+    });
+
+    const keep = Effect.fn("Checkouts.keep")(function* (
+      target: Worktree,
+      until: DateTime.Utc,
+    ) {
+      const admin = yield* adminOf(target.path);
+      const stored = yield* readStored(target.path);
+
+      if (Option.isNone(admin))
+        return yield* Effect.die(`No worktree at ${target.path}`);
+
+      const run = Option.flatMap(stored, (each) =>
+        Option.fromUndefinedOr(each.run),
+      );
+
+      yield* fs
+        .writeFileString(
+          `${admin.value}/${keepFile}`,
+          Schema.encodeSync(keepJson)({
+            until,
+            ...(Option.isSome(run) && { run: run.value }),
+          }),
+        )
+        .pipe(Effect.orDie);
+    });
+
+    const release = Effect.fn("Checkouts.release")(function* (
+      target: Worktree,
+    ) {
+      const admin = yield* adminOf(target.path);
+
+      if (Option.isSome(admin))
+        yield* fs
+          .remove(`${admin.value}/${keepFile}`, { force: true })
+          .pipe(Effect.orDie);
+
+      if (!held.has(target.path))
+        yield* locked(target.repo, removeIn(target.repo, target.path)).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `Couldn't remove the worktree ${target.path}`,
+              cause,
+            ),
+          ),
+        );
+    });
+
+    const open = Effect.fn("Checkouts.open")(function* (target: string) {
+      if (!Paths.isWithin(cfg.worktrees, target))
+        return yield* new NotKept({ path: target });
+
+      const kept = yield* readKeep(target);
+      const stored = yield* readStored(target);
+
+      if (Option.isNone(kept) || Option.isNone(stored))
+        return yield* new NotKept({ path: target });
+
+      return {
+        repo: stored.value.repo,
+        path: target,
+        base: stored.value.base,
+        ref: stored.value.ref,
+        ...(stored.value.branch !== undefined && {
+          branch: stored.value.branch,
+        }),
+        ...(stored.value.remoteTip !== undefined && {
+          remoteTip: stored.value.remoteTip,
+        }),
+      } satisfies Worktree;
+    });
+
+    const install = Effect.fn("Checkouts.install")(function* (
+      target: Worktree,
+    ) {
+      const has = (name: string) => exists(`${target.path}/${name}`);
+      const mise = (yield* has("mise.toml")) || (yield* has(".mise.toml"));
+
+      const env = {
+        MISE_TRUSTED_CONFIG_PATHS: cfg.worktrees,
+        MISE_YES: "1",
+        CI: "1",
+      };
+
+      const step = Effect.fnUntraced(function* (
+        command: string,
+        args: ReadonlyArray<string>,
+      ) {
+        const label = [command, ...args].join(" ");
+
+        const out = yield* git
+          .exec(command, args, { cwd: target.path, env })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new InstallFailed({
+                  repo: target.repo,
+                  command: label,
+                  message: error.message,
+                }),
+            ),
+          );
+
+        if (out.exitCode !== 0)
+          return yield* new InstallFailed({
+            repo: target.repo,
+            command: label,
+            message: (out.stderr.trim() || out.stdout.trim()).slice(-1000),
+          });
+      });
+
+      if (mise) yield* step("mise", ["install"]);
+
+      for (const [file, command] of lockfiles) {
+        if (!(yield* has(file))) continue;
+
+        const [program = "", ...rest] = command;
+
+        if (mise) yield* step("mise", ["exec", "--", program, ...rest]);
+        else yield* step(program, rest);
+
+        return;
+      }
+    });
+
+    const listIn = Effect.fnUntraced(function* (
+      cwd: string,
+      range: ReadonlyArray<string>,
+    ) {
+      const out = yield* git.run(
+        ["log", "--reverse", "--format=%H%x1f%s%x1f%B%x1e", ...range],
+        options(cwd),
+      );
+
+      return out.split("\x1e").flatMap((record): Array<CommitInfo> => {
+        const [sha = "", subject = "", body = ""] = record
+          .replace(/^\n/, "")
+          .split("\x1f");
+
+        if (sha === "") return [];
+
+        const run = Trailer.runOf(body);
+
+        return [
+          {
+            sha: decodeSha(sha),
+            subject,
+            ...(run !== undefined && { run }),
+          },
+        ];
+      });
+    });
+
+    const commits = Effect.fn("Checkouts.commits")(function* (
+      target: Worktree,
+    ) {
+      return yield* listIn(target.path, [`${target.base}..HEAD`]);
+    });
+
+    const commit = Effect.fn("Checkouts.commit")(function* (
+      target: Worktree,
+      input: CommitInput,
+    ) {
+      if (!Trailer.isSafe(input.run))
+        return yield* new InvalidInput({
+          message: `Not a usable run id: ${input.run}`,
+        });
+
+      const cwd = options(target.path);
+
+      yield* git.run(
+        input.paths === undefined
+          ? ["add", "-A"]
+          : ["add", "-A", "--", ...input.paths],
+        cwd,
+      );
+
+      const staged = yield* git.attempt(["diff", "--cached", "--quiet"], cwd);
+
+      if (staged.exitCode === 0) return Option.none<Sha>();
+
+      if (staged.exitCode !== 1)
+        return yield* new Git.GitFailed({
+          command: "git diff --cached --quiet",
+          exitCode: staged.exitCode,
+          message: staged.stderr.trim().slice(-1000),
+        });
+
+      yield* git.run(
+        ["commit", "--quiet", "-m", Trailer.with(input.message, input.run)],
+        options(target.path, undefined, authorEnv),
+      );
+
+      return Option.some(
+        decodeSha((yield* git.run(["rev-parse", "HEAD"], cwd)).trim()),
+      );
+    });
+
+    /** The commits since the worktree started that the remote doesn't have, as of the last fetch. */
+    const unpublished = (target: Worktree) =>
+      listIn(target.path, ["HEAD", "--not", target.base, "--remotes=origin"]);
+
+    const stampAll = Effect.fnUntraced(function* (
+      target: Worktree,
+      run: RunId,
+    ) {
+      const own = yield* unpublished(target);
+
+      for (const each of own)
+        if (each.run !== undefined && each.run !== run)
+          return yield* new ForeignCommit({
+            repo: target.repo,
+            sha: each.sha,
+            run: each.run,
+          });
+
+      const first = own.find((each) => each.run !== run);
+
+      if (first === undefined) return;
+
+      const parents = (yield* git.run(
+        ["rev-list", "--parents", "-n", "1", first.sha],
+        options(target.path),
+      ))
+        .trim()
+        .split(" ");
+
+      const line = Trailer.line(run);
+
+      yield* git
+        .run(
+          [
+            "rebase",
+            "--quiet",
+            "--rebase-merges",
+            ...(parents.length > 1 ? [`${first.sha}^`] : ["--root"]),
+            "--exec",
+            `git log -1 --format=%B | grep -qx '${line}' || git commit --quiet --amend --no-edit --trailer '${line}'`,
+          ],
+          options(target.path, undefined, authorEnv),
+        )
+        .pipe(
+          Effect.tapError(() =>
+            git.attempt(["rebase", "--abort"], options(target.path)),
+          ),
+        );
+    });
+
+    const headOf = (target: Worktree) =>
+      git
+        .run(["rev-parse", "HEAD"], options(target.path))
+        .pipe(Effect.map((out) => decodeSha(out.trim())));
+
+    /**
+     * Stamps every worktree's own unpublished commits, lowest first. Stamping
+     * rewrites them, so a worktree stacked on one that changed is moved onto
+     * its new head first, and a stack stays a stack.
+     */
+    const stampStack = Effect.fnUntraced(function* (
+      moves: ReadonlyArray<PushMove>,
+      run: RunId,
+    ) {
+      const counted = yield* Effect.forEach(moves, (move) =>
+        git
+          .run(["rev-list", "--count", "HEAD"], options(move.worktree.path))
+          .pipe(Effect.map((out) => ({ move, count: Number(out.trim()) }))),
+      );
+
+      const order = counted
+        .toSorted((a, b) => a.count - b.count)
+        .map((each) => each.move);
+
+      for (const [index, move] of order.entries()) {
+        const before = yield* headOf(move.worktree);
+
+        yield* stampAll(move.worktree, run);
+
+        const after = yield* headOf(move.worktree);
+
+        if (after === before) continue;
+
+        for (const later of order.slice(index + 1)) {
+          if (later.worktree.path === move.worktree.path) continue;
+
+          const stacked = yield* git.attempt(
+            ["merge-base", "--is-ancestor", before, "HEAD"],
+            options(later.worktree.path),
+          );
+
+          if (stacked.exitCode !== 0) continue;
+
+          yield* git
+            .run(
+              ["rebase", "--quiet", "--onto", after, before],
+              options(later.worktree.path, undefined, authorEnv),
+            )
+            .pipe(
+              Effect.tapError(() =>
+                git.attempt(
+                  ["rebase", "--abort"],
+                  options(later.worktree.path),
+                ),
+              ),
+            );
+        }
+      }
+    });
+
+    const rejected = (
+      repo: string,
+      branch: string,
+      refs: ReadonlyArray<Porcelain.RefResult>,
+      text: string,
+    ) => {
+      const failed = refs.find((each) => !each.ok && each.reason !== "atomic");
+
+      const why = Porcelain.failureOf(refs, text);
+
+      return new PushRejected({
+        repo,
+        branch:
+          failed === undefined
+            ? branch
+            : failed.ref.replace(/^refs\/heads\//, ""),
+        ...why,
+      });
+    };
+
+    const lease = (branch: string, expected: Sha | undefined) =>
+      `--force-with-lease=refs/heads/${branch}:${expected ?? ""}`;
+
+    const expectedOf = (target: Worktree, branch: string) =>
+      pushed.get(`${target.path}\0${branch}`) ??
+      (branch === target.branch ? target.remoteTip : undefined);
+
+    const push = Effect.fn("Checkouts.push")(function* (
+      target: Worktree,
+      input: PushInput,
+    ) {
+      if (!nameOk(input.branch))
+        return yield* new InvalidInput({
+          message: `Not a branch: ${input.branch}`,
+        });
+
+      if (!Trailer.isSafe(input.run))
+        return yield* new InvalidInput({
+          message: `Not a usable run id: ${input.run}`,
+        });
+
+      if (input.hold) {
+        const own = yield* unpublished(target);
+
+        return WouldPush.make({
+          title: `Would push ${own.length} commits to ${target.repo} ${input.branch}`,
+          summary: own.map((each) => each.subject).join("\n"),
+        });
+      }
+
+      const token = yield* tokenFor(target.repo, "push");
+
+      return yield* locked(
+        target.repo,
+        Effect.gen(function* () {
+          yield* ensure(target.repo);
+          yield* stampAll(target, input.run);
+
+          const expected = expectedOf(target, input.branch);
+
+          if (input.force !== true && expected !== undefined) {
+            const forward = yield* git.attempt(
+              ["merge-base", "--is-ancestor", expected, "HEAD"],
+              options(target.path),
+            );
+
+            if (forward.exitCode !== 0)
+              return yield* new PushRejected({
+                repo: target.repo,
+                branch: input.branch,
+                reason: "moved",
+                message: "non-fast-forward",
+              });
+          }
+
+          const out = yield* git.attempt(
+            [
+              "push",
+              "--porcelain",
+              "--atomic",
+              lease(input.branch, expected),
+              "origin",
+              `HEAD:refs/heads/${input.branch}`,
+            ],
+            options(target.path, token),
+          );
+
+          const refs = Porcelain.parse(out.stdout);
+
+          if (out.exitCode !== 0 || refs.some((each) => !each.ok))
+            return yield* rejected(
+              target.repo,
+              input.branch,
+              refs,
+              `${out.stderr}\n${out.stdout}`,
+            );
+
+          const sha = decodeSha(
+            (yield* git.run(
+              ["rev-parse", "HEAD"],
+              options(target.path),
+            )).trim(),
+          );
+
+          pushed.set(`${target.path}\0${input.branch}`, sha);
+
+          return Output.cases.Push.make({
+            repo: target.repo,
+            branch: input.branch,
+            sha,
+          });
+        }),
+      );
+    });
+
+    const pushMany = Effect.fn("Checkouts.pushMany")(function* (
+      run: RunId,
+      moves: ReadonlyArray<PushMove>,
+    ) {
+      const first = moves[0];
+
+      if (first === undefined) return [];
+
+      const repo = first.worktree.repo;
+
+      if (!Trailer.isSafe(run))
+        return yield* new InvalidInput({
+          message: `Not a usable run id: ${run}`,
+        });
+
+      for (const move of moves) {
+        if (move.worktree.repo !== repo)
+          return yield* new InvalidInput({
+            message: "pushMany pushes one repository's branches",
+          });
+
+        if (!nameOk(move.branch))
+          return yield* new InvalidInput({
+            message: `Not a branch: ${move.branch}`,
+          });
+      }
+
+      const token = yield* tokenFor(repo, "push");
+
+      return yield* locked(
+        repo,
+        Effect.gen(function* () {
+          const directory = yield* ensure(repo);
+
+          yield* stampStack(moves, run);
+
+          const heads = yield* Effect.forEach(moves, (move) =>
+            headOf(move.worktree),
+          );
+
+          const out = yield* git.attempt(
+            [
+              "push",
+              "--porcelain",
+              "--atomic",
+              ...moves.map((move) => lease(move.branch, move.expected)),
+              "origin",
+              ...moves.map(
+                (move, index) => `${heads[index]}:refs/heads/${move.branch}`,
+              ),
+            ],
+            options(directory, token),
+          );
+
+          const refs = Porcelain.parse(out.stdout);
+
+          if (out.exitCode !== 0 || refs.some((each) => !each.ok))
+            return yield* rejected(
+              repo,
+              first.branch,
+              refs,
+              `${out.stderr}\n${out.stdout}`,
+            );
+
+          return moves.map((move, index) => {
+            const sha = heads[index] ?? first.worktree.base;
+
+            pushed.set(`${move.worktree.path}\0${move.branch}`, sha);
+
+            return Output.cases.Push.make({
+              repo,
+              branch: move.branch,
+              sha,
+            });
+          });
+        }),
+      );
+    });
+
+    const numberOf = (text: Option.Option<string>, fallback: number) =>
+      Option.match(text, {
+        onNone: () => fallback,
+        onSome: (each) => {
+          const parsed = Number(each.trim());
+
+          return Number.isFinite(parsed) ? parsed : fallback;
+        },
+      });
+
+    const listMirrors = Effect.gen(function* () {
+      if (!(yield* exists(cfg.mirrors))) return [];
+
+      const found: Array<string> = [];
+
+      for (const owner of yield* fs
+        .readDirectory(cfg.mirrors)
+        .pipe(Effect.orDie)) {
+        const within = `${cfg.mirrors}/${owner}`;
+
+        const entries = yield* fs
+          .readDirectory(within)
+          .pipe(Effect.orElseSucceed((): Array<string> => []));
+
+        for (const entry of entries)
+          if (entry.endsWith(".git")) found.push(`${within}/${entry}`);
+      }
+
+      return found;
+    });
+
+    const worktreesOf = Effect.fnUntraced(function* (directory: string) {
+      const out = yield* git.attempt(
+        ["worktree", "list", "--porcelain"],
+        options(directory),
+      );
+
+      return out.stdout.split("\n").flatMap((text) => {
+        const target = text.startsWith("worktree ")
+          ? text.slice("worktree ".length)
+          : undefined;
+
+        return target !== undefined &&
+          Paths.isWithin(cfg.worktrees, target) &&
+          path.basename(target).startsWith("upkeep-")
+          ? [target]
+          : [];
+      });
+    });
+
+    const sweep = Effect.fn("Checkouts.sweep")(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const mirrors: Array<Sweeping.ListedMirror> = [];
+      const worktrees: Array<Sweeping.ListedWorktree> = [];
+
+      for (const directory of yield* listMirrors) {
+        yield* lockOf(directory).withPermit(
+          Effect.gen(function* () {
+            yield* git.attempt(["worktree", "prune"], options(directory));
+
+            const used = yield* fs
+              .readFileString(`${directory}/${usedFile}`)
+              .pipe(Effect.option);
+
+            mirrors.push({ path: directory, used: numberOf(used, now) });
+
+            for (const target of yield* worktreesOf(directory)) {
+              const stored = yield* readStored(target);
+              const kept = yield* readKeep(target);
+
+              worktrees.push({
+                path: target,
+                mirror: directory,
+                created: Option.match(stored, {
+                  onNone: () => now,
+                  onSome: (each) => each.created,
+                }),
+                ...(Option.isSome(kept) && {
+                  until: DateTime.toEpochMillis(kept.value.until),
+                }),
+                open: held.has(target),
+              });
+            }
+          }),
+        );
+      }
+
+      const gone = Sweeping.decide(now, worktrees, mirrors);
+      let removedWorktrees = 0;
+      let removedMirrors = 0;
+
+      for (const target of gone.worktrees) {
+        const owner = worktrees.find((each) => each.path === target);
+
+        if (owner === undefined) continue;
+
+        yield* lockOf(owner.mirror).withPermit(
+          Effect.gen(function* () {
+            if (held.has(target)) return;
+
+            const removed = yield* git.attempt(
+              ["worktree", "remove", "--force", target],
+              options(owner.mirror),
+            );
+
+            if (removed.exitCode !== 0)
+              yield* fs
+                .remove(target, { recursive: true, force: true })
+                .pipe(Effect.orDie);
+
+            yield* git.attempt(["worktree", "prune"], options(owner.mirror));
+            removedWorktrees += 1;
+          }),
+        );
+      }
+
+      for (const directory of gone.mirrors)
+        yield* lockOf(directory).withPermit(
+          Effect.gen(function* () {
+            const again = yield* fs
+              .readFileString(`${directory}/${usedFile}`)
+              .pipe(Effect.option);
+
+            const stale =
+              now - numberOf(again, now) > Sweeping.mirrorMaxAge &&
+              (yield* worktreesOf(directory)).length === 0;
+
+            if (!stale) return;
+
+            yield* fs
+              .remove(directory, { recursive: true, force: true })
+              .pipe(Effect.orDie);
+            removedMirrors += 1;
+          }),
+        );
+
+      return { worktrees: removedWorktrees, mirrors: removedMirrors };
+    }, Effect.orDie);
+
+    const service = Checkouts.of({
+      mirror,
+      fetchRef,
+      worktree,
+      keep,
+      release,
+      open,
+      install,
+      commit,
+      commits,
+      push,
+      pushMany,
+      sweep,
+    });
+
+    const swept = service
+      .sweep()
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Couldn't sweep the checkouts", cause).pipe(
+            Effect.as({ worktrees: 0, mirrors: 0 }),
+          ),
+        ),
+      );
+
+    yield* swept;
+
+    yield* Effect.sleep(Sweeping.interval).pipe(
+      Effect.andThen(swept),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+
+    return service;
+  });
+
+/** Checkouts from a machine's `checkouts` config, with git run on the machine's own platform services. */
+export const layer = (config: CheckoutsConfig = {}) =>
+  Layer.effect(Checkouts, make(config));
