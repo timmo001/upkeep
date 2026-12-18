@@ -1,7 +1,9 @@
 /**
  * Tear model of the Work service's branch claims, over its real `layerSql` on
- * `:memory:`. Seeded, overlapping `workOn`, `claimForRun`, `release` and
- * `update` to `done` from a few pieces of work and runs on a few branches.
+ * S1's `:memory:` store with the real Log, a test clock and a `Random` seeded
+ * per call, so a replay makes the same ids. Seeded, overlapping `workOn`,
+ * `claimForRun`, `release` and `update` to `done` from a few pieces of work
+ * and runs on a few branches.
  *
  * Invariants: a branch has at most one holder (exactly one of work or run); a
  * `workOn` against a branch held by other work fails with `BranchClaimed`,
@@ -28,7 +30,7 @@ import {
 } from "@upkeep/api/ids";
 import { type BranchClaim } from "@upkeep/api/work/Schema";
 import { Service } from "@upkeep/api/work/Service";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime, Random } from "effect";
 import { TestClock } from "effect/testing";
 import { layer } from "./testing.ts";
 
@@ -81,7 +83,15 @@ interface State {
 interface App {
   runtime: ManagedRuntime.ManagedRuntime<Service, unknown>;
   ids: ReadonlyArray<WorkId>;
+  seed: string;
+  calls: { n: number };
 }
+
+/** Runs one call with a `Random` seeded by the trial and the call's turn, so a replay makes the same ids. */
+const on = <A>(app: App, effect: Effect.Effect<A, never, Service>) =>
+  app.runtime.runPromise(
+    effect.pipe(Random.withSeed(`${app.seed}:${app.calls.n++}`)),
+  );
 
 const holderOf = (app: App, claim: BranchClaim) => {
   const holder: Holder = {};
@@ -106,7 +116,7 @@ const refused = (app: App, claim: BranchClaim): Reply => ({
 });
 
 const work = host<App, Act, Reply, Snap>({
-  open: async () => {
+  open: async (ctx) => {
     const runtime = ManagedRuntime.make(
       layer.pipe(Layer.provideMerge(TestClock.layer())),
     );
@@ -128,13 +138,14 @@ const work = host<App, Act, Reply, Snap>({
         }
 
         return made;
-      }),
+      }).pipe(Random.withSeed(`${ctx.seed}:open`)),
     );
 
-    return { runtime, ids };
+    return { runtime, ids, seed: ctx.seed.toString(), calls: { n: 0 } };
   },
   act: (app, action) =>
-    app.runtime.runPromise(
+    on(
+      app,
       Effect.gen(function* () {
         const service = yield* Service;
 
@@ -191,7 +202,8 @@ const work = host<App, Act, Reply, Snap>({
       }),
     ),
   observe: (app) =>
-    app.runtime.runPromise(
+    on(
+      app,
       Effect.gen(function* () {
         const service = yield* Service;
         const claims = yield* service.claims({});

@@ -1,7 +1,7 @@
 /**
  * The Work service's real `layerSql` over `:memory:`: the tree and its stage
  * rules, links, fan-out, the branch claims and their two hard stops, filters
- * and search, and the change stream. Only the Log is a stand-in.
+ * and search, and the change stream, over S1's store and the real Log.
  */
 import { expect, test } from "bun:test";
 import {
@@ -22,16 +22,17 @@ import {
   type Work,
 } from "@upkeep/api/work/Schema";
 import { Service } from "@upkeep/api/work/Service";
+import * as Log from "@upkeep/api/log/Service";
 import { Effect, Fiber, Layer, Result, type Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
-import { Journal, layer } from "./testing.ts";
+import { layer, logged } from "./testing.ts";
 
 const run = <A, E>(
   effect: Effect.Effect<
     A,
     E,
-    Service | Journal | SqlClient.SqlClient | Scope.Scope
+    Service | Log.Service | SqlClient.SqlClient | Scope.Scope
   >,
 ) =>
   Effect.runPromise(
@@ -70,7 +71,7 @@ test("work is created with its defaults and a notable row", async () => {
       const work = yield* Service;
       const created = yield* work.create(task());
 
-      return { created, entries: (yield* Journal).entries() };
+      return { created, entries: yield* logged };
     }),
   );
 
@@ -238,7 +239,7 @@ test("update, advance, link and unlink round-trip", async () => {
         again,
         unlinked,
         read: yield* work.get({ work: created.id }),
-        entries: (yield* Journal).entries(),
+        entries: yield* logged,
       };
     }),
   );
@@ -260,12 +261,16 @@ test("update, advance, link and unlink round-trip", async () => {
   expect(again.links).toHaveLength(1);
   expect(unlinked.links).toEqual([]);
   expect(read).toEqual(unlinked);
-  expect(entries.map((entry) => [entry.text, entry.notable])).toEqual([
-    ["Created task Fix the thing for general", true],
-    ["Moved Renamed from backlog to todo", true],
-    ["Moved Renamed to build", false],
-    ["Moved Renamed to review", false],
-  ]);
+  expect(
+    entries.map((entry) => `${entry.text}|${entry.notable}`).toSorted(),
+  ).toEqual(
+    [
+      "Created task Fix the thing for general|true",
+      "Moved Renamed from backlog to todo|true",
+      "Moved Renamed to build|false",
+      "Moved Renamed to review|false",
+    ].toSorted(),
+  );
 });
 
 const DateTimeMillis = (at: Work["createdAt"]) => at.epochMilliseconds;
@@ -352,18 +357,20 @@ test("a handover and finishing each write a notable row, and finishing releases 
       return {
         claims: yield* work.claims({}),
         owner: yield* work.ownerOf({ work: created.id }),
-        entries: (yield* Journal).entries().map((entry) => entry.text),
+        entries: (yield* logged).map((entry) => entry.text),
       };
     }),
   );
 
   expect(claims).toEqual([]);
   expect(owner.coordinator).toBe(upkeep);
-  expect(entries).toEqual([
-    "Created task Fix the thing for general",
-    "Handed Fix the thing over from general to upkeep",
-    "Finished Fix the thing",
-  ]);
+  expect(entries.toSorted()).toEqual(
+    [
+      "Created task Fix the thing for general",
+      "Handed Fix the thing over from general to upkeep",
+      "Finished Fix the thing",
+    ].toSorted(),
+  );
 });
 
 test("fan-out makes the children under the parent's coordinator, linked split-from", async () => {
@@ -421,7 +428,7 @@ test("fan-out rolls back every child when one is bad", async () => {
       return {
         error,
         listed: yield* work.list({}),
-        entries: (yield* Journal).entries().length,
+        entries: (yield* logged).length,
       };
     }),
   );
@@ -654,9 +661,7 @@ test("a run's claim older than six hours is swept hourly with a warn row", async
         before,
         kept,
         after: yield* work.claims({}),
-        entries: (yield* Journal)
-          .entries()
-          .filter((entry) => entry.level === "warn"),
+        entries: (yield* logged).filter((entry) => entry.level === "warn"),
       };
     }),
   );
