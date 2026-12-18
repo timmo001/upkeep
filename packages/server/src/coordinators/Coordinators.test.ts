@@ -1,7 +1,8 @@
 /**
- * Coordinators over its real `layerSql` and `:memory:`, with local stand-ins
- * for Log, Work and Held: seeding, messages, declines and bounces, retiring,
- * remit clashes, briefs, fresh sessions and the change stream.
+ * Coordinators over its real `layerSql`, S1's `:memory:` store and the real
+ * Log, with local stand-ins for Work and Held: seeding, messages, declines
+ * and bounces, retiring, remit clashes, briefs, fresh sessions and the
+ * change stream.
  */
 import { expect, test } from "bun:test";
 import { Service } from "@upkeep/api/coordinators/Service";
@@ -25,6 +26,7 @@ import {
   Stream,
 } from "effect";
 import { CoordinatorHooks } from "./Hooks.ts";
+import * as Log from "@upkeep/api/log/Service";
 import * as Work from "@upkeep/api/work/Service";
 import { recordSessions, Recorder, testLayer } from "./stand-ins.ts";
 import { layerSql } from "./Sql.ts";
@@ -743,7 +745,7 @@ test("waking before Sessions registers logs a warning and succeeds", async () =>
   await run(
     Effect.gen(function* () {
       const coordinators = yield* Service;
-      const { logs } = yield* Recorder;
+      const log = yield* Log.Service;
 
       yield* coordinators.send({
         kind: "ask",
@@ -753,7 +755,7 @@ test("waking before Sessions registers logs a warning and succeeds", async () =>
       });
 
       expect(
-        (yield* Ref.get(logs)).some(
+        (yield* log.read({ limit: 200 })).entries.some(
           (entry) =>
             entry.level === "warn" &&
             entry.text === "Couldn't wake kestrel: sessions aren't running",
@@ -767,7 +769,7 @@ test("every message is also a notable talk row", async () => {
   await run(
     Effect.gen(function* () {
       const coordinators = yield* Service;
-      const { logs } = yield* Recorder;
+      const log = yield* Log.Service;
       const item = yield* newWork("upkeep");
 
       const message = yield* coordinators.send({
@@ -778,7 +780,7 @@ test("every message is also a notable talk row", async () => {
         body: "Fix the library",
       });
 
-      const entry = (yield* Ref.get(logs)).find(
+      const entry = (yield* log.read({ limit: 200 })).entries.find(
         (row) => row.message === message.id,
       );
 

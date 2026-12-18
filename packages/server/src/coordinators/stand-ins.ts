@@ -1,21 +1,14 @@
 /**
- * Local stand-ins for the neighbours Coordinators calls (Log, Work, Held),
- * for its tests and Tear model only, until the integrator swaps in their real
- * `layerSql`. Each implements only what Coordinators uses, over in-memory
- * state a test can read back through `Recorder`. Delete this file with that
- * swap.
+ * Local stand-ins for the neighbours Coordinators calls that haven't merged
+ * yet (Work, Held), for its tests and Tear model beside the real Log and
+ * S1's store, and for the host (`host/services.ts`) until they land. Each
+ * implements only what Coordinators uses, over in-memory state a test can
+ * read back through `Recorder`. The integrator swaps each for its real
+ * `layerSql` as S3 and S5 merge, then deletes this file.
  */
-import {
-  HeldId,
-  LogEntryId,
-  MachineId,
-  SessionId,
-  WorkId,
-} from "@upkeep/api/ids";
+import { HeldId, MachineId, SessionId, WorkId } from "@upkeep/api/ids";
 import * as Held from "@upkeep/api/held/Service";
 import type { Held as HeldItem, NewHeld } from "@upkeep/api/held/Schema";
-import * as Log from "@upkeep/api/log/Service";
-import type { NewEntry } from "@upkeep/api/log/Schema";
 import { Profile, type Session } from "@upkeep/api/sessions/Schema";
 import * as Work from "@upkeep/api/work/Service";
 import {
@@ -24,10 +17,11 @@ import {
   type Work as WorkItem,
   WorkNotFound,
 } from "@upkeep/api/work/Schema";
-import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { Context, DateTime, Effect, Layer, Ref, Stream } from "effect";
-import { baseline } from "../store/baseline.ts";
+import { layerSqlWithoutHousekeeping as logLayer } from "../log/Sql.ts";
+import * as Config from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
+import * as Store from "../store/Store.ts";
 import { layerSql } from "./Sql.ts";
 import {
   CoordinatorHooks,
@@ -39,7 +33,6 @@ import {
 export class Recorder extends Context.Service<
   Recorder,
   {
-    readonly logs: Ref.Ref<ReadonlyArray<NewEntry>>;
     readonly held: Ref.Ref<ReadonlyArray<HeldItem>>;
     readonly works: Ref.Ref<ReadonlyMap<WorkId, WorkItem>>;
   }
@@ -49,7 +42,6 @@ export const recorder = Layer.effect(
   Recorder,
   Effect.gen(function* () {
     return Recorder.of({
-      logs: yield* Ref.make<ReadonlyArray<NewEntry>>([]),
       held: yield* Ref.make<ReadonlyArray<HeldItem>>([]),
       works: yield* Ref.make<ReadonlyMap<WorkId, WorkItem>>(new Map()),
     });
@@ -94,36 +86,6 @@ export const recordSessions = Effect.gen(function* () {
 
   return { wakes, started };
 });
-
-export const logStandIn = Layer.effect(
-  Log.Service,
-  Effect.gen(function* () {
-    const { logs } = yield* Recorder;
-
-    return Log.Service.of({
-      append: (input) =>
-        Effect.gen(function* () {
-          yield* Ref.update(logs, (all) => [...all, input]);
-
-          const { key: _key, at: _at, ...fields } = input;
-
-          return {
-            ...fields,
-            id: LogEntryId.make(yield* newId("log")),
-            at: yield* DateTime.now,
-          };
-        }),
-      read: unused,
-      day: unused,
-      rollUp: unused,
-      keepRaw: unused,
-      raw: unused,
-      prune: unused,
-      tail: () => Stream.empty,
-      search: unused,
-    });
-  }),
-);
 
 export const workStandIn = Layer.effect(
   Work.Service,
@@ -264,19 +226,20 @@ export const heldStandIn = Layer.effect(
   }),
 );
 
-const memoryStore = Layer.effectDiscard(baseline).pipe(
-  Layer.provideMerge(SqliteClient.layer({ filename: ":memory:" })),
-);
-
-const neighbours = Layer.mergeAll(logStandIn, workStandIn, heldStandIn).pipe(
+const neighbours = Layer.mergeAll(workStandIn, heldStandIn).pipe(
   Layer.provideMerge(recorder),
 );
 
-/** The real `layerSql` over `:memory:`, with stand-ins for Log, Work and Held. */
+const logAndStore = logLayer.pipe(
+  Layer.provideMerge(Store.layerMemory),
+  Layer.provideMerge(Config.layerTest()),
+);
+
+/** The real `layerSql` over S1's `:memory:` store and the real Log, with stand-ins for Work and Held. */
 export const testLayer = layerSql.pipe(
   Layer.provideMerge(
     hooksLayer.pipe(
-      Layer.provideMerge(Layer.mergeAll(memoryStore, neighbours)),
+      Layer.provideMerge(Layer.mergeAll(logAndStore, neighbours)),
     ),
   ),
 );
