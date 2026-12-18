@@ -23,7 +23,9 @@ import * as Infra from "@upkeep/api/infra/Rpc";
 import { Service as InfraService } from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Rpc";
 import { Service as LogService } from "@upkeep/api/log/Service";
-import { rpcPath } from "@upkeep/api/protocol";
+import * as Machines from "@upkeep/api/machines/Rpc";
+import { Service as MachinesService } from "@upkeep/api/machines/Service";
+import { channelPath, rpcPath } from "@upkeep/api/protocol";
 import { unauthorized } from "@upkeep/api/remote";
 import * as Work from "@upkeep/api/work/Rpc";
 import { ClaimForRun } from "@upkeep/api/work/Schema";
@@ -78,6 +80,7 @@ const remote = (server: string, token: string | undefined) =>
     Held.layerRemote,
     Infra.layerRemote,
     Log.layerRemote,
+    Machines.layerRemote,
     Work.layerRemote,
   ).pipe(
     Layer.provide(
@@ -231,6 +234,26 @@ test("a backup download matches its own route before the dashboard's catch-all",
     noToken: 401,
     page: 200,
     missing: 404,
+  });
+});
+
+test("the worker channel takes only a worker's WebSocket upgrade", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+
+      return {
+        noToken: (yield* get(channelPath)).status,
+        dashboard: (yield* get(channelPath, scoped.dashboard)).status,
+        workerWithoutUpgrade: (yield* get(channelPath, scoped.worker)).status,
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    noToken: 401,
+    dashboard: 401,
+    workerWithoutUpgrade: 400,
   });
 });
 
@@ -390,6 +413,16 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.worker,
         ),
+        machinesForget: yield* outcome(
+          Effect.flatMap(MachinesService, (machines) =>
+            machines.forget({ machine: MachineId.make("other") }),
+          ),
+          scoped.plugin,
+        ),
+        machinesList: yield* outcome(
+          Effect.flatMap(MachinesService, (machines) => machines.list()),
+          scoped.plugin,
+        ),
       };
     }),
   );
@@ -407,5 +440,7 @@ test("each service's handlers refuse the scopes that may not call them", async (
     automationsReload: "Unauthorized: A worker token can't do this",
     automationsReloadAsPlugin: "ok",
     automationsList: "ok",
+    machinesForget: "Unauthorized: A plugin token can't do this",
+    machinesList: "ok",
   });
 });

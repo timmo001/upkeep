@@ -2,11 +2,11 @@
  * Machines and the server's end of the worker channel, over the store. The
  * `machines` table holds what each worker said in its hello and how it's
  * placed; whether it's connected is live state in `Connections`. `layerService`
- * builds `Machines.Service` over that state, `layerChannel` builds `Channel`
- * over the same state, and `layerSql` is both. Channel takes the group the
- * worker calls (`ServerRpcs` in production) and needs its handlers, which in
- * turn need `Machines.Service`, so the two are separate layers to wire
- * without a cycle.
+ * builds `Machines.Service` over that state and `layerChannel` builds
+ * `Channel` over the same state. Channel takes the group the worker calls
+ * (the host's group in production) and needs its handlers, which in turn need
+ * `Machines.Service`, so the host wires the two with the handlers between
+ * them (`host/services.ts`), without a cycle.
  *
  * Each connection gets its own `RpcServer` for that group, so every handler
  * sees that worker's login, and one `RpcClient` for `WorkerRpcs`. `hello` is
@@ -395,7 +395,3 @@ export const layerChannel = <Rpcs extends Rpc.Any>(
       });
     }),
   );
-
-export const layerSql = <Rpcs extends Rpc.Any>(
-  group: RpcGroup.RpcGroup<Rpcs>,
-) => layerChannel(group).pipe(Layer.provideMerge(layerService));
