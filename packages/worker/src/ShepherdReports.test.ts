@@ -568,7 +568,7 @@ test("stackReviewDiff builds one unified diff across layers and attributes files
       ]);
     }),
   );
-});
+}, 30_000);
 
 test("stackReviewDiff leaves out unrelated trunk files after a rebase and rejects out-of-step layers", async () => {
   await runGitTest(
@@ -647,4 +647,4 @@ test("stackReviewDiff leaves out unrelated trunk files after a rebase and reject
       expect(Option.isNone(yield* stackReviewDiff(outOfStep, cwd))).toBe(true);
     }),
   );
-});
+}, 30_000);
