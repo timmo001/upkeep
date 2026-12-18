@@ -137,7 +137,12 @@ export const Link = Schema.Struct({
 
 export interface Link extends Schema.Schema.Type<typeof Link> {}
 
-/** Wakes a session with a message. An FYI never wakes; this is for real asks. */
+/**
+ * Wakes a session with a message. An FYI never wakes; this is for real asks.
+ * `worker`: one of the coordinator's worker sessions went idle, is waiting on
+ * him, or ended. `permission`: he allowed a permission always or for a scope,
+ * so the coordinator makes the wider config change.
+ */
 export const Wake = Schema.Struct({
   session: SessionId,
   reason: Schema.Literals([
@@ -148,6 +153,7 @@ export const Wake = Schema.Struct({
     "check",
     "review-findings",
     "wiki-change",
+    "worker",
   ]),
   message: Schema.String,
 });
