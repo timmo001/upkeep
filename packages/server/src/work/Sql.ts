@@ -462,6 +462,7 @@ export const make = Effect.gen(function* () {
           if (patch.stage !== undefined) {
             if (
               !stages.includes(patch.stage) ||
+              (before.stage === undefined && before.stages.length > 0) ||
               !notBefore(before.stage, patch.stage)
             ) {
               return yield* new StageNotAllowed({
@@ -529,7 +530,8 @@ export const make = Effect.gen(function* () {
           if (
             to !== undefined &&
             (!before.stages.includes(to) ||
-              (before.stage !== undefined && rank(to) <= rank(before.stage)))
+              before.stage === undefined ||
+              rank(to) <= rank(before.stage))
           ) {
             return yield* new StageNotAllowed({
               work: before.id,
@@ -581,7 +583,7 @@ export const make = Effect.gen(function* () {
           const before = yield* findWork(id);
           const links = change(before.links);
 
-          if (links === undefined) return before;
+          if (links === undefined) return { work: before, changed: false };
 
           const after: Work = {
             ...before,
@@ -591,33 +593,33 @@ export const make = Effect.gen(function* () {
 
           yield* save(before, after);
 
-          return after;
+          return { work: after, changed: true };
         }),
       )
       .pipe(db);
 
   const link = Effect.fn("Work.link")(function* (input: LinkWork) {
-    const after = yield* changeLinks(input.work, (links) =>
+    const { work, changed } = yield* changeLinks(input.work, (links) =>
       links.some((existing) => sameLink(existing, input.link))
         ? undefined
         : [...links, input.link],
     );
 
-    yield* announce(after);
+    if (changed) yield* announce(work);
 
-    return after;
+    return work;
   });
 
   const unlink = Effect.fn("Work.unlink")(function* (input: LinkWork) {
-    const after = yield* changeLinks(input.work, (links) =>
+    const { work, changed } = yield* changeLinks(input.work, (links) =>
       links.some((existing) => sameLink(existing, input.link))
         ? links.filter((existing) => !sameLink(existing, input.link))
         : undefined,
     );
 
-    yield* announce(after);
+    if (changed) yield* announce(work);
 
-    return after;
+    return work;
   });
 
   const fanOut = Effect.fn("Work.fanOut")(function* (input: FanOut) {
@@ -676,22 +678,24 @@ export const make = Effect.gen(function* () {
           const work = yield* findWork(input.work);
           const existing = yield* claimOf(input.repo, input.branch);
 
+          /** This work already holds the branch: repeating is safe, and a new session replaces the old. */
+          const repeat = Effect.fnUntraced(function* (held: BranchClaim) {
+            if (input.session === undefined || held.session === input.session) {
+              return { claim: held, changed: undefined };
+            }
+
+            const rows =
+              yield* sql<ClaimRow>`UPDATE branch_claims SET session = ${input.session} WHERE repo = ${input.repo} AND branch = ${input.branch} RETURNING *`;
+
+            const claim = rows[0] === undefined ? held : toClaim(rows[0]);
+
+            return { claim, changed: undefined };
+          });
+
           if (existing !== undefined) {
             if (existing.work !== work.id) return yield* refuse(existing);
 
-            if (
-              input.session === undefined ||
-              existing.session === input.session
-            ) {
-              return { claim: existing, changed: undefined };
-            }
-
-            yield* sql`UPDATE branch_claims SET session = ${input.session} WHERE repo = ${input.repo} AND branch = ${input.branch}`;
-
-            return {
-              claim: { ...existing, session: input.session },
-              changed: undefined,
-            };
+            return yield* repeat(existing);
           }
 
           const at = yield* DateTime.now;
@@ -711,6 +715,8 @@ export const make = Effect.gen(function* () {
             if (winner === undefined) {
               return yield* Effect.die("A branch claim vanished mid-insert");
             }
+
+            if (winner.work === work.id) return yield* repeat(winner);
 
             return yield* refuse(winner);
           }

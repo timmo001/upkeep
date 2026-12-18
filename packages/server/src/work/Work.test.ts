@@ -828,3 +828,97 @@ test("changes streams each write after it commits, and nothing before it's subsc
     ),
   ).toEqual(["After:build:0", "After:review:0", "After:review:1"]);
 });
+
+test("once every stage is finished, advance and update can't move back to one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const work = yield* Service;
+      const created = yield* work.create(task({ stages: ["spec", "build"] }));
+
+      yield* work.advance({ work: created.id });
+      yield* work.advance({ work: created.id });
+
+      const finished = yield* work.get({ work: created.id });
+
+      return {
+        finished,
+        errors: yield* Effect.all([
+          failure(work.advance({ work: created.id, to: "spec" })),
+          failure(work.advance({ work: created.id, to: "build" })),
+          failure(work.update({ work: created.id, patch: { stage: "spec" } })),
+          failure(work.update({ work: created.id, patch: { stage: "build" } })),
+        ]),
+        after: yield* work.get({ work: created.id }),
+      };
+    }),
+  );
+
+  expect(result.finished.stage).toBeUndefined();
+  expect(result.finished.state).toBe("review");
+  expect(result.errors.map((error) => error._tag)).toEqual([
+    "StageNotAllowed",
+    "StageNotAllowed",
+    "StageNotAllowed",
+    "StageNotAllowed",
+  ]);
+  expect(result.after).toEqual(result.finished);
+});
+
+test("linking what's linked, or unlinking what isn't, publishes no change", async () => {
+  const seen = await run(
+    Effect.gen(function* () {
+      const work = yield* Service;
+      const created = yield* work.create(task({ title: "Linked" }));
+      const pr = Link.cases.PullRequest.make({ repo, number: 7 });
+      const absent = Link.cases.PullRequest.make({ repo, number: 8 });
+
+      const fiber = yield* work
+        .changes()
+        .pipe(Stream.take(3), Stream.runCollect, Effect.forkScoped);
+
+      yield* Effect.yieldNow;
+      yield* work.link({ work: created.id, link: pr });
+      yield* work.link({ work: created.id, link: pr });
+      yield* work.unlink({ work: created.id, link: absent });
+      yield* work.unlink({ work: created.id, link: pr });
+      yield* work.create(task({ title: "Marker" }));
+
+      return yield* Fiber.join(fiber);
+    }),
+  );
+
+  expect(seen.map((item) => `${item.title}:${item.links.length}`)).toEqual([
+    "Linked:1",
+    "Linked:0",
+    "Marker:0",
+  ]);
+});
+
+test("the same work claiming a branch at once succeeds for both", async () => {
+  const { outcomes, claims } = await run(
+    Effect.gen(function* () {
+      const work = yield* Service;
+      const created = yield* work.create(task());
+      const session = SessionId.make("ses_two");
+
+      return {
+        outcomes: yield* Effect.all(
+          [
+            Effect.result(
+              work.workOn({ work: created.id, repo, branch: "feat" }),
+            ),
+            Effect.result(
+              work.workOn({ work: created.id, repo, branch: "feat", session }),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        ),
+        claims: yield* work.claims({ repo }),
+      };
+    }),
+  );
+
+  expect(outcomes.every((outcome) => Result.isSuccess(outcome))).toBe(true);
+  expect(claims).toHaveLength(1);
+  expect(claims[0]?.session).toBe(SessionId.make("ses_two"));
+});
