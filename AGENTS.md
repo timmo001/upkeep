@@ -38,6 +38,11 @@ waits for it.
 Upkeep keeps one way to do each thing. Leaving the old one next to the new
 is how it gathers debt, so:
 
+- Upkeep changes; it doesn't add. A request for something new starts with a
+  short question and answer with the person on where it goes in what already
+  exists: which view, service, automation or store it changes. Nothing becomes
+  a new page, job, store or command until they've answered.
+
 - Before building, find what already does part of it (a page, element, atom,
   endpoint, command or job) and change or fold that in, rather than adding a
   second one beside it.
