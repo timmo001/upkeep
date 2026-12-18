@@ -23,10 +23,7 @@ const run = <A, E>(
   effect: Effect.Effect<A, E, Infra.Service | SqlClient.SqlClient>,
 ) =>
   Effect.runPromise(
-    effect.pipe(
-      Effect.provide(layerMemory([])),
-      Effect.provide(TestClock.layer()),
-    ),
+    effect.pipe(Effect.provide(layerMemory), Effect.provide(TestClock.layer())),
   );
 
 test("a token is issued with a secret shown once, verified, then dead once revoked", async () => {

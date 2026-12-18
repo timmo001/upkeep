@@ -28,7 +28,7 @@ const post = (
 
 test("a dashboard token starts a pairing and a new device completes it with no token", async () => {
   const outcome = await Effect.runPromise(
-    serve(routes, layerMemory([]), (fetch) =>
+    serve(routes, layerMemory, (fetch) =>
       Effect.gen(function* () {
         const infra = yield* Infra.Service;
 

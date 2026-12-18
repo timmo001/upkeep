@@ -16,10 +16,7 @@ const run = <A, E>(
   effect: Effect.Effect<A, E, Infra.Service | SqlClient.SqlClient>,
 ) =>
   Effect.runPromise(
-    effect.pipe(
-      Effect.provide(layerMemory([])),
-      Effect.provide(TestClock.layer()),
-    ),
+    effect.pipe(Effect.provide(layerMemory), Effect.provide(TestClock.layer())),
   );
 
 test("a code completes once, into a working token of its scope", async () => {

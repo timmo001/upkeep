@@ -49,7 +49,7 @@ const run = <A, E>(
       yield* Effect.yieldNow;
 
       return yield* effect;
-    }).pipe(Effect.provide(layer(options)), Effect.scoped),
+    }).pipe(Effect.provide(layer({ ...options, now: start })), Effect.scoped),
   );
 
 test("text is made one line and cut to 240 characters", async () => {

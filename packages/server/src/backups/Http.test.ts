@@ -16,7 +16,7 @@ const get = (id: string, token?: string) =>
 
 test("a backup downloads as the file it recorded, to dashboard and CLI tokens only", async () => {
   const outcome = await Effect.runPromise(
-    serve(route, layerFile([]), (fetch) =>
+    serve(route, layerFile, (fetch) =>
       Effect.gen(function* () {
         const infra = yield* Infra.Service;
 

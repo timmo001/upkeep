@@ -6,19 +6,35 @@
 import { expect, test } from "bun:test";
 import type { Settings } from "@upkeep/api/infra/Schema";
 import * as Infra from "@upkeep/api/infra/Service";
-import type { NewEntry } from "@upkeep/api/log/Schema";
+import * as Log from "@upkeep/api/log/Service";
 import { Profile } from "@upkeep/api/sessions/Schema";
 import { Effect, Schema, Struct } from "effect";
 import { SqlClient } from "effect/sql";
 import { layerMemory } from "./testing.ts";
 
 const run = <A, E>(
-  effect: Effect.Effect<A, E, Infra.Service | SqlClient.SqlClient>,
-  rows: Array<NewEntry> = [],
-) => Effect.runPromise(effect.pipe(Effect.provide(layerMemory(rows))));
+  effect: Effect.Effect<
+    A,
+    E,
+    Infra.Service | Log.Service | SqlClient.SqlClient
+  >,
+) => Effect.runPromise(effect.pipe(Effect.provide(layerMemory)));
+
+/** The rows written to the Log so far, oldest first, as they were given. */
+const logged = Effect.gen(function* () {
+  const log = yield* Log.Service;
+  const page = yield* log.read({ limit: 50 });
+
+  return page.entries.toReversed().map(({ kind, text, notable, level }) => ({
+    kind,
+    text,
+    notable,
+    level,
+  }));
+});
 
 test("with no row, settings are the defaults and nothing is written", async () => {
-  const [settings, stored] = await run(
+  const [settings, stored, rows] = await run(
     Effect.gen(function* () {
       const infra = yield* Infra.Service;
       const sql = yield* SqlClient.SqlClient;
@@ -28,6 +44,7 @@ test("with no row, settings are the defaults and nothing is written", async () =
         yield* sql<{
           readonly total: number;
         }>`SELECT count(*) AS total FROM settings`,
+        yield* logged,
       ] as const;
     }),
   );
@@ -43,11 +60,10 @@ test("with no row, settings are the defaults and nothing is written", async () =
   expect(settings.backupsKept).toBe(7);
   expect(settings.freshSessionDays).toBe(7);
   expect(stored[0]?.total).toBe(0);
+  expect(rows).toEqual([]);
 });
 
 test("settings read back as set, and a change writes one notable system row naming what differs", async () => {
-  const rows: Array<NewEntry> = [];
-
   const changed = await run(
     Effect.gen(function* () {
       const infra = yield* Infra.Service;
@@ -60,14 +76,18 @@ test("settings read back as set, and a change writes one notable system row nami
 
       const stored = yield* infra.setSettings(next);
 
-      return { next, stored, again: yield* infra.settings() };
+      return {
+        next,
+        stored,
+        again: yield* infra.settings(),
+        rows: yield* logged,
+      };
     }),
-    rows,
   );
 
   expect(changed.stored).toEqual(changed.next);
   expect(changed.again).toEqual(changed.next);
-  expect(rows).toEqual([
+  expect(changed.rows).toEqual([
     {
       kind: "system",
       text: "Settings changed: backupsKept, dailySummary",
@@ -78,9 +98,7 @@ test("settings read back as set, and a change writes one notable system row nami
 });
 
 test("profiles start as the approved table and a change replaces the map and writes a row", async () => {
-  const rows: Array<NewEntry> = [];
-
-  const [seed, stored] = await run(
+  const [seed, stored, rows] = await run(
     Effect.gen(function* () {
       const infra = yield* Infra.Service;
       const seed = yield* infra.profiles();
@@ -95,9 +113,8 @@ test("profiles start as the approved table and a change replaces the map and wri
         }),
       );
 
-      return [seed, yield* infra.profiles()] as const;
+      return [seed, yield* infra.profiles(), yield* logged] as const;
     }),
-    rows,
   );
 
   expect(Object.keys(seed.roles).toSorted()).toEqual([

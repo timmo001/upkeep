@@ -24,10 +24,7 @@ const run = <A, E>(
   >,
 ) =>
   Effect.runPromise(
-    effect.pipe(
-      Effect.provide(layerFile([])),
-      Effect.provide(TestClock.layer()),
-    ),
+    effect.pipe(Effect.provide(layerFile), Effect.provide(TestClock.layer())),
   );
 
 /** Changes a recorded copy's file directly, as a damaged or foreign store would be. */

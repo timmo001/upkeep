@@ -1,71 +1,48 @@
 /**
  * Layers for Infra's tests: the real `layerSql` over a real store, with the
- * `Log` neighbour standing in as a recorder until S4's `layerSql` is merged
- * (the integrator swaps `logRecorder` for it). `layerMemory` runs over
- * `:memory:`; `layerFile` over a store in a temporary state directory, made
- * once per layer, which backups need.
+ * real Log beside it (without its nightly fiber), so a test reads the rows a
+ * change wrote through `Log.read`. `layerMemory` runs over `:memory:`;
+ * `layerFile` over a store in a temporary state directory, made once per
+ * layer, which backups need.
  */
 import { BunFileSystem } from "@effect/platform-bun";
-import * as Log from "@upkeep/api/log/Service";
-import { Entry, type NewEntry } from "@upkeep/api/log/Schema";
-import { Effect, FileSystem, Layer, Schema } from "effect";
+import { Effect, FileSystem, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
+import { layerSqlWithoutHousekeeping as logLayer } from "../log/Sql.ts";
 import * as Config from "../store/Config.ts";
 import * as Store from "../store/Store.ts";
 import * as Secrets from "../tokens/Secrets.ts";
 import { layerSql } from "./Sql.ts";
 
-const decodeEntry = Schema.decodeUnknownSync(Entry);
+const infra = layerSql.pipe(
+  Layer.provideMerge(logLayer),
+  Layer.provideMerge(Secrets.layerRandom),
+);
 
-/** A `Log` that keeps every row appended to it in `rows`. */
-export const logRecorder = (rows: Array<NewEntry>) =>
-  Layer.mock(Log.Service)({
-    append: (entry) =>
-      Effect.sync(() => {
-        rows.push(entry);
+export const layerMemory = infra.pipe(
+  Layer.provideMerge(Store.layerMemory),
+  Layer.provideMerge(Config.layerTest()),
+  Layer.provideMerge(BunFileSystem.layer),
+);
 
-        return decodeEntry({
-          id: `log_${rows.length}`,
-          at: "2026-01-01T00:00:00.000Z",
-          kind: entry.kind,
-          text: entry.text,
-          notable: entry.notable,
-          level: entry.level,
+export const layerFile = infra.pipe(
+  Layer.provideMerge(Store.layer),
+  Layer.provideMerge(
+    Layer.unwrap(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+
+        return Config.layerTest({
+          stateDir: yield* fs.makeTempDirectoryScoped(),
         });
-      }),
-  });
-
-const common = (rows: Array<NewEntry>) =>
-  Layer.mergeAll(Secrets.layerRandom, logRecorder(rows));
-
-export const layerMemory = (rows: Array<NewEntry>) =>
-  layerSql.pipe(
-    Layer.provideMerge(common(rows)),
-    Layer.provideMerge(Store.layerMemory),
-    Layer.provideMerge(Config.layerTest()),
-    Layer.provideMerge(BunFileSystem.layer),
-  );
-
-export const layerFile = (rows: Array<NewEntry>) =>
-  layerSql.pipe(
-    Layer.provideMerge(common(rows)),
-    Layer.provideMerge(Store.layer),
-    Layer.provideMerge(
-      Layer.unwrap(
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-
-          return Config.layerTest({
-            stateDir: yield* fs.makeTempDirectoryScoped(),
-          });
-          // oxlint-disable-next-line timmo-effect/no-ordie-in-service-construction
-        }).pipe(Effect.orDie),
-      ),
+        // oxlint-disable-next-line timmo-effect/no-ordie-in-service-construction
+      }).pipe(Effect.orDie),
     ),
-    Layer.provideMerge(BunFileSystem.layer),
-  );
+  ),
+  Layer.provideMerge(BunFileSystem.layer),
+);
 
-type Services = Layer.Success<ReturnType<typeof layerMemory>>;
+type Services = Layer.Success<typeof layerMemory>;
 
 /**
  * Serves `routes` over `infra` and runs `use` against them, with the same
