@@ -1,58 +1,14 @@
 /**
  * Reading and prompting non-OpenCode agents (Claude Code, Pi, Codex) running
- * in Herdr panes on any machine. On the server's own machine it talks to local
- * Herdr directly through effect-herdr; on other machines it sends requests
- * under `Channel.panesPrefix` down the machine's existing worker channel.
+ * in hc terminals on any machine. On the server's own machine it asks local
+ * `hc` directly; on other machines it sends requests under
+ * `Channel.panesPrefix` down the machine's existing worker channel.
  */
-import {
-  type Agent,
-  HerdrSdk,
-  herdrSdkLayerFromOptions,
-  type IHerdrSdk,
-} from "@timmo001/effect-herdr";
-import { Api, Channel } from "@upkeep/api";
-import { Duration, Effect, Option, Schema } from "effect";
+import { Api, Channel, Hc } from "@upkeep/api";
+import { Effect, Schema } from "effect";
 import { HttpClientRequest, HttpClientResponse } from "effect/http";
+import type { ChildProcessSpawner } from "effect/process";
 import { OpenCodes } from "./OpenCodes";
-
-const herdrLayer = herdrSdkLayerFromOptions({
-  requestTimeout: Duration.seconds(5),
-});
-
-const isPaneKind = Schema.is(Channel.PaneAgentKind);
-
-const toPaneAgent = (agent: Agent): Channel.PaneAgent | null => {
-  const kind = Option.getOrNull(agent.agent);
-
-  if (!isPaneKind(kind)) return null;
-
-  return {
-    pane: agent.paneId,
-    name: Option.getOrNull(agent.name),
-    kind,
-    directory: Option.getOrNull(agent.cwd),
-    title:
-      Option.getOrNull(agent.title) ??
-      Option.getOrNull(agent.terminalTitleStripped),
-    state: agent.status,
-  };
-};
-
-const squeezeLines = (text: string, lines: number) =>
-  text
-    .split("\n")
-    .filter(
-      (line, index, all) => line.trim() !== "" || all[index - 1]?.trim() !== "",
-    )
-    .slice(-lines)
-    .join("\n")
-    .trim();
-
-const useHerdr = <A>(
-  use: (
-    herdr: IHerdrSdk,
-  ) => Effect.Effect<A, { readonly _tag: string; readonly message: string }>,
-) => HerdrSdk.use(use).pipe(Effect.provide(herdrLayer));
 
 const unavailable =
   (machine: string, what: string) => (error: { readonly message: string }) =>
@@ -61,24 +17,21 @@ const unavailable =
     });
 
 /**
- * List Claude Code, Pi and Codex agents running in Herdr panes on `machine`.
- * Returns an empty list if Herdr isn't running or the worker hasn't upgraded
- * to pane relay yet, so OpenCode sessions on the machine still show.
+ * List Claude Code, Pi and Codex agents running in hc terminals on `machine`.
+ * Returns an empty list if hc isn't there or the worker hasn't upgraded to
+ * pane relay yet, so OpenCode sessions on the machine still show.
  */
 export const listPaneAgents = (
   machine: string,
-): Effect.Effect<ReadonlyArray<Channel.PaneAgent>, never, OpenCodes> =>
+): Effect.Effect<
+  ReadonlyArray<Channel.PaneAgent>,
+  never,
+  OpenCodes | ChildProcessSpawner.ChildProcessSpawner
+> =>
   Effect.gen(function* () {
     const opencodes = yield* OpenCodes;
 
-    if (machine === opencodes.local) {
-      return yield* useHerdr((herdr) => herdr.agents.list()).pipe(
-        Effect.map((list) =>
-          list.map(toPaneAgent).filter((each) => each !== null),
-        ),
-        Effect.orElseSucceed((): ReadonlyArray<Channel.PaneAgent> => []),
-      );
-    }
+    if (machine === opencodes.local) return yield* Hc.paneAgents;
 
     return yield* opencodes.client(machine).pipe(
       Effect.flatMap((client) => client.get(Channel.panesPrefix)),
@@ -89,37 +42,23 @@ export const listPaneAgents = (
     );
   });
 
-/** Read recent terminal output and live agent metadata for one Herdr pane on `machine`. */
+/** Read recent terminal output and live agent metadata for one pane agent on `machine`. */
 export const readPaneAgent = (
   machine: string,
   pane: string,
   lines = 120,
-): Effect.Effect<Channel.PaneRead, Api.ChatUnavailable, OpenCodes> =>
+): Effect.Effect<
+  Channel.PaneRead,
+  Api.ChatUnavailable,
+  OpenCodes | ChildProcessSpawner.ChildProcessSpawner
+> =>
   Effect.gen(function* () {
     const opencodes = yield* OpenCodes;
 
-    if (machine === opencodes.local) {
-      const [agent, text] = yield* Effect.all(
-        [
-          useHerdr((herdr) => herdr.agents.get({ paneId: pane })).pipe(
-            Effect.map(toPaneAgent),
-            Effect.orElseSucceed(() => null),
-          ),
-          useHerdr((herdr) =>
-            herdr.agents.read(
-              { paneId: pane },
-              { source: "recent", lines: Math.min(lines * 4, 1000) },
-            ),
-          ).pipe(
-            Effect.map((each) => squeezeLines(each.text, lines)),
-            Effect.mapError(unavailable(machine, `Couldn't read pane ${pane}`)),
-          ),
-        ],
-        { concurrency: 2 },
+    if (machine === opencodes.local)
+      return yield* Hc.readPane(pane, lines).pipe(
+        Effect.mapError(unavailable(machine, `Couldn't read pane ${pane}`)),
       );
-
-      return { agent, text };
-    }
 
     const client = yield* opencodes.client(machine);
 
@@ -133,24 +72,23 @@ export const readPaneAgent = (
       );
   });
 
-/** Type a prompt into a Herdr pane agent on `machine` and submit it. */
+/** Type a prompt into a pane agent on `machine` and submit it. */
 export const promptPaneAgent = (
   machine: string,
   pane: string,
   text: string,
-): Effect.Effect<void, Api.ChatUnavailable, OpenCodes> =>
+): Effect.Effect<
+  void,
+  Api.ChatUnavailable,
+  OpenCodes | ChildProcessSpawner.ChildProcessSpawner
+> =>
   Effect.gen(function* () {
     const opencodes = yield* OpenCodes;
 
-    if (machine === opencodes.local) {
-      yield* useHerdr((herdr) =>
-        herdr.agents.prompt({ paneId: pane }, { text }),
-      ).pipe(
+    if (machine === opencodes.local)
+      return yield* Hc.send(pane, text).pipe(
         Effect.mapError(unavailable(machine, `Couldn't prompt pane ${pane}`)),
       );
-
-      return;
-    }
 
     const client = yield* opencodes.client(machine);
 

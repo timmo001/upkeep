@@ -3,28 +3,21 @@
  * OpenCode requests from this machine's own OpenCode, reading its
  * registration for each, so the password never leaves the machine and nothing
  * here listens on the network. Requests under `Channel.panesPrefix` are
- * answered from this machine's local Herdr instead, so Claude Code, Pi and
- * Codex panes on this machine can be listed, read and typed into, and those
- * under `Channel.workersPrefix` from this machine's own `Workers`, so a
- * coordinator on another machine can start and follow headless workers here,
- * in worktrees of this machine's checkouts. An answer's
+ * answered from this machine's own `hc` terminals instead, so Claude Code,
+ * Pi and Codex agents on this machine can be listed, read and typed into,
+ * and those under `Channel.workersPrefix` from this machine's own `Workers`,
+ * so a coordinator on another machine can start and follow headless workers
+ * here, in worktrees of this machine's checkouts. An answer's
  * head goes first, then its body in chunks as they arrive, so an event stream
  * is relayed as it happens. The channel reconnects with backoff, since the
  * server restarts for upgrades.
  */
-import {
-  type Agent,
-  HerdrSdk,
-  herdrSdkLayerFromOptions,
-  type IHerdrSdk,
-} from "@timmo001/effect-herdr";
-import { Channel } from "@upkeep/api";
+import { Channel, Hc } from "@upkeep/api";
 import {
   Cause,
   Duration,
   Effect,
   Fiber,
-  Option,
   Redacted,
   Ref,
   Schema,
@@ -34,48 +27,9 @@ import {
 import { HttpClientRequest } from "effect/http";
 import { Socket } from "effect/socket";
 
-const herdrLayer = herdrSdkLayerFromOptions({
-  requestTimeout: Duration.seconds(5),
-});
-
-const isPaneKind = Schema.is(Channel.PaneAgentKind);
-
 const decodePanePrompt = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Channel.PanePrompt),
 );
-
-const toPaneAgent = (agent: Agent): Channel.PaneAgent | null => {
-  const kind = Option.getOrNull(agent.agent);
-
-  if (!isPaneKind(kind)) return null;
-
-  return {
-    pane: agent.paneId,
-    name: Option.getOrNull(agent.name),
-    kind,
-    directory: Option.getOrNull(agent.cwd),
-    title:
-      Option.getOrNull(agent.title) ??
-      Option.getOrNull(agent.terminalTitleStripped),
-    state: agent.status,
-  };
-};
-
-const squeezeLines = (text: string, lines: number) =>
-  text
-    .split("\n")
-    .filter(
-      (line, index, all) => line.trim() !== "" || all[index - 1]?.trim() !== "",
-    )
-    .slice(-lines)
-    .join("\n")
-    .trim();
-
-const useHerdr = <A>(
-  use: (
-    herdr: IHerdrSdk,
-  ) => Effect.Effect<A, { readonly _tag: string; readonly message: string }>,
-) => HerdrSdk.use(use).pipe(Effect.provide(herdrLayer));
 
 type PaneJsonBody =
   | ReadonlyArray<Channel.PaneAgent>
@@ -105,7 +59,7 @@ const sendJson = (
     yield* send(Channel.FromWorker.cases.End.make({ id }));
   });
 
-/** Answer a `/_upkeep/panes*` request from this machine's local Herdr. */
+/** Answer a `/_upkeep/panes*` request from this machine's own hc terminals. */
 const answerPane = Effect.fnUntraced(function* (
   request: Channel.Request,
   send: (frame: Channel.FromWorker) => Effect.Effect<void>,
@@ -113,16 +67,8 @@ const answerPane = Effect.fnUntraced(function* (
   const url = new URL(request.path, "http://relay.invalid");
   const rest = url.pathname.slice(Channel.panesPrefix.length);
 
-  if (request.method === "GET" && (rest === "" || rest === "/")) {
-    const agents = yield* useHerdr((herdr) => herdr.agents.list()).pipe(
-      Effect.map((list) =>
-        list.map(toPaneAgent).filter((each) => each !== null),
-      ),
-      Effect.orElseSucceed((): ReadonlyArray<Channel.PaneAgent> => []),
-    );
-
-    return yield* sendJson(request.id, 200, agents, send);
-  }
+  if (request.method === "GET" && (rest === "" || rest === "/"))
+    return yield* sendJson(request.id, 200, yield* Hc.paneAgents, send);
 
   const readMatch = /^\/([^/]+)\/read$/.exec(rest);
 
@@ -134,25 +80,12 @@ const answerPane = Effect.fnUntraced(function* (
       ? Math.max(10, Math.min(400, Math.trunc(rawLines)))
       : 120;
 
-    const [agent, read] = yield* Effect.all(
-      [
-        useHerdr((herdr) => herdr.agents.get({ paneId: pane })).pipe(
-          Effect.map(toPaneAgent),
-          Effect.orElseSucceed(() => null),
-        ),
-        useHerdr((herdr) =>
-          herdr.agents.read(
-            { paneId: pane },
-            { source: "recent", lines: Math.min(lines * 4, 1000) },
-          ),
-        ).pipe(Effect.map((each) => squeezeLines(each.text, lines))),
-      ],
-      { concurrency: 2 },
+    return yield* sendJson(
+      request.id,
+      200,
+      yield* Hc.readPane(pane, lines),
+      send,
     );
-
-    const payload: Channel.PaneRead = { agent, text: read };
-
-    return yield* sendJson(request.id, 200, payload, send);
   }
 
   const promptMatch = /^\/([^/]+)\/prompt$/.exec(rest);
@@ -161,9 +94,7 @@ const answerPane = Effect.fnUntraced(function* (
     const pane = decodeURIComponent(promptMatch[1] ?? "");
     const decoded = yield* decodePanePrompt(request.body ?? "{}");
 
-    yield* useHerdr((herdr) =>
-      herdr.agents.prompt({ paneId: pane }, { text: decoded.text }),
-    );
+    yield* Hc.send(pane, decoded.text);
 
     yield* send(
       Channel.FromWorker.cases.Head.make({

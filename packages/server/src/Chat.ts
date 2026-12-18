@@ -34,12 +34,13 @@ import {
 } from "effect";
 import { Sse } from "effect/encoding";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { ChildProcessSpawner } from "effect/process";
 import * as Machines from "./Machines.ts";
 import { OpenCodes } from "./OpenCodes.ts";
 import { listPaneAgents, promptPaneAgent, readPaneAgent } from "./Panes.ts";
 import { Store } from "./Store.ts";
 
-/** Prefix on `ChatSessionSummary.id` for a non-OpenCode Herdr pane agent. */
+/** Prefix on `ChatSessionSummary.id` for a non-OpenCode agent in an hc terminal. */
 const paneIdPrefix = "pane:";
 
 const paneIdOf = (session?: string) =>
@@ -1927,7 +1928,7 @@ export class Chats extends Context.Service<
     ) => Effect.Effect<ChatService, Api.ChatUnavailable>;
     /**
      * List sessions across every known machine (or `filter.machine` alone when
-     * given), including non-OpenCode Herdr pane agents and offline machine
+     * given), including non-OpenCode agents in hc terminals and offline machine
      * states. Offline machines never fail the response or delay online ones.
      */
     readonly listAllSessions: (filter: {
@@ -2125,7 +2126,12 @@ export class Chats extends Context.Service<
   );
 }
 
-type ChatDependencies = FileSystem.FileSystem | Path.Path | Store | OpenCodes;
+type ChatDependencies =
+  | FileSystem.FileSystem
+  | Path.Path
+  | Store
+  | OpenCodes
+  | ChildProcessSpawner.ChildProcessSpawner;
 
 const make = (machine: string) =>
   Effect.gen(function* () {
@@ -2133,6 +2139,7 @@ const make = (machine: string) =>
     const path = yield* Path.Path;
     const opencodes = yield* OpenCodes;
     const store = yield* Store;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
 
     const stateHome = yield* Config.String("XDG_STATE_HOME").pipe(
@@ -3062,6 +3069,10 @@ const make = (machine: string) =>
       lookup: () =>
         listPaneAgents(machine).pipe(
           Effect.provideService(OpenCodes, opencodes),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            spawner,
+          ),
         ),
     });
 
@@ -3098,6 +3109,10 @@ const make = (machine: string) =>
       if (pane !== null) {
         const read = yield* readPaneAgent(machine, pane).pipe(
           Effect.provideService(OpenCodes, opencodes),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            spawner,
+          ),
         );
 
         const now = Date.now();
@@ -3545,6 +3560,10 @@ const make = (machine: string) =>
       if (pane !== null) {
         yield* promptPaneAgent(machine, pane, input.text).pipe(
           Effect.provideService(OpenCodes, opencodes),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            spawner,
+          ),
         );
 
         return input.session ?? `${paneIdPrefix}${pane}`;

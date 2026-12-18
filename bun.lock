@@ -223,7 +223,6 @@
         "@effect/platform-bun": "4.2.1",
         "@effect/sql-sqlite-bun": "4.2.1",
         "@timmo001/effect-gh": "1.0.1",
-        "@timmo001/effect-herdr": "0.9.500-timmo001.0",
         "@timmo001/effect-triage": "0.29.0",
         "@timmo001/groundwork-pwa": "0.84.0",
         "@upkeep/api": "workspace:*",
@@ -252,7 +251,6 @@
         "@effect/ai-typesafe": "4.2.1",
         "@plannotator/sem-jiff": "0.2.6",
         "@timmo001/effect-gh": "1.0.1",
-        "@timmo001/effect-herdr": "0.9.500-timmo001.0",
         "@upkeep/api": "workspace:*",
         "@upkeep/report-page": "workspace:*",
         "effect": "4.2.1",
@@ -280,10 +278,6 @@
     "workerd",
   ],
   "overrides": {
-    "@timmo001/effect-herdr": {
-      "@effect/platform-node-shared": "4.2.1",
-      "effect": "4.2.1",
-    },
     "@timmo001/groundwork-pwa": {
       "effect": "4.2.1",
     },
@@ -1264,8 +1258,6 @@
     "@timmo001/docs-kit": ["@timmo001/docs-kit@0.84.0", "", { "dependencies": { "@timmo001/groundwork-tokens": "0.84.0", "@timmo001/groundwork-ui": "0.84.0", "sharp": "0.35.6" }, "peerDependencies": { "blume": "^2.2.6" } }, "sha512-Ogn+bMBFrt/AT9455Tv5rUAosh7icGXfVsWWftKax2NGKbPuZc0k0L08aGSAHjJajokDAdEhJqZbcnvqiACKvQ=="],
 
     "@timmo001/effect-gh": ["@timmo001/effect-gh@1.0.1", "", { "dependencies": { "graphql": "17.1.0" }, "peerDependencies": { "effect": "^4.1.0" } }, "sha512-JiiywTQLVlaPR27nUgHJBLoEOnnwrIHcNe9mSM+KLAXEpw6keFb/zjJAdkD/f4kBdMPB/Uz0D6KbATjRdnyYEA=="],
-
-    "@timmo001/effect-herdr": ["@timmo001/effect-herdr@0.9.500-timmo001.0", "", { "dependencies": { "@effect/platform-node-shared": "4.1.7", "ajv": "8.20.0" }, "peerDependencies": { "effect": "^4.1.7" } }, "sha512-p8qDNvYj8si05ijW49+oqQgwlbvJ1T1Axl/SEvjdBp3JmJP3GmSNMU3t6ThzdiKM/aFWzeed7DeKUj7jznCZuA=="],
 
     "@timmo001/effect-triage": ["@timmo001/effect-triage@0.29.0", "", { "peerDependencies": { "effect": "^4.1.2" } }, "sha512-iJTdY2fq5zbV/BCKRvS5LCqAHKnRnI8DqUHX+GJPT7roBM5O+VcVrq08t3IuogeXOoaucx38CMBFT+zRgY+AmA=="],
 

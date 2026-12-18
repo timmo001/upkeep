@@ -18,7 +18,6 @@
     "@effect/ai-typesafe": "4.2.1",
     "@plannotator/sem-jiff": "0.2.6",
     "@timmo001/effect-gh": "1.0.1",
-    "@timmo001/effect-herdr": "0.9.500-timmo001.0",
     "@upkeep/api": "workspace:*",
     "@upkeep/report-page": "workspace:*",
     "effect": "4.2.1",

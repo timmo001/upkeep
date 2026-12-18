@@ -21,10 +21,6 @@
     "@timmo001/groundwork-tokens": {
       "effect": "4.2.1",
       "@effect/platform-node": "4.2.1"
-    },
-    "@timmo001/effect-herdr": {
-      "effect": "4.2.1",
-      "@effect/platform-node-shared": "4.2.1"
     }
   },
   "trustedDependencies": [
