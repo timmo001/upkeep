@@ -148,18 +148,20 @@ export const check = Effect.fn("triage.check")(function* (
 export const act = Effect.fn("triage.act")(function* (
   findings: ReadonlyArray<Finding>,
   _input: StepInput<"triage">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const state = yield* StepState;
 
-  for (const finding of findings) {
-    const data = decodeData(finding.data);
+  // Under hold (Try it) the findings come back but nothing is marked passed on
+  if (!context.hold)
+    for (const finding of findings) {
+      const data = decodeData(finding.data);
 
-    if (Option.isSome(data))
-      yield* state.set(`${passedPrefix}${data.value.id}`, PassedOn, {
-        lastSeen: data.value.lastSeen,
-      });
-  }
+      if (Option.isSome(data))
+        yield* state.set(`${passedPrefix}${data.value.id}`, PassedOn, {
+          lastSeen: data.value.lastSeen,
+        });
+    }
 
   return {
     outcome: "done",

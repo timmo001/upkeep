@@ -10,7 +10,7 @@ export const sectionKey = "triage";
 
 export const TriageConfig = Schema.Struct({
   url: Schema.optionalKey(Schema.NonEmptyString),
-  token: Schema.optionalKey(Schema.Redacted(Schema.NonEmptyString)),
+  token: Schema.optionalKey(Schema.RedactedFromValue(Schema.NonEmptyString)),
 });
 
 export interface TriageConfig extends Schema.Schema.Type<typeof TriageConfig> {}
