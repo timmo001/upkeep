@@ -10,6 +10,8 @@
  * - `Hello`, `Lanes`, `Executor`: the hello, the claim loop, one run's steps.
  * - `Handlers`: what the server asks of this machine (`WorkerRpcs`).
  * - `Ports`: the session runner and Inbox door, W2's, absent until it merges.
+ * - W4's `Checkouts`, from the config's `checkouts` section, with git
+ *   signed by `GitHubAccess`'s tokens.
  * - `layerWith` takes the step registry, which the integrator's
  *   `steps/registry.ts` builds with `registerSteps`; `layer` uses none.
  *
@@ -18,10 +20,11 @@
  */
 import type { MachineId } from "@upkeep/api/ids";
 import { WorkerRpcs } from "@upkeep/api/channel";
-import { BunServices } from "@effect/platform-bun";
+import { BunServices, BunSocket } from "@effect/platform-bun";
 import { Effect, Layer, type Redacted } from "effect";
 import { RpcServer } from "effect/rpc";
-import { Socket } from "effect/socket";
+import * as Checkouts from "../checkouts/Checkouts.ts";
+import { CheckoutsConfig } from "../checkouts/Config.ts";
 import { WorkerConfig, layer as configLayer } from "./Config.ts";
 import { layer as executorLayer } from "./Executor.ts";
 import * as GitHub from "./GitHub.ts";
@@ -55,7 +58,7 @@ export interface Options {
   readonly version?: string;
 }
 
-/** What a registered step can use beyond its own run: the server, GitHub, its cursors and the repositories. */
+/** What a registered step can use beyond its own run: the server, GitHub, its cursors, the repositories and their checkouts. */
 export type StepServices =
   | ServerServices
   | RunLog
@@ -63,6 +66,7 @@ export type StepServices =
   | StepState
   | Tracked
   | GitHub.GitHubAccess
+  | Checkouts.Checkouts
   | SessionRunner
   | Door;
 
@@ -106,6 +110,16 @@ export const layerOn = <E, EL>(
     GitHub.layer.pipe(Layer.provide(GitHub.layerGh)),
   ).pipe(Layer.provideMerge(Layer.merge(server, parts)));
 
+  const checkouts = Layer.unwrap(
+    Effect.gen(function* () {
+      const worker = yield* WorkerConfig;
+
+      return Checkouts.layer(
+        yield* worker.section("checkouts", CheckoutsConfig),
+      );
+    }),
+  ).pipe(Layer.provide(GitHub.layerGitAuth), Layer.provideMerge(services));
+
   const everything = RpcServer.layer(WorkerRpcs).pipe(
     Layer.provide(Link.layerServe),
     Layer.provideMerge(handlersLayer),
@@ -113,7 +127,7 @@ export const layerOn = <E, EL>(
     Layer.provideMerge(executorLayer),
     Layer.provideMerge(helloLayer),
     Layer.provideMerge(steps),
-    Layer.provideMerge(services),
+    Layer.provideMerge(checkouts),
   );
 
   return Layer.effect(
@@ -131,7 +145,7 @@ export const layerWith = <E>(
   layerOn(
     options,
     Link.layer({ server: options.server, token: options.token }).pipe(
-      Layer.provide(Socket.layerWebSocketConstructorGlobal),
+      Layer.provide(BunSocket.layerWebSocketConstructor),
     ),
     steps,
   );

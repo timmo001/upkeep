@@ -6,6 +6,7 @@
  * search, which an installation token can't read). Each request reads the
  * token current when it's sent, so a long run carries on past the hour an App
  * token lasts, and tokens are reused until five minutes before they expire.
+ * Git gets the same tokens, as W4's `GitAuth` (`layerGitAuth`).
  */
 import {
   Auth,
@@ -36,6 +37,7 @@ import {
 } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
+import { GitAuth } from "../checkouts/GitAuth.ts";
 
 export type Use = TokenRequest["use"];
 
@@ -116,6 +118,15 @@ export class GitHubAccess extends Context.Service<
     }) => Effect.Effect<GitHubInterface>;
     /** Always the machine's own login. */
     readonly asUser: () => Effect.Effect<GitHubInterface>;
+    /**
+     * The token git uses for `repo`: the App's, else the machine's login,
+     * else none when neither can be read, so git falls back to the machine's
+     * own credentials.
+     */
+    readonly token: (input: {
+      readonly repo: RepoSlug;
+      readonly use: Use;
+    }) => Effect.Effect<Option.Option<Redacted.Redacted>>;
   }
 >()("@upkeep/worker/runtime/GitHub/GitHubAccess") {}
 
@@ -221,8 +232,21 @@ export const layer = Layer.effect(
     return GitHubAccess.of({
       client: ({ repo, use }) => cached(`${repo}:${use}`, tokenFor(repo, use)),
       asUser: () => cached("user", reuse("user", readMachine)),
+      token: ({ repo, use }) =>
+        tokenFor(repo, use).pipe(
+          Effect.map((token) => Redacted.make(token)),
+          Effect.option,
+        ),
     });
   }),
+);
+
+/** W4's `GitAuth` from the tokens above, so git pushes and fetches with the App's token. */
+export const layerGitAuth = Layer.effect(
+  GitAuth,
+  Effect.map(GitHubAccess, (access) =>
+    GitAuth.of({ token: (input) => access.token(input) }),
+  ),
 );
 
 /** `gh`, for the machine's login: the one place the runtime builds it, over the spawner. */

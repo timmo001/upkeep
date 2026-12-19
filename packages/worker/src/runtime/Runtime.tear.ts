@@ -1,9 +1,10 @@
 /**
  * A Tear model of the worker's runtime: the real `Runtime.layerOn` (hello,
  * lanes, claim loop, executor, run log, handlers) over an in-memory link to a
- * server end made the way the server's channel route will be: `openLink`, a
+ * server end made the way the server's channel route is: `openLink`, a
  * stock `RpcServer` and `RpcClient`. The server's Runs and Machines are the
- * stand-in in `simserver.ts` (S7 and S8 aren't on this branch yet); the
+ * stand-in in `simserver.ts`, which can misbehave as the real ones never
+ * should (the `boot` system suite covers the real channel); the
  * steps are real `defineStep` steps on test behaviour: ok, quiet, slow (a
  * lane held for twenty seconds), flaky (a transient failure first) and bad
  * (a permanent one). Seeded, overlapping actions: queue a run (some placed on
@@ -31,6 +32,7 @@ import {
   type Choice,
 } from "@anomaly/tear/mbt";
 import { WorkerRpcs } from "@upkeep/api/channel";
+import { BunServices } from "@effect/platform-bun";
 import { makeLinkServer, openLink } from "@upkeep/api/mux";
 import { defineStep, StepFailed, type StepCall } from "@upkeep/api/steps";
 import type { Finding, StepOutcome } from "@upkeep/api/steps";
@@ -38,6 +40,7 @@ import {
   Context,
   Effect,
   Exit,
+  FileSystem,
   Layer,
   Queue,
   Random,
@@ -281,6 +284,34 @@ const noNetwork = Layer.succeed(
   HttpClient.make(() => Effect.die("The model has no network")),
 );
 
+/**
+ * A worker config in a temporary folder removed with the app's scope, whose
+ * checkouts live inside it, so the runtime's Checkouts never sweeps a real
+ * cache.
+ */
+const configIn = (scope: Scope.Scope) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+
+    const folder = yield* fs.makeTempDirectoryScoped({
+      prefix: "upkeep-runtime-",
+    });
+
+    const path = `${folder}/worker.json`;
+
+    yield* fs.writeFileString(
+      path,
+      JSON.stringify({
+        checkouts: {
+          mirrors: `${folder}/git`,
+          worktrees: `${folder}/worktrees`,
+        },
+      }),
+    );
+
+    return path;
+  }).pipe(Scope.provide(scope), Effect.provide(BunServices.layer));
+
 const makeApp = async (seed: string): Promise<App> => {
   const scope = Scope.makeUnsafe();
 
@@ -289,6 +320,7 @@ const makeApp = async (seed: string): Promise<App> => {
 
   const clock = await seeded(Layer.buildWithScope(clockFrom(start), scope));
   const net = await Effect.runPromise(newNet);
+  const config = await Effect.runPromise(configIn(scope));
   let current: App | undefined;
 
   const app = () => {
@@ -301,7 +333,7 @@ const makeApp = async (seed: string): Promise<App> => {
     {
       machine,
       token: Redacted.make("test-token"),
-      config: "/nonexistent/upkeep-worker.json",
+      config,
       version: "9.9.9",
     },
     Link.layerDial(net.dial),

@@ -2,9 +2,10 @@
  * The server's end of the channel as far as the worker uses it, for the
  * runtime's Tear model: Runs' `claim`, `heartbeat`, `progress` and `finish`
  * and Machines' `hello` and `get`, kept in plain state so the model can read
- * what the worker said. Runs and Machines have no `layerSql` on this branch
- * yet (S7, S8), so this stands in for them, keeping the contracts the worker
- * relies on: a lease of thirty seconds that a late heartbeat can't revive
+ * what the worker said. It stands in for S7's Runs and S8's Machines, which
+ * the `boot` system suite runs for real, so the model can make the server
+ * misbehave where the worker has to cope, while keeping the contracts the
+ * worker relies on: a lease of thirty seconds that a late heartbeat can't revive
  * (the run is then another machine's, and the worker is told `LeaseLost`), a
  * finish repeated under its key succeeds without finishing again, and a
  * progress report under a repeated key changes nothing more.
