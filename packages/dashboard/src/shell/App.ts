@@ -84,14 +84,11 @@ const drawerHeading: Record<Drawer, string> = {
  * chat keeps beside them: the right gives way first, then the left.
  */
 const limits = {
-  left: { min: 12, fallback: 20 },
-  right: { min: 18, fallback: 24 },
+  left: { min: 12, fallback: 15 },
+  right: { min: 16, fallback: 20 },
 } as const;
 
-const chatMinRem = 36;
-
-/** The width below which the right column is a drawer rather than docked: the chat's room (`chatMinRem`) beside both columns at their least is 66rem, and the panel's text needs a little more than its least to read. */
-const rightDockedFrom = "72rem";
+const chatMinRem = 27;
 
 const storage = getStorage();
 
@@ -303,7 +300,7 @@ export class App extends LitElement {
 
   private readonly columns = {
     left: window.matchMedia(sheetQuery()),
-    right: window.matchMedia(`${sheetQuery()}, (width < ${rightDockedFrom})`),
+    right: window.matchMedia(sheetQuery()),
   };
 
   private readonly size = new ResizeObserver((entries) => {
