@@ -143,6 +143,8 @@ export interface DoorState {
   readonly calls: Array<string>;
   /** How many of the next sends hang after arriving, so a test can drop the link under them. */
   hang: number;
+  /** How many of the next withdraws die on the worker's side, with nothing said to the Inbox, as a worker restarting under one would. */
+  dieWithdraws: number;
   /** Sends already answered by key, kept across reconnects as a real worker's would be. */
   readonly answered: Map<string, InboxSent>;
 }
@@ -153,6 +155,7 @@ export const newDoorState = (): DoorState => ({
   failSends: 0,
   calls: [],
   hang: 0,
+  dieWithdraws: 0,
   answered: new Map(),
 });
 
@@ -270,7 +273,13 @@ export const doorEnd = Effect.fnUntraced(function* (
               return reply;
             }),
           "worker.inboxWithdraw": (input) =>
-            Effect.sync(() => {
+            Effect.gen(function* () {
+              if (state.dieWithdraws > 0) {
+                state.dieWithdraws -= 1;
+
+                return yield* Effect.die(new Error("The withdraw died"));
+              }
+
               state.withdrawals.push(input);
             }),
         }),

@@ -9,7 +9,7 @@
  * without being lost or delivered twice.
  */
 import { expect, test } from "bun:test";
-import { CoordinatorId, HeldId } from "@upkeep/api/ids";
+import { CoordinatorId, HeldId, WorkId } from "@upkeep/api/ids";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import * as Held from "@upkeep/api/held/Service";
 import type { NewHeld } from "@upkeep/api/held/Schema";
@@ -24,6 +24,7 @@ import * as Log from "@upkeep/api/log/Service";
 import * as Work from "@upkeep/api/work/Service";
 import { DateTime, Effect, Exit, Fiber, Layer, type Scope } from "effect";
 import { TestClock } from "effect/testing";
+import { SqlClient } from "effect/sql";
 import { serverHooks, until } from "../machines/testing.ts";
 import {
   attachDoor,
@@ -1482,4 +1483,235 @@ test("a permission answered in the Inbox gets a closing line naming the choice, 
   ]);
   expect(result.last).toHaveProperty("subject", "Permissions: home-assistant");
   expect(result.sentThree?.thread).not.toBe(result.sentOne?.thread);
+});
+
+test("a withdraw that dies is undone and goes out again when the door is back", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const sql = yield* SqlClient.SqlClient;
+      const state = newDoorState();
+      const first = yield* attachDoor(machineId("a"), state);
+
+      const item = yield* held.hold(decision("Ship it"));
+      const sent = yield* inbox.sendHeld({ held: item.id });
+
+      state.dieWithdraws = 1;
+
+      yield* held.answer({ held: item.id, choice: "yes", from: "dashboard" });
+      yield* settle;
+
+      const flagged = () =>
+        sql<{
+          readonly withdrawn: number;
+        }>`SELECT withdrawn FROM inbox_sent WHERE message = ${sent.message}`.pipe(
+          Effect.map((rows) => rows[0]?.withdrawn),
+        );
+
+      const afterDeath = {
+        flagged: yield* flagged(),
+        done: state.withdrawals.length,
+      };
+
+      yield* first.drop;
+      yield* until(inbox.doors(), (doors) =>
+        doors.every((entry) => !entry.reachable),
+      );
+      yield* attachDoor(machineId("a"), state);
+
+      yield* until(
+        Effect.sync(() => state.withdrawals.length),
+        (count) => count >= 1,
+      );
+      yield* settle;
+
+      return {
+        afterDeath,
+        flagged: yield* flagged(),
+        withdrawals: state.withdrawals.length,
+      };
+    }),
+  );
+
+  expect(result.afterDeath).toEqual({ flagged: 0, done: 0 });
+  expect(result).toMatchObject({ flagged: 1, withdrawals: 1 });
+});
+
+test("an answer in the Inbox after the item was answered elsewhere is told in the thread, and a wider choice is passed on as a standing rule", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const sessions = yield* SessionLog;
+      const coordinators = yield* Coordinators.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      yield* coordinators.attachSession({
+        coordinator: homeAssistant,
+        session: SessionId.make("ses_ha"),
+      });
+
+      const one = yield* held.hold(
+        permission("Build asks: rm -rf dist", homeAssistant, "ses_one"),
+      );
+
+      yield* until(
+        Effect.sync(() => door.state.sends.length),
+        (count) => count >= 1,
+      );
+      yield* settle;
+
+      const sent = (yield* held.get({ held: one.id })).sent;
+
+      yield* held.answer({
+        held: one.id,
+        from: "cli",
+        choice: "allow-once",
+      });
+      yield* settle;
+
+      const lines = () =>
+        door.state.sends.flatMap((each) =>
+          "thread" in each.send ? [each.send.body] : [],
+        );
+
+      // A late answer that says the same as the one that stood
+      yield* inbox.ingest(
+        incoming("a", sent?.thread ?? "", "r1", {
+          ...(sent !== undefined && { inReplyTo: sent.message }),
+          answers: { [`${sent?.message}/q-a`]: "Allow once" },
+        }),
+      );
+      yield* settle;
+
+      const same = lines();
+
+      // ...and a wider one
+      const wide = yield* inbox.ingest(
+        incoming("a", sent?.thread ?? "", "r2", {
+          ...(sent !== undefined && { inReplyTo: sent.message }),
+          answers: { [`${sent?.message}/q-a`]: "Allow for globally" },
+        }),
+      );
+
+      yield* settle;
+
+      return {
+        wide,
+        same,
+        all: lines(),
+        wakes: sessions.wakes.map((wake) => [wake.session, wake.message]),
+        answer: (yield* held.get({ held: one.id })).answer,
+      };
+    }),
+  );
+
+  expect(result.answer).toMatchObject({ from: "cli", choice: "allow-once" });
+  expect(result.same).toHaveLength(1);
+  expect(result.same[0]).toContain("Already answered in the command line");
+  expect(result.same[0]).not.toContain("standing rule");
+  expect(result.all).toHaveLength(2);
+  expect(result.all[1]).toContain("Already answered in the command line");
+  expect(result.all[1]).toContain("standing rule");
+  expect(result.wide).toEqual(
+    Routed.cases.Coordinator.make({ coordinator: homeAssistant }),
+  );
+  expect(
+    result.wakes.some(
+      ([session, message]) =>
+        session === "ses_ha" && message?.includes("standing rule"),
+    ),
+  ).toBe(true);
+});
+
+test("a later reply fills in the work a thread's session gained after the first, and never moves it to another coordinator", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const sessions = yield* SessionLog;
+      const work = WorkId.make("work_one");
+
+      sessions.owners.set("ses_a", { coordinator: homeAssistant });
+
+      const asked = (message: string) =>
+        inbox.ingest(
+          incoming("a", "thr_a", message, {
+            text: message,
+            session: SessionId.make("ses_a"),
+          }),
+        );
+
+      yield* asked("r1");
+
+      const before = (yield* inbox.threads({})).map((thread) => thread.work);
+
+      sessions.owners.set("ses_a", { coordinator: homeAssistant, work });
+
+      yield* asked("r2");
+
+      const after = (yield* inbox.threads({})).map((thread) => thread.work);
+
+      sessions.owners.set("ses_a", {
+        coordinator: general,
+        work: WorkId.make("work_two"),
+      });
+
+      yield* asked("r3");
+
+      return {
+        before,
+        after,
+        last: (yield* inbox.threads({})).map((thread) => [
+          thread.work,
+          thread.coordinator,
+        ]),
+      };
+    }),
+  );
+
+  expect(result.before).toEqual([undefined]);
+  expect(result.after).toEqual([WorkId.make("work_one")]);
+  expect(result.last).toEqual([[WorkId.make("work_one"), homeAssistant]]);
+});
+
+test("a permissions thread is reused only while one of its items is open", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Held.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      const one = yield* held.hold(
+        permission("Build asks: rm -rf dist", homeAssistant, "ses_one"),
+      );
+
+      yield* until(
+        Effect.sync(() => door.state.sends.length),
+        (count) => count >= 1,
+      );
+      yield* settle;
+
+      // Answered, but its question's withdraw dies, so it stays unwithdrawn:
+      // the thread has nothing open in it all the same
+      door.state.dieWithdraws = 1;
+
+      yield* held.answer({ held: one.id, from: "dashboard", choice: "deny" });
+
+      const two = yield* held.hold(
+        permission("Build asks: git push", homeAssistant, "ses_two"),
+      );
+
+      yield* until(
+        Effect.sync(() => door.state.sends.length),
+        (count) => count >= 2,
+      );
+
+      return {
+        first: (yield* held.get({ held: one.id })).sent?.thread,
+        second: (yield* held.get({ held: two.id })).sent?.thread,
+      };
+    }),
+  );
+
+  expect(result.second).not.toBe(result.first);
 });

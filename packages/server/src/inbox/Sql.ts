@@ -65,7 +65,9 @@ import * as Work from "@upkeep/api/work/Service";
 import {
   DateTime,
   Effect,
+  Exit,
   Layer,
+  Match,
   Option,
   Schedule,
   Schema,
@@ -182,8 +184,19 @@ const logEntry = (
   return entry;
 };
 
-/** What Decisions did with an inbound answer, in words for the agent. */
-type Taken = { readonly taken: true } | { readonly note: string };
+/** What Decisions did with an inbound answer, in words for the agent. `told` is a line for him, when his answer came too late to count. */
+type Taken =
+  { readonly taken: true } | { readonly note: string; readonly told?: string };
+
+/** Where an answer was given, as a person would say it. */
+const sourceWords = (from: string) =>
+  Match.value(from).pipe(
+    Match.when("dashboard", () => "the dashboard"),
+    Match.when("inbox", () => "the Inbox"),
+    Match.when("session", () => "a session"),
+    Match.when("cli", () => "the command line"),
+    Match.orElse((other) => other),
+  );
 
 export const layerSql = Layer.effect(
   Service,
@@ -371,6 +384,36 @@ export const layerSql = Layer.effect(
       return { thread: sent.thread, message: sent.message } satisfies Sent;
     });
 
+    /** The newest of a coordinator's permissions threads that has a held item still open in it. */
+    const openPermissionThread = (
+      subject: string,
+      coordinator: CoordinatorId,
+    ) =>
+      Effect.gen(function* () {
+        const candidates = yield* sql<{
+          readonly id: string;
+        }>`SELECT id FROM inbox_threads WHERE subject = ${subject}
+          AND coordinator = ${coordinator} ORDER BY id DESC`.pipe(Effect.orDie);
+
+        for (const { id } of candidates) {
+          const cards = yield* sql<{
+            readonly held: string;
+          }>`SELECT held FROM inbox_sent
+            WHERE thread = ${id} AND held IS NOT NULL`.pipe(Effect.orDie);
+
+          for (const { held: card } of cards) {
+            const state = yield* held.get({ held: HeldId.make(card) }).pipe(
+              Effect.map((found) => found.state),
+              Effect.catchTag("HeldNotFound", () => Effect.succeed("gone")),
+            );
+
+            if (state === "open") return id;
+          }
+        }
+
+        return undefined;
+      });
+
     const sendHeld = Effect.fn("Inbox.sendHeld")(function* (input: SendHeld) {
       return yield* sending.withPermit(
         Effect.gen(function* () {
@@ -404,17 +447,12 @@ export const layerSql = Layer.effect(
             ? `Permissions: ${item.coordinator}`
             : payload.subject;
 
-          // ...and while it has a card open: once every card in it is
-          // answered or withdrawn, the next permission starts a new thread
+          // ...and while one of its cards is still open on his side: once
+          // every item in it is answered, superseded or withdrawn (whether or
+          // not its card has been closed yet), the next permission starts a
+          // new thread
           const existing = permission
-            ? (yield* sql<{
-                readonly id: string;
-              }>`SELECT id FROM inbox_threads WHERE subject = ${subject}
-                AND coordinator = ${item.coordinator}
-                AND EXISTS (SELECT 1 FROM inbox_sent
-                  WHERE inbox_sent.thread = inbox_threads.id
-                  AND inbox_sent.held IS NOT NULL AND inbox_sent.withdrawn = 0)
-                ORDER BY id DESC LIMIT 1`.pipe(Effect.orDie))[0]?.id
+            ? yield* openPermissionThread(subject, item.coordinator)
             : payload.thread;
 
           const sent = yield* (
@@ -534,23 +572,53 @@ export const layerSql = Layer.effect(
         const scope =
           item.kind === "permission" ? scopeOfLabel(trimmed) : undefined;
 
-        yield* held.answer(
-          scope !== undefined
-            ? { held: id, from: "inbox", choice: "allow-for", scope }
-            : picked === undefined
-              ? { held: id, from: "inbox", text: value }
-              : { held: id, from: "inbox", choice: picked.id },
-        );
+        return yield* held
+          .answer(
+            scope !== undefined
+              ? { held: id, from: "inbox", choice: "allow-for", scope }
+              : picked === undefined
+                ? { held: id, from: "inbox", text: value }
+                : { held: id, from: "inbox", choice: picked.id },
+          )
+          .pipe(
+            Effect.as<Taken>({ taken: true }),
+            Effect.catchTag("AlreadyAnswered", (error) =>
+              Effect.gen(function* () {
+                const chosen = answerLabel(yield* held.get({ held: id }));
+                const source = sourceWords(error.answer.from);
 
-        return { taken: true } as const;
+                // A wider choice than the one that stood is a standing rule he
+                // wants: it goes to the coordinator to make, not dropped
+                const same =
+                  scope !== undefined
+                    ? error.answer.choice === "allow-for" &&
+                      error.answer.scope === scope
+                    : picked?.id === error.answer.choice;
+
+                const standing =
+                  item.kind === "permission" &&
+                  (scope !== undefined || picked?.id === "allow-always") &&
+                  !same;
+
+                const late = `Already answered in ${source}: ${chosen ?? "answered"}. Your answer "${trimmed}" came after it, so it didn't change that.`;
+
+                return {
+                  note: `Decisions already had an answer from ${error.answer.from}${
+                    standing
+                      ? ` (${chosen ?? "answered"}). He then chose "${trimmed}" on "${item.title}", a standing rule: make the wider config change and report done`
+                      : ""
+                  }`,
+                  told: standing
+                    ? `${late} "${trimmed}" is a standing rule, so it has been passed on to the ${item.coordinator} coordinator to set up.`
+                    : late,
+                } satisfies Taken;
+              }),
+            ),
+          );
       }).pipe(
         Effect.catchTags({
           HeldNotFound: () =>
             Effect.succeed({ note: "Decisions no longer has the question" }),
-          AlreadyAnswered: (error) =>
-            Effect.succeed({
-              note: `Decisions already had an answer from ${error.answer.from}`,
-            }),
           HeldClosed: (error) =>
             Effect.succeed({
               note: `Decisions had closed the question (${error.state})`,
@@ -562,8 +630,12 @@ export const layerSql = Layer.effect(
         }),
       );
 
-    /** Tries the plan's targets in order; the first that takes the reply is where it went. */
-    const deliver = (reply: IncomingReply, state: RouteState) =>
+    /** Tries the plan's targets in order; the first that takes the reply is where it went. What it has to tell him about an answer that came too late is added to `told`. */
+    const deliver = (
+      reply: IncomingReply,
+      state: RouteState,
+      told: Array<string>,
+    ) =>
       Effect.gen(function* () {
         const notes: Array<string> = [];
 
@@ -592,7 +664,12 @@ export const layerSql = Layer.effect(
           const result = yield* answerHeld(sent.held, reply, sent.message);
 
           if ("taken" in result) taken.push(sent.held);
-          else if (!notes.includes(result.note)) notes.push(result.note);
+          else {
+            if (!notes.includes(result.note)) notes.push(result.note);
+
+            if (result.told !== undefined && !told.includes(result.told))
+              told.push(result.told);
+          }
         }
 
         const first = taken[0];
@@ -613,6 +690,9 @@ export const layerSql = Layer.effect(
                     return Routed.cases.Held.make({ held: id });
 
                   if (!notes.includes(taken.note)) notes.push(taken.note);
+
+                  if (taken.told !== undefined && !told.includes(taken.told))
+                    told.push(taken.told);
 
                   return undefined;
                 }),
@@ -681,7 +761,7 @@ export const layerSql = Layer.effect(
       if (claimed.length === 0)
         return Routed.cases.Duplicate.make({ message: reply.message });
 
-      const routed = yield* Effect.gen(function* () {
+      const outcome = yield* Effect.gen(function* () {
         yield* sql`INSERT OR IGNORE INTO inbox_threads (id, subject, session, door)
           VALUES (${reply.thread}, ${reply.thread}, ${reply.session ?? null}, ${reply.door})`.pipe(
           Effect.orDie,
@@ -700,19 +780,22 @@ export const layerSql = Layer.effect(
         // sent through Upkeep has, for when the session itself has ended
         const owner =
           thread?.session != null &&
-          thread.coordinator === null &&
-          thread.work === null
+          (thread.coordinator === null || thread.work === null)
             ? yield* sessions
                 .ownerOf({ session: SessionId.make(thread.session) })
                 .pipe(Effect.option)
             : Option.none();
 
         // ...and is kept on the thread, so it's listed under that work and
-        // coordinator like a thread Upkeep sent
+        // coordinator like a thread Upkeep sent. A work the session only
+        // gained later is filled in on a later reply, never over one the
+        // thread has, nor under another coordinator than the thread's.
         if (Option.isSome(owner))
-          yield* sql`UPDATE inbox_threads SET coordinator = ${owner.value.coordinator},
-            work = ${owner.value.work ?? null}
-            WHERE id = ${reply.thread} AND coordinator IS NULL AND work IS NULL`.pipe(
+          yield* sql`UPDATE inbox_threads SET
+            coordinator = COALESCE(coordinator, ${owner.value.coordinator}),
+            work = COALESCE(work, ${owner.value.work ?? null})
+            WHERE id = ${reply.thread}
+              AND (coordinator IS NULL OR coordinator = ${owner.value.coordinator})`.pipe(
             Effect.orDie,
           );
 
@@ -746,7 +829,11 @@ export const layerSql = Layer.effect(
             work:
               thread?.work != null
                 ? WorkId.make(thread.work)
-                : Option.getOrUndefined(owner)?.work,
+                : thread?.coordinator != null &&
+                    thread.coordinator !==
+                      Option.getOrUndefined(owner)?.coordinator
+                  ? undefined
+                  : Option.getOrUndefined(owner)?.work,
             session:
               thread?.session == null
                 ? undefined
@@ -760,12 +847,14 @@ export const layerSql = Layer.effect(
           open,
         };
 
-        const delivered = yield* deliver(reply, state);
+        const told: Array<string> = [];
+
+        const delivered = yield* deliver(reply, state, told);
 
         yield* sql`UPDATE inbox_routed SET routed = ${encodeRouted(delivered)}
           WHERE message = ${reply.message}`.pipe(Effect.orDie);
 
-        return delivered;
+        return { delivered, told };
       }).pipe(
         Effect.onError(() =>
           sql`DELETE FROM inbox_routed WHERE message = ${reply.message}`.pipe(
@@ -773,6 +862,23 @@ export const layerSql = Layer.effect(
           ),
         ),
       );
+
+      const routed = outcome.delivered;
+
+      // What happened to an answer that came too late is told in the thread,
+      // once the reply is safely delivered: a door that's away loses the line
+      // but never the reply
+      if (outcome.told.length > 0)
+        yield* send({
+          thread: InboxThreadId.make(reply.thread),
+          body: outcome.told.join("\n\n"),
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `The Inbox line about a late answer wasn't sent: ${error._tag}`,
+            ),
+          ),
+        );
 
       const text = reply.text.trim();
 
@@ -877,6 +983,7 @@ export const layerSql = Layer.effect(
         if (item.sent === undefined) return;
 
         const message = item.sent.message;
+        const thread = item.sent.thread;
 
         const claimed = yield* sql<{
           readonly thread: string;
@@ -887,31 +994,29 @@ export const layerSql = Layer.effect(
 
         if (claimed.length === 0) return;
 
-        const failed = yield* withdraw({
-          thread: item.sent.thread,
-          message,
-          reason,
-        }).pipe(
-          Effect.as(false),
-          Effect.catchTags({
-            InboxUnreachable: () => Effect.succeed(true),
-            ThreadNotFound: () => Effect.succeed(false),
-          }),
-        );
-
-        if (failed) {
+        // `withdrawn` stays 1 only once the withdraw landed: a refusal, a
+        // defect or an interruption (a door dropping under the call) puts
+        // it back to 0 and tries again when the door is back. Repeating the
+        // withdraw is safe, as it goes out under one key per message.
+        const undo = Effect.gen(function* () {
           yield* sql`UPDATE inbox_sent SET withdrawn = 0 WHERE message = ${message}`.pipe(
             Effect.orDie,
           );
 
-          const row = yield* threadRow(item.sent.thread);
+          const row = yield* threadRow(thread);
 
           postpone(
             "withdraw",
             item.id,
             row === undefined ? "any-door" : MachineId.make(row.door),
           );
-        }
+        });
+
+        yield* withdraw({ thread, message, reason }).pipe(
+          Effect.catchTag("ThreadNotFound", () => Effect.void),
+          Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : undo)),
+          Effect.catchTag("InboxUnreachable", () => Effect.void),
+        );
       });
 
     const react = (item: Held): Effect.Effect<void> => {
