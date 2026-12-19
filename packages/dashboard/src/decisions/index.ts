@@ -117,6 +117,7 @@ export class Decisions extends Sheet {
     css`
       .item {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--gw-space-3);
         padding: var(--gw-space-4);
         background: var(--gw-color-surface-raised);
@@ -141,6 +142,7 @@ export class Decisions extends Sheet {
 
       .list {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: var(--gw-space-3);
       }
 

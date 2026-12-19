@@ -119,9 +119,27 @@ export class Sessions extends LitElement {
       font-size: var(--gw-font-size-s, 0.875rem);
     }
 
-    /* The chips carry the state and the time: give them room to read */
+    /* The chips carry the state and the time: give them room to read. A name
+       comes first: it wraps to two lines, and a chip that has no room beside
+       it drops under it rather than cutting the name */
     gw-nav-list {
       --gw-nav-list-chip-scale: 0.7;
+    }
+
+    gw-nav-list::part(link) {
+      flex-wrap: wrap;
+      row-gap: 0;
+      padding-block: var(--gw-space-1, 0.25rem);
+    }
+
+    gw-nav-list::part(label) {
+      flex: 1 1 6rem;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-overflow: clip;
     }
 
     .note {

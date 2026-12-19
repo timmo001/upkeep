@@ -90,8 +90,8 @@ const limits = {
 
 const chatMinRem = 36;
 
-/** Where `gw-side-layout` turns its own column into a sheet, `side-below`'s default; Groundwork exports no constant for it. */
-const sideBelow = "60rem";
+/** The width below which the right column is a drawer rather than docked: the chat's room (`chatMinRem`) beside both columns at their least is 66rem, and the panel's text needs a little more than its least to read. */
+const rightDockedFrom = "72rem";
 
 const storage = getStorage();
 
@@ -131,7 +131,7 @@ export class App extends LitElement {
     collapsed: { state: true },
     widths: { state: true },
     bodyWidth: { state: true },
-    arriving: { state: true },
+    moving: { state: true },
   };
 
   static override readonly styles = css`
@@ -164,17 +164,24 @@ export class App extends LitElement {
     }
 
     .column {
+      display: flex;
       min-width: 0;
       min-height: 0;
       overflow: hidden;
+      transition: visibility var(--gw-motion-slow);
     }
 
+    /* Hidden once its track has closed, so it leaves the tab order and the
+       reading order without snapping out first */
     .column[data-collapsed] {
-      display: none;
+      visibility: hidden;
     }
 
+    /* The column keeps its width and hangs on the edge that moves, so it
+       slides away with the track instead of being squeezed */
     .column.left {
       grid-column: 1;
+      justify-content: flex-end;
     }
 
     .body > .place {
@@ -183,9 +190,11 @@ export class App extends LitElement {
 
     .column.right {
       grid-column: 3;
+      justify-content: flex-start;
     }
 
     .column > .place {
+      flex: none;
       box-sizing: border-box;
       inline-size: var(--width);
       block-size: 100%;
@@ -193,22 +202,13 @@ export class App extends LitElement {
         --gw-color-surface-lower,
         var(--gw-color-surface-default)
       );
-      transition: translate var(--gw-motion-slow)
-        var(--gw-motion-easing-enter, var(--gw-motion-easing));
     }
 
-    /* A column brought back from its toggle slides in from its edge; one a
-       resize brings back snaps into place */
-    @media (prefers-reduced-motion: no-preference) {
-      @starting-style {
-        .body[data-arriving="left"] .column.left > .place {
-          translate: -100% 0;
-        }
-
-        .body[data-arriving="right"] .column.right > .place {
-          translate: 100% 0;
-        }
-      }
+    /* Collapsing or expanding glides the chat to its new room; a resize or a
+       handle's drag follows at once */
+    .body[data-moving] {
+      transition: grid-template-columns var(--gw-motion-slow)
+        var(--gw-motion-easing);
     }
 
     .column.left > .place {
@@ -256,6 +256,11 @@ export class App extends LitElement {
       --gw-sheet-width: 24rem;
     }
 
+    /* A sheet holds cards and forms: wider than the 20rem default, and no wider than the screen */
+    gw-sheet[data-name="sheet"] {
+      --gw-sheet-width: 32rem;
+    }
+
     /* Activity holds lists and a log: wider than a drawer */
     gw-sheet[data-sheet="activity"] {
       --gw-sheet-width: 40rem;
@@ -277,8 +282,9 @@ export class App extends LitElement {
   };
   /** The body's width, so each column keeps the chat its room. */
   declare private bodyWidth: number;
-  /** The column its toggle is bringing back, which slides in from its edge. */
-  declare private arriving: Drawer | undefined;
+  /** Whether a column is collapsing or expanding, so the tracks glide. */
+  declare private moving: boolean;
+  private settling: ReturnType<typeof setTimeout> | undefined;
 
   private rem = 16;
   private resetting: Drawer | undefined;
@@ -297,7 +303,7 @@ export class App extends LitElement {
 
   private readonly columns = {
     left: window.matchMedia(sheetQuery()),
-    right: window.matchMedia(`${sheetQuery()}, (width < ${sideBelow})`),
+    right: window.matchMedia(`${sheetQuery()}, (width < ${rightDockedFrom})`),
   };
 
   private readonly size = new ResizeObserver((entries) => {
@@ -332,7 +338,7 @@ export class App extends LitElement {
     this.collapsed = storedCollapsed();
     this.widths = storedWidths();
     this.bodyWidth = window.innerWidth;
-    this.arriving = undefined;
+    this.moving = false;
     this.coordinator = coordinatorIn(url);
 
     const server = serverUrl(location);
@@ -411,6 +417,7 @@ export class App extends LitElement {
     document.removeEventListener("keydown", this.onKey);
     this.size.disconnect();
     clearTimeout(this.leaving);
+    clearTimeout(this.settling);
     this.heldFeed.stop();
 
     // The runtime holds the socket and its reconnecting fibers
@@ -537,18 +544,17 @@ export class App extends LitElement {
   private setCollapsed(side: Drawer, collapsed: boolean) {
     if (this.collapsed.includes(side) === collapsed) return;
 
+    // The tracks glide to their new widths for this one change, not for a resize or a handle's drag, which follow at once
+    this.moving = true;
+    clearTimeout(this.settling);
+    this.settling = setTimeout(() => {
+      this.moving = false;
+    }, 450);
+
     this.collapsed = collapsed
       ? [...this.collapsed, side]
       : this.collapsed.filter((each) => each !== side);
     storage.set(collapsedKey(side), collapsed ? true : undefined);
-
-    this.arriving = collapsed ? undefined : side;
-
-    // Forgotten once drawn, so a column a resize brings back snaps into place
-    if (!collapsed)
-      void this.updateComplete.then(() => {
-        this.arriving = undefined;
-      });
   }
 
   /** A docked side collapses or expands; a sheet side opens or closes, one at a time. */
@@ -805,7 +811,7 @@ export class App extends LitElement {
       <div
         class="body"
         ${ref(this.body)}
-        data-arriving=${this.arriving ?? nothing}
+        ?data-moving=${this.moving}
         style=${`--columns: ${columns}; --left-column: ${track("left")}; --right-column: ${track("right")}`}
       >
         ${this.docked("left") ? this.column("left", fit.left) : nothing}
@@ -842,7 +848,6 @@ export class App extends LitElement {
         data-sheet=${shown?.id ?? ""}
         heading=${shown?.title ?? ""}
         wide-side="end"
-        live
         @close=${this.sheetClosed}
         >${shown === undefined ? nothing : element(shown)}</gw-sheet
       >

@@ -109,6 +109,7 @@ export const sheetStyles = css`
 
   p {
     margin: 0;
+    overflow-wrap: anywhere;
   }
 
   ul {
@@ -117,8 +118,12 @@ export const sheetStyles = css`
     list-style: none;
   }
 
+  /* A grid track is at least as wide as its widest unbroken word, so a long
+     path would push a card out of the sheet; the track gives way instead and
+     the text wraps */
   .stack {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--gw-space-4);
   }
 
@@ -136,6 +141,7 @@ export const sheetStyles = css`
 
   .card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--gw-space-3);
     padding: var(--gw-space-4);
     background: var(--gw-color-surface-raised);

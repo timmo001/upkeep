@@ -676,10 +676,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       view.needs.countIsBadge,
       "the-needs-count-is-a-groundwork-badge",
     ).toEqual(true);
+    // The page's held feed, the Decisions sheet and the command menu each read
+    // the list once, as they're given the server; a change refetches nothing
     expect(
       snap.rpcCalls["held.list"],
       "stream-changes-refetch-nothing",
-    ).toEqual(2);
+    ).toEqual(3);
 
     for (const row of view.items) {
       expect(stateOf.get(row.id)?.state, "closed-items-never-show").toEqual(
