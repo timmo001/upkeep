@@ -19,7 +19,6 @@ export default definePwaConfig({
     { name: "Chat", url: "./" },
     { name: "Decisions", url: "./?sheet=decisions" },
     { name: "Work", url: "./?sheet=work" },
-    { name: "Search", url: "./?sheet=search" },
     { name: "Automations", url: "./?sheet=automations" },
   ],
   // Shares from a phone or browser open the chat, where they're sent on

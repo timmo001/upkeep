@@ -40,6 +40,7 @@ import {
   distDir,
   type PageAction,
   pageUrl,
+  pickInMenu,
   type Viewport,
 } from "../system-harness.ts";
 
@@ -161,9 +162,7 @@ const pageFor = (sheet: string | undefined) =>
 
           return;
         case "open":
-          await page
-            .locator(`upkeep-header button[data-sheet="${action.sheet}"]`)
-            .click();
+          await page.evaluate(pickInMenu, `sheet:${action.sheet}`);
 
           return;
         case "close":
@@ -242,6 +241,27 @@ const pageFor = (sheet: string | undefined) =>
           );
         }
 
+        // Each column that moved between its dock and its sheet since the
+        // last look is counted once
+        const drawers = (app?.host.getAttribute("data-drawers") ?? "")
+          .split(" ")
+          .filter((side) => side !== "");
+
+        const before = root.dataset["tearDrawers"];
+
+        if (before !== undefined && before !== drawers.join(" ")) {
+          const was = before.split(" ");
+
+          root.dataset["tearColumnMoves"] = String(
+            Number(root.dataset["tearColumnMoves"] ?? "0") +
+              ["left", "right"].filter(
+                (side) => was.includes(side) !== drawers.includes(side),
+              ).length,
+          );
+        }
+
+        root.dataset["tearDrawers"] = drawers.join(" ");
+
         const rawErrors: unknown = JSON.parse(
           root.dataset["tearPageErrors"] ?? "[]",
         );
@@ -291,8 +311,10 @@ const pageFor = (sheet: string | undefined) =>
             ...(area?.shadowRoot?.querySelectorAll("[data-row]") ?? []),
           ];
 
+          // A column that moved to or from its sheet starts its areas again, so its rows are followed afresh
           const epoch =
-            area instanceof HTMLElement ? (area.dataset["epoch"] ?? "") : "";
+            (area instanceof HTMLElement ? (area.dataset["epoch"] ?? "") : "") +
+            `:${root.dataset["tearColumnMoves"] ?? "0"}`;
 
           const before = store.get(tag);
 
@@ -349,6 +371,7 @@ const pageFor = (sheet: string | undefined) =>
             (element) => element.localName,
           ),
           chatsSeen: Number(root.dataset["tearChatsSeen"] ?? "0"),
+          columnMoves: Number(root.dataset["tearColumnMoves"] ?? "0"),
           sheet: new URL(location.href).searchParams.get("sheet"),
           remote: header?.getAttribute("data-remote") ?? null,
           heldCount:

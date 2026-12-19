@@ -3,7 +3,7 @@
  * dashboard harness: a page host that is the harness's own page, with its
  * authentication, error recording and counters, plus the area's actions and
  * a look at the sheet's drawn rows. The harness's page can only resize the
- * window and press the header's launchers (`PageAction`) and read counters,
+ * window and open a sheet through the command menu (`PageAction`) and read counters,
  * so a suite that checks what a sheet shows or lets a person answer, edit or
  * save needs these two hooks:
  *

@@ -7,8 +7,9 @@
  * Each area loads on demand (`load`), so the first paint carries only the
  * shell and the areas on screen. An area's module defines its element,
  * `tag`. The placeholders are replaced by C1-C3 in wave 5; the wiki page
- * sheet is the shell's own, as the rail's knowledge list and Search both
- * open pages in it.
+ * sheet is the shell's own, as the rail's knowledge list and the command
+ * menu both open pages in it. A launcher is a sheet the command menu offers
+ * first; the menu itself is the header's, not an area.
  */
 export type Place = "left" | "main" | "right" | "sheet";
 
@@ -17,7 +18,7 @@ export interface Area {
   readonly title: string;
   readonly place: Place;
   readonly tag: string;
-  /** A sheet the header offers a button for. */
+  /** A sheet the command menu lists first, as its own group. */
   readonly launcher: boolean;
   readonly load: () => Promise<object>;
 }
@@ -102,14 +103,6 @@ export const areas = [
     tag: "upkeep-settings",
     launcher: true,
     load: () => import("../settings/index.ts"),
-  },
-  {
-    id: "search",
-    title: "Search",
-    place: "sheet",
-    tag: "upkeep-search",
-    launcher: true,
-    load: () => import("../search/index.ts"),
   },
   {
     id: "wiki",

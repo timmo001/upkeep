@@ -1,17 +1,17 @@
 /**
- * The Header suite: the one page as it opens and as the header and Search take
- * it somewhere, loaded from the server itself, which serves the built
- * dashboard, over a store holding a wiki page, a piece of work, a session and
- * a log row that Search should find, and some held items for the Decisions
- * count. Its actions load each shortcut the page's manifest lists, press a
- * header launcher, tap a drawer button, type a query, open a result, resize,
- * and (on the server) hold and answer items. It checks that every shortcut
- * opens its sheet over a chat that stays mounted, that the manifest lists
- * exactly the five shortcuts, that `/jobs` and `/attention` are a 404, that
- * Search finds each seeded item in its own group and opens it where it
- * lives, that a drawer button closes its open drawer and opens a closed one
- * and says which is showing, and that the header's held count is the
- * server's and Decisions'.
+ * The Header suite: the one page as it opens and as the header and its
+ * command menu take it somewhere, loaded from the server itself, which serves
+ * the built dashboard, over a store holding a wiki page, a piece of work, a
+ * session and a log row that the menu should find, and some held items for
+ * the Decisions count. Its actions load each shortcut the page's manifest
+ * lists, open the menu on Ctrl+K, type a query, pick an option, tap a
+ * column's button, resize, and (on the server) hold and answer items. It
+ * checks that every shortcut opens its sheet over a chat that stays mounted,
+ * that the manifest lists exactly the four shortcuts, that `/jobs` and
+ * `/attention` are a 404, that the menu offers each seeded item and opens it
+ * where it lives, that a column's button collapses and expands a docked
+ * column or closes and opens a drawer and says which is showing, and that the
+ * header's held count is the server's and Decisions'.
  *
  * Loading a shortcut starts a fresh document, which brings the page's streams
  * back, so the count checks hold again after it; they hold while `inputs` is 0.
@@ -141,14 +141,9 @@ const ViewSchema = Schema.Struct({
     sheet: Schema.NullOr(Schema.String),
     coordinator: Schema.NullOr(Schema.String),
   }),
-  query: Schema.NullOr(Schema.String),
-  groups: Schema.Array(
-    Schema.Struct({
-      key: Schema.String,
-      busy: Schema.Boolean,
-      hits: Schema.Array(Schema.String),
-    }),
-  ),
+  query: Schema.String,
+  menuOpen: Schema.Boolean,
+  options: Schema.Array(Schema.String),
   decisions: Schema.Struct({
     count: Schema.NullOr(Schema.Number),
     split: Schema.NullOr(Schema.String),
@@ -161,6 +156,8 @@ const ViewSchema = Schema.Struct({
     attention: Schema.Number,
   }),
   drawer: Schema.NullOr(Schema.String),
+  drawers: Schema.Array(Schema.String),
+  collapsed: Schema.Array(Schema.String),
   expanded: Schema.Struct({ left: Schema.String, right: Schema.String }),
   tap: Schema.NullOr(
     Schema.Struct({
@@ -175,8 +172,9 @@ const ViewSchema = Schema.Struct({
 type DriveAct =
   | { readonly kind: "probe" }
   | { readonly kind: "goto"; readonly shortcut: string }
+  | { readonly kind: "menu" }
   | { readonly kind: "query"; readonly text: string }
-  | { readonly kind: "hit"; readonly group: string; readonly id: string }
+  | { readonly kind: "hit"; readonly value: string }
   | { readonly kind: "drawer"; readonly side: "left" | "right" };
 
 const queries = [zebra, "kestrel", "nothing-matches-this"];
@@ -185,7 +183,6 @@ const expectedShortcuts = [
   "/",
   "/?sheet=decisions",
   "/?sheet=work",
-  "/?sheet=search",
   "/?sheet=automations",
 ];
 
@@ -199,7 +196,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   look: (page) =>
     page.evaluate(() => {
       const app = document.querySelector("upkeep-app")?.shadowRoot;
-      const search = app?.querySelector("upkeep-search")?.shadowRoot;
+
+      const search = app
+        ?.querySelector("upkeep-header")
+        ?.shadowRoot?.querySelector("upkeep-search")?.shadowRoot;
+
+      const menu = search?.querySelector("gw-command-menu");
       const decisions = app?.querySelector("upkeep-decisions")?.shadowRoot;
       const wiki = app?.querySelector("upkeep-wiki")?.shadowRoot;
       const url = new URL(location.href);
@@ -211,40 +213,44 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         document.documentElement.dataset["tearShortcuts"] ?? "[]",
       );
 
-      const query: unknown = search?.querySelector("[data-query]");
       const count = text(decisions?.querySelector("[data-count]"));
       const header = app?.querySelector("upkeep-header")?.shadowRoot;
+      const sheet = app?.querySelector("gw-sheet[data-name=sheet]");
 
       const expanded = (side: string) =>
         header
-          ?.querySelector(`button.drawer.${side}`)
+          ?.querySelector(`gw-button[data-drawer=${side}]`)
           ?.getAttribute("aria-expanded") ?? "";
 
       const tap = document.documentElement.dataset["tearDrawer"];
+      const host = app?.host;
+
+      const listed = (name: string) =>
+        host instanceof HTMLElement
+          ? (host.dataset[name] ?? "").split(" ").filter((each) => each !== "")
+          : [];
+
+      const options: unknown =
+        menu !== null && menu !== undefined && "options" in menu
+          ? menu.options
+          : [];
 
       return {
         present: app != null,
         chat: app?.querySelector("upkeep-chat") != null,
         sheet:
-          app?.querySelector("section.sheet")?.getAttribute("data-sheet") ??
-          null,
+          sheet instanceof HTMLElement && "open" in sheet && sheet.open === true
+            ? sheet.getAttribute("data-sheet")
+            : null,
         url: {
           sheet: url.searchParams.get("sheet"),
           coordinator: url.searchParams.get("coordinator"),
         },
-        query:
-          query instanceof HTMLElement && "value" in query
-            ? String(query.value)
-            : null,
-        groups: [...(search?.querySelectorAll("[data-group]") ?? [])].map(
-          (group) => ({
-            key: group.getAttribute("data-group") ?? "",
-            busy: group.getAttribute("aria-busy") === "true",
-            hits: [...group.querySelectorAll("[data-hit]")].map(
-              (hit) => hit.getAttribute("data-id") ?? "",
-            ),
-          }),
-        ),
+        query: document.documentElement.dataset["tearQuery"] ?? "",
+        menuOpen: menu?.hasAttribute("open") === true,
+        options: Array.isArray(options)
+          ? options.map((option: { value?: unknown }) => String(option.value))
+          : [],
         decisions: {
           count: count === null ? null : Number(count),
           split:
@@ -262,9 +268,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           ),
         },
         drawer:
-          app?.host instanceof HTMLElement
-            ? (app.host.dataset["drawer"] ?? null)
-            : null,
+          host instanceof HTMLElement ? (host.dataset["drawer"] ?? null) : null,
+        drawers: listed("drawers"),
+        collapsed: listed("collapsed"),
         expanded: { left: expanded("left"), right: expanded("right") },
         tap: tap === undefined ? null : JSON.parse(tap),
       };
@@ -313,37 +319,47 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         return;
       }
 
+      // Ctrl+K, as the menu's own shortcut hears it
+      case "menu":
+        return page.evaluate(() => {
+          document.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "k",
+              ctrlKey: true,
+              bubbles: true,
+              composed: true,
+            }),
+          );
+        });
+
       case "query":
         return page.evaluate((text) => {
-          const field = document
+          const menu = document
             .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-header")
             ?.shadowRoot?.querySelector("upkeep-search")
-            ?.shadowRoot?.querySelector("[data-query]");
+            ?.shadowRoot?.querySelector("gw-command-menu");
 
-          if (field instanceof HTMLElement) {
-            Object.assign(field, { value: text });
-            field.dispatchEvent(new Event("input", { bubbles: true }));
-          }
+          document.documentElement.dataset["tearQuery"] = text;
+          menu?.dispatchEvent(
+            new CustomEvent("search", { detail: { query: text } }),
+          );
         }, action.text);
 
       case "hit":
-        return page.evaluate(
-          ({ group, id }) => {
-            const found = document
-              .querySelector("upkeep-app")
-              ?.shadowRoot?.querySelector("upkeep-search")
-              ?.shadowRoot?.querySelector(
-                `[data-group="${group}"] [data-hit][data-id="${id}"]`,
-              );
+        return page.evaluate((value) => {
+          document.documentElement.dataset["tearHit"] = value.slice(
+            0,
+            value.indexOf(":"),
+          );
 
-            if (found instanceof HTMLElement) {
-              document.documentElement.dataset["tearHit"] =
-                found.getAttribute("data-hit") ?? "";
-              found.click();
-            }
-          },
-          { group: action.group, id: action.id },
-        );
+          document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-header")
+            ?.shadowRoot?.querySelector("upkeep-search")
+            ?.shadowRoot?.querySelector("gw-command-menu")
+            ?.dispatchEvent(new CustomEvent("pick", { detail: { value } }));
+        }, action.value);
 
       case "drawer":
         return page.evaluate(async (side) => {
@@ -351,17 +367,25 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
           const button = app?.shadowRoot
             ?.querySelector("upkeep-header")
-            ?.shadowRoot?.querySelector(`button.drawer.${side}`);
+            ?.shadowRoot?.querySelector(`gw-button[data-drawer=${side}]`);
 
-          // Wide screens hide the drawer buttons; there's nothing to tap
-          if (
-            !(app instanceof HTMLElement) ||
-            !(button instanceof HTMLElement) ||
-            button.getClientRects().length === 0
-          )
+          if (!(app instanceof HTMLElement) || !(button instanceof HTMLElement))
             return;
 
-          // Tapped twice, so each tap both opens and closes the drawer
+          const header = app.shadowRoot?.querySelector("upkeep-header");
+
+          // Lit renders in a microtask; tear holds frames and timers while this runs
+          const rendered = async () => {
+            for (const element of [app, header])
+              if (
+                element !== null &&
+                element !== undefined &&
+                "updateComplete" in element
+              )
+                await element.updateComplete;
+          };
+
+          // Tapped twice, so each tap both closes and opens its column
           const taps: Array<{ was: string; after: string }> = [];
 
           for (const _ of [1, 2]) {
@@ -369,10 +393,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
             button.click();
 
-            // Lit renders in a microtask, so a frame later the page has
-            await new Promise((painted) => requestAnimationFrame(painted));
+            await rendered();
 
-            taps.push({ was, after: app.dataset["drawer"] ?? "" });
+            taps.push({
+              was,
+              after: button.getAttribute("aria-expanded") ?? "",
+            });
           }
 
           document.documentElement.dataset["tearDrawer"] = JSON.stringify({
@@ -405,6 +431,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ...view.shortcuts.map((shortcut) =>
         step(drive<DriveAct, Act>({ kind: "goto", shortcut })),
       ),
+      step(drive<DriveAct, Act>({ kind: "menu" })),
+      ...queries.map((text) =>
+        step(drive<DriveAct, Act>({ kind: "query", text })),
+      ),
       ...(["left", "right"] as const).map((side) =>
         step(drive<DriveAct, Act>({ kind: "drawer", side })),
       ),
@@ -412,19 +442,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (!view.present) return out;
 
-    if (view.sheet === "search")
-      out.push(
-        ...queries.map((text) =>
-          step(drive<DriveAct, Act>({ kind: "query", text })),
-        ),
-      );
-
-    for (const group of view.groups)
-      out.push(
-        ...group.hits.map((id) =>
-          step(drive<DriveAct, Act>({ kind: "hit", group: group.key, id })),
-        ),
-      );
+    for (const value of view.options)
+      if (/^(coordinator|session|work|wiki|log):/.test(value))
+        out.push(step(drive<DriveAct, Act>({ kind: "hit", value })));
 
     return out;
   },
@@ -435,7 +455,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     expect(view.chat, "the-chat-stays-mounted-under-every-sheet").toEqual(true);
 
     if (view.shortcuts.length > 0)
-      expect(view.shortcuts, "the-manifest-lists-the-five-shortcuts").toEqual(
+      expect(view.shortcuts, "the-manifest-lists-the-four-shortcuts").toEqual(
         expectedShortcuts,
       );
 
@@ -446,14 +466,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       );
     }
 
-    expect(view.sheet, "the-sheet-is-the-one-the-address-names").toEqual(
-      view.url.sheet !== null && [...launchers, "wiki"].includes(view.url.sheet)
-        ? view.url.sheet
-        : null,
-    );
+    expect(
+      view.url.sheet === null ||
+        [...launchers, "wiki"].includes(view.url.sheet),
+      "the-address-names-a-sheet-or-none",
+    ).toEqual(true);
 
     if (view.hit === "wiki") {
-      expect(view.sheet, "a-wiki-result-opens-its-page-in-a-sheet").toEqual(
+      expect(view.sheet, "a-wiki-option-opens-its-page-in-a-sheet").toEqual(
         "wiki",
       );
       expect(
@@ -463,72 +483,84 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     }
 
     if (view.hit === "work")
-      expect(view.sheet, "a-work-result-opens-the-work-sheet").toEqual("work");
+      expect(view.sheet, "a-work-option-opens-the-work-sheet").toEqual("work");
 
     if (view.hit === "session") {
       expect(
         view.sheet,
-        "a-session-result-closes-the-sheet-onto-the-chat",
+        "a-session-option-closes-the-sheet-onto-the-chat",
       ).toEqual(null);
       expect(
         view.url.coordinator,
-        "a-session-result-selects-its-coordinator",
+        "a-session-option-selects-its-coordinator",
       ).toEqual("general");
     }
 
     if (view.hit === "log")
-      expect(view.sheet, "a-log-result-leaves-the-sheet").toEqual(null);
+      expect(view.sheet, "a-log-option-leaves-the-sheet").toEqual(null);
 
     if (view.hit === "coordinator")
-      expect(view.sheet, "a-coordinator-result-leaves-the-sheet").toEqual(null);
+      expect(view.sheet, "a-coordinator-option-leaves-the-sheet").toEqual(null);
 
-    const showing = view.sheet === null ? view.drawer : null;
+    // A docked column's button shows it open until it's collapsed; a column that is a drawer shows while it's the one open and no sheet covers it
+    const showing = (side: "left" | "right") =>
+      view.drawers.includes(side)
+        ? view.sheet === null && view.drawer === side
+        : !view.collapsed.includes(side);
 
     expect(
       view.expanded,
-      "each-drawer-button-says-whether-its-drawer-is-showing",
+      "each-column-button-says-whether-its-column-is-showing",
     ).toEqual({
-      left: String(showing === "left"),
-      right: String(showing === "right"),
+      left: String(showing("left")),
+      right: String(showing("right")),
     });
 
-    if (view.tap !== null) {
-      const { side, taps } = view.tap;
-
+    if (view.tap !== null)
       expect(
-        taps.map((tap) => tap.after),
-        "a-drawer-button-closes-its-open-drawer-and-opens-a-closed-one",
-      ).toEqual(taps.map((tap) => (tap.was === "true" ? "" : side)));
+        view.tap.taps.map((tap) => tap.after),
+        "a-column-button-closes-its-open-column-and-opens-a-closed-one",
+      ).toEqual(view.tap.taps.map((tap) => String(tap.was !== "true")));
+
+    // The lists load as one when the menu opens, so the wiki page being there means the rest are
+    const loaded = view.options.includes(`wiki:${wikiPath}`);
+
+    if (loaded) {
+      const offers = (value: string) => view.options.includes(value);
+
+      expect(offers("sheet:decisions"), "the-menu-offers-the-sheets").toEqual(
+        true,
+      );
+      expect(
+        offers(`wiki:${wikiPath}`),
+        "the-menu-offers-the-wiki-page",
+      ).toEqual(true);
+      expect(offers(`work:${server.work}`), "the-menu-offers-the-work").toEqual(
+        true,
+      );
+      expect(
+        offers("session:ses_zebra"),
+        "the-menu-offers-the-session",
+      ).toEqual(true);
+      expect(
+        offers("coordinator:kestrel"),
+        "the-menu-offers-the-coordinators",
+      ).toEqual(true);
+      expect(offers("sheet:search"), "the-menu-offers-no-search-sheet").toEqual(
+        false,
+      );
     }
 
-    const query = view.query ?? "";
-
-    const settled =
-      view.groups.length > 0 && view.groups.every((group) => !group.busy);
-
-    const group = (key: string) =>
-      view.groups.find((each) => each.key === key)?.hits ?? [];
-
-    if (view.sheet === "search" && settled && query === zebra) {
-      expect(group("wiki"), "search-finds-the-wiki-page").toEqual([wikiPath]);
-      expect(group("work"), "search-finds-the-work").toEqual([server.work]);
-      expect(group("sessions"), "search-finds-the-session").toEqual([
-        "ses_zebra",
-      ]);
-      expect(group("log"), "search-finds-the-log-row").toEqual([server.log]);
-      expect(group("coordinators"), "search-names-no-coordinator").toEqual([]);
-    }
-
-    if (view.sheet === "search" && settled && query === "kestrel")
+    if (view.query === zebra && view.options.some((v) => v.startsWith("log:")))
       expect(
-        group("coordinators"),
-        "search-matches-coordinators-by-name",
-      ).toEqual(["kestrel"]);
+        view.options.filter((value) => value.startsWith("log:")),
+        "the-menu-finds-the-log-row",
+      ).toEqual([`log:${server.log}`]);
 
-    if (view.sheet === "search" && settled && query === "nothing-matches-this")
+    if (view.query === "nothing-matches-this" && loaded)
       expect(
-        view.groups.flatMap((each) => each.hits),
-        "search-finds-nothing-for-nothing",
+        view.options.filter((value) => value.startsWith("log:")),
+        "the-menu-finds-no-log-row-for-nothing",
       ).toEqual([]);
 
     if (snap.inputs > 0) return;

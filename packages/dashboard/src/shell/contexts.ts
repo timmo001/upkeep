@@ -63,7 +63,7 @@ export const selectedContext = createContext<Selected>(
 /**
  * What an area can be opened at, for the jumps between areas: Work to Now,
  * Automations to the Log, the chat and GitHub to an item in Decisions, the
- * rail and Search to a wiki page. An area not named here opens as it is.
+ * rail and the command menu to a wiki page. An area not named here opens as it is.
  */
 export interface Params {
   readonly live: { readonly work?: WorkId; readonly key?: string };
@@ -75,7 +75,6 @@ export interface Params {
   readonly automations: { readonly automation?: AutomationId };
   readonly work: { readonly work?: WorkId };
   readonly decisions: { readonly held?: HeldId };
-  readonly search: { readonly query?: string };
   readonly wiki: { readonly path: WikiPath };
 }
 
@@ -100,20 +99,34 @@ export type Bare = {
  * `open` takes any area: by id (`open("decisions")`), or with what it
  * carries (`open({ area: "wiki", params: { path } })`,
  * `open({ area: "log", params: { automation } })`). A sheet opens over the
- * chat; any other area closes the sheet and is brought into view, its drawer
- * opened on narrow and phone screens. The jump lands in `target`, which an
+ * chat; any other area closes the sheet and is brought into view: a column
+ * docked beside the chat is opened if it was collapsed, one that's a sheet at
+ * this width is opened as its drawer. The jump lands in `target`, which an
  * area reads when it's the one named (`target?.area === "log"`): the Log
  * opened at an automation filters to it, Now at a piece of work to that
- * work. `close` closes the sheet and any drawer, and gives focus back to
- * where it was before the sheet opened. `drawer` is the side whose drawer
- * is showing on a narrow or phone screen, so the header's drawer buttons can
- * close what they opened.
+ * work. `close` closes the sheet and any drawer.
+ *
+ * The left and right columns are docked beside the chat on a desktop, each
+ * collapsible, and sheets from their own edge on a narrow screen. `drawers`
+ * is the sides that are sheets at this width, `drawer` the one showing, and
+ * `collapsed` the docked sides that are collapsed. `toggle` collapses or
+ * expands a docked side and opens or closes a sheet side, so the header's
+ * button for each does the right thing at any width.
  */
 export type Drawer = "left" | "right";
+
+/** The keys that collapse and expand each column. */
+export const columnKeys: Readonly<Record<Drawer, string>> = {
+  left: "[",
+  right: "]",
+};
 
 export interface Open {
   readonly sheet: SheetId | undefined;
   readonly drawer: Drawer | undefined;
+  readonly drawers: ReadonlyArray<Drawer>;
+  readonly collapsed: ReadonlyArray<Drawer>;
+  readonly toggle: (side: Drawer) => void;
   readonly target: Target | undefined;
   readonly open: (to: Bare | Target) => void;
   readonly close: () => void;

@@ -80,6 +80,8 @@ const SnapSchema = Schema.Struct({
   areas: Schema.Array(Schema.String),
   /** How many chat elements the page has drawn so far: more than one means it was redrawn whole. */
   chatsSeen: Schema.Number,
+  /** How many times a column has moved between its dock and its sheet: the areas in it start again each time, so the checks that nothing refetches allow one load more for each. */
+  columnMoves: Schema.Number,
   sheet: Schema.NullOr(Schema.String),
   /** Whether the server answers the page's token, as the header found: `connected` once it has. */
   remote: Schema.NullOr(Schema.String),
@@ -165,6 +167,22 @@ export const pageUrl = (server: string | undefined, sheet?: string) =>
     sheet === undefined ? "" : `&sheet=${sheet}`
   }`;
 
+/**
+ * Picks an option of the header's command menu, as a press on it does, from
+ * the page itself: an untrusted event, so it never counts as a real press (see
+ * Streams above) and works with the menu shut. Runs in the page, so it
+ * references nothing outside itself.
+ */
+export const pickInMenu = (value: string) => {
+  const menu = document
+    .querySelector("upkeep-app")
+    ?.shadowRoot?.querySelector("upkeep-header")
+    ?.shadowRoot?.querySelector("upkeep-search")
+    ?.shadowRoot?.querySelector("gw-command-menu");
+
+  menu?.dispatchEvent(new CustomEvent("pick", { detail: { value } }));
+};
+
 export const page = browser<void, PageAction, Snap>({
   dir: distDir,
   url: (ctx) => pageUrl(ctx.urls["server"]),
@@ -179,9 +197,7 @@ export const page = browser<void, PageAction, Snap>({
 
         return;
       case "open":
-        await page
-          .locator(`upkeep-header button[data-sheet="${action.sheet}"]`)
-          .click();
+        await page.evaluate(pickInMenu, `sheet:${action.sheet}`);
 
         return;
       case "close":
@@ -206,6 +222,27 @@ export const page = browser<void, PageAction, Snap>({
           );
         }
 
+        // The page is looked at after every step, so each column that moved
+        // between its dock and its sheet is counted once
+        const drawers = (app?.host.getAttribute("data-drawers") ?? "")
+          .split(" ")
+          .filter((side) => side !== "");
+
+        const before = root.dataset["tearDrawers"];
+
+        if (before !== undefined && before !== drawers.join(" ")) {
+          const was = before.split(" ");
+
+          root.dataset["tearColumnMoves"] = String(
+            Number(root.dataset["tearColumnMoves"] ?? "0") +
+              ["left", "right"].filter(
+                (side) => was.includes(side) !== drawers.includes(side),
+              ).length,
+          );
+        }
+
+        root.dataset["tearDrawers"] = drawers.join(" ");
+
         const rawErrors: unknown = JSON.parse(
           root.dataset["tearPageErrors"] ?? "[]",
         );
@@ -215,7 +252,10 @@ export const page = browser<void, PageAction, Snap>({
         );
 
         const header = app?.querySelector("upkeep-header");
-        const count = header?.shadowRoot?.querySelector("[data-held-count]");
+
+        const count = header?.shadowRoot
+          ?.querySelector("upkeep-search")
+          ?.shadowRoot?.querySelector("[data-held-count]");
 
         return {
           pageErrors: Array.isArray(rawErrors)
@@ -228,6 +268,7 @@ export const page = browser<void, PageAction, Snap>({
             (element) => element.localName,
           ),
           chatsSeen: Number(root.dataset["tearChatsSeen"] ?? "0"),
+          columnMoves: Number(root.dataset["tearColumnMoves"] ?? "0"),
           sheet: new URL(location.href).searchParams.get("sheet"),
           remote: header?.getAttribute("data-remote") ?? null,
           heldCount:
@@ -235,13 +276,15 @@ export const page = browser<void, PageAction, Snap>({
           rpcCalls: rawCalls,
           inputs: Number(root.dataset["tearInputs"] ?? "0"),
           headerClipped: [
-            ...(header?.shadowRoot?.querySelectorAll("button") ?? []),
-          ].flatMap((button) => {
-            const box = button.getBoundingClientRect();
+            ...(header?.shadowRoot?.querySelectorAll(
+              "gw-button, upkeep-search",
+            ) ?? []),
+          ].flatMap((control) => {
+            const box = control.getBoundingClientRect();
 
             return box.width > 0 &&
               (box.left < 0 || box.right > window.innerWidth)
-              ? [button.textContent.trim()]
+              ? [control.getAttribute("label") ?? control.localName]
               : [];
           }),
         };

@@ -2,18 +2,35 @@
  * The one page, `<upkeep-app>`: the header across the top, the coordinators
  * on the left, the chat in the middle, the coordinator's rail on the right,
  * and a sheet over them when one is open. It provides the page's contexts
- * and loads each area as it's shown. Nothing here unmounts the chat: sheets
- * open over it, and on narrow and phone screens the right and then the left
- * column become drawers over it, drawn by CSS alone, so every area stays
- * mounted whatever the window's size.
+ * and loads each area as it's shown. Nothing here unmounts the chat.
+ *
+ * On a desktop the left and right columns are docked beside the chat. Each
+ * collapses and expands from its header button or `[` and `]`, slides with
+ * Groundwork's motion, and is resized by its `gw-resize-handle`, with its
+ * width and whether it's open kept on this device. Where Groundwork's sheet
+ * rule says a column has no room (the left on a phone, the right a little
+ * before that, where `gw-side-layout` would turn its own column into one) it
+ * becomes a `gw-sheet` from its own edge instead: the coordinators from the
+ * start, the panel from the end. Crossing a width puts a column's areas in or
+ * out of its sheet, so they start again there; the chat never moves.
+ *
+ * Every sheet over the page is a `gw-sheet`: scrim, chevron close, Escape,
+ * focus kept inside, slide and fade.
  */
 import { ContextProvider } from "@lit/context";
 import { CoordinatorId, type SessionId } from "@upkeep/api/ids";
+import { getStorage, shortcutKey, sheetQuery } from "@timmo001/groundwork-ui";
+import "@timmo001/groundwork-ui/define/gw-resize-handle.ts";
+import "@timmo001/groundwork-ui/define/gw-sheet.ts";
+import { GwResizeHandle } from "@timmo001/groundwork-ui/gw-resize-handle.ts";
+import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import { Option, Predicate, Schema } from "effect";
-import { css, html, LitElement, nothing } from "lit";
+import { css, html, LitElement, nothing, render } from "lit";
+import { createRef, ref } from "lit/directives/ref.js";
 import { html as staticHtml, unsafeStatic } from "lit/static-html.js";
 import {
   type Bare,
+  columnKeys,
   type Drawer,
   openContext,
   remoteContext,
@@ -49,24 +66,67 @@ const coordinatorIn = (url: URL) =>
     () => general,
   );
 
-/** The element focus is in, looking through shadow roots. */
-const focused = () => {
-  let active = document.activeElement;
-
-  while (active?.shadowRoot?.activeElement != null)
-    active = active.shadowRoot.activeElement;
-
-  return active instanceof HTMLElement ? active : undefined;
-};
-
 /** A jump by id carries nothing. */
 const targetOf = (to: Bare | Target): Target =>
   Predicate.isString(to) ? { area: to, params: {} } : to;
 
+const sides: ReadonlyArray<Drawer> = ["left", "right"];
+
+const drawerHeading: Record<Drawer, string> = {
+  left: "Coordinators",
+  right: "Panel",
+};
+
+/**
+ * Each docked column's least and starting width, in rem, and the room the
+ * chat keeps beside them: the right gives way first, then the left.
+ */
+const limits = {
+  left: { min: 12, fallback: 16 },
+  right: { min: 18, fallback: 24 },
+} as const;
+
+const chatMinRem = 36;
+
+const storage = getStorage();
+
+const widthKey = (side: Drawer) => `upkeep.dock.${side}.width`;
+
+const collapsedKey = (side: Drawer) => `upkeep.dock.${side}.collapsed`;
+
+/** The width a handle set on this device, if it's a width. */
+const decodeWidth = Schema.decodeUnknownOption(
+  Schema.Finite.check(Schema.isGreaterThan(0)),
+);
+
+const storedWidth = (side: Drawer) =>
+  Option.getOrUndefined(decodeWidth(storage.get(widthKey(side))));
+
+const storedCollapsed = () =>
+  sides.filter((side) => storage.get(collapsedKey(side)) === true);
+
+const storedWidths = () => ({
+  left: storedWidth("left"),
+  right: storedWidth("right"),
+});
+
+interface Fit {
+  readonly width: number;
+  readonly min: number;
+  readonly max: number;
+  readonly fallback: number;
+}
+
 export class App extends LitElement {
   static override readonly properties = {
     sheetId: { state: true },
+    shownId: { state: true },
     drawer: { state: true },
+    drawers: { state: true },
+    collapsed: { state: true },
+    widths: { state: true },
+    bodyWidth: { state: true },
+    arriving: { state: true },
   };
 
   static override readonly styles = css`
@@ -81,13 +141,13 @@ export class App extends LitElement {
       box-sizing: border-box;
     }
 
+    /* The docked columns around the chat; a column that is a sheet at this
+       width, or collapsed, has no track. The chat snaps to its room, as a
+       resize should: a column coming back slides in from its edge instead. */
     .body {
       position: relative;
       display: grid;
-      grid-template-columns: minmax(14rem, 1fr) minmax(0, 3fr) minmax(
-          16rem,
-          1.2fr
-        );
+      grid-template-columns: var(--columns);
       min-height: 0;
     }
 
@@ -98,79 +158,146 @@ export class App extends LitElement {
       overflow: auto;
     }
 
-    .sheet {
-      position: fixed;
-      inset: auto 0 0 0;
+    .column {
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .column[data-collapsed] {
+      display: none;
+    }
+
+    .column.left {
+      grid-column: 1;
+    }
+
+    .body > .place {
+      grid-column: 2;
+    }
+
+    .column.right {
+      grid-column: 3;
+    }
+
+    .column > .place {
+      box-sizing: border-box;
+      inline-size: var(--width);
+      block-size: 100%;
+      background: var(
+        --gw-color-surface-lower,
+        var(--gw-color-surface-default)
+      );
+      transition: translate var(--gw-motion-slow)
+        var(--gw-motion-easing-enter, var(--gw-motion-easing));
+    }
+
+    /* A column brought back from its toggle slides in from its edge; one a
+       resize brings back snaps into place */
+    @media (prefers-reduced-motion: no-preference) {
+      @starting-style {
+        .body[data-arriving="left"] .column.left > .place {
+          translate: -100% 0;
+        }
+
+        .body[data-arriving="right"] .column.right > .place {
+          translate: 100% 0;
+        }
+      }
+    }
+
+    .column.left > .place {
+      border-inline-end: var(--gw-border-width) solid
+        var(--gw-color-border-quiet);
+    }
+
+    .column.right > .place {
+      border-inline-start: var(--gw-border-width) solid
+        var(--gw-color-border-quiet);
+    }
+
+    /* Each handle sits on its column's border with the chat */
+    gw-resize-handle {
+      position: absolute;
+      inset-block: 0;
       z-index: 2;
-      max-height: 85dvh;
-      overflow: auto;
-      background: var(--gw-color-surface-raised, Canvas);
     }
 
-    .sheet > header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0.5rem 1rem;
+    gw-resize-handle.left {
+      inset-inline-start: calc(
+        var(--left-column) - var(--gw-resize-handle-size, 1.5rem) / 2
+      );
     }
 
-    .sheet h2 {
-      margin: 0;
-      font-size: 1rem;
+    gw-resize-handle.right {
+      inset-inline-end: calc(
+        var(--right-column) - var(--gw-resize-handle-size, 1.5rem) / 2
+      );
     }
 
-    @media (max-width: 1000px) {
-      .body {
-        grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr);
-      }
-
-      .place[data-place="right"] {
-        display: none;
-        position: absolute;
-        inset: 0 0 0 auto;
-        z-index: 1;
-        width: min(24rem, 90vw);
-        background: var(--gw-color-surface-raised, Canvas);
-      }
-
-      :host([data-drawer="right"]) .place[data-place="right"] {
-        display: block;
-      }
+    /* While a handle is dragged the resize cursor holds over the page and
+       nothing it passes over gets selected */
+    .body:has(gw-resize-handle[dragging]) {
+      cursor: col-resize;
+      user-select: none;
     }
 
-    @media (max-width: 640px) {
-      .body {
-        grid-template-columns: minmax(0, 1fr);
-      }
+    /* A column in its drawer fills it and scrolls there */
+    gw-sheet .place {
+      flex: 1;
+    }
 
-      .place[data-place="left"] {
-        display: none;
-        position: absolute;
-        inset: 0 auto 0 0;
-        z-index: 1;
-        width: min(20rem, 85vw);
-        background: var(--gw-color-surface-raised, Canvas);
-      }
-
-      :host([data-drawer="left"]) .place[data-place="left"] {
-        display: block;
-      }
+    gw-sheet[data-drawer="right"] {
+      --gw-sheet-width: 24rem;
     }
   `;
 
   declare private sheetId: SheetId | undefined;
+  /** The sheet whose content is drawn: `sheetId`, kept a moment after it closes so the sheet slides away full. */
+  declare private shownId: SheetId | undefined;
   declare private drawer: Drawer | undefined;
+  /** The columns that are drawers at this width. */
+  declare private drawers: ReadonlyArray<Drawer>;
+  /** The docked columns collapsed on this device. */
+  declare private collapsed: ReadonlyArray<Drawer>;
+  /** The widths the handles set on this device; none while a column is at its default. */
+  declare private widths: {
+    readonly left?: number | undefined;
+    readonly right?: number | undefined;
+  };
+  /** The body's width, so each column keeps the chat its room. */
+  declare private bodyWidth: number;
+  /** The column its toggle is bringing back, which slides in from its edge. */
+  declare private arriving: Drawer | undefined;
+
+  private rem = 16;
+  private resetting: Drawer | undefined;
 
   private target: Target | undefined;
   private coordinator: CoordinatorId;
   private session: SessionId | undefined;
-  /** Where focus was when the open sheet opened, to give it back on close. */
-  private returnFocus: HTMLElement | undefined;
+  private leaving: ReturnType<typeof setTimeout> | undefined;
 
   /** The runtime every area calls the server through, while the page is on screen. */
   private remote: Remote | undefined;
   private readonly connectTo: () => Remote | undefined;
   private readonly remoteProvider: ContextProvider<typeof remoteContext>;
+
+  private readonly columns = {
+    left: window.matchMedia(sheetQuery()),
+    right: window.matchMedia(`${sheetQuery()}, (width < 60rem)`),
+  };
+
+  private readonly size = new ResizeObserver((entries) => {
+    const entry = entries.at(-1);
+
+    if (entry === undefined) return;
+
+    this.bodyWidth = entry.contentRect.width;
+    this.rem =
+      Number.parseFloat(getComputedStyle(document.documentElement).fontSize) ||
+      16;
+  });
 
   private readonly openProvider = new ContextProvider(this, {
     context: openContext,
@@ -187,6 +314,13 @@ export class App extends LitElement {
     const asked = url.searchParams.get("sheet");
 
     this.sheetId = isSheet(asked) ? asked : undefined;
+    this.shownId = this.sheetId;
+    this.drawer = undefined;
+    this.drawers = this.drawersNow();
+    this.collapsed = storedCollapsed();
+    this.widths = storedWidths();
+    this.bodyWidth = window.innerWidth;
+    this.arriving = undefined;
     this.coordinator = coordinatorIn(url);
 
     const server = serverUrl(location);
@@ -210,21 +344,32 @@ export class App extends LitElement {
     this.provideSelected();
   }
 
-  private readonly onKey = (event: KeyboardEvent) => {
-    if (
-      event.key === "Escape" &&
-      (this.sheetId !== undefined || this.drawer !== undefined)
-    ) {
-      event.preventDefault();
-      this.close();
-    }
+  private drawersNow() {
+    return sides.filter((side) => this.columns[side].matches);
+  }
+
+  private readonly onColumns = () => {
+    this.drawers = this.drawersNow();
+
+    // A drawer whose column came back has nothing to show
+    if (this.drawer !== undefined && !this.drawers.includes(this.drawer))
+      this.drawer = undefined;
+
+    this.provideOpen();
   };
 
   override connectedCallback() {
     super.connectedCallback();
+
+    for (const side of sides)
+      this.columns[side].addEventListener("change", this.onColumns);
+
     document.addEventListener("keydown", this.onKey);
 
-    // Put back after being taken off the page: a fresh runtime, since the
+    // Put back on the page after being taken off it
+    if (this.body.value !== undefined) this.size.observe(this.body.value);
+
+    // A fresh runtime after being taken off the page, since the
     // last one was disposed with its socket
     if (this.remote === undefined) {
       this.remote = this.connectTo();
@@ -240,7 +385,13 @@ export class App extends LitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+
+    for (const side of sides)
+      this.columns[side].removeEventListener("change", this.onColumns);
+
     document.removeEventListener("keydown", this.onKey);
+    this.size.disconnect();
+    clearTimeout(this.leaving);
 
     // The runtime holds the socket and its reconnecting fibers
     void this.remote?.dispose();
@@ -256,17 +407,22 @@ export class App extends LitElement {
     this.target = target;
 
     if (isSheet(target.area)) {
-      if (this.sheetId === undefined) this.returnFocus = focused();
-
       this.setSheet(target.area);
       void found.load();
     } else {
       this.setSheet(undefined);
-      this.returnFocus = undefined;
-      this.drawer =
+
+      const side =
         found.place === "left" || found.place === "right"
           ? found.place
           : undefined;
+
+      // A docked column a jump lands in opens; one that's a sheet opens as its drawer
+      if (side !== undefined && this.docked(side))
+        this.setCollapsed(side, false);
+
+      this.drawer =
+        side !== undefined && this.drawers.includes(side) ? side : undefined;
       void this.updateComplete.then(() => this.reveal(found));
     }
 
@@ -274,19 +430,34 @@ export class App extends LitElement {
   };
 
   private readonly close = () => {
-    const giveBack = this.sheetId === undefined ? undefined : this.returnFocus;
-
     if (this.target !== undefined && isSheet(this.target.area))
       this.target = undefined;
 
     this.setSheet(undefined);
     this.drawer = undefined;
-    this.returnFocus = undefined;
     this.provideOpen();
-
-    if (giveBack?.isConnected === true)
-      void this.updateComplete.then(() => giveBack.focus());
   };
+
+  /** Escape, the scrim or the chevron closed the sheet: only it goes, and a drawer under it stays. */
+  private readonly sheetClosed = (event: Event) => {
+    if (event.target !== event.currentTarget || this.sheetId === undefined)
+      return;
+
+    if (this.target !== undefined && isSheet(this.target.area))
+      this.target = undefined;
+
+    this.setSheet(undefined);
+    this.provideOpen();
+  };
+
+  private drawerClosed(side: Drawer) {
+    return (event: Event) => {
+      if (event.target !== event.currentTarget || this.drawer !== side) return;
+
+      this.drawer = undefined;
+      this.provideOpen();
+    };
+  }
 
   private setSheet(id: SheetId | undefined) {
     const url = new URL(location.href);
@@ -296,6 +467,25 @@ export class App extends LitElement {
 
     history.replaceState(null, "", url);
     this.sheetId = id;
+    clearTimeout(this.leaving);
+
+    if (id !== undefined) {
+      this.shownId = id;
+
+      return;
+    }
+
+    // Its content stays while the sheet slides away, as long as the motion takes
+    const ms = Number.parseFloat(
+      getComputedStyle(this).getPropertyValue("--gw-motion-normal"),
+    );
+
+    this.leaving = setTimeout(
+      () => {
+        this.shownId = undefined;
+      },
+      (Number.isFinite(ms) ? ms : 250) + 50,
+    );
   }
 
   /** Scrolls an area into view inside its own column, never the page. */
@@ -313,11 +503,56 @@ export class App extends LitElement {
     this.openProvider.setValue({
       sheet: this.sheetId,
       drawer: this.drawer,
+      drawers: this.drawers,
+      collapsed: this.collapsed,
+      toggle: this.toggle,
       target: this.target,
       open: this.go,
       close: this.close,
     });
   }
+
+  private setCollapsed(side: Drawer, collapsed: boolean) {
+    if (this.collapsed.includes(side) === collapsed) return;
+
+    this.collapsed = collapsed
+      ? [...this.collapsed, side]
+      : this.collapsed.filter((each) => each !== side);
+    storage.set(collapsedKey(side), collapsed ? true : undefined);
+
+    this.arriving = collapsed ? undefined : side;
+
+    // Forgotten once drawn, so a column a resize brings back snaps into place
+    if (!collapsed)
+      void this.updateComplete.then(() => {
+        this.arriving = undefined;
+      });
+  }
+
+  /** A docked side collapses or expands; a sheet side opens or closes, one at a time. */
+  private readonly toggle = (side: Drawer) => {
+    if (this.docked(side)) {
+      this.setCollapsed(side, !this.collapsed.includes(side));
+    } else if (this.sheetId === undefined && this.drawer === side) {
+      this.drawer = undefined;
+    } else {
+      this.setSheet(undefined);
+      this.drawer = side;
+    }
+
+    this.provideOpen();
+  };
+
+  /** `[` and `]` collapse and expand the columns, where no field or overlay has the key. */
+  private readonly onKey = (event: KeyboardEvent) => {
+    const key = shortcutKey(event);
+    const side = sides.find((each) => columnKeys[each] === key);
+
+    if (side === undefined) return;
+
+    event.preventDefault();
+    this.toggle(side);
+  };
 
   private readonly select = (coordinator: CoordinatorId) => {
     const url = new URL(location.href);
@@ -355,43 +590,240 @@ export class App extends LitElement {
     this.selectedProvider.setValue(value);
   }
 
+  /** Each place's element, made once, so a column that becomes a sheet or comes back moves with its areas rather than starting them again. */
+  private readonly placed = new Map<Place, HTMLDivElement>();
+
   private place(place: Place) {
-    return html`<div class="place" data-place=${place}>
-      ${areasIn(place).map(element)}
-    </div>`;
+    const found = this.placed.get(place);
+    const node = found ?? document.createElement("div");
+
+    if (found === undefined) {
+      node.className = "place";
+      node.dataset["place"] = place;
+      this.placed.set(place, node);
+    }
+
+    render(html`${areasIn(place).map(element)}`, node);
+
+    return node;
+  }
+
+  /** The Groundwork sheets drawn, by name: the sheet over the page and each drawer. */
+  private readonly sheets = new Map<string, GwSheet>();
+
+  private readonly body = createRef<HTMLDivElement>();
+
+  private keepSheet(name: string) {
+    return (element: Element | undefined) => {
+      if (element instanceof GwSheet) this.sheets.set(name, element);
+      else this.sheets.delete(name);
+    };
+  }
+
+  /** Opens and closes each Groundwork sheet to match what the page says is showing. */
+  private syncSheets() {
+    const wanted = new Map<string, boolean>([
+      ["sheet", this.sheetId !== undefined],
+      ["left", this.drawer === "left"],
+      ["right", this.drawer === "right"],
+    ]);
+
+    for (const [name, open] of wanted) {
+      const found = this.sheets.get(name);
+
+      if (found === undefined) continue;
+
+      if (open && !found.open) found.show();
+
+      if (!open && found.open) found.close();
+    }
   }
 
   override updated() {
     if (this.drawer === undefined) delete this.dataset["drawer"];
     else this.dataset["drawer"] = this.drawer;
+
+    this.dataset["drawers"] = this.drawers.join(" ");
+    this.dataset["collapsed"] = this.collapsed.join(" ");
+    this.syncSheets();
+  }
+
+  override firstUpdated() {
+    if (this.body.value !== undefined) this.size.observe(this.body.value);
+  }
+
+  /** A column's width, and the range its handle moves in, with the chat kept its room. */
+  private fit(): Record<Drawer, Fit> {
+    const rem = this.rem;
+    const room = this.bodyWidth - chatMinRem * rem;
+    const least = (side: Drawer) => limits[side].min * rem;
+
+    const taken = (side: Drawer) =>
+      this.docked(side) && !this.collapsed.includes(side);
+
+    const settle = (side: Drawer, beside: number): Fit => {
+      const max = Math.max(least(side), room - beside);
+
+      const clamp = (width: number) =>
+        Math.round(Math.min(max, Math.max(least(side), width)));
+
+      return {
+        width: clamp(this.widths[side] ?? limits[side].fallback * rem),
+        min: least(side),
+        max,
+        fallback: clamp(limits[side].fallback * rem),
+      };
+    };
+
+    // The right gives way first, to the left's least, then the left to the right's width
+    const first = settle("right", taken("left") ? least("left") : 0);
+    const left = settle("left", taken("right") ? first.width : 0);
+    const right = settle("right", taken("left") ? left.width : 0);
+
+    return { left, right };
+  }
+
+  private docked(side: Drawer) {
+    return !this.drawers.includes(side);
+  }
+
+  private handled(event: Event) {
+    const handle = event.currentTarget;
+
+    if (!(handle instanceof GwResizeHandle)) return undefined;
+
+    const side = sides.find((each) => each === handle.dataset["side"]);
+
+    return side === undefined ? undefined : { handle, side };
+  }
+
+  /** Draws a column at its handle's width as it's dragged. */
+  private readonly onHandleInput = (event: Event) => {
+    const from = this.handled(event);
+
+    // Reset's glide lands on the default, which isn't kept as a set width
+    if (from === undefined || this.resetting === from.side) return;
+
+    this.widths = { ...this.widths, [from.side]: from.handle.value };
+  };
+
+  /** Keeps a column's new width on this device, or forgets it once reset. */
+  private readonly onHandleChange = (event: Event) => {
+    const from = this.handled(event);
+
+    if (from === undefined) return;
+
+    if (this.resetting === from.side) {
+      this.resetting = undefined;
+      this.widths = { ...this.widths, [from.side]: undefined };
+      storage.set(widthKey(from.side), undefined);
+
+      return;
+    }
+
+    this.widths = { ...this.widths, [from.side]: from.handle.value };
+    storage.set(widthKey(from.side), from.handle.value);
+  };
+
+  /** A drag Esc put back keeps the width it had. */
+  private readonly onHandleCancel = (event: Event) => {
+    const from = this.handled(event);
+
+    if (from !== undefined)
+      this.widths = { ...this.widths, [from.side]: storedWidth(from.side) };
+  };
+
+  private readonly onHandleReset = (event: Event) => {
+    const from = this.handled(event);
+
+    if (from !== undefined) this.resetting = from.side;
+  };
+
+  private handle(side: Drawer, fit: Fit) {
+    return html`<gw-resize-handle
+      class=${side}
+      data-side=${side}
+      grow=${side === "left" ? "end" : "start"}
+      label=${`Resize ${drawerHeading[side].toLowerCase()}`}
+      min=${fit.min}
+      max=${fit.max}
+      default-value=${fit.fallback}
+      .value=${fit.width}
+      @input=${this.onHandleInput}
+      @change=${this.onHandleChange}
+      @cancel=${this.onHandleCancel}
+      @reset=${this.onHandleReset}
+    ></gw-resize-handle>`;
+  }
+
+  private column(side: Drawer, fit: Fit) {
+    return html`<aside
+      class="column ${side}"
+      aria-label=${drawerHeading[side]}
+      ?data-collapsed=${this.collapsed.includes(side)}
+      style=${`--width: ${fit.width}px`}
+    >
+      ${this.place(side)}
+    </aside>`;
   }
 
   override render() {
-    const open = sheet(this.sheetId);
+    const shown = sheet(this.shownId);
+    const fit = this.fit();
+    const opened = (side: Drawer) => !this.collapsed.includes(side);
+
+    const track = (side: Drawer) =>
+      this.docked(side) && opened(side) ? `${fit[side].width}px` : "0px";
+
+    // A side that is a sheet, or collapsed, has no track, so the chat takes its room
+    const columns = [track("left"), "minmax(0, 1fr)", track("right")].join(" ");
 
     return html`
       <upkeep-header></upkeep-header>
-      <div class="body">
-        ${this.place("left")} ${this.place("main")} ${this.place("right")}
+      <div
+        class="body"
+        ${ref(this.body)}
+        data-arriving=${this.arriving ?? nothing}
+        style=${`--columns: ${columns}; --left-column: ${track("left")}; --right-column: ${track("right")}`}
+      >
+        ${this.docked("left") ? this.column("left", fit.left) : nothing}
+        ${this.place("main")}
+        ${this.docked("right") ? this.column("right", fit.right) : nothing}
+        ${
+          this.docked("left") && opened("left")
+            ? this.handle("left", fit.left)
+            : nothing
+        }
+        ${
+          this.docked("right") && opened("right")
+            ? this.handle("right", fit.right)
+            : nothing
+        }
       </div>
-      ${
-        open === undefined
-          ? nothing
-          : html`<section
-              class="sheet"
-              role="dialog"
-              aria-label=${open.title}
-              data-sheet=${open.id}
-            >
-              <header>
-                <h2>${open.title}</h2>
-                <button type="button" aria-label="Close" @click=${this.close}>
-                  Close
-                </button>
-              </header>
-              ${element(open)}
-            </section>`
-      }
+      ${sides.map((side) =>
+        this.drawers.includes(side)
+          ? html`<gw-sheet
+              ${ref(this.keepSheet(side))}
+              data-name=${side}
+              data-drawer=${side}
+              heading=${drawerHeading[side]}
+              side=${side === "left" ? "start" : "end"}
+              live
+              @close=${this.drawerClosed(side)}
+              >${this.place(side)}</gw-sheet
+            >`
+          : nothing,
+      )}
+      <gw-sheet
+        ${ref(this.keepSheet("sheet"))}
+        data-name="sheet"
+        data-sheet=${shown?.id ?? ""}
+        heading=${shown?.title ?? ""}
+        wide-side="end"
+        live
+        @close=${this.sheetClosed}
+        >${shown === undefined ? nothing : element(shown)}</gw-sheet
+      >
     `;
   }
 }
