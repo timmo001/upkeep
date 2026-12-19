@@ -9,6 +9,8 @@
  *   question it answers, the session that asked, the work's coordinator, the
  *   thread's coordinator, General. A delivery that dies frees the claim
  *   again, so the same reply sent a second time is delivered.
+ * - `markHandled` claims the replies the replaced Upkeep had handled, at the
+ *   switch, with `imported` as where they went, so each is a `Duplicate` too.
  * - Held's changes are reacted to: an urgent item is sent by itself, and a
  *   sent item that was answered elsewhere, superseded or withdrawn has its
  *   Inbox question withdrawn once. Both are caught up on start, and a send or
@@ -36,6 +38,7 @@ import {
   type DoorRef,
   type IncomingReply,
   InboxUnreachable,
+  type MarkHandled,
   Routed,
   type Send,
   type SendHeld,
@@ -682,6 +685,28 @@ export const layerSql = Layer.effect(
       return routed;
     });
 
+    const markHandled = Effect.fn("Inbox.markHandled")(function* (
+      input: MarkHandled,
+    ) {
+      const at = DateTime.formatIso(yield* DateTime.now);
+      let marked = 0;
+
+      // Claimed as `ingest` claims a reply, so a later copy is a Duplicate;
+      // `imported` stands where the target would, as it went nowhere here
+      for (const message of new Set(input.messages)) {
+        const claimed = yield* sql<{
+          readonly message: string;
+        }>`INSERT OR IGNORE INTO inbox_routed (message, door, routed, at)
+          VALUES (${message}, '', 'imported', ${at}) RETURNING message`.pipe(
+          Effect.orDie,
+        );
+
+        marked += claimed.length;
+      }
+
+      return { marked };
+    });
+
     const threads = Effect.fn("Inbox.threads")(function* (input: ThreadFilter) {
       const rows =
         yield* sql<ThreadRow>`SELECT * FROM inbox_threads WHERE ${sql.and([
@@ -862,6 +887,7 @@ export const layerSql = Layer.effect(
       sendHeld,
       withdraw,
       ingest,
+      markHandled,
       threads,
     });
   }),

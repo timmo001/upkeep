@@ -426,6 +426,7 @@ export class Server {
 
           return routed;
         }),
+      markHandled: () => Effect.die("not used"),
       threads: () =>
         Effect.succeed(
           [...this.threads].map((id) => ({

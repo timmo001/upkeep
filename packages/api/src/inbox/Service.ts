@@ -13,6 +13,8 @@ import type {
   DoorRef,
   IncomingReply,
   InboxUnreachable,
+  Marked,
+  MarkHandled,
   Routed,
   Send,
   SendHeld,
@@ -39,6 +41,8 @@ export interface Interface {
     input: Withdraw,
   ) => Effect.Effect<void, InboxUnreachable | ThreadNotFound>;
   readonly ingest: (input: IncomingReply) => Effect.Effect<Routed>;
+  /** Marks replies the replaced Upkeep handled, at the switch, so none is routed again. */
+  readonly markHandled: (input: MarkHandled) => Effect.Effect<Marked>;
   readonly threads: (
     input: ThreadFilter,
   ) => Effect.Effect<ReadonlyArray<Thread>>;

@@ -745,6 +745,51 @@ test("a delivery that dies is delivered when the same reply is sent again, and n
   expect(result.wakes).toBe(1);
 });
 
+test("a reply marked handled at the switch is a duplicate and wakes no one, while an unmarked one is delivered", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const sessions = yield* SessionLog;
+
+      yield* attachDoor(machineId("a"));
+
+      const sent = yield* inbox.send({
+        subject: "Asked",
+        body: "Which?",
+        session: SessionId.make("ses_a"),
+      });
+
+      const first = yield* inbox.markHandled({
+        messages: [messageId("old-1"), messageId("old-2"), messageId("old-1")],
+      });
+
+      const again = yield* inbox.markHandled({
+        messages: [messageId("old-1")],
+      });
+
+      const handled = yield* inbox.ingest(
+        incoming("a", sent.thread, "old-1", { text: "Answered before" }),
+      );
+
+      const fresh = yield* inbox.ingest(
+        incoming("a", sent.thread, "new-1", { text: "Answered now" }),
+      );
+
+      return { first, again, handled, fresh, wakes: sessions.wakes.length };
+    }),
+  );
+
+  expect(result.first).toEqual({ marked: 2 });
+  expect(result.again).toEqual({ marked: 0 });
+  expect(result.handled).toEqual(
+    Routed.cases.Duplicate.make({ message: messageId("old-1") }),
+  );
+  expect(result.fresh).toEqual(
+    Routed.cases.Session.make({ session: SessionId.make("ses_a") }),
+  );
+  expect(result.wakes).toBe(1);
+});
+
 test("a question answered while its door was away is withdrawn once the door is back", async () => {
   const result = await run(
     Effect.gen(function* () {

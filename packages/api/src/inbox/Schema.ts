@@ -98,6 +98,21 @@ export const Routed = Schema.TaggedUnion({
 
 export type Routed = typeof Routed.Type;
 
+/**
+ * Replies the Upkeep this one replaced had already handled, marked at the
+ * switch so a door that shows one again routes it as a `Duplicate`.
+ */
+export const MarkHandled = Schema.Struct({
+  messages: Schema.Array(InboxMessageId),
+});
+
+export interface MarkHandled extends Schema.Schema.Type<typeof MarkHandled> {}
+
+/** How many of the replies were newly marked; one already routed or marked isn't counted. */
+export const Marked = Schema.Struct({ marked: Schema.Int });
+
+export interface Marked extends Schema.Schema.Type<typeof Marked> {}
+
 export const SendHeld = Schema.Struct({ held: HeldId });
 
 export interface SendHeld extends Schema.Schema.Type<typeof SendHeld> {}

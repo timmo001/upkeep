@@ -107,6 +107,7 @@ export const restricted: Readonly<
   "inbox.sendHeld": people,
   "inbox.withdraw": people,
   "inbox.ingest": ["worker"],
+  "inbox.markHandled": ["cli"],
 };
 
 /** The scopes that may call this tag. */

@@ -13,6 +13,8 @@ import {
   DoorRef,
   IncomingReply,
   InboxUnreachable,
+  Marked,
+  MarkHandled,
   Routed,
   Send,
   SendHeld,
@@ -46,6 +48,7 @@ export class Rpcs extends RpcGroup.make(
     error: Schema.Union([InboxUnreachable, ThreadNotFound]),
   }),
   Rpc.make("inbox.ingest", { payload: IncomingReply, success: Routed }),
+  Rpc.make("inbox.markHandled", { payload: MarkHandled, success: Marked }),
   Rpc.make("inbox.threads", {
     payload: ThreadFilter,
     success: Schema.Array(Thread),
@@ -64,6 +67,7 @@ export const layerRemote = Layer.effect(
       sendHeld: (input) => call(client["inbox.sendHeld"](input)),
       withdraw: (input) => call(client["inbox.withdraw"](input)),
       ingest: (input) => call(client["inbox.ingest"](input)),
+      markHandled: (input) => call(client["inbox.markHandled"](input)),
       threads: (input) => call(client["inbox.threads"](input)),
     });
   }),

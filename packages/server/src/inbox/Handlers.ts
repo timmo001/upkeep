@@ -1,8 +1,9 @@
 /**
  * The Inbox tags' handlers on the server's one RPC group. Reading doors and
  * threads is for every scope; sending and withdrawing are for the dashboard,
- * CLI and plugin; setting the primary door is for the dashboard and CLI; and
- * a reply comes in only from the worker whose door it was read on.
+ * CLI and plugin; setting the primary door is for the dashboard and CLI;
+ * marking replies handled at the switch is for the CLI; and a reply comes in
+ * only from the worker whose door it was read on.
  */
 import { Service } from "@upkeep/api/inbox/Service";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -76,6 +77,16 @@ const ingest = ServerRpcs.toLayerHandler(
   }),
 );
 
+const markHandled = ServerRpcs.toLayerHandler(
+  "inbox.markHandled",
+  Effect.gen(function* () {
+    const inbox = yield* Service;
+
+    return (input) =>
+      requireScope("cli").pipe(Effect.andThen(inbox.markHandled(input)));
+  }),
+);
+
 const threads = ServerRpcs.toLayerHandler(
   "inbox.threads",
   Effect.gen(function* () {
@@ -92,5 +103,6 @@ export const layer = Layer.mergeAll(
   sendHeld,
   withdraw,
   ingest,
+  markHandled,
   threads,
 );
