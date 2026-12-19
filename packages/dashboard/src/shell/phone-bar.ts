@@ -61,7 +61,8 @@ export class PhoneBar extends LitElement {
               toggle
               ?pressed=${showing("right")}
               @click=${() => open.toggle("right")}
-              >${items.length} need you</gw-button
+              >${asking > 0 ? `${asking} asking · ` : ""}${items.length} need
+              you</gw-button
             >`
           : nothing
       }

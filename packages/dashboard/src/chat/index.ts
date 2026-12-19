@@ -11,11 +11,14 @@
  * is rendered once per change (by id and content), and the scroll position is
  * kept per session, with new output following the bottom while he's there.
  * Messages that asked him link to the Decisions sheet rather than drawing a
- * card here, since there is one Decisions section.
+ * card here, since there is one Decisions section. Every open permission is
+ * pinned above the transcript, with its answers, whenever the Needs-you column
+ * isn't showing (collapsed, or a sheet on a phone).
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "./about.ts";
+import "../permission/list.ts";
 import "../shell/phone-bar.ts";
 import { ContextConsumer } from "@lit/context";
 import { shareParams, type Share, shareText } from "@timmo001/groundwork-pwa";
@@ -1270,9 +1273,17 @@ export class Chat extends LitElement {
 
   override render() {
     const coordinator = this.coordinator;
+    const open = this.openConsumer.value;
 
-    return html`${this.header(coordinator)} ${this.banner(coordinator)}
-      ${this.list()}
+    // The Needs-you column answers permissions where it's showing; when it's
+    // collapsed or a sheet they are pinned here, so one is never out of sight
+    const pinned =
+      open !== undefined &&
+      (open.drawers.includes("right") || open.collapsed.includes("right"));
+
+    return html`${this.header(coordinator)}
+      ${pinned ? html`<upkeep-permissions pinned></upkeep-permissions>` : nothing}
+      ${this.banner(coordinator)} ${this.list()}
       <upkeep-phone-bar></upkeep-phone-bar>
       ${this.form(coordinator)}`;
   }

@@ -261,9 +261,21 @@ const ViewSchema = Schema.Struct({
       }),
     ),
   }),
+  /** Whether the Needs-you column is out of sight (collapsed, or a sheet). */
+  away: Schema.Boolean,
+  /** The permission prompts pinned over the chat, the same component as the column's. */
+  pinned: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      answers: Schema.Array(Schema.String),
+      scopeMenu: Schema.Boolean,
+      command: Schema.String,
+    }),
+  ),
 });
 
 type DriveAct =
+  | { readonly kind: "pinned"; readonly held: string; readonly answer: string }
   | { readonly kind: "needs"; readonly held: string; readonly answer: string }
   | {
       readonly kind: "needs-scope";
@@ -309,6 +321,38 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       const needs = document
         .querySelector("upkeep-app")
         ?.shadowRoot?.querySelector("upkeep-needs")?.shadowRoot;
+
+      const app = document.querySelector("upkeep-app");
+
+      const rows = (list: Element | null | undefined) =>
+        [
+          ...(list?.shadowRoot?.querySelectorAll(
+            "[data-permissions] > li[data-held]",
+          ) ?? []),
+        ].map((li) => {
+          const card = li.querySelector("upkeep-permission")?.shadowRoot;
+
+          return {
+            id: li.getAttribute("data-held") ?? "",
+            answers: [...(card?.querySelectorAll("[data-answer]") ?? [])]
+              .map((each) => each.getAttribute("data-answer") ?? "")
+              .toSorted(),
+            scopeMenu:
+              card?.querySelector("gw-menu-button[data-answer=allow-for]") !=
+              null,
+            command:
+              card?.querySelector("[data-command]")?.textContent?.trim() ?? "",
+          };
+        });
+
+      const away = (
+        app instanceof HTMLElement
+          ? [app.dataset["drawers"], app.dataset["collapsed"]]
+          : []
+      )
+        .join(" ")
+        .split(" ")
+        .includes("right");
 
       const text = (element: Element | null | undefined) =>
         element?.textContent?.trim() ?? null;
@@ -360,24 +404,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           count: needsCount === null ? null : Number(needsCount),
           countIsBadge:
             needs?.querySelector("[data-count]")?.localName === "gw-badge",
-          permissions: [
-            ...(needs?.querySelectorAll("[data-permissions] > li[data-held]") ??
-              []),
-          ].map((li) => {
-            const card = li.querySelector("upkeep-permission")?.shadowRoot;
-
-            return {
-              id: li.getAttribute("data-held") ?? "",
-              answers: [...(card?.querySelectorAll("[data-answer]") ?? [])]
-                .map((each) => each.getAttribute("data-answer") ?? "")
-                .toSorted(),
-              scopeMenu:
-                card?.querySelector("gw-menu-button[data-answer=allow-for]") !=
-                null,
-              command: text(card?.querySelector("[data-command]")) ?? "",
-            };
-          }),
+          permissions: rows(needs?.querySelector("upkeep-permissions")),
         },
+        away,
+        pinned: rows(
+          app?.shadowRoot
+            ?.querySelector("upkeep-chat")
+            ?.shadowRoot?.querySelector("upkeep-permissions[pinned]"),
+        ),
       };
     }),
   drive: async (page, action) => {
@@ -426,12 +460,34 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         return press("[data-answer-text]", action.held);
       case "send":
         return press(sendButtons[action.step], action.held);
+      case "pinned":
+        return page.evaluate(
+          ({ held, answer }) => {
+            const card = document
+              .querySelector("upkeep-app")
+              ?.shadowRoot?.querySelector("upkeep-chat")
+              ?.shadowRoot?.querySelector("upkeep-permissions[pinned]")
+              ?.shadowRoot?.querySelector(
+                `[data-permissions] > li[data-held="${held}"] upkeep-permission`,
+              )?.shadowRoot;
+
+            const target = card?.querySelector(`[data-answer="${answer}"]`);
+
+            if (
+              target instanceof HTMLElement &&
+              !target.hasAttribute("disabled")
+            )
+              target.click();
+          },
+          { held: action.held, answer: action.answer },
+        );
       case "needs":
         return page.evaluate(
           ({ held, answer }) => {
             const card = document
               .querySelector("upkeep-app")
               ?.shadowRoot?.querySelector("upkeep-needs")
+              ?.shadowRoot?.querySelector("upkeep-permissions")
               ?.shadowRoot?.querySelector(
                 `[data-permissions] > li[data-held="${held}"] upkeep-permission`,
               )?.shadowRoot;
@@ -452,6 +508,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             const menu = document
               .querySelector("upkeep-app")
               ?.shadowRoot?.querySelector("upkeep-needs")
+              ?.shadowRoot?.querySelector("upkeep-permissions")
               ?.shadowRoot?.querySelector(
                 `[data-permissions] > li[data-held="${held}"] upkeep-permission`,
               )
@@ -507,6 +564,17 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             }),
           ),
         ),
+      );
+
+    for (const card of view.pinned)
+      out.push(
+        ...card.answers
+          .filter((answer) => answer !== "allow-for")
+          .map((answer) =>
+            step(
+              drive<DriveAct, Act>({ kind: "pinned", held: card.id, answer }),
+            ),
+          ),
       );
 
     out.push(
@@ -576,7 +644,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     if (!view.present) return;
 
     // The Needs-you column holds every open permission, with its answers on it
-    for (const card of view.needs.permissions) {
+    for (const card of [...view.needs.permissions, ...view.pinned]) {
       expect(
         card.answers,
         "needs-permission-offers-three-allows-and-deny",
@@ -671,6 +739,19 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     );
     expect(view.needs.count, "needs-counts-every-open-item").toEqual(
       open.length,
+    );
+    // Out of sight, the Needs-you column's permissions are pinned over the
+    // chat, the same ones; in sight, nothing is repeated there
+    expect(
+      view.pinned.map((card) => card.id).toSorted(),
+      "pinned-permissions-are-the-open-ones-when-the-column-is-away",
+    ).toEqual(
+      view.away
+        ? open
+            .filter((held) => held.kind === "permission")
+            .map((held) => held.id)
+            .toSorted()
+        : [],
     );
     expect(
       view.needs.countIsBadge,
