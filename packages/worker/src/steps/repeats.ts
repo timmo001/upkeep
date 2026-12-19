@@ -25,7 +25,7 @@ export interface Failure {
   readonly source: "held" | "log";
   readonly at: number;
   readonly text: string;
-  /** The log row's automation; a held item has none, so its title stands in. */
+  /** The automation it came from, when known: a log row's, or the one behind a held item's run. Without it the text stands in. */
   readonly automation?: string | undefined;
   readonly repo?: string | undefined;
 }
@@ -40,11 +40,29 @@ export interface Repeat {
   readonly sample: string;
 }
 
+/** Text without what differs each time: timestamps, ids, hashes and numbers. */
+export const normalise = (text: string) =>
+  text
+    .replace(
+      /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/g,
+      "",
+    )
+    .replace(
+      /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi,
+      "",
+    )
+    .replace(/\b[a-z]{2,}_[0-9A-Za-z]{8,}\b/g, "")
+    .replace(/\b[0-9a-f]{7,}\b/gi, "")
+    .replace(/\d+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
 /**
- * The failures inside the window, grouped by automation (or title) and
- * repository, keeping groups with at least `repeatAt` of either source, most
- * frequent first. A failure that shows as both a held item and a log row
- * counts once: a group's size is its larger source.
+ * The failures inside the window, grouped by automation (or, without one,
+ * their text with ids, times and numbers taken out) and repository, keeping
+ * groups with at least `repeatAt` of either source, most frequent first. A
+ * failure that shows as both a held item and a log row counts once: a
+ * group's size is its larger source.
  */
 export const repeatsOf = (
   now: number,
@@ -55,7 +73,7 @@ export const repeatsOf = (
   for (const failure of failures) {
     if (failure.at > now || failure.at < now - window) continue;
 
-    const key = `${failure.automation ?? failure.text}\u0000${failure.repo ?? ""}`;
+    const key = `${failure.automation ?? normalise(failure.text)}\u0000${failure.repo ?? ""}`;
 
     groups.set(key, [...(groups.get(key) ?? []), failure]);
   }
@@ -65,7 +83,9 @@ export const repeatsOf = (
       const latest = group.toSorted((a, b) => b.at - a.at)[0] ?? group[0];
 
       const repeat: Repeat = {
-        label: latest?.automation ?? latest?.text ?? "",
+        label:
+          latest?.automation ??
+          (normalise(latest?.text ?? "") || (latest?.text ?? "")),
         repo: latest?.repo,
         held: group.filter((each) => each.source === "held").length,
         errors: group.filter((each) => each.source === "log").length,
@@ -137,6 +157,17 @@ export const lastWeek = Effect.gen(function* () {
     log.day({ day: each }),
   );
 
+  // A held item names its run; the Log's rows for that run name the automation
+  const automations = new Map(
+    feeds
+      .flatMap((feed) => feed.notable)
+      .flatMap((entry) =>
+        entry.run === undefined || entry.automation === undefined
+          ? []
+          : [[entry.run, entry.automation] as const],
+      ),
+  );
+
   const rows = new Map(
     feeds
       .flatMap((feed) => feed.notable)
@@ -149,6 +180,10 @@ export const lastWeek = Effect.gen(function* () {
       source: "held",
       at: DateTime.toEpochMillis(item.createdAt),
       text: item.title,
+      automation:
+        item.about.run === undefined
+          ? undefined
+          : automations.get(item.about.run),
       repo: item.about.repo,
     })),
     ...[...rows.values()].map((entry): Failure => ({

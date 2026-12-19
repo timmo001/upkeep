@@ -61,3 +61,48 @@ propTest(
     expect(sizes).toEqual(sizes.toSorted((a, b) => b - a));
   }),
 );
+
+propTest(
+  "a held failure and its log rows group under their automation, whatever their text",
+  property(
+    gen.array(gen.int({ min: 1, max: 99999 }), { minLength: 4, maxLength: 6 }),
+    (numbers) => {
+      const found = repeatsOf(
+        now,
+        numbers.map((each, index): Failure => ({
+          source: index % 2 === 0 ? "held" : "log",
+          at: now - index,
+          text:
+            index % 2 === 0
+              ? `Deps failed on run ${each}`
+              : `deps exited with ${each}`,
+          automation: "deps",
+          repo: "timmo001/upkeep",
+        })),
+      );
+
+      expect(found).toHaveLength(1);
+      expect(found[0]?.label).toBe("deps");
+    },
+  ),
+);
+
+propTest(
+  "without an automation, text that differs only in ids, times and numbers groups together",
+  property(
+    gen.array(gen.int({ min: 1, max: 99999 }), { minLength: 2, maxLength: 6 }),
+    (numbers) => {
+      const found = repeatsOf(
+        now,
+        numbers.map((each, index): Failure => ({
+          source: "log",
+          at: now - index,
+          text: `Run run_01ABCDEFGH${each} failed at 2026-12-19T10:0${index % 10}:00Z after ${each}ms`,
+        })),
+      );
+
+      expect(found).toHaveLength(1);
+      expect(found[0]?.errors).toBe(numbers.length);
+    },
+  ),
+);
