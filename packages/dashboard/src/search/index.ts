@@ -43,6 +43,7 @@ import { Effect, Fiber, Option, Predicate, Schema } from "effect";
 import { css, html } from "lit";
 import { decisionWords } from "../automations/trial.ts";
 import type { Remote } from "../shell/remote.ts";
+import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import { areas, isSheet, sheet as sheetOf } from "../shell/registry.ts";
 import { isMode, page, themeList } from "../shell/theme.ts";
 import {
@@ -135,20 +136,9 @@ export class SearchMenu extends Sheet {
     this.link = "";
   }
 
-  /** The jump button names where you are, so the coordinators are known at once; everything else waits for the menu to open, so the page asks the server for nothing it doesn't show. */
+  /** The lists load as the page is given its server, and again each time the menu opens, so the menu is full when it does. */
   protected override opened(remote: Remote) {
-    this.calls.run(
-      remote,
-      quietly(
-        Effect.flatMap(Coordinators.Service, (service) => service.list()),
-      ).pipe(
-        Effect.tap((coordinators) =>
-          Effect.sync(() => {
-            this.loaded = { ...this.loaded, coordinators };
-          }),
-        ),
-      ),
-    );
+    this.refresh(remote);
   }
 
   override disconnectedCallback() {
@@ -158,9 +148,7 @@ export class SearchMenu extends Sheet {
     this.logging = undefined;
   }
 
-  private refresh() {
-    const remote = this.remote.value;
-
+  private refresh(remote: Remote | undefined = this.remote.value) {
     if (remote === undefined) return;
 
     this.calls.run(
@@ -437,6 +425,38 @@ export class SearchMenu extends Sheet {
     });
   }
 
+  /** The menu's options, kept until something they're built from changes, so a held count or a connection change doesn't build them again. */
+  private optionsKey: ReadonlyArray<unknown> = [];
+  private optionsMade: ReadonlyArray<OptionItem> = [];
+
+  private optionsFor(data: SearchData) {
+    const key = [
+      data.coordinators,
+      data.sessions,
+      data.held,
+      data.work,
+      data.wiki,
+      data.automations,
+      data.log,
+      data.here.sheet,
+      data.here.coordinator,
+      this.link,
+    ];
+
+    if (
+      key.length !== this.optionsKey.length ||
+      key.some((part, index) => part !== this.optionsKey[index])
+    ) {
+      this.optionsKey = key;
+      this.optionsMade = [
+        ...linkOptions(this.link, data),
+        ...searchOptions(data),
+      ];
+    }
+
+    return this.optionsMade;
+  }
+
   override render() {
     const open = this.open.value;
     const selected = this.selected.value?.coordinator;
@@ -477,7 +497,8 @@ export class SearchMenu extends Sheet {
             ? `coordinator:${selected ?? ""}`
             : `sheet:${open.sheet}`
         }
-        .options=${[...linkOptions(this.link, data), ...searchOptions(data)]}
+        history-key="upkeep"
+        .options=${this.optionsFor(data)}
         .chips=${searchChips}
         @search=${this.onSearch}
         @pick=${this.onPick}
