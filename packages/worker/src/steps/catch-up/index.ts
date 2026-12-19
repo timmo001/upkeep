@@ -28,7 +28,13 @@ import { GitHubAccess, githubFailure } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { StepState } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
-import { type Activity, dabbling, quietDays, windowDays } from "./dabble.ts";
+import {
+  type Activity,
+  dabbling,
+  knownRepos,
+  quietDays,
+  windowDays,
+} from "./dabble.ts";
 import { type Area, areaOf, followed, parseAreas } from "./interests.ts";
 import { counted, pictures, Plan, plan, sorted, tagOf } from "./tags.ts";
 
@@ -155,7 +161,7 @@ const repoOf = (url: string) =>
 
 export const check = Effect.fn("catch-up.check")(function* (
   input: StepInput<"catch-up">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const access = yield* GitHubAccess;
   const runLog = yield* RunLog;
@@ -316,6 +322,10 @@ export const check = Effect.fn("catch-up.check")(function* (
 
   for (const hit of assigned) {
     const repo = repoOf(hit.repository_url);
+    const area = areaOf(areas, repo);
+
+    // What's assigned to him elsewhere isn't in the areas he follows
+    if (area === undefined) continue;
 
     keep({
       url: hit.html_url,
@@ -327,7 +337,7 @@ export const check = Effect.fn("catch-up.check")(function* (
       author: hit.user?.login ?? "",
       bot: false,
       assigned: true,
-      area: areaOf(areas, repo)?.name ?? "assigned",
+      area: area.name,
     });
   }
 
@@ -339,7 +349,8 @@ export const check = Effect.fn("catch-up.check")(function* (
   const decided = plan(items.map((each) => each.tag));
 
   if (Plan.$is("Quiet")(decided)) {
-    yield* state.set(cursorKey, Cursor, { at: now });
+    if (!context.hold) yield* state.set(cursorKey, Cursor, { at: now });
+
     yield* runLog.info(decided.why);
 
     return [];
@@ -368,7 +379,7 @@ export const check = Effect.fn("catch-up.check")(function* (
     };
   });
 
-  const dabble = yield* dabbles(areas, now, search);
+  const dabble = yield* dabbles(areas, now, context.hold, search);
 
   if (dabble !== undefined) findings.push(dabble(input.coordinator, now));
 
@@ -379,6 +390,7 @@ export const check = Effect.fn("catch-up.check")(function* (
 const dabbles = Effect.fnUntraced(function* (
   areas: ReadonlyArray<Area>,
   now: number,
+  hold: boolean,
   search: (q: string) => Effect.Effect<typeof Found.Type, StepFailed>,
 ) {
   const state = yield* StepState;
@@ -399,22 +411,25 @@ const dabbles = Effect.fnUntraced(function* (
   const known = yield* state.list("known:", Seen);
   const dabbled = yield* state.list("dabble:", Seen);
 
-  const knownRepos = new Set(
-    known.map((entry) => entry.key.slice("known:".length)),
-  );
+  const seeded = Option.isSome(yield* state.get("known-seeded", Seen));
+
+  const { known: knownNow, seed } = knownRepos({
+    saved: known.map((entry) => entry.key.slice("known:".length)),
+    seeded,
+    activity,
+  });
+
+  if (!hold) {
+    for (const repo of seed)
+      yield* state.set(`known:${repo}`, Seen, { at: now });
+
+    if (!seeded) yield* state.set("known-seeded", Seen, { at: now });
+  }
 
   const found = dabbling({
     activity,
     followed: areas.flatMap((area) => area.repos),
-    // The first run only seeds, so it never calls every repository he's ever touched new
-    known:
-      known.length === 0
-        ? new Set(
-            activity.flatMap((each) =>
-              each.kind === "pull" ? [each.repo.toLowerCase()] : [],
-            ),
-          )
-        : knownRepos,
+    known: knownNow,
     recent: new Set(
       dabbled
         .filter((entry) => entry.value.at > now - quietDays * day)
@@ -448,7 +463,7 @@ const dabbles = Effect.fnUntraced(function* (
 export const act = Effect.fn("catch-up.act")(function* (
   findings: ReadonlyArray<Finding>,
   input: StepInput<"catch-up">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const state = yield* StepState;
   const runLog = yield* RunLog;
@@ -473,6 +488,15 @@ export const act = Effect.fn("catch-up.act")(function* (
   const order = decoded.toSorted((a, b) => rank(a.data.tag) - rank(b.data.tag));
 
   const end = Math.max(...decoded.map((each) => each.data.windowEnd));
+
+  if (context.hold)
+    return {
+      outcome: "held",
+      summary: `Would send an edition of ${order.length} items for ${input.coordinator}`,
+      findings: order.map((each) => each.finding),
+      outputs: [],
+      agent: false,
+    } satisfies StepOutcome;
 
   yield* state.set(`edition:${input.coordinator}`, Cursor, { at: end });
 

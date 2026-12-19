@@ -147,14 +147,15 @@ const apiPrefix = "https://api.github.com/";
 
 const isRepo = Schema.is(RepoSlug);
 
-const pageSize = 100;
+/** GitHub sends no more than 50 notifications a page, whatever is asked for. */
+const pageSize = 50;
 
 const label = (thread: Thread) =>
   `${thread.repository.full_name}: ${thread.subject.title}`;
 
 export const check = Effect.fn("notifications.check")(function* (
   _input: StepInput<"notifications">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const access = yield* GitHubAccess;
   const runLog = yield* RunLog;
@@ -283,7 +284,8 @@ export const check = Effect.fn("notifications.check")(function* (
   }
 
   if (findings.length === 0) {
-    yield* state.set(cursorKey, Cursor, next);
+    if (!context.hold) yield* state.set(cursorKey, Cursor, next);
+
     yield* runLog.info(
       `${threads.length} unread pull request notifications, none to settle`,
     );

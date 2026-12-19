@@ -22,7 +22,7 @@ import { GitHubAccess, githubFailure } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { StepState } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
-import { candidate, newest, type Repo } from "./candidates.ts";
+import { candidate, listable, newest, type Repo } from "./candidates.ts";
 
 const failure = (error: GitHubError) =>
   githubFailure("projects-candidates", error);
@@ -50,6 +50,9 @@ const Cursor = Schema.Struct({
 });
 
 type Cursor = typeof Cursor.Type;
+
+const same = (a: Cursor, b: Cursor) =>
+  a.at === b.at && a.etag === b.etag && a.lastModified === b.lastModified;
 
 const Data = Schema.Struct({
   repo: Schema.String,
@@ -88,7 +91,7 @@ const repoOf = (each: typeof ApiRepo.Type): Repo => ({
 
 export const check = Effect.fn("projects-candidates.check")(function* (
   input: StepInput<"projects-candidates">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const access = yield* GitHubAccess;
   const runLog = yield* RunLog;
@@ -142,7 +145,7 @@ export const check = Effect.fn("projects-candidates.check")(function* (
               Api.json({ endpoint: `repos/${fired}`, method: "GET" }, ApiRepo),
             ),
           ),
-        ];
+        ].filter(listable);
 
   const listed = Predicate.isTagged(first, "NotModified")
     ? []
@@ -155,12 +158,14 @@ export const check = Effect.fn("projects-candidates.check")(function* (
           ),
         )).flat();
 
+  // A list that hasn't changed keeps the validators it was read with
   const next: Cursor = Predicate.isTagged(first, "Modified")
     ? Object.assign({ at: now }, first.validators)
-    : { at: now };
+    : Object.assign({}, cursor, { at: now });
 
   if (cursor === undefined) {
-    yield* state.set(cursorKey(owner), Cursor, next);
+    if (!context.hold) yield* state.set(cursorKey(owner), Cursor, next);
+
     yield* runLog.info(
       `First look at ${owner}'s repositories, nothing to read yet`,
     );
@@ -179,7 +184,8 @@ export const check = Effect.fn("projects-candidates.check")(function* (
   const moved: Cursor = Object.assign({}, next, { at: newest(found, since) });
 
   if (found.length === 0) {
-    if (cursor !== undefined) yield* state.set(cursorKey(owner), Cursor, moved);
+    if (cursor !== undefined && !context.hold && !same(cursor, moved))
+      yield* state.set(cursorKey(owner), Cursor, moved);
 
     return [];
   }
@@ -205,7 +211,7 @@ export const check = Effect.fn("projects-candidates.check")(function* (
 export const act = Effect.fn("projects-candidates.act")(function* (
   findings: ReadonlyArray<Finding>,
   input: StepInput<"projects-candidates">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const state = yield* StepState;
 
@@ -220,10 +226,11 @@ export const act = Effect.fn("projects-candidates.act")(function* (
   if (head === undefined || decoded.length !== findings.length)
     return yield* failed("The projects check left a finding it can't read");
 
-  yield* state.set(cursorKey(input.owner), Cursor, head.next);
+  if (!context.hold)
+    yield* state.set(cursorKey(input.owner), Cursor, head.next);
 
   return {
-    outcome: "done",
+    outcome: context.hold ? "held" : "done",
     summary: `${decoded.length} ${decoded.length === 1 ? "repository" : "repositories"} of ${input.owner} to weigh`,
     findings,
     outputs: [],

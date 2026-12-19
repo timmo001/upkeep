@@ -5,9 +5,23 @@
  * without his say-so before what he asked for, each tagged with the kind of
  * change it was so the agent's prompt can differ per kind.
  */
+import type { Json } from "@upkeep/api/ids";
 import { Output } from "@upkeep/api/steps";
+import { Option, Schema } from "effect";
 
 export type Section = "unasked" | "asked";
+
+/** What a run's end row carries in its data: the outputs the run made, which `Runs.finish` writes beside its step count. */
+const RunData = Schema.Struct({ outputs: Schema.Array(Output) });
+
+const decodeRun = Schema.decodeUnknownOption(RunData);
+
+/** The outputs a log row's data names, or none when it isn't a run's end or doesn't decode. */
+export const outputsOf = (data: Json | undefined): ReadonlyArray<Output> =>
+  Option.match(decodeRun(data), {
+    onNone: () => [],
+    onSome: (run) => run.outputs,
+  });
 
 export type Kind = "behaviour" | "fix" | "patch" | "decision" | "catch-up";
 

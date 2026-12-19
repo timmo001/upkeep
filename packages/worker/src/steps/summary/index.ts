@@ -13,7 +13,6 @@ import { Service as Log } from "@upkeep/api/log/Service";
 import {
   defineStep,
   type Finding,
-  Output,
   StepFailed,
   type StepContext,
   type StepInput,
@@ -23,20 +22,13 @@ import { DateTime, Effect, Option, Schema } from "effect";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { StepState } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
-import { type Answered, gather, type Row } from "./important.ts";
+import { type Answered, gather, outputsOf, type Row } from "./important.ts";
 
 const Last = Schema.Struct({ day: Schema.String });
 
 const isRepo = Schema.is(RepoSlug);
 
 const lastKey = "last";
-
-/** What a run's log row says about how it ended: the outputs of each step. */
-const RunData = Schema.Struct({
-  steps: Schema.Array(Schema.Struct({ outputs: Schema.Array(Output) })),
-});
-
-const decodeRun = Schema.decodeUnknownOption(RunData);
 
 const Change = Schema.Struct({ kind: Schema.String });
 
@@ -92,10 +84,7 @@ export const check = Effect.fn("daily-summary.check")(function* (
     change: Option.getOrUndefined(
       Option.map(decodeChange(entry.data), (data) => data.kind),
     ),
-    outputs: Option.match(decodeRun(entry.data), {
-      onNone: () => [],
-      onSome: (data) => data.steps.flatMap((step) => step.outputs),
-    }),
+    outputs: outputsOf(entry.data),
   }));
 
   const items = gather({ day: today, notable, answered });
@@ -130,7 +119,7 @@ export const check = Effect.fn("daily-summary.check")(function* (
 export const act = Effect.fn("daily-summary.act")(function* (
   findings: ReadonlyArray<Finding>,
   _input: StepInput<"daily-summary">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const state = yield* StepState;
 
@@ -146,7 +135,7 @@ export const act = Effect.fn("daily-summary.act")(function* (
 
   if (day === undefined) return yield* failed("The summary check left no day");
 
-  yield* state.set(lastKey, Last, { day });
+  if (!context.hold) yield* state.set(lastKey, Last, { day });
 
   const count = (kind: string) =>
     findings.filter((finding) => finding.kind === kind).length;

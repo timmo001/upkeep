@@ -6,7 +6,7 @@
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { expect } from "bun:test";
-import { candidate, newest, type Repo } from "./candidates.ts";
+import { candidate, listable, newest, type Repo } from "./candidates.ts";
 
 const base = Date.parse("2026-12-01T00:00:00Z");
 
@@ -48,6 +48,13 @@ propTest(
       (each.pushedAt !== null && Date.parse(each.pushedAt) > since);
 
     expect(found).toBe(!each.private && !each.archived && moved);
+  }),
+);
+
+propTest(
+  "a repository can be listed only when it's public and not archived, whatever its dates",
+  property(repo, (each) => {
+    expect(listable(each)).toBe(!each.private && !each.archived);
   }),
 );
 

@@ -7,7 +7,7 @@
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { expect, test } from "bun:test";
-import { routine, trailered, type Touched } from "./routine.ts";
+import { routine, trailered, type Touched, webUrl } from "./routine.ts";
 
 const lockfiles = [
   "bun.lock",
@@ -150,3 +150,53 @@ test("a pin move in a Python requirements file is routine", () => {
     ]),
   ).toBeTrue();
 });
+
+const blankPatches = [
+  "",
+  "@@ -0,0 +0,0 @@",
+  "@@ -1 +1 @@\n+ \n- ",
+  "similarity index 100%\nrename from old.ts\nrename to new.ts",
+] as const;
+
+propTest(
+  "a rename, a mode change or a blank diff of any file is never routine",
+  property(
+    gen.constantFrom(
+      "src/index.ts",
+      "package.json",
+      ".github/workflows/ci.yml",
+      "lib/vendor",
+    ),
+    gen.constantFrom(...blankPatches),
+    (filename, patch) => {
+      expect(routine([{ filename, patch }])).toBe(false);
+      expect(routine([{ filename, patch }, { filename: "bun.lock" }])).toBe(
+        false,
+      );
+    },
+  ),
+);
+
+test("a submodule move is routine only when its diff names the commits", () => {
+  const move = "@@ -1 +1 @@\n-Subproject commit aaa\n+Subproject commit bbb";
+
+  expect(routine([{ filename: "plugins/x", patch: move }])).toBeTrue();
+  expect(routine([{ filename: "plugins/x", patch: "" }])).toBeFalse();
+});
+
+propTest(
+  "a notification's subject opens on github.com, never on the API",
+  property(
+    gen.constantFrom("timmo001", "home-assistant"),
+    gen.constantFrom("upkeep", "core"),
+    gen.int({ min: 1, max: 99999 }),
+    (owner, repo, number) => {
+      const api = `https://api.github.com/repos/${owner}/${repo}`;
+      const web = `https://github.com/${owner}/${repo}`;
+
+      expect(webUrl(`${api}/pulls/${number}`)).toBe(`${web}/pull/${number}`);
+      expect(webUrl(`${api}/issues/${number}`)).toBe(`${web}/issues/${number}`);
+      expect(webUrl(`${web}/pull/${number}`)).toBe(`${web}/pull/${number}`);
+    },
+  ),
+);

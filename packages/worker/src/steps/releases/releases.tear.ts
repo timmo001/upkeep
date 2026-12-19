@@ -210,7 +210,9 @@ const releasesHost = host<App, Act, Reply, Snap>({
         const before = app.fake.counters.graphql;
         const down = app.fake.counters.graphqlDown;
 
-        const exit = await exec(Effect.result(checkReleased(input())));
+        const exit = await exec(
+          Effect.result(checkReleased(input(), context(false))),
+        );
 
         if (!Exit.isSuccess(exit)) throw new Error("check died");
 

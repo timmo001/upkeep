@@ -20,10 +20,12 @@ export interface Repo {
 const after = (date: string | null, cursor: number) =>
   date !== null && Date.parse(date) > cursor;
 
+/** Whether a repository may be listed at all: public and not archived. */
+export const listable = (repo: Repo) => !repo.private && !repo.archived;
+
 /** Whether a repository counts as a candidate since the cursor (epoch milliseconds). */
 export const candidate = (repo: Repo, cursor: number) =>
-  !repo.private &&
-  !repo.archived &&
+  listable(repo) &&
   (after(repo.createdAt, cursor) || after(repo.pushedAt, cursor));
 
 /** The newest `pushedAt` among repositories, or `fallback` when none was pushed. */

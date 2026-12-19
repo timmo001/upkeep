@@ -25,10 +25,12 @@ import {
 } from "@upkeep/api/steps";
 import {
   Clock,
+  Data,
   Effect,
   FileSystem,
   Option,
   Path,
+  Predicate,
   Result,
   Schema,
 } from "effect";
@@ -73,6 +75,19 @@ const Cursor = Schema.Struct({ at: Schema.Number });
 const ToolCursor = Schema.Struct({ tag: Schema.String });
 
 const DueCursor = Schema.Struct({ hash: Schema.String });
+
+/** What GitHub said about a list as last read, so asking again costs nothing while it hasn't changed. */
+const Cached = Schema.Struct({
+  etag: Schema.optionalKey(Schema.String),
+  lastModified: Schema.optionalKey(Schema.String),
+});
+
+/** A followed tool's validators, with the release it was last reviewed at, since that changes what its list means. */
+const ToolCached = Schema.Struct({
+  etag: Schema.optionalKey(Schema.String),
+  lastModified: Schema.optionalKey(Schema.String),
+  reviewed: Schema.String,
+});
 
 const Node = Schema.NullOr(
   Schema.Struct({
@@ -241,10 +256,10 @@ const fileOf = (client: GitHub["Service"], repo: string, path: string) =>
 
 export const check = Effect.fn("releases.check")(function* (
   input: StepInput<"releases">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   return input.mode === "released"
-    ? yield* checkReleased(input)
+    ? yield* checkReleased(input, context)
     : yield* checkUnreleased(input);
 });
 
@@ -261,6 +276,7 @@ const reposOf = Effect.fnUntraced(function* (repo: RepoSlug | undefined) {
 
 export const checkReleased = Effect.fn("releases.checkReleased")(function* (
   input: StepInput<"releases">,
+  context: StepContext,
 ) {
   const access = yield* GitHubAccess;
   const runLog = yield* RunLog;
@@ -348,8 +364,32 @@ export const checkReleased = Effect.fn("releases.checkReleased")(function* (
     }
   }
 
+  // Validators of the REST reads, kept for the ones that found nothing to tell
+  const validators = new Map<string, typeof Cached.Type>();
+
   for (const repo of rest) {
     const read = via(yield* access.client({ repo, use: "read" }));
+
+    const cached = Option.getOrUndefined(
+      yield* state.get(`rest-cached:${repo}`, Cached),
+    );
+
+    const listed = yield* read(
+      Api.conditional(
+        {
+          endpoint: `repos/${repo}/releases`,
+          query: { per_page: 10 },
+        },
+        RestReleases,
+        cached ?? {},
+      ),
+    );
+
+    if (Predicate.isTagged(listed, "NotModified")) {
+      found.set(repo, []);
+
+      continue;
+    }
 
     const info = yield* read(
       Api.json({ endpoint: `repos/${repo}`, method: "GET" }, RestRepo),
@@ -361,22 +401,13 @@ export const checkReleased = Effect.fn("releases.checkReleased")(function* (
       continue;
     }
 
-    const releases = yield* read(
-      Api.json(
-        {
-          endpoint: `repos/${repo}/releases`,
-          method: "GET",
-          query: { per_page: 10 },
-        },
-        RestReleases,
-      ),
-    );
+    validators.set(repo, listed.validators);
 
     found.set(
       repo,
       pick(
         repo,
-        releases.map((release) => ({
+        listed.value.map((release) => ({
           tag: release.tag_name,
           draft: release.draft,
           prerelease: release.prerelease,
@@ -422,10 +453,17 @@ export const checkReleased = Effect.fn("releases.checkReleased")(function* (
     );
 
     if (fresh.length === 0) {
-      if (cursor === undefined && releases.length > 0)
-        yield* state.set(`released:${repo}`, Cursor, {
-          at: Math.max(...releases.map(publishedMs)),
-        });
+      if (!context.hold) {
+        if (cursor === undefined && releases.length > 0)
+          yield* state.set(`released:${repo}`, Cursor, {
+            at: Math.max(...releases.map(publishedMs)),
+          });
+
+        const read = validators.get(repo);
+
+        if (read !== undefined)
+          yield* state.set(`rest-cached:${repo}`, Cached, read);
+      }
 
       continue;
     }
@@ -475,15 +513,47 @@ export const checkReleased = Effect.fn("releases.checkReleased")(function* (
     }
 
     for (const tool of file.value.tools ?? []) {
-      const tag = yield* toolTag(tool, via(asUser));
+      const cacheKey = `tool-cached:${repo}:${tool.repo}`;
 
-      if (tag === undefined || tag.tag === tool.reviewed) continue;
+      const cached = Option.getOrUndefined(
+        yield* state.get(cacheKey, ToolCached),
+      );
+
+      const read = yield* toolTag(
+        tool,
+        via(asUser),
+        cached?.reviewed === tool.reviewed ? cached : {},
+      );
+
+      if (Predicate.isTagged(read, "Unchanged")) continue;
+
+      if (Predicate.isTagged(read, "Skipped")) {
+        yield* runLog.warn(
+          `${repo}: ${tool.repo} ${read.why}, so it's skipped`,
+        );
+
+        continue;
+      }
+
+      const tag = read.tag;
 
       const seen = Option.getOrUndefined(
         yield* state.get(`tool:${repo}:${tool.repo}`, ToolCursor),
       );
 
-      if (seen?.tag === tag.tag) continue;
+      if (
+        tag === undefined ||
+        tag.tag === tool.reviewed ||
+        seen?.tag === tag.tag
+      ) {
+        if (!context.hold)
+          yield* state.set(cacheKey, ToolCached, {
+            ...read.validators,
+            reviewed: tool.reviewed,
+          });
+
+        continue;
+      }
 
       findings.push({
         key: `release:${tool.repo}@${tag.tag}:for:${repo}`,
@@ -510,58 +580,103 @@ export const checkReleased = Effect.fn("releases.checkReleased")(function* (
   return findings;
 });
 
+interface Tag {
+  readonly tag: string;
+  readonly prerelease: boolean;
+  readonly publishedAt: string;
+}
+
+/** What reading a followed tool came to: nothing changed since it was last read, it can't be followed, or its newest release. */
+type ToolRead = Data.TaggedEnum<{
+  Unchanged: { readonly validators: typeof Cached.Type };
+  Skipped: { readonly why: string };
+  Read: {
+    readonly tag: Tag | undefined;
+    readonly validators: typeof Cached.Type;
+  };
+}>;
+
+const ToolRead = Data.taggedEnum<ToolRead>();
+
 /** The newest release of a followed tool, by its own rules: a tag pattern, prereleases, or the latest release. */
 const toolTag = Effect.fnUntraced(function* (
   tool: typeof Tool.Type,
   read: <A>(
     effect: Effect.Effect<A, GitHubError, GitHub>,
   ) => Effect.Effect<A, StepFailed>,
+  validators: typeof Cached.Type,
 ) {
   if (tool.tags !== undefined) {
+    const pattern = Option.liftThrowable(() => new RegExp(tool.tags ?? ""))();
+
+    if (Option.isNone(pattern))
+      return ToolRead.Skipped({ why: `has a tag pattern that isn't valid` });
+
     const tags = yield* read(
-      Api.json(
-        {
-          endpoint: `repos/${tool.repo}/tags`,
-          method: "GET",
-          query: { per_page: 100 },
-        },
-        RestTags,
+      notFound(
+        Api.conditional(
+          {
+            endpoint: `repos/${tool.repo}/tags`,
+            query: { per_page: 100 },
+          },
+          RestTags,
+          validators,
+        ),
       ),
     );
 
-    const pattern = new RegExp(tool.tags);
-    const match = tags.find((tag) => pattern.test(tag.name));
+    if (Option.isNone(tags)) return ToolRead.Skipped({ why: "isn't there" });
 
-    return match === undefined
-      ? undefined
-      : { tag: match.name, prerelease: false, publishedAt: "" };
+    if (Predicate.isTagged(tags.value, "NotModified"))
+      return ToolRead.Unchanged({ validators });
+
+    const match = tags.value.value.find((tag) => pattern.value.test(tag.name));
+
+    return ToolRead.Read({
+      tag:
+        match === undefined
+          ? undefined
+          : { tag: match.name, prerelease: false, publishedAt: "" },
+      validators: tags.value.validators,
+    });
   }
 
   const releases = yield* read(
-    Api.json(
-      {
-        endpoint: `repos/${tool.repo}/releases`,
-        method: "GET",
-        query: { per_page: 10 },
-      },
-      RestReleases,
+    notFound(
+      Api.conditional(
+        {
+          endpoint: `repos/${tool.repo}/releases`,
+          query: { per_page: 10 },
+        },
+        RestReleases,
+        validators,
+      ),
     ),
   );
 
-  const release = releases.find(
+  if (Option.isNone(releases)) return ToolRead.Skipped({ why: "isn't there" });
+
+  if (Predicate.isTagged(releases.value, "NotModified"))
+    return ToolRead.Unchanged({ validators });
+
+  const release = releases.value.value.find(
     (each) =>
       !each.draft &&
       each.published_at !== null &&
       (tool.prereleases === true || !each.prerelease),
   );
 
-  return release === undefined
-    ? undefined
-    : {
-        tag: release.tag_name,
-        prerelease: release.prerelease,
-        publishedAt: release.published_at ?? "",
-      };
+  return ToolRead.Read({
+    tag:
+      release === undefined
+        ? undefined
+        : {
+            tag: release.tag_name,
+            prerelease: release.prerelease,
+            publishedAt: release.published_at ?? "",
+          },
+    validators: releases.value.validators,
+  });
 });
 
 const checkUnreleased = Effect.fn("releases.checkUnreleased")(function* (

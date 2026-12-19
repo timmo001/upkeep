@@ -57,9 +57,15 @@ const changedLines = (patch: string) =>
     .map((line) => line.slice(1))
     .filter((line) => line.trim() !== "");
 
-/** A diff that only moves a submodule to another commit. */
-const submoduleMove = (patch: string) =>
-  changedLines(patch).every((line) => line.startsWith("Subproject commit "));
+/** A diff that only moves a submodule to another commit; a diff with no changed line, such as a rename or a mode change, isn't one. */
+const submoduleMove = (patch: string) => {
+  const lines = changedLines(patch);
+
+  return (
+    lines.length > 0 &&
+    lines.every((line) => line.startsWith("Subproject commit "))
+  );
+};
 
 /**
  * Whether a commit is routine: every file it touched is a lockfile, a tool or
@@ -82,10 +88,31 @@ export const routine = (files: ReadonlyArray<Touched>, bot = false) =>
     // Without a diff, such as one too big for GitHub to send, it's not clear.
     if (patch === undefined) return false;
 
-    return changedLines(patch).every((line) =>
-      versionLine.some((pattern) => pattern.test(line)),
+    const lines = changedLines(patch);
+
+    return (
+      lines.length > 0 &&
+      lines.every((line) => versionLine.some((pattern) => pattern.test(line)))
     );
   });
+
+/**
+ * The page a notification's subject opens on github.com, from the API URL
+ * GitHub sends: a pull request is `/pull/<n>` there, not `/pulls/<n>`, and a
+ * commit `/commit/<sha>`. Issues and discussions keep their path, and a URL
+ * that isn't an API one is returned as it is.
+ */
+export const webUrl = (url: string) =>
+  url
+    .replace(/^https:\/\/api\.github\.com\/repos\//, "https://github.com/")
+    .replace(
+      /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/pulls\/(\d+)$/,
+      "$1/pull/$2",
+    )
+    .replace(
+      /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/commits\/([0-9a-f]+)$/,
+      "$1/commit/$2",
+    );
 
 /** Whether a commit message carries a run's trailer, so a run already logged it. */
 export const trailered = (message: string) => runOf(message) !== undefined;

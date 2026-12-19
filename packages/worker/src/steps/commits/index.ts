@@ -99,7 +99,7 @@ export const parseLog = (output: string): ReadonlyArray<Commit> =>
 
 export const check = Effect.fn("commits-since.check")(function* (
   input: StepInput<"commits-since">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const checkouts = yield* Checkouts;
   const state = yield* StepState;
@@ -123,7 +123,9 @@ export const check = Effect.fn("commits-since.check")(function* (
       const planned = plan(cursor?.sha, head);
 
       if (Plan.$is("Seed")(planned)) {
-        yield* state.set(cursorKey(repo), Cursor, { sha: head });
+        if (!context.hold)
+          yield* state.set(cursorKey(repo), Cursor, { sha: head });
+
         yield* runLog.info(`${repo}: first look, nothing to read yet`);
 
         return undefined;
@@ -156,7 +158,8 @@ export const check = Effect.fn("commits-since.check")(function* (
         );
 
       if (log === undefined) {
-        yield* state.set(cursorKey(repo), Cursor, { sha: head });
+        if (!context.hold)
+          yield* state.set(cursorKey(repo), Cursor, { sha: head });
 
         return undefined;
       }
@@ -169,7 +172,8 @@ export const check = Effect.fn("commits-since.check")(function* (
       );
 
       if (kept.length === 0) {
-        yield* state.set(cursorKey(repo), Cursor, { sha: head });
+        if (!context.hold)
+          yield* state.set(cursorKey(repo), Cursor, { sha: head });
 
         return undefined;
       }
@@ -209,7 +213,7 @@ export const check = Effect.fn("commits-since.check")(function* (
 export const act = Effect.fn("commits-since.act")(function* (
   findings: ReadonlyArray<Finding>,
   _input: StepInput<"commits-since">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const state = yield* StepState;
   const moved: Array<RepoSlug> = [];
@@ -220,9 +224,22 @@ export const act = Effect.fn("commits-since.act")(function* (
     if (Option.isNone(data) || finding.repo === undefined)
       return yield* failed("The commits check left a finding it can't read");
 
-    yield* state.set(cursorKey(finding.repo), Cursor, { sha: data.value.to });
+    if (!context.hold)
+      yield* state.set(cursorKey(finding.repo), Cursor, {
+        sha: data.value.to,
+      });
+
     moved.push(finding.repo);
   }
+
+  if (context.hold)
+    return {
+      outcome: "held",
+      summary: `Would move the cursor of ${moved.join(", ")}`,
+      findings,
+      outputs: [],
+      agent: false,
+    } satisfies StepOutcome;
 
   return {
     outcome: "done",

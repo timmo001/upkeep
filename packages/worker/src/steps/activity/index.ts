@@ -27,7 +27,7 @@ import { RunLog } from "../../runtime/RunLog.ts";
 import { StepState } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { Tracked } from "../../runtime/Tracked.ts";
-import { botLogin, routine, trailered } from "./routine.ts";
+import { botLogin, routine, trailered, webUrl } from "./routine.ts";
 
 const failure = (error: GitHubError) => githubFailure("activity", error);
 
@@ -36,6 +36,11 @@ const failed = (message: string) =>
 
 /** How far back the first look at a repository or his events goes. */
 const lookback = 48 * 60 * 60 * 1000;
+
+const commitsPerPage = 100;
+
+/** GitHub sends no more than 50 notifications a page, whatever is asked for. */
+const threadsPerPage = 50;
 
 const User = Schema.Struct({ login: Schema.String });
 
@@ -119,6 +124,12 @@ const EventCursor = Schema.Struct({
 
 const SignalCursor = Schema.Struct({ at: Schema.String });
 
+/** What GitHub said about a list as last read, so asking again costs nothing while it hasn't changed. */
+const Cached = Schema.Struct({
+  etag: Schema.optionalKey(Schema.String),
+  lastModified: Schema.optionalKey(Schema.String),
+});
+
 /** A cursor to move once its findings are logged. */
 const Move = Schema.Struct({ key: Schema.String, value: Json });
 
@@ -141,6 +152,7 @@ type Data = typeof Data.Type;
 const encodeData = Schema.encodeSync(Data);
 const decodeData = Schema.decodeUnknownOption(Data);
 const encodeJson = Schema.encodeSync(Schema.Json);
+const encodeCached = Schema.encodeSync(Cached);
 
 const isRepo = Schema.is(RepoSlug);
 
@@ -220,16 +232,47 @@ export const check = Effect.fn("activity.check")(function* (
         Effect.mapError(failure),
       );
 
-    const pages = yield* read(
-      Api.pages(
-        {
-          endpoint: `repos/${repo}/commits`,
-          method: "GET",
-          query: { since: cursor?.date ?? since48, per_page: 100 },
-        },
+    const commitQuery = {
+      since: cursor?.date ?? since48,
+      per_page: commitsPerPage,
+    };
+
+    // Only a cursor makes the question the same one twice, so only then is there anything to ask about
+    const cached =
+      cursor === undefined
+        ? undefined
+        : Option.getOrUndefined(
+            yield* state.get(`commits-cached:${repo}`, Cached),
+          );
+
+    const firstPage = yield* read(
+      Api.conditional(
+        { endpoint: `repos/${repo}/commits`, query: commitQuery },
         Schema.Array(Commit),
+        cached ?? {},
       ),
     );
+
+    if (Predicate.isTagged(firstPage, "NotModified")) continue;
+
+    moves.push({
+      key: `commits-cached:${repo}`,
+      value: encodeJson(encodeCached(firstPage.validators)),
+    });
+
+    const pages =
+      firstPage.value.length < commitsPerPage
+        ? [firstPage.value]
+        : yield* read(
+            Api.pages(
+              {
+                endpoint: `repos/${repo}/commits`,
+                method: "GET",
+                query: commitQuery,
+              },
+              Schema.Array(Commit),
+            ),
+          );
 
     const commits = pages
       .flat()
@@ -391,20 +434,43 @@ export const check = Effect.fn("activity.check")(function* (
     yield* state.get(`signals:${me.login}`, SignalCursor),
   );
 
-  const threads = yield* asUser(
-    Api.pages(
-      {
-        endpoint: "notifications",
-        method: "GET",
-        query: {
-          all: true,
-          per_page: 100,
-          since: signalCursor?.at ?? since48,
-        },
-      },
+  const signalQuery = {
+    all: true,
+    per_page: threadsPerPage,
+    since: signalCursor?.at ?? since48,
+  };
+
+  const signalCached =
+    signalCursor === undefined
+      ? undefined
+      : Option.getOrUndefined(
+          yield* state.get(`signals-cached:${me.login}`, Cached),
+        );
+
+  const firstThreads = yield* asUser(
+    Api.conditional(
+      { endpoint: "notifications", query: signalQuery },
       Schema.Array(Thread),
+      signalCached ?? {},
     ),
   );
+
+  const threads = Predicate.isTagged(firstThreads, "NotModified")
+    ? []
+    : firstThreads.value.length < threadsPerPage
+      ? [firstThreads.value]
+      : yield* asUser(
+          Api.pages(
+            { endpoint: "notifications", method: "GET", query: signalQuery },
+            Schema.Array(Thread),
+          ),
+        );
+
+  if (Predicate.isTagged(firstThreads, "Modified"))
+    moves.push({
+      key: `signals-cached:${me.login}`,
+      value: encodeJson(encodeCached(firstThreads.validators)),
+    });
 
   const signals = threads
     .flat()
@@ -430,9 +496,10 @@ export const check = Effect.fn("activity.check")(function* (
       {
         kind: request ? "review-request" : "assignment",
         title: thread.subject.title,
-        url:
+        url: webUrl(
           thread.subject.url ??
-          `https://github.com/${thread.repository.full_name}`,
+            `https://github.com/${thread.repository.full_name}`,
+        ),
         author: me.login,
         routine: false,
         notable: true,
@@ -461,8 +528,9 @@ export const check = Effect.fn("activity.check")(function* (
   const [head, ...rest] = findings;
 
   if (head === undefined) {
-    for (const move of moves)
-      yield* state.set(move.key, Schema.Json, move.value);
+    if (!context.hold)
+      for (const move of moves)
+        yield* state.set(move.key, Schema.Json, move.value);
 
     yield* runLog.info(
       `${repos.size} repositories read for ${wanted.map((each) => each.id).join(", ")}, nothing new (${context.run})`,

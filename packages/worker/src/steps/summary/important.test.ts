@@ -17,6 +17,7 @@ import {
   important,
   type Item,
   kindOf,
+  outputsOf,
   type Row,
 } from "./important.ts";
 
@@ -168,6 +169,53 @@ test("a catch-up edition becomes one finding pointing at its report", () => {
     link: "https://files.example/catch-up",
   });
 });
+
+test("the pushes and reports of a run's end row are read from the outputs in its data", () => {
+  const stored = JSON.parse(
+    JSON.stringify({ steps: 2, outputs: [push, report] }),
+  );
+
+  const outputs = outputsOf(stored);
+
+  expect(outputs.filter(Output.guards.Push)).toEqual([push]);
+  expect(outputs.filter(Output.guards.Report)).toEqual([report]);
+
+  const found = gather(
+    day(
+      [
+        {
+          id: "r",
+          kind: "run",
+          text: "Ended",
+          level: "info",
+          outputs,
+        },
+      ],
+      [],
+    ),
+  );
+
+  expect(found.map((item) => item.kind).toSorted()).toEqual([
+    "catch-up",
+    "fix",
+  ]);
+});
+
+propTest(
+  "the outputs of a row's data come back in order, and a row that isn't a run's end has none",
+  property(
+    gen.array(gen.constantFrom<Output>(push, report), { maxLength: 5 }),
+    gen.int({ min: 0, max: 20 }),
+    (outputs, steps) => {
+      const data = JSON.parse(JSON.stringify({ steps, outputs }));
+
+      expect(outputsOf(data)).toEqual(outputs);
+      expect(outputsOf({ steps })).toEqual([]);
+      expect(outputsOf({ steps, outputs: ["Nope"] })).toEqual([]);
+      expect(outputsOf(undefined)).toEqual([]);
+    },
+  ),
+);
 
 test("changes are told apart by what a row says", () => {
   expect(
