@@ -47,8 +47,8 @@ const sameText = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 const literalCount = (glob: string) => glob.replaceAll("*", "").length;
 
-/** `*` matches any run of characters except `/`; everything else is literal. */
-const globMatches = (glob: string, text: string) =>
+/** `*` matches any run of characters except `/`; everything else is literal, and case is ignored. */
+export const globMatches = (glob: string, text: string) =>
   new RegExp(
     `^${glob
       .split("*")

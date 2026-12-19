@@ -4,6 +4,7 @@
  * repositories, and the tracked ones its owner globs match).
  */
 import type { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
+import { globMatches } from "@upkeep/api/coordinators/route";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Context, Effect, Layer } from "effect";
@@ -20,16 +21,6 @@ export class Tracked extends Context.Service<
   }
 >()("@upkeep/worker/runtime/Tracked/Tracked") {}
 
-/** `*` matches any run of characters except `/`; everything else is literal, and case is ignored, as in `route`. */
-export const matchesGlob = (glob: string, text: string) =>
-  new RegExp(
-    `^${glob
-      .split("*")
-      .map((part) => part.replaceAll(/[.*+?^${}()|[\]\\/-]/g, String.raw`\$&`))
-      .join("[^/]*")}$`,
-    "i",
-  ).test(text);
-
 /** Sorted, each once. */
 export const sortedUnique = <A extends string>(values: ReadonlyArray<A>) =>
   [...new Set(values)].toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -45,7 +36,7 @@ export const inRemit = (
   tracked.filter(
     (repo) =>
       remit.repos.includes(repo) ||
-      remit.ownerGlobs.some((glob) => matchesGlob(glob, repo)),
+      remit.ownerGlobs.some((glob) => globMatches(glob, repo)),
   );
 
 export const layer = Layer.effect(
