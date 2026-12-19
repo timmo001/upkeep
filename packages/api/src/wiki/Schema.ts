@@ -104,7 +104,7 @@ export const NewProposal = Schema.Struct({
   why: Schema.String,
   by: Proposal.fields.by,
   urgent: Schema.optionalKey(Schema.Boolean),
-  /** Only for imported proposals, which keep their original time. */
+  /** Only for imported proposals, which keep their original time, write nothing to the Log and wait for the next batching. */
   at: Schema.optionalKey(Instant),
 });
 

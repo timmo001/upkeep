@@ -12,8 +12,9 @@
  *
  * Log rows (all `wiki`): proposing, rejecting, landing (one per notice, with
  * the commit), saving and stamping are notable; a failed landing or save is a
- * notable warning, a failed periodic pull a plain one. Rows are written after
- * the write they describe has committed.
+ * notable warning, a failed periodic pull a plain one. An imported proposal,
+ * made with its own `at`, writes none and is held at the next batching.
+ * Rows are written after the write they describe has committed.
  */
 import {
   CoordinatorId,
@@ -762,6 +763,11 @@ export const layerSql = Layer.effect(
       if (!made.created) return proposalOf(made.row);
 
       const proposal = proposalOf(made.row);
+
+      // An imported proposal (one with its own time) writes nothing to the
+      // Log, and waits for the next batching (at boot, then hourly) rather
+      // than being held on its own: its old time makes it due at once
+      if (input.at !== undefined) return proposal;
 
       if (made.row.state === "rejected")
         yield* note(

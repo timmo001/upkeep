@@ -136,8 +136,12 @@ export const NewWork = Schema.Struct({
   repos: Schema.optionalKey(Schema.Array(RepoSlug)),
   flow: Schema.optionalKey(Flow),
   links: Schema.optionalKey(Schema.Array(Link)),
-  /** Only for imported work, which keeps its original time. */
+  /** Only for imported work, which keeps its original time and writes nothing to the Log. */
   at: Schema.optionalKey(Instant),
+  /** Only for imported work: the state it was in, in place of `backlog`. */
+  state: Schema.optionalKey(State),
+  /** Only for imported work: the Inbox thread it was discussed in. */
+  thread: Schema.optionalKey(InboxThreadId),
 });
 
 export interface NewWork extends Schema.Schema.Type<typeof NewWork> {}

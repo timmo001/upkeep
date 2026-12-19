@@ -9,7 +9,8 @@
  *
  * Rows to Log, as S4's rule says: creating, handing over, finishing and any
  * other state change of work are notable; moving a stage is not. A run's
- * stale claim being swept is a notable `warn`.
+ * stale claim being swept is a notable `warn`. Imported work, made with its
+ * own `at` (and its state and thread), writes no row.
  */
 import { GoalId, ProjectId, WorkId } from "@upkeep/api/ids";
 import { Service as Log } from "@upkeep/api/log/Service";
@@ -284,7 +285,7 @@ export const make = Effect.gen(function* () {
       title: input.title,
       body: input.body ?? "",
       stages: input.stages,
-      state: "backlog",
+      state: input.state ?? "backlog",
       stale: false,
       coordinator: parent?.coordinator ?? input.coordinator,
       repos: input.repos ?? [],
@@ -295,6 +296,8 @@ export const make = Effect.gen(function* () {
     };
 
     if (goal !== undefined) work.goal = goal;
+
+    if (input.thread !== undefined) work.thread = input.thread;
 
     if (first !== undefined) work.stage = first;
 
@@ -427,7 +430,9 @@ export const make = Effect.gen(function* () {
     const work = yield* sql.withTransaction(build(input)).pipe(db);
 
     yield* announce(work);
-    yield* noteCreated(work);
+
+    // Imported work (with its own time) was made before the switch
+    if (input.at === undefined) yield* noteCreated(work);
 
     return work;
   });

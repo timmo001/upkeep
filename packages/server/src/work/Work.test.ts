@@ -7,6 +7,7 @@ import { expect, test } from "bun:test";
 import {
   CoordinatorId,
   GoalId,
+  InboxThreadId,
   MachineId,
   ProjectId,
   RepoSlug,
@@ -23,7 +24,15 @@ import {
 } from "@upkeep/api/work/Schema";
 import { Service } from "@upkeep/api/work/Service";
 import * as Log from "@upkeep/api/log/Service";
-import { Effect, Fiber, Layer, Result, type Scope, Stream } from "effect";
+import {
+  DateTime,
+  Effect,
+  Fiber,
+  Layer,
+  Result,
+  type Scope,
+  Stream,
+} from "effect";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { layer, logged } from "./testing.ts";
@@ -99,6 +108,27 @@ test("work is created with its defaults and a notable row", async () => {
       work: created.id,
     },
   ]);
+});
+
+test("imported work keeps its time, state and thread, and writes no row", async () => {
+  const at = DateTime.makeUnsafe("2026-11-20T09:30:00.000Z");
+  const thread = InboxThreadId.make("thr_imported");
+
+  const { created, entries } = await run(
+    Effect.gen(function* () {
+      const work = yield* Service;
+
+      const created = yield* work.create(
+        task({ at, state: "in-progress", thread }),
+      );
+
+      return { created, entries: yield* logged };
+    }),
+  );
+
+  expect(created).toMatchObject({ state: "in-progress", thread });
+  expect(created.createdAt).toEqual(at);
+  expect(entries).toEqual([]);
 });
 
 test("work with no stages has no stage, and an unknown goal fails", async () => {

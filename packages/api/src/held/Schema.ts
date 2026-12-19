@@ -121,7 +121,7 @@ export const NewHeld = Schema.Struct({
   area: Schema.optionalKey(Schema.Literals(["personal", "work"])),
   /** Older items this one replaces. */
   supersedes: Schema.optionalKey(Schema.Array(HeldId)),
-  /** Only for imported items, which keep their original time. */
+  /** Only for imported items, which keep their original time and write nothing to the Log. */
   at: Schema.optionalKey(Instant),
 });
 

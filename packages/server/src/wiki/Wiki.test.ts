@@ -4,7 +4,8 @@
  * whose remote is a bare repository, and a test clock: reindex, search and
  * briefs; a fix landing as one commit with a notice and an FYI to a relying
  * coordinator; a batch landing the oldest of the queued; a repeated key
- * making one proposal; a failed push leaving the proposals queued and the
+ * making one proposal; an imported decision change writing no row and waiting
+ * for the next batching; a failed push leaving the proposals queued and the
  * checkout clean; his saved automation landing and reloading; and decision
  * changes batched at 10 entries, at 24 hours and at once when urgent, then
  * answered and landed only on his approval. Sessions' `wake` is a stand-in.
@@ -30,7 +31,7 @@ import {
 import { SaveFailed } from "@upkeep/api/automations/Schema";
 import type { NewProposal } from "@upkeep/api/wiki/Schema";
 import { Service as Wiki } from "@upkeep/api/wiki/Service";
-import { Effect, type Layer, Ref, type Scope } from "effect";
+import { DateTime, Effect, type Layer, Ref, type Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { AutomationHooks } from "../automations/Hooks.ts";
 import { definitionText } from "../automations/testing.ts";
@@ -452,6 +453,47 @@ test("a repeated propose key makes one proposal", async () => {
           line.startsWith("Proposed new-page"),
         ),
       ).toHaveLength(1);
+    }),
+  );
+});
+
+test("an imported decision change writes no row, and is held at the next batching", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+
+      const made = yield* wiki.propose(
+        proposal({
+          key: "import/notes/1",
+          path: path("notes/imported"),
+          kind: "decision",
+          text: "Decision from before the switch",
+          at: DateTime.subtract(yield* DateTime.now, { days: 3 }),
+        }),
+      );
+
+      expect(made.state).toBe("held");
+      expect(made.held).toBeUndefined();
+      expect(
+        (yield* wikiTexts).filter((line) => line.startsWith("Proposed")),
+      ).toEqual([]);
+
+      yield* TestClock.adjust("1 hour");
+
+      const [batched] = yield* until(
+        wiki.proposals(),
+        (all) => all[0]?.held !== undefined,
+      );
+
+      const [item] = yield* held.list({
+        kinds: ["wiki-change"],
+        states: ["open"],
+        area: "all",
+      });
+
+      expect(batched?.held).toBe(item?.id);
+      expect(item?.title).toBe("1 wiki decision changes");
     }),
   );
 });

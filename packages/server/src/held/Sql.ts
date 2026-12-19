@@ -6,7 +6,8 @@
  *
  * Log rows: holding an item is notable (`Held for you: <title>`), as is an
  * answer; withdrawing, and the two warnings (a decision with no
- * recommendation, a `supersedes` id that can't be superseded), are not.
+ * recommendation, a `supersedes` id that can't be superseded), are not. An
+ * imported item, held with its own `at`, writes none of these.
  * Rows are written after the write has committed, so a failed log never
  * undoes a decision.
  */
@@ -311,7 +312,9 @@ export const layerSql = Layer.effect(
         )
         .pipe(Effect.catchTag("SqlError", Effect.die));
 
-      if (outcome.created) {
+      // An imported item (one with its own time) was held before the switch:
+      // writing that now would put it in the Log on the wrong day
+      if (outcome.created && input.at === undefined) {
         const { held } = outcome;
 
         if (held.kind === "decision" && held.recommendation === undefined)

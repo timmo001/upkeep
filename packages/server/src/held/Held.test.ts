@@ -22,7 +22,7 @@ import {
   WorkId,
 } from "@upkeep/api/ids";
 import type { NewEntry } from "@upkeep/api/log/Schema";
-import { Effect, type Scope, Schema, Stream } from "effect";
+import { DateTime, Effect, type Scope, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { harness, Pieces, workThread } from "./testing.ts";
 
@@ -160,6 +160,25 @@ test("holding writes a notable row, of kind work when it is about work", async (
     ["system", "Held for you: Plain", true],
     ["work", "Held for you: About work", true],
   ]);
+});
+
+test("an imported item, held with its own time, keeps it and writes no row", async () => {
+  const at = DateTime.makeUnsafe("2026-11-20T09:30:00.000Z");
+
+  const { held, entries } = await run((entries) =>
+    Effect.gen(function* () {
+      const service = yield* Service;
+
+      return {
+        held: yield* service.hold(decision("Imported", { at })),
+        entries,
+      };
+    }),
+  );
+
+  expect(held.state).toBe("open");
+  expect(held.createdAt).toEqual(at);
+  expect(entries).toEqual([]);
 });
 
 test("a repeated key holds one item", async () => {
