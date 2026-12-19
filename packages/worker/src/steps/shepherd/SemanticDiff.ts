@@ -8,6 +8,8 @@
  * failure, gives no semantic diff, never an error: the plain diff is still
  * there.
  */
+// oxlint-disable-next-line typescript/triple-slash-reference -- the cli, dashboard and system harness compile this file too, and need its asset declarations
+/// <reference path="./assets.d.ts" />
 import {
   configure,
   languageForPath,

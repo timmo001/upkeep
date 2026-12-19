@@ -1,18 +1,18 @@
 /**
  * The worker's step registry: every step this worker can run, each given
- * what it needs from the runtime around it, once, when the worker starts.
- * Steps join as their parts merge; so far `noop`, which `upkeep selftest`
- * runs, `labels`, whose `Host` is built
- * here from W1's run log, GitHub access and config and W4's checkouts,
- * W3's `agent` and `review`, which take the runtime's `AgentRun`, W6's,
- * W7's and W9's steps, which take the runtime's services as they are, and
- * W5's `deps`, `bump`, `sync` and `stalled-updates`, which share one `Host`
- * built here from the run log, GitHub access, config, `Tracked` and the
- * server's parks. Every worker offers the steps that start agents (`agent`,
- * `review`, `wiki-check`); the server gives them only to a machine with a
- * session runner. Nothing tells the server that `model-check` reads
- * the models this machine's OpenCode serves, so only a worker with
- * `opencode` among its tools offers it. A step's folder is its id but for
+ * what it needs from the runtime around it, once, when the worker starts:
+ * `noop`, which `upkeep selftest` runs; `labels`, whose `Host` is built here
+ * from W1's run log, GitHub access and config and W4's checkouts; W3's
+ * `agent` and `review`, which take the runtime's `AgentRun`; W5's `deps`,
+ * `bump`, `sync` and `stalled-updates`, which share one `Host` built here
+ * from the run log, GitHub access, config, `Tracked` and the server's parks;
+ * and W6's to W9's steps, which take the runtime's services as they are.
+ *
+ * Every worker offers the steps that start agents (`agent`, `review`,
+ * `wiki-check`, `shepherd`); the server gives them only to a machine with a
+ * session runner. Nothing tells the server that `model-check` reads the
+ * models this machine's OpenCode serves, so only a worker with `opencode`
+ * among its tools offers it. A step's folder is its id but for
  * `daily-summary` (`summary/`), `commits-since` (`commits/`),
  * `projects-candidates` (`projects/`), `model-check` (`models/`),
  * `stalled-updates` (`stalled/`), `wiki-filing` (`wiki/`), `machine-stages`
@@ -50,6 +50,7 @@ import * as Notifications from "./notifications/index.ts";
 import * as ProjectsCandidates from "./projects/index.ts";
 import * as Releases from "./releases/index.ts";
 import * as Review from "./review/index.ts";
+import * as Shepherd from "./shepherd/index.ts";
 import * as Skills from "./skills/index.ts";
 import * as StalledUpdates from "./stalled/index.ts";
 import * as DailySummary from "./summary/index.ts";
@@ -180,6 +181,7 @@ const steps = [
   HassScan.step,
   Triage.step,
   KestrelHealth.step,
+  Shepherd.step,
 ] as const;
 
 const withOpenCode = [...steps, ModelCheck.step] as const;
