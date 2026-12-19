@@ -362,8 +362,9 @@ one repository's `release.found`.
 
 An automation's `coordinator` is a coordinator or `by-repo`. A `by-repo`
 automation works across repositories, and each of its runs belongs to the
-coordinator `coordinators.route({ repo })` gives for the run's bound
-repository, or General when it has none. Runs settles it when it queues the
+coordinator `coordinators.route` gives for the run's bound repository (and,
+for an Upkeep event with none, the `machine` and `topic` of its
+`payload.route`), or General when it has none. Runs settles it when it queues the
 run, as `Run.coordinator`, which everything after reads. `CoordinatorId`
 never matches `by-repo`, so no coordinator can take the name.
 

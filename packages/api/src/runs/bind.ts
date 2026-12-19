@@ -13,10 +13,12 @@
  * `bind` fills only the `bindable` fields a step leaves out, never one the
  * definition set, and fails naming the first step and field still unset. A
  * review's target is the firing's pull request, else a `payload.range`
- * (`from..to`, or `{ from, to }`), else its branch.
+ * (`from..to`, or `{ from, to }`), else its branch. `routeSubjectOf` is what
+ * a `by-repo` run is routed by.
  */
 import { Match, Option, Predicate, Result, Schema } from "effect";
-import type { RepoSlug } from "../ids.ts";
+import type { RouteSubject } from "../coordinators/Schema.ts";
+import { MachineId, type RepoSlug } from "../ids.ts";
 import type { Bindings, BoundCall, StepCall } from "../steps.ts";
 import type { Fired } from "./Schema.ts";
 
@@ -62,6 +64,36 @@ export const bindingsOf: BindingsOf = (fired) =>
       }),
     }),
   );
+
+/** What an Upkeep event's payload can add to who owns the runs it fires: the machine or topic to route by when it has no repository. */
+const RoutePayload = Schema.Struct({
+  route: Schema.Struct({
+    machine: Schema.optionalKey(MachineId),
+    topic: Schema.optionalKey(Schema.NonEmptyString),
+  }),
+});
+
+const decodeRoute = Schema.decodeUnknownOption(RoutePayload);
+
+/**
+ * What a `by-repo` definition routes a run by: the firing's repository, and
+ * the `machine` and `topic` of a `payload.route`, which `coordinators.route`
+ * ranks after the repository. Nothing to route by is `undefined`, and the run
+ * belongs to General.
+ */
+export const routeSubjectOf = (
+  bindings: Bindings,
+): RouteSubject | undefined => {
+  const route = Option.getOrUndefined(decodeRoute(bindings.payload))?.route;
+
+  const subject: RouteSubject = {
+    ...(bindings.repo !== undefined && { repo: bindings.repo }),
+    ...(route?.machine !== undefined && { machine: route.machine }),
+    ...(route?.topic !== undefined && { topic: route.topic }),
+  };
+
+  return Object.keys(subject).length === 0 ? undefined : subject;
+};
 
 /** A call that needs only a repository. */
 const withRepo = <C extends { readonly repo?: RepoSlug }>(

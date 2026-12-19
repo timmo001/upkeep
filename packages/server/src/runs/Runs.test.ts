@@ -21,7 +21,16 @@ import {
 import * as Log from "@upkeep/api/log/Service";
 import { Fired, type Finished } from "@upkeep/api/runs/Schema";
 import { Service } from "@upkeep/api/runs/Service";
-import { DateTime, Duration, Effect, Fiber, Option, Ref, Stream } from "effect";
+import {
+  DateTime,
+  Duration,
+  Effect,
+  Fiber,
+  Option,
+  Ref,
+  type Schema,
+  Stream,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { definitionOf, github } from "./fixtures.ts";
 import { Fixture, layer, type Options, start } from "./testing.ts";
@@ -478,6 +487,34 @@ test("a by-repo run belongs to the coordinator Coordinators routes its repositor
 
   expect(result.named.run?.coordinator).toBe(result.routed.coordinator);
   expect(result.none.run?.coordinator).toBe(CoordinatorId.make("general"));
+});
+
+test("a by-repo run with no repository is routed by the topic its event's payload names", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf({ coordinator: "by-repo" }));
+
+      const queue = (route: Schema.Json) =>
+        runs.queue({
+          automation: noop,
+          fired: Fired.cases.Upkeep.make({
+            event: "triage.found",
+            payload: { route },
+          }),
+        });
+
+      return {
+        topic: yield* queue({ topic: "host issues" }),
+        unknown: yield* queue({ topic: "nothing like it" }),
+      };
+    }),
+  );
+
+  expect(result.topic.run?.coordinator).toBe(CoordinatorId.make("machines"));
+  expect(result.unknown.run?.coordinator).toBe(CoordinatorId.make("general"));
 });
 
 test("a try-it run is held, and so is every run when the server is", async () => {

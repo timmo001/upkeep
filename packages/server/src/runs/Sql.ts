@@ -14,7 +14,7 @@ import * as Held from "@upkeep/api/held/Service";
 import { AutomationId, CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
-import { bind, bindingsOf } from "@upkeep/api/runs/bind";
+import { bind, bindingsOf, routeSubjectOf } from "@upkeep/api/runs/bind";
 import {
   Fired,
   GateDecision,
@@ -312,12 +312,14 @@ export const layerSql = Layer.effect(
       const bindings = bindingsOf(input.fired);
       const bound = bind(definition.steps, bindings);
 
+      const subject = routeSubjectOf(bindings);
+
       const coordinator: CoordinatorId =
         definition.coordinator !== "by-repo"
           ? definition.coordinator
-          : bindings.repo === undefined
+          : subject === undefined
             ? CoordinatorId.make("general")
-            : (yield* coordinators.route({ repo: bindings.repo })).coordinator;
+            : (yield* coordinators.route(subject)).coordinator;
 
       if (Result.isFailure(bound)) {
         const { step, field } = bound.failure;

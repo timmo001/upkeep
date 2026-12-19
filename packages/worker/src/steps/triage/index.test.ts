@@ -1,20 +1,25 @@
 /**
- * The `triage` step under `hold` (Try it and the trial): its findings come back
- * as they would, but nothing is marked passed on, so the same issues are found
- * again by the next real run. A real run does mark them. StepState is the
- * worker's real layer over Automations' real `layerSql`, and the triage
- * server is a stand-in `HttpClient`.
+ * The `triage` step over Triage's two live misses, `upkeep-worker.service
+ * failed (exit-code)` (ongoing, 581 events, worth 0.95) and `No space left on
+ * device` on station (new, no score yet), on the real Runs, Coordinators, Held
+ * and step state over `:memory:` and a stand-in Triage server: who is chosen
+ * and when, where each is routed, that each is sent on once and only while no
+ * fix of it is open, and that Try it sends and keeps nothing.
  */
-import { Service as Automations } from "@upkeep/api/automations/Service";
+/* oxlint-disable anti-slop-effect/no-manual-tagged-construction -- the definition is spelt as plain JSON and decoded through the real schema by definitionOf */
+import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
+import { RepoSlug } from "@upkeep/api/ids";
+import { Service as Runs } from "@upkeep/api/runs/Service";
 import { StepCall, type StepContext, type StepInput } from "@upkeep/api/steps";
 import {
-  definitionText,
-  layer as automationsLayer,
-  put,
-} from "@upkeep/server/automations/testing";
+  definitionOf,
+  Fixture,
+  layer as runsLayer,
+} from "@upkeep/server/runs/testing";
 import { expect, test } from "bun:test";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import { TestClock } from "effect/testing";
 import { layerOf } from "../../runtime/Config.ts";
 import {
   automationId,
@@ -27,29 +32,75 @@ import {
 import { layer as runLogLayer } from "../../runtime/RunLog.ts";
 import { layer as stepStateLayer } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
+import { layer as trackedLayer } from "../../runtime/Tracked.ts";
 import { step } from "./index.ts";
 
-const issues = [
+const worker = "39ac5bfd99f48f5d";
+const disk = "bbcb82c3a85bb147";
+
+interface Issue {
+  id: string;
+  fingerprint: string;
+  title: string;
+  kind: string;
+  lastSeen: number;
+  count: number;
+  state: string;
+  worth?: number;
+  label?: string;
+  hosts: ReadonlyArray<string>;
+}
+
+/** The two issues as Triage listed them, with a noise-labelled and a low-scored one beside them. */
+const initial = (): Array<Issue> => [
   {
-    id: "i1",
-    title: "Boom",
-    kind: "Crash",
-    lastSeen: 5,
-    count: 3,
+    id: worker,
+    fingerprint: "unit|upkeep-worker.service|exit-code",
+    title: "upkeep-worker.service failed (exit-code)",
+    kind: "UnitFailure",
+    lastSeen: 1797713369235,
+    count: 581,
+    state: "ongoing",
+    worth: 0.9456,
+    hosts: ["laptop", "nas", "station"],
+  },
+  {
+    id: disk,
+    fingerprint:
+      "log|systemd|<id>: Failed to add watch: No space left on device",
+    title: "systemd: Failed to add watch: No space left on device",
+    kind: "LogError",
+    lastSeen: 1797667842217,
+    count: 84,
     state: "new",
-    label: "worth",
     hosts: ["station"],
   },
   {
-    id: "i2",
-    title: "Fizz",
+    id: "noise",
+    fingerprint: "log|bluetoothd|a",
+    title: "bluetoothd: a",
     kind: "LogError",
-    lastSeen: 4,
-    count: 1,
+    lastSeen: 1797700000000,
+    count: 9,
+    state: "new",
+    worth: 0.97,
+    label: "noise",
+    hosts: ["desktop"],
+  },
+  {
+    id: "unsure",
+    fingerprint: "log|cupsd|b",
+    title: "cupsd: b",
+    kind: "LogError",
+    lastSeen: 1797710000000,
+    count: 2,
     state: "regressed",
-    label: "worth",
+    worth: 0.3,
+    hosts: ["desktop"],
   },
 ];
+
+const issues: Array<Issue> = [];
 
 const server = Layer.succeed(
   HttpClient.HttpClient,
@@ -66,66 +117,262 @@ const server = Layer.succeed(
   ),
 );
 
+const automation = "triage-watch";
+
 const layer = Layer.mergeAll(
-  stepStateLayer.pipe(
-    Layer.provideMerge(runLogLayer),
-    Layer.provideMerge(automationsLayer),
-  ),
+  stepStateLayer,
+  trackedLayer,
   layerOf({
     settings: { triage: { url: "http://triage.test", token: "secret" } },
   }),
   server,
-);
+).pipe(Layer.provideMerge(runLogLayer), Layer.provideMerge(runsLayer()));
 
 const input: StepInput<"triage"> = StepCall.cases.triage.make({});
 
-const context = (hold: boolean): StepContext => ({
+const context = (
+  hold: boolean,
+  over: Partial<StepContext> = {},
+): StepContext => ({
   run: runId("run_1"),
-  automation: automationId("triage-watch"),
-  coordinator: coordinatorId("upkeep"),
+  automation: automationId(automation),
+  coordinator: coordinatorId("general"),
   machine: machineId("worker-a"),
   bindings: {},
   hold,
+  ...over,
 });
 
 const current = makeCurrent(
-  claimedRun({ id: "run_1", automation: "triage-watch", leaseUntil: 0 }),
+  claimedRun({ id: "run_1", automation, leaseUntil: 0 }),
   "triage",
 );
 
-/** Check, then act on what it found, as the executor does. */
-const look = (hold: boolean) =>
-  Effect.gen(function* () {
-    const found = yield* step.check(input, context(hold));
+/** Triage's issues, the machines Machines holds, and the one definition that fires on `triage.found` by repo. No repository is followed, as on the live server: the remits name them. */
+const setup = Effect.gen(function* () {
+  issues.splice(0, issues.length, ...initial());
 
-    yield* step.act(found, input, context(hold));
+  const fixture = yield* Fixture;
+  const coordinators = yield* Coordinators;
 
-    return found.map((finding) => finding.key);
-  });
+  yield* fixture.put(
+    definitionOf({
+      id: automation,
+      coordinator: "by-repo",
+      triggers: [{ _tag: "Upkeep", event: "triage.found" }],
+      steps: [
+        { _tag: "triage" },
+        {
+          _tag: "agent",
+          role: "investigator",
+          prompt: "Fix it",
+          output: "change",
+        },
+      ],
+    }),
+  );
 
-const session = (steps: ReadonlyArray<boolean>) =>
-  Effect.gen(function* () {
-    yield* put("triage-watch", definitionText({ id: "triage-watch" }));
-    yield* Effect.flatMap(Automations, (automations) => automations.reload());
+  const machines = (yield* coordinators.list()).find(
+    (each) => each.id === "machines",
+  );
 
-    const seen: Array<ReadonlyArray<string>> = [];
-
-    for (const hold of steps) seen.push(yield* look(hold));
-
-    return seen;
-  }).pipe(Effect.provideService(CurrentRun, current), Effect.provide(layer));
-
-test("a held run finds the same issues again, as nothing was passed on", async () => {
-  const seen = await Effect.runPromise(session([true, true]));
-
-  expect(seen[0]).toHaveLength(2);
-  expect(seen[1]).toEqual(seen[0]);
+  if (machines !== undefined)
+    yield* coordinators.update({
+      coordinator: machines.id,
+      remit: { ...machines.remit, machines: [machineId("station")] },
+    });
 });
 
-test("a real run marks them passed on, so the next one finds none", async () => {
-  const seen = await Effect.runPromise(session([true, false, false]));
+/** A check, then an act on what it found, as the executor does. */
+const look = (hold: boolean, over: Partial<StepContext> = {}) =>
+  Effect.gen(function* () {
+    const found = yield* step.check(input, context(hold, over));
+    const outcome = yield* step.act(found, input, context(hold, over));
 
-  expect(seen[0]).toHaveLength(2);
-  expect(seen[1]).toEqual(seen[0]);
-  expect(seen[2]).toEqual([]);
+    return { found, outcome };
+  });
+
+const repoOf = Schema.decodeUnknownSync(RepoSlug);
+
+const session = <A, E>(
+  body: Effect.Effect<A, E, Layer.Success<typeof layer> | CurrentRun>,
+) =>
+  Effect.runPromise(
+    setup.pipe(
+      Effect.andThen(body),
+      Effect.provideService(CurrentRun, current),
+      Effect.provide(layer),
+      Effect.orDie,
+    ),
+  );
+
+const idsOf = (found: ReadonlyArray<{ readonly key: string }>) =>
+  found.map((each) => each.key.split(":")[1]);
+
+test("the first sweep takes the worker unit by its score, to the repository its unit is named after, and leaves the unscored, the noise and the unsure", async () => {
+  const { found } = await session(look(true));
+
+  expect(idsOf(found)).toEqual([worker]);
+  expect(found[0]?.repo).toBe(repoOf("timmo001/upkeep"));
+  expect(found[0]?.data).toMatchObject({
+    id: worker,
+    state: "ongoing",
+    coordinator: "upkeep",
+  });
+});
+
+test("the disk issue waits for Triage's score, then goes to Machines by its host, or by the host-issues topic when no remit holds the host", async () => {
+  const scored = await session(
+    Effect.gen(function* () {
+      const before = yield* step.check(input, context(true));
+
+      const target = issues.find((each) => each.id === disk);
+
+      if (target !== undefined) target.worth = 0.91;
+
+      const after = yield* step.check(input, context(true));
+
+      const coordinators = yield* Coordinators;
+
+      const machines = (yield* coordinators.list()).find(
+        (each) => each.id === "machines",
+      );
+
+      if (machines !== undefined)
+        yield* coordinators.update({
+          coordinator: machines.id,
+          remit: { ...machines.remit, machines: [] },
+        });
+
+      const topic = yield* step.check(input, context(true));
+
+      return { before, after, topic };
+    }),
+  );
+
+  expect(idsOf(scored.before)).not.toContain(disk);
+  expect(idsOf(scored.after)).toContain(disk);
+
+  const placed = (found: typeof scored.after) =>
+    found.find((each) => each.key.startsWith(`triage:${disk}`));
+
+  expect(placed(scored.after)?.repo).toBeUndefined();
+  expect(placed(scored.after)?.data).toMatchObject({ coordinator: "machines" });
+  expect(placed(scored.topic)?.data).toMatchObject({ coordinator: "machines" });
+});
+
+test("each chosen issue becomes a run of its own coordinator, once: the repository's for the worker unit, Machines for the disk, and nothing again on the next poll", async () => {
+  const result = await session(
+    Effect.gen(function* () {
+      const target = issues.find((each) => each.id === disk);
+
+      if (target !== undefined) target.worth = 0.91;
+
+      const first = yield* look(false);
+      const runs = yield* Runs;
+      const queued = yield* runs.list({ automation: automationId(automation) });
+      const second = yield* look(false);
+
+      return { first, queued, second: second.found };
+    }),
+  );
+
+  expect(idsOf(result.first.found)).toHaveLength(2);
+  expect(idsOf(result.first.found)).toContain(disk);
+  expect(idsOf(result.first.found)).toContain(worker);
+  expect(result.first.outcome.agent).toBe(false);
+  expect(result.first.outcome.findings).toEqual([]);
+
+  const owners = new Map(
+    result.queued.map((run) => [
+      Schema.decodeUnknownSync(
+        Schema.Struct({
+          issue: Schema.Struct({ id: Schema.String }),
+        }),
+      )(run.bindings.payload).issue.id,
+      run.coordinator,
+    ]),
+  );
+
+  expect(owners.get(worker)).toBe(coordinatorId("upkeep"));
+  expect(owners.get(disk)).toBe(coordinatorId("machines"));
+  expect(result.second).toEqual([]);
+});
+
+test("a regressed issue isn't sent again while a run for its fix is open, and is once that run is gone", async () => {
+  const result = await session(
+    Effect.gen(function* () {
+      const runs = yield* Runs;
+      const first = yield* look(false);
+
+      const fix = (yield* runs.list({
+        automation: automationId(automation),
+      })).find((run) => run.bindings.repo === "timmo001/upkeep");
+
+      if (fix === undefined) return yield* Effect.die("no run for the worker");
+
+      // The run of the issue's own event records itself as its fix
+      yield* look(false, { run: fix.id, bindings: fix.bindings });
+
+      const target = issues.find((each) => each.id === worker);
+
+      if (target !== undefined) {
+        target.state = "regressed";
+        target.lastSeen += 1000;
+      }
+
+      const open = yield* step.check(input, context(false));
+
+      yield* runs.cancel({ run: fix.id });
+
+      const closed = yield* step.check(input, context(false));
+
+      return { first: first.found, open, closed };
+    }),
+  );
+
+  expect(idsOf(result.first)).toContain(worker);
+  expect(idsOf(result.open)).not.toContain(worker);
+  expect(idsOf(result.closed)).toContain(worker);
+});
+
+test("ongoing issues wait for the next day's sweep, while a new one is picked up at once", async () => {
+  const result = await session(
+    Effect.gen(function* () {
+      yield* step.check(input, context(false));
+
+      const quiet = yield* step.check(input, context(false));
+
+      yield* TestClock.adjust("25 hours");
+
+      const swept = yield* step.check(input, context(true));
+
+      return { quiet, swept };
+    }),
+  );
+
+  expect(idsOf(result.quiet)).toEqual([]);
+  expect(idsOf(result.swept)).toEqual([worker]);
+});
+
+test("a Try it run says where each would go and sends and keeps nothing", async () => {
+  const result = await session(
+    Effect.gen(function* () {
+      const runs = yield* Runs;
+      const held = yield* look(true);
+      const again = yield* look(true);
+
+      return {
+        held,
+        again,
+        queued: yield* runs.list({ automation: automationId(automation) }),
+      };
+    }),
+  );
+
+  expect(idsOf(result.held.found)).toEqual([worker]);
+  expect(idsOf(result.again.found)).toEqual([worker]);
+  expect(result.held.outcome.summary).toContain("Would send");
+  expect(result.held.outcome.summary).toContain("upkeep");
+  expect(result.queued).toEqual([]);
 });

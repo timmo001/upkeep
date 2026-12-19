@@ -10,7 +10,7 @@ Every definition below conforms strictly to `Definition` (`packages/api/src/auto
 
 - **Front matter fields:** `id`, `title`, `description`, `coordinator`, `enabled`, `triggers`, `when`, `coalesce`, `steps`, optional `machine`, optional `source`.
 - **File path:** `automations/<id>.md`, with `id` matching `^[a-z0-9][a-z0-9-]*$`.
-- **Coordinator:** one of the seven seeded coordinators (`general`, `upkeep`, `home-assistant`, `groundwork`, `kestrel`, `machines`, `system-bridge`), or `by-repo`. A `by-repo` automation works across repositories, and each run belongs to the coordinator `coordinators.route({ repo })` gives for its bound repository (General with none), settled by Runs as `Run.coordinator`; it needs a trigger that names a repository. Sweeps over every repository keep an owning coordinator, and their steps route each per-repository log line or held item with `coordinators.route({ repo })`.
+- **Coordinator:** one of the seven seeded coordinators (`general`, `upkeep`, `home-assistant`, `groundwork`, `kestrel`, `machines`, `system-bridge`), or `by-repo`. A `by-repo` automation works across repositories, and each run belongs to the coordinator `coordinators.route` gives for its bound repository, and for an Upkeep event with none, for the `machine` and `topic` of its `payload.route` (General with none of them), settled by Runs as `Run.coordinator`; it needs a trigger that names a repository, or an Upkeep event. Sweeps over every repository keep an owning coordinator, and their steps route each per-repository log line or held item with `coordinators.route({ repo })`.
 - **Triggers:** single-key maps (`schedule`, `github`, `upkeep`, `by-hand`). Crons are five-field expressions in the server's time zone (`ServerConfig.zone`). A `github` trigger can filter by `actions`, `repos`, `conclusions`, `actors`, `ignoreActors`, `workflow` (one workflow's name) and `defaultBranch: true` (only pushes, workflow runs and check suites on the default branch), and `onlyIf: open-failure`. An `upkeep` trigger can name `repos`, so it fires only for events about them.
 - **Steps:** single-key maps from `StepCall`. The first step is never `agent` (`agentOnlySteps`). `agent.prompt` values of the form `section:<name>` resolve to the file's `## Prompt: <name>` body section.
 - **Bindings:** a step that omits a `bindable` field (`labels.repo`, `ci.repo/sha`, `bump.repo/package/version`, `sync.repo`, `review.repo/target`) requires at least one binding trigger (`github`, `upkeep` or `by-hand`). Steps whose `repo` is optional (`deps`, `stalled-updates`, `drift`, `releases`, `commits-since`) take the firing's repository when it has one and otherwise sweep every tracked repository, so a schedule can run them.
@@ -72,7 +72,7 @@ From `spec/decisions.md` (Automations): the four suggested automations that land
 | Id                     | Coordinator | Enabled | Source      | When        | Coalesce | Triggers                                                          | Steps                                                                      |
 | ---------------------- | ----------- | ------- | ----------- | ----------- | -------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | `post-merge-bug-sweep` | `by-repo`   | `false` | `suggested` | `work-time` | `repo`   | `github` (`push` to the default branch, ignoring bots), `by-hand` | `commits-since`, `agent` (`investigator`, `change`)                        |
-| `triage-to-fix`        | `machines`  | `false` | `suggested` | `work-time` | `none`   | `schedule` (`0 9 * * 1-5`), `by-hand`                             | `triage`, `agent` (`investigator`, `change`)                               |
+| `triage-to-fix`        | `by-repo`   | `false` | `suggested` | `work-time` | `none`   | `schedule` (`0 * * * *`), `upkeep` (`triage.found`), `by-hand`    | `triage`, `agent` (`investigator`, `change`)                               |
 | `kestrel-health`       | `kestrel`   | `false` | `suggested` | `any-time`  | `none`   | `schedule` (`0 */2 * * *`), `by-hand`                             | `kestrel-health`, `agent` (`investigator`, `report`)                       |
 | `docs-drift`           | `general`   | `false` | `suggested` | `work-time` | `repo`   | `schedule` (`0 9 * * 1`), `by-hand`                               | `commits-since` (CLI, schema and API paths), `agent` (`builder`, `change`) |
 
@@ -1219,15 +1219,17 @@ Trace full call paths and verify a concrete trigger scenario. Ignore style issue
 ---
 id: triage-to-fix
 title: Triage to fix proposal
-description: Investigate new or regressed triage issues labelled worth fixing and hold a minimal fix proposal
-coordinator: machines
+description: Investigate Triage issues worth fixing, new, regressed or ongoing with many events, under the coordinator that owns each, and hold a minimal fix proposal
+coordinator: by-repo
 enabled: false
 source: suggested
 when: work-time
 coalesce: none
 triggers:
   - schedule:
-      cron: "0 9 * * 1-5"
+      cron: "0 * * * *"
+  - upkeep:
+      event: triage.found
   - by-hand: {}
 steps:
   - triage: {}
@@ -1238,13 +1240,17 @@ steps:
       timeBox: 30
 ---
 
-`triage` finds new or regressed triage issues labelled `worth` that haven't been passed on before (at most 5 a run), so the agent starts only when there's one to look at.
+Two kinds of run share the definition, told apart by what fired them. The hourly one (and by hand, and Try it) is only a script check: `triage` reads Triage's new, regressed and ongoing issues and picks those worth a fix, that is, not labelled `noise`, and either labelled `worth` by hand or scored by Triage's own decision at 0.8 or more (the bar its own suggestions use; an issue Triage hasn't scored yet waits for its score). New and regressed issues are picked as they come; ongoing ones only on a daily sweep, and only with 50 or more events. An issue already passed on is left out unless it regressed after, and so is one whose fix is being worked (a run of this automation is open) or held (an open item about that run), so each issue has one open fix. At most 5 are picked a run.
+
+Each pick is placed and routed through `coordinators.route`: the followed repository (or one a coordinator's remit names) its unit or program is named after, else the first host it happened on, else the `host issues` topic, which Machines holds. It is sent on as one `triage.found` event, which fires the definition again as a run of that coordinator (`by-repo`, routed by the event's repository, and by the `machine` and `topic` of its `payload.route` when there is none). That run's `triage` check reads the issue from the event and the agent starts only for it. Under Try it, nothing is sent or remembered: the run log and summary say where each would go.
 
 ## Prompt: triage-fix
 
-Investigate each new or regressed triage issue labelled `worth` in the findings. Match each issue to its owning repository, read the event logs and notes, and confirm the root cause in source code.
+Investigate the Triage issue in the findings: its title, state, hosts and event count are in the finding, and its page is the `url`. Read its events and notes, match it to the repository and code that own it (or, for a problem on a host, to the service or configuration behind it), and confirm the root cause.
 
-Implement a minimal, verified fix for issues whose root cause is clear and run the repository's checks. Do not push and do not resolve the triage issue yet. If an issue cannot be fixed safely without a decision or belongs to an upstream package, stop with `result: "needs-you"` and a clear explanation and recommendation.
+Add a note to the Triage issue saying what you found and that a fix is in progress, with the Triage tools or `triage note <id> "<note>"`.
+
+Implement a minimal, verified fix for a root cause that is clear, and run the repository's checks. Do not push. Do not resolve the Triage issue yourself: once the fix is in place, follow the `triage-resolve` skill, which confirms each host and asks before resolving, with a note saying what fixed it and where. If the issue cannot be fixed safely without a decision, belongs to an upstream package, or needs hands (a full disk, a missing token), stop with `result: "needs-you"` and a clear explanation and recommendation.
 ```
 
 ### S3. `automations/kestrel-health.md`

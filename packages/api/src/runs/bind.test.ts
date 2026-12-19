@@ -12,7 +12,7 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Result, Schema } from "effect";
 import { Bindings, bindable, isBound, StepCall } from "../steps.ts";
-import { bind, bindingsOf } from "./bind.ts";
+import { bind, bindingsOf, routeSubjectOf } from "./bind.ts";
 import { Fired } from "./Schema.ts";
 
 const decodeStep = Schema.decodeUnknownSync(StepCall);
@@ -186,6 +186,25 @@ test("a firing binds the fields it carries and a by-hand firing gives its reposi
   ).toEqual(decodeBindings({ repo: "timmo001/upkeep", pr: 9, branch: "fix" }));
 
   expect(bindingsOf(decodeFired({ _tag: "TryIt" }))).toEqual({});
+});
+
+test("a run is routed by its repository and the machine and topic of a payload's route, and by nothing otherwise", () => {
+  const routed = (bindings: typeof Bindings.Encoded) =>
+    routeSubjectOf(decodeBindings(bindings));
+
+  expect(routed({})).toBeUndefined();
+  expect(routed({ payload: { n: 1 } })).toBeUndefined();
+  expect(routed({ payload: { route: {} } })).toBeUndefined();
+  expect(routed({ repo: "timmo001/upkeep" })).toMatchObject({
+    repo: "timmo001/upkeep",
+  });
+  expect(
+    routed({
+      repo: "timmo001/upkeep",
+      payload: { route: { machine: "station", topic: "host issues" } },
+    }),
+  ).toMatchObject({ machine: "station", topic: "host issues" });
+  expect(routed({ payload: { route: { machine: "" } } })).toBeUndefined();
 });
 
 test("an unneeded firing field changes nothing about a step the definition filled", () => {
