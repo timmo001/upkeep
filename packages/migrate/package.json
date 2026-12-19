@@ -9,7 +9,7 @@
   },
   "scripts": {
     "test": "bun test --pass-with-no-tests",
-    "test:tear": "tear test --runs 50",
+    "test:tear": "tear test --runs 300",
     "lint": "oxlint .",
     "typecheck": "tsc"
   },
