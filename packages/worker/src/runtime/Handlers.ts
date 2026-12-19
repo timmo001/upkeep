@@ -126,7 +126,7 @@ export const layer = WorkerRpcs.toLayer(
 
     const drain = (reason: StopReason) =>
       Effect.gen(function* () {
-        yield* lanes.drain;
+        yield* lanes.drain.pipe(Effect.timeoutOption("1 minute"));
         yield* executor.idle.pipe(Effect.timeoutOption(drainFor));
         yield* executor.cancelAll;
         yield* executor.idle.pipe(Effect.timeoutOption("1 minute"));

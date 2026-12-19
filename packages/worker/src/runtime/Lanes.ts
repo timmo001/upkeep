@@ -5,7 +5,8 @@
  * One fiber makes every claim, so one is in flight at a time, and a trigger
  * that arrives during one (a nudge, a run ending, a new link) claims once
  * more after it. Nothing is stopped when the lanes shrink below the runs
- * running; nothing new is claimed until they've caught up.
+ * running; nothing new is claimed until they've caught up. A drain waits for
+ * the claim in flight, which starts nothing once the drain has begun.
  */
 import {
   Context,
@@ -14,6 +15,7 @@ import {
   Layer,
   Queue,
   Ref,
+  Semaphore,
   Stream,
   SubscriptionRef,
 } from "effect";
@@ -32,7 +34,7 @@ export class Lanes extends Context.Service<
     /** Takes the lane change the dashboard made, then claims. Returns once the refresh is done. */
     readonly nudge: Effect.Effect<void>;
     readonly freeLanes: Effect.Effect<number>;
-    /** Stops claiming for good, for a self-update. */
+    /** Stops claiming for good, for a self-update, and returns once any claim in flight has ended, starting nothing. */
     readonly drain: Effect.Effect<void>;
     readonly draining: Effect.Effect<boolean>;
   }
@@ -47,6 +49,7 @@ export const layer = Layer.effect(
     const { machine } = yield* Identity;
     const wake = yield* Queue.sliding<void>(1);
     const draining = yield* Ref.make(false);
+    const claiming = yield* Semaphore.make(1);
 
     const trigger = Effect.asVoid(Queue.offer(wake, undefined));
 
@@ -79,6 +82,19 @@ export const layer = Layer.effect(
           ),
         ),
       );
+
+      // A drain that began while the claim was in flight is waiting on this
+      // one: the runs it leased aren't started. They stay leased to this
+      // machine, which claims them again when it's back, or the sweep
+      // requeues them if it isn't.
+      if (yield* Ref.get(draining)) {
+        if (runs.length > 0)
+          yield* Effect.logInfo(
+            `Draining, so ${runs.map((run) => run.id).join(", ")} wasn't started`,
+          );
+
+        return;
+      }
 
       const taken = runs.slice(0, free);
 
@@ -116,7 +132,7 @@ export const layer = Layer.effect(
 
     yield* Queue.take(wake).pipe(
       Effect.raceFirst(Effect.sleep(poll)),
-      Effect.andThen(claim),
+      Effect.andThen(claiming.withPermits(1)(claim)),
       Effect.forever,
       Effect.forkScoped,
     );
@@ -136,7 +152,9 @@ export const layer = Layer.effect(
       trigger,
       nudge,
       freeLanes,
-      drain: Ref.set(draining, true),
+      drain: Ref.set(draining, true).pipe(
+        Effect.andThen(claiming.withPermits(1)(Effect.void)),
+      ),
       draining: Ref.get(draining),
     });
   }),

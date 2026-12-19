@@ -23,6 +23,7 @@ import { ChildProcess } from "effect/process";
 import { hostname } from "node:os";
 import { layer as apiLayer } from "./client.ts";
 import { load, loadFile } from "./connection.ts";
+import { exitCodeFor } from "./drain.ts";
 import { parseJson } from "./ops/codec.ts";
 import { follow, run } from "./ops/run.ts";
 import { type Operation, operations, services } from "./ops/table.ts";
@@ -37,12 +38,6 @@ const exitWith = (code: number) =>
   Effect.sync(() => {
     process.exitCode = code;
   });
-
-/**
- * What a worker drained by a SIGHUP exits with, which `upkeep-worker.service`
- * counts as clean and always restarts on, so it comes back on the new binary.
- */
-const drainedExitCode = 75;
 
 /** A failure as the JSON the caller reads on stderr, then a non-zero exit. */
 const refuse = (failure: unknown) =>
@@ -137,7 +132,7 @@ const workerCommand = Command.make(
         ...(config === undefined ? {} : { config }),
       });
 
-      if (stopped === "hangup") yield* exitWith(drainedExitCode);
+      yield* exitWith(exitCodeFor[stopped]);
     }).pipe(Effect.catchTag("NotPaired", refuse)),
 ).pipe(
   Command.withDescription(

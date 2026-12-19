@@ -10,7 +10,8 @@
  * (a permanent one). Seeded, overlapping actions: queue a run (some placed on
  * another machine), nudge, change the lanes, a server that leases one run too
  * many, cancel a running run, drop the link mid-run, hang the worker up (a
- * SIGHUP, which drains it), an unreachable server,
+ * SIGHUP, which drains it), a SIGHUP while a claim has leased runs and not
+ * yet answered, an unreachable server,
  * and the clock moving past the lease and the retry delays. The test clock is
  * set before anything that forks a timer, and the link's jitter reads a
  * `Random` seeded by the trial.
@@ -24,7 +25,7 @@
  * cancelled while its steps were running finishes `cancelled` (or ends
  * silently on a lost lease), and nothing else does, so the drain a hangup
  * starts never cuts a run in hand off; and that a hung-up worker claims
- * nothing more.
+ * nothing more, and never starts a run a claim in flight leased at the SIGHUP.
  */
 import {
   assert,
@@ -41,6 +42,7 @@ import { defineStep, StepFailed, type StepCall } from "@upkeep/api/steps";
 import type { Finding, StepOutcome } from "@upkeep/api/steps";
 import {
   Context,
+  Deferred,
   Effect,
   Exit,
   FileSystem,
@@ -98,6 +100,8 @@ interface App {
   readonly cancels: Array<Cancel>;
   /** How many claims the server had seen when the worker was hung up, once it has been. */
   hungUpAt: number | null;
+  /** The runs a claim had leased, and not yet answered, when the worker was hung up. */
+  readonly handedBack: Array<string>;
   server: { readonly epoch: number; readonly client: WorkerClient } | null;
 }
 
@@ -109,6 +113,7 @@ type Act =
   | { op: "cancel"; run: string }
   | { op: "drop" }
   | { op: "hangup" }
+  | { op: "hangupInClaim" }
   | { op: "tick"; ms: number }
   | { op: "reach"; on: boolean };
 
@@ -138,6 +143,7 @@ interface Snap {
   }>;
   readonly cancels: ReadonlyArray<Cancel>;
   readonly hungUpAt: number | null;
+  readonly handedBack: ReadonlyArray<string>;
   readonly peakLanes: number;
 }
 
@@ -371,6 +377,7 @@ const makeApp = async (seed: string): Promise<App> => {
     dead: new Set(),
     cancels: [],
     hungUpAt: null,
+    handedBack: [],
     server: null,
   };
 
@@ -439,36 +446,46 @@ const settle = async (app: App) => {
   }
 };
 
+const enqueue = (
+  app: App,
+  plan: ReadonlyArray<Kind>,
+  elsewhere: boolean,
+): string => {
+  const id = `run_${app.sim.runs.length + 1}`;
+
+  const steps: ReadonlyArray<StepCall> = plan.map((kind) => ({
+    _tag: stepOf[kind],
+  }));
+
+  const template = claimedRun({
+    id,
+    steps,
+    machine: elsewhere ? "worker-b" : undefined,
+    leaseUntil: 0,
+  });
+
+  app.sim.runs.push({
+    id,
+    template,
+    steps: steps.length,
+    elsewhere,
+    state: "queued",
+    attempt: 0,
+    until: 0,
+    refused: false,
+    finishKey: undefined,
+    result: undefined,
+  });
+
+  return id;
+};
+
 const runsHost = host<App, Act, string, Snap>({
   open: (ctx) => makeApp(ctx.seed.toString()),
   act: async (app, a) => {
     switch (a.op) {
       case "queue": {
-        const id = `run_${app.sim.runs.length + 1}`;
-
-        const steps: ReadonlyArray<StepCall> = a.plan.map((kind) => ({
-          _tag: stepOf[kind],
-        }));
-
-        const template = claimedRun({
-          id,
-          steps,
-          machine: a.elsewhere ? "worker-b" : undefined,
-          leaseUntil: 0,
-        });
-
-        app.sim.runs.push({
-          id,
-          template,
-          steps: steps.length,
-          elsewhere: a.elsewhere,
-          state: "queued",
-          attempt: 0,
-          until: 0,
-          refused: false,
-          finishKey: undefined,
-          result: undefined,
-        });
+        const id = enqueue(app, a.plan, a.elsewhere);
 
         await settle(app);
 
@@ -556,6 +573,39 @@ const runsHost = host<App, Act, string, Snap>({
         return "hung up";
       }
 
+      case "hangupInClaim": {
+        // A SIGHUP while a claim has leased runs and not yet answered: the
+        // drain waits for it, and the runs it leased are never started
+        if (app.hungUpAt !== null || app.server === null) return "skipped";
+
+        await settle(app);
+
+        enqueue(app, ["ok"], false);
+        app.sim.lastClaim = [];
+
+        const hold = Deferred.makeUnsafe<void>();
+
+        app.sim.hold = hold;
+
+        await run(app, app.server.client["worker.nudge"]());
+        await settle(app);
+
+        app.handedBack.push(...app.sim.lastClaim);
+        app.hungUpAt = app.sim.claims.length;
+
+        await run(
+          app,
+          Effect.flatMap(Worker, (worker) => worker.hangup),
+        );
+        await settle(app);
+
+        app.sim.hold = undefined;
+        Deferred.doneUnsafe(hold, Exit.void);
+        await settle(app);
+
+        return "hung up in a claim";
+      }
+
       case "tick": {
         // Time moves a second at a time with the frames in flight delivered
         // between, as in life; one jump would time out a ping before its pong
@@ -610,6 +660,7 @@ const runsHost = host<App, Act, string, Snap>({
       executed: app.executed.map((step) => ({ ...step })),
       cancels: app.cancels.map((cancel) => ({ ...cancel })),
       hungUpAt: app.hungUpAt,
+      handedBack: [...app.handedBack],
       peakLanes: app.sim.peakLanes,
     };
   },
@@ -664,6 +715,7 @@ export default test<Act, undefined, { runtime: typeof runsHost }>({
       choice<Act>({ op: "sloppy", on: false }),
       choice<Act>({ op: "drop" }, 2),
       choice<Act>({ op: "hangup" }, 1),
+      choice<Act>({ op: "hangupInClaim" }, 2),
       ...ticks.map((ms) => choice<Act>({ op: "tick", ms }, 3)),
       choice<Act>({ op: "tick", ms: 61_000 }),
       choice<Act>({ op: "reach", on: false }),
@@ -704,6 +756,16 @@ export default test<Act, undefined, { runtime: typeof runsHost }>({
         "a-hung-up-worker-claims-nothing-more",
         `${snap.claims.length} claims, ${snap.hungUpAt} when it was hung up`,
       );
+
+    for (const id of snap.handedBack) {
+      assert(
+        !snap.executed.some((step) => step.run === id) &&
+          !snap.touched.includes(id) &&
+          (snap.running === null || !snap.running.includes(id)),
+        "a-run-leased-while-draining-is-never-started",
+        `${id} was leased by a claim in flight at the SIGHUP, and started`,
+      );
+    }
 
     for (const found of snap.runs.filter((candidate) => candidate.refused)) {
       assert(

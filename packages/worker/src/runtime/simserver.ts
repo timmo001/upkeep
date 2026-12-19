@@ -12,7 +12,8 @@
  *
  * It's also made to misbehave where the worker has to cope: with `sloppy` on
  * a claim leases one run beyond the free lanes, and a run placed on another
- * machine is leased here like any other.
+ * machine is leased here like any other, and `hold` makes a claim wait, with
+ * its runs already leased, until the model lets it answer.
  */
 import type { MachineId } from "@upkeep/api/ids";
 import type { Placement, Capabilities } from "@upkeep/api/machines/Schema";
@@ -26,7 +27,7 @@ import { protocol } from "@upkeep/api/protocol";
 import { Rpcs as RunRpcs } from "@upkeep/api/runs/Rpc";
 import type { Run } from "@upkeep/api/runs/Schema";
 import { LeaseLost, RunNotFound } from "@upkeep/api/runs/Schema";
-import { Clock, Effect } from "effect";
+import { Clock, Deferred, Effect } from "effect";
 import { at, machineId } from "./fixtures.ts";
 
 export const leaseMs = 30_000;
@@ -110,6 +111,10 @@ export interface Sim {
   readonly lostOn: Set<string>;
   /** Every call the worker made about a run, by run id. */
   readonly touched: Map<string, number>;
+  /** While set, a claim that has leased its runs waits on it before answering. */
+  hold: Deferred.Deferred<void> | undefined;
+  /** The runs the latest claim leased. */
+  lastClaim: ReadonlyArray<string>;
 }
 
 export const newSim = (placement: Placement): Sim => ({
@@ -125,6 +130,8 @@ export const newSim = (placement: Placement): Sim => ({
   finishes: [],
   lostOn: new Set(),
   touched: new Map(),
+  hold: undefined,
+  lastClaim: [],
 });
 
 const leased = (
@@ -188,7 +195,16 @@ export const handlers = (
           found.refused = found.elsewhere || index >= lanes;
         });
 
-        return take.map((found) => leased(found, machine, now, "leased"));
+        sim.lastClaim = take.map((found) => found.id);
+
+        const answer = take.map((found) =>
+          leased(found, machine, now, "leased"),
+        );
+
+        if (sim.hold !== undefined && take.length > 0)
+          yield* Deferred.await(sim.hold);
+
+        return answer;
       }),
 
     "runs.heartbeat": ({ run, machine }) =>
