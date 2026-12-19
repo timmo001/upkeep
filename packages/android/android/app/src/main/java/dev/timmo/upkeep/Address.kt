@@ -14,7 +14,10 @@ object Address {
   private const val URL = "url"
   private const val TOKEN = "token"
   private const val TOKEN_NAME = "tokenName"
-  private const val PUSH = "push"
+  private const val PUSH_WANTED = "pushWanted"
+
+  // The previous app kept its push options as a JSON string under this key
+  private const val LEGACY_PUSH = "push"
   private const val SUBSCRIPTION = "subscription"
 
   /** The address the app opens, or null before one is given. */
@@ -33,9 +36,10 @@ object Address {
   fun clearToken(context: Context) = prefs(context).edit().remove(TOKEN).remove(TOKEN_NAME).apply()
 
   /** Whether the person wants pushes, so the subscription is sent again when the app opens. */
-  fun pushWanted(context: Context): Boolean = prefs(context).getBoolean(PUSH, false)
+  fun pushWanted(context: Context): Boolean = prefs(context).getBoolean(PUSH_WANTED, false)
 
-  fun setPushWanted(context: Context, wanted: Boolean) = prefs(context).edit().putBoolean(PUSH, wanted).apply()
+  fun setPushWanted(context: Context, wanted: Boolean) =
+    prefs(context).edit().remove(LEGACY_PUSH).putBoolean(PUSH_WANTED, wanted).apply()
 
   /** The server's id for this phone's push subscription, or null while it has none. */
   fun subscription(context: Context): String? = prefs(context).getString(SUBSCRIPTION, null)

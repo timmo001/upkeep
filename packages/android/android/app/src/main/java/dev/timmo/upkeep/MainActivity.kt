@@ -131,10 +131,10 @@ class MainActivity : ShellActivity() {
 
       // A token, and the pushes it signed, belong to the server they came from
       if (token != null) {
-        UpkeepPush.forget(this)
+        UpkeepPush.forget(this, url)
         Address.setToken(this, token, params.optString("tokenName").ifEmpty { null })
       } else if (Address.get(this)?.let(Address::originOf) != Address.originOf(url)) {
-        UpkeepPush.forget(this)
+        UpkeepPush.forget(this, url)
         Address.clearToken(this)
       }
 

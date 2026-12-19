@@ -68,9 +68,17 @@ object UpkeepPush {
   /** `subscribed` once the server has this phone's endpoint, as the view's `pushState`. */
   fun state(context: Context): String = if (Address.subscription(context) != null) "subscribed" else "default"
 
-  /** Drops what the phone keeps for the address, and its registration, leaving the server's list alone. */
-  fun forget(context: Context) {
-    Address.get(context)?.let { UnifiedPush.unregister(context, it) }
+  /**
+   * Drops what the phone keeps for the address, leaving the server's list
+   * alone. The distributor's registration goes too, unless `next` is the same
+   * address: registering it again refreshes it, and a late `onUnregistered`
+   * for it would drop the new subscription.
+   */
+  fun forget(context: Context, next: String? = null) {
+    val saved = Address.get(context)
+
+    if (saved != null && saved != next) UnifiedPush.unregister(context, saved)
+
     Address.setPushWanted(context, false)
     Address.setSubscription(context, null)
   }

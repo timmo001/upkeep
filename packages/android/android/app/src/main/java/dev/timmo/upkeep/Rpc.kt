@@ -29,7 +29,10 @@ object Rpc {
       connection.doOutput = true
       connection.setRequestProperty("content-type", "application/ndjson")
       token?.let { connection.setRequestProperty("authorization", "Bearer $it") }
-      CookieManager.getInstance().getCookie(address)?.let { connection.setRequestProperty("cookie", it) }
+      runCatching { CookieManager.getInstance().getCookie(address) }
+        .getOrNull()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { connection.setRequestProperty("cookie", it) }
 
       val request =
         JSONObject()
