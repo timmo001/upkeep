@@ -59,6 +59,25 @@ export const HeldFix = Schema.Struct({
   outcome: Schema.Literals(["ask", "follow-up"]),
   /** The keys of the events it took up. */
   events: Schema.Array(Schema.NonEmptyString),
+  /** The items the agent was given, and what it said to do about them on GitHub once the fix lands. */
+  items: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        key: Schema.String,
+        title: Schema.String,
+        author: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
+  talk: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        key: Schema.String,
+        action: Schema.Literals(["resolve", "reply"]),
+        text: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
 });
 
 export interface HeldFix extends Schema.Schema.Type<typeof HeldFix> {}

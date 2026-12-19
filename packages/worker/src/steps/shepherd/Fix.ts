@@ -28,6 +28,7 @@ import {
   DateTime,
   Duration,
   Effect,
+  Exit,
   FileSystem,
   Option,
   Path,
@@ -36,7 +37,7 @@ import {
 } from "effect";
 import { AgentRun } from "../../agents/run/AgentRun.ts";
 import { CheckRunner } from "../../agents/run/Checks.ts";
-import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
+import { Checkouts } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
 import { GitHubAccess } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
@@ -45,6 +46,7 @@ import * as PullRequests from "./PullRequests.ts";
 import * as Restack from "./Restack.ts";
 import * as Rows from "./rows.ts";
 import { fixingSkill } from "./skill.ts";
+import * as Stamp from "./Stamp.ts";
 import {
   type HeldFix,
   type Seen,
@@ -182,12 +184,11 @@ const itemLine = (event: PullRequests.Noticed, index: number) =>
   `${index + 1}. ${event.kind}${event.author === null ? "" : ` by ${event.author}`}: ${event.title}${event.url === null ? "" : ` (${event.url})`}`;
 
 /** What the agent is told: where it is, what came in, what code already did and the table. */
-const promptFor = (input: {
+export const promptFor = (input: {
   readonly repo: RepoSlug;
   readonly pull: PullRequests.Glance;
   readonly setting: ShepherdSetting;
   readonly events: ReadonlyArray<PullRequests.Noticed>;
-  readonly directory: string;
   readonly done: ReadonlyArray<string>;
   readonly conflicted: boolean;
   readonly stack: PullRequests.Stack;
@@ -201,7 +202,7 @@ const promptFor = (input: {
 
   return [
     `You're Shepherd, looking after ${input.repo}#${pull.number}, "${pull.title}" (${pull.url}), on its branch \`${pull.branch}\` into \`${pull.base}\`.`,
-    `You're working in ${input.directory}, a worktree Upkeep made at the tip of the branch, detached. Upkeep makes and removes it: never create, switch or remove worktrees, and stay in this one.`,
+    `You're working in a checkout Upkeep made at the tip of the branch, detached. Upkeep makes and removes it: never create, switch or remove worktrees, and stay in your workspace.`,
     "",
     ...(input.stack.layers.length > 1
       ? [
@@ -229,7 +230,9 @@ const promptFor = (input: {
       : []),
     "What came in, for you to deal with:",
     "",
-    ...input.events.map(itemLine),
+    ...(input.events.length === 0
+      ? ["Nothing new from the pull request itself."]
+      : input.events.map(itemLine)),
     "",
     `The pull request's setting is ${input.setting}. Each fix lands in a row of this table, and that row's outcome decides what happens to it: ship pushes it, show pushes it and marks it out for the person, ask holds it for their approval, and follow-up leaves it for an issue of its own.`,
     "",
@@ -248,6 +251,26 @@ const promptFor = (input: {
     Talk.instructions,
   ].join("\n");
 };
+
+/**
+ * How much a fix changed: the lines and files of its own commits since `from`,
+ * on the branch's own line of history. A merge of the base branch is no
+ * change of the fix's, nor are the base branch's commits it brought in.
+ */
+export const sizeSince = (git: Git.Git, cwd: string, from: string) =>
+  git
+    .run(
+      [
+        "log",
+        "--first-parent",
+        "--no-merges",
+        "--numstat",
+        "--format=",
+        `${from}..HEAD`,
+      ],
+      { cwd },
+    )
+    .pipe(Effect.map(Rows.sizeIn));
 
 const choices: ReadonlyArray<Choice> = [
   { id: "approve", label: "Approve", detail: "Push the fix" },
@@ -313,43 +336,57 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
   }
 
   const branch = pull.branch;
-
-  const claimed = yield* work
-    .claimForRun({
-      repo,
-      branch,
-      run: context.run,
-      machine: context.machine,
-    })
-    .pipe(Effect.option);
-
-  if (Option.isNone(claimed)) {
-    yield* runLog.info(`${branch} is held by other work or another fix`);
-
-    return nothing(`${branch} is held`);
-  }
-
   const live = !context.hold;
-
-  // What an earlier fix on it took up may have landed since `check` read it
-  const latest = yield* store.find(repo, number);
-
-  if (latest === undefined || latest.record.state === "stopped") {
-    yield* work.release({ repo, branch });
-
-    return nothing(`${repo}#${number} is no longer looked after`);
-  }
-
-  const tracked = latest;
-
-  if (live) yield* store.update(tracked, { state: "fixing" });
-
   const run = context.run;
   const key = `${run}:shepherd:${repo}#${number}`;
   const now = yield* Clock.currentTimeMillis;
 
   return yield* Effect.scoped(
     Effect.gen(function* () {
+      // The claim and the `fixing` state are given back by the scope, whatever happens, each on its own
+      const claimed = yield* Effect.acquireRelease(
+        work
+          .claimForRun({
+            repo,
+            branch,
+            run: context.run,
+            machine: context.machine,
+          })
+          .pipe(Effect.option),
+        (each) =>
+          Option.isSome(each)
+            ? work.release({ repo, branch }).pipe(Effect.ignore)
+            : Effect.void,
+      );
+
+      if (Option.isNone(claimed)) {
+        yield* runLog.info(`${branch} is held by other work or another fix`);
+
+        return nothing(`${branch} is held`);
+      }
+
+      // What an earlier fix on it took up may have landed since `check` read it
+      const latest = yield* store.find(repo, number);
+
+      if (latest === undefined || latest.record.state === "stopped")
+        return nothing(`${repo}#${number} is no longer looked after`);
+
+      const tracked = latest;
+
+      if (live)
+        yield* Effect.acquireRelease(
+          store.update(tracked, { state: "fixing" }),
+          () =>
+            store.find(repo, number).pipe(
+              Effect.flatMap((each) =>
+                each !== undefined && each.record.state === "fixing"
+                  ? store.update(each, { state: "watching" })
+                  : Effect.void,
+              ),
+              Effect.ignore,
+            ),
+        );
+
       const taken = new Set(tracked.seen.takenUp ?? []);
       const coordinator = (yield* coordinators.route({ repo })).coordinator;
 
@@ -403,29 +440,28 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       }) {
         if (!live) return;
 
+        // As it is now: he may have taken it away while this ran, and a watch may have read it
+        const current = yield* store.find(repo, number);
+
+        if (current === undefined || current.record.state === "stopped") return;
+
+        const mark = current.seen.mark ?? tracked.seen.mark;
+
         const seen: Seen = {
-          ...(tracked.seen.mark !== undefined && { mark: tracked.seen.mark }),
-          takenUp: [...new Set([...taken, ...patch.keys])],
+          ...(mark !== undefined && { mark }),
+          takenUp: [
+            ...new Set([
+              ...taken,
+              ...(current.seen.takenUp ?? []),
+              ...patch.keys,
+            ]),
+          ],
           ...(patch.held !== undefined && { held: patch.held }),
           at: now,
         };
 
-        yield* store.update(tracked, { state: "watching", seen });
+        yield* store.update(current, { state: "watching", seen });
       });
-
-      const sizeOf = (worktree: Worktree) =>
-        git
-          .run(
-            [
-              "log",
-              "--no-merges",
-              "--numstat",
-              "--format=",
-              `${worktree.base}..HEAD`,
-            ],
-            { cwd: worktree.path },
-          )
-          .pipe(Effect.map(Rows.sizeIn), Effect.mapError(failure));
 
       const shepherded = new Set(
         (yield* store.list({ repo }))
@@ -459,9 +495,10 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         (decision === undefined || decision.choice === "drop");
 
       if (heldFix !== undefined && dropped) {
-        yield* checkouts
-          .open(heldFix.worktree)
-          .pipe(Effect.flatMap(checkouts.release), Effect.ignore);
+        if (live)
+          yield* checkouts
+            .open(heldFix.worktree)
+            .pipe(Effect.flatMap(checkouts.release), Effect.ignore);
 
         yield* record("skipped", "The held fix was dropped", "dropped");
         yield* finish({ keys: heldFix.events });
@@ -510,6 +547,16 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         prefix: `upkeep/${run}/`,
       };
 
+      // A fix sent back leaves its old worktree behind once the new fix has settled elsewhere
+      let keepBase = false;
+
+      if (heldFix !== undefined && !approved && live)
+        yield* Effect.addFinalizer((exit) =>
+          Exit.isSuccess(exit) && !keepBase
+            ? checkouts.release(base).pipe(Effect.ignore)
+            : Effect.void,
+        );
+
       if (approved && heldFix !== undefined) {
         // Push the held commits, reapplied on a tip that moved since
         yield* checkouts.mirror(repo).pipe(Effect.mapError(failure));
@@ -547,6 +594,9 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           } satisfies Fixed;
         }
 
+        if (!context.hold)
+          yield* Stamp.unstamp(git, base, run).pipe(Effect.mapError(failure));
+
         const pushed = yield* (
           context.hold
             ? checkouts.push(base, { branch, run, hold: true })
@@ -560,8 +610,19 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         const outputs: StepOutcome["outputs"] =
           pushed !== undefined && "sha" in pushed ? [pushed] : [];
 
+        // What the fix said to do on GitHub goes up now it has
+        if (!context.hold)
+          yield* Talk.perform(
+            repo,
+            number,
+            heldFix.items ?? [],
+            heldFix.talk ?? [],
+          );
+
         yield* record("fixed", "Pushed the fix he approved", "fixed");
-        yield* checkouts.release(base);
+
+        if (live) yield* checkouts.release(base);
+
         yield* finish({ keys: heldFix.events });
 
         return {
@@ -584,16 +645,16 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         now,
       );
 
+      // Sent back with no note is still a fix to do again, not nothing to do
       const feedback: ReadonlyArray<PullRequests.Noticed> =
-        heldFix !== undefined &&
-        decision?.choice === "send-back" &&
-        decision.text !== undefined &&
-        decision.text.trim() !== ""
+        heldFix !== undefined && decision?.choice === "send-back"
           ? [
               {
                 key: PullRequests.keyOf(repo, number, "feedback", heldFix.held),
                 kind: "feedback",
-                title: decision.text.trim(),
+                title:
+                  decision.text?.trim() ||
+                  "Sent back with no note: look at the fix again and improve it",
                 url: null,
                 author: null,
                 trusted: true,
@@ -625,13 +686,24 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       }> = [];
 
       const layers = stack.layers.map((layer) => layer.branch);
-      const restacking = movable(stack, shepherded) && !pull.fork;
+
+      // A fix sent back carries its own commits, which a restack from origin's tips would leave behind
+      const restacking =
+        movable(stack, shepherded) && !pull.fork && heldFix === undefined;
+
       const behind = events.some((event) => event.kind === "conflict");
 
       // Where each layer was on origin when the stack was read, for the push's leases
       let readTips: ReadonlyMap<string, string> = new Map();
 
+      // Where each layer is once the stack is in step, for moving the ones above a fix
+      let steppedTips: ReadonlyMap<string, string> = new Map();
+
       if (behind && restacking) {
+        yield* Effect.addFinalizer(() =>
+          Restack.dropLocal(ctx, layers).pipe(Effect.ignore),
+        );
+
         yield* Restack.branchOff(ctx, layers).pipe(Effect.mapError(failure));
 
         const old = yield* Restack.originTips(ctx, layers).pipe(
@@ -648,6 +720,13 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         ).pipe(Effect.mapError(failure));
 
         if (Predicate.isTagged(result, "Done")) {
+          // This layer's tip, not whichever layer the last rebase left checked out
+          yield* Restack.detachAt(ctx, branch).pipe(Effect.mapError(failure));
+
+          steppedTips = yield* Restack.localTips(ctx, layers).pipe(
+            Effect.mapError(failure),
+          );
+
           if (result.moved) {
             done.push("moved the stack onto its new base");
             judged.push(
@@ -663,6 +742,9 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             if (event.kind === "conflict") handled.add(event.key);
         } else {
           yield* Restack.abort(ctx);
+          yield* Restack.checkout(ctx, base.base).pipe(
+            Effect.mapError(failure),
+          );
           conflicted = true;
           yield* runLog.warn(
             `Restacking paused on ${result.branch}, leaving it for the agent`,
@@ -745,21 +827,18 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       const remaining = events.filter((event) => !handled.has(event.key));
 
-      // The worktree the agent starts from: this one as code left it, or the restacked tip of the layer
-      const startRef = yield* (
-        behind && restacking && !conflicted
-          ? Restack.tipOf(ctx, branch)
-          : git
-              .run(["rev-parse", "HEAD"], { cwd: base.path })
-              .pipe(Effect.map((out) => out.trim()))
-      ).pipe(Effect.mapError(failure));
+      // The worktree the agent starts from: this one as code left it, on this layer's tip
+      const startRef = yield* git
+        .run(["rev-parse", "HEAD"], { cwd: base.path })
+        .pipe(
+          Effect.map((out) => out.trim()),
+          Effect.mapError(failure),
+        );
 
-      const preAgent =
-        behind && restacking && !conflicted
-          ? yield* Restack.localTips(ctx, layers).pipe(Effect.mapError(failure))
-          : new Map<string, string>();
+      const restacked = behind && restacking && !conflicted;
 
-      const agentRan = remaining.length > 0 || conflicted;
+      // A restack that changed what layers do is for the agent to check, with or without anything else to fix
+      const agentRan = remaining.length > 0 || conflicted || judged.length > 0;
 
       const ran = agentRan
         ? yield* agentRun.run({
@@ -770,7 +849,6 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               pull,
               setting: tracked.setting,
               events: remaining,
-              directory: base.path,
               done,
               conflicted,
               stack,
@@ -803,10 +881,15 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       const landing = ran?.worktree ?? base;
       const said = ran?.text ?? "";
 
+      // A fix sent back is measured whole, from where its first round started
       const size =
         ran?.worktree === undefined
           ? { lines: 0, files: [] }
-          : yield* sizeOf(ran.worktree);
+          : yield* sizeSince(
+              git,
+              ran.worktree.path,
+              heldFix === undefined ? ran.worktree.base : base.base,
+            ).pipe(Effect.mapError(failure));
 
       const codeRow =
         judged.length > 0
@@ -882,8 +965,14 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
 
       const nothingToPush = commits.length === 0 && done.length === 0;
 
-      if (outcome === "ask" || outcome === "follow-up") {
-        if (live && (commits.length > 0 || done.length > 0))
+      // Hold the fix for him, with its worktree kept, or a proposal for a follow-up
+      const holdFix = Effect.fnUntraced(function* (
+        kind: "ask" | "follow-up",
+        text: string,
+      ) {
+        const keeping = commits.length > 0 || done.length > 0;
+
+        if (live && keeping)
           yield* checkouts
             .keep(
               landing,
@@ -892,14 +981,14 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             .pipe(Effect.mapError(failure));
 
         const made = yield* holdItem({
-          what: outcome === "ask" ? "review" : "follow-up",
-          kind: outcome === "ask" ? "review" : "decision",
+          what: kind === "ask" ? "review" : "follow-up",
+          kind: kind === "ask" ? "review" : "decision",
           title:
-            outcome === "ask"
+            kind === "ask"
               ? `Shepherd fix for ${repo}#${number}`
               : `Follow-up for ${repo}#${number}`,
-          summary,
-          choices: outcome === "ask" ? choices : followUpChoices,
+          summary: text,
+          choices: kind === "ask" ? choices : followUpChoices,
         });
 
         yield* record("held", `Held a fix for him: ${decided.row}`, "held");
@@ -912,33 +1001,42 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           );
 
         const pending: HeldFix | undefined =
-          outcome === "ask" && (commits.length > 0 || done.length > 0)
+          kind === "ask" && keeping
             ? {
                 held: made.id,
                 worktree: landing.path,
                 commit,
                 branch,
                 from: decodeSha(pull.head),
-                outcome,
+                outcome: kind,
                 events: keys,
+                items,
+                talk: Talk.parse(said, items),
               }
             : undefined;
+
+        // The worktree he sent back is replaced by the new one, unless this fix is still in it
+        if (pending !== undefined && landing.path === base.path)
+          keepBase = true;
 
         yield* finish({ keys, held: pending });
 
         return {
           outcome: "held",
-          summary,
+          summary: text,
           outputs: [
             Output.cases.Held.make({
               held: made.id,
               title: made.title,
-              summary,
+              summary: text,
             }),
           ],
           agent: agentRan,
         } satisfies Fixed;
-      }
+      });
+
+      if (outcome === "ask" || outcome === "follow-up")
+        return yield* holdFix(outcome, summary);
 
       // ship or show
       if (nothingToPush) {
@@ -992,25 +1090,28 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       }
 
       const pushes = yield* (
-        behind && restacking && !conflicted
+        restacked
           ? Effect.gen(function* () {
-              if (landing !== base) {
-                // The agent's commits go on this layer; the ones above follow it
-                const tip = yield* git.run(["rev-parse", "HEAD"], {
-                  cwd: landing.path,
-                });
+              const tip = (yield* git.run(["rev-parse", "HEAD"], {
+                cwd: landing.path,
+              })).trim();
 
-                yield* git.run(
-                  ["branch", "--force", `${ctx.prefix}${branch}`, tip.trim()],
-                  { cwd: base.path },
-                );
+              // What the fix added goes on this layer, and the layers above follow it
+              if (tip !== (yield* Restack.tipOf(ctx, branch))) {
+                yield* Restack.advance(ctx, branch, tip);
 
-                yield* Restack.restack(
+                const again = yield* Restack.restack(
                   ctx,
                   layers,
                   `refs/remotes/origin/${stack.trunk}`,
-                  preAgent,
+                  steppedTips,
                 );
+
+                if (!Predicate.isTagged(again, "Done")) {
+                  yield* Restack.abort(ctx);
+
+                  return "paused" as const;
+                }
               }
 
               return yield* Restack.pushLayers(ctx, {
@@ -1020,13 +1121,17 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
                 read: readTips,
               });
             })
-          : checkouts.pushMany(run, [
-              {
-                worktree: landing,
-                branch,
-                expected: decodeSha(pull.head),
-              },
-            ])
+          : Stamp.unstamp(git, landing, run).pipe(
+              Effect.andThen(
+                checkouts.pushMany(run, [
+                  {
+                    worktree: landing,
+                    branch,
+                    expected: decodeSha(pull.head),
+                  },
+                ]),
+              ),
+            )
       ).pipe(
         Effect.catchTag("PushRejected", (error) =>
           record(
@@ -1037,6 +1142,12 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         ),
         Effect.mapError(failure),
       );
+
+      if (pushes === "paused")
+        return yield* holdFix(
+          "ask",
+          `${summary}\n\nThe layers above can't be restacked onto this fix, so nothing was pushed.`,
+        );
 
       if (pushes === undefined) {
         // Nothing went up; the next fix starts from what's there, with these events still waiting
@@ -1075,22 +1186,5 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         agent: agentRan,
       } satisfies Fixed;
     }),
-  ).pipe(
-    Effect.ensuring(
-      work.release({ repo, branch }).pipe(
-        Effect.andThen(
-          live
-            ? store.find(repo, number).pipe(
-                Effect.flatMap((latest) =>
-                  latest !== undefined && latest.record.state === "fixing"
-                    ? store.update(latest, { state: "watching" })
-                    : Effect.void,
-                ),
-                Effect.ignore,
-              )
-            : Effect.void,
-        ),
-      ),
-    ),
   );
 });

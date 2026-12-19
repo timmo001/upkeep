@@ -15,6 +15,7 @@ import { Data, Effect, Schema } from "effect";
 import { Checkouts, type PushMove } from "../../checkouts/Checkouts.ts";
 import type * as Git from "../../checkouts/Git.ts";
 import * as SemanticDiff from "./SemanticDiff.ts";
+import * as Stamp from "./Stamp.ts";
 
 /** Where to run git, and what local branches are called here. */
 export interface Ctx {
@@ -77,6 +78,18 @@ export const abort = (ctx: Ctx) =>
 /** Leave the worktree detached at its tip, holding no branch. */
 export const detach = (ctx: Ctx) =>
   git(ctx, ["checkout", "--quiet", "--detach"]).pipe(Effect.ignore);
+
+/** Leave the worktree detached at a commit, holding no branch. */
+export const checkout = (ctx: Ctx, ref: string) =>
+  git(ctx, ["checkout", "--quiet", "--detach", ref]);
+
+/** Leave the worktree detached at a layer's local tip, so no branch is checked out to block moving it. */
+export const detachAt = (ctx: Ctx, branch: string) =>
+  checkout(ctx, `refs/heads/${localOf(ctx, branch)}`);
+
+/** Move a layer's local branch to a commit, for a fix made on it. */
+export const advance = (ctx: Ctx, branch: string, commit: string) =>
+  git(ctx, ["branch", "--force", localOf(ctx, branch), commit]);
 
 /** Make each branch's local copy, at the commit origin has it, ready to restack. */
 export const branchOff = Effect.fnUntraced(function* (
@@ -239,10 +252,13 @@ export class ReapplyFailed extends Schema.TaggedError<ReapplyFailed>()(
 
 /**
  * Reapply a held fix's own commits on top of `onto`, leaving the worktree
- * detached at the result: those in `commit` and not in `from`, nor in any of
- * `exclude`, such as the base branch, and none `onto` already has by patch,
- * so a rebased layer's own commits and a fix already applied below aren't
- * applied twice. A conflict is undone, and fails with why.
+ * detached at the result. When the fix already has `onto` in its history, as
+ * it does when the branch hasn't moved, it is taken as it is, merge commits
+ * included. Otherwise those in `commit` and not in `from`, nor in any of
+ * `exclude`, such as the base branch, are cherry-picked, none that `onto`
+ * already has by patch, so a rebased layer's own commits and a fix already
+ * applied below aren't applied twice. A merge commit can't be carried over
+ * that way, so a fix with one fails, as does a conflict, which is undone.
  */
 export const reapply = Effect.fnUntraced(function* (
   ctx: Ctx,
@@ -251,6 +267,12 @@ export const reapply = Effect.fnUntraced(function* (
   from: string | null,
   exclude: ReadonlyArray<string>,
 ) {
+  if (yield* contains(ctx, commit, onto)) {
+    yield* checkout(ctx, commit);
+
+    return commit;
+  }
+
   const fork =
     from === null
       ? null
@@ -265,6 +287,20 @@ export const reapply = Effect.fnUntraced(function* (
     ),
   );
 
+  const outside = [
+    ...(fork === null ? [] : [`^${fork}`]),
+    ...known.map((ref) => `^${ref}`),
+  ];
+
+  const merges = lines(
+    yield* git(ctx, ["rev-list", "--merges", commit, ...outside]),
+  );
+
+  if (merges.length > 0)
+    return yield* new ReapplyFailed({
+      why: "the fix has a merge commit, and the branch has moved since",
+    });
+
   const own = lines(
     yield* git(ctx, [
       "rev-list",
@@ -273,12 +309,11 @@ export const reapply = Effect.fnUntraced(function* (
       "--cherry-pick",
       "--right-only",
       `${onto}...${commit}`,
-      ...(fork === null ? [] : [`^${fork}`]),
-      ...known.map((ref) => `^${ref}`),
+      ...outside,
     ]),
   );
 
-  yield* git(ctx, ["checkout", "--quiet", "--detach", onto]);
+  yield* checkout(ctx, onto);
 
   if (own.length === 0) return onto;
 
@@ -480,6 +515,13 @@ export const pushLayers = Effect.fnUntraced(function* (
 
     moves.push({ worktree, branch, expected: decodeSha(origin) });
   }
+
+  // The recreated commits still carry the run that first pushed them, which the push refuses
+  yield* Stamp.unstampStack(
+    ctx.git,
+    moves.map((move) => move.worktree),
+    input.run,
+  );
 
   return yield* checkouts.pushMany(input.run, moves);
 });

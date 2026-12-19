@@ -63,6 +63,7 @@ const EventData = Schema.Struct({
   url: Schema.NullOr(Schema.String),
   trusted: Schema.Boolean,
   mark: Schema.String,
+  branch: Schema.String,
 });
 
 const decodeEventData = Schema.decodeUnknownOption(EventData);
@@ -82,7 +83,11 @@ const FixData = Schema.Struct({
 
 const decodeFixData = Schema.decodeUnknownOption(FixData);
 
-const PlaceData = Schema.Struct({ number: Schema.Int, mark: Schema.String });
+const PlaceData = Schema.Struct({
+  number: Schema.Int,
+  mark: Schema.String,
+  branch: Schema.String,
+});
 
 const decodePlaceData = Schema.decodeUnknownOption(PlaceData);
 
@@ -131,6 +136,7 @@ const setup = Effect.gen(function* () {
 const inHours = Effect.fnUntraced(function* (
   store: ShepherdStore,
   tracked: Tracked,
+  context: StepContext,
 ) {
   if (tracked.hours !== "work") return true;
 
@@ -140,7 +146,7 @@ const inHours = Effect.fnUntraced(function* (
 
   if (status.workTime) return true;
 
-  if (tracked.record.state !== "off-hours") {
+  if (tracked.record.state !== "off-hours" && !context.hold) {
     yield* store.update(tracked, { state: "off-hours" });
     yield* runLog.info(
       `${tracked.record.repo}#${tracked.record.number} is work, and it isn't work time: leaving it until it is`,
@@ -206,6 +212,7 @@ const freshEvents = Effect.fnUntraced(function* (
         url: event.url,
         trusted: event.trusted,
         mark: PullRequests.markOf(pull),
+        branch: pull.branch,
       },
     }));
 });
@@ -268,7 +275,7 @@ const watchCheck = Effect.fnUntraced(function* (
 
   if (tracked === undefined || tracked.record.state === "stopped") return [];
 
-  if (!(yield* inHours(store, tracked))) return [];
+  if (!(yield* inHours(store, tracked, context))) return [];
 
   return (yield* look(store, section, tracked, context, false)).findings;
 });
@@ -290,7 +297,14 @@ const watchAct = Effect.fnUntraced(function* (
   const log = yield* Log;
   const coordinators = yield* Coordinators;
   const trusted: Array<Finding> = [];
-  let needsHim = false;
+
+  const asked = new Set<string>();
+
+  const marks = new Map<
+    string,
+    { repo: RepoSlug; number: number; mark: string }
+  >();
+
   let recorded = 0;
 
   for (const finding of findings) {
@@ -299,6 +313,10 @@ const watchAct = Effect.fnUntraced(function* (
     if (Option.isNone(data) || finding.repo === undefined) continue;
 
     const { number, author, url, trusted: isTrusted } = data.value;
+    const pr = `${finding.repo}#${number}`;
+
+    if (!marks.has(pr))
+      marks.set(pr, { repo: finding.repo, number, mark: data.value.mark });
 
     if (!context.hold)
       yield* store
@@ -323,17 +341,17 @@ const watchAct = Effect.fnUntraced(function* (
       );
 
       if (
-        !needsHim &&
+        !asked.has(pr) &&
         !context.hold &&
         finding.kind === "review" &&
         finding.summary.includes("asked for changes")
       ) {
-        needsHim = true;
+        asked.add(pr);
 
         yield* log
           .append({
             kind: "work",
-            text: `${finding.repo}#${number} has a review asking for changes from someone Shepherd doesn't act for: ${finding.summary}`,
+            text: `${pr} has a review asking for changes from someone Shepherd doesn't act for: ${finding.summary}`,
             notable: true,
             level: "info",
             coordinator: (yield* coordinators.route({ repo: finding.repo }))
@@ -345,18 +363,16 @@ const watchAct = Effect.fnUntraced(function* (
     }
   }
 
-  const first = findings.find((finding) => finding.repo !== undefined);
-  const mark = decodeEventData(first?.data);
+  if (!context.hold)
+    for (const each of marks.values()) {
+      const tracked = yield* store.find(each.repo, each.number);
 
-  if (first?.repo !== undefined && Option.isSome(mark) && !context.hold) {
-    const tracked = yield* store.find(first.repo, mark.value.number);
+      if (tracked !== undefined) {
+        const now = yield* Clock.currentTimeMillis;
 
-    if (tracked !== undefined) {
-      const now = yield* Clock.currentTimeMillis;
-
-      yield* store.mark(tracked, mark.value.mark, now);
+        yield* store.mark(tracked, each.mark, now);
+      }
     }
-  }
 
   return {
     outcome: recorded === 0 ? "nothing" : "done",
@@ -399,7 +415,7 @@ const fixCheck = Effect.fnUntraced(function* (
     )
       continue;
 
-    if (!(yield* inHours(store, tracked))) continue;
+    if (!(yield* inHours(store, tracked, context))) continue;
 
     const events = yield* store.events(repo, number);
     const open = waiting(events, tracked.seen);
@@ -517,7 +533,7 @@ const sweepCheck = Effect.fnUntraced(function* (
         kind: Kind.letGo,
         summary: `${repo}#${number} is ${pull.state.toLowerCase()}`,
         repo,
-        data: { number, mark },
+        data: { number, mark, branch: pull.branch },
       });
 
       continue;
@@ -532,16 +548,16 @@ const sweepCheck = Effect.fnUntraced(function* (
         kind: Kind.resume,
         summary: `${repo}#${number} is back in work time`,
         repo,
-        data: { number, mark },
+        data: { number, mark, branch: pull.branch },
       });
-    } else if (!(yield* inHours(store, tracked))) continue;
+    } else if (!(yield* inHours(store, tracked, context))) continue;
     else if (state === "pending")
       findings.push({
         key: `${repo}#${number}:${Kind.watch}:${mark}`,
         kind: Kind.watch,
         summary: `${repo}#${number} has a pull request open`,
         repo,
-        data: { number, mark },
+        data: { number, mark, branch: pull.branch },
       });
 
     if (tracked.seen.mark !== mark || state === "off-hours")
@@ -621,8 +637,11 @@ const sweepAct = Effect.fnUntraced(function* (
   const runLog = yield* RunLog;
   const events: Array<Finding> = [];
 
-  const handled: Array<{ readonly repo: RepoSlug; readonly number: number }> =
-    [];
+  const handled: Array<{
+    readonly repo: RepoSlug;
+    readonly number: number;
+    readonly branch: string;
+  }> = [];
 
   let letGo = 0;
   let resumed = 0;
@@ -633,15 +652,17 @@ const sweepAct = Effect.fnUntraced(function* (
     const place = decodePlaceData(finding.data);
     const eventData = decodeEventData(finding.data);
 
-    const number = Option.isSome(place)
-      ? place.value.number
+    const where = Option.isSome(place)
+      ? place.value
       : Option.isSome(eventData)
-        ? eventData.value.number
+        ? eventData.value
         : undefined;
 
-    if (number === undefined) continue;
+    if (where === undefined) continue;
 
-    handled.push({ repo: finding.repo, number });
+    const { number } = where;
+
+    handled.push({ repo: finding.repo, number, branch: where.branch });
 
     const tracked = yield* store.find(finding.repo, number);
 

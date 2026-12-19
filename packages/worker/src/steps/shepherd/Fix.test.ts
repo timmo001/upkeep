@@ -1,0 +1,435 @@
+/**
+ * The shepherd step's fixes, end to end over `testing.ts`'s environment: real
+ * Checkouts over `file://` origins, the real services over `:memory:` and a
+ * stand-in agent. Each test is a defect a review found, so what it asserts is
+ * what the defect got wrong.
+ */
+/* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real git and files, outside the code under test */
+import { existsSync, writeFileSync } from "node:fs";
+import { BunServices } from "@effect/platform-bun";
+import { expect, test } from "bun:test";
+import { Service as GitHubRecords } from "@upkeep/api/github/Service";
+import { Service as Work } from "@upkeep/api/work/Service";
+import { Effect } from "effect";
+import { TestClock } from "effect/testing";
+import * as Git from "../../checkouts/Git.ts";
+import { outsidePush, sh, tipOn, tryGit } from "../../checkouts/testing.ts";
+import { sizeSince } from "./Fix.ts";
+import { seenOf } from "./Store.ts";
+import {
+  answer,
+  branch,
+  claimsOf,
+  close,
+  comment,
+  decodeRepo,
+  night,
+  on,
+  open,
+  originOf,
+  pass,
+  repoName,
+  upper,
+  type Env,
+} from "./testing.ts";
+
+const withEnv = async (seed: string, body: (env: Env) => Promise<void>) => {
+  const env = await open(seed);
+
+  try {
+    await body(env);
+  } finally {
+    await close(env);
+  }
+};
+
+const record = (env: Env) =>
+  env.runtime.runPromise(
+    Effect.gen(function* () {
+      const records = yield* GitHubRecords;
+
+      return (yield* records.shepherdList({ repo: decodeRepo(repoName) })).find(
+        (each) => each.number === 1,
+      );
+    }),
+  );
+
+const headMessage = (env: Env) =>
+  sh(originOf(env.world), ["log", "-1", "--format=%B", `refs/heads/${branch}`]);
+
+const parentsOfTip = (env: Env) =>
+  sh(originOf(env.world), [
+    "rev-list",
+    "--parents",
+    "-n",
+    "1",
+    `refs/heads/${branch}`,
+  ])
+    .split(" ")
+    .slice(1);
+
+const fileOnBranch = (env: Env, file: string) =>
+  tryGit(originOf(env.world), [
+    "cat-file",
+    "-e",
+    `refs/heads/${branch}:${file}`,
+  ]) === 0;
+
+const lines = (count: number) =>
+  Array.from({ length: count }, (_, index) => `line ${index}\n`).join("");
+
+test("the agent isn't pointed at the checkout code worked in, whose commits the fix would never read", async () => {
+  await withEnv("prompt", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    const fixed = await pass(env, "fix");
+
+    expect(fixed.failure).toBeUndefined();
+
+    const [prompt] = env.probe.prompts;
+
+    expect(prompt).toBeDefined();
+    expect(prompt?.text).not.toContain(env.world.root);
+    expect(prompt?.text).not.toContain("/worktrees/");
+    expect(headMessage(env)).toContain("Fix run_2");
+  });
+});
+
+test("a fix is measured on the branch's own commits, not the base branch a merge brought in", async () => {
+  await withEnv("size", async (env) => {
+    outsidePush(env.world.root, repoName, "main", "a.txt", lines(80), "Base a");
+    outsidePush(env.world.root, repoName, "main", "b.txt", lines(80), "Base b");
+
+    const clone = `${env.world.root}/size-clone`;
+
+    sh(env.world.root, ["clone", "--quiet", originOf(env.world), clone]);
+    sh(clone, ["checkout", "--quiet", "-B", "own", "origin/feature"]);
+
+    const from = sh(clone, ["rev-parse", "HEAD"]);
+
+    sh(clone, [
+      "merge",
+      "--quiet",
+      "--no-ff",
+      "-m",
+      "Merge main",
+      "origin/main",
+    ]);
+
+    writeFileSync(`${clone}/own.txt`, "x\n");
+    sh(clone, ["add", "-A"]);
+    sh(clone, ["commit", "--quiet", "-m", "Own"]);
+
+    const size = await Effect.runPromise(
+      Effect.gen(function* () {
+        const git = yield* Git.make;
+
+        return yield* sizeSince(git, clone, from);
+      }).pipe(Effect.provide(BunServices.layer)),
+    );
+
+    expect(size.lines).toBe(1);
+    expect(size.files).toEqual(["own.txt"]);
+  });
+});
+
+test("a fix sent back is measured whole, so a small tweak can't carry a big fix under the floors", async () => {
+  await withEnv("sent-back", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.files = [{ name: "big.txt", content: lines(100) }];
+    env.probe.row = "ship";
+
+    const first = await pass(env, "fix");
+
+    expect(first.failure).toBeUndefined();
+    expect(first.out?.outcome).toBe("held");
+
+    const before = tipOn(env.world.root, repoName, branch);
+
+    expect(await answer(env, "send-back", "make it smaller")).toBe("send-back");
+
+    env.probe.files = [{ name: "tweak.txt", content: "x\n" }];
+
+    const second = await pass(env, "fix");
+
+    expect(second.failure).toBeUndefined();
+    expect(second.out?.outcome).toBe("held");
+    expect(tipOn(env.world.root, repoName, branch)).toBe(before);
+    expect(env.probe.calls).toBe(2);
+  });
+});
+
+test("a fix sent back with no note is fixed again, and the worktree it left is released", async () => {
+  await withEnv("empty-note", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.files = [{ name: "big.txt", content: lines(100) }];
+
+    await pass(env, "fix");
+
+    const [first] = env.probe.prompts;
+
+    expect(first).toBeDefined();
+    expect(existsSync(first?.worktree ?? "")).toBe(true);
+    expect(await answer(env, "send-back")).toBe("send-back");
+
+    env.probe.files = [{ name: "tweak.txt", content: "x\n" }];
+
+    const second = await pass(env, "fix");
+
+    expect(second.failure).toBeUndefined();
+    expect(second.out?.outcome).toBe("held");
+    expect(env.probe.calls).toBe(2);
+
+    const [, again] = env.probe.prompts;
+
+    expect(again?.text).toContain("Sent back with no note");
+    expect(existsSync(first?.worktree ?? "")).toBe(false);
+    expect(existsSync(again?.worktree ?? "")).toBe(true);
+  });
+});
+
+test("approving a held fix keeps the merge of the base branch it was made on", async () => {
+  await withEnv("approve-merge", async (env) => {
+    outsidePush(env.world.root, repoName, "main", "m.txt", "m", "Main moves");
+    env.world.mergeable = "CONFLICTING";
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.row = "ask";
+
+    const held = await pass(env, "fix");
+
+    expect(held.failure).toBeUndefined();
+    expect(held.out?.outcome).toBe("held");
+    expect(fileOnBranch(env, "m.txt")).toBe(false);
+    expect(await answer(env, "approve")).toBe("approve");
+
+    const pushed = await pass(env, "fix");
+
+    expect(pushed.failure).toBeUndefined();
+    expect(pushed.out?.outcome).toBe("done");
+    expect(fileOnBranch(env, "m.txt")).toBe(true);
+    expect(headMessage(env)).toContain("Upkeep-Run: run_3");
+  });
+});
+
+test("approving a held code-only merge pushes it, though an earlier run stamped it", async () => {
+  await withEnv("approve-foreign", async (env) => {
+    outsidePush(env.world.root, repoName, "main", "m.txt", "m", "Main moves");
+    env.world.mergeable = "CONFLICTING";
+    await pass(env, "watch");
+
+    env.probe.checkFails = true;
+
+    const held = await pass(env, "fix");
+
+    expect(held.failure).toBeUndefined();
+    expect(held.out?.outcome).toBe("held");
+    expect(await answer(env, "approve")).toBe("approve");
+
+    env.probe.checkFails = false;
+
+    const pushed = await pass(env, "fix");
+
+    expect(pushed.failure).toBeUndefined();
+    expect(pushed.out?.outcome).toBe("done");
+    expect(fileOnBranch(env, "m.txt")).toBe(true);
+    expect(parentsOfTip(env)).toHaveLength(2);
+    expect(headMessage(env)).toContain("Upkeep-Run: run_3");
+  });
+});
+
+test("a held fix with a merge isn't silently pushed without it when its branch has moved", async () => {
+  await withEnv("approve-moved", async (env) => {
+    outsidePush(env.world.root, repoName, "main", "m.txt", "m", "Main moves");
+    env.world.mergeable = "CONFLICTING";
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.row = "ask";
+
+    await pass(env, "fix");
+    expect(await answer(env, "approve")).toBe("approve");
+
+    const moved = outsidePush(
+      env.world.root,
+      repoName,
+      branch,
+      "other.txt",
+      "o",
+      "Someone pushes",
+    );
+
+    const pushed = await pass(env, "fix");
+
+    expect(pushed.failure).toBeUndefined();
+    expect(pushed.out?.outcome).toBe("failed");
+    expect(tipOn(env.world.root, repoName, branch)).toBe(moved);
+    expect(fileOnBranch(env, "m.txt")).toBe(false);
+  });
+});
+
+test("what a held fix said to do on GitHub is said once it's approved and pushed", async () => {
+  await withEnv("approve-talk", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.row = "ask";
+    env.probe.talk = "Item 1: reply We keep the name, as the docs link to it.";
+
+    await pass(env, "fix");
+
+    const said = env.writes.n;
+
+    expect(await answer(env, "approve")).toBe("approve");
+
+    const pushed = await pass(env, "fix");
+
+    expect(pushed.failure).toBeUndefined();
+    expect(pushed.out?.outcome).toBe("done");
+    expect(env.writes.n).toBeGreaterThan(said);
+  });
+});
+
+test("a fix on a stack restacks the layer above it and leaves no local branches behind", async () => {
+  await withEnv("stack", async (env) => {
+    outsidePush(env.world.root, repoName, upper, "u.txt", "u", "Upper", branch);
+
+    const main = outsidePush(
+      env.world.root,
+      repoName,
+      "main",
+      "m.txt",
+      "m",
+      "Main moves",
+    );
+
+    await env.runtime.runPromise(
+      Effect.gen(function* () {
+        const records = yield* GitHubRecords;
+
+        yield* records.shepherdAdd({ repo: decodeRepo(repoName), number: 2 });
+      }),
+    );
+
+    env.world.stacked = true;
+    env.world.mergeable = "CONFLICTING";
+    comment(env);
+    await pass(env, "watch");
+
+    const fixed = await pass(env, "fix");
+
+    expect(fixed.failure).toBeUndefined();
+    expect(fixed.out?.outcome).toBe("done");
+
+    const feature = tipOn(env.world.root, repoName, branch) ?? "";
+    const above = tipOn(env.world.root, repoName, upper) ?? "";
+
+    expect(headMessage(env)).toContain("Fix run_2");
+
+    const within = (ancestor: string, of: string) =>
+      tryGit(originOf(env.world), [
+        "merge-base",
+        "--is-ancestor",
+        ancestor,
+        of,
+      ]) === 0;
+
+    expect(within(main, feature)).toBe(true);
+    expect(within(feature, above)).toBe(true);
+    expect(
+      sh(`${env.world.root}/mirrors/${repoName}.git`, [
+        "branch",
+        "--list",
+        "upkeep/*",
+      ]),
+    ).toBe("");
+  });
+});
+
+test("a fix that stops partway still gives the branch back and leaves the record watching", async () => {
+  await withEnv("fail", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.mid = "fail";
+
+    const failed = await pass(env, "fix");
+
+    expect(failed.failure).toBeDefined();
+    expect(await env.runtime.runPromise(claimsOf)).toBe(0);
+    expect((await record(env))?.state).toBe("watching");
+  });
+});
+
+test("a pull request taken away from Shepherd mid-fix stays stopped when the fix finishes", async () => {
+  await withEnv("stopped", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.mid = "stop";
+
+    const fixed = await pass(env, "fix");
+
+    expect(fixed.failure).toBeUndefined();
+    expect(await env.runtime.runPromise(claimsOf)).toBe(0);
+
+    const found = await record(env);
+
+    expect(found?.state).toBe("stopped");
+    expect(
+      found === undefined ? undefined : seenOf(found).takenUp,
+    ).toBeUndefined();
+  });
+});
+
+test("Work is stopped from taking the branch during a fix, and can once it's done", async () => {
+  await withEnv("claim", async (env) => {
+    comment(env);
+    await pass(env, "watch");
+
+    env.probe.mid = "workOn";
+
+    const fixed = await pass(env, "fix");
+
+    expect(fixed.failure).toBeUndefined();
+    expect(env.probe.workOn).toBe("ShepherdFixRunning");
+    expect(await env.runtime.runPromise(claimsOf)).toBe(0);
+
+    const taken = await on(
+      env,
+      Effect.gen(function* () {
+        const work = yield* Work;
+
+        return yield* work.workOn({
+          work: env.work,
+          repo: decodeRepo(repoName),
+          branch,
+        });
+      }),
+    );
+
+    expect(taken._tag).toBe("Success");
+  });
+});
+
+test("a trial run out of work time leaves the pull request as it was", async () => {
+  await withEnv("hours", async (env) => {
+    await on(env, TestClock.setTime(night));
+
+    const before = (await record(env))?.state;
+
+    await pass(env, "watch", { hold: true });
+
+    expect((await record(env))?.state).toBe(before);
+
+    await pass(env, "watch");
+
+    expect((await record(env))?.state).toBe("off-hours");
+  });
+});

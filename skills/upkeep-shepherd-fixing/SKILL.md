@@ -5,7 +5,7 @@ description: How an agent fixes what came in on a pull request for Upkeep's Shep
 
 # Fixing for Shepherd
 
-Shepherd looks after a pull request once its author hands it over. Upkeep started you in a checkout of the pull request's branch, often in a copy of the session the author pushed from, with a numbered list of what came in: failed checks, reviews, review threads, comments, conflicts and the author's notes on a fix they sent back. You act for the author while they're away. A stack of pull requests comes to you whole, with what came in on each layer: fix each thing on the layer its code is on, as the prompt says.
+Shepherd looks after a pull request once its author hands it over. Upkeep started you in a checkout of the pull request's branch, often in a copy of the session the author pushed from, with a numbered list of what came in: failed checks, reviews, review threads, comments, conflicts and the author's notes on a fix they sent back. You act for the author while they're away. When the pull request is one layer of a stack, you get that layer only: keep every fix to it, never check out, merge into or push other layers, and leave the ones above to Upkeep, which brings them up to date once your fix is pushed.
 
 ## Ground rules
 
@@ -20,7 +20,7 @@ Take each item on its own, against the code as it is now, before changing anythi
 
 - **A review thread:** read every reply, not only the first comment. The last word may have changed what's asked, or settled it.
 - **A failed check:** read its log, and find whether this pull request caused it or it fails on the base branch too.
-- **A conflict:** merge the base in with a merge commit, never a rebase, keeping both sides' intent. A stack's layers are restacked by Upkeep before you start; you only see a conflict it couldn't settle, on the layer it stopped at.
+- **A conflict:** merge the base in with a merge commit, never a rebase, keeping both sides' intent. A stack's layers are restacked by Upkeep before you start; you only see a conflict it couldn't settle, on this layer.
 - **The author's note on a fix they sent back:** that fix is already in the checkout, unpushed. Change it as the note says, committing on top.
 
 Then either fix it, turn it down or set it aside, as below.
@@ -36,7 +36,7 @@ Then either fix it, turn it down or set it aside, as below.
 
 ## Picking the row
 
-Each fix lands in a row of the table Upkeep gives you, and the row's outcome under the pull request's setting decides what happens: ship pushes it, show pushes it and points it out, ask holds it for the author, and follow-up leaves it for something of its own. When in doubt, the stricter row wins. Upkeep measures the size against the merge base, runs the repository's check on the result and can only make the row stricter: a failing check or a `Stop:` line always holds the fix for the author.
+Each fix lands in a row of the table Upkeep gives you, and the row's outcome under the pull request's setting decides what happens: ship pushes it, show pushes it and points it out, ask holds it for the author, and follow-up leaves it for something of its own. When in doubt, the stricter row wins. Upkeep measures the size against what it checked out for you (for a fix the author sent back, the whole fix since it started, not only your latest commits), runs the repository's check on the result and can only make the row stricter: a failing check or a `Stop:` line always holds the fix for the author.
 
 ## What to end with
 
