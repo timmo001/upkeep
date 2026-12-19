@@ -1625,6 +1625,141 @@ test("an answer in the Inbox after the item was answered elsewhere is told in th
   ).toBe(true);
 });
 
+test("a late standing rule in a reply that also answers another card wakes the owning coordinator, and is told as passed on once", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const sessions = yield* SessionLog;
+      const coordinators = yield* Coordinators.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      yield* coordinators.attachSession({
+        coordinator: homeAssistant,
+        session: SessionId.make("ses_ha"),
+      });
+
+      const one = yield* held.hold(
+        permission("Build asks: rm -rf dist", homeAssistant, "ses_one"),
+      );
+
+      const two = yield* held.hold(
+        permission("Build asks: git push", homeAssistant, "ses_two"),
+      );
+
+      yield* until(
+        Effect.sync(() => door.state.sends.length),
+        (count) => count >= 2,
+      );
+      yield* settle;
+
+      const sentOne = (yield* held.get({ held: one.id })).sent;
+      const sentTwo = (yield* held.get({ held: two.id })).sent;
+
+      yield* held.answer({ held: one.id, from: "cli", choice: "allow-once" });
+      yield* settle;
+
+      const lines = () =>
+        door.state.sends.flatMap((each) =>
+          "thread" in each.send ? [each.send.body] : [],
+        );
+
+      // One reply, to the first card: it was answered elsewhere and he now
+      // picks a standing rule on it, while the second is still open
+      const routed = yield* inbox.ingest(
+        incoming("a", sentOne?.thread ?? "", "r1", {
+          ...(sentOne !== undefined && { inReplyTo: sentOne.message }),
+          answers: {
+            [`${sentOne?.message}/q-a`]: "Allow for all repos",
+            [`${sentTwo?.message}/q-b`]: "Deny",
+          },
+        }),
+      );
+
+      yield* settle;
+
+      return {
+        routed,
+        two: (yield* held.get({ held: two.id })).answer,
+        lines: lines(),
+        wakes: sessions.wakes.map((wake) => [wake.session, wake.message]),
+      };
+    }),
+  );
+
+  expect(result.routed._tag).toBe("Held");
+  expect(result.two).toMatchObject({ from: "inbox", choice: "deny" });
+  expect(result.wakes.filter(([session]) => session === "ses_ha")).toHaveLength(
+    1,
+  );
+  expect(result.wakes[0]?.[1]).toContain("standing rule");
+  expect(
+    result.lines.filter((line) => line.includes("has been passed on")),
+  ).toHaveLength(1);
+});
+
+test("a late choice narrower than the one that stood is only late, and wakes no one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const sessions = yield* SessionLog;
+      const coordinators = yield* Coordinators.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      yield* coordinators.attachSession({
+        coordinator: homeAssistant,
+        session: SessionId.make("ses_ha"),
+      });
+
+      const one = yield* held.hold(
+        permission("Build asks: rm -rf dist", homeAssistant, "ses_one"),
+      );
+
+      yield* until(
+        Effect.sync(() => door.state.sends.length),
+        (count) => count >= 1,
+      );
+      yield* settle;
+
+      const sent = (yield* held.get({ held: one.id })).sent;
+
+      yield* held.answer({
+        held: one.id,
+        from: "cli",
+        choice: "allow-for",
+        scope: "globally",
+      });
+      yield* settle;
+
+      const late = (message: string, answer: string) =>
+        inbox.ingest(
+          incoming("a", sent?.thread ?? "", message, {
+            ...(sent !== undefined && { inReplyTo: sent.message }),
+            answers: { [`${sent?.message}/q-a`]: answer },
+          }),
+        );
+
+      yield* late("r1", "Allow always");
+      yield* late("r2", "Allow for these repos");
+      yield* late("r3", "Allow for globally");
+      yield* settle;
+
+      return {
+        lines: door.state.sends.flatMap((each) =>
+          "thread" in each.send ? [each.send.body] : [],
+        ),
+        wakes: sessions.wakes.map((wake) => wake.message ?? ""),
+      };
+    }),
+  );
+
+  expect(result.lines.filter((line) => line.includes("passed on"))).toEqual([]);
+  expect(result.wakes.filter((text) => text.includes("standing rule"))).toEqual(
+    [],
+  );
+});
+
 test("a later reply fills in the work a thread's session gained after the first, and never moves it to another coordinator", async () => {
   const result = await run(
     Effect.gen(function* () {

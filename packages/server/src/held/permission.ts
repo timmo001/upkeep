@@ -32,6 +32,37 @@ export const answerLabel = (item: Held) => {
   );
 };
 
+interface Reaching {
+  readonly choice?: string | undefined;
+  readonly scope?: PermissionScope | undefined;
+}
+
+/** A permission answer's reach, in the order of the Inbox's choices: once, always, these repos, all repos, globally. Deny, text and anything else reach nothing. */
+const reach = (answer: Reaching) => {
+  if (answer.choice === "allow-once") return 1;
+
+  if (answer.choice === "allow-always") return 2;
+
+  if (answer.choice === "allow-for")
+    return (
+      3 +
+      Math.max(
+        0,
+        PermissionScope.literals.indexOf(answer.scope ?? "these-repos"),
+      )
+    );
+
+  return 0;
+};
+
+/**
+ * Whether a late answer is a standing rule to set up: an "always" or an
+ * "Allow for" choice that is strictly wider than the one that stood. A choice
+ * as wide or narrower is only late.
+ */
+export const isStanding = (late: Reaching, stood: Reaching) =>
+  reach(late) >= 2 && reach(late) > reach(stood);
+
 /** The scope whose Inbox choice the text is, if it is one. */
 export const scopeOfLabel = (text: string): PermissionScope | undefined => {
   const trimmed = text.trim();

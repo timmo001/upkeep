@@ -77,7 +77,7 @@ import {
 import type { RpcClientError } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
-import { answerLabel, scopeOfLabel } from "../held/permission.ts";
+import { answerLabel, isStanding, scopeOfLabel } from "../held/permission.ts";
 import { newId } from "../store/ids.ts";
 import { plan, type RouteState, type SentRef, Target } from "./route.ts";
 
@@ -184,9 +184,17 @@ const logEntry = (
   return entry;
 };
 
-/** What Decisions did with an inbound answer, in words for the agent. `told` is a line for him, when his answer came too late to count. */
+/** What Decisions did with an inbound answer, in words for the agent. `told` is a line for him, when his answer came too late to count. `standing` is the late answer as a standing rule the owning coordinator is to set up, with the line that says so, to tell him only once that coordinator has been woken. */
 type Taken =
-  { readonly taken: true } | { readonly note: string; readonly told?: string };
+  | { readonly taken: true }
+  | {
+      readonly note: string;
+      readonly told?: string;
+      readonly standing?: {
+        readonly coordinator: CoordinatorId;
+        readonly told: string;
+      };
+    };
 
 /** Where an answer was given, as a person would say it. */
 const sourceWords = (from: string) =>
@@ -587,18 +595,17 @@ export const layerSql = Layer.effect(
                 const chosen = answerLabel(yield* held.get({ held: id }));
                 const source = sourceWords(error.answer.from);
 
-                // A wider choice than the one that stood is a standing rule he
-                // wants: it goes to the coordinator to make, not dropped
-                const same =
-                  scope !== undefined
-                    ? error.answer.choice === "allow-for" &&
-                      error.answer.scope === scope
-                    : picked?.id === error.answer.choice;
-
+                // Only a strictly wider choice than the one that stood is a
+                // standing rule he wants: it goes to the coordinator to make,
+                // not dropped. A narrower or equal one is just late.
                 const standing =
                   item.kind === "permission" &&
-                  (scope !== undefined || picked?.id === "allow-always") &&
-                  !same;
+                  isStanding(
+                    scope !== undefined
+                      ? { choice: "allow-for", scope }
+                      : { choice: picked?.id },
+                    error.answer,
+                  );
 
                 const late = `Already answered in ${source}: ${chosen ?? "answered"}. Your answer "${trimmed}" came after it, so it didn't change that.`;
 
@@ -608,9 +615,13 @@ export const layerSql = Layer.effect(
                       ? ` (${chosen ?? "answered"}). He then chose "${trimmed}" on "${item.title}", a standing rule: make the wider config change and report done`
                       : ""
                   }`,
-                  told: standing
-                    ? `${late} "${trimmed}" is a standing rule, so it has been passed on to the ${item.coordinator} coordinator to set up.`
-                    : late,
+                  told: late,
+                  ...(standing && {
+                    standing: {
+                      coordinator: item.coordinator,
+                      told: `${late} "${trimmed}" is a standing rule, so it has been passed on to the ${item.coordinator} coordinator to set up.`,
+                    },
+                  }),
                 } satisfies Taken;
               }),
             ),
@@ -650,7 +661,45 @@ export const layerSql = Layer.effect(
         for (const sent of [state.answered, ...state.open])
           if (sent?.held !== undefined) keyed.set(sent.message, sent);
 
+        // What each card did with its answer: asked once, here, whatever the
+        // plan does after
+        const results = new Map<HeldId, Taken>();
+
         const taken: Array<HeldId> = [];
+
+        // A late answer that is a standing rule wakes the coordinator that
+        // owns it, whatever else the reply did, and he is told it was passed
+        // on only when that wake went through
+        const woke = new Set<CoordinatorId>();
+
+        const tell = (late: ReadonlyArray<Exclude<Taken, { taken: true }>>) =>
+          Effect.gen(function* () {
+            for (const coordinator of new Set(
+              late.flatMap((result) =>
+                result.standing === undefined
+                  ? []
+                  : [result.standing.coordinator],
+              ),
+            ))
+              if (
+                !woke.has(coordinator) &&
+                (yield* toCoordinator(
+                  coordinator,
+                  wakeMessage(reply, notes),
+                )) !== undefined
+              )
+                woke.add(coordinator);
+
+            for (const result of late) {
+              const line =
+                result.standing !== undefined &&
+                woke.has(result.standing.coordinator)
+                  ? result.standing.told
+                  : result.told;
+
+              if (line !== undefined && !told.includes(line)) told.push(line);
+            }
+          });
 
         for (const sent of keyed.values()) {
           if (
@@ -663,14 +712,17 @@ export const layerSql = Layer.effect(
 
           const result = yield* answerHeld(sent.held, reply, sent.message);
 
-          if ("taken" in result) taken.push(sent.held);
-          else {
-            if (!notes.includes(result.note)) notes.push(result.note);
+          results.set(sent.held, result);
 
-            if (result.told !== undefined && !told.includes(result.told))
-              told.push(result.told);
-          }
+          if ("taken" in result) taken.push(sent.held);
+          else if (!notes.includes(result.note)) notes.push(result.note);
         }
+
+        yield* tell(
+          [...results.values()].flatMap((result) =>
+            "taken" in result ? [] : [result],
+          ),
+        );
 
         const first = taken[0];
 
@@ -681,22 +733,43 @@ export const layerSql = Layer.effect(
             ? undefined
             : Routed.cases.Coordinator.make({ coordinator });
 
+        const [woken] = woke;
+
+        if (woken !== undefined)
+          return Routed.cases.Coordinator.make({ coordinator: woken });
+
         const attempt = (target: Target): Effect.Effect<Routed | undefined> =>
           Target.match(target, {
-            Held: ({ held: id }) =>
-              answerHeld(id, reply, messageOf(id)).pipe(
-                Effect.map((taken) => {
-                  if ("taken" in taken)
-                    return Routed.cases.Held.make({ held: id });
+            Held: ({ held: id }) => {
+              const cached = results.get(id);
 
-                  if (!notes.includes(taken.note)) notes.push(taken.note);
+              if (cached !== undefined)
+                return Effect.succeed(
+                  "taken" in cached
+                    ? Routed.cases.Held.make({ held: id })
+                    : undefined,
+                );
 
-                  if (taken.told !== undefined && !told.includes(taken.told))
-                    told.push(taken.told);
+              return answerHeld(id, reply, messageOf(id)).pipe(
+                Effect.flatMap((result): Effect.Effect<Routed | undefined> => {
+                  if ("taken" in result)
+                    return Effect.succeed(Routed.cases.Held.make({ held: id }));
 
-                  return undefined;
+                  if (!notes.includes(result.note)) notes.push(result.note);
+
+                  return tell([result]).pipe(
+                    Effect.map(() =>
+                      result.standing !== undefined &&
+                      woke.has(result.standing.coordinator)
+                        ? Routed.cases.Coordinator.make({
+                            coordinator: result.standing.coordinator,
+                          })
+                        : undefined,
+                    ),
+                  );
                 }),
-              ),
+              );
+            },
             Session: ({ session }) =>
               sessions
                 .wake({

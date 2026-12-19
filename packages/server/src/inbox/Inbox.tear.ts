@@ -2,7 +2,9 @@
  * A Tear model of the Inbox over its real layer and tables in memory, with
  * the real Log, Work, Held, Coordinators, Machines and Channel, a stand-in
  * Sessions and two in-process doors: seeded, overlapping sends (plain
- * threads, held questions and urgent items that send themselves), replies
+ * threads, held questions, urgent items and permissions that send themselves,
+ * with "Allow for" scopes answered in the Inbox and elsewhere so a late
+ * standing rule is met), replies
  * (the same reply id from both doors, and again after a delivery died),
  * dashboard answers and withdraws, door drops and reconnects. Each call runs
  * under a `Random` seeded by the trial and the call's turn, on a test clock
@@ -77,7 +79,7 @@ type Act =
   | { op: "drop"; d: Name }
   | { op: "primary"; d: Name }
   | { op: "send"; kind: PlainKind }
-  | { op: "hold"; kind: "held" | "urgent" }
+  | { op: "hold"; kind: "held" | "urgent" | "permission" }
   | { op: "reply"; k: number; v: number; d: Name }
   | { op: "dieNext" }
   | { op: "answer"; n: number }
@@ -95,6 +97,7 @@ const decodeReply = Schema.decodeUnknownSync(Reply);
 
 interface HeldView {
   readonly n: number;
+  readonly kind: string;
   readonly state: string;
   readonly answerFrom: string | null;
   readonly message: string | null;
@@ -139,6 +142,7 @@ interface Thread {
   readonly thread: string;
   readonly message: string;
   readonly held: number | null;
+  readonly permission?: boolean;
 }
 
 interface App {
@@ -157,6 +161,23 @@ interface App {
 const yesNo = [
   { id: "yes", label: "Yes" },
   { id: "no", label: "No" },
+];
+
+const permissionChoices = [
+  { id: "allow-once", label: "Allow once" },
+  { id: "allow-always", label: "Allow always" },
+  { id: "allow-for", label: "Allow for\u2026" },
+  { id: "deny", label: "Deny" },
+];
+
+/** What he can pick on a permission's card in the Inbox, from the narrowest to the widest and then Deny. */
+const permissionAnswers = [
+  "Allow once",
+  "Allow always",
+  "Allow for these repos",
+  "Allow for all repos",
+  "Allow for globally",
+  "Deny",
 ];
 
 /** Runs one call under a seeded `Random`, moving the test clock a second at a time while it's in flight. */
@@ -348,15 +369,21 @@ const inboxHost = host<App, Act, Reply, Snap>({
               const held = yield* Held.Service;
               const inbox = yield* Inbox;
 
+              const permission = a.kind === "permission";
+
               const item = yield* held.hold({
-                kind: "decision",
-                coordinator: CoordinatorId.make("general"),
+                kind: permission ? "permission" : "decision",
+                coordinator: CoordinatorId.make(
+                  permission ? "home-assistant" : "general",
+                ),
                 title: `${a.kind} ${app.helds.length}`,
                 summary: "",
-                recommendation: "yes",
-                choices: yesNo,
+                recommendation: permission ? "allow-once" : "yes",
+                choices: permission ? permissionChoices : yesNo,
                 about:
-                  a.kind === "held" ? { session: SessionId.make("ses_a") } : {},
+                  a.kind === "urgent"
+                    ? {}
+                    : { session: SessionId.make("ses_a") },
                 urgent: a.kind === "urgent",
               });
 
@@ -393,6 +420,7 @@ const inboxHost = host<App, Act, Reply, Snap>({
                     thread: item.sent.thread,
                     message: item.sent.message,
                     held: n,
+                    permission: item.kind === "permission",
                   });
               }
 
@@ -406,11 +434,19 @@ const inboxHost = host<App, Act, Reply, Snap>({
                 answers:
                   target?.held == null
                     ? {}
-                    : { [`q-${id}`]: a.v === 0 ? "Yes" : "No" },
+                    : {
+                        [`q-${id}`]: target.permission
+                          ? (permissionAnswers[
+                              a.v % permissionAnswers.length
+                            ] ?? "Deny")
+                          : a.v === 0
+                            ? "Yes"
+                            : "No",
+                      },
                 at: yield* DateTime.now,
               };
 
-              if (target !== undefined && a.v === 0)
+              if (target !== undefined && a.v % 2 === 0)
                 reply.inReplyTo = messageId(target.message);
 
               const routed = yield* inbox.ingest(reply).pipe(
@@ -461,17 +497,30 @@ const inboxHost = host<App, Act, Reply, Snap>({
 
           const exit = await on(
             app,
-            Effect.flatMap(Held.Service, (held) =>
-              a.op === "answer"
+            Effect.gen(function* () {
+              const held = yield* Held.Service;
+
+              const item = yield* held
+                .get({ held: HeldId.make(id) })
+                .pipe(Effect.option);
+
+              const choice = Option.exists(
+                item,
+                (found) => found.kind === "permission",
+              )
+                ? "allow-once"
+                : "yes";
+
+              return yield* a.op === "answer"
                 ? held
                     .answer({
                       held: HeldId.make(id),
-                      choice: "yes",
+                      choice,
                       from: "dashboard",
                     })
                     .pipe(Effect.ignore)
-                : held.withdraw({ held: HeldId.make(id) }).pipe(Effect.ignore),
-            ),
+                : held.withdraw({ held: HeldId.make(id) }).pipe(Effect.ignore);
+            }),
           );
 
           if (!Exit.isSuccess(exit)) throw new Error(`${a.op} died`);
@@ -562,6 +611,7 @@ const inboxHost = host<App, Act, Reply, Snap>({
       helds: items
         .map((item) => ({
           n: heldNumber(app, item.id),
+          kind: item.kind,
           state: item.state,
           answerFrom: item.answer?.from ?? null,
           message: item.sent?.message ?? null,
@@ -607,9 +657,12 @@ export default test<Act, State, { inbox: typeof inboxHost }>({
       ...plainKinds.map((kind) => choice<Act>({ op: "send", kind }, 2)),
       choice<Act>({ op: "hold", kind: "held" }, 3),
       choice<Act>({ op: "hold", kind: "urgent" }),
+      choice<Act>({ op: "hold", kind: "permission" }, 2),
       ...[0, 1, 2, 3].flatMap((k): Array<Choice<Act>> =>
-        [0, 1].flatMap((v) =>
-          names.map((d) => choice<Act>({ op: "reply", k, v, d }, 2)),
+        [0, 1, 2, 3, 4, 5].flatMap((v) =>
+          names.map((d) =>
+            choice<Act>({ op: "reply", k, v, d }, v < 2 ? 2 : 1),
+          ),
         ),
       ),
       choice<Act>({ op: "dieNext" }),
@@ -700,7 +753,12 @@ export default test<Act, State, { inbox: typeof inboxHost }>({
         `item ${item.n}: ${withdrawals}`,
       );
 
-      if (item.state === "open" || item.answerFrom === "inbox")
+      // A permission's card is closed with a line when it's answered in the
+      // Inbox too; other kinds are not
+      if (
+        item.state === "open" ||
+        (item.answerFrom === "inbox" && item.kind !== "permission")
+      )
         expect(
           withdrawals,
           `item-${item.n}-isn't-withdrawn-needlessly`,
