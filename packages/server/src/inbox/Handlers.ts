@@ -1,0 +1,96 @@
+/**
+ * The Inbox tags' handlers on the server's one RPC group. Reading doors and
+ * threads is for every scope; sending and withdrawing are for the dashboard,
+ * CLI and plugin; setting the primary door is for the dashboard and CLI; and
+ * a reply comes in only from the worker whose door it was read on.
+ */
+import { Service } from "@upkeep/api/inbox/Service";
+import { ServerRpcs } from "@upkeep/api/server";
+import { Effect, Layer } from "effect";
+import { requireMachine, requireScope } from "../tokens/scope.ts";
+
+const doors = ServerRpcs.toLayerHandler(
+  "inbox.doors",
+  Effect.gen(function* () {
+    const inbox = yield* Service;
+
+    return () => inbox.doors();
+  }),
+);
+
+const setPrimary = ServerRpcs.toLayerHandler(
+  "inbox.setPrimary",
+  Effect.gen(function* () {
+    const inbox = yield* Service;
+
+    return (input) =>
+      requireScope("dashboard", "cli").pipe(
+        Effect.andThen(inbox.setPrimary(input)),
+      );
+  }),
+);
+
+const send = ServerRpcs.toLayerHandler(
+  "inbox.send",
+  Effect.gen(function* () {
+    const inbox = yield* Service;
+
+    return (input) =>
+      requireScope("dashboard", "cli", "plugin").pipe(
+        Effect.andThen(inbox.send(input)),
+      );
+  }),
+);
+
+const sendHeld = ServerRpcs.toLayerHandler(
+  "inbox.sendHeld",
+  Effect.gen(function* () {
+    const inbox = yield* Service;
+
+    return (input) =>
+      requireScope("dashboard", "cli", "plugin").pipe(
+        Effect.andThen(inbox.sendHeld(input)),
+      );
+  }),
+);
+
+const withdraw = ServerRpcs.toLayerHandler(
+  "inbox.withdraw",
+  Effect.gen(function* () {
+    const inbox = yield* Service;
+
+    return (input) =>
+      requireScope("dashboard", "cli", "plugin").pipe(
+        Effect.andThen(inbox.withdraw(input)),
+      );
+  }),
+);
+
+const ingest = ServerRpcs.toLayerHandler(
+  "inbox.ingest",
+  Effect.gen(function* () {
+    const inbox = yield* Service;
+
+    return (input) =>
+      requireMachine(input.door).pipe(Effect.andThen(inbox.ingest(input)));
+  }),
+);
+
+const threads = ServerRpcs.toLayerHandler(
+  "inbox.threads",
+  Effect.gen(function* () {
+    const inbox = yield* Service;
+
+    return (input) => inbox.threads(input);
+  }),
+);
+
+export const layer = Layer.mergeAll(
+  doors,
+  setPrimary,
+  send,
+  sendHeld,
+  withdraw,
+  ingest,
+  threads,
+);

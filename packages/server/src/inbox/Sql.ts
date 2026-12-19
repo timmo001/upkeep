@@ -1,0 +1,817 @@
+/**
+ * The Inbox service over SQL: the one Plannotator client. It sends through
+ * the primary door (a worker's machine, over the channel), and routes every
+ * reply he writes there so none is lost or delivered twice.
+ *
+ * - `ingest` claims the reply's message id in `inbox_routed` first; a second
+ *   copy, from the same door or another, is a `Duplicate`. The reply then
+ *   goes to the first target of `route.ts`'s plan that takes it: the held
+ *   question it answers, the session that asked, the work's coordinator, the
+ *   thread's coordinator, General. A delivery that dies frees the claim
+ *   again, so the same reply sent a second time is delivered.
+ * - Held's changes are reacted to: an urgent item is sent by itself, and a
+ *   sent item that was answered elsewhere, superseded or withdrawn has its
+ *   Inbox question withdrawn once. Both are caught up on start, and a send or
+ *   withdraw that found the door away is tried once more when it's back.
+ *
+ * Log rows (`talk`, none of them notable but `He replied`): sends, replies,
+ * and the door change. Rows are written after the write they describe.
+ */
+import {
+  CoordinatorId,
+  HeldId,
+  InboxMessageId,
+  InboxThreadId,
+  MachineId,
+  SessionId,
+  WorkId,
+} from "@upkeep/api/ids";
+import type { KeyedInboxSend } from "@upkeep/api/channel";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import type { Held } from "@upkeep/api/held/Schema";
+import * as HeldService from "@upkeep/api/held/Service";
+import {
+  type Door,
+  DoorNotFound,
+  type DoorRef,
+  type IncomingReply,
+  InboxUnreachable,
+  Routed,
+  type Send,
+  type SendHeld,
+  type Sent,
+  type Thread,
+  type ThreadFilter,
+  ThreadNotFound,
+  type Withdraw,
+} from "@upkeep/api/inbox/Schema";
+import { Service } from "@upkeep/api/inbox/Service";
+import type { NewEntry } from "@upkeep/api/log/Schema";
+import * as Log from "@upkeep/api/log/Service";
+import * as Machines from "@upkeep/api/machines/Service";
+import * as Sessions from "@upkeep/api/sessions/Service";
+import * as Work from "@upkeep/api/work/Service";
+import {
+  DateTime,
+  Effect,
+  Layer,
+  Option,
+  Schedule,
+  Schema,
+  Semaphore,
+  Stream,
+} from "effect";
+import type { RpcClientError } from "effect/rpc";
+import { SqlClient } from "effect/sql";
+import { Channel, type WorkerClient } from "../machines/Channel.ts";
+import { newId } from "../store/ids.ts";
+import { plan, type RouteState, type SentRef, Target } from "./route.ts";
+
+interface ThreadRow {
+  readonly id: string;
+  readonly subject: string;
+  readonly coordinator: string | null;
+  readonly work: string | null;
+  readonly session: string | null;
+  readonly door: string;
+}
+
+interface SentRow {
+  readonly key: string;
+  readonly thread: string;
+  readonly message: string;
+  readonly held: string | null;
+  readonly session: string | null;
+  readonly coordinator: string | null;
+  readonly withdrawn: number;
+  readonly at: string;
+}
+
+const encodeRouted = Schema.encodeSync(Schema.fromJsonString(Routed));
+
+const general = CoordinatorId.make("general");
+
+/** A door that didn't answer: no client, or the link dropped under a call. */
+class Dropped extends Schema.TaggedError<Dropped>()("Dropped", {}) {}
+
+/** A value with its fields writable, to build up field by field. */
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+const toThread = (row: ThreadRow): Thread => {
+  const thread: Mutable<Thread> = {
+    id: InboxThreadId.make(row.id),
+    subject: row.subject,
+    door: MachineId.make(row.door),
+  };
+
+  if (row.coordinator !== null)
+    thread.coordinator = CoordinatorId.make(row.coordinator);
+
+  if (row.work !== null) thread.work = WorkId.make(row.work);
+
+  if (row.session !== null) thread.session = SessionId.make(row.session);
+
+  return thread;
+};
+
+const toSentRef = (row: SentRow): SentRef => ({
+  message: InboxMessageId.make(row.message),
+  held: row.held === null ? undefined : HeldId.make(row.held),
+  session: row.session === null ? undefined : SessionId.make(row.session),
+  coordinator:
+    row.coordinator === null ? undefined : CoordinatorId.make(row.coordinator),
+});
+
+const clip = (text: string, length: number) =>
+  text.length > length ? text.slice(0, length) : text;
+
+/** The reply's text, with any question answers listed under it. */
+const wakeMessage = (reply: IncomingReply, notes: ReadonlyArray<string>) => {
+  const answers = Object.entries(reply.answers).map(
+    ([key, value]) => `- ${key}: ${value}`,
+  );
+
+  const body = [
+    ...(notes.length === 0 ? [] : [`Note: ${notes.join("; ")}`, ""]),
+    reply.text,
+    ...(answers.length === 0 ? [] : ["", "Answers:", ...answers]),
+  ]
+    .join("\n")
+    .trim();
+
+  return body === "" ? "(an empty reply)" : body;
+};
+
+const logEntry = (
+  text: string,
+  links: {
+    readonly key?: string;
+    readonly notable?: boolean;
+    readonly coordinator?: CoordinatorId | undefined;
+    readonly work?: WorkId | undefined;
+    readonly session?: SessionId | undefined;
+  },
+): NewEntry => {
+  const entry: Mutable<NewEntry> = {
+    kind: "talk",
+    text,
+    notable: links.notable ?? false,
+    level: "info",
+  };
+
+  if (links.key !== undefined) entry.key = links.key;
+
+  if (links.coordinator !== undefined) entry.coordinator = links.coordinator;
+
+  if (links.work !== undefined) entry.work = links.work;
+
+  if (links.session !== undefined) entry.session = links.session;
+
+  return entry;
+};
+
+/** What Decisions did with an inbound answer, in words for the agent. */
+type Taken = { readonly taken: true } | { readonly note: string };
+
+export const layerSql = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const log = yield* Log.Service;
+    const machines = yield* Machines.Service;
+    const channel = yield* Channel;
+    const coordinators = yield* Coordinators.Service;
+    const work = yield* Work.Service;
+    const sessions = yield* Sessions.Service;
+    const held = yield* HeldService.Service;
+
+    const sending = yield* Semaphore.make(1);
+
+    const threadRow = (id: string) =>
+      sql<ThreadRow>`SELECT * FROM inbox_threads WHERE id = ${id}`.pipe(
+        Effect.map((rows) => rows[0]),
+        Effect.orDie,
+      );
+
+    const readDoors = Effect.gen(function* () {
+      const all = yield* machines.list();
+
+      const primaryRows = yield* sql<{
+        readonly machine: string;
+      }>`SELECT machine FROM inbox_primary WHERE id = 1`.pipe(Effect.orDie);
+
+      const set = primaryRows[0]?.machine;
+
+      const connected = new Set<string>(
+        all.filter((machine) => machine.connected).map((machine) => machine.id),
+      );
+
+      const reachable = all
+        .filter(
+          (machine) =>
+            machine.connected &&
+            machine.capabilities.tools.includes("plannotator"),
+        )
+        .map((machine) => machine.id)
+        .toSorted();
+
+      const ids = new Set<string>(reachable);
+
+      if (set !== undefined) ids.add(set);
+
+      const primary = set ?? reachable[0];
+
+      return [...ids].toSorted().map((machine): Door => ({
+        machine: MachineId.make(machine),
+        primary: machine === primary,
+        reachable: connected.has(machine),
+      }));
+    });
+
+    const doors = Effect.fn("Inbox.doors")(() => readDoors);
+
+    const setPrimary = Effect.fn("Inbox.setPrimary")(function* (
+      input: DoorRef,
+    ) {
+      const machine = yield* machines
+        .get({ machine: input.machine })
+        .pipe(
+          Effect.catchTag("MachineNotFound", () =>
+            Effect.fail(new DoorNotFound({ machine: input.machine })),
+          ),
+        );
+
+      if (!machine.capabilities.tools.includes("plannotator"))
+        return yield* new DoorNotFound({ machine: input.machine });
+
+      yield* sql`INSERT INTO inbox_primary (id, machine) VALUES (1, ${input.machine})
+        ON CONFLICT (id) DO UPDATE SET machine = excluded.machine`.pipe(
+        Effect.orDie,
+      );
+
+      yield* log.append({
+        kind: "system",
+        text: `Inbox door is now ${input.machine}`,
+        notable: true,
+        level: "info",
+      });
+
+      const found = (yield* readDoors).find(
+        (door) => door.machine === input.machine,
+      );
+
+      return (
+        found ?? {
+          machine: input.machine,
+          primary: true,
+          reachable: machine.connected,
+        }
+      );
+    });
+
+    /** One call on a machine's door: no client, or a dropped link, is retried 3 times a second apart, then unreachable. */
+    const callDoor = <A>(
+      machine: MachineId,
+      call: (
+        client: WorkerClient,
+      ) => Effect.Effect<A, InboxUnreachable | RpcClientError.RpcClientError>,
+    ) =>
+      Effect.gen(function* () {
+        const client = yield* channel.worker(machine);
+
+        if (Option.isNone(client)) return yield* new Dropped();
+
+        return yield* call(client.value).pipe(
+          Effect.catchTag("RpcClientError", () => Effect.fail(new Dropped())),
+        );
+      }).pipe(
+        Effect.retry({
+          schedule: Schedule.spaced("1 second"),
+          times: 3,
+          while: (error) => error instanceof Dropped,
+        }),
+        Effect.catchTag("Dropped", () =>
+          Effect.fail(
+            new InboxUnreachable({
+              door: machine,
+              message: `The ${machine} Inbox door isn't answering`,
+            }),
+          ),
+        ),
+      );
+
+    const send = Effect.fn("Inbox.send")(function* (input: Send) {
+      const existing =
+        "thread" in input ? yield* threadRow(input.thread) : undefined;
+
+      if ("thread" in input && existing === undefined)
+        return yield* new ThreadNotFound({ thread: input.thread });
+
+      const primary = (yield* readDoors).find((door) => door.primary);
+
+      if (primary === undefined)
+        return yield* new InboxUnreachable({
+          message: "No machine has an Inbox door",
+        });
+
+      if (!primary.reachable)
+        return yield* new InboxUnreachable({
+          door: primary.machine,
+          message: `The ${primary.machine} Inbox door isn't connected`,
+        });
+
+      const key = yield* newId("ibx");
+
+      const payload: KeyedInboxSend = { key, send: input };
+
+      const sent = yield* callDoor(primary.machine, (client) =>
+        client["worker.inboxSend"](payload),
+      );
+
+      const at = DateTime.formatIso(yield* DateTime.now);
+
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            if ("subject" in input)
+              yield* sql`INSERT OR IGNORE INTO inbox_threads (id, subject, coordinator, work, session, door)
+                VALUES (${sent.thread}, ${input.subject}, ${input.coordinator ?? null},
+                  ${input.work ?? null}, ${input.session ?? null}, ${primary.machine})`;
+
+            yield* sql`INSERT OR IGNORE INTO inbox_sent (key, thread, message, held, session, coordinator, withdrawn, at)
+              VALUES (${key}, ${sent.thread}, ${sent.message}, ${input.held ?? null},
+                ${input.session ?? null}, ${input.coordinator ?? null}, 0, ${at})`;
+          }),
+        )
+        .pipe(Effect.orDie);
+
+      yield* log.append(
+        logEntry(
+          `Sent to the Inbox: ${"subject" in input ? input.subject : (existing?.subject ?? input.thread)}`,
+          {
+            coordinator: input.coordinator,
+            work: input.work,
+            session: input.session,
+          },
+        ),
+      );
+
+      return { thread: sent.thread, message: sent.message } satisfies Sent;
+    });
+
+    const sendHeld = Effect.fn("Inbox.sendHeld")(function* (input: SendHeld) {
+      return yield* sending.withPermit(
+        Effect.gen(function* () {
+          const item = yield* held.get({ held: input.held });
+
+          if (item.sent !== undefined) return item.sent satisfies Sent;
+
+          const payload = yield* held.inboxPayload({ held: input.held });
+
+          const links: Mutable<
+            Pick<Send, "body" | "held" | "coordinator" | "work" | "session">
+          > = {
+            body: payload.body,
+            held: input.held,
+            coordinator: item.coordinator,
+          };
+
+          if (item.about.work !== undefined) links.work = item.about.work;
+
+          if (item.about.session !== undefined)
+            links.session = item.about.session;
+
+          const sent = yield* (
+            payload.thread === undefined
+              ? send({ subject: payload.subject, ...links })
+              : send({ thread: payload.thread, ...links }).pipe(
+                  Effect.catchTag("ThreadNotFound", () =>
+                    send({ subject: payload.subject, ...links }),
+                  ),
+                )
+          ).pipe(
+            Effect.catchTag("ThreadNotFound", (error) => Effect.die(error)),
+          );
+
+          yield* held.markSent({
+            held: input.held,
+            thread: sent.thread,
+            message: sent.message,
+          });
+
+          return sent;
+        }),
+      );
+    });
+
+    const withdraw = Effect.fn("Inbox.withdraw")(function* (input: Withdraw) {
+      const row = yield* threadRow(input.thread);
+
+      if (row === undefined)
+        return yield* new ThreadNotFound({ thread: input.thread });
+
+      yield* callDoor(MachineId.make(row.door), (client) =>
+        client["worker.inboxWithdraw"](input),
+      );
+
+      yield* sql`UPDATE inbox_sent SET withdrawn = 1 WHERE message = ${input.message}`.pipe(
+        Effect.orDie,
+      );
+    });
+
+    /** Wakes the coordinator's current session, or leaves it a message to find when it has none or can't be woken. Nothing when it can't be reached at all. */
+    const toCoordinator = (
+      id: CoordinatorId,
+      message: string,
+      hops = 0,
+    ): Effect.Effect<CoordinatorId | undefined> =>
+      Effect.gen(function* () {
+        const found = yield* coordinators
+          .get({ coordinator: id })
+          .pipe(
+            Effect.catchTag("CoordinatorNotFound", () =>
+              Effect.succeed(undefined),
+            ),
+          );
+
+        if (found === undefined) return undefined;
+
+        if (found.state === "retired")
+          return found.successor === undefined || hops >= 3
+            ? undefined
+            : yield* toCoordinator(found.successor, message, hops + 1);
+
+        const woken =
+          found.session === undefined
+            ? false
+            : yield* sessions
+                .wake({ session: found.session, reason: "reply", message })
+                .pipe(
+                  Effect.as(true),
+                  Effect.catchTag(
+                    ["SessionNotFound", "SessionEnded", "NoRunner"],
+                    () => Effect.succeed(false),
+                  ),
+                );
+
+        if (woken) return id;
+
+        return yield* coordinators
+          .send({ kind: "fyi", from: id, to: id, body: message })
+          .pipe(
+            Effect.as(id),
+            Effect.catchTag(["CoordinatorNotFound", "CoordinatorRetired"], () =>
+              Effect.succeed(undefined),
+            ),
+          );
+      });
+
+    /** Hands an answer from the Inbox to Decisions, or says why it wasn't taken. */
+    const answerHeld = (
+      id: HeldId,
+      reply: IncomingReply,
+    ): Effect.Effect<Taken> =>
+      Effect.gen(function* () {
+        const item = yield* held.get({ held: id });
+
+        const answers = Object.values(reply.answers);
+        const value = answers.length === 1 ? (answers[0] ?? "") : reply.text;
+        const trimmed = value.trim();
+
+        const picked = item.choices.find(
+          (choice) => choice.id === trimmed || choice.label === trimmed,
+        );
+
+        yield* held.answer(
+          picked === undefined
+            ? { held: id, from: "inbox", text: value }
+            : { held: id, from: "inbox", choice: picked.id },
+        );
+
+        return { taken: true } as const;
+      }).pipe(
+        Effect.catchTags({
+          HeldNotFound: () =>
+            Effect.succeed({ note: "Decisions no longer has the question" }),
+          AlreadyAnswered: (error) =>
+            Effect.succeed({
+              note: `Decisions already had an answer from ${error.answer.from}`,
+            }),
+          HeldClosed: (error) =>
+            Effect.succeed({
+              note: `Decisions had closed the question (${error.state})`,
+            }),
+          InvalidAnswer: (error) =>
+            Effect.succeed({
+              note: `Decisions didn't take it as an answer: ${error.message}`,
+            }),
+        }),
+      );
+
+    /** Tries the plan's targets in order; the first that takes the reply is where it went. */
+    const deliver = (reply: IncomingReply, state: RouteState) =>
+      Effect.gen(function* () {
+        const notes: Array<string> = [];
+
+        const toRouted = (coordinator: CoordinatorId | undefined) =>
+          coordinator === undefined
+            ? undefined
+            : Routed.cases.Coordinator.make({ coordinator });
+
+        const attempt = (target: Target): Effect.Effect<Routed | undefined> =>
+          Target.match(target, {
+            Held: ({ held: id }) =>
+              answerHeld(id, reply).pipe(
+                Effect.map((taken) => {
+                  if ("taken" in taken)
+                    return Routed.cases.Held.make({ held: id });
+
+                  notes.push(taken.note);
+
+                  return undefined;
+                }),
+              ),
+            Session: ({ session }) =>
+              sessions
+                .wake({
+                  session,
+                  reason: "reply",
+                  message: wakeMessage(reply, notes),
+                })
+                .pipe(
+                  Effect.as(Routed.cases.Session.make({ session })),
+                  Effect.catchTag(
+                    ["SessionNotFound", "SessionEnded", "NoRunner"],
+                    () => Effect.succeed(undefined),
+                  ),
+                ),
+            Work: ({ work: id }) =>
+              work.ownerOf({ work: id }).pipe(
+                Effect.flatMap((owner) =>
+                  toCoordinator(owner.coordinator, wakeMessage(reply, notes)),
+                ),
+                Effect.catchTag("WorkNotFound", () =>
+                  Effect.succeed(undefined),
+                ),
+                Effect.map(toRouted),
+              ),
+            Coordinator: ({ coordinator }) =>
+              toCoordinator(coordinator, wakeMessage(reply, notes)).pipe(
+                Effect.map(toRouted),
+              ),
+            General: () =>
+              toCoordinator(general, wakeMessage(reply, notes)).pipe(
+                Effect.flatMap((coordinator) =>
+                  coordinator === undefined
+                    ? Effect.die(
+                        new Error("The General coordinator can't take a reply"),
+                      )
+                    : Effect.succeed(
+                        Routed.cases.Coordinator.make({ coordinator }),
+                      ),
+                ),
+              ),
+          });
+
+        for (const target of plan(state)) {
+          const routed = yield* attempt(target);
+
+          if (routed !== undefined) return routed;
+        }
+
+        return yield* Effect.die(new Error("A reply's plan had no target"));
+      });
+
+    const ingest = Effect.fn("Inbox.ingest")(function* (reply: IncomingReply) {
+      const at = DateTime.formatIso(yield* DateTime.now);
+
+      const claimed = yield* sql<{
+        readonly message: string;
+      }>`INSERT OR IGNORE INTO inbox_routed (message, door, routed, at)
+        VALUES (${reply.message}, ${reply.door}, '', ${at}) RETURNING message`.pipe(
+        Effect.orDie,
+      );
+
+      if (claimed.length === 0)
+        return Routed.cases.Duplicate.make({ message: reply.message });
+
+      const routed = yield* Effect.gen(function* () {
+        yield* sql`INSERT OR IGNORE INTO inbox_threads (id, subject, door)
+          VALUES (${reply.thread}, ${reply.thread}, ${reply.door})`.pipe(
+          Effect.orDie,
+        );
+
+        const thread = yield* threadRow(reply.thread);
+
+        const sent = yield* sql<SentRow>`SELECT * FROM inbox_sent
+          WHERE thread = ${reply.thread} AND withdrawn = 0 ORDER BY at, key`.pipe(
+          Effect.orDie,
+        );
+
+        const answered =
+          reply.inReplyTo === undefined
+            ? undefined
+            : (yield* sql<SentRow>`SELECT * FROM inbox_sent WHERE message = ${reply.inReplyTo}`.pipe(
+                Effect.orDie,
+              ))[0];
+
+        const open: Array<SentRef> = [];
+
+        for (const row of sent) {
+          if (row.held === null) continue;
+
+          const state = yield* held.get({ held: HeldId.make(row.held) }).pipe(
+            Effect.map((item) => item.state),
+            Effect.catchTag("HeldNotFound", () => Effect.succeed("gone")),
+          );
+
+          if (state === "open") open.push(toSentRef(row));
+        }
+
+        const state: RouteState = {
+          thread: {
+            work: thread?.work == null ? undefined : WorkId.make(thread.work),
+            session:
+              thread?.session == null
+                ? undefined
+                : SessionId.make(thread.session),
+            coordinator:
+              thread?.coordinator == null
+                ? undefined
+                : CoordinatorId.make(thread.coordinator),
+          },
+          answered: answered === undefined ? undefined : toSentRef(answered),
+          open,
+        };
+
+        const delivered = yield* deliver(reply, state);
+
+        yield* sql`UPDATE inbox_routed SET routed = ${encodeRouted(delivered)}
+          WHERE message = ${reply.message}`.pipe(Effect.orDie);
+
+        return delivered;
+      }).pipe(
+        Effect.onError(() =>
+          sql`DELETE FROM inbox_routed WHERE message = ${reply.message}`.pipe(
+            Effect.ignore,
+          ),
+        ),
+      );
+
+      const text = reply.text.trim();
+
+      const links = Routed.match(routed, {
+        Held: () => ({}),
+        Session: ({ session }) => ({ session }),
+        Coordinator: ({ coordinator }) => ({ coordinator }),
+        Duplicate: () => ({}),
+      });
+
+      yield* log.append(
+        logEntry(
+          `He replied in the Inbox: ${clip(
+            text === ""
+              ? Object.values(reply.answers).join(", ") || "(an answer)"
+              : text,
+            120,
+          )}`,
+          { key: `inbox:reply:${reply.message}`, notable: true, ...links },
+        ),
+      );
+
+      return routed;
+    });
+
+    const threads = Effect.fn("Inbox.threads")(function* (input: ThreadFilter) {
+      const rows =
+        yield* sql<ThreadRow>`SELECT * FROM inbox_threads WHERE ${sql.and([
+          sql`1 = 1`,
+          ...(input.coordinator === undefined
+            ? []
+            : [sql`coordinator = ${input.coordinator}`]),
+          ...(input.work === undefined ? [] : [sql`work = ${input.work}`]),
+        ])} ORDER BY id`.pipe(Effect.orDie);
+
+      return rows.map(toThread);
+    });
+
+    /** Items whose send or withdraw found the door away, each tried once more when it's back. */
+    const waiting = new Set<string>();
+    const retried = new Set<string>();
+
+    const postpone = (id: string) => {
+      if (retried.has(id)) return;
+
+      retried.add(id);
+      waiting.add(id);
+    };
+
+    /** Withdraws the item's Inbox question, once. */
+    const withdrawQuestion = (item: Held, reason: string) =>
+      Effect.gen(function* () {
+        if (item.sent === undefined) return;
+
+        const message = item.sent.message;
+
+        const claimed = yield* sql<{
+          readonly thread: string;
+        }>`UPDATE inbox_sent SET withdrawn = 1
+          WHERE message = ${message} AND withdrawn = 0 RETURNING thread`.pipe(
+          Effect.orDie,
+        );
+
+        if (claimed.length === 0) return;
+
+        const failed = yield* withdraw({
+          thread: item.sent.thread,
+          message,
+          reason,
+        }).pipe(
+          Effect.as(false),
+          Effect.catchTags({
+            InboxUnreachable: () => Effect.succeed(true),
+            ThreadNotFound: () => Effect.succeed(false),
+          }),
+        );
+
+        if (failed) {
+          yield* sql`UPDATE inbox_sent SET withdrawn = 0 WHERE message = ${message}`.pipe(
+            Effect.orDie,
+          );
+
+          postpone(item.id);
+        }
+      });
+
+    const react = (item: Held): Effect.Effect<void> => {
+      if (item.state === "open")
+        return item.urgent && item.sent === undefined
+          ? sendHeld({ held: item.id }).pipe(
+              Effect.asVoid,
+              Effect.catchTags({
+                InboxUnreachable: () => Effect.sync(() => postpone(item.id)),
+                HeldNotFound: () => Effect.void,
+              }),
+            )
+          : Effect.void;
+
+      if (item.state === "answered")
+        return item.answer?.from === "inbox"
+          ? Effect.void
+          : withdrawQuestion(
+              item,
+              `Answered in ${item.answer?.from ?? "Decisions"}`,
+            );
+
+      return withdrawQuestion(item, "No longer needed");
+    };
+
+    const safely = (item: Held) =>
+      react(item).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("An Inbox reaction to a held item failed", cause),
+        ),
+      );
+
+    yield* held.changes().pipe(Stream.runForEach(safely), Effect.forkScoped);
+
+    yield* channel.changes.pipe(
+      Stream.filter((change) => change.connected),
+      Stream.runForEach(() =>
+        Effect.gen(function* () {
+          const ids = [...waiting];
+
+          waiting.clear();
+
+          for (const id of ids) {
+            const item = yield* held
+              .get({ held: HeldId.make(id) })
+              .pipe(Effect.option);
+
+            if (Option.isSome(item)) yield* safely(item.value);
+          }
+        }),
+      ),
+      Effect.forkScoped,
+    );
+
+    yield* Effect.yieldNow;
+
+    const existing = yield* held.list({
+      states: ["open", "answered", "superseded", "withdrawn"],
+      area: "all",
+    });
+
+    for (const item of existing) yield* safely(item);
+
+    return Service.of({
+      doors,
+      setPrimary,
+      send,
+      sendHeld,
+      withdraw,
+      ingest,
+      threads,
+    });
+  }),
+);
