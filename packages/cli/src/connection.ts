@@ -23,7 +23,7 @@ export class NotPaired extends Schema.TaggedError<NotPaired>()("NotPaired", {
 
 export const ClientFile = Schema.Struct({
   server: Schema.NonEmptyString,
-  token: Schema.Redacted(Schema.NonEmptyString),
+  token: Schema.RedactedFromValue(Schema.NonEmptyString),
   scope: TokenScope,
   machine: Schema.optionalKey(MachineId),
 });

@@ -5,9 +5,17 @@
  * when an older file was there with a looser one.
  */
 import { BunServices } from "@effect/platform-bun";
+import { MachineId } from "@upkeep/api/ids";
 import { expect, test } from "bun:test";
-import { ConfigProvider, Effect, Exit, FileSystem, Redacted } from "effect";
-import { clientPath, load, saveFile } from "./connection.ts";
+import {
+  ConfigProvider,
+  Effect,
+  Exit,
+  FileSystem,
+  Option,
+  Redacted,
+} from "effect";
+import { clientPath, load, loadFile, saveFile } from "./connection.ts";
 
 const withEnv = <A, E, R>(
   env: Record<string, string>,
@@ -93,4 +101,46 @@ test("saving over an older, looser file leaves it mode 0600", async () => {
   );
 
   expect(mode).toBe(0o600);
+});
+
+test("saveFile and load round-trip the real token secret and machine", async () => {
+  const result = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+
+        const folder = yield* fs.makeTempDirectoryScoped({
+          prefix: "upkeep-connection-rt-",
+        });
+
+        const env = ConfigProvider.layer(
+          ConfigProvider.fromEnv({ env: { XDG_CONFIG_HOME: folder } }),
+        );
+
+        yield* saveFile({
+          server: "https://upkeep.example",
+          token: Redacted.make("upk_real_secret_value"),
+          scope: "worker",
+          machine: MachineId.make("workstation"),
+        }).pipe(Effect.provide(env));
+
+        const loaded = yield* load.pipe(Effect.provide(env));
+        const file = yield* loadFile.pipe(Effect.provide(env));
+
+        return {
+          server: loaded.server,
+          token: Redacted.value(loaded.token),
+          scope: Option.getOrUndefined(file)?.scope,
+          machine: Option.getOrUndefined(file)?.machine,
+        };
+      }).pipe(Effect.provide(BunServices.layer)),
+    ),
+  );
+
+  expect(result).toEqual({
+    server: "https://upkeep.example",
+    token: "upk_real_secret_value",
+    scope: "worker",
+    machine: MachineId.make("workstation"),
+  });
 });
