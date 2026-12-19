@@ -1,0 +1,1246 @@
+/**
+ * Sessions on its real `layerSql` over S1's `:memory:` store, with the real
+ * Log, Work, Held, Coordinators, Infra, Runs and Checks, and a stand-in
+ * worker (in-process `WorkerRpcs` clients that record each call) on a test
+ * clock: every owner path, a start retried under one key, wakes stored and
+ * delivered once, fresh sessions, ends that keep his replies, the
+ * transcript, `say`, workers waking their coordinator, compaction and the
+ * answers of Held.
+ */
+/* oxlint-disable anti-slop-effect/no-manual-tagged-construction, anti-slop-effect/no-manual-tag-comparison -- the tests spell firings and callers as plain data and read replies by tag */
+import { expect, test } from "bun:test";
+import { CurrentCaller } from "@upkeep/api/auth";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import * as Held from "@upkeep/api/held/Service";
+import {
+  AutomationId,
+  CoordinatorId,
+  MachineId,
+  RunId,
+  SessionId,
+  WorkId,
+} from "@upkeep/api/ids";
+import * as Infra from "@upkeep/api/infra/Service";
+import * as Log from "@upkeep/api/log/Service";
+import * as Machines from "@upkeep/api/machines/Service";
+import { Fired } from "@upkeep/api/runs/Schema";
+import * as Runs from "@upkeep/api/runs/Service";
+import type { StartSpec } from "@upkeep/api/sessions/Schema";
+import { Service } from "@upkeep/api/sessions/Service";
+import * as Work from "@upkeep/api/work/Service";
+import {
+  DateTime,
+  Duration,
+  Effect,
+  Fiber,
+  type Layer,
+  Ref,
+  Stream,
+} from "effect";
+import { SqlClient } from "effect/sql";
+import { TestClock } from "effect/testing";
+import { Fixture as RunsFixture, definitionOf } from "../runs/testing.ts";
+import { Fixture, layer, type Options } from "./testing.ts";
+
+type Services = Layer.Success<ReturnType<typeof layer>>;
+
+const run = <A, E>(body: Effect.Effect<A, E, Services>, options?: Options) =>
+  Effect.runPromise(body.pipe(Effect.provide(layer(options))));
+
+const alpha = MachineId.make("alpha");
+const beta = MachineId.make("beta");
+const upkeep = CoordinatorId.make("upkeep");
+const kestrel = CoordinatorId.make("kestrel");
+const general = CoordinatorId.make("general");
+
+const settle = Effect.gen(function* () {
+  yield* TestClock.adjust("1 second");
+
+  for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow;
+});
+
+const ready = Effect.gen(function* () {
+  const fixture = yield* Fixture;
+
+  yield* fixture.connect("alpha");
+
+  return fixture;
+});
+
+const spec = (fields: Partial<StartSpec> = {}): StartSpec => ({
+  title: "Worker",
+  role: "builder",
+  why: "To fix the flaky tests",
+  prompt: "go",
+  ...fields,
+});
+
+const begin = (fields: Partial<StartSpec> = {}) =>
+  Service.use((sessions) => sessions.start(spec(fields)));
+
+/** A coordinator's own session, made its current one. */
+const coordinatorOf = (coordinator: CoordinatorId) =>
+  Effect.gen(function* () {
+    const sessions = yield* Service;
+    const coordinators = yield* Coordinators.Service;
+
+    const session = yield* sessions.start(
+      spec({
+        title: `Coordinator: ${coordinator}`,
+        role: "coordinator",
+        why: "Its own session",
+        coordinator,
+      }),
+    );
+
+    yield* coordinators.attachSession({ coordinator, session: session.id });
+
+    return session;
+  });
+
+const newWork = (coordinator: CoordinatorId) =>
+  Work.Service.use((work) =>
+    work.create({
+      kind: "task",
+      title: "A task",
+      stages: ["build"],
+      coordinator,
+    }),
+  );
+
+const queuedRun = Effect.gen(function* () {
+  const fixture = yield* RunsFixture;
+  const runs = yield* Runs.Service;
+
+  yield* fixture.put(definitionOf());
+
+  const queued = yield* runs.queue({
+    automation: AutomationId.make("noop"),
+    fired: Fired.cases.ByHand.make({ by: "cli" }),
+  });
+
+  if (queued.run === undefined)
+    return yield* Effect.die("the run wasn't queued");
+
+  return queued.run;
+});
+
+const wakeRows = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+
+  return yield* sql<{
+    readonly id: string;
+    readonly session: string;
+    readonly reason: string;
+  }>`SELECT id, session, reason FROM session_wakes ORDER BY at, rowid`;
+});
+
+const toSession = <D extends { readonly session: string }>(
+  messages: ReadonlyArray<D>,
+  id: string,
+) => messages.filter((delivery) => delivery.session === id);
+
+test("a session starts under each owner path, and nothing unowned goes anywhere but General, flagged", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const infra = yield* Infra.Service;
+      const log = yield* Log.Service;
+      const coordinators = yield* Coordinators.Service;
+      const work = yield* newWork(kestrel);
+      const queued = yield* queuedRun;
+
+      const own = yield* coordinatorOf(upkeep);
+      const byWork = yield* begin({ work: work.id });
+      const byParent = yield* begin({ parent: byWork.id, title: "Child" });
+      const byRun = yield* begin({ run: queued.id, title: "For a run" });
+      const nobody = yield* begin({ title: "Nobody's" });
+
+      const profiles = yield* infra.profiles();
+
+      const failures = {
+        parent: yield* Effect.flip(
+          begin({ parent: SessionId.make("ses_nope") }),
+        ),
+        work: yield* Effect.flip(begin({ work: WorkId.make("work_nope") })),
+        run: yield* Effect.flip(begin({ run: RunId.make("run_nope") })),
+        asBuilder: yield* Effect.flip(begin({ coordinator: upkeep })),
+        coordinator: yield* Effect.flip(
+          begin({
+            role: "coordinator",
+            coordinator: CoordinatorId.make("nobody"),
+          }),
+        ),
+        clash: yield* Effect.flip(
+          begin({ parent: byWork.id, work: (yield* newWork(upkeep)).id }),
+        ),
+      };
+
+      const unowned = yield* held.list({
+        kinds: ["unowned-session"],
+        states: ["open"],
+        area: "all",
+      });
+
+      const active = (yield* coordinators.list()).filter(
+        (found) => found.state === "active",
+      );
+
+      const rows = (yield* log.read({ kinds: ["session"], limit: 50 })).entries;
+
+      return {
+        fixture,
+        own,
+        byWork,
+        byParent,
+        byRun,
+        nobody,
+        profiles,
+        failures,
+        unowned,
+        active,
+        rows,
+        owner: yield* sessions.ownerOf({ session: byParent.id }),
+        briefs: yield* fixture.briefs,
+      };
+    }),
+  );
+
+  expect(result.own.owner).toEqual({ coordinator: upkeep });
+  expect(result.own.profile).toBe(
+    result.profiles.coordinators[upkeep] ?? result.profiles.roles.coordinator,
+  );
+  expect(result.byWork.profile).toBe(result.profiles.roles.builder);
+  expect(result.byWork.owner.coordinator).toBe(kestrel);
+  expect(result.byWork.owner.work).toBeDefined();
+  expect(result.byParent.owner).toEqual({
+    ...result.byWork.owner,
+    parent: result.byWork.id,
+  });
+  expect(result.owner).toEqual(result.byParent.owner);
+  expect(result.byRun.owner.coordinator).toBe(upkeep);
+  expect(result.byRun.owner.flagged).toBeUndefined();
+  expect(result.nobody.owner).toEqual({
+    coordinator: general,
+    flagged: "unowned",
+  });
+
+  expect(result.failures.parent).toMatchObject({
+    _tag: "LinkFailed",
+    reason: "parent-unknown",
+  });
+  expect(result.failures.work).toMatchObject({ _tag: "WorkNotFound" });
+  expect(result.failures.run).toMatchObject({
+    _tag: "LinkFailed",
+    reason: "run-unknown",
+  });
+  expect(result.failures.asBuilder).toMatchObject({
+    _tag: "LinkFailed",
+    reason: "conflict",
+  });
+  expect(result.failures.coordinator).toMatchObject({
+    _tag: "CoordinatorNotFound",
+  });
+  expect(result.failures.clash).toMatchObject({
+    _tag: "LinkFailed",
+    reason: "conflict",
+  });
+
+  expect(result.unowned).toHaveLength(1);
+  expect(result.unowned[0]).toMatchObject({
+    coordinator: general,
+    title: "Unowned session: Nobody's",
+    recommendation: general,
+    about: { session: result.nobody.id },
+  });
+  expect(result.unowned[0]?.choices.map((choice) => choice.id)).toEqual(
+    result.active.map((found) => found.id),
+  );
+
+  expect(result.briefs[0]).toContain("upkeep");
+  expect(result.briefs.slice(1).every((brief) => brief === undefined)).toBe(
+    true,
+  );
+
+  expect(
+    result.rows
+      .map((row) => row.text)
+      .filter((text) => text.startsWith("Started")),
+  ).toContain(`Started builder Worker for ${kestrel}: To fix the flaky tests`);
+  expect(result.rows.find((row) => row.text.includes("Nobody's"))?.level).toBe(
+    "warn",
+  );
+});
+
+test("start with no connected machine, or the one asked for missing, is NoRunner", async () => {
+  const { none, named } = await run(
+    Effect.gen(function* () {
+      const none = yield* Effect.flip(begin());
+
+      const fixture = yield* ready;
+
+      yield* fixture.connect("beta", { runners: ["herdr"] });
+
+      const named = yield* Effect.flip(
+        begin({ machine: MachineId.make("gone") }),
+      );
+
+      return { none, named };
+    }),
+  );
+
+  expect(none).toMatchObject({ _tag: "NoRunner" });
+  expect(named).toMatchObject({ _tag: "NoRunner", machine: "gone" });
+});
+
+test("a start whose link drops is retried under one key and starts one session, and past three retries is NoRunner", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+
+      yield* Ref.set(fixture.drop, 2);
+
+      const fiber = yield* Effect.forkChild(begin());
+
+      yield* TestClock.adjust("3 seconds");
+
+      const started = yield* Fiber.join(fiber);
+
+      const keys = yield* fixture.startAttempts;
+      const real = yield* fixture.started;
+
+      yield* Ref.set(fixture.drop, 10);
+
+      const failing = yield* Effect.forkChild(
+        Effect.flip(begin({ title: "Second" })),
+      );
+
+      yield* TestClock.adjust("10 seconds");
+
+      const refused = yield* Fiber.join(failing);
+
+      return {
+        started,
+        keys,
+        real,
+        refused,
+        attempts: (yield* fixture.startAttempts).length,
+        listed: yield* sessions.list({}),
+      };
+    }),
+  );
+
+  expect(result.keys).toHaveLength(3);
+  expect(new Set(result.keys).size).toBe(1);
+  expect(result.real).toHaveLength(1);
+  expect(result.real[0]?.session).toBe(result.started.id);
+  expect(result.refused).toMatchObject({ _tag: "NoRunner" });
+  expect(result.attempts).toBe(3 + 4);
+  expect(result.listed).toHaveLength(1);
+});
+
+test("link returns a known session as it is, refuses another owner and a worker's other machine", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const work = yield* newWork(kestrel);
+      const mine = SessionId.make("ses_linked");
+
+      const link = {
+        session: mine,
+        work: work.id,
+        machine: alpha,
+        runner: "headless",
+        directory: "/work",
+      } as const;
+
+      const first = yield* sessions.link(link);
+      const again = yield* sessions.link(link);
+
+      const other = yield* Effect.flip(
+        sessions.link({ ...link, work: (yield* newWork(upkeep)).id }),
+      );
+
+      const stranger = yield* Effect.flip(
+        sessions
+          .link({
+            ...link,
+            session: SessionId.make("ses_other"),
+            machine: beta,
+          })
+          .pipe(
+            Effect.provideService(CurrentCaller, {
+              token: "tok",
+              scope: "worker",
+              machine: alpha,
+            }),
+          ),
+      );
+
+      const missing = yield* Effect.flip(
+        sessions.link({
+          ...link,
+          session: SessionId.make("ses_x"),
+          work: WorkId.make("nope"),
+        }),
+      );
+
+      const bare = yield* sessions.link({
+        session: SessionId.make("ses_bare"),
+        machine: alpha,
+        runner: "headless",
+        directory: "/work",
+      });
+
+      return { first, again, other, stranger, missing, bare };
+    }),
+  );
+
+  expect(result.first).toMatchObject({
+    title: "Linked session",
+    role: "builder",
+    why: "Linked from OpenCode",
+    profile: "unknown/unknown",
+    state: "running",
+    machine: "alpha",
+    owner: { coordinator: kestrel },
+  });
+  expect(result.again).toEqual(result.first);
+  expect(result.other).toMatchObject({
+    _tag: "LinkFailed",
+    reason: "conflict",
+  });
+  expect(result.stranger).toMatchObject({
+    _tag: "LinkFailed",
+    reason: "conflict",
+  });
+  expect(result.missing).toMatchObject({
+    _tag: "LinkFailed",
+    reason: "work-unknown",
+  });
+  expect(result.bare.owner).toEqual({
+    coordinator: general,
+    flagged: "unowned",
+  });
+});
+
+test("a wake is delivered once, retried under one key when the link drops, and stored for a machine that's away until it's back", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin();
+
+      const ask = (message: string) =>
+        sessions.wake({ session: worker.id, reason: "ask", message });
+
+      yield* ask("one");
+
+      yield* Ref.set(fixture.drop, 2);
+
+      const second = yield* Effect.forkChild(ask("two"));
+
+      yield* TestClock.adjust("3 seconds");
+      yield* Fiber.join(second);
+
+      const attemptsAfterTwo = yield* fixture.attempts;
+
+      yield* Ref.set(fixture.drop, 10);
+
+      const third = yield* Effect.forkChild(ask("three"));
+
+      yield* TestClock.adjust("10 seconds");
+      yield* Fiber.join(third);
+
+      yield* Ref.set(fixture.drop, 0);
+
+      const storedAfterThree = yield* wakeRows;
+
+      yield* fixture.disconnect("alpha");
+      yield* ask("four");
+
+      const storedAway = yield* wakeRows;
+      const deliveredAway = yield* fixture.delivered;
+
+      yield* fixture.connect("alpha");
+      yield* settle;
+
+      const missing = yield* Effect.flip(
+        sessions.wake({
+          session: SessionId.make("ses_nope"),
+          reason: "ask",
+          message: "x",
+        }),
+      );
+
+      return {
+        attemptsAfterTwo,
+        storedAfterThree,
+        storedAway,
+        deliveredAway,
+        delivered: yield* fixture.delivered,
+        left: yield* wakeRows,
+        missing,
+      };
+    }),
+  );
+
+  const [first, ...retried] = result.attemptsAfterTwo;
+
+  expect(first).toBeDefined();
+  expect(retried).toHaveLength(3);
+  expect(new Set(retried).size).toBe(1);
+  expect(retried[0]).not.toBe(first);
+
+  expect(result.storedAfterThree.map((row) => row.reason)).toEqual(["ask"]);
+  expect(result.storedAway).toHaveLength(2);
+  expect(result.deliveredAway.map((delivery) => delivery.message)).toEqual([
+    "one",
+    "two",
+  ]);
+
+  expect(result.delivered.map((delivery) => delivery.message)).toEqual([
+    "one",
+    "two",
+    "three",
+    "four",
+  ]);
+  expect(result.delivered[2]?.key).toBe(result.storedAfterThree[0]?.id);
+  expect(new Set(result.delivered.map((delivery) => delivery.key)).size).toBe(
+    4,
+  );
+  expect(result.left).toEqual([]);
+  expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
+});
+
+test("a wake for a forgotten machine is NoRunner, and one the worker no longer runs marks the session ended", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const machines = yield* Machines.Service;
+      const sessions = yield* Service;
+
+      yield* fixture.connect("beta");
+
+      const here = yield* begin({ machine: alpha });
+      const there = yield* begin({ machine: beta });
+
+      const wake = (session: SessionId) =>
+        sessions.wake({ session, reason: "ask", message: "hi" });
+
+      yield* machines.forget({ machine: beta });
+
+      const forgotten = yield* Effect.flip(wake(there.id));
+
+      yield* fixture.forget(here.id);
+
+      const gone = yield* Effect.flip(wake(here.id));
+
+      return {
+        forgotten,
+        gone,
+        state: (yield* sessions.get({ session: here.id })).state,
+      };
+    }),
+  );
+
+  expect(result.forgotten).toMatchObject({ _tag: "NoRunner", machine: "beta" });
+  expect(result.gone).toMatchObject({ _tag: "SessionEnded" });
+  expect(result.state).toBe("ended");
+});
+
+test("compact asks the worker, holds wakes while it runs and delivers them once the session is observed again", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin();
+
+      const compacting = yield* sessions
+        .compact({ session: worker.id })
+        .pipe(Effect.andThen(sessions.get({ session: worker.id })));
+
+      yield* sessions.wake({
+        session: worker.id,
+        reason: "ask",
+        message: "later",
+      });
+
+      const held = yield* wakeRows;
+      const before = yield* fixture.delivered;
+
+      yield* sessions.observe({ session: worker.id, state: "running" });
+
+      const ended = yield* begin({ title: "Done" });
+
+      yield* sessions.end({ session: ended.id });
+
+      return {
+        compacting,
+        held,
+        before,
+        after: yield* fixture.delivered,
+        compacts: yield* fixture.compacts,
+        left: yield* wakeRows,
+        again: yield* Effect.flip(sessions.compact({ session: ended.id })),
+      };
+    }),
+  );
+
+  expect(result.compacting.state).toBe("compacting");
+  expect(result.compacts).toHaveLength(1);
+  expect(result.held).toHaveLength(1);
+  expect(result.before).toEqual([]);
+  expect(result.after.map((delivery) => delivery.message)).toEqual(["later"]);
+  expect(result.left).toEqual([]);
+  expect(result.again).toMatchObject({ _tag: "SessionEnded" });
+});
+
+test("fresh keeps the title and owner, ends the old session and moves its pending wakes, and a wake for the old one follows", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const work = yield* newWork(kestrel);
+      const old = yield* begin({ title: "Keeps its title", work: work.id });
+
+      yield* sessions.compact({ session: old.id });
+      yield* sessions.wake({
+        session: old.id,
+        reason: "ask",
+        message: "pending",
+      });
+
+      const successor = yield* sessions.fresh({
+        session: old.id,
+        handover: "Carry on from here",
+      });
+
+      const after = yield* sessions.get({ session: old.id });
+      const moved = yield* wakeRows;
+
+      yield* sessions.observe({ session: successor.id, state: "idle" });
+
+      const toOld = yield* sessions.wake({
+        session: old.id,
+        reason: "ask",
+        message: "to the old one",
+      });
+
+      return {
+        old,
+        successor,
+        after,
+        moved,
+        toOld,
+        delivered: yield* fixture.delivered,
+        missing: yield* Effect.flip(
+          sessions.fresh({
+            session: SessionId.make("ses_nope"),
+            handover: "x",
+          }),
+        ),
+        briefs: yield* fixture.briefs,
+      };
+    }),
+  );
+
+  expect(result.successor.title).toBe("Keeps its title");
+  expect(result.successor.owner).toEqual(result.old.owner);
+  expect(result.successor.machine).toBe(result.old.machine);
+  expect(result.successor.replaces).toBe(result.old.id);
+  expect(result.successor.id).not.toBe(result.old.id);
+  expect(result.after.state).toBe("ended");
+  expect(result.moved.map((row) => row.session)).toEqual([result.successor.id]);
+  expect(
+    result.delivered.map((delivery) => [delivery.session, delivery.message]),
+  ).toEqual([
+    [result.successor.id, "pending"],
+    [result.successor.id, "to the old one"],
+  ]);
+  expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
+  expect(result.briefs.every((brief) => brief === undefined)).toBe(true);
+});
+
+test("a fresh coordinator session is attached, given a rebuilt brief, and freshSession starts one for a coordinator with none", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const coordinators = yield* Coordinators.Service;
+
+      const first = yield* coordinators.freshSession({
+        coordinator: upkeep,
+        handover: "First handover",
+        reason: "by-hand",
+      });
+
+      const afterFirst = yield* coordinators.get({ coordinator: upkeep });
+
+      const second = yield* coordinators.freshSession({
+        coordinator: upkeep,
+        handover: "Second handover",
+        reason: "periodic",
+      });
+
+      const afterSecond = yield* coordinators.get({ coordinator: upkeep });
+      const sessions = yield* Service;
+
+      return {
+        first,
+        afterFirst,
+        second,
+        afterSecond,
+        old: yield* sessions.get({ session: first.id }),
+        briefs: yield* fixture.briefs,
+      };
+    }),
+  );
+
+  expect(result.first).toMatchObject({
+    role: "coordinator",
+    owner: { coordinator: upkeep },
+    why: "Fresh session (by-hand)",
+  });
+  expect(result.first.replaces).toBeUndefined();
+  expect(result.afterFirst.session).toBe(result.first.id);
+  expect(result.second.replaces).toBe(result.first.id);
+  expect(result.second.title).toBe(result.first.title);
+  expect(result.afterSecond.session).toBe(result.second.id);
+  expect(result.old.state).toBe("ended");
+  expect(result.briefs).toHaveLength(2);
+  expect(result.briefs.every((brief) => brief !== undefined)).toBe(true);
+});
+
+test("end moves a pending reply to the coordinator's current session, and drops other wakes with the session", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+
+      yield* fixture.connect("beta");
+
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+
+      const worker = yield* begin({
+        title: "Away",
+        machine: beta,
+        work: (yield* newWork(upkeep)).id,
+      });
+
+      yield* fixture.disconnect("beta");
+
+      yield* sessions.wake({
+        session: worker.id,
+        reason: "reply",
+        message: "yes, do it",
+      });
+      yield* sessions.wake({
+        session: worker.id,
+        reason: "ask",
+        message: "never mind",
+      });
+
+      const pending = yield* wakeRows;
+
+      yield* sessions.end({ session: worker.id });
+
+      return {
+        own,
+        worker,
+        pending,
+        delivered: yield* fixture.delivered,
+        left: yield* wakeRows,
+        ended: yield* sessions.get({ session: worker.id }),
+        again: yield* sessions.end({ session: worker.id }),
+      };
+    }),
+  );
+
+  expect(result.pending.map((row) => row.reason)).toEqual(["reply", "ask"]);
+  expect(result.ended.state).toBe("ended");
+  expect(result.ended.endedAt).toBeDefined();
+  expect(result.delivered).toEqual([
+    {
+      machine: "alpha",
+      key: result.pending[0]?.id ?? "",
+      session: result.own.id,
+      message: "From Away, which ended: yes, do it",
+    },
+  ]);
+  expect(result.left).toEqual([]);
+  expect(result.again).toBeUndefined();
+});
+
+test("transcript, follow and say reach the session's machine, and a repeated say key sends once", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin();
+
+      const messages = [
+        {
+          id: "m1",
+          role: "user" as const,
+          text: "hello",
+          at: DateTime.makeUnsafe("2026-12-14T12:00:00.000Z"),
+        },
+        {
+          id: "m2",
+          role: "assistant" as const,
+          text: "hi",
+          at: DateTime.makeUnsafe("2026-12-14T12:00:01.000Z"),
+        },
+      ];
+
+      yield* Ref.set(fixture.transcript, messages);
+
+      const read = yield* sessions.transcript({
+        session: worker.id,
+        limit: 10,
+      });
+
+      const followed = yield* Stream.runCollect(
+        sessions.follow({ session: worker.id }),
+      );
+
+      yield* sessions.say({ key: "say-1", session: worker.id, text: "Go on" });
+      yield* sessions.say({ key: "say-1", session: worker.id, text: "Go on" });
+
+      const attempts = yield* fixture.attempts;
+
+      yield* fixture.disconnect("alpha");
+
+      const away = {
+        say: yield* Effect.flip(
+          sessions.say({ key: "say-2", session: worker.id, text: "Anyone?" }),
+        ),
+        transcript: yield* Effect.flip(
+          sessions.transcript({ session: worker.id, limit: 10 }),
+        ),
+        follow: yield* Effect.flip(
+          Stream.runCollect(sessions.follow({ session: worker.id })),
+        ),
+        stored: yield* wakeRows,
+      };
+
+      yield* fixture.connect("alpha");
+      yield* sessions.end({ session: worker.id });
+
+      return {
+        read,
+        followed,
+        attempts,
+        delivered: yield* fixture.delivered,
+        away,
+        ended: yield* Effect.flip(
+          sessions.say({
+            key: "say-3",
+            session: worker.id,
+            text: "Still there?",
+          }),
+        ),
+        missing: yield* Effect.flip(
+          sessions.say({
+            key: "k",
+            session: SessionId.make("ses_nope"),
+            text: "x",
+          }),
+        ),
+      };
+    }),
+  );
+
+  expect(result.read.messages.map((message) => message.id)).toEqual([
+    "m1",
+    "m2",
+  ]);
+  expect([...result.followed].map((message) => message.id)).toEqual([
+    "m1",
+    "m2",
+  ]);
+  expect(result.attempts).toEqual(["say-1"]);
+  expect(result.delivered.map((delivery) => delivery.message)).toEqual([
+    "Go on",
+  ]);
+  expect(result.away.say).toMatchObject({ _tag: "NoRunner" });
+  expect(result.away.transcript).toMatchObject({ _tag: "NoRunner" });
+  expect(result.away.follow).toMatchObject({ _tag: "NoRunner" });
+  expect(result.away.stored).toEqual([]);
+  expect(result.ended).toMatchObject({ _tag: "SessionEnded" });
+  expect(result.missing).toMatchObject({ _tag: "SessionNotFound" });
+});
+
+test("a worker going idle, waiting and ended wakes its coordinator once for each change, and a run's session never does", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+      const queued = yield* queuedRun;
+
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const forRun = yield* begin({ title: "For a run", run: queued.id });
+
+      const heard = Effect.map(fixture.delivered, (all) =>
+        toSession(all, own.id).map((delivery) => delivery.message),
+      );
+
+      const observe = (
+        state: "running" | "idle" | "waiting" | "ended",
+        until?: string,
+      ) =>
+        sessions
+          .observe({
+            session: worker.id,
+            state,
+            ...(until !== undefined && { until }),
+          })
+          .pipe(Effect.andThen(heard));
+
+      const counts = [
+        (yield* observe("running")).length,
+        (yield* observe("idle")).length,
+        (yield* observe("idle")).length,
+        (yield* observe("running")).length,
+        (yield* observe("waiting", "his reply")).length,
+        (yield* observe("ended")).length,
+      ];
+
+      yield* sessions.observe({ session: forRun.id, state: "idle" });
+      yield* sessions.observe({
+        session: forRun.id,
+        state: "waiting",
+        until: "a permission",
+      });
+      yield* sessions.observe({ session: forRun.id, state: "ended" });
+
+      return { worker, counts, heard: yield* heard };
+    }),
+  );
+
+  expect(result.counts).toEqual([0, 1, 1, 1, 2, 3]);
+  expect(result.heard).toHaveLength(3);
+  expect(result.heard[0]).toBe(
+    `Worker (${result.worker.id}) is idle. sessions.transcript reads its output.`,
+  );
+  expect(result.heard[1]).toBe(
+    `Worker (${result.worker.id}) is waiting: his reply. sessions.transcript reads its output.`,
+  );
+  expect(result.heard[2]).toBe(
+    `Worker (${result.worker.id}) ended. sessions.transcript reads its output.`,
+  );
+});
+
+test("a coordinator with no session gets a warn row, not a wake, when its worker goes idle", async () => {
+  const rows = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const log = yield* Log.Service;
+
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      yield* sessions.observe({ session: worker.id, state: "idle" });
+
+      return (yield* log.read({ kinds: ["system"], limit: 20 })).entries;
+    }),
+  );
+
+  expect(rows.map((row) => [row.level, row.text])).toContainEqual([
+    "warn",
+    `Couldn't wake ${upkeep}: it has no session`,
+  ]);
+});
+
+test("a coordinator observed idle compacts once its work is done, at most once in ten minutes, and is asked for a handover when it's old, once a day", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const work = yield* Work.Service;
+      const sql = yield* SqlClient.SqlClient;
+
+      const own = yield* coordinatorOf(upkeep);
+
+      const finish = Effect.gen(function* () {
+        const item = yield* newWork(upkeep);
+
+        yield* work.update({ work: item.id, patch: { state: "done" } });
+      });
+
+      const idle = sessions.observe({ session: own.id, state: "idle" });
+
+      yield* idle;
+
+      const untouched = (yield* fixture.compacts).length;
+
+      yield* finish;
+      yield* TestClock.adjust("1 second");
+      yield* idle;
+
+      const first = (yield* fixture.compacts).length;
+
+      yield* TestClock.adjust("1 second");
+      yield* finish;
+      yield* TestClock.adjust("1 second");
+      yield* idle;
+
+      const guarded = (yield* fixture.compacts).length;
+
+      yield* TestClock.adjust("11 minutes");
+      yield* idle;
+
+      const second = (yield* fixture.compacts).length;
+
+      const longAgo = DateTime.formatIso(
+        DateTime.subtractDuration(yield* DateTime.now, Duration.days(8)),
+      );
+
+      yield* sql`UPDATE sessions SET started_at = ${longAgo} WHERE id = ${own.id}`;
+      yield* TestClock.adjust("11 minutes");
+      yield* sessions.observe({ session: own.id, state: "running" });
+      yield* idle;
+      yield* idle;
+
+      return {
+        untouched,
+        first,
+        guarded,
+        second,
+        asked: toSession(yield* fixture.delivered, own.id).map(
+          (delivery) => delivery.message,
+        ),
+      };
+    }),
+  );
+
+  expect(result.untouched).toBe(0);
+  expect(result.first).toBe(1);
+  expect(result.guarded).toBe(1);
+  expect(result.second).toBe(2);
+  expect(result.asked).toHaveLength(1);
+  expect(result.asked[0]).toContain("coordinators.freshSession");
+});
+
+const permission = (session: SessionId, title: string) =>
+  Held.Service.use((held) =>
+    held.hold({
+      kind: "permission",
+      coordinator: upkeep,
+      title,
+      summary: "It asks to push",
+      choices: [
+        { id: "allow-once", label: "Allow once" },
+        { id: "allow-always", label: "Allow always" },
+        { id: "allow-for", label: "Allow for" },
+        { id: "deny", label: "Deny" },
+      ],
+      about: { session },
+    }),
+  );
+
+test("a permission answered allow-for wakes the coordinator with its scope, allow-once and deny wake no one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+      const own = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      const ask = (title: string) => permission(worker.id, title);
+
+      const once = yield* ask("Push once");
+      const denied = yield* ask("Push denied");
+      const wide = yield* ask("Push to anything");
+      const always = yield* ask("Push always");
+
+      yield* held.answer({
+        held: once.id,
+        choice: "allow-once",
+        from: "dashboard",
+      });
+      yield* held.answer({
+        held: denied.id,
+        choice: "deny",
+        from: "dashboard",
+      });
+      yield* settle;
+
+      const quiet = yield* fixture.delivered;
+
+      yield* held.answer({
+        held: wide.id,
+        choice: "allow-for",
+        scope: "these-repos",
+        from: "dashboard",
+      });
+      yield* held.answer({
+        held: always.id,
+        choice: "allow-always",
+        from: "inbox",
+      });
+      yield* settle;
+
+      return {
+        own,
+        worker,
+        quiet,
+        woken: yield* fixture.delivered,
+      };
+    }),
+  );
+
+  expect(result.quiet).toEqual([]);
+  expect(result.woken).toHaveLength(2);
+  expect(
+    result.woken.every((delivery) => delivery.session === result.own.id),
+  ).toBe(true);
+  expect(result.woken[0]?.message).toContain("Push to anything");
+  expect(result.woken[0]?.message).toContain("allow-for for these-repos");
+  expect(result.woken[0]?.message).toContain(result.worker.id);
+  expect(result.woken[1]?.message).toContain("allow-always");
+});
+
+test("a reply of his wakes the session it's about, and an unowned session answered moves to the coordinator he chose", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+      const sessions = yield* Service;
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const nobody = yield* begin({ title: "Nobody's" });
+
+      const question = yield* held.hold({
+        kind: "decision",
+        coordinator: upkeep,
+        title: "Which database?",
+        summary: "",
+        choices: [
+          { id: "sqlite", label: "SQLite" },
+          { id: "pg", label: "Postgres" },
+        ],
+        recommendation: "sqlite",
+        about: { session: worker.id },
+      });
+
+      yield* held.answer({
+        held: question.id,
+        choice: "pg",
+        from: "dashboard",
+      });
+
+      const [unowned] = yield* held.list({
+        kinds: ["unowned-session"],
+        states: ["open"],
+        area: "all",
+      });
+
+      if (unowned === undefined) return yield* Effect.die("no unowned item");
+
+      yield* held.answer({
+        held: unowned.id,
+        choice: "kestrel",
+        from: "dashboard",
+      });
+      yield* settle;
+
+      return {
+        delivered: yield* fixture.delivered,
+        worker,
+        moved: yield* sessions.get({ session: nobody.id }),
+        listed: yield* sessions.list({ flagged: true }),
+      };
+    }),
+  );
+
+  expect(result.delivered).toHaveLength(1);
+  expect(result.delivered[0]).toMatchObject({ session: result.worker.id });
+  expect(result.delivered[0]?.message).toBe(
+    'Answered "Which database?": Postgres',
+  );
+  expect(result.moved.owner).toEqual({ coordinator: kestrel });
+  expect(result.listed).toEqual([]);
+});
+
+test("list filters, search finds by title and why for one coordinator, and changes carries every write", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const mine = yield* newWork(upkeep);
+
+      const changes = yield* Effect.forkChild(
+        Stream.runCollect(Stream.take(sessions.changes(), 3)),
+      );
+
+      yield* settle;
+
+      const first = yield* begin({ title: "Flaky tests", work: mine.id });
+
+      const second = yield* begin({
+        title: "Docs",
+        why: "Write the flaky guide",
+      });
+
+      yield* sessions.observe({
+        session: first.id,
+        state: "idle",
+        title: "Stable tests",
+      });
+
+      return {
+        first,
+        second,
+        changed: yield* Fiber.join(changes),
+        byCoordinator: yield* sessions.list({ coordinator: upkeep }),
+        byWork: yield* sessions.list({ work: mine.id }),
+        none: yield* sessions.list({ states: [] }),
+        ended: yield* sessions.list({ states: ["ended"] }),
+        flagged: yield* sessions.list({ flagged: true }),
+        hits: yield* sessions.search({ text: "flaky", limit: 10 }),
+        renamed: yield* sessions.search({ text: "stable", limit: 10 }),
+        mineOnly: yield* sessions.search({
+          text: "flaky",
+          coordinator: upkeep,
+          limit: 10,
+        }),
+        one: yield* sessions.search({ text: "flaky", limit: 0 }),
+      };
+    }),
+  );
+
+  expect(
+    [...result.changed].map((session) => [session.id, session.state]),
+  ).toEqual([
+    [result.first.id, "running"],
+    [result.second.id, "running"],
+    [result.first.id, "idle"],
+  ]);
+  expect(result.byCoordinator.map((session) => session.id)).toEqual([
+    result.first.id,
+  ]);
+  expect(result.byWork.map((session) => session.id)).toEqual([result.first.id]);
+  expect(result.none).toEqual([]);
+  expect(result.ended).toEqual([]);
+  expect(result.flagged.map((session) => session.id)).toEqual([
+    result.second.id,
+  ]);
+  expect(result.hits.map((session) => session.id).toSorted()).toEqual(
+    [result.first.id, result.second.id].toSorted(),
+  );
+  expect(result.renamed.map((session) => session.id)).toEqual([
+    result.first.id,
+  ]);
+  expect(result.mineOnly.map((session) => session.id)).toEqual([
+    result.first.id,
+  ]);
+  expect(result.one).toHaveLength(1);
+});
