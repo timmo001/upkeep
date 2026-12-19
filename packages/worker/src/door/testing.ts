@@ -107,6 +107,8 @@ export class FakeInbox {
   readonly posters = new Map<string, { session: string; root: string }>();
   /** The threads a session has read since he last wrote in them. */
   readonly readBySession = new Set<string>();
+  /** The sessions the Inbox itself wakes (its live agents). */
+  readonly live = new Set<string>();
   private counter = 0;
 
   private id(prefix: string) {
@@ -351,10 +353,20 @@ export class FakeInbox {
           {
             thread_id: id,
             subject: list[0]?.body ?? "",
+            // As the live Inbox: unread until a session reads the thread, whoever
+            // wrote after him
             unread:
-              list.at(-1)?.author === "person" && !this.readBySession.has(id),
+              list.some((each) => each.author === "person") &&
+              !this.readBySession.has(id),
             last_person_message_id:
               list.findLast((each) => each.author === "person")?.id ?? null,
+            last_person_at: (() => {
+              const last = list.findLast((each) => each.author === "person");
+
+              return last === undefined
+                ? null
+                : new Date(last.at).toISOString();
+            })(),
           },
         ];
       });
@@ -443,18 +455,24 @@ export class FakeInbox {
         const session = named ? words[3] : undefined;
         const [action = "", json = "{}"] = words.slice(named ? 4 : 2);
 
-        const answer =
-          words[1] === "projects"
-            ? this.up
-              ? {
-                  exit: 0,
-                  out: JSON.stringify({
-                    projects: this.roots.map((root) => ({ root })),
-                  }),
-                  err: "",
-                }
-              : { exit: 1, out: "", err: "inbox_off: The Inbox is off" }
-            : this.call(action, decodeInput(json), session);
+        const off = { exit: 1, out: "", err: "inbox_off: The Inbox is off" };
+
+        const listing = (value: Record<string, ReadonlyArray<unknown>>) =>
+          this.up ? { exit: 0, out: JSON.stringify(value), err: "" } : off;
+
+        const answerFor = () => {
+          if (words[1] === "agents")
+            return listing({
+              agents: [...this.live].map((id) => ({ id, live: true })),
+            });
+
+          if (words[1] === "projects")
+            return listing({ projects: this.roots.map((root) => ({ root })) });
+
+          return this.call(action, decodeInput(json), session);
+        };
+
+        const answer = answerFor();
 
         const stdout = new TextEncoder().encode(answer.out);
         const stderr = new TextEncoder().encode(answer.err);

@@ -9,6 +9,7 @@ import { beforeEach, expect, test } from "bun:test";
 import { KeyedInboxSend, InboxWithdraw } from "@upkeep/api/channel";
 import { Context, Effect, Layer, ManagedRuntime, Schema } from "effect";
 import { TestClock } from "effect/testing";
+import { BunServices } from "@effect/platform-bun";
 import { layerOf } from "../runtime/Config.ts";
 import { Identity } from "../runtime/Hello.ts";
 import { Door } from "../runtime/Ports.ts";
@@ -47,6 +48,7 @@ const open = () =>
       Layer.provideMerge(layerOf({})),
       Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(start))),
       Layer.provideMerge(TestClock.layer()),
+      Layer.provideMerge(BunServices.layer),
     ),
   );
 
@@ -200,7 +202,10 @@ test("an answer to a question on an earlier message rides on his next reply, onc
 
   await passes(runtime);
 
-  expect(answersOf(answered?.id ?? "")).toEqual({ q1: "yes", q2: "no" });
+  expect(answersOf(answered?.id ?? "")).toEqual({
+    [`${sent.message}/q1`]: "yes",
+    [`${second.message}/q2`]: "no",
+  });
   expect(answersOf(followUp?.id ?? "")).toEqual({});
 
   const another = inbox.person(thread, "and again");
@@ -401,4 +406,151 @@ test("an ingest that fails, then a restart, still delivers the reply once", asyn
   expect(heard()).toEqual([[reply, "ses_coord", "Coordinator"]]);
 
   await restarted.dispose();
+});
+
+const agentPosts = (thread: string, session: string) =>
+  inbox.call("send_message", { body: "Other news", reply_to: thread }, session);
+
+test("his reply while the worker was down, then an agent post before the door's first read, is still routed once", async () => {
+  server.sessions = [coordinator()];
+
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const first = open();
+  const early = inbox.person(thread, "first")?.id ?? "";
+
+  await passes(first);
+  await first.dispose();
+
+  // The worker is down for the next events
+  agentPosts(thread, "ses_coord");
+
+  const reply = inbox.person(thread, "are you sure?")?.id ?? "";
+
+  agentPosts(thread, "ses_coord");
+
+  const restarted = open();
+
+  await passes(restarted);
+  await passes(restarted);
+
+  expect(heard()).toEqual([
+    [early, "ses_coord", "Coordinator"],
+    [reply, "ses_coord", "Coordinator"],
+  ]);
+
+  await restarted.dispose();
+});
+
+test("a thread read for the first time, with an agent post after his reply, still passes the reply on", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const reply = inbox.person(thread, "yes")?.id ?? "";
+
+  agentPosts(thread, "ses_coord");
+
+  await passes(runtime);
+
+  expect(heard()).toEqual([[reply, "ses_coord", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
+test("two replies of his in a row, then an agent post, are both passed on", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+
+  inbox.person(thread, "old, answered");
+  agentPosts(thread, "ses_coord");
+
+  const one = inbox.person(thread, "one")?.id ?? "";
+  const two = inbox.person(thread, "two")?.id ?? "";
+
+  agentPosts(thread, "ses_coord");
+
+  await passes(runtime);
+
+  expect(heard().map(([message]) => message)).toEqual([one, two]);
+
+  await runtime.dispose();
+});
+
+test("an unread reply older than a day is still passed on", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+
+  inbox.now = start - 3 * 86_400_000;
+
+  const reply = inbox.person(thread, "while you were away")?.id ?? "";
+
+  await passes(runtime);
+
+  expect(heard()).toEqual([[reply, "ses_coord", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
+test("a reply an agent read first counts as delivered to it, and isn't passed on", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+
+  inbox.person(thread, "yes");
+  inbox.call("read_thread", { thread_id: thread }, "ses_coord");
+
+  await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  await runtime.dispose();
+});
+
+test("a session the Inbox wakes itself is left to that wake, which settles the reply", async () => {
+  server.sessions = [coordinator()];
+  inbox.live.add("ses_coord");
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+
+  inbox.person(thread, "yes");
+
+  await passes(runtime);
+  await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  // The Inbox's own wake delivers it
+  inbox.readBySession.add(thread);
+
+  for (const _ of [1, 2, 3, 4, 5, 6, 7]) await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  await runtime.dispose();
+});
+
+test("a reply the Inbox's own wake never delivered is passed on after three minutes", async () => {
+  server.sessions = [coordinator()];
+  inbox.live.add("ses_coord");
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const reply = inbox.person(thread, "yes")?.id ?? "";
+
+  for (const _ of [1, 2, 3, 4, 5]) await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  await passes(runtime);
+  await passes(runtime);
+
+  expect(heard()).toEqual([[reply, "ses_coord", "Coordinator"]]);
+
+  await runtime.dispose();
 });

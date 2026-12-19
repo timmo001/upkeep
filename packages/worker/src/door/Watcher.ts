@@ -20,6 +20,14 @@
  * as it may post about any repository. A reply found that way carries the
  * session, so the server links the thread to it. A thread the server already
  * knows from Upkeep's own sends is read as before, not twice.
+ *
+ * A reply the Inbox lists as unread by every agent is never skipped, whatever
+ * an agent wrote after it, on the first read of a thread, after a restart
+ * too: the server's own record of what it routed is what keeps it from being
+ * delivered twice. One an agent has read counts as delivered to that agent. A
+ * session the Inbox wakes itself (a live agent of its own, or one Plannotator's
+ * Resume also runs) gets three minutes for that wake first, so a reply wakes
+ * it once.
  */
 import { IncomingReply } from "@upkeep/api/inbox/Schema";
 import { Service as InboxService } from "@upkeep/api/inbox/Service";
@@ -30,6 +38,7 @@ import {
   DateTime,
   Duration,
   Effect,
+  FileSystem,
   Layer,
   Option,
   Predicate,
@@ -38,6 +47,7 @@ import {
 import { WorkerConfig } from "../runtime/Config.ts";
 import { Identity } from "../runtime/Hello.ts";
 import { DoorConfig } from "./Door.ts";
+import { runningElsewhere } from "./Elsewhere.ts";
 import { make as makePlannotator } from "./Plannotator.ts";
 
 export const every = Duration.seconds(30);
@@ -47,6 +57,12 @@ export const lookBack = Duration.hours(24);
 
 /** How often a live coordinator is listed in every folder, not only its own. */
 export const wideEvery = Duration.minutes(2);
+
+/**
+ * How long a reply for a session the Inbox itself wakes is left to that wake
+ * before the door passes it on as well, so one reply wakes once.
+ */
+export const wakeGrace = Duration.minutes(3);
 
 /** Folders that only hold an agent run's own scratch threads, never a session's. */
 const scratch =
@@ -60,6 +76,9 @@ const Listed = Schema.Struct({
       unread: Schema.optionalKey(Schema.Boolean),
       tagged_you: Schema.optionalKey(Schema.Boolean),
       last_person_message_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      last_person_at: Schema.optionalKey(
+        Schema.NullOr(Schema.Union([Schema.String, Schema.Finite])),
+      ),
     }),
   ),
 });
@@ -121,6 +140,25 @@ export const answerText = (answer: Answer): string => {
 
 const decodeReply = Schema.decodeUnknownEffect(IncomingReply);
 
+/**
+ * Where the run of his messages that ends in the one the Inbox lists as
+ * unread begins; his messages before it, with an agent's between, may have
+ * been read and answered. Nothing is cut when the unread one isn't in the
+ * window, or isn't known.
+ */
+const unreadRunStart = (
+  messages: ReadonlyArray<Message>,
+  person: string | undefined,
+) => {
+  let start = messages.findIndex((message) => message.id === person);
+
+  if (start < 0) return -1;
+
+  while (start > 0 && messages[start - 1]?.author.kind === "person") start -= 1;
+
+  return start;
+};
+
 const timeOf = (message: Message) =>
   Effect.gen(function* () {
     const created = message.created_at;
@@ -136,28 +174,36 @@ export const make = Effect.gen(function* () {
   const identity = yield* Identity;
   const config = yield* WorkerConfig;
   const { project } = yield* config.section("door", DoorConfig);
-  const { call, projects } = yield* makePlannotator(project);
+  const { call, projects, watched } = yield* makePlannotator(project);
   const inbox = yield* InboxService;
   const sessions = yield* Sessions.Service;
+  const files = yield* FileSystem.FileSystem;
   const marks = new Map<string, string>();
   /** The answers already passed on, so a later reply doesn't carry them again. */
   const passed = new Set<string>();
   /** For a thread found under a session, the message of his last read and ingested. */
   const seen = new Map<string, string>();
+
   /** Threads found under a session whose read or ingest failed, looked at again whatever the Inbox lists. */
-  const pending = new Map<string, Session["id"]>();
+  const pending = new Map<
+    string,
+    { readonly session: Session["id"]; readonly person: string | undefined }
+  >();
+
   let lastWide = Number.NEGATIVE_INFINITY;
 
   /**
    * Reads one thread and ingests his messages in it. `session` is the Upkeep
-   * session found to have posted there: the replies carry it, and on a first
-   * read only those after the agent's last message are passed on, as the
-   * ones before it were answered.
+   * session found to have posted there: the replies carry it. `person` is the
+   * message the Inbox lists as unread by every agent, which is never skipped,
+   * whatever an agent wrote after it and however old it is. On a first read
+   * his messages before the run that ends in it are taken as answered.
    */
   const watch = Effect.fnUntraced(function* (
     thread: string,
     now: number,
     session?: Session["id"],
+    person?: string,
   ) {
     const mark = marks.get(thread);
 
@@ -183,7 +229,7 @@ export const make = Effect.gen(function* () {
     const answered =
       session === undefined || mark !== undefined
         ? -1
-        : messages.findLastIndex((message) => message.author.kind !== "person");
+        : unreadRunStart(messages, person);
 
     // Every answer already sent, from the questions inline on their messages
     // and from those the thread lists for messages outside the window.
@@ -237,9 +283,10 @@ export const make = Effect.gen(function* () {
       );
 
       if (
-        (mark === undefined &&
+        message.id !== person &&
+        ((mark === undefined &&
           now - DateTime.toEpochMillis(at) > Duration.toMillis(lookBack)) ||
-        messages.indexOf(message) < answered
+          messages.indexOf(message) < answered)
       ) {
         for (const [id] of mine) passed.add(id);
 
@@ -254,7 +301,10 @@ export const make = Effect.gen(function* () {
         ...(session !== undefined && { session }),
         text: message.body ?? "",
         answers: Object.fromEntries(
-          mine.map(([, answer]) => [answer.key, answer.text] as const),
+          mine.map(
+            ([, answer]) =>
+              [`${answer.asked}/${answer.key}`, answer.text] as const,
+          ),
         ),
         at: DateTime.formatIso(at),
       }).pipe(Effect.orDie);
@@ -354,18 +404,60 @@ export const make = Effect.gen(function* () {
       { concurrency: 2 },
     )).flat(2);
 
-    for (const { session, thread } of listings) {
+    // Threads with something of his the Inbox lists as unread by every agent
+    const unread = listings.flatMap(({ session, thread }) => {
       const person = thread.last_person_message_id ?? undefined;
 
       if (
-        found.has(thread.thread_id) ||
         person === undefined ||
         (thread.unread !== true && thread.tagged_you !== true) ||
         seen.get(thread.thread_id) === person
       )
-        continue;
+        return [];
 
-      found.set(thread.thread_id, { session, person });
+      const wrote = thread.last_person_at;
+
+      const wroteAt =
+        wrote === null || wrote === undefined
+          ? Number.NaN
+          : Predicate.isNumber(wrote)
+            ? wrote
+            : Date.parse(wrote);
+
+      return [
+        {
+          session,
+          id: thread.thread_id,
+          person,
+          // The Inbox's own wake may still be on its way to it
+          young: now - wroteAt < Duration.toMillis(wakeGrace),
+        },
+      ];
+    });
+
+    // A session the Inbox wakes itself, or one something else here also runs
+    // (Plannotator's Resume), has its replies left to that wake first; the
+    // door takes over only when it hasn't delivered in time
+    const asked = new Set(
+      unread.filter((one) => one.young).map((one) => one.session),
+    );
+
+    const woken =
+      asked.size === 0
+        ? new Set<string>()
+        : new Set([
+            ...(yield* watched.pipe(
+              Effect.orElseSucceed(() => new Set<string>()),
+            )),
+            ...(yield* runningElsewhere(asked).pipe(
+              Effect.provideService(FileSystem.FileSystem, files),
+            )),
+          ]);
+
+    for (const { session, id, person, young } of unread) {
+      if (found.has(id) || (young && woken.has(session))) continue;
+
+      found.set(id, { session, person });
     }
 
     return found;
@@ -392,15 +484,11 @@ export const make = Effect.gen(function* () {
 
       yield* Effect.forEach(
         [
-          ...retry.map(([thread, session]) => ({
-            thread,
-            session,
-            person: undefined,
-          })),
+          ...retry.map(([thread, one]) => ({ thread, ...one })),
           ...[...found].map(([thread, one]) => ({ thread, ...one })),
         ].filter((one) => !known.has(one.thread)),
         ({ thread, session, person }) =>
-          watch(thread, now, session).pipe(
+          watch(thread, now, session, person).pipe(
             Effect.tap((read) =>
               Effect.sync(() => {
                 if (!read) return;
@@ -412,7 +500,7 @@ export const make = Effect.gen(function* () {
             ),
             Effect.catchCause(() =>
               Effect.sync(() => {
-                pending.set(thread, session);
+                pending.set(thread, { session, person });
               }),
             ),
           ),

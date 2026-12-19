@@ -5,15 +5,18 @@
  * message id. Seeded actions: sends with new and repeated keys (new threads
  * and replies into one), withdraws, sessions of the machine posting threads
  * with the Inbox's own tool, outside the door, his replies arriving (some with
- * answered questions, some with a draft he hasn't sent), the Inbox going down
+ * answered questions, some with a draft he hasn't sent), those sessions
+ * writing in their threads again without reading his reply, or reading it
+ * first, the Inbox going down
  * and back, the server dropping the ingest of a reply found under a session,
  * the watcher restarting and its
  * passes with the clock moved. Calls run together; restarts, outages and
  * passes run alone afterwards, in order.
  *
  * It checks that a key posts once (a repeat answers the first send, and the
- * Inbox holds one message for it); that every reply he wrote, in a thread
- * Upkeep sent into or one a live or just ended session posted in, is
+ * Inbox holds one message for it); that every reply he wrote in a thread
+ * Upkeep sent into, and the newest in one a live or just ended session posted
+ * in that no agent has read, whatever an agent wrote after it, is
  * ingested at least once, as he wrote it, with the session that posted when
  * there is one, and routed exactly once, across restarts; and that a down
  * Inbox fails `InboxUnreachable`, never a defect, while one that's up never
@@ -41,6 +44,7 @@ import {
   Schema,
 } from "effect";
 import { TestClock } from "effect/testing";
+import { BunServices } from "@effect/platform-bun";
 import { Identity } from "../runtime/Hello.ts";
 import { layerOf } from "../runtime/Config.ts";
 import { Door } from "../runtime/Ports.ts";
@@ -87,6 +91,8 @@ type Act =
   | { op: "post"; who: number }
   | { op: "reply"; thread: number; answered: boolean; draft: boolean }
   | { op: "replyPosted"; n: number }
+  | { op: "agentWrites"; n: number }
+  | { op: "agentReads"; n: number }
   | { op: "dropIngest" }
   | { op: "down" }
   | { op: "back" }
@@ -181,6 +187,7 @@ const makeRuntime = (parts: {
       Layer.provideMerge(layerOf({})),
       Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(parts.clock))),
       Layer.provideMerge(TestClock.layer()),
+      Layer.provideMerge(BunServices.layer),
     ),
   );
 
@@ -214,6 +221,28 @@ const sendFor = (
       thread === undefined
         ? { subject: `Subject ${key}`, body }
         : { thread, body },
+  });
+
+/**
+ * The messages of his the door still owes the server: every one in a thread
+ * Upkeep sent into, and in a thread a session posted in the newest one that
+ * no agent has read (the Inbox lists only that one as unread; a waked agent
+ * reads the thread for the rest), that were never ingested.
+ */
+const owedAndMissed = (app: App) =>
+  [...app.wrote].flatMap(([id, wrote]) => {
+    if (app.server.ingested.some((each) => each.reply.message === id))
+      return [];
+
+    if (wrote.session === undefined) return [id];
+
+    const newest = app.inbox.threads
+      .get(wrote.thread)
+      ?.findLast((message) => message.author === "person");
+
+    return newest?.id === id && !app.inbox.readBySession.has(wrote.thread)
+      ? [id]
+      : [];
   });
 
 const perform = async (app: App, a: Act): Promise<Reply> => {
@@ -289,6 +318,9 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         ? { [`q${app.counter.n}`]: `picked ${app.counter.n}` }
         : {};
 
+      // The question is on the message he replies to, the newest one
+      const under = app.inbox.threads.get(thread)?.at(-1)?.id;
+
       const message = app.inbox.person(
         thread,
         `reply ${app.counter.n}`,
@@ -300,7 +332,12 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         app.wrote.set(message.id, {
           thread,
           body: message.body,
-          answers,
+          answers: Object.fromEntries(
+            Object.entries(answers).map(([key, text]) => [
+              `${under}/${key}`,
+              text,
+            ]),
+          ),
           session: undefined,
         });
 
@@ -342,6 +379,39 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
           answers: {},
           session: target.session,
         });
+
+      return { ...base, result: "ok" };
+    }
+
+    case "agentWrites": {
+      const target = app.posted[a.n];
+
+      if (target === undefined || !app.inbox.up)
+        return { ...base, result: "none" };
+
+      app.counter.n += 1;
+
+      // The session posts in its thread for its own reasons, without reading what he wrote
+      app.inbox.call(
+        "send_message",
+        { body: `agent ${app.counter.n}`, reply_to: target.thread },
+        target.session,
+      );
+
+      return { ...base, result: "ok" };
+    }
+
+    case "agentReads": {
+      const target = app.posted[a.n];
+
+      if (target === undefined || !app.inbox.up)
+        return { ...base, result: "none" };
+
+      app.inbox.call(
+        "read_thread",
+        { thread_id: target.thread },
+        target.session,
+      );
 
       return { ...base, result: "ok" };
     }
@@ -392,9 +462,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         return { ...base, result: "ok" };
       }
 
-      const missed = [...app.wrote.keys()].filter(
-        (id) => !app.server.ingested.some((each) => each.reply.message === id),
-      );
+      const missed = owedAndMissed(app);
 
       return { ...base, result: missed.length > 0 ? "missed" : "ok" };
     }
@@ -454,9 +522,7 @@ const modelHost = host<App, Act, Reply, Snap>({
   observe: (app): Snap => {
     const ingested = app.server.ingested;
 
-    const missed = [...app.wrote.keys()].filter(
-      (id) => !ingested.some((each) => each.reply.message === id),
-    ).length;
+    const missed = owedAndMissed(app).length;
 
     const altered = ingested.filter((each) => {
       const wrote = app.wrote.get(each.reply.message);
@@ -538,6 +604,8 @@ export default test<Act, State, { door: typeof modelHost }>({
         ...keys.map((key) => choice<Act>({ op: "send", key, into: thread })),
       ]),
       ...posted.map((n) => choice<Act>({ op: "replyPosted", n }, 2)),
+      ...posted.map((n) => choice<Act>({ op: "agentWrites", n }, 2)),
+      ...posted.map((n) => choice<Act>({ op: "agentReads", n })),
       ...sent.map((n) => choice<Act>({ op: "withdraw", n })),
     ];
 

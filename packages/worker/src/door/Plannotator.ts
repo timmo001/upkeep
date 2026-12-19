@@ -21,6 +21,15 @@ const Projects = Schema.Struct({
   projects: Schema.Array(Schema.Struct({ root: Schema.String })),
 });
 
+const Agents = Schema.Struct({
+  agents: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      live: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+});
+
 export const make = (project: string | undefined) =>
   Effect.gen(function* () {
     const git = yield* Git.make;
@@ -99,5 +108,21 @@ export const make = (project: string | undefined) =>
       Effect.map(({ projects: listed }) => listed.map(({ root }) => root)),
     );
 
-    return { call, projects };
+    /** The agent sessions the Inbox itself wakes with a reply: the live ones it knows. */
+    const watched = run(
+      "inbox agents",
+      ["inbox", "agents", "list", "--json"],
+      Agents,
+    ).pipe(
+      Effect.map(
+        ({ agents }) =>
+          new Set(
+            agents
+              .filter((agent) => agent.live === true)
+              .map((agent) => agent.id),
+          ),
+      ),
+    );
+
+    return { call, projects, watched };
   });
