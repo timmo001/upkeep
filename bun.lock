@@ -313,6 +313,7 @@
         "@effect/platform-bun": "4.2.1",
         "@effect/sql-sqlite-bun": "4.2.1",
         "@upkeep/api": "workspace:*",
+        "@upkeep/events": "workspace:*",
         "@upkeep/opencode-client": "workspace:*",
         "@upkeep/server": "workspace:*",
         "@upkeep/worker": "workspace:*",

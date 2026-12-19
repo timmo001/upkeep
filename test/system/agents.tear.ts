@@ -3,7 +3,7 @@
  * and two real workers talking over real WebSockets, as a local-host suite
  * (`local.ts` says why). The server keeps its store and a real git wiki,
  * cloned from a bare remote, in a temporary folder. Each worker is the
- * binary's own runtime in a Bun process (`agents-worker.ts`), running W2's
+ * binary's own runtime in a Bun process (`local-worker.ts`), running W2's
  * headless runner, its relay and, on `worker-a` only, its Inbox door.
  *
  * Nothing reaches this machine's own OpenCode or Inbox. Each worker's
@@ -62,7 +62,6 @@ import {
   Redacted,
   Schema,
   Scope,
-  Stream,
 } from "effect";
 import {
   FetchHttpClient,
@@ -75,7 +74,9 @@ import { RpcClient, RpcSerialization } from "effect/rpc";
 import { fileURLToPath } from "node:url";
 import {
   io,
+  type ServedOpenCode,
   type ServerLayer,
+  serveOpenCode,
   serverLayer,
   spawnBun,
   waitFor,
@@ -117,15 +118,8 @@ const kestrelPages = ["coordinators/kestrel", "repos/timmo001/kestrel"];
 
 const compactCall = "POST api/session/:id/compact";
 
-const methods = ["GET", "POST", "PATCH", "PUT", "DELETE"] as const;
-
-type BunServer = ReturnType<typeof Bun.serve>;
-
 /** One worker's OpenCode: W2's stand-in, served over real HTTP. */
-interface OpenCode {
-  readonly fake: FakeOpenCode;
-  readonly server: BunServer;
-}
+type OpenCode = ServedOpenCode;
 
 /** An answer of his that must reach its session exactly once. */
 interface Expected {
@@ -240,63 +234,7 @@ const git = (cwd: string | undefined, args: ReadonlyArray<string>) =>
     }),
   );
 
-/** W2's OpenCode stand-in behind a real HTTP server, so a worker process reaches it as it would OpenCode. */
-const serveOpenCode = (fake: FakeOpenCode): OpenCode => ({
-  fake,
-  server: Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    // An event stream stays open for as long as the worker follows it
-    idleTimeout: 0,
-    fetch: async (incoming) => {
-      const method = methods.find((each) => each === incoming.method) ?? "GET";
-      const body = new Uint8Array(await incoming.arrayBuffer());
-
-      const bare = HttpClientRequest.make(method)(incoming.url).pipe(
-        HttpClientRequest.setHeaders(Object.fromEntries(incoming.headers)),
-      );
-
-      const request =
-        body.length === 0
-          ? bare
-          : HttpClientRequest.bodyUint8Array(
-              bare,
-              body,
-              incoming.headers.get("content-type") ?? "application/json",
-            );
-
-      const exit = await Effect.runPromiseExit(fake.client.execute(request));
-
-      if (Exit.isFailure(exit)) return new Response(null, { status: 503 });
-
-      const response = exit.value;
-      const empty = response.status === 204 || response.status === 304;
-      const headers = { ...response.headers };
-
-      // Only the event stream stays open; anything else, an empty answer
-      // included, is passed on whole.
-      if (empty)
-        return new Response(null, { status: response.status, headers });
-
-      if (headers["content-type"]?.startsWith("text/event-stream") === true)
-        return new Response(Stream.toReadableStream(response.stream), {
-          status: response.status,
-          headers,
-        });
-
-      const bytes = await Effect.runPromise(
-        response.arrayBuffer.pipe(
-          Effect.orElseSucceed(() => new ArrayBuffer(0)),
-        ),
-      );
-
-      return new Response(bytes.byteLength === 0 ? null : bytes, {
-        status: response.status,
-        headers,
-      });
-    },
-  }),
-});
+type BunServer = ReturnType<typeof Bun.serve>;
 
 const InboxCall = Schema.Struct({
   action: Schema.String,
@@ -384,7 +322,7 @@ const startWorker = async (
 ): Promise<OpenCode> => {
   const dir = `${app.folder}/${machine}`;
   const config = `${dir}/worker.json`;
-  const script = fileURLToPath(new URL("./agents-worker.ts", import.meta.url));
+  const script = fileURLToPath(new URL("./local-worker.ts", import.meta.url));
   const opencode = serveOpenCode(new FakeOpenCode(machine));
 
   register(dir, opencode.server.url.origin);

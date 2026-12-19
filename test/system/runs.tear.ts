@@ -38,7 +38,6 @@ import * as Link from "@upkeep/worker/runtime/Link";
 import { layerClient, ServerClient } from "@upkeep/worker/runtime/Server";
 import {
   Clock,
-  Duration,
   Effect,
   Exit,
   FileSystem,
@@ -58,6 +57,8 @@ import { SqlClient } from "effect/sql";
 import { fileURLToPath } from "node:url";
 import {
   io,
+  movableClock,
+  type MovableClock,
   type ServerLayer,
   serverLayer,
   spawnBun,
@@ -137,64 +138,6 @@ const definitionText = (id: string, definition: Definition) =>
     "",
   ].join("\n");
 
-/**
- * A clock at real time plus an offset the suite moves. A sleep ends when the
- * moved time reaches its end, so a move wakes every sleep it carries past.
- */
-const movableClock = (start: number) => {
-  let offset = start;
-  const armed = new Set<() => void>();
-  const now = () => Date.now() + offset;
-  const nanos = () => BigInt(now()) * 1_000_000n;
-
-  const clock: Clock.Clock = {
-    currentTimeMillisUnsafe: now,
-    currentTimeMillis: Effect.sync(now),
-    currentTimeNanosUnsafe: nanos,
-    currentTimeNanos: Effect.sync(nanos),
-    monotonicTimeNanosUnsafe: () => process.hrtime.bigint(),
-    monotonicTimeNanos: Effect.sync(() => process.hrtime.bigint()),
-    sleep: (duration) =>
-      Effect.callback<void>((resume) => {
-        const end = now() + Duration.toMillis(duration);
-        let timer: ReturnType<typeof setTimeout> | undefined;
-
-        const arm = () => {
-          clearTimeout(timer);
-
-          const left = end - now();
-
-          if (left <= 0) {
-            armed.delete(arm);
-            resume(Effect.void);
-
-            return;
-          }
-
-          timer = setTimeout(arm, Math.min(left, 2 ** 31 - 1));
-        };
-
-        armed.add(arm);
-        arm();
-
-        return Effect.sync(() => {
-          clearTimeout(timer);
-          armed.delete(arm);
-        });
-      }),
-  };
-
-  return {
-    clock,
-    now,
-    advance: (millis: number) => {
-      offset += millis;
-
-      for (const each of armed) each();
-    },
-  };
-};
-
 /** One attempt at a run, as `runs-worker.ts` records it. */
 const Attempt = Schema.Struct({
   run: Schema.String,
@@ -250,7 +193,7 @@ type Reply =
 interface App {
   readonly folder: string;
   readonly base: string;
-  readonly clock: ReturnType<typeof movableClock>;
+  readonly clock: MovableClock;
   readonly server: ManagedRuntime.ManagedRuntime<
     Layer.Success<ServerLayer>,
     Layer.Error<ServerLayer>
