@@ -34,7 +34,7 @@ import type { EntryKind, NewEntry } from "@upkeep/api/log/Schema";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as Notifier } from "@upkeep/api/notifier/Service";
 import { Service as Wiki } from "@upkeep/api/wiki/Service";
-import { Link } from "@upkeep/api/work/Schema";
+import { Link, type NewWork } from "@upkeep/api/work/Schema";
 import { Service as Work } from "@upkeep/api/work/Service";
 import { ServerConfig } from "@upkeep/server/store/Config";
 import {
@@ -163,6 +163,8 @@ export interface Result {
   readonly ledger: ReadonlyArray<LedgerLine>;
   /** The days whose non-notable rows were rolled up. */
   readonly rolled: ReadonlyArray<string>;
+  /** How many routine Log rows of those days the prune removed, being older than the Log keeps them. */
+  readonly pruned: number;
   /** How many of the old watcher's handled Inbox replies were newly marked handled. */
   readonly handled: number;
 }
@@ -187,6 +189,8 @@ interface Ctx {
   readonly secrets: ReadonlyArray<string>;
   readonly sink: Sink;
   readonly days: Set<string>;
+  /** Whether each day already had its roll-ups when the import first saw it, as a rerun finds them. */
+  readonly rolledUp: Map<string, boolean>;
   readonly landed: ReadonlySet<string>;
   readonly checkpoint: Effect.Effect<void>;
   readonly coordinatorOf: (
@@ -369,7 +373,21 @@ const logRow = (ctx: Ctx, spec: LogSpec) =>
     if (session !== undefined && Option.isSome(session))
       input.session = session.value;
 
-    if (!spec.notable) ctx.days.add(localDay(ctx, spec.at));
+    if (!spec.notable) {
+      const day = localDay(ctx, spec.at);
+
+      ctx.days.add(day);
+
+      const rolled =
+        ctx.rolledUp.get(day) ??
+        (yield* ctx.svc.log.day({ day })).rollups.length > 0;
+
+      ctx.rolledUp.set(day, rolled);
+
+      // A routine row of a day already rolled up was counted there by an
+      // earlier run, then pruned: writing it again would only bring it back
+      if (rolled) return;
+    }
 
     yield* ctx.svc.log.append(input);
   });
@@ -682,35 +700,29 @@ const tasks = Effect.fn("Import.tasks")(function* (ctx: Ctx, tally: Tally) {
       if (existing.has(marker))
         return imported("an open task already made into Work");
 
-      const created = yield* ctx.svc.work
-        .create({
-          kind: "task",
-          title: scrub(row.title, ctx.secrets) || "Task",
-          body: scrub(row.summary ?? "", ctx.secrets),
-          stages: [],
-          coordinator,
-          repos: repo === undefined ? [] : [repo],
-          links: [
-            Link.cases.Url.make({
-              url: marker,
-              title: "Imported from the old Upkeep",
-            }),
-            ...made,
-          ],
-          at: instant(row.created_at),
-        })
-        .pipe(Effect.orDie);
+      const input: Mutable<NewWork> = {
+        kind: "task",
+        title: scrub(row.title, ctx.secrets) || "Task",
+        body: scrub(row.summary ?? "", ctx.secrets),
+        stages: [],
+        coordinator,
+        repos: repo === undefined ? [] : [repo],
+        links: [
+          Link.cases.Url.make({
+            url: marker,
+            title: "Imported from the old Upkeep",
+          }),
+          ...made,
+        ],
+        at: instant(row.created_at),
+        state: row.state === "needs-you" ? "todo" : "in-progress",
+      };
+
+      if (thread !== undefined) input.thread = thread;
+
+      yield* ctx.svc.work.create(input).pipe(Effect.orDie);
 
       existing.add(marker);
-
-      const state = row.state === "needs-you" ? "todo" : "in-progress";
-
-      yield* ctx.svc.work
-        .update({
-          work: created.id,
-          patch: thread === undefined ? { state } : { state, thread },
-        })
-        .pipe(Effect.orDie);
 
       return imported("an open task, made into Work");
     }),
@@ -1518,7 +1530,8 @@ const land = Effect.fn("Import.land")(function* (
 /**
  * The import. Reads `options.legacy`, which it never writes, lands the
  * wiki's files, seeds the coordinators, moves every table through its
- * service, rolls up the days it left non-notable rows on, and returns the
+ * service, rolls up the days it left non-notable rows on and prunes those
+ * rows past what the Log keeps, and returns the
  * ledger, which has balanced or the import has failed.
  */
 export const run = Effect.fn("Import.run")(function* (options: Options) {
@@ -1564,6 +1577,7 @@ export const run = Effect.fn("Import.run")(function* (options: Options) {
     secrets,
     sink,
     days: new Set(),
+    rolledUp: new Map(),
     landed,
     checkpoint: options.checkpoint ?? Effect.void,
     coordinatorOf: routeLike(svc.coordinators),
@@ -1602,6 +1616,11 @@ export const run = Effect.fn("Import.run")(function* (options: Options) {
 
   for (const day of rolled) yield* svc.log.rollUp({ day });
 
+  // What the server's nightly housekeeping would do: the routine rows of the
+  // rolled-up days, older than the Log keeps them, go now, so the new store
+  // starts as small as it will be rather than after its first night
+  const pruned = yield* svc.log.prune();
+
   // The old watcher's handled replies, so a door that shows one again
   // doesn't deliver it twice
   const { marked } = yield* svc.inbox.markHandled({
@@ -1616,6 +1635,7 @@ export const run = Effect.fn("Import.run")(function* (options: Options) {
     before,
     ledger,
     rolled,
+    pruned: pruned.entries,
     handled: marked,
   } satisfies Result;
 });

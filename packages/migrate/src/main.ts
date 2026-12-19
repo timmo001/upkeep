@@ -171,7 +171,7 @@ export const importCommand = Command.make(
 
       yield* Console.log(render(result.ledger));
       yield* Console.log(
-        `Rolled up ${result.rolled.length} days, and marked ${result.handled} Inbox replies handled. The new store is ${(after.bytes / 1024 / 1024).toFixed(1)} MB (hash ${after.hash.slice(0, 12)}).`,
+        `Rolled up ${result.rolled.length} days and pruned ${result.pruned} routine Log rows, and marked ${result.handled} Inbox replies handled. The new store is ${(after.bytes / 1024 / 1024).toFixed(1)} MB (hash ${after.hash.slice(0, 12)}).`,
       );
 
       if (after.bytes > reportAbove)

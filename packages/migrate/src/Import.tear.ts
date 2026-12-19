@@ -9,12 +9,15 @@
  * It checks that a finished import balances its ledger; that a rerun, with or
  * without an interrupted run before it, changes nothing in the new store (the
  * same content hash); that the new store holds what the legacy rules say it
- * should (counts per table, from the legacy rows themselves), queues no run,
- * marks the old watcher's handled replies handled and lands a Grok Build
- * definition and every report Automations takes; that every imported row,
- * in every table it lands in, keeps its legacy time; that no secret reaches
- * the new store (the push keys aside, which the Notifier keeps) or any file
- * of the export; and that the legacy file never changes.
+ * should (counts per table, from the legacy rows themselves, with routine Log
+ * rows past the Log's seven days pruned once their day is rolled up), queues
+ * no run, writes no note of its own to the Log, marks the old watcher's
+ * handled replies handled and lands a Grok Build definition and every report
+ * Automations takes; that every imported row, in every table it lands in,
+ * keeps its legacy time; that every row the ledger counts as exported is a
+ * line of the export; that no secret reaches the new store (the push keys
+ * aside, which the Notifier keeps) or any file of the export; and that the
+ * legacy file never changes.
  */
 import { BunServices } from "@effect/platform-bun";
 import { Database } from "bun:sqlite";
@@ -40,14 +43,20 @@ import {
   Schema,
 } from "effect";
 import { SqlClient } from "effect/sql";
+import { ServerConfig } from "@upkeep/server/store/Config";
 import { encodeValue, grepExport } from "./export.ts";
 import { run } from "./Import.ts";
+import type { LedgerLine } from "./ledger.ts";
 import { openLegacy, type Raw } from "./legacy.ts";
 import { contentHash as manifestContentHash, tablesOf } from "./manifest.ts";
 import { Overlay } from "./overlay.ts";
+import { runKind } from "./plan.ts";
 import { layer, start } from "./testing.ts";
 
 const day = 24 * 60 * 60 * 1000;
+
+/** How many days the Log keeps routine rows before its prune. */
+const rawDays = 7;
 
 const decodeOverlay = Schema.decodeUnknownSync(Overlay);
 
@@ -584,6 +593,8 @@ interface Snap {
   readonly legacyChanged: boolean;
   readonly leaks: ReadonlyArray<string>;
   readonly problems: ReadonlyArray<string>;
+  /** Each export file whose lines differ from what the ledger says went there. */
+  readonly lost: ReadonlyArray<string>;
 }
 
 interface State {
@@ -602,6 +613,8 @@ interface App {
   readonly calls: { n: number };
   readonly legacyHash: string;
   complete: boolean;
+  /** The last act's ledger, when it finished; an interrupted one leaves its export part made. */
+  ledger: ReadonlyArray<LedgerLine> | undefined;
 }
 
 const onDisk = <A, E>(
@@ -666,10 +679,73 @@ const problemsOf = (legacyPath: string) =>
       if (got !== want) problems.push(`${label}: ${got}, expected ${want}`);
     };
 
-    expect_(
+    const { zone } = yield* ServerConfig;
+
+    const dayOf = (ms: number) =>
+      DateTime.formatIsoDate(DateTime.setZone(DateTime.makeUnsafe(ms), zone));
+
+    const logged = new Set(
+      (yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM log_entries WHERE key LIKE 'import/%'`.pipe(
+        Effect.orDie,
+      )).map((row) => row.key),
+    );
+
+    const rolledDays = new Set(
+      (yield* sql<{
+        readonly day: string;
+      }>`SELECT DISTINCT day FROM log_rollups`.pipe(Effect.orDie)).map(
+        (row) => row.day,
+      ),
+    );
+
+    // A legacy row that becomes a Log row is one, unless it was routine,
+    // older than the Log keeps raw rows, and pruned after its day rolled up
+    const asLogRows = (
+      label: string,
+      legacy: ReadonlyArray<{
+        readonly key: string;
+        readonly at: number;
+        readonly routine: boolean;
+      }>,
+    ) => {
+      for (const row of legacy) {
+        if (logged.has(row.key)) continue;
+
+        if (!row.routine)
+          problems.push(`${label}: ${row.key} is notable but not in the Log`);
+        else if (row.at >= start - rawDays * day)
+          problems.push(`${label}: ${row.key} is missing, though recent`);
+        else if (!rolledDays.has(dayOf(row.at)))
+          problems.push(
+            `${label}: ${row.key} was pruned before its day was rolled up`,
+          );
+      }
+    };
+
+    asLogRows(
       "runs as Log rows",
-      yield* count(sql, "log_entries", "key LIKE 'import/runs/%'"),
-      n("SELECT count(*) AS n FROM runs"),
+      db
+        .query<
+          {
+            id: string;
+            state: string;
+            attention: number | null;
+            queued_at: number;
+            started_at: number | null;
+            finished_at: number | null;
+          },
+          []
+        >(
+          "SELECT id, state, attention, queued_at, started_at, finished_at FROM runs",
+        )
+        .all()
+        .map((run) => ({
+          key: `import/runs/${run.id}`,
+          at: run.finished_at ?? run.started_at ?? run.queued_at,
+          routine: runKind(run) === "routine",
+        })),
     );
 
     expect_(
@@ -680,18 +756,52 @@ const problemsOf = (legacyPath: string) =>
       ),
     );
 
-    expect_(
+    asLogRows(
       "entries not open as Log rows",
-      yield* count(sql, "log_entries", "key LIKE 'import/entries/%'"),
-      n(
-        "SELECT count(*) AS n FROM entries WHERE NOT (kind = 'needs' AND dismissed_at IS NULL)",
-      ),
+      db
+        .query<{ id: string; kind: string; last_at: number }, []>(
+          "SELECT id, kind, last_at FROM entries WHERE NOT (kind = 'needs' AND dismissed_at IS NULL)",
+        )
+        .all()
+        .map((entry) => ({
+          key: `import/entries/${entry.id}`,
+          at: entry.last_at,
+          routine: !["release", "fix", "needs"].includes(entry.kind),
+        })),
+    );
+
+    asLogRows(
+      "ended tasks as Log rows",
+      db
+        .query<{ id: string; ended_at: number | null; updated_at: number }, []>(
+          "SELECT id, ended_at, updated_at FROM tasks WHERE state IN ('done', 'failed')",
+        )
+        .all()
+        .map((task) => ({
+          key: `import/tasks/${task.id}`,
+          at: task.ended_at ?? task.updated_at,
+          routine: false,
+        })),
     );
 
     expect_(
-      "ended tasks as Log rows",
-      yield* count(sql, "log_entries", "key LIKE 'import/tasks/%'"),
-      n("SELECT count(*) AS n FROM tasks WHERE state IN ('done', 'failed')"),
+      "routine Log rows past the Log's raw window, after the import's prune",
+      yield* count(
+        sql,
+        "log_entries",
+        `notable = 0 AND at < '${iso(start - rawDays * day)}'`,
+      ),
+      0,
+    );
+
+    expect_(
+      "import notes in the Log (held items, proposals and Work it made)",
+      yield* count(
+        sql,
+        "log_entries",
+        "key IS NULL AND (text LIKE 'Held for you:%' OR text LIKE 'Proposed %' OR text LIKE 'Created %' OR text LIKE 'Moved %')",
+      ),
+      0,
     );
 
     const made = (yield* work.list({})).filter((each) =>
@@ -990,6 +1100,47 @@ const problemsOf = (legacyPath: string) =>
     return problems;
   });
 
+/**
+ * The export's files against the ledger: each table's file holds a line per
+ * row it exported, and `sessions.jsonl` a line per session kept. A file short
+ * of its rows, or one the ledger doesn't account for, is named.
+ */
+const lostLines = (dir: string, ledger: ReadonlyArray<LedgerLine>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const want = new Map<string, number>();
+
+    for (const line of ledger)
+      if (line.exported > 0) want.set(`${line.table}.jsonl`, line.exported);
+
+    const sessions = ledger
+      .filter(
+        (line) =>
+          line.table === "heal_sessions" || line.table === "shepherd_sessions",
+      )
+      .reduce((sum, line) => sum + line.imported, 0);
+
+    if (sessions > 0) want.set("sessions.jsonl", sessions);
+
+    const names = (yield* fs.exists(dir)) ? yield* fs.readDirectory(dir) : [];
+    const lost: Array<string> = [];
+
+    for (const name of new Set([...want.keys(), ...names])) {
+      const got = names.includes(name)
+        ? (yield* fs.readFileString(`${dir}/${name}`))
+            .split("\n")
+            .filter((line) => line !== "").length
+        : 0;
+
+      const expected = want.get(name) ?? 0;
+
+      if (got !== expected)
+        lost.push(`${name}: ${got} lines, the ledger says ${expected}`);
+    }
+
+    return lost;
+  }).pipe(Effect.orDie);
+
 const heldHost = host<App, Act, Reply, Snap>({
   open: async (ctx) => {
     const seed = ctx.seed.toString();
@@ -1019,6 +1170,7 @@ const heldHost = host<App, Act, Reply, Snap>({
       calls: { n: 0 },
       legacyHash: await fileHash(legacyPath),
       complete: false,
+      ledger: undefined,
     };
   },
   act: async (app, a): Promise<Reply> => {
@@ -1053,9 +1205,12 @@ const heldHost = host<App, Act, Reply, Snap>({
 
     if (Exit.isSuccess(exit)) {
       app.complete = true;
+      app.ledger = exit.value.result.ledger;
 
       return { op: a.op, completed: true, error: null, hash: exit.value.hash };
     }
+
+    app.ledger = undefined;
 
     return {
       op: a.op,
@@ -1080,10 +1235,16 @@ const heldHost = host<App, Act, Reply, Snap>({
 
         const problems = app.complete ? yield* problemsOf(app.legacyPath) : [];
 
+        const lost =
+          app.ledger === undefined
+            ? []
+            : yield* lostLines(app.exportDir, app.ledger);
+
         return {
           hash,
           leaks: [...leaks, ...exportLeaks],
           problems,
+          lost,
         };
       }),
     );
@@ -1136,12 +1297,13 @@ export default test<Act, State, { import: typeof heldHost }>({
     w.state.hash = reply.hash;
   },
   check(w) {
-    const { hash, legacyChanged, leaks, problems } = w.snapshots.import;
+    const { hash, legacyChanged, leaks, problems, lost } = w.snapshots.import;
 
     expect(leaks, "no-secret-in-the-new-store-or-export").toEqual([]);
     expect(problems, "the-new-store-holds-what-the-legacy-rules-say").toEqual(
       [],
     );
+    expect(lost, "every-exported-row-is-in-the-export").toEqual([]);
 
     if (w.state.hash !== null)
       expect(hash, "nothing-changes-after-a-finished-import").toEqual(
