@@ -1,8 +1,9 @@
 ---
 # Deploys the prod stage of the events Worker's Alchemy stack in
 # packages/events/alchemy.run.ts from main: the upkeep-events Worker at
-# events.upkeep.timmo.dev and the Queue it produces to. The Cloudflare token
-# comes from docs/stacks/github.ts.
+# events.upkeep.timmo.dev and the Queue it produces to, with the triggers
+# that decide what's queued as EVENT_TRIGGERS. The Cloudflare token comes
+# from docs/stacks/github.ts.
 name: Deploy events
 
 # yamllint disable-line rule:truthy
@@ -35,6 +36,10 @@ jobs:
       fetch-depth: 1
       # The webhook only takes POST, so a GET answering 405 means it's up
       smoke-check: https://events.upkeep.timmo.dev/ 405
+      # The union of the github triggers in spec/automations.md, so only
+      # events an automation takes are queued; a new trigger widens it here
+      env: |
+        EVENT_TRIGGERS=[{"event":"push"},{"event":"label"},{"event":"release","actions":["released","prereleased"]},{"event":"workflow_run","actions":["completed"]},{"event":"check_suite","actions":["completed"]},{"event":"pull_request","actions":["opened","synchronize","reopened","ready_for_review","edited"]},{"event":"pull_request_review","actions":["submitted","edited"]},{"event":"pull_request_review_comment","actions":["created","edited"]},{"event":"issue_comment","actions":["created","edited"]}]
     secrets:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

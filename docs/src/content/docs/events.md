@@ -103,7 +103,9 @@ doesn't answer its own work. See [the gate](/automations#the-gate).
    repositories.
 3. Deploy the Worker with `WEBHOOK_SECRET` set to that secret and
    `EVENT_TRIGGERS` set to the triggers' JSON. The stack in
-   `packages/events/alchemy.run.ts` holds the Worker and the queue. See what a
+   `packages/events/alchemy.run.ts` holds the Worker and the queue, and the
+   Deploy events workflow deploys it from `main` with both, the triggers
+   written out in the workflow. See what a
    deploy would change with `mise run events:plan`, and deploy with
    `mise run events:deploy`. The Worker answers on the domain the stack names.
 4. Create a Cloudflare API token limited to your account, with only Queues
