@@ -21,6 +21,7 @@ import {
   Option,
   Ref,
   Schema,
+  Stream,
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { ServerConfig } from "../store/Config.ts";
@@ -42,6 +43,12 @@ const decodeLeave = Schema.decodeUnknownEffect(Leave);
 const answerFor = Duration.minutes(10);
 const warnEvery = Duration.hours(1);
 
+/** The command exited non-zero, so whatever it printed isn't an answer. */
+class CommandFailed extends Schema.TaggedError<CommandFailed>()(
+  "CommandFailed",
+  { code: Schema.Number },
+) {}
+
 /** The calendar with leave from `command`, or hours only without one. */
 export const layerFrom = (command: string | undefined) =>
   Layer.effect(
@@ -58,7 +65,27 @@ export const layerFrom = (command: string | undefined) =>
 
         if (program === undefined || program === "") return false;
 
-        const output = yield* spawner.string(ChildProcess.make(program, args));
+        const output = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const handle = yield* spawner.spawn(
+              ChildProcess.make(program, args),
+            );
+
+            const [stdout, , code] = yield* Effect.all(
+              [
+                Stream.mkString(Stream.decodeText(handle.stdout)),
+                Stream.runDrain(handle.stderr),
+                handle.exitCode,
+              ],
+              { concurrency: "unbounded" },
+            );
+
+            if (code !== 0) return yield* new CommandFailed({ code });
+
+            return stdout;
+          }),
+        );
+
         const answer = yield* decodeLeave(output);
 
         return !answer.work;

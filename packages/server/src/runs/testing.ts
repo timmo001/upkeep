@@ -26,6 +26,7 @@ import {
   Ref,
   Schema,
   Scope,
+  Sink,
   Stream,
 } from "effect";
 import { ChildProcessSpawner } from "effect/process";
@@ -111,6 +112,8 @@ export class Fixture extends Context.Service<
     readonly cancelAnswer: Ref.Ref<"cancelled" | "not-running">;
     /** What the work-time command prints, or nothing for it to fail. */
     readonly leave: Ref.Ref<Option.Option<string>>;
+    /** The work-time command's exit code, 0 by default. */
+    readonly leaveExit: Ref.Ref<number>;
   }
 >()("@upkeep/server/runs/testing/Fixture") {}
 
@@ -166,6 +169,7 @@ export const standIns = Layer.effectContext(
     );
 
     const leave = yield* Ref.make<Option.Option<string>>(Option.none());
+    const leaveExit = yield* Ref.make(0);
 
     const fixture = Fixture.of({
       put: (definition, enabled) =>
@@ -236,6 +240,7 @@ export const standIns = Layer.effectContext(
       cancels: Ref.get(cancels),
       cancelAnswer,
       leave,
+      leaveExit,
     });
 
     const machinesService = Machines.Service.of({
@@ -289,24 +294,34 @@ export const standIns = Layer.effectContext(
 const spawner = Layer.effect(
   ChildProcessSpawner.ChildProcessSpawner,
   Effect.gen(function* () {
-    const { leave } = yield* Fixture;
+    const { leave, leaveExit } = yield* Fixture;
 
-    return ChildProcessSpawner.ChildProcessSpawner.of({
-      spawn: unused,
-      exitCode: unused,
-      streamString: () => Stream.die("not used by Runs"),
-      streamLines: () => Stream.die("not used by Runs"),
-      lines: unused,
-      string: () =>
-        Ref.get(leave).pipe(
-          Effect.flatMap(
-            Option.match({
-              onNone: () => Effect.die("the work-time command failed"),
-              onSome: Effect.succeed,
-            }),
-          ),
-        ),
-    });
+    return ChildProcessSpawner.make(() =>
+      Effect.gen(function* () {
+        const output = yield* Ref.get(leave);
+        const code = yield* Ref.get(leaveExit);
+
+        if (Option.isNone(output))
+          return yield* Effect.die("the work-time command failed");
+
+        const bytes = new TextEncoder().encode(output.value);
+
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(code)),
+          exitStatus: unused(),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(bytes),
+          stderr: Stream.empty,
+          all: Stream.make(bytes),
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        });
+      }),
+    );
   }),
 );
 

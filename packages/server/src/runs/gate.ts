@@ -25,7 +25,7 @@ import {
   type Run,
 } from "@upkeep/api/runs/Schema";
 import type { Bindings } from "@upkeep/api/steps";
-import { DateTime, Duration, Match, Predicate } from "effect";
+import { DateTime, Duration, Predicate } from "effect";
 import type { WorkTime } from "./schedule.ts";
 
 export interface GateInput {
@@ -75,12 +75,6 @@ export const coalesceKey = (
   }
 };
 
-const parkedRepo = (fired: Fired) =>
-  Match.value(fired).pipe(
-    Match.tag("Schedule", () => undefined),
-    Match.orElse((named) => named.repo),
-  );
-
 const later = (a: DateTime.Utc, b: DateTime.Utc) => DateTime.max(a, b);
 
 export const gate: Gate = (input) => {
@@ -92,7 +86,7 @@ export const gate: Gate = (input) => {
 
   if (!automation.enabled) return refused("off");
 
-  const repo = parkedRepo(fired);
+  const repo = bindingsOf(fired).repo;
 
   if (
     repo !== undefined &&

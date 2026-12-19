@@ -524,7 +524,7 @@ const runsHost = host<App, Act, Reply, Snap>({
           automation: item.automation,
           state: item.state,
           attempt: item.lease?.attempt ?? 0,
-          placed: item.definition.machine ?? "",
+          placed: item.machine ?? "",
           holder: item.lease?.machine ?? "",
           leaseUntil:
             item.lease === undefined
@@ -704,7 +704,7 @@ const call = async (
         claimed: exit.value.map((claimed) => ({
           id: claimed.id,
           attempt: claimed.lease?.attempt ?? 0,
-          placed: claimed.definition.machine ?? "",
+          placed: claimed.machine ?? "",
           holder: claimed.lease?.machine ?? "",
         })),
       };

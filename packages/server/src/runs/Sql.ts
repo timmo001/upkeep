@@ -185,6 +185,8 @@ interface Closing {
   readonly agent: boolean;
   readonly log?: string;
   readonly key?: string;
+  /** Only close the run when its lease still lapsed before this, so a late heartbeat keeps it. */
+  readonly lapsedBefore?: string;
 }
 
 const verb = {
@@ -448,9 +450,16 @@ export const layerSql = Layer.effect(
       closing: Closing,
       now: DateTime.Utc,
     ) {
-      const gone = yield* sql<{
-        readonly id: string;
-      }>`DELETE FROM runs WHERE id = ${run.id} RETURNING id`;
+      const gone =
+        closing.lapsedBefore === undefined
+          ? yield* sql<{
+              readonly id: string;
+            }>`DELETE FROM runs WHERE id = ${run.id} RETURNING id`
+          : yield* sql<{
+              readonly id: string;
+            }>`DELETE FROM runs WHERE id = ${run.id}
+              AND state IN ('leased', 'running') AND lease_until < ${closing.lapsedBefore}
+              RETURNING id`;
 
       if (gone.length === 0) return false;
 
@@ -582,17 +591,6 @@ export const layerSql = Layer.effect(
       if (left) yield* announce(run, closing, now);
     });
 
-    const leased = Effect.fnUntraced(function* (input: LeaseRef) {
-      const row = yield* byId(input.run).pipe(Effect.orDie);
-
-      if (row === undefined) return yield* new RunNotFound({ run: input.run });
-
-      if (row.lease_machine !== input.machine)
-        return yield* new LeaseLost({ run: input.run, machine: input.machine });
-
-      return row;
-    });
-
     const claim = Effect.fn("Runs.claim")(function* (input: Claim) {
       if (input.lanes <= 0) return [];
 
@@ -664,16 +662,40 @@ export const layerSql = Layer.effect(
     });
 
     const heartbeat = Effect.fn("Runs.heartbeat")(function* (input: LeaseRef) {
-      yield* leased(input);
-
       const now = yield* DateTime.now;
 
-      yield* sql`UPDATE runs SET lease_until = ${iso(DateTime.addDuration(now, leaseFor))}
-        WHERE id = ${input.run} AND lease_machine = ${input.machine}`.pipe(
-        Effect.orDie,
-      );
+      const row = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const found = yield* byId(input.run);
 
-      return yield* get({ run: input.run });
+            if (found === undefined)
+              return yield* new RunNotFound({ run: input.run });
+
+            if (found.lease_machine !== input.machine)
+              return yield* new LeaseLost({
+                run: input.run,
+                machine: input.machine,
+              });
+
+            const updated =
+              yield* sql<Row>`UPDATE runs SET lease_until = ${iso(DateTime.addDuration(now, leaseFor))}
+              WHERE id = ${input.run} AND lease_machine = ${input.machine} RETURNING *`;
+
+            const [extended] = updated;
+
+            if (extended === undefined)
+              return yield* new LeaseLost({
+                run: input.run,
+                machine: input.machine,
+              });
+
+            return extended;
+          }),
+        )
+        .pipe(Effect.catchTag("SqlError", Effect.die));
+
+      return toRun(row);
     });
 
     const progress = Effect.fn("Runs.progress")(function* (input: Progress) {
@@ -946,6 +968,7 @@ export const layerSql = Layer.effect(
             steps: 0,
             outputs: [],
             agent: false,
+            lapsedBefore: nowIso,
           });
 
           continue;

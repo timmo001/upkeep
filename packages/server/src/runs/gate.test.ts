@@ -142,6 +142,20 @@ propTest(
   ),
 );
 
+test("a by-hand or try-it firing naming its repository only in its bindings is still refused when that repository is parked", () => {
+  for (const tag of ["ByHand", "TryIt"] as const) {
+    const fired = firedOf(
+      tag === "ByHand"
+        ? { _tag: "ByHand", by: "cli", bindings: { repo } }
+        : { _tag: "TryIt", bindings: { repo } },
+    );
+
+    const decision = gate(input({ fired, parks: [parkOf({})] }));
+
+    expect(refusal(decision)).toBe("parked");
+  }
+});
+
 test("a schedule has no repository and is never parked", () => {
   const decision = gate(
     input({ fired: firings.schedule, parks: [parkOf({})] }),
