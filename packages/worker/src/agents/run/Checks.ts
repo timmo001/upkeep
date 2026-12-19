@@ -13,7 +13,7 @@ import {
   type Speed,
 } from "@upkeep/api/checks/Schema";
 import type { RepoSlug, Sha } from "@upkeep/api/ids";
-import { Context, Effect, FileSystem, Layer, Path } from "effect";
+import { Context, Effect, FileSystem, Layer, Path, Random } from "effect";
 import { Digest } from "effect/crypto";
 import * as Git from "../../checkouts/Git.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
@@ -128,8 +128,12 @@ export const layer = Layer.effect(
         } satisfies CheckResult;
       }
 
+      const attempt = (yield* Random.nextIntBetween(0, 0xfffffffe)).toString(
+        16,
+      );
+
       const started = yield* checks.start({
-        key: `${current.run.id}:${input.repo}@${input.commit}:${input.command}`,
+        key: `${current.run.id}:${input.repo}@${input.commit}:${input.command}:${inputs.slice(0, 16)}:${attempt}`,
         repo: input.repo,
         commit: input.commit,
         name: input.command,

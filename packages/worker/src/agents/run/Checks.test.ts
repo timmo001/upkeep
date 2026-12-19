@@ -47,6 +47,8 @@ const withWorktree = async (
       readonly skipped: boolean;
     }>;
     readonly runs: () => number;
+    /** Time passes, so Checks can tell a later run from an earlier one. */
+    readonly tick: () => Promise<void>;
   }) => Promise<void>,
 ) => {
   const root = tempRoot();
@@ -55,7 +57,7 @@ const withWorktree = async (
   try {
     sh(root, ["init", "--quiet", "-b", "main"]);
     writeFileSync(`${root}/mise.lock`, "one\n");
-    writeFileSync(`${root}/.gitignore`, "ran.log\n");
+    writeFileSync(`${root}/.gitignore`, "ran.log\nflag.log\n");
     sh(root, ["add", "-A"]);
     sh(root, ["commit", "--quiet", "-m", "Seed"]);
 
@@ -85,6 +87,7 @@ const withWorktree = async (
             });
           }).pipe(Effect.provideService(CurrentRun, current)),
         ),
+      tick: () => runtime.runPromise(TestClock.adjust("1 second")),
       runs: () => {
         try {
           return readFileSync(`${root}/ran.log`, "utf8").split("\n").length - 1;
@@ -138,6 +141,27 @@ test("a changed lockfile makes a pass stale", async () => {
       skipped: false,
     });
     expect(runs()).toBe(2);
+    expect(await check(passing)).toMatchObject({ passed: true, skipped: true });
+    expect(runs()).toBe(2);
+  });
+});
+
+test("a pass after a failure of the same command is persisted, so a third call is skipped", async () => {
+  await withWorktree(async ({ check, runs, path, tick }) => {
+    const flaky = "test -f flag.log && echo ran >> ran.log";
+
+    expect(await check(flaky)).toMatchObject({ passed: false, skipped: false });
+
+    await tick();
+    writeFileSync(`${path}/flag.log`, "on\n");
+
+    expect(await check(flaky)).toMatchObject({ passed: true, skipped: false });
+    expect(runs()).toBe(1);
+
+    await tick();
+
+    expect(await check(flaky)).toMatchObject({ passed: true, skipped: true });
+    expect(runs()).toBe(1);
   });
 });
 

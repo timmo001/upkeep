@@ -6,14 +6,7 @@
  * returns the points as a report; unless held, it also wakes the
  * coordinator's session with them. Nothing is posted to GitHub.
  */
-import {
-  Api,
-  GitHub,
-  isRateLimited,
-  isTransient,
-  PullRequest,
-  type GitHubError,
-} from "@timmo001/effect-gh";
+import { GitHub, Api, type GitHubError } from "@timmo001/effect-gh";
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { RepoSlug } from "@upkeep/api/ids";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
@@ -28,26 +21,30 @@ import {
 } from "@upkeep/api/steps";
 import { Effect, Option, Schema } from "effect";
 import { AgentRun } from "../../agents/run/AgentRun.ts";
-import { GitHubAccess } from "../../runtime/GitHub.ts";
+import { GitHubAccess, githubFailure } from "../../runtime/GitHub.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 
 type Target = NonNullable<StepInput<"review">["target"]>;
 
-const failure = (error: GitHubError) =>
-  new StepFailed({
-    step: "review",
-    message: error.message,
-    transient: isRateLimited(error) || isTransient(error),
-  });
+const failure = (error: GitHubError) => githubFailure("review", error);
 
 const failed = (message: string) =>
   new StepFailed({ step: "review", message, transient: false });
+
+const fullSha = /^[0-9a-f]{40}$/i;
 
 const Compare = Schema.Struct({
   total_commits: Schema.Int,
   merge_base_commit: Schema.Struct({ sha: Schema.String }),
 });
+
+const Pull = Schema.Struct({
+  base: Schema.Struct({ sha: Schema.String }),
+  head: Schema.Struct({ sha: Schema.String }),
+});
+
+const Commit = Schema.Struct({ sha: Schema.String });
 
 const Repository = Schema.Struct({ default_branch: Schema.String });
 
@@ -91,16 +88,15 @@ export const check = Effect.fn("review.check")(function* (
   const ends = yield* Effect.gen(function* () {
     if ("pr" in target) {
       const pull = yield* read(
-        PullRequest.get({
-          selector: target.pr,
-          repository: repo,
-          fields: ["baseRefName", "headRefOid"],
-        }),
+        Api.json(
+          { endpoint: `repos/${repo}/pulls/${target.pr}`, method: "GET" },
+          Pull,
+        ),
       );
 
       return {
-        base: pull.baseRefName,
-        head: pull.headRefOid,
+        base: pull.base.sha,
+        head: pull.head.sha,
         ref: `refs/pull/${target.pr}/head`,
       };
     }
@@ -117,13 +113,25 @@ export const check = Effect.fn("review.check")(function* (
       };
     }
 
-    return { base: target.from, head: target.to, ref: target.to };
+    const to = fullSha.test(target.to)
+      ? target.to
+      : (yield* read(
+          Api.json(
+            {
+              endpoint: `repos/${repo}/commits/${encodeURIComponent(target.to)}`,
+              method: "GET",
+            },
+            Commit,
+          ),
+        )).sha;
+
+    return { base: target.from, head: target.to, ref: to };
   });
 
   const compared = yield* read(
     Api.json(
       {
-        endpoint: `repos/${repo}/compare/${ends.base}...${ends.head}`,
+        endpoint: `repos/${repo}/compare/${encodeURIComponent(ends.base)}...${encodeURIComponent(ends.head)}?per_page=1`,
         method: "GET",
       },
       Compare,

@@ -36,11 +36,13 @@ interface Script {
   readonly text: string;
   readonly never?: boolean;
   readonly down?: boolean;
+  readonly abort?: boolean;
 }
 
 const run = async (script: Script) => {
   const created: Array<NewSession> = [];
   const archived: Array<string> = [];
+  const calls: Array<string> = [];
 
   const opencode: Interface = {
     create: (input) =>
@@ -56,8 +58,12 @@ const run = async (script: Script) => {
     prompt: () => Effect.void,
     wait: () => (script.never === true ? Effect.never : Effect.void),
     lastAssistantText: () => Effect.succeed(script.text),
-    interrupt: () => Effect.void,
-    archive: (id) => Effect.sync(() => void archived.push(id)),
+    interrupt: (id) => Effect.sync(() => void calls.push(`interrupt ${id}`)),
+    archive: (id) =>
+      Effect.sync(() => {
+        archived.push(id);
+        calls.push(`archive ${id}`);
+      }),
     available: () => Effect.succeed(true),
   };
 
@@ -85,6 +91,15 @@ const run = async (script: Script) => {
           ),
         );
 
+        if (script.abort === true) {
+          for (let round = 0; round < 10; round++)
+            yield* Effect.promise(() => Bun.sleep(5));
+
+          yield* Fiber.interrupt(fiber);
+
+          return undefined;
+        }
+
         for (let round = 0; round < 100; round++) {
           yield* Effect.promise(() => Bun.sleep(5));
           yield* TestClock.adjust("30 seconds");
@@ -99,10 +114,11 @@ const run = async (script: Script) => {
   );
 
   return {
-    answer: Result.getOrUndefined(result),
-    failure: Option.getOrUndefined(Result.getFailure(result)),
+    answer: result && Result.getOrUndefined(result),
+    failure: result && Option.getOrUndefined(Result.getFailure(result)),
     created,
     archived,
+    calls,
   };
 };
 
@@ -113,7 +129,9 @@ test("a valid answer decodes, with every permission denied and the session archi
 
   expect(answer).toEqual({ verdict: "yes" });
   expect(created).toHaveLength(1);
-  expect(created[0]?.permission).toEqual({ "*": "deny" });
+  expect(created[0]?.permission).toEqual([
+    { action: "*", resource: "*", effect: "deny" },
+  ]);
   expect(created[0]?.metadata).toMatchObject({ upkeep: { ask: true } });
   expect(archived).toEqual(["ses_ask"]);
 });
@@ -127,10 +145,17 @@ test("bad JSON is a typed bad-json failure and still archives", async () => {
 });
 
 test("a model that never answers times out, and the session is still archived", async () => {
-  const { failure, archived } = await run({ text: "", never: true });
+  const { failure, archived, calls } = await run({ text: "", never: true });
 
   expect(failure?.reason).toBe("timeout");
   expect(archived).toEqual(["ses_ask"]);
+  expect(calls).toEqual(["interrupt ses_ask", "archive ses_ask"]);
+});
+
+test("an ask interrupted mid-wait interrupts its session before archiving it", async () => {
+  const { calls } = await run({ text: "", never: true, abort: true });
+
+  expect(calls).toEqual(["interrupt ses_ask", "archive ses_ask"]);
 });
 
 test("an unavailable OpenCode is an unavailable failure", async () => {

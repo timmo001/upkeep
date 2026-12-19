@@ -42,6 +42,7 @@ import { Service as Infra } from "@upkeep/api/infra/Service";
 import {
   NoRunner,
   Profile,
+  SessionNotFound,
   type Role,
   type Session,
 } from "@upkeep/api/sessions/Schema";
@@ -93,6 +94,8 @@ type Reviewer = "pass" | "points" | "points-then-pass";
 
 type Outage = "none" | "short" | "never";
 
+type Rework = "fix" | "revert" | "ask";
+
 type Contract = Exclude<OutputContract, "review">;
 
 interface RunAct {
@@ -100,6 +103,10 @@ interface RunAct {
   readonly contract: Contract;
   readonly agent: Agent;
   readonly reviewer: Reviewer;
+  /** What the builder does with the reviewer's points: commit a fix, undo its commits, or ask a question. */
+  readonly rework: Rework;
+  /** Sessions can't be ended through the server, so the worker stops and archives them itself. */
+  readonly endFails: boolean;
   readonly repo: typeof widgets | typeof gadgets;
   readonly hold: boolean;
   readonly outage: Outage;
@@ -123,8 +130,10 @@ const Reply = Schema.Struct({
   tipMoved: Schema.Boolean,
   proposals: Schema.Number,
   heldOpened: Schema.Number,
+  heldSummaries: Schema.Array(Schema.String),
   feedback: Schema.Number,
   reportId: Schema.NullOr(Schema.String),
+  reworkedText: Schema.Boolean,
 });
 
 const decodeReply = Schema.decodeUnknownSync(Reply);
@@ -151,6 +160,7 @@ interface FakeSession {
   readonly directory: string;
   text: string;
   stuck: boolean;
+  interrupted: boolean;
   ended: boolean;
 }
 
@@ -163,9 +173,12 @@ interface App {
   readonly proposals: Array<string>;
   turn: number;
   commits: number;
+  builderCommits: number;
   contract: Contract;
   agent: Agent;
   reviewer: Reviewer;
+  rework: Rework;
+  endFails: boolean;
   reviewCount: number;
   feedback: number;
   up: boolean;
@@ -238,6 +251,15 @@ const reviewText = (passes: boolean) =>
         },
   );
 
+const reworkedSummary = "Reworked it";
+
+const reworkedText = (rework: Rework) =>
+  block({
+    summary: reworkedSummary,
+    result: rework === "ask" ? "needs-you" : "changed",
+    ...(rework === "ask" && { question }),
+  });
+
 const commitIn = (app: App, directory: string) => {
   writeFileSync(
     `${directory}/agent-${app.commits++}.txt`,
@@ -245,6 +267,7 @@ const commitIn = (app: App, directory: string) => {
   );
   sh(directory, ["add", "-A"]);
   sh(directory, ["commit", "--quiet", "-m", "Agent change"]);
+  app.builderCommits += 1;
 };
 
 const needsCommit = (app: App) =>
@@ -272,8 +295,19 @@ const newRuntime = (app: () => App, root: string) => {
           }
         } else if (text.startsWith("A reviewer raised")) {
           state.feedback += 1;
-          commitIn(state, found.directory);
-          found.text = agentText("change", "valid");
+
+          if (state.rework === "fix") commitIn(state, found.directory);
+
+          if (state.rework === "revert") {
+            sh(found.directory, [
+              "reset",
+              "--hard",
+              `HEAD~${state.builderCommits}`,
+            ]);
+            state.builderCommits = 0;
+          }
+
+          found.text = reworkedText(state.rework);
         }
       }),
     wait: (id) =>
@@ -300,9 +334,17 @@ const newRuntime = (app: () => App, root: string) => {
       Effect.sync(() => {
         const found = app().sessions.find((each) => each.id === id);
 
-        if (found !== undefined) found.stuck = false;
+        if (found !== undefined) {
+          found.stuck = false;
+          found.interrupted = true;
+        }
       }),
-    archive: () => Effect.void,
+    archive: (id) =>
+      Effect.sync(() => {
+        const found = app().sessions.find((each) => each.id === id);
+
+        if (found?.interrupted === true) found.ended = true;
+      }),
     available: () => Effect.succeed(true),
   };
 
@@ -323,6 +365,7 @@ const newRuntime = (app: () => App, root: string) => {
           directory: spec.directory ?? "/tmp",
           text: "",
           stuck: false,
+          interrupted: false,
           ended: false,
         };
 
@@ -361,10 +404,15 @@ const newRuntime = (app: () => App, root: string) => {
         } satisfies Session;
       }),
     end: ({ session }) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        if (app().endFails)
+          return Effect.fail(new SessionNotFound({ session }));
+
         const found = app().sessions.find((each) => each.id === session);
 
         if (found !== undefined) found.ended = true;
+
+        return Effect.void;
       }),
     wake: () => Effect.void,
     get: nope,
@@ -514,9 +562,12 @@ const agentHost = host<App, Act, Reply, Snap>({
       proposals: [],
       turn: 0,
       commits: 0,
+      builderCommits: 0,
       contract: "findings",
       agent: "valid",
       reviewer: "pass",
+      rework: "fix",
+      endFails: false,
       reviewCount: 0,
       feedback: 0,
       up: true,
@@ -534,6 +585,9 @@ const agentHost = host<App, Act, Reply, Snap>({
     app.contract = a.contract;
     app.agent = a.agent;
     app.reviewer = a.reviewer;
+    app.rework = a.rework;
+    app.endFails = a.endFails;
+    app.builderCommits = 0;
     app.reviewCount = 0;
     app.feedback = 0;
     app.up = a.outage === "none";
@@ -615,6 +669,9 @@ const agentHost = host<App, Act, Reply, Snap>({
       tipMoved: tipOn(app.root, a.repo, "main") !== tipBefore,
       proposals: app.proposals.length - proposals,
       heldOpened: heldAfter.length - heldBefore.length,
+      heldSummaries: heldAfter
+        .filter((each) => !heldBefore.some((old) => old.id === each.id))
+        .map((each) => each.summary),
       feedback: app.feedback,
     };
 
@@ -627,6 +684,7 @@ const agentHost = host<App, Act, Reply, Snap>({
         outputs: exit.value.outcome.outputs.map((each) => each._tag),
         reportId:
           exit.value.outcome.outputs.find(Output.guards.Report)?.id ?? null,
+        reworkedText: exit.value.text.includes(reworkedSummary),
       };
 
     const failure = Option.getOrUndefined(Exit.findErrorOption(exit));
@@ -640,6 +698,7 @@ const agentHost = host<App, Act, Reply, Snap>({
       failure: { transient: failure.transient, message: failure.message },
       outputs: [],
       reportId: null,
+      reworkedText: false,
     };
   },
   observe: async (app): Promise<Snap> => {
@@ -675,11 +734,15 @@ const reviewers: ReadonlyArray<Reviewer> = [
   "points-then-pass",
 ];
 
+const reworks: ReadonlyArray<Rework> = ["fix", "revert", "ask"];
+
 const plain = (contract: Contract, agent: Agent, hold: boolean): RunAct => ({
   op: "run",
   contract,
   agent,
   reviewer: "pass",
+  rework: "fix",
+  endFails: false,
   repo: widgets,
   hold,
   outage: "none",
@@ -695,16 +758,20 @@ const runs: ReadonlyArray<RunAct> = [
   ),
   ...agents.flatMap((agent) =>
     reviewers.flatMap((reviewer) =>
-      ([widgets, gadgets] as const).flatMap((repo) =>
-        [false, true].map((hold): RunAct => ({
-          op: "run",
-          contract: "change",
-          agent,
-          reviewer,
-          repo,
-          hold,
-          outage: "none",
-        })),
+      (reviewer === "pass" ? (["fix"] as const) : reworks).flatMap((rework) =>
+        ([widgets, gadgets] as const).flatMap((repo) =>
+          [false, true].map((hold): RunAct => ({
+            op: "run",
+            contract: "change",
+            agent,
+            reviewer,
+            rework,
+            endFails: false,
+            repo,
+            hold,
+            outage: "none",
+          })),
+        ),
       ),
     ),
   ),
@@ -714,6 +781,16 @@ const runs: ReadonlyArray<RunAct> = [
       outage,
     })),
   ),
+  ...(["findings", "answer", "report"] as const).flatMap((contract) =>
+    (["valid", "broken", "stuck"] as const).map((agent): RunAct => ({
+      ...plain(contract, agent, false),
+      endFails: true,
+    })),
+  ),
+  ...(["valid", "broken"] as const).map((agent): RunAct => ({
+    ...plain("change", agent, false),
+    endFails: true,
+  })),
 ];
 
 export default test<Act, Seen, { agent: typeof agentHost }>({
@@ -872,9 +949,12 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
       reply.failure === null &&
       (a.agent === "valid" || a.agent === "repaired")
     ) {
+      const sentBack = policy === "review-first" && a.reviewer !== "pass";
+      const reverted = sentBack && a.rework === "revert";
+
       if (policy === "review-first") {
         assert(
-          reply.outcome === "held",
+          reply.outcome === (reverted ? "nothing" : "held"),
           "review-first-holds-the-change",
           reply.outcome,
         );
@@ -897,9 +977,52 @@ export default test<Act, Seen, { agent: typeof agentHost }>({
         ]);
       }
 
-      if (policy === "review-first" && a.reviewer !== "pass") {
+      if (sentBack) {
         expect(reply.feedback, "points-go-back-to-the-builder-once").toEqual(1);
         w.state.feedback += 1;
+
+        expect(reply.reworkedText, "the-reworked-reply-is-the-result").toEqual(
+          true,
+        );
+
+        if (a.rework === "revert") {
+          expect(reply.reviewers, "reverted-commits-are-not-reviewed").toEqual(
+            1,
+          );
+          expect(reply.heldOpened, "reverted-commits-hold-nothing").toEqual(0);
+        }
+
+        if (a.rework === "ask") {
+          expect(reply.reviewers, "a-rework-question-is-not-reviewed").toEqual(
+            1,
+          );
+          expect(reply.outputs, "a-rework-question-is-held").toEqual(["Held"]);
+          expect(
+            reply.heldSummaries,
+            "a-rework-question-holds-its-question",
+          ).toEqual(["Two options"]);
+        }
+
+        if (a.rework === "fix") {
+          expect(
+            reply.reviewers,
+            "a-reworked-change-is-reviewed-again",
+          ).toEqual(2);
+
+          if (a.reviewer === "points-then-pass") {
+            const [summary = ""] = reply.heldSummaries;
+
+            assert(
+              summary.includes(reworkedSummary),
+              "the-held-change-says-what-the-rework-did",
+              summary,
+            );
+            expect(
+              summary.split("- Agent change").length - 1,
+              "the-held-change-lists-the-reworked-commits",
+            ).toEqual(2);
+          }
+        }
       }
     }
 

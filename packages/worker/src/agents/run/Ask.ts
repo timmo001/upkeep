@@ -121,11 +121,18 @@ export const layer = Layer.effect(
             },
             ...(profile.variant !== undefined && { variant: profile.variant }),
             metadata: { upkeep: { ask: true, run: current.run.id } },
-            permission: { "*": "deny" },
+            permission: [{ action: "*", resource: "*", effect: "deny" }],
           });
 
           yield* Effect.addFinalizer(() =>
-            opencode.archive(session.id).pipe(Effect.ignore),
+            opencode
+              .interrupt(session.id)
+              .pipe(
+                Effect.ignore,
+                Effect.andThen(
+                  opencode.archive(session.id).pipe(Effect.ignore),
+                ),
+              ),
           );
 
           yield* opencode.prompt(
@@ -137,11 +144,8 @@ export const layer = Layer.effect(
             .wait(session.id)
             .pipe(Effect.timeoutOption(askTimeout));
 
-          if (Option.isNone(waited)) {
-            yield* opencode.interrupt(session.id).pipe(Effect.ignore);
-
+          if (Option.isNone(waited))
             return yield* failure("timeout", "no answer in 2 minutes");
-          }
 
           const text = yield* opencode.lastAssistantText(session.id);
 

@@ -161,8 +161,20 @@ export const make = Effect.gen(function* () {
   const outages = yield* Outages;
   const workspaces = yield* Workspaces.make;
 
+  /** Ends the session on the server; if the link or lease is gone, stops and archives it here instead. */
   const end = (session: SessionId) =>
-    sessions.end({ session }).pipe(Effect.ignore);
+    sessions
+      .end({ session })
+      .pipe(
+        Effect.catch(() =>
+          opencode
+            .interrupt(session)
+            .pipe(
+              Effect.ignore,
+              Effect.andThen(opencode.archive(session).pipe(Effect.ignore)),
+            ),
+        ),
+      );
 
   /** Waits for the session to be idle; at the time-box it gets one warning turn and two more minutes, then is interrupted. */
   const awaitIdle = Effect.fnUntraced(function* (
@@ -333,7 +345,7 @@ export const make = Effect.gen(function* () {
 
           return yield* attempt.pipe(
             Effect.catchTag("Unavailable", (error) =>
-              Effect.fail(failed(error.message, true)),
+              Effect.fail(failed(error.message, error.transient)),
             ),
           );
         });
@@ -437,6 +449,7 @@ export const make = Effect.gen(function* () {
     workspace: Workspace,
     conversation: Conversation,
     keepOpen: Effect.Effect<void>,
+    latest: { text: string },
   ) {
     const current = yield* CurrentRun;
     const { worktree } = workspace;
@@ -444,9 +457,9 @@ export const make = Effect.gen(function* () {
     if (worktree === undefined)
       return yield* failed("A change needs a checkout of its repository");
 
-    const summary = conversation.parsed.outcome.summary;
+    let summary = conversation.parsed.outcome.summary;
 
-    const commits = yield* checkouts
+    let commits = yield* checkouts
       .commits(worktree)
       .pipe(Effect.mapError(checkoutFailed));
 
@@ -524,6 +537,7 @@ export const make = Effect.gen(function* () {
 
     // Review-first, or under hold: nothing is pushed before he says
     let found = yield* review(request, workspace, worktree, summary, "review");
+    let base = conversation.parsed.outcome;
 
     if (found.length > 0) {
       yield* runLog.info(
@@ -535,7 +549,11 @@ export const make = Effect.gen(function* () {
           conversation.session,
           `A reviewer raised these points on your change:\n${points(found)}\n\nFix what's right, commit, and end with your outcome block.`,
         )
-        .pipe(Effect.mapError((error) => failed(error.message, true)));
+        .pipe(
+          Effect.mapError((error) =>
+            failed(error.message, error.kind === "unavailable"),
+          ),
+        );
 
       yield* awaitIdle(
         conversation.session,
@@ -546,8 +564,48 @@ export const make = Effect.gen(function* () {
         ),
       );
 
+      const reworked = yield* readConversation(
+        conversation.session,
+        "change",
+      ).pipe(
+        Effect.catchTag("Unavailable", (error) =>
+          Effect.fail(failed(error.message, error.transient)),
+        ),
+      );
+
+      latest.text = reworked.text;
+
+      if (reworked.parsed.question !== undefined) {
+        const output = yield* hold(
+          request,
+          "question",
+          conversation.session,
+          asQuestion(reworked.parsed.question),
+        );
+
+        return yield* Effect.as(
+          keepOpen,
+          restated(reworked.parsed.outcome, "held", [
+            ...reworked.parsed.outcome.outputs,
+            output,
+          ]),
+        );
+      }
+
+      base = reworked.parsed.outcome;
+      summary = base.summary;
+
+      commits = yield* checkouts
+        .commits(worktree)
+        .pipe(Effect.mapError(checkoutFailed));
+
+      if (commits.length === 0) return restated(base, "nothing");
+
       found = yield* review(request, workspace, worktree, summary, "re-review");
     }
+
+    const heldReview = (outputs: StepOutcome["outputs"]) =>
+      Effect.as(keepOpen, restated(base, "held", outputs));
 
     if (found.length > 0) {
       const heldOutput = yield* hold(request, "review", conversation.session, {
@@ -562,7 +620,7 @@ export const make = Effect.gen(function* () {
         recommendation: "rework",
       });
 
-      return yield* heldOutcome([heldOutput]);
+      return yield* heldReview([heldOutput]);
     }
 
     const heldOutput = yield* hold(request, "change", conversation.session, {
@@ -576,7 +634,7 @@ export const make = Effect.gen(function* () {
       recommendation: "approve",
     });
 
-    return yield* heldOutcome([heldOutput]);
+    return yield* heldReview([heldOutput]);
   });
 
   const settle = Effect.fnUntraced(function* (
@@ -584,6 +642,7 @@ export const make = Effect.gen(function* () {
     workspace: Workspace,
     conversation: Conversation,
     keepOpen: Effect.Effect<void>,
+    latest: { text: string },
   ) {
     const current = yield* CurrentRun;
     const { parsed } = conversation;
@@ -680,6 +739,7 @@ export const make = Effect.gen(function* () {
           workspace,
           conversation,
           keepOpen,
+          latest,
         );
 
         return outcome;
@@ -730,18 +790,21 @@ export const make = Effect.gen(function* () {
             ),
           );
 
+          const latest = { text: conversation.text };
+
           const outcome = yield* settle(
             request,
             workspace,
             conversation,
             keepOpen,
+            latest,
           );
 
           yield* runLog.info(`Done: ${outcome.outcome}`);
 
           return {
             outcome,
-            text: conversation.text,
+            text: latest.text,
             session: conversation.session,
             ...(workspace.worktree !== undefined && {
               worktree: workspace.worktree,
