@@ -669,6 +669,130 @@ test("a worker's channel serves the host's group with its own login: hello, then
   });
 });
 
+const leaseTest = [
+  "---",
+  "id: lease-test",
+  "title: Lease test",
+  "description: A by-hand run to hold a lease on.",
+  "coordinator: general",
+  "enabled: true",
+  "when: any-time",
+  "coalesce: none",
+  "triggers:",
+  "  - by-hand: {}",
+  "steps:",
+  "  - machine-stages:",
+  "      stage: clean",
+  "      machine: lease-test-nowhere",
+  "---",
+  "",
+  "Gives the host test a run.",
+  "",
+].join("\n");
+
+test("a worker starts a session only for a run it holds the lease on, on its own machine, and ends only a run's session there", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { worker } = yield* tokens;
+      const box = MachineId.make("box");
+
+      yield* viaChannel(worker, (client) => client["machines.hello"](hello));
+
+      const queue = Effect.flatMap(RunsService, (runs) =>
+        runs.queue({
+          automation: AutomationId.make("lease-test"),
+          fired: Fired.cases.ByHand.make({ by: "cli" }),
+        }),
+      );
+
+      const held = (yield* queue).run;
+      const waiting = (yield* queue).run;
+
+      const claimed = yield* Effect.flatMap(RunsService, (runs) =>
+        runs.claim({ machine: box, lanes: 1 }),
+      );
+
+      const startFor = (
+        run: RunId | undefined,
+        extra: { machine?: MachineId; role?: "builder" | "coordinator" } = {},
+      ) => {
+        const spec = {
+          title: "From an agent step",
+          role: extra.role ?? "builder",
+          why: "Host test",
+          prompt: "Hello",
+          machine: extra.machine ?? box,
+          runner: "headless",
+          directory: "/work",
+        } as const;
+
+        return outcome(
+          Effect.flatMap(SessionsService, (sessions) =>
+            sessions.start(run === undefined ? spec : { ...spec, run }),
+          ),
+          worker,
+        );
+      };
+
+      const endOf = (session: SessionId) =>
+        outcome(
+          Effect.flatMap(SessionsService, (sessions) =>
+            sessions.end({ session }),
+          ),
+          worker,
+        );
+
+      const onBox = SessionId.make("ses_box_host");
+
+      yield* link;
+
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session: onBox,
+          coordinator: CoordinatorId.make("general"),
+          role: "coordinator",
+          machine: box,
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+
+      return {
+        claimed: claimed.map((each) => each.id === held?.id),
+        noRun: yield* startFor(undefined),
+        elsewhere: yield* startFor(held?.id, {
+          machine: MachineId.make("other"),
+        }),
+        coordinator: yield* startFor(held?.id, { role: "coordinator" }),
+        unknownRun: yield* startFor(RunId.make("run_unknown")),
+        notLeased: yield* startFor(waiting?.id),
+        leased: (yield* startFor(held?.id)).startsWith("Unauthorized")
+          ? "refused"
+          : "past the scope check",
+        endAnotherMachine: yield* endOf(linked),
+        endNoRun: yield* endOf(onBox),
+      };
+    }),
+    { "automations/lease-test": leaseTest },
+  );
+
+  expect(result).toEqual({
+    claimed: [true],
+    noRun:
+      "Unauthorized: A worker starts a session only for a run, on its own machine",
+    elsewhere: "Unauthorized: This token is for another machine than other",
+    coordinator: "Unauthorized: A worker can't start a coordinator session",
+    unknownRun: "Unauthorized: Run run_unknown isn't there to start one for",
+    notLeased: expect.stringContaining(
+      "Unauthorized: This machine doesn't hold the lease on run_",
+    ),
+    leased: "past the scope check",
+    endAnotherMachine:
+      "Unauthorized: This token is for another machine than other",
+    endNoRun: "Unauthorized: A worker ends only a session a run started",
+  });
+});
+
 test("an Inbox reply on a worker's door is routed through the real Sessions, and a repeat is a duplicate", async () => {
   const result = await run(
     Effect.gen(function* () {
@@ -1189,7 +1313,8 @@ test("each service's handlers refuse the scopes that may not call them", async (
     sessionsLinkAsWorker: "Unauthorized: A worker token can't do this",
     sessionsLink: "ok",
     sessionsList: "ok",
-    sessionsStart: "Unauthorized: A worker token can't do this",
+    sessionsStart:
+      "Unauthorized: A worker starts a session only for a run, on its own machine",
     sessionsSay: "Unauthorized: A plugin token can't do this",
     sessionsObserve: "Unauthorized: A dashboard token can't do this",
     sessionsObserveAnotherMachine:

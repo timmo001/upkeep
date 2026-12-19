@@ -28,6 +28,10 @@
  * - `compact`: Kestrel's own session is compacted through the worker's
  *   OpenCode, and the brief the plugin then reads, with a plugin token over
  *   HTTP, has Kestrel's open work and its wiki pages, and no one else's.
+ * - `agentStep`: a by-hand run fails, `heal` is fired by it and sends it to
+ *   an investigator, so an `agent` step runs on a worker with its worker
+ *   token: the session starts under the failed run's coordinator, in the
+ *   heal run's name.
  *
  * Across the trial: every answer reaches its session exactly once, no
  * session is unowned, and no Inbox question is withdrawn twice.
@@ -35,6 +39,7 @@
 import { assert, choice, expect, host, test } from "@anomaly/tear/mbt";
 import { Service as Held } from "@upkeep/api/held/Service";
 import {
+  AutomationId,
   CoordinatorId,
   type HeldId,
   MachineId,
@@ -45,6 +50,8 @@ import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Machines } from "@upkeep/api/machines/Service";
 import { rpcPath } from "@upkeep/api/protocol";
+import { Fired } from "@upkeep/api/runs/Schema";
+import { Service as Runs } from "@upkeep/api/runs/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import type { Owner, StartSpec } from "@upkeep/api/sessions/Schema";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
@@ -87,6 +94,7 @@ const scenarios = [
   "dashboardAnswer",
   "child",
   "compact",
+  "agentStep",
 ] as const;
 
 type Scenario = (typeof scenarios)[number];
@@ -112,6 +120,54 @@ const wikiPages = {
   "coordinators/kestrel.md": "# Kestrel coordinator\n\nStanding notes.\n",
   "repos/timmo001/kestrel.md": "# Kestrel\n\nCameras and recordings.\n",
   "repos/timmo001/upkeep.md": "# Upkeep\n\nKeeps repositories current.\n",
+  "automations/failing.md": [
+    "---",
+    "id: failing",
+    "title: Failing",
+    "description: A by-hand run that fails at once, for heal to settle",
+    "coordinator: kestrel",
+    "enabled: true",
+    "when: any-time",
+    "coalesce: none",
+    "triggers:",
+    "  - by-hand: {}",
+    "steps:",
+    "  - machine-stages:",
+    "      stage: clean",
+    "      machine: nowhere",
+    "---",
+    "",
+    "Fails in its script check, before anything runs.",
+    "",
+  ].join("\n"),
+  "automations/heal.md": [
+    "---",
+    "id: heal",
+    "title: Heal",
+    "description: Settle a failed run, or send it to an investigator",
+    "coordinator: by-repo",
+    "enabled: true",
+    "when: any-time",
+    "coalesce: none",
+    "triggers:",
+    "  - upkeep:",
+    "      event: automation.failed",
+    "steps:",
+    "  - heal: {}",
+    "  - agent:",
+    "      role: investigator",
+    "      prompt: section:heal",
+    "      output: change",
+    "      timeBox: 30",
+    "---",
+    "",
+    "Consumes `automation.failed`.",
+    "",
+    "## Prompt: heal",
+    "",
+    "Find the cause of the failed run and, when you can't fix it, say so.",
+    "",
+  ].join("\n"),
 } as const;
 
 const kestrelPages = ["coordinators/kestrel", "repos/timmo001/kestrel"];
@@ -160,6 +216,12 @@ type Reply =
       readonly coordinator: string;
       readonly hasWork: boolean;
       readonly wiki: ReadonlyArray<string>;
+    }
+  | {
+      readonly op: "agentStep";
+      readonly role: string;
+      readonly owner: string;
+      readonly run: string | undefined;
     };
 
 interface App {
@@ -747,11 +809,43 @@ const compact = async (app: App): Promise<Reply> => {
   };
 };
 
+const agentStep = async (app: App): Promise<Reply> => {
+  await on(
+    app,
+    Effect.flatMap(Runs, (runs) =>
+      runs.queue({
+        automation: AutomationId.make("failing"),
+        fired: Fired.cases.ByHand.make({ by: "cli" }),
+      }),
+    ),
+  );
+
+  const started = await waitFor(
+    "heal's investigator to start",
+    async () =>
+      (
+        await on(
+          app,
+          Effect.flatMap(Sessions, (sessions) => sessions.list({})),
+        )
+      ).find((each) => each.role === "investigator"),
+    45_000,
+  );
+
+  return {
+    op: "agentStep",
+    role: started.role,
+    owner: started.owner.coordinator,
+    run: started.owner.run,
+  };
+};
+
 const scenario: Record<Scenario, (app: App) => Promise<Reply>> = {
   inboxReply,
   dashboardAnswer,
   child,
   compact,
+  agentStep,
 };
 
 const close = async (app: App) => {
@@ -849,6 +943,18 @@ const judge = (reply: Reply) => {
       expect(reply.coordinator, "brief-coordinator").toEqual(kestrel);
       assert(reply.hasWork, "brief-open-work", "the new work isn't in it");
       expect(reply.wiki, "brief-wiki-remit").toEqual(kestrelPages);
+
+      return;
+    case "agentStep":
+      expect(reply.role, "agent-step-session-started").toEqual("investigator");
+      expect(reply.owner, "agent-step-failed-runs-coordinator").toEqual(
+        kestrel,
+      );
+      assert(
+        reply.run !== undefined,
+        "agent-step-session-in-a-runs-name",
+        "the session has no run",
+      );
   }
 };
 
