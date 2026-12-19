@@ -115,8 +115,13 @@ export const placeFlags = (
 };
 
 /** `provider/` and the id up to its first version number: `claude-opus-5.5` is in `claude-opus`. */
-export const familyOf = (model: string) =>
-  modelOf(model).replace(/[-.]?\d.*$/, "");
+export const familyOf = (model: string) => {
+  const id = modelOf(model);
+  const slash = id.indexOf("/");
+
+  // A digit in the provider's name (`302ai`) isn't a version
+  return `${id.slice(0, slash + 1)}${id.slice(slash + 1).replace(/[-.]?\d.*$/, "")}`;
+};
 
 /** A served model seen before: when it was first seen, and whether it has been called ready. */
 export interface Seen {

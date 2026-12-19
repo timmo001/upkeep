@@ -43,6 +43,12 @@ test("a family is the id up to its first version number", () => {
   expect(familyOf("anthropic/claude-sonnet-5")).toBe("anthropic/claude-sonnet");
 });
 
+test("a family keeps a provider whose name has a digit", () => {
+  expect(familyOf("302ai/gpt-5")).toBe("302ai/gpt");
+  expect(familyOf("302ai/gpt-6#high")).toBe("302ai/gpt");
+  expect(familyOf("gpt-6")).toBe("gpt");
+});
+
 test("a variant is set aside to compare models, but a different one contradicts", () => {
   expect(contradicts("openai/gpt-6", "openai/gpt-6#high")).toBe(false);
   expect(contradicts("openai/gpt-6#high", "openai/gpt-6#high")).toBe(false);

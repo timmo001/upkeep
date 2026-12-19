@@ -173,6 +173,8 @@ const readPlaces = Effect.fn("model-check.places")(function* (
           .warn(`${entry.repo}:${entry.path}: ${problem.message}`)
           .pipe(Effect.as(Option.none<string>())),
       ),
+      // Drift's helpers name drift as the failing step; this one is model-check
+      Effect.mapError((error) => failed(error.message, error.transient)),
     );
 
     if (Option.isNone(read)) {
