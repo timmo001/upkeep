@@ -5,8 +5,12 @@
  * its new, regressed and ongoing issues and picks those worth a fix (a hand
  * label or Triage's own worth score; see `select.ts`), leaving out those
  * already passed on unless they regressed after, and those whose fix is being
- * worked or held. Each is placed (the repository its unit is named after, the
- * host it happened on) and routed through `Coordinators.route`, and `act`
+ * worked or held. Issues of one cause (same program, same message once its
+ * ids, ports and numbers are normalised) are one pick, the newest, carrying
+ * the others, and a cause with a fix open is skipped. Each is placed (the
+ * repository its unit is named after, else the Upkeep machine its Triage host
+ * is, else a topic of the host's name, then host issues) and routed through
+ * `Coordinators.route`, and `act`
  * emits one `triage.found` event per issue, which fires the definition again
  * as a run of that issue's coordinator. Under `hold` (Try it) nothing is
  * emitted or kept: the run log says where each would go.
@@ -21,6 +25,7 @@
 import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { MachineId, RepoSlug } from "@upkeep/api/ids";
+import { Service as Machines } from "@upkeep/api/machines/Service";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import {
   defineStep,
@@ -43,8 +48,8 @@ import { StepState } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { Tracked } from "../../runtime/Tracked.ts";
 import { sectionKey, TriageConfig } from "./config.ts";
-import { placeOf } from "./owner.ts";
-import { defaultLabels, select, type Passed } from "./select.ts";
+import { placeOf, hostTopic } from "./owner.ts";
+import { defaultLabels, groupOf, select, type Passed } from "./select.ts";
 
 const failure = (message: string, transient: boolean) =>
   new StepFailed({ step: "triage", message, transient });
@@ -82,7 +87,17 @@ const PassedOn = Schema.Struct({ lastSeen: Schema.Finite });
 
 const Sweep = Schema.Struct({ at: Schema.Finite });
 
-const Fix = Schema.Struct({ run: Schema.NonEmptyString });
+const Fix = Schema.Struct({
+  run: Schema.NonEmptyString,
+  /** The cause the fix is for, as `groupOf` keys it; fixes kept before groups lack it. */
+  group: Schema.optionalKey(Schema.String),
+});
+
+/** An issue the fix of another stands for. */
+const Also = Schema.Struct({
+  id: Schema.NonEmptyString,
+  lastSeen: Schema.Finite,
+});
 
 /** What a finding carries: the issue, and where it was sent. */
 const IssueData = Schema.Struct({
@@ -96,6 +111,10 @@ const IssueData = Schema.Struct({
   worth: Schema.optionalKey(Schema.Finite),
   url: Schema.String,
   coordinator: Schema.NonEmptyString,
+  /** The cause it shares with the issues in `also`. */
+  group: Schema.optionalKey(Schema.String),
+  /** The other issues of its cause, which the same fix settles. */
+  also: Schema.optionalKey(Schema.Array(Also)),
 });
 
 type IssueData = typeof IssueData.Type;
@@ -131,19 +150,28 @@ const findingOf = (
 ): Finding => ({
   key: `triage:${data.id}:${data.lastSeen}`,
   kind: data.state,
-  summary: `${data.title} (${data.state}, ${data.count} events)`,
+  summary: `${data.title} (${data.state}, ${data.count} events)${
+    data.also === undefined || data.also.length === 0
+      ? ""
+      : `; the same cause as ${data.also.map((each) => each.id).join(", ")}, which this fix settles too`
+  }`,
   ...(repo !== undefined && { repo }),
   data,
 });
 
-/** The issues whose fix is being worked (a run of ours still open) or is held (an open item about that run). */
+/** The issues whose fix is being worked (a run of ours still open) or is held (an open item about that run), and the causes they are for. */
 const openFixes = Effect.fn("triage.openFixes")(function* (
   automation: StepContext["automation"],
+  issues: ReadonlyArray<{
+    readonly id: string;
+    readonly fingerprint: string;
+  }>,
 ) {
   const state = yield* StepState;
   const fixes = yield* state.list(fixPrefix, Fix);
+  const open = { ids: new Set<string>(), groups: new Set<string>() };
 
-  if (fixes.length === 0) return new Set<string>();
+  if (fixes.length === 0) return open;
 
   const running = new Set(
     (yield* (yield* Runs).list({ automation })).map((run) => String(run.id)),
@@ -155,13 +183,20 @@ const openFixes = Effect.fn("triage.openFixes")(function* (
     ),
   );
 
-  const open = new Set<string>();
-
   for (const fix of fixes) {
     const id = fix.key.slice(fixPrefix.length);
 
-    if (running.has(fix.value.run) || waiting.has(fix.value.run)) open.add(id);
-    else yield* state.remove(fix.key);
+    if (running.has(fix.value.run) || waiting.has(fix.value.run)) {
+      open.ids.add(id);
+
+      const fingerprint = issues.find((each) => each.id === id)?.fingerprint;
+
+      const group =
+        fix.value.group ??
+        (fingerprint === undefined ? undefined : groupOf(fingerprint));
+
+      if (group !== undefined) open.groups.add(group);
+    } else yield* state.remove(fix.key);
   }
 
   return open;
@@ -182,6 +217,7 @@ export const check = Effect.fn("triage.check")(function* (
   const state = yield* StepState;
   const tracked = yield* Tracked;
   const coordinators = yield* Coordinators;
+  const machines = yield* Machines;
 
   const config = yield* worker
     .section(sectionKey, TriageConfig)
@@ -229,11 +265,14 @@ export const check = Effect.fn("triage.check")(function* (
   const lastSweep = yield* state.get(sweepKey, Sweep);
   const sweep = Option.isNone(lastSweep) || now - lastSweep.value.at >= day;
 
+  const open = yield* openFixes(context.automation, issues);
+
   const chosen = select({
     issues,
     labels,
     passed,
-    open: yield* openFixes(context.automation),
+    open: open.ids,
+    openGroups: open.groups,
     sweep,
   });
 
@@ -250,6 +289,8 @@ export const check = Effect.fn("triage.check")(function* (
     ]),
   ];
 
+  const machineIds = (yield* machines.list()).map((each) => String(each.id));
+
   const found: Array<Finding> = [];
 
   for (const issue of chosen) {
@@ -257,20 +298,36 @@ export const check = Effect.fn("triage.check")(function* (
       fingerprint: issue.fingerprint,
       hosts: issue.hosts ?? [],
       tracked: followed,
+      machines: machineIds,
+      ...(config.hosts !== undefined && { aliases: config.hosts }),
     });
 
     const machine =
-      placed.host === undefined ? Option.none() : decodeMachine(placed.host);
+      placed.machine === undefined
+        ? Option.none()
+        : decodeMachine(placed.machine);
 
-    const routed = yield* coordinators.route({
-      ...(placed.repo !== undefined && { repo: placed.repo }),
-      ...(Option.isSome(machine) && { machine: machine.value }),
-      topic: placed.topic,
-    });
+    const routedBy = (topic: string) =>
+      coordinators.route({
+        ...(placed.repo !== undefined && { repo: placed.repo }),
+        ...(Option.isSome(machine) && { machine: machine.value }),
+        topic,
+      });
+
+    // A topic of the host's own first, then host issues, while nothing holds it
+    let topic = placed.topics[0] ?? hostTopic;
+    let routed = yield* routedBy(topic);
+
+    for (const next of placed.topics.slice(1)) {
+      if (routed.by !== "general") break;
+
+      topic = next;
+      routed = yield* routedBy(next);
+    }
 
     const route = {
       ...(Option.isSome(machine) && { machine: machine.value }),
-      topic: placed.topic,
+      topic,
     };
 
     found.push(
@@ -286,6 +343,11 @@ export const check = Effect.fn("triage.check")(function* (
           ...(issue.worth !== undefined && { worth: issue.worth }),
           url: `${base}/issues/${issue.id}`,
           coordinator: routed.coordinator,
+          group: issue.group,
+          also: issue.also.map((each) => ({
+            id: each.id,
+            lastSeen: each.lastSeen,
+          })),
           route,
         },
         placed.repo,
@@ -335,7 +397,20 @@ const send = Effect.fn("triage.send")(function* (
     }
 
     yield* state.set(`${passedPrefix}${id}`, PassedOn, { lastSeen });
-    yield* runLog.info(`Sent ${title} (${id}) to ${coordinator}`);
+
+    // The issues of its cause the one fix settles aren't sent on again
+    for (const other of issue.also ?? [])
+      yield* state.set(`${passedPrefix}${other.id}`, PassedOn, {
+        lastSeen: other.lastSeen,
+      });
+
+    yield* runLog.info(
+      `Sent ${title} (${id}) to ${coordinator}${
+        issue.also === undefined || issue.also.length === 0
+          ? ""
+          : `, with ${issue.also.length} more of its cause`
+      }`,
+    );
     sent.push(`${title} to ${coordinator}`);
   }
 
@@ -357,6 +432,7 @@ export const act = Effect.fn("triage.act")(function* (
         if (Option.isSome(data))
           yield* state.set(`${fixPrefix}${data.value.id}`, Fix, {
             run: context.run,
+            ...(data.value.group !== undefined && { group: data.value.group }),
           });
       }
 
@@ -392,6 +468,7 @@ export const step = defineStep<
   | CurrentRun
   | Tracked
   | Coordinators
+  | Machines
   | Runs
   | Held
 >({ id: "triage", check, act });

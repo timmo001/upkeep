@@ -34,6 +34,7 @@ import { layer as stepStateLayer } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
 import { layer as trackedLayer } from "../../runtime/Tracked.ts";
 import { step } from "./index.ts";
+import { connectionRefused, type Listed } from "./fixture.ts";
 
 const worker = "39ac5bfd99f48f5d";
 const disk = "bbcb82c3a85bb147";
@@ -123,7 +124,13 @@ const layer = Layer.mergeAll(
   stepStateLayer,
   trackedLayer,
   layerOf({
-    settings: { triage: { url: "http://triage.test", token: "secret" } },
+    settings: {
+      triage: {
+        url: "http://triage.test",
+        token: "secret",
+        hosts: { desktop: "arch-omarchy", laptop: "omarchy-xps" },
+      },
+    },
   }),
   server,
 ).pipe(Layer.provideMerge(runLogLayer), Layer.provideMerge(runsLayer()));
@@ -176,10 +183,14 @@ const setup = Effect.gen(function* () {
     (each) => each.id === "machines",
   );
 
+  // Upkeep's machines, as Machines names them; Triage calls them by host
+  for (const id of ["arch-omarchy", "arch-station", "nas", "omarchy-xps"])
+    yield* fixture.connect(id);
+
   if (machines !== undefined)
     yield* coordinators.update({
       coordinator: machines.id,
-      remit: { ...machines.remit, machines: [machineId("station")] },
+      remit: { ...machines.remit, machines: [machineId("arch-station")] },
     });
 });
 
@@ -353,6 +364,180 @@ test("ongoing issues wait for the next day's sweep, while a new one is picked up
 
   expect(idsOf(result.quiet)).toEqual([]);
   expect(idsOf(result.swept)).toEqual([worker]);
+});
+
+const listed = (each: Listed): Issue => ({
+  id: each.id,
+  fingerprint: each.fingerprint,
+  state: each.state,
+  lastSeen: each.lastSeen,
+  count: each.count,
+  ...(each.worth !== undefined && { worth: each.worth }),
+  title: each.fingerprint.replace("log|", ""),
+  kind: "LogError",
+  hosts: [...each.hosts],
+});
+
+const scored = (
+  id: string,
+  fingerprint: string,
+  hosts: ReadonlyArray<string>,
+): Issue => ({
+  id,
+  fingerprint,
+  title: fingerprint.replace("log|", ""),
+  kind: "LogError",
+  lastSeen: 1797719000000,
+  count: 3,
+  state: "new",
+  worth: 0.9,
+  hosts,
+});
+
+test("Triage's hosts are Upkeep's machines, and the Home Assistant host goes to the Home Assistant coordinator, as the live routes do", async () => {
+  const found = await session(
+    Effect.gen(function* () {
+      const coordinators = yield* Coordinators;
+
+      const kestrel = (yield* coordinators.list()).find(
+        (each) => each.id === "kestrel",
+      );
+
+      // A coordinator that holds the NAS, so the mapped id is what routes it
+      if (kestrel !== undefined)
+        yield* coordinators.update({
+          coordinator: kestrel.id,
+          remit: { ...kestrel.remit, machines: [machineId("nas")] },
+        });
+
+      issues.splice(
+        0,
+        issues.length,
+        scored("on-station", "log|systemd|probe failed", ["station"]),
+        scored("on-nas", "log|jellyfin|probe failed", ["nas"]),
+        scored("on-desktop", "log|pipewire|probe failed", ["desktop"]),
+        scored("on-laptop", "log|bluez|probe failed", ["laptop"]),
+      );
+
+      const machines = yield* step.check(input, context(true));
+
+      issues.splice(
+        0,
+        issues.length,
+        scored(
+          "on-home-assistant",
+          "log|homeassistant.components.wled|No PONG received after <n> seconds",
+          ["home-assistant"],
+        ),
+        scored("on-nobody", "log|cron|probe failed", ["unknown-host"]),
+      );
+
+      const others = yield* step.check(input, context(true));
+
+      return [...machines, ...others];
+    }),
+  );
+
+  const routed = new Map(
+    found.map((each) => [
+      String(each.key.split(":")[1]),
+      Schema.decodeUnknownSync(
+        Schema.Struct({
+          coordinator: Schema.String,
+          route: Schema.Struct({
+            machine: Schema.optionalKey(Schema.String),
+            topic: Schema.String,
+          }),
+        }),
+      )(each.data),
+    ]),
+  );
+
+  const of = (id: string) => routed.get(id);
+
+  expect(of("on-station")).toEqual({
+    coordinator: "machines",
+    route: { machine: "arch-station", topic: "host issues" },
+  });
+
+  expect(of("on-nas")).toEqual({
+    coordinator: "kestrel",
+    route: { machine: "nas", topic: "host issues" },
+  });
+
+  expect(of("on-desktop")).toEqual({
+    coordinator: "machines",
+    route: { machine: "arch-omarchy", topic: "host issues" },
+  });
+
+  expect(of("on-laptop")).toEqual({
+    coordinator: "machines",
+    route: { machine: "omarchy-xps", topic: "host issues" },
+  });
+
+  expect(of("on-home-assistant")).toEqual({
+    coordinator: "home-assistant",
+    route: { topic: "home assistant" },
+  });
+
+  expect(of("on-nobody")).toEqual({
+    coordinator: "machines",
+    route: { topic: "host issues" },
+  });
+});
+
+test("today's Caddy connection refused flood is one run for the newest, and nothing more of its cause while that fix is open or after it was sent", async () => {
+  const result = await session(
+    Effect.gen(function* () {
+      issues.splice(0, issues.length, ...connectionRefused.map(listed));
+
+      const runs = yield* Runs;
+      const first = yield* look(false);
+      const sent = yield* runs.list({ automation: automationId(automation) });
+
+      const fix = sent[0];
+
+      if (fix === undefined) return yield* Effect.die("nothing was sent");
+
+      // The run of the pick's own event records itself as its fix
+      yield* look(false, { run: fix.id, bindings: fix.bindings });
+
+      const [newest] = connectionRefused.slice(1, 2);
+
+      if (newest === undefined) return yield* Effect.die("no fixture");
+
+      issues.unshift({
+        ...listed(newest),
+        id: "newcomer",
+        fingerprint: newest.fingerprint.replace("9ruaiwvbk", "zzzzzzzzz"),
+        lastSeen: newest.lastSeen + 5000,
+      });
+
+      const open = yield* step.check(input, context(false));
+
+      yield* runs.cancel({ run: fix.id });
+
+      const closed = yield* step.check(input, context(false));
+
+      return { first, sent, open, closed };
+    }),
+  );
+
+  expect(idsOf(result.first.found)).toEqual(["c858b104dc2cf710"]);
+
+  expect(result.first.found[0]?.data).toMatchObject({
+    also: expect.arrayContaining([
+      { id: "42b539773fb95234", lastSeen: 1797706515933 },
+    ]),
+  });
+
+  expect(result.first.found[0]?.summary).toContain("42b539773fb95234");
+  expect(result.sent).toHaveLength(1);
+  expect(result.sent[0]?.coordinator).toBe(coordinatorId("machines"));
+  expect(result.open).toEqual([]);
+
+  // The twelve it carried were passed on with it, so only the newcomer is new
+  expect(idsOf(result.closed)).toEqual(["newcomer"]);
 });
 
 test("a Try it run says where each would go and sends and keeps nothing", async () => {
