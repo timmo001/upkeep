@@ -60,9 +60,15 @@ export interface Problem {
 
 const minute = 60 * 1000;
 
-/** A wall-clock reading as milliseconds, or undefined when it isn't one. */
+const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+/**
+ * A wall-clock reading as milliseconds, or undefined when it isn't one. A
+ * reading that already says its zone (`Z` or an offset) is taken as said; one
+ * that doesn't is read as UTC, so all of them are readings in one zone.
+ */
 export const parseLocal = (text: string) => {
-  const millis = Date.parse(`${text}Z`);
+  const millis = Date.parse(zoned.test(text) ? text : `${text}Z`);
 
   return Number.isNaN(millis) ? undefined : millis;
 };
@@ -147,15 +153,20 @@ export const problemsOf = (
         .toSorted((a, b) => a.begin - b.begin);
 
       let latest: { readonly from: number; readonly to: number } | undefined;
+      let highEnd = Number.NEGATIVE_INFINITY;
 
+      // Measured from the latest end so far, so a recording inside another
+      // (or overlapping it) never opens a gap the camera didn't have
       for (const [index, recording] of sorted.entries()) {
+        highEnd = Math.max(highEnd, recording.end);
+
         const next = sorted[index + 1]?.begin ?? now;
 
         if (
           next !== undefined &&
-          next - recording.end > thresholds.gapMinutes * minute
+          next - highEnd > thresholds.gapMinutes * minute
         )
-          latest = { from: recording.end, to: next };
+          latest = { from: highEnd, to: next };
       }
 
       if (latest !== undefined)

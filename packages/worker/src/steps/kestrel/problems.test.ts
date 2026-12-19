@@ -1,13 +1,16 @@
 /**
  * Kestrel's health as properties: a status within every threshold finds
  * nothing; each breach is found as its own problem; and an open problem is
- * reported once until it clears, then again if it returns.
+ * reported once until it clears, then again if it returns. Recordings inside or
+ * overlapping others never make a gap, and a reading that names its zone is
+ * taken as it says.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
-import { expect } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   classify,
+  parseLocal,
   percentFree,
   problemsOf,
   type Problem,
@@ -210,3 +213,109 @@ propTest(
     expect(percentFree("Normal")).toBeUndefined();
   }),
 );
+
+const gapsOf = (
+  recordings: ReadonlyArray<{ readonly begin: number; readonly end: number }>,
+  at = now,
+) =>
+  problemsOf(
+    {
+      now: wall(at),
+      sources: [
+        {
+          id: "on",
+          connected: true,
+          since: null,
+          error: null,
+          details: {
+            clock: null,
+            storage: [],
+            cameras: [
+              {
+                camera: "door",
+                recordings: recordings.map((each) => ({
+                  begin: wall(each.begin),
+                  end: wall(each.end),
+                })),
+              },
+            ],
+          },
+        },
+      ],
+    },
+    thresholds,
+  ).filter((problem) => problem.kind === "gap");
+
+propTest(
+  "recordings inside or overlapping another never make a gap",
+  property(
+    gen.int({ min: 0, max: 15 }),
+    gen.array(
+      gen.record({
+        offset: gen.int({ min: 1, max: 90 }),
+        length: gen.int({ min: 1, max: 50 }),
+      }),
+      { minLength: 1, maxLength: 5 },
+    ),
+    (tail, pieces) => {
+      const begin = now - 200 * minute;
+      const end = now - tail * minute;
+
+      const inside = pieces.map((piece) => ({
+        begin: begin + piece.offset * minute,
+        end: begin + (piece.offset + piece.length) * minute,
+      }));
+
+      // the one recording covers the others, wherever they sit in the list
+      expect(gapsOf([{ begin, end }, ...inside])).toEqual([]);
+      expect(gapsOf([...inside, { begin, end }])).toEqual([]);
+    },
+  ),
+);
+
+test("a real gap after an overlap is measured from the latest end", () => {
+  const found = gapsOf(
+    [
+      { begin: now - 200 * minute, end: now - 100 * minute },
+      { begin: now - 150 * minute, end: now - 140 * minute },
+      { begin: now - 60 * minute, end: now - 30 * minute },
+    ],
+    now - 30 * minute,
+  );
+
+  expect(found.map((problem) => problem.since)).toEqual([
+    wall(now - 100 * minute),
+  ]);
+  expect(found[0]?.detail).toContain("40 minutes");
+});
+
+propTest(
+  "a reading is as it says: UTC when it names no zone, its own when it does",
+  property(
+    gen.int({ min: 1_700_000_000, max: 1_900_000_000 }),
+    gen.int({ min: -12, max: 12 }),
+    (seconds, hours) => {
+      const millis = seconds * 1000;
+      const zoned = new Date(millis).toISOString();
+
+      expect(parseLocal(zoned.slice(0, 19))).toBe(millis);
+      expect(parseLocal(`${zoned.slice(0, 19)}Z`)).toBe(millis);
+      expect(parseLocal(zoned)).toBe(millis);
+
+      const shifted = new Date(millis + hours * 3_600_000)
+        .toISOString()
+        .slice(0, 19);
+
+      const sign = hours < 0 ? "-" : "+";
+      const hh = String(Math.abs(hours)).padStart(2, "0");
+
+      expect(parseLocal(`${shifted}${sign}${hh}:00`)).toBe(millis);
+      expect(parseLocal(`${shifted}${sign}${hh}00`)).toBe(millis);
+    },
+  ),
+);
+
+test("text that isn't a reading doesn't parse", () => {
+  expect(parseLocal("not a time")).toBeUndefined();
+  expect(parseLocal("")).toBeUndefined();
+});

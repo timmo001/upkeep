@@ -13,7 +13,7 @@ const positive = Schema.Finite.check(Schema.isGreaterThan(0));
 
 export const KestrelConfig = Schema.Struct({
   url: Schema.optionalKey(Schema.NonEmptyString),
-  token: Schema.optionalKey(Schema.Redacted(Schema.NonEmptyString)),
+  token: Schema.optionalKey(Schema.RedactedFromValue(Schema.NonEmptyString)),
   clockSkewSeconds: positive.pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(30)),
   ),

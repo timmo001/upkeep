@@ -218,6 +218,10 @@ export const check = Effect.fn("kestrel-health.check")(function* (
     if (gone === undefined) continue;
 
     yield* runLog.info(`${gone.source}: ${gone.kind} cleared`);
+
+    // Under hold (Try it) the check reads and says, but the log and state stay as they were
+    if (context.hold) continue;
+
     yield* log.append({
       key: `${context.run}:kestrel-health:cleared:${key}`,
       kind: "check",
@@ -248,16 +252,18 @@ export const check = Effect.fn("kestrel-health.check")(function* (
 export const act = Effect.fn("kestrel-health.act")(function* (
   findings: ReadonlyArray<Finding>,
   _input: StepInput<"kestrel-health">,
-  _context: StepContext,
+  context: StepContext,
 ) {
   const state = yield* StepState;
 
-  for (const finding of findings) {
-    const problem = decodeOpen(finding.data);
+  // Under hold (Try it) the findings come back but nothing is recorded as open
+  if (!context.hold)
+    for (const finding of findings) {
+      const problem = decodeOpen(finding.data);
 
-    if (Option.isSome(problem))
-      yield* state.set(`${openPrefix}${finding.key}`, Open, problem.value);
-  }
+      if (Option.isSome(problem))
+        yield* state.set(`${openPrefix}${finding.key}`, Open, problem.value);
+    }
 
   return {
     outcome: "done",
