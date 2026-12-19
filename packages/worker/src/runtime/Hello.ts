@@ -73,6 +73,7 @@ export const probed = [
   "dot",
   "mise",
   "opencode",
+  "notify-send",
 ] as const;
 
 const osOf = Schema.decodeUnknownOption(Capabilities.fields.os);
