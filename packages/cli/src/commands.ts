@@ -2,7 +2,7 @@
  * The Upkeep CLI's command tree. Every command lives here so help and
  * completions come from one place: the commands that are the CLI's own
  * (`serve`, `worker`, `selftest`, `self-update`, `pair`, `token issue`,
- * `ops`, and `import`, the switch's one-off from `@upkeep/migrate`), and one
+ * `ops`, `status`, and `import`, the switch's one-off from `@upkeep/migrate`), and one
  * group per service, generated from the ops table so an operation added to a
  * contract is a command with no further work.
  */
@@ -28,6 +28,7 @@ import { follow, run } from "./ops/run.ts";
 import { type Operation, operations, services } from "./ops/table.ts";
 import { pair } from "./pair.ts";
 import { selftest } from "./selftest/selftest.ts";
+import { bar, fetch as fetchStatus, json } from "./status.ts";
 import { issueFirst, layer as issueLayer } from "./token/issue.ts";
 import { manifest } from "./tools/manifest.ts";
 
@@ -298,6 +299,62 @@ const opsCommand = Command.make(
   ),
 );
 
+const statusCommand = Command.make(
+  "status",
+  {
+    json: Flag.Boolean("json").pipe(
+      Flag.withDescription(
+        "Print the status as JSON, with the bar's and the footer's lines",
+      ),
+      Flag.withDefault(false),
+    ),
+    barJson: Flag.Boolean("bar-json").pipe(
+      Flag.withDescription(
+        "Print only the bar's text, tooltip and class, for a status bar",
+      ),
+      Flag.withDefault(false),
+    ),
+  },
+  (options) =>
+    Effect.gen(function* () {
+      const current = yield* fetchStatus.pipe(
+        Effect.provide(apiLayer(yield* load)),
+      );
+
+      if (options.barJson)
+        return yield* Console.log(JSON.stringify(bar(current)));
+
+      if (options.json)
+        return yield* Console.log(JSON.stringify(json(current), null, 2));
+
+      yield* Console.log(current.summary);
+
+      for (const item of current.needs) yield* Console.log(`  ${item.title}`);
+
+      yield* Console.log(
+        current.workers.length === 0
+          ? "No worker is live"
+          : `Workers: ${current.workers.join(", ")}`,
+      );
+    }).pipe(
+      // One plain line on stderr, which the bar widget shows as its error
+      Effect.catchTags({
+        StatusFailed: (error) =>
+          Console.error(`upkeep status failed: ${error.message}`).pipe(
+            Effect.andThen(exitWith(1)),
+          ),
+        NotPaired: (error) =>
+          Console.error(error.message).pipe(Effect.andThen(exitWith(1))),
+        ConnectionInvalid: (error) =>
+          Console.error(error.message).pipe(Effect.andThen(exitWith(1))),
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Show what needs you, the live sessions and the open work; --json and --bar-json are what the desktop bar reads",
+  ),
+);
+
 const opCommand = (op: Operation) =>
   Command.make(
     op.op,
@@ -362,6 +419,7 @@ export const upkeep = Command.make("upkeep").pipe(
     pairCommand,
     tokenCommand,
     opsCommand,
+    statusCommand,
     importCommand,
     ...serviceCommands,
   ]),
