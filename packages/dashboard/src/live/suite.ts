@@ -259,12 +259,13 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
         if (before !== undefined && before !== drawers.join(" ")) {
           const was = before.split(" ");
 
-          root.dataset["tearColumnMoves"] = String(
-            Number(root.dataset["tearColumnMoves"] ?? "0") +
-              ["left", "right"].filter(
-                (side) => was.includes(side) !== drawers.includes(side),
-              ).length,
-          );
+          for (const side of ["left", "right"]) {
+            if (was.includes(side) === drawers.includes(side)) continue;
+
+            const key = side === "left" ? "tearLeftMoves" : "tearRightMoves";
+
+            root.dataset[key] = String(Number(root.dataset[key] ?? "0") + 1);
+          }
         }
 
         root.dataset["tearDrawers"] = drawers.join(" ");
@@ -318,10 +319,10 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
             ...(area?.shadowRoot?.querySelectorAll("[data-row]") ?? []),
           ];
 
-          // A column that moved to or from its sheet starts its areas again, so its rows are followed afresh
+          // The right column moving to or from its sheet starts its areas again, so their rows are followed afresh
           const epoch =
             (area instanceof HTMLElement ? (area.dataset["epoch"] ?? "") : "") +
-            `:${root.dataset["tearColumnMoves"] ?? "0"}`;
+            `:${root.dataset["tearRightMoves"] ?? "0"}`;
 
           const before = store.get(tag);
 
@@ -378,7 +379,8 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
             (element) => element.localName,
           ),
           chatsSeen: Number(root.dataset["tearChatsSeen"] ?? "0"),
-          columnMoves: Number(root.dataset["tearColumnMoves"] ?? "0"),
+          leftMoves: Number(root.dataset["tearLeftMoves"] ?? "0"),
+          rightMoves: Number(root.dataset["tearRightMoves"] ?? "0"),
           sheet: new URL(location.href).searchParams.get("sheet"),
           remote: header?.getAttribute("data-remote") ?? null,
           heldCount:

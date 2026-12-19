@@ -81,7 +81,8 @@ const SnapSchema = Schema.Struct({
   /** How many chat elements the page has drawn so far: more than one means it was redrawn whole. */
   chatsSeen: Schema.Number,
   /** How many times a column has moved between its dock and its sheet: the areas in it start again each time, so the checks that nothing refetches allow one load more for each. */
-  columnMoves: Schema.Number,
+  leftMoves: Schema.Number,
+  rightMoves: Schema.Number,
   sheet: Schema.NullOr(Schema.String),
   /** Whether the server answers the page's token, as the header found: `connected` once it has. */
   remote: Schema.NullOr(Schema.String),
@@ -233,12 +234,13 @@ export const page = browser<void, PageAction, Snap>({
         if (before !== undefined && before !== drawers.join(" ")) {
           const was = before.split(" ");
 
-          root.dataset["tearColumnMoves"] = String(
-            Number(root.dataset["tearColumnMoves"] ?? "0") +
-              ["left", "right"].filter(
-                (side) => was.includes(side) !== drawers.includes(side),
-              ).length,
-          );
+          for (const side of ["left", "right"]) {
+            if (was.includes(side) === drawers.includes(side)) continue;
+
+            const key = side === "left" ? "tearLeftMoves" : "tearRightMoves";
+
+            root.dataset[key] = String(Number(root.dataset[key] ?? "0") + 1);
+          }
         }
 
         root.dataset["tearDrawers"] = drawers.join(" ");
@@ -268,7 +270,8 @@ export const page = browser<void, PageAction, Snap>({
             (element) => element.localName,
           ),
           chatsSeen: Number(root.dataset["tearChatsSeen"] ?? "0"),
-          columnMoves: Number(root.dataset["tearColumnMoves"] ?? "0"),
+          leftMoves: Number(root.dataset["tearLeftMoves"] ?? "0"),
+          rightMoves: Number(root.dataset["tearRightMoves"] ?? "0"),
           sheet: new URL(location.href).searchParams.get("sheet"),
           remote: header?.getAttribute("data-remote") ?? null,
           heldCount:

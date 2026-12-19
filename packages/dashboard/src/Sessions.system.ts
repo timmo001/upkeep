@@ -363,9 +363,9 @@ export default areaTest<Server>({
       }
     }
 
-    // A column that moves between its dock and its sheet starts its areas again
+    // The left column moving between its dock and its sheet starts its areas again
     expect(
-      (snap.rpcCalls["sessions.list"] ?? 0) <= 1 + snap.columnMoves,
+      (snap.rpcCalls["sessions.list"] ?? 0) <= 1 + snap.leftMoves,
       "column-lists-sessions-once-per-mount",
     ).toEqual(true);
     expect(snap.column.connection, "column-connected").toEqual("connected");

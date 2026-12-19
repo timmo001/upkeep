@@ -338,23 +338,25 @@ export default rightTest<never, Act>({
         expected,
       );
 
-      // The sessions column follows `live.changes` too, once a mount, with no
-      // snapshot: every other stream is Now's, each with its one snapshot.
-      // A column that moves between its dock and its sheet starts again.
+      // The sessions column (left) follows `live.changes` too, once a mount, with
+      // no snapshot: every other stream is Now's, each with its one snapshot.
+      // A column that moves between its dock and its sheet starts again, so only
+      // the left moves count for the unpaired change streams, and the right ones
+      // for what the Activity sheet reads.
       const unpaired =
         (snap.rpcCalls["live.changes"] ?? 0) -
         (snap.rpcCalls["live.snapshot"] ?? 0);
 
       expect(
-        unpaired >= 0 && unpaired <= 1 + snap.columnMoves,
+        unpaired >= 0 && unpaired <= 1 + snap.leftMoves,
         "snapshot-only-when-a-stream-opens",
       ).toEqual(true);
       expect(
-        (snap.rpcCalls["checks.list"] ?? 0) <= 1 + snap.columnMoves,
+        (snap.rpcCalls["checks.list"] ?? 0) <= 1 + snap.rightMoves,
         "checks-read-once",
       ).toEqual(true);
       expect(
-        (snap.rpcCalls["runs.workTime"] ?? 0) <= 1 + snap.columnMoves,
+        (snap.rpcCalls["runs.workTime"] ?? 0) <= 1 + snap.rightMoves,
         "work-time-read-once",
       ).toEqual(true);
 

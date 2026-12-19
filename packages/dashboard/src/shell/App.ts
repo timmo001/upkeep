@@ -609,7 +609,7 @@ export class App extends LitElement {
     this.selectedProvider.setValue(value);
   }
 
-  /** Each place's element, made once, so a column that becomes a sheet or comes back moves with its areas rather than starting them again. */
+  /** Each place's element, made once and moved between its dock and its sheet. Its areas are disconnected and connected again there, so they start again, as the header says. */
   private readonly placed = new Map<Place, HTMLDivElement>();
 
   private place(place: Place) {
