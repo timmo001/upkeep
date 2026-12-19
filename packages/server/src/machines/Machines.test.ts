@@ -7,10 +7,13 @@
  * connection and deletes the row; and unknown machines are `MachineNotFound`.
  */
 import { expect, test } from "bun:test";
+import { CurrentCaller } from "@upkeep/api/auth";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as Machines } from "@upkeep/api/machines/Service";
+import { protocol } from "@upkeep/api/protocol";
 import { Effect, type Layer, Option, type Scope, Stream } from "effect";
 import { Channel } from "./Channel.ts";
+import { hello as helloHandler } from "./Handlers.ts";
 import {
   attach,
   capabilities,
@@ -262,6 +265,67 @@ test("place picks a connected machine that can take the request, and NoMachine w
     runAfter: "alpha",
     sessionAfter: "beta",
   });
+});
+
+test("forgetting a machine that isn't connected deletes its row and leaves nothing connected", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const channel = yield* Channel;
+      const worker = yield* attach(machineId("box"));
+
+      yield* sayHello(worker);
+      yield* worker.drop;
+      yield* until(channel.connected, (connected) => connected.length === 0);
+
+      const before = (yield* machines.list()).map((m) => String(m.id));
+
+      yield* machines.forget({ machine: machineId("box") });
+
+      return {
+        before,
+        listed: yield* machines.list(),
+        connected: yield* channel.connected,
+        again: (yield* Effect.flip(
+          machines.forget({ machine: machineId("box") }),
+        ))._tag,
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    before: ["box"],
+    listed: [],
+    connected: [],
+    again: "MachineNotFound",
+  });
+});
+
+test("a hello over plain HTTP, with no channel connection, is Unauthorized and stores nothing", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const machines = yield* Machines;
+      const hello = yield* helloHandler;
+
+      const error = yield* hello({
+        machine: machineId("box"),
+        protocol,
+        version: "1.0.0",
+        capabilities,
+      }).pipe(
+        Effect.provideService(CurrentCaller, {
+          token: "tok_box",
+          scope: "worker",
+          machine: machineId("box"),
+        }),
+        Effect.flip,
+      );
+
+      return { tag: error._tag, listed: yield* machines.list() };
+    }),
+  );
+
+  expect(result).toEqual({ tag: "Unauthorized", listed: [] });
 });
 
 test("forget closes the connection, deletes the row and announces the drop", async () => {

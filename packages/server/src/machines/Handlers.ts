@@ -7,16 +7,33 @@
  */
 import { Service } from "@upkeep/api/machines/Service";
 import type { Hello } from "@upkeep/api/machines/Schema";
+import { Unauthorized } from "@upkeep/api/infra/Schema";
 import { ServerRpcs } from "@upkeep/api/server";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Option } from "effect";
 import { requireScope } from "../tokens/scope.ts";
+import { CurrentConnection } from "./Connections.ts";
 
-/** The `machines.hello` handler, on its own so a test group can serve it too. */
+/**
+ * The `machines.hello` handler, on its own so a test group can serve it too.
+ * A hello made over plain HTTP has no channel connection to make usable, so
+ * it's refused.
+ */
 export const hello = Effect.gen(function* () {
   const machines = yield* Service;
 
   return (payload: Hello) =>
-    requireScope("worker").pipe(Effect.andThen(machines.hello(payload)));
+    Effect.gen(function* () {
+      yield* requireScope("worker");
+
+      const connection = yield* Effect.serviceOption(CurrentConnection);
+
+      if (Option.isNone(connection))
+        return yield* new Unauthorized({
+          message: "A hello is only accepted on the worker channel",
+        });
+
+      return yield* machines.hello(payload);
+    });
 });
 
 export const layer = Layer.mergeAll(

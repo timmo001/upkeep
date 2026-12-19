@@ -42,6 +42,7 @@ import {
   Exit,
   Layer,
   Option,
+  Ref,
   Schedule,
   Schema,
   Scope,
@@ -155,8 +156,9 @@ export const layerService = Layer.effect(
         });
 
       const now = DateTime.formatIso(yield* DateTime.now);
+      const before = yield* Ref.make<Row | undefined>(undefined);
 
-      const known = yield* sql
+      const persist = sql
         .withTransaction(
           Effect.gen(function* () {
             const existing =
@@ -167,13 +169,16 @@ export const layerService = Layer.effect(
               ON CONFLICT (id) DO UPDATE SET version = excluded.version, protocol = excluded.protocol,
                 capabilities = excluded.capabilities, last_seen = excluded.last_seen`;
 
-            return existing;
+            yield* Ref.set(before, existing);
           }),
         )
         .pipe(Effect.orDie);
 
-      if (Option.isSome(connection)) yield* connections.ready(connection.value);
+      yield* Option.isSome(connection)
+        ? connections.ready(connection.value, persist)
+        : persist;
 
+      const known = yield* Ref.get(before);
       const changed = known === undefined || known.version !== input.version;
 
       yield* log.append({
@@ -243,9 +248,12 @@ export const layerService = Layer.effect(
       if (row === undefined)
         return yield* new MachineNotFound({ machine: input.machine });
 
-      yield* connections.evict(input.machine);
-      yield* sql`DELETE FROM machines WHERE id = ${input.machine}`.pipe(
-        Effect.orDie,
+      yield* connections.evict(
+        input.machine,
+        sql`DELETE FROM machines WHERE id = ${input.machine}`.pipe(
+          Effect.orDie,
+          Effect.asVoid,
+        ),
       );
       yield* log.append({
         kind: "system",
@@ -285,6 +293,7 @@ export const layerChannel = Layer.effect(
   Channel,
   Effect.gen(function* () {
     const connections = yield* Live.Connections;
+    const channelScope = yield* Effect.scope;
 
     const connect = Effect.fn("Channel.connect")(function* <
       Rpcs extends Rpc.Any,
@@ -307,72 +316,85 @@ export const layerChannel = Layer.effect(
       // still holds, fails with `RpcClientError` instead of being interrupted.
       const clientScope = yield* Scope.make();
 
-      const clientContext = yield* Layer.buildWithScope(
-        RpcClient.layerProtocolSocket({
-          retryPolicy: Schedule.recurs(0),
-          pingInterval: pingEvery,
-          onPingTimeout: close,
-        }).pipe(
-          Layer.provide(Layer.succeed(Socket.Socket, link.calls)),
-          Layer.provide(RpcSerialization.layerJson),
-        ),
-        clientScope,
-      );
-
-      const client: WorkerClient = yield* RpcClient.make(WorkerRpcs).pipe(
-        Effect.provideContext(clientContext),
-        Scope.provide(clientScope),
-      );
-
-      const connection: Live.Connection = {
-        number,
-        machine,
-        client,
-        close,
-        isOpen: link.isOpen,
-      };
-
-      const login = Context.get(
-        yield* Layer.build(forCaller(caller)),
-        Authenticated,
-      );
-
-      const middleware = Authenticated.of((effect, options) =>
-        login(
-          Effect.provideService(effect, Live.CurrentConnection, connection),
-          options,
-        ),
-      );
-
-      const { server, accept } = yield* makeLinkServer;
-
-      yield* Layer.build(
-        RpcServer.layer(group).pipe(
-          Layer.provide(RpcServer.layerProtocolSocketServer),
-          Layer.provide(Layer.succeed(SocketServer.SocketServer, server)),
-          Layer.provide(RpcSerialization.layerJson),
-          Layer.provide(
-            Layer.succeedContext(
-              Context.add(handlers, Authenticated, middleware),
-            ),
+      const setup = Effect.gen(function* () {
+        const clientContext = yield* Layer.buildWithScope(
+          RpcClient.layerProtocolSocket({
+            retryPolicy: Schedule.recurs(0),
+            pingInterval: pingEvery,
+            onPingTimeout: close,
+          }).pipe(
+            Layer.provide(Layer.succeed(Socket.Socket, link.calls)),
+            Layer.provide(RpcSerialization.layerJson),
           ),
-        ),
-      );
+          clientScope,
+        );
 
-      yield* accept(link);
-      yield* link.closed.pipe(
-        Effect.ensuring(
-          connections
-            .closed(connection)
-            .pipe(
-              Effect.andThen(
-                Effect.forkDetach(
-                  Effect.sleep(clientGrace).pipe(
-                    Effect.andThen(Scope.close(clientScope, Exit.void)),
-                  ),
-                ),
+        const client: WorkerClient = yield* RpcClient.make(WorkerRpcs).pipe(
+          Effect.provideContext(clientContext),
+          Scope.provide(clientScope),
+        );
+
+        const connection: Live.Connection = {
+          number,
+          machine,
+          client,
+          close,
+          isOpen: link.isOpen,
+        };
+
+        const login = Context.get(
+          yield* Layer.build(forCaller(caller)),
+          Authenticated,
+        );
+
+        const middleware = Authenticated.of((effect, options) =>
+          login(
+            Effect.provideService(effect, Live.CurrentConnection, connection),
+            options,
+          ),
+        );
+
+        const { server, accept } = yield* makeLinkServer;
+
+        yield* Layer.build(
+          RpcServer.layer(group).pipe(
+            Layer.provide(RpcServer.layerProtocolSocketServer),
+            Layer.provide(Layer.succeed(SocketServer.SocketServer, server)),
+            Layer.provide(RpcSerialization.layerJson),
+            Layer.provide(
+              Layer.succeedContext(
+                Context.add(handlers, Authenticated, middleware),
               ),
             ),
+          ),
+        );
+
+        yield* accept(link);
+
+        return connection;
+      }).pipe(
+        Effect.onExit((exit) =>
+          Exit.isFailure(exit)
+            ? Scope.close(clientScope, Exit.void)
+            : Effect.void,
+        ),
+      );
+
+      const connection = yield* setup;
+
+      yield* link.closed.pipe(
+        Effect.ensuring(
+          connections.closed(connection).pipe(
+            Effect.andThen(
+              Effect.forkIn(
+                Effect.sleep(clientGrace).pipe(
+                  Effect.andThen(Scope.close(clientScope, Exit.void)),
+                  Effect.onInterrupt(() => Scope.close(clientScope, Exit.void)),
+                ),
+                channelScope,
+              ),
+            ),
+          ),
         ),
       );
     });

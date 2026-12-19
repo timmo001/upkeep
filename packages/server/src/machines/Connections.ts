@@ -40,12 +40,23 @@ export class Connections extends Context.Service<
   Connections,
   {
     readonly next: Effect.Effect<number>;
-    /** Makes the connection the machine's, closing an older one; does nothing if its link has already closed. */
-    readonly ready: (connection: Connection) => Effect.Effect<void>;
+    /**
+     * Stores what the worker said, then makes the connection the machine's,
+     * closing an older one, all under the one permit so a concurrent `evict`
+     * can't land between the two. Does nothing past `persist` if its link has
+     * already closed.
+     */
+    readonly ready: (
+      connection: Connection,
+      persist: Effect.Effect<void>,
+    ) => Effect.Effect<void>;
     /** The link has closed: forgets the connection if it's still the machine's, and stamps `last_seen`. */
     readonly closed: (connection: Connection) => Effect.Effect<void>;
-    /** Closes and forgets the machine's connection, if it has one. */
-    readonly evict: (machine: MachineId) => Effect.Effect<void>;
+    /** Closes and forgets the machine's connection, if it has one, then runs `persist` under the same permit. */
+    readonly evict: (
+      machine: MachineId,
+      persist: Effect.Effect<void>,
+    ) => Effect.Effect<void>;
     readonly get: (
       machine: MachineId,
     ) => Effect.Effect<Option.Option<Connection>>;
@@ -79,9 +90,11 @@ export const layer = Layer.effect(
         return next;
       });
 
-    const ready = (connection: Connection) =>
+    const ready = (connection: Connection, persist: Effect.Effect<void>) =>
       permit.withPermit(
         Effect.gen(function* () {
+          yield* persist;
+
           if (!connection.isOpen()) return;
 
           const old = (yield* Ref.get(live)).get(connection.machine);
@@ -119,16 +132,18 @@ export const layer = Layer.effect(
         }),
       );
 
-    const evict = (machine: MachineId) =>
+    const evict = (machine: MachineId, persist: Effect.Effect<void>) =>
       permit.withPermit(
         Effect.gen(function* () {
           const current = (yield* Ref.get(live)).get(machine);
 
-          if (current === undefined) return;
+          if (current !== undefined) {
+            yield* remove(machine);
+            yield* current.close;
+            yield* announce(machine, false);
+          }
 
-          yield* remove(machine);
-          yield* current.close;
-          yield* announce(machine, false);
+          yield* persist;
         }),
       );
 

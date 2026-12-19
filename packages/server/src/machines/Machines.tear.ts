@@ -3,7 +3,7 @@
  * and in-memory sockets: seeded, overlapping connects for three machines,
  * hellos (on the right and the wrong protocol), drops (a worker closing its
  * socket), replacements (a second connection for a machine that's already
- * connected, which closes the first) and `place` calls. Each call runs under
+ * connected, which closes the first), `forget` calls and `place` calls. Each call runs under
  * a `Random` seeded by the trial and the call's turn, on a test clock set
  * before the services build, so a replay makes the same ids.
  *
@@ -12,7 +12,9 @@
  * `Machines.list` both say; that no machine has two such links; that `place`
  * never answers a machine that wasn't connected while it ran, or one whose
  * capabilities don't fit the request; that a hello on another protocol is
- * refused as `ProtocolMismatch`; and that `changes` alternates connected and
+ * refused as `ProtocolMismatch`; that a forgotten machine is never reported
+ * connected while `list` and `get` don't have it, even when its forget
+ * overlaps a hello; and that `changes` alternates connected and
  * disconnected per machine and ends on what the store holds.
  */
 import {
@@ -86,6 +88,7 @@ type Act =
   | { op: "connect"; m: Name }
   | { op: "hello"; m: Name; good: boolean }
   | { op: "drop"; m: Name }
+  | { op: "forget"; m: Name }
   | { op: "place"; pick: number };
 
 const Reply = Schema.Union([
@@ -98,6 +101,11 @@ const Reply = Schema.Union([
     outcome: Schema.String,
   }),
   Schema.Struct({ op: Schema.Literal("drop"), m: Schema.String }),
+  Schema.Struct({
+    op: Schema.Literal("forget"),
+    m: Schema.String,
+    outcome: Schema.String,
+  }),
   Schema.Struct({
     op: Schema.Literal("place"),
     pick: Schema.Number,
@@ -116,6 +124,9 @@ interface MachineView {
   readonly m: string;
   readonly serverConnected: boolean;
   readonly listConnected: boolean;
+  readonly listed: boolean;
+  readonly gettable: boolean;
+  readonly getConnected: boolean;
   readonly expected: boolean;
   readonly helloedOpen: number;
 }
@@ -137,6 +148,7 @@ interface State {
   places: Array<PlaceFact>;
   badHellos: Array<string>;
   goodHellos: Array<string>;
+  forgets: Array<string>;
 }
 
 interface Conn {
@@ -324,6 +336,34 @@ const machinesHost = host<App, Act, Reply, Snap>({
           return { op: "drop", m: a.m };
         }
 
+        case "forget": {
+          const exit = await on(
+            app,
+            Effect.gen(function* () {
+              // A forget lands at a random point of a hello that started with it
+              const ticks = yield* Random.nextIntBetween(0, 60);
+
+              yield* Effect.forEach(
+                Array.from({ length: ticks }),
+                () => Effect.yieldNow,
+              );
+
+              const machines = yield* Machines;
+
+              return yield* machines.forget({ machine: machineId(a.m) });
+            }).pipe(
+              Effect.match({
+                onSuccess: () => "ok",
+                onFailure: (error) => error._tag,
+              }),
+            ),
+          );
+
+          if (!Exit.isSuccess(exit)) throw new Error("forget died");
+
+          return { op: "forget", m: a.m, outcome: exit.value };
+        }
+
         case "place": {
           const request = requests[a.pick];
 
@@ -382,13 +422,19 @@ const machinesHost = host<App, Act, Reply, Snap>({
         return {
           connected: (yield* channel.connected).map(String),
           listed: yield* machines.list(),
+          got: yield* Effect.forEach(names, (m) =>
+            machines.get({ machine: machineId(m) }).pipe(
+              Effect.map((machine) => ({ m, connected: machine.connected })),
+              Effect.catchTag("MachineNotFound", () => Effect.succeed({ m })),
+            ),
+          ),
         };
       }),
     );
 
     if (!Exit.isSuccess(read)) throw new Error("observe failed");
 
-    const { connected, listed } = read.value;
+    const { connected, listed, got } = read.value;
 
     return {
       machines: names.map((m) => {
@@ -396,10 +442,18 @@ const machinesHost = host<App, Act, Reply, Snap>({
 
         const helloedOpen = mine.filter((c) => c.helloOk && live(c)).length;
 
+        const fetched = got.find((g) => g.m === m);
+
         return {
           m,
           serverConnected: connected.includes(m),
           listConnected: listed.some((l) => l.id === m && l.connected),
+          listed: listed.some((l) => l.id === m),
+          gettable: fetched !== undefined && "connected" in fetched,
+          getConnected:
+            fetched !== undefined &&
+            "connected" in fetched &&
+            fetched.connected,
           expected: helloedOpen > 0,
           helloedOpen,
         };
@@ -422,6 +476,7 @@ const machineChoices = (): Array<Choice<Act>> =>
     choice<Act>({ op: "hello", m, good: true }, 3),
     choice<Act>({ op: "hello", m, good: false }),
     choice<Act>({ op: "drop", m }),
+    choice<Act>({ op: "forget", m }),
   ]);
 
 export default test<Act, State, { machines: typeof machinesHost }>({
@@ -429,7 +484,7 @@ export default test<Act, State, { machines: typeof machinesHost }>({
   maxSteps: 16,
   concurrency: 3,
   hosts: { machines: machinesHost },
-  state: () => ({ places: [], badHellos: [], goodHellos: [] }),
+  state: () => ({ places: [], badHellos: [], goodHellos: [], forgets: [] }),
   choices() {
     return [
       ...machineChoices(),
@@ -449,6 +504,12 @@ export default test<Act, State, { machines: typeof machinesHost }>({
         before: raw.before,
         seen: raw.seen,
       });
+
+      return;
+    }
+
+    if (raw.op === "forget") {
+      w.state.forgets.push(raw.outcome);
 
       return;
     }
@@ -475,7 +536,28 @@ export default test<Act, State, { machines: typeof machinesHost }>({
         outcome,
       );
 
+    for (const outcome of w.state.forgets)
+      assert(
+        outcome === "ok" || outcome === "MachineNotFound",
+        "a-forget-is-done-or-not-found",
+        outcome,
+      );
+
     for (const view of machines) {
+      assert(
+        !view.serverConnected || (view.listed && view.gettable),
+        "a-forgotten-machine-is-never-connected",
+        `${view.m} is connected but list=${view.listed} get=${view.gettable}`,
+      );
+
+      expect(
+        view.getConnected,
+        `${view.m}-get-agrees-with-the-channel`,
+      ).toEqual(view.serverConnected);
+
+      expect(view.gettable, `${view.m}-get-agrees-with-list`).toEqual(
+        view.listed,
+      );
       expect(
         view.serverConnected,
         `${view.m}-is-connected-exactly-while-it-has-a-live-hello`,
