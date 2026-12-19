@@ -278,10 +278,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         const here = new URL(page.url());
         const target = new URL(action.shortcut, here);
 
-        target.searchParams.set(
-          "server",
-          here.searchParams.get("server") ?? "",
-        );
+        for (const name of ["server", "rpc"])
+          target.searchParams.set(name, here.searchParams.get(name) ?? "");
+
         await page.goto(target.href, { waitUntil: "load" });
 
         return;

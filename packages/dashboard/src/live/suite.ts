@@ -39,6 +39,7 @@ import {
   decodeSnap,
   distDir,
   type PageAction,
+  pageUrl,
   type Viewport,
 } from "../system-harness.ts";
 
@@ -148,10 +149,7 @@ const initScript = `
 const pageFor = (sheet: string | undefined) =>
   browser<void, SuiteAction, Snap>({
     dir: distDir,
-    url: (ctx) =>
-      `/?server=${encodeURIComponent(ctx.urls["server"] ?? "")}${
-        sheet === undefined ? "" : `&sheet=${sheet}`
-      }`,
+    url: (ctx) => pageUrl(ctx.urls["server"], sheet),
     viewport: viewports.wide,
     serviceWorkers: "stub",
     failOnPageError: false,
@@ -357,6 +355,16 @@ const pageFor = (sheet: string | undefined) =>
             count?.textContent == null ? null : Number(count.textContent),
           rpcCalls: rawCalls,
           inputs: Number(root.dataset["tearInputs"] ?? "0"),
+          headerClipped: [
+            ...(header?.shadowRoot?.querySelectorAll("button") ?? []),
+          ].flatMap((button) => {
+            const box = button.getBoundingClientRect();
+
+            return box.width > 0 &&
+              (box.left < 0 || box.right > window.innerWidth)
+              ? [button.textContent.trim()]
+              : [];
+          }),
           width: window.innerWidth,
           coordinator:
             new URL(location.href).searchParams.get("coordinator") ?? "general",

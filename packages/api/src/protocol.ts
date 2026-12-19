@@ -14,6 +14,23 @@ export const protocol = 15;
 export const rpcPath = "/api/rpc";
 
 /**
+ * `ServerRpcs` for the dashboard: the same group over one WebSocket, so every
+ * call and stream shares one connection, where HTTP/1.1 would hold one each
+ * and a browser opens only six to a server. A browser can't set a header on
+ * a WebSocket, so the page offers two subprotocols, `rpcSocketProtocol` then
+ * `bearerProtocol(token)`, and the server answers with the first; the token
+ * stays out of the URL and so out of every log.
+ */
+export const rpcSocketPath = "/api/rpc/socket";
+
+export const rpcSocketProtocol = "upkeep.rpc";
+
+export const bearerProtocolPrefix = "upkeep.bearer.";
+
+export const bearerProtocol = (token: string) =>
+  `${bearerProtocolPrefix}${token}`;
+
+/**
  * The worker channel: a WebSocket upgrade, with Effect RPC both ways over it
  * through the multiplexer in `mux.ts`.
  */
@@ -30,7 +47,8 @@ export const pairingPaths = {
 /**
  * Every route but `/api/health`, `pairingPaths.complete` and the dashboard's
  * static files needs `Authorization: Bearer <token>`. The worker sends it on
- * the channel's upgrade, which is where its identity comes from.
+ * the channel's upgrade, which is where its identity comes from; the
+ * dashboard's socket carries it as `bearerProtocol(token)` instead.
  */
 export const authHeader = "authorization";
 

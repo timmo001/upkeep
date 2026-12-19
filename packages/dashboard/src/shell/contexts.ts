@@ -118,3 +118,13 @@ export const openContext = createContext<Open>(Symbol("upkeep.open"));
 
 export const serverUrl = (location: Location) =>
   new URL(location.href).searchParams.get("server") ?? location.origin;
+
+/**
+ * How the page reaches the server: its one socket, or plain HTTP when the
+ * page asks with `?rpc=http`, for a host that carries no WebSockets, as
+ * Tear's browser suites' doesn't.
+ */
+export type Transport = "socket" | "http";
+
+export const transportOf = (location: Location): Transport =>
+  new URL(location.href).searchParams.get("rpc") === "http" ? "http" : "socket";

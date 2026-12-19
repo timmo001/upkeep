@@ -1,9 +1,10 @@
 /**
  * The server's front door: HTTP for the dashboard, health, backup download
- * and pairing, and RPC for everything else: `ServerRpcs` at `rpcPath` and
- * each worker's channel at `channelPath`. Every route but health, the
+ * and pairing, and RPC for everything else: `ServerRpcs` at `rpcPath`, the
+ * dashboard's one socket at `rpcSocketPath` (`socket.ts`) and each worker's
+ * channel at `channelPath`. Every route but health, the
  * pairing completion and the dashboard's files needs the bearer token in
- * `authHeader`. The RPC route answers all of `ServerRpcs` with the handlers
+ * `authHeader`. The RPC routes answer all of `ServerRpcs` with the handlers
  * in `rpc.ts`; a worker's channel answers the same group over its
  * WebSocket. The services and handlers the
  * routes call come from the caller, through `services.ts`.
@@ -23,6 +24,7 @@ import * as ChannelHttp from "../machines/Http.ts";
 import * as PairingHttp from "../pairing/Http.ts";
 import { version } from "../version.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
+import * as RpcSocket from "./socket.ts";
 
 const health = HttpRouter.add(
   "GET",
@@ -61,6 +63,7 @@ export const layer = HttpRouter.serve(
   Layer.mergeAll(
     health,
     rpc,
+    RpcSocket.route,
     PairingHttp.routes,
     BackupsHttp.route,
     ChannelHttp.route(ServerRpcs),

@@ -89,6 +89,8 @@ const SnapSchema = Schema.Struct({
   rpcCalls: Schema.Record(Schema.String, Schema.Number),
   /** How many real key and pointer presses the page has had (see the header comment on streams). */
   inputs: Schema.Number,
+  /** The header's shown controls that run past either edge of the window, by label: none at any width. */
+  headerClipped: Schema.Array(Schema.String),
 });
 
 export type Snap = typeof SnapSchema.Type;
@@ -153,9 +155,19 @@ const initScript = `
   });
 `;
 
+/**
+ * The page's address on the suites' server: `?server=`, and `rpc=http`
+ * because Tear's hosts carry no WebSockets, so the page speaks plain HTTP
+ * and every call shows in `rpcCalls`.
+ */
+export const pageUrl = (server: string | undefined, sheet?: string) =>
+  `/?server=${encodeURIComponent(server ?? "")}&rpc=http${
+    sheet === undefined ? "" : `&sheet=${sheet}`
+  }`;
+
 export const page = browser<void, PageAction, Snap>({
   dir: distDir,
-  url: (ctx) => `/?server=${encodeURIComponent(ctx.urls["server"] ?? "")}`,
+  url: (ctx) => pageUrl(ctx.urls["server"]),
   viewport: viewports.wide,
   serviceWorkers: "stub",
   failOnPageError: false,
@@ -222,6 +234,16 @@ export const page = browser<void, PageAction, Snap>({
             count?.textContent == null ? null : Number(count.textContent),
           rpcCalls: rawCalls,
           inputs: Number(root.dataset["tearInputs"] ?? "0"),
+          headerClipped: [
+            ...(header?.shadowRoot?.querySelectorAll("button") ?? []),
+          ].flatMap((button) => {
+            const box = button.getBoundingClientRect();
+
+            return box.width > 0 &&
+              (box.left < 0 || box.right > window.innerWidth)
+              ? [button.textContent.trim()]
+              : [];
+          }),
         };
       }),
     ),
@@ -242,6 +264,7 @@ export const checkEverywhere = (snap: Snap) => {
     true,
   );
   expect(snap.chatsSeen <= 1, "chat-never-redrawn-whole").toEqual(true);
+  expect(snap.headerClipped, "every-header-control-fits-the-width").toEqual([]);
   expect(snap.remote, "page-authenticated").toEqual("connected");
 };
 

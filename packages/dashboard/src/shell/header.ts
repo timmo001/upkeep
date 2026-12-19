@@ -39,17 +39,70 @@ export class Header extends LitElement {
   static override readonly styles = css`
     :host {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 0.5rem;
-      padding: 0.25rem 0.75rem;
+      gap: var(--gw-space-2, 0.5rem);
+      padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
       min-width: 0;
-      overflow-x: auto;
-      border-block-end: 1px solid var(--gw-color-border, GrayText);
+      border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
     }
 
     h1 {
-      font-size: 1rem;
+      font-size: var(--gw-font-size-m, 1rem);
+      font-weight: var(--gw-font-weight-strong, 600);
+      color: var(--gw-color-text-strong, CanvasText);
       margin: 0 auto 0 0;
+      white-space: nowrap;
+    }
+
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--gw-space-1, 0.25rem);
+      min-width: 0;
+    }
+
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--gw-space-1, 0.25rem);
+      min-height: var(--gw-target-min, 2.75rem);
+      padding: 0 var(--gw-space-3, 0.75rem);
+      border: 1px solid var(--gw-color-border-quiet, GrayText);
+      border-radius: var(--gw-radius-control, 8px);
+      background: var(--gw-color-fill-neutral-resting, ButtonFace);
+      color: var(--gw-color-text-primary, ButtonText);
+      font: inherit;
+      font-size: var(--gw-font-size-s, 0.875rem);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: var(--gw-color-fill-neutral-hovered, ButtonFace);
+    }
+
+    button:focus-visible {
+      outline: 2px solid var(--gw-color-focus, Highlight);
+      outline-offset: 2px;
+    }
+
+    button[aria-pressed="true"] {
+      border-color: var(--gw-color-border-accent, Highlight);
+      background: var(--gw-color-fill-accent-quiet, Highlight);
+      color: var(--gw-color-text-strong, CanvasText);
+    }
+
+    [data-held-count] {
+      min-width: 1.25rem;
+      padding: 0 var(--gw-space-1, 0.25rem);
+      border-radius: var(--gw-radius-pill, 999px);
+      background: var(--gw-color-fill-accent-resting, Highlight);
+      color: var(--gw-color-on-accent, HighlightText);
+      font-size: var(--gw-font-size-xs, 0.75rem);
+      font-weight: var(--gw-font-weight-strong, 600);
+      text-align: center;
     }
 
     .drawer {
@@ -58,13 +111,26 @@ export class Header extends LitElement {
 
     @media (max-width: 1000px) {
       .drawer.right {
-        display: inline-block;
+        display: inline-flex;
+        order: 1;
       }
     }
 
     @media (max-width: 640px) {
       .drawer.left {
-        display: inline-block;
+        display: inline-flex;
+      }
+
+      /* The launchers take a row of their own, sharing it out, and wrap
+         rather than run off a screen narrower still */
+      nav {
+        order: 2;
+        flex-basis: 100%;
+      }
+
+      nav button {
+        flex: 1 1 auto;
+        padding: 0 var(--gw-space-2, 0.5rem);
       }
     }
   `;
@@ -189,21 +255,23 @@ export class Header extends LitElement {
         Coordinators
       </button>
       <h1>Upkeep</h1>
-      ${launchers.map(
-        (area) =>
-          html`<button
-            type="button"
-            data-sheet=${area.id}
-            aria-pressed=${open?.sheet === area.id}
-            @click=${() => open?.open(area.id)}
-          >
-            ${area.title}${
-              area.id === "decisions"
-                ? html` <span data-held-count>${this.held.size}</span>`
-                : ""
-            }
-          </button>`,
-      )}
+      <nav aria-label="Sheets">
+        ${launchers.map(
+          (area) =>
+            html`<button
+              type="button"
+              data-sheet=${area.id}
+              aria-pressed=${open?.sheet === area.id}
+              @click=${() => open?.open(area.id)}
+            >
+              ${area.title}${
+                area.id === "decisions"
+                  ? html`<span data-held-count>${this.held.size}</span>`
+                  : ""
+              }
+            </button>`,
+        )}
+      </nav>
       <button
         class="drawer right"
         type="button"

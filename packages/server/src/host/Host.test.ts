@@ -1,7 +1,8 @@
 /**
  * The host's front door over a real Bun server on a spare port, with the
  * real services behind it: a missing or unknown token is refused as a typed
- * `Unauthorized` through every service's `layerRemote`, the backup download
+ * `Unauthorized` through every service's `layerRemote`, over HTTP and over
+ * the dashboard's one socket, which carries many streams at once, the backup download
  * route answers before the dashboard's catch-all, `held.answer` only credits
  * an answer to the surface the token belongs to, and each service's handlers
  * refuse the scopes that may not call them. Runs is built here as the binary
@@ -53,9 +54,12 @@ import { Service as NotifierService } from "@upkeep/api/notifier/Service";
 import {
   authHeader,
   bearer,
+  bearerProtocol,
   channelPath,
   protocol,
   rpcPath,
+  rpcSocketPath,
+  rpcSocketProtocol,
 } from "@upkeep/api/protocol";
 import { openLink } from "@upkeep/api/mux";
 import { unauthorized } from "@upkeep/api/remote";
@@ -73,12 +77,14 @@ import {
   Cause,
   Effect,
   Exit,
+  Fiber,
   FileSystem,
   Layer,
   Option,
   Redacted,
   Schedule,
   Schema,
+  Stream,
 } from "effect";
 import {
   FetchHttpClient,
@@ -118,8 +124,12 @@ const server = (stateDir: string) =>
     Layer.provideMerge(BunHttpServer.layerTest),
   );
 
-/** Every landed service's `layerRemote`, calling the server at `server` with `token`. */
-const remote = (server: string, token: string | undefined) =>
+/** Every landed service's `layerRemote`, calling the server at `server` with `token`, over HTTP or the dashboard's socket. */
+const remote = (
+  server: string,
+  token: string | undefined,
+  transport: "http" | "socket" = "http",
+) =>
   Layer.mergeAll(
     Automations.layerRemote,
     Checks.layerRemote,
@@ -138,24 +148,45 @@ const remote = (server: string, token: string | undefined) =>
     Work.layerRemote,
   ).pipe(
     Layer.provide(
-      RpcClient.layerProtocolHttp({
-        url: new URL(rpcPath, server).href,
-        transformClient:
-          token === undefined
-            ? (client) => client
-            : HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
-      }),
+      transport === "socket"
+        ? RpcClient.layerProtocolSocket().pipe(
+            Layer.provide(
+              Socket.layerWebSocket(
+                new URL(rpcSocketPath, server.replace(/^http/, "ws")).href,
+                {
+                  protocols:
+                    token === undefined
+                      ? [rpcSocketProtocol]
+                      : [rpcSocketProtocol, bearerProtocol(token)],
+                },
+              ),
+            ),
+            Layer.provide(Socket.layerWebSocketConstructorGlobal),
+            Layer.provide(RpcSerialization.layerJson),
+          )
+        : RpcClient.layerProtocolHttp({
+            url: new URL(rpcPath, server).href,
+            transformClient:
+              token === undefined
+                ? (client) => client
+                : HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
+          }).pipe(
+            Layer.provide(RpcSerialization.layerNdjson),
+            Layer.provide(FetchHttpClient.layer),
+          ),
     ),
-    Layer.provide(RpcSerialization.layerNdjson),
-    Layer.provide(FetchHttpClient.layer),
   );
 
 type Remote = Layer.Success<ReturnType<typeof remote>>;
 
 /** How a remote call ended: `ok`, `Unauthorized: <message>`, or anything else. */
-const outcome = <A, E>(effect: Effect.Effect<A, E, Remote>, token?: string) =>
+const outcome = <A, E>(
+  effect: Effect.Effect<A, E, Remote>,
+  token?: string,
+  transport: "http" | "socket" = "http",
+) =>
   HttpServer.addressFormattedWith((server) =>
-    effect.pipe(Effect.provide(remote(server, token)), Effect.exit),
+    effect.pipe(Effect.provide(remote(server, token, transport)), Effect.exit),
   ).pipe(
     Effect.map((exit) =>
       Exit.isSuccess(exit)
@@ -381,6 +412,65 @@ test("a missing or unknown token is refused as Unauthorized through layerRemote"
     none: "Unauthorized: Missing bearer token",
     unknown: "Unauthorized: Unknown token",
     known: "ok",
+  });
+});
+
+test("the dashboard's socket takes its token as a subprotocol and carries many streams at once", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard } = yield* tokens;
+      const held = yield* HeldService;
+      const list = Effect.flatMap(WorkService, (work) => work.projects());
+      const read = Effect.flatMap(LogService, (log) => log.read({ limit: 5 }));
+
+      // More streams than a browser opens HTTP/1.1 connections, all on the
+      // one socket, each taking the first item held once they're open
+      const streams = Effect.gen(function* () {
+        const remoteHeld = yield* HeldService;
+
+        const followers = yield* Effect.forEach(Array.from({ length: 8 }), () =>
+          remoteHeld
+            .changes()
+            .pipe(
+              Stream.take(1),
+              Stream.runCount,
+              Effect.forkChild({ startImmediately: true }),
+            ),
+        );
+
+        const holding = held
+          .hold({
+            kind: "decision",
+            coordinator: CoordinatorId.make("general"),
+            title: "Over the socket",
+            summary: "Held while the streams are open",
+            choices: [],
+            about: {},
+          })
+          .pipe(Effect.repeat(Schedule.spaced("50 millis")));
+
+        return yield* Effect.raceFirst(
+          Fiber.joinAll(followers),
+          Effect.andThen(holding, Effect.never),
+        );
+      });
+
+      return {
+        none: yield* outcome(list, undefined, "socket"),
+        unknown: yield* outcome(read, "upk_nothing", "socket"),
+        known: yield* outcome(list, dashboard, "socket"),
+        streams: yield* HttpServer.addressFormattedWith((server) =>
+          streams.pipe(Effect.provide(remote(server, dashboard, "socket"))),
+        ),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    none: "Unauthorized: Missing bearer token",
+    unknown: "Unauthorized: Unknown token",
+    known: "ok",
+    streams: [1, 1, 1, 1, 1, 1, 1, 1],
   });
 });
 

@@ -20,6 +20,7 @@ import {
   selectedContext,
   serverContext,
   serverUrl,
+  transportOf,
   type Target,
 } from "./contexts.ts";
 import "./header.ts";
@@ -72,17 +73,17 @@ export class App extends LitElement {
   static override readonly styles = css`
     :host {
       display: grid;
-      grid-template-rows: 3rem minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
       height: 100dvh;
       overflow: hidden;
     }
 
     upkeep-header {
       box-sizing: border-box;
-      height: 3rem;
     }
 
     .body {
+      position: relative;
       display: grid;
       grid-template-columns: minmax(14rem, 1fr) minmax(0, 3fr) minmax(
           16rem,
@@ -126,8 +127,8 @@ export class App extends LitElement {
 
       .place[data-place="right"] {
         display: none;
-        position: fixed;
-        inset: 3rem 0 0 auto;
+        position: absolute;
+        inset: 0 0 0 auto;
         z-index: 1;
         width: min(24rem, 90vw);
         background: var(--gw-color-surface-raised, Canvas);
@@ -145,8 +146,8 @@ export class App extends LitElement {
 
       .place[data-place="left"] {
         display: none;
-        position: fixed;
-        inset: 3rem auto 0 0;
+        position: absolute;
+        inset: 0 auto 0 0;
         z-index: 1;
         width: min(20rem, 85vw);
         background: var(--gw-color-surface-raised, Canvas);
@@ -193,7 +194,10 @@ export class App extends LitElement {
     });
     new ContextProvider(this, {
       context: remoteContext,
-      initialValue: token === null ? undefined : remote(server, token),
+      initialValue:
+        token === null
+          ? undefined
+          : remote(server, token, transportOf(location)),
     });
     this.provideOpen();
     this.provideSelected();

@@ -32,6 +32,7 @@ import {
   type DashboardWorld,
   type PageAction,
   page,
+  pageUrl,
   type Snap,
 } from "../system-harness.ts";
 
@@ -86,8 +87,7 @@ export const sheetTest = <A, S = never, V = never>(
 
   const host = browser<void, PageAction | Drive<A>, Snap & { view: V }>({
     ...base,
-    url: (ctx) =>
-      `/?server=${encodeURIComponent(ctx.urls["server"] ?? "")}${suite.sheet === undefined ? "" : `&sheet=${suite.sheet}`}`,
+    url: (ctx) => pageUrl(ctx.urls["server"], suite.sheet),
     act: async (current, action, ctx, app) => {
       await current.evaluate(() => {
         delete document.documentElement.dataset["tearHit"];
