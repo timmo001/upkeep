@@ -1,9 +1,10 @@
 /**
  * Applying one group of updates, or lock file maintenance, in a worktree: edit
- * the files, refresh the lockfiles, run the regression check when the rules
- * say it's needed and the repository opts in, then the checks, and commit. A
- * group that fails a check, or needs a regression check with nothing to run
- * it, is reset and kept, with why, for the agent step. Nothing here pushes.
+ * the files, refresh the lockfiles, regenerate what the repository generates,
+ * commit, then run the checks and the regression check (when the rules say
+ * it's needed and the repository opts in) at that commit. A group that fails
+ * a check, or needs a regression check with nothing to run it, is reset and
+ * kept, with why, for the agent step. Nothing here pushes.
  */
 import type { StepContext } from "@upkeep/api/steps";
 import { Effect, FileSystem, Option, Path } from "effect";
@@ -145,30 +146,25 @@ const generate = Effect.fnUntraced(function* (
   yield* host.log.info(`${repo}: ${commands.join(", ")} ran`);
 });
 
+interface Regressing {
+  readonly against: string;
+  readonly why: string;
+  readonly notes?: string | undefined;
+  readonly compare?: string | undefined;
+}
+
 /**
- * The checks and regression check of a change in a worktree. Returns the
- * reason it can't land, or none when it can. Workflows alone only change CI,
- * which checks them once they're pushed.
+ * The checks and regression check of a change committed in a worktree, run at
+ * the commit it made. Returns the reason it can't land, or none when it can.
  */
-export const verify = Effect.fnUntraced(function* (input: {
+const verify = Effect.fnUntraced(function* (input: {
   readonly repo: string;
   readonly worktree: Worktree;
   readonly config: RepoSettings;
-  readonly changed: ReadonlyArray<string>;
-  readonly regression: Option.Option<{
-    readonly against: string;
-    readonly why: string;
-    readonly notes?: string | undefined;
-    readonly compare?: string | undefined;
-  }>;
+  readonly regression: Option.Option<Regressing>;
 }) {
   const host = yield* Host;
   const { repo, worktree, config } = input;
-
-  if (input.changed.every((file) => file.startsWith(".github/")))
-    return Option.none<string>();
-
-  yield* generate(repo, worktree.path, config.generate[repo]);
 
   const commands = yield* commandsFor(config.checks[repo], worktree.path);
 
@@ -218,6 +214,53 @@ export const verify = Effect.fnUntraced(function* (input: {
   );
 
   return Option.none<string>();
+});
+
+/**
+ * Lands a change a worktree has edited: regenerates what the repository
+ * generates, commits, then runs the checks at the commit, so they key to the
+ * commit that will be pushed and never to the base. Workflows alone only
+ * change CI, which checks them once they're pushed. A change that fails is
+ * left committed for the caller to reset to its mark.
+ */
+export const land = Effect.fnUntraced(function* (input: {
+  readonly repo: string;
+  readonly worktree: Worktree;
+  readonly config: RepoSettings;
+  readonly changed: ReadonlyArray<string>;
+  readonly regression: Option.Option<Regressing>;
+  readonly checkouts: Checkouts["Service"];
+  readonly message: string;
+  readonly run: StepContext["run"];
+}) {
+  const { repo, worktree, config } = input;
+
+  const workflowsOnly = input.changed.every((file) =>
+    file.startsWith(".github/"),
+  );
+
+  if (!workflowsOnly)
+    yield* generate(repo, worktree.path, config.generate[repo]);
+
+  const sha = yield* input.checkouts.commit(worktree, {
+    message: input.message,
+    run: input.run,
+  });
+
+  if (Option.isNone(sha)) return { kind: "Unchanged" } satisfies Applied;
+
+  if (workflowsOnly) return { kind: "Committed" } satisfies Applied;
+
+  const reason = yield* verify({
+    repo,
+    worktree,
+    config,
+    regression: input.regression,
+  });
+
+  return Option.isSome(reason)
+    ? kept(reason.value)
+    : ({ kind: "Committed" } satisfies Applied);
 });
 
 /**
@@ -344,7 +387,7 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
       ? undefined
       : yield* regressionFor(repo, group);
 
-    const reason = yield* verify({
+    const landed = yield* land({
       repo,
       worktree,
       config: input.config,
@@ -353,22 +396,20 @@ export const applyGroup = Effect.fnUntraced(function* (input: {
         decided === undefined || !Regression.needed(decided)
           ? Option.none()
           : Option.some(decided),
-    });
-
-    if (Option.isSome(reason)) return yield* keep(reason.value);
-
-    const sha = yield* input.checkouts.commit(worktree, {
+      checkouts: input.checkouts,
       message: `Update ${group.name}`,
       run: input.context.run,
     });
 
-    if (Option.isNone(sha)) return { kind: "Unchanged" } satisfies Applied;
+    if (landed.kind === "Kept") return yield* keep(landed.reason);
+
+    if (landed.kind === "Unchanged") return landed;
 
     yield* host.log.info(
       `${repo}: committed "Update ${group.name}": ${[...new Set(group.updates.map(describe))].join(", ")}`,
     );
 
-    return { kind: "Committed" } satisfies Applied;
+    return landed;
   });
 
   return yield* body.pipe(
@@ -431,24 +472,18 @@ export const maintainLockfiles = Effect.fnUntraced(function* (input: {
       return { kind: "Unchanged" } satisfies Applied;
     }
 
-    const reason = yield* verify({
+    const landed = yield* land({
       repo,
       worktree,
       config: input.config,
       changed,
       regression: Option.none(),
-    });
-
-    if (Option.isSome(reason)) return yield* keep(reason.value);
-
-    const sha = yield* input.checkouts.commit(worktree, {
+      checkouts: input.checkouts,
       message: maintenanceSubject,
       run: input.context.run,
     });
 
-    return Option.isNone(sha)
-      ? ({ kind: "Unchanged" } satisfies Applied)
-      : ({ kind: "Committed" } satisfies Applied);
+    return landed.kind === "Kept" ? yield* keep(landed.reason) : landed;
   });
 
   return yield* body.pipe(

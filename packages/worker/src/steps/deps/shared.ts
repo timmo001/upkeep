@@ -10,7 +10,7 @@ import { Api, GitHub } from "@timmo001/effect-gh";
 import { Service as Held } from "@upkeep/api/held/Service";
 import type { AutomationId, Json, RepoSlug } from "@upkeep/api/ids";
 import { Sha } from "@upkeep/api/ids";
-import type { Fired } from "@upkeep/api/runs/Schema";
+import type { Fired, Park } from "@upkeep/api/runs/Schema";
 import {
   Output,
   StepFailed,
@@ -78,6 +78,50 @@ export interface Target {
   readonly branch: string;
 }
 
+/** The park that leaves a repository alone for an automation right now, if one does. */
+const parkOf = (
+  parks: ReadonlyArray<Park>,
+  repo: string,
+  automation: AutomationId,
+  now: number,
+) =>
+  parks.find(
+    (park) =>
+      sameRepo(park.repo, repo) &&
+      (park.automation === undefined || park.automation === automation) &&
+      (park.until === undefined || DateTime.toEpochMillis(park.until) > now),
+  );
+
+/**
+ * The repositories out of `repos` that aren't parked for the repository or
+ * this automation, each parked one left with one line in the run log. For
+ * steps that act on repositories the firing didn't name, which the gate
+ * doesn't check.
+ */
+export const unparked = Effect.fnUntraced(function* (
+  repos: ReadonlyArray<RepoSlug>,
+  automation: AutomationId,
+) {
+  const host = yield* Host;
+  const parks = yield* host.parks;
+  const now = yield* Clock.currentTimeMillis;
+  const left: Array<RepoSlug> = [];
+
+  for (const repo of repos) {
+    const parked = parkOf(parks, repo, automation, now);
+
+    if (parked === undefined) {
+      left.push(repo);
+
+      continue;
+    }
+
+    yield* host.log.info(`${repo}: skipped, parked: ${parked.reason}`);
+  }
+
+  return left;
+});
+
 /**
  * The repositories a call is for: the input's, else the firing's, else every
  * tracked one. Archived and forked repositories, and any not tracked, are
@@ -107,13 +151,7 @@ export const targets = Effect.fnUntraced(function* (input: {
       continue;
     }
 
-    const parked = parks.find(
-      (park) =>
-        sameRepo(park.repo, repo) &&
-        (park.automation === undefined ||
-          park.automation === input.automation) &&
-        (park.until === undefined || DateTime.toEpochMillis(park.until) > now),
-    );
+    const parked = parkOf(parks, repo, input.automation, now);
 
     if (parked !== undefined) {
       yield* host.log.info(`${repo}: skipped, parked: ${parked.reason}`);
@@ -137,7 +175,7 @@ export const targets = Effect.fnUntraced(function* (input: {
   return found;
 });
 
-/** A failure from checkouts, git or a file as a step's: a git failure or a branch that moved is worth another try. */
+/** A failure from checkouts, git or a file as a step's: a git failure is worth another try, a rejected push (already retried once by `pushingOnce`) fails only its repository. */
 export const failureOf =
   (step: string, repo: string) =>
   (error: Error): StepFailed => {
@@ -154,7 +192,6 @@ export const failureOf =
       return stepFailed(
         step,
         `${repo}: the push to ${error.branch} was rejected (${error.reason}): ${error.message}`,
-        error.reason === "moved",
       );
 
     if (error instanceof ForeignCommit)

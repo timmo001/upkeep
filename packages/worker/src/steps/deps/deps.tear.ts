@@ -7,10 +7,11 @@
  * finds the branch moved, `act` runs held, and `check` and `act` run again.
  *
  * It checks that a release whose check fails never reaches the origin; that
- * nothing reaches the origin under `hold`; that an `act` pushes at most
- * once; and that after a clean `act`, one made on what `check` saw with no
- * release since, a second `check` finds exactly what the `act` kept for an
- * agent.
+ * nothing reaches the origin under `hold`; that checks never run at the base
+ * the worktree started from but at a commit of the step's own; that an `act`
+ * pushes at most once; and that after a clean `act`, one made on what `check`
+ * saw with no release since, a second `check` finds exactly what the `act`
+ * kept for an agent.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- fixtures need synchronous real files, outside the step under test */
 import { rmSync } from "node:fs";
@@ -40,6 +41,7 @@ import {
   current,
   input,
   newHttp,
+  newRecording,
   newRegistry,
   packages,
   repo,
@@ -73,6 +75,7 @@ const Reply = Schema.Union([
     moved: Schema.Boolean,
     clean: Schema.Boolean,
     recheck: Schema.NullOr(Schema.Number),
+    atBase: Schema.Boolean,
   }),
   Schema.Struct({ op: Schema.Literal("outside") }),
 ]);
@@ -101,7 +104,7 @@ const newRuntime = (
   recording: Recording,
   pushes: Pushes,
 ) => {
-  const counters: Counters = { requests: 0 };
+  const counters: Counters = { requests: 0, refused: new Set() };
 
   return ManagedRuntime.make(
     stepLayer(root, newHttp(registry, counters), recording, pushes),
@@ -113,6 +116,7 @@ interface App {
   readonly root: string;
   readonly registry: Map<string, Array<string>>;
   readonly pushes: Pushes;
+  readonly recording: Recording;
   readonly seed: string;
   readonly calls: { n: number };
   /** Releases made so far, to number the next. */
@@ -130,8 +134,8 @@ const depsHost = host<App, Act, Reply, Snap>({
   open: (ctx) => {
     const root = tempRoot();
     const registry = newRegistry();
-    const recording: Recording = { lines: [] };
-    const pushes: Pushes = { landed: 0, asked: 0, race: false, root };
+    const recording = newRecording();
+    const pushes: Pushes = { landed: 0, asked: 0, races: {}, root };
 
     seed(root);
 
@@ -140,6 +144,7 @@ const depsHost = host<App, Act, Reply, Snap>({
       root,
       registry,
       pushes,
+      recording,
       seed: ctx.seed.toString(),
       calls: { n: 0 },
       releases: 0,
@@ -192,6 +197,7 @@ const depsHost = host<App, Act, Reply, Snap>({
         const findings = app.pending ?? [];
         const before = app.pushes.landed;
         const tip = tipOn(app.root, repo, "main");
+        const seen = app.recording.checked.length;
         const clean = !a.hold && !app.dirty && app.pending !== null;
 
         const exit = await run(
@@ -234,6 +240,7 @@ const depsHost = host<App, Act, Reply, Snap>({
           moved: tipOn(app.root, repo, "main") !== tip,
           clean,
           recheck,
+          atBase: app.recording.checked.slice(seen).includes(tip ?? ""),
         };
       }
 
@@ -266,7 +273,7 @@ const depsHost = host<App, Act, Reply, Snap>({
         return { op: "outside" };
 
       case "race":
-        app.pushes.race = true;
+        app.pushes.races[repo] = 1;
 
         return { op: "outside" };
     }
@@ -334,6 +341,7 @@ export default test<Act, Seen, { deps: typeof depsHost }>({
     if (reply.op !== "act") return;
 
     assert(reply.landed <= 1, "one-push-per-act", String(reply.landed));
+    expect(reply.atBase, "checks-never-run-at-the-base").toEqual(false);
 
     if (reply.hold) {
       w.state.held += 1;
