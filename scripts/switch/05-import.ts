@@ -1,10 +1,13 @@
 /**
- * Step 5: import, on the server machine. Stop the server, rename
- * `server.db*` to `server.db.legacy*`, let `upkeep import` build the new
- * store from the legacy file (opened read-only), start the server, and check
- * the ledger the import wrote: every table's rows must equal what was
- * imported, rolled up, exported and dropped. The import is idempotent, so a
- * rerun after a failure carries on over the partly built store.
+ * Step 5: import, on the server machine. Stop the server, update its binary
+ * to the release step 4 cut (the machine's configured `update`, as step 7
+ * runs it), rename `server.db*` to `server.db.legacy*`, let the new
+ * `upkeep import` build the new store from the legacy file (opened
+ * read-only), and start the server. The step is done when the ledger the
+ * import wrote balances (every table's rows equal what was imported, rolled
+ * up, exported and dropped) and the server is running. The import is
+ * idempotent, so a rerun after a failure carries on over the partly built
+ * store.
  */
 import {
   type Context,
@@ -72,14 +75,23 @@ export const importStore: Step = {
 
     if (bad === undefined) return notDone("the ledger can't be read");
 
-    return bad.length === 0
-      ? isDone("every table in the ledger balances")
-      : notDone(`these tables don't balance: ${bad.join(", ")}`);
+    if (bad.length > 0)
+      return notDone(`these tables don't balance: ${bad.join(", ")}`);
+
+    const active = await ctx.probe(
+      ["systemctl", "--user", "is-active", "--quiet", unit],
+      { machine: ctx.config.server },
+    );
+
+    return active?.code === 0
+      ? isDone("every table in the ledger balances and the server is running")
+      : notDone("the ledger balances, but the server isn't running");
   },
   action: async (ctx) => {
     const { stateDir, wikiDir, server, overlay, backupDir } = ctx.config;
 
     await ctx.sh(["systemctl", "--user", "stop", unit], { machine: server });
+    await ctx.sh(server.update, { machine: server });
 
     const legacy = `${stateDir}/server.db.legacy`;
 

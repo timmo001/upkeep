@@ -2,19 +2,31 @@
  * The rollback, open for 14 days after the cut: revert the merge on `main` and
  * push (a downgrade alone would be reinstalled by `first-party`), redeploy the
  * events Worker and the docs at the reverted commit, pin the NAS to the
- * previous release, swap `server.db.legacy*` back, check out `main` in each
- * machine's live plugin checkout and restart OpenCode, and reset the wiki to
+ * previous release, wait for the reverted package to be published (so no
+ * machine updates to the switch's binary again), swap `server.db.legacy*`
+ * back, check out `main` in each machine's live plugin checkout, restart its
+ * worker on the reverted binary and restart OpenCode, and reset the wiki to
  * `pre-switch`. It costs whatever the new system recorded after the cut; the
  * pushes and comments it made on GitHub stay. Each step is checked like the
  * cut's, so a rerun resumes where it stopped.
  */
 import { inOrder } from "./07-machines.ts";
-import { type Context, type Step, isDone, notDone, unasked } from "./step.ts";
+import {
+  type Context,
+  type Step,
+  StepFailed,
+  isDone,
+  notDone,
+  unasked,
+} from "./step.ts";
 
 const server = "upkeep-server.service";
 const worker = "upkeep-worker.service";
 
 const revertSubject = 'Revert "Switch to the rebuild"';
+
+const publishPolls = 60;
+const publishEvery = 30 * 1000;
 
 const revert: Step = {
   id: "r1-revert",
@@ -108,8 +120,39 @@ const pinNas = once(
   },
 );
 
+const published: Step = {
+  id: "r4-published",
+  title: "Wait for the reverted package to be published",
+  check: async (ctx) => {
+    const found = await ctx.probe(ctx.command("revertPackageCheck"));
+
+    if (found === undefined) return unasked;
+
+    return found.code === 0
+      ? isDone("the reverted package is published")
+      : notDone("the reverted package isn't published yet");
+  },
+  action: async (ctx) => {
+    for (let poll = 1; poll <= publishPolls; poll += 1) {
+      const found = await ctx.probe(ctx.command("revertPackageCheck"));
+
+      if (found === undefined || found.code === 0) return;
+
+      ctx.say(
+        `   not published yet (${poll}/${publishPolls}); asking again in 30 seconds`,
+      );
+
+      if (poll < publishPolls) await ctx.sleep(publishEvery);
+    }
+
+    throw new StepFailed(
+      "The reverted package wasn't published in 30 minutes. The machines wait for it",
+    );
+  },
+};
+
 const swapStore: Step = {
-  id: "r4-store",
+  id: "r5-store",
   title: "Swap the legacy store back in",
   check: async (ctx) => {
     const { stateDir, server: machine } = ctx.config;
@@ -161,8 +204,8 @@ const swapStore: Step = {
 };
 
 const machines = once(
-  "r5-machines",
-  "Check out main in each plugin checkout, update the binaries and restart OpenCode",
+  "r6-machines",
+  "Check out main in each plugin checkout, update the binaries, restart the workers and OpenCode",
   "rollbackMachines",
   async (ctx) => {
     for (const machine of inOrder(ctx.config.machines)) {
@@ -176,7 +219,7 @@ const machines = once(
         machine,
       });
       await ctx.sh(["mise", "-C", machine.plugin, "run", "build"], { machine });
-      await ctx.sh(["systemctl", "--user", "start", worker], { machine });
+      await ctx.sh(["systemctl", "--user", "restart", worker], { machine });
       await ctx.sh(
         [
           "systemd-run",
@@ -194,7 +237,7 @@ const machines = once(
 );
 
 const resetWiki: Step = {
-  id: "r6-wiki",
+  id: "r7-wiki",
   title: "Reset the wiki to pre-switch",
   check: async (ctx) => {
     const { wikiDir, server: machine } = ctx.config;
@@ -234,6 +277,7 @@ export const rollbackSteps: ReadonlyArray<Step> = [
   revert,
   redeploy,
   pinNas,
+  published,
   swapStore,
   machines,
   resetWiki,

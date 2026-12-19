@@ -3,10 +3,11 @@
  * task must show a created snapshot in its journal first (a status file
  * isn't proof, so the step waits and doesn't guess). Then the NAS is woken,
  * Upkeep is backed up with the workers stopped, and the copy's hash,
- * `PRAGMA integrity_check` and manifest are taken; a pinned snapshot and the
- * off-site run follow, `pre-switch` is tagged on Upkeep's `main` and on the
- * wiki, and the backup is restored from the NAS and must match the hash and
- * manifest, and boot under the current binary with no event or GitHub keys.
+ * `PRAGMA integrity_check` (which must be exactly one `ok`) and manifest are
+ * taken; a pinned snapshot and the off-site run follow, `pre-switch` is
+ * tagged on Upkeep's freshly fetched `origin/main` and on the wiki, and the
+ * backup is restored from the NAS and must match the hash and manifest, and
+ * boot under the current binary with no event or GitHub keys.
  */
 import {
   type Context,
@@ -72,6 +73,22 @@ const manifestOf = async (ctx: Context, db: string) => {
     }
 
   return JSON.stringify(counts);
+};
+
+/** Whether `sqlite3 -json` printed a clean `PRAGMA integrity_check`: one row whose one value is `ok`. */
+export const integrityOk = (text: string) => {
+  const parsed = asJson(text);
+
+  if (!Array.isArray(parsed) || parsed.length !== 1) return false;
+
+  const [row]: Array<unknown> = parsed;
+
+  if (typeof row !== "object" || row === null || Array.isArray(row))
+    return false;
+
+  const values = Object.values(row);
+
+  return values.length === 1 && values[0] === "ok";
 };
 
 const hashOf = async (ctx: Context, db: string) => {
@@ -148,7 +165,7 @@ export const backup: Step = {
     const hash = await hashOf(ctx, copy);
     const integrity = await sqlite(ctx, copy, "PRAGMA integrity_check");
 
-    if (!ctx.dry && !integrity.stdout.includes("ok"))
+    if (!ctx.dry && !integrityOk(integrity.stdout))
       throw new StepFailed(
         `The backup failed its integrity check: ${integrity.stdout.trim()}`,
       );
@@ -158,6 +175,14 @@ export const backup: Step = {
     await ctx.sh(fill(ctx.command("snapshotPin"), values));
     await ctx.sh(fill(ctx.command("offsiteRun"), values));
 
+    await ctx.sh([
+      "git",
+      "-C",
+      ctx.config.upkeep,
+      "fetch",
+      "--quiet",
+      "origin",
+    ]);
     await tagOnce(ctx, ctx.config.upkeep, "origin/main");
     await tagOnce(ctx, ctx.config.wikiDir, "HEAD", ctx.config.server);
 

@@ -41,6 +41,7 @@ export const commandNames = [
   "deployEvents",
   "deployDocs",
   "pinNas",
+  "revertPackageCheck",
   "resumeShepherd",
   "resumeOpenCode",
   "report",
