@@ -572,16 +572,17 @@ test("the periodic pull brings in other authors' pages and reloads their automat
 
       yield* TestClock.adjust("30 minutes");
 
-      const index = yield* until(wiki.index(), (all) =>
-        all.some((entry) => entry.path === "automations/pulled"),
+      // The reload follows the index's commit, so waiting on it covers both.
+      const reloaded = yield* until(automations.list({}), (all) =>
+        all.some((a) => a.definition.id === AutomationId.make("pulled")),
       );
 
-      expect(index.map((entry) => String(entry.path))).toContain(
-        "notes/from-elsewhere",
+      expect(reloaded.map((a) => a.definition.id)).toContain(
+        AutomationId.make("pulled"),
       );
       expect(
-        (yield* automations.list({})).map((a) => a.definition.id),
-      ).toContain(AutomationId.make("pulled"));
+        (yield* wiki.index()).map((entry) => String(entry.path)),
+      ).toContain("notes/from-elsewhere");
     }),
   );
 });

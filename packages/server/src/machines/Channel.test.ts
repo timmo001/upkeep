@@ -313,9 +313,12 @@ test("after a redial the server's client for the machine is the new one, and the
         settled: settled._tag,
         described: described.version,
         stale: stale._tag,
-        firstOpen: first.link.isOpen(),
+        firstOpen: yield* until(
+          Effect.sync(() => first.link.isOpen()),
+          (open) => !open,
+        ),
         connected: (yield* channel.connected).map(String),
-        seen: yield* Ref.get(seen),
+        seen: yield* until(Ref.get(seen), (all) => all.length >= 3),
         rows: entries.entries
           .toReversed()
           .map(({ text, notable }) => ({ text, notable })),
