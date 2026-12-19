@@ -599,7 +599,9 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
     }
 
     case "tick": {
-      await advance(app, a.seconds);
+      // A long jump is only taken while OpenCode is up: a follower's backoff
+      // over a long outage is not what this model checks
+      await advance(app, app.fake.up ? a.seconds : Math.min(a.seconds, 70));
 
       const asked = () =>
         app.fake.count(permissionRoute) + app.fake.count(formRoute);
