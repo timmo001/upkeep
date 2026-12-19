@@ -142,8 +142,13 @@ export default Plugin.define({
         });
 
       // The footer that says where a session is, unless its thread's first
-      // message already links the session itself
-      const signature = (sessionID: Session.ID, body: string) =>
+      // message already links the session itself, or the thread it names is
+      // already there
+      const signature = (
+        sessionID: Session.ID,
+        body: string,
+        input: Parameters<typeof Inbox.projectFolder>[0],
+      ) =>
         Effect.gen(function* () {
           if (body.includes(sessionID)) return Option.none<string>();
 
@@ -151,10 +156,28 @@ export default Plugin.define({
             .get({ sessionID })
             .pipe(Effect.option);
 
-          return Option.map(session, (found) =>
+          if (Option.isNone(session)) return Option.none<string>();
+
+          const directory = session.value.location.directory;
+
+          const named = input.thread;
+
+          if (
+            named !== undefined &&
+            (yield* Effect.promise(() =>
+              Inbox.namedThreadExists(
+                Inbox.runInbox,
+                Inbox.projectFolder(input, directory),
+                named,
+              ),
+            ))
+          )
+            return Option.none<string>();
+
+          return Option.some(
             Inbox.footer({
               session: sessionID,
-              directory: found.location.directory,
+              directory,
               machine: process.env.UPKEEP_MACHINE ?? hostname(),
             }),
           );
@@ -184,7 +207,7 @@ export default Plugin.define({
           });
 
           const footer = Inbox.startsThread(send.value)
-            ? yield* signature(event.sessionID, body)
+            ? yield* signature(event.sessionID, body, send.value)
             : Option.none<string>();
 
           const added = [

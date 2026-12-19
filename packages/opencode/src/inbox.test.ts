@@ -26,8 +26,85 @@ test("only a send or a guide with a body and no reply_to starts a thread", () =>
   expect(started({ action: "send_message", body: "  " })).toBe(false);
   expect(started({ action: "read_thread" })).toBe(false);
   expect(
-    started({ action: "send_message", body: "Hello", thread: "Upkeep work" }),
+    started({ action: "send_message", body: "Hello", thread_id: "msg_1" }),
   ).toBe(false);
+
+  // A thread name may be new, which the lookup below says
+  expect(
+    started({ action: "send_message", body: "Hello", thread: "Upkeep work" }),
+  ).toBe(true);
+});
+
+const readThread = (folder: string) =>
+  `call read_thread ${JSON.stringify({ project_path: folder })}`;
+
+const projectOf = (id: string) =>
+  JSON.stringify({ project: { id, name: id, root: "/x" }, threads: [] });
+
+const threadsOf = (...names: Array<string | null>) =>
+  JSON.stringify({ threads: names.map((name) => ({ name })) });
+
+/** A `plannotator inbox` that answers from these listings, recording what it was asked. */
+const inboxWith = (listings: Record<string, string>) => {
+  const asked: Array<string> = [];
+
+  const run: Inbox.Run = async (args) => {
+    asked.push(args.join(" "));
+
+    const found = listings[args.join(" ")];
+
+    if (found === undefined) throw new Error("no Inbox");
+
+    return found;
+  };
+
+  return { run, asked };
+};
+
+test("a named thread that is already in the project skips the footer, and a new name or a failed lookup keeps it", async () => {
+  const { run, asked } = inboxWith({
+    [readThread("/repo/a")]: projectOf("prj_a"),
+    "threads list --project prj_a --all --json": threadsOf(
+      "Upkeep work",
+      null,
+      "Other",
+    ),
+  });
+
+  // Found in the project of the folder
+  expect(await Inbox.namedThreadExists(run, "/repo/a", "Upkeep work")).toBe(
+    true,
+  );
+
+  // A new name in that project, and a folder the Inbox can't place
+  expect(await Inbox.namedThreadExists(run, "/repo/a", "Brand new")).toBe(
+    false,
+  );
+  expect(await Inbox.namedThreadExists(run, "/repo/z", "Upkeep work")).toBe(
+    false,
+  );
+
+  expect(asked).toContain("threads list --project prj_a --all --json");
+
+  // The Inbox not answering: no thread is known, so the footer is added
+  expect(
+    await Inbox.namedThreadExists(inboxWith({}).run, "/repo/a", "Upkeep work"),
+  ).toBe(false);
+});
+
+test("a project_path files the lookup under that folder, relative to the session's", () => {
+  const input = (project_path?: string) =>
+    Option.getOrThrow(
+      Inbox.decodeSendInput({
+        action: "send_message",
+        body: "Hello",
+        ...(project_path !== undefined && { project_path }),
+      }),
+    );
+
+  expect(Inbox.projectFolder(input(), "/repo/a")).toBe("/repo/a");
+  expect(Inbox.projectFolder(input("/repo/b"), "/repo/a")).toBe("/repo/b");
+  expect(Inbox.projectFolder(input("../b"), "/repo/a")).toBe("/repo/b");
 });
 
 test("a loopback review link is given as this machine's tailnet link, on the review ports only", () => {
