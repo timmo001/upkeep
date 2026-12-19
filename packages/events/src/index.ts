@@ -1,10 +1,15 @@
 /**
- * The events Worker: GitHub's webhooks, verified and slimmed, onto the
- * `upkeep-events` Queue the server pulls from. C5 re-points it at the new
- * GitHub contracts in wave 4. Until then it refuses every delivery, so
- * don't deploy it from this branch: the live Worker stays on main's build.
+ * The events Worker, at the GitHub App's webhook URL: each delivery is
+ * verified, slimmed to `github.Event` and put on the `upkeep-events` Queue the
+ * server pulls from, so nothing on the server is opened to the internet and a
+ * delivery waits in the queue while the server restarts. Until the switch the
+ * live Worker stays on main's build: don't deploy this from the rebuild
+ * branch.
  */
+import { Effect } from "effect";
+import { type Env, handle } from "./handle.ts";
+
 export default {
-  fetch: () =>
-    new Response("The events Worker is being rebuilt", { status: 503 }),
+  fetch: (request: Request, env: Env) =>
+    Effect.runPromise(handle(request, env)),
 };
