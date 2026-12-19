@@ -1,0 +1,333 @@
+/**
+ * The Live service: who's running, on what, why and why still there, for
+ * every session not ended, every open run and every running check. It owns no
+ * table. The view is held in memory and built from the services' change
+ * streams (`Sessions.changes`, `Runs.changes`, `Checks.changes`, and
+ * `Coordinators.changes` to re-route checks when a remit changes), each
+ * applied to it as it arrives; nothing polls. Each subscriber to `changes`
+ * gets an `Upsert` for a new or changed item and a `Remove` for one that's
+ * gone or no longer matches its filter, so a snapshot followed by those
+ * changes, applied in order, is the later snapshot.
+ */
+import * as Checks from "@upkeep/api/checks/Service";
+import type { Check } from "@upkeep/api/checks/Schema";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { CoordinatorChange } from "@upkeep/api/coordinators/Schema";
+import {
+  Explained,
+  LiveChange,
+  LiveItem,
+  LiveItemGone,
+  type LiveFilter,
+  type LiveKey,
+} from "@upkeep/api/live/Schema";
+import { Service } from "@upkeep/api/live/Service";
+import type { Run } from "@upkeep/api/runs/Schema";
+import { Fired, RunChange } from "@upkeep/api/runs/Schema";
+import * as Runs from "@upkeep/api/runs/Service";
+import type { Session } from "@upkeep/api/sessions/Schema";
+import * as Sessions from "@upkeep/api/sessions/Service";
+import {
+  DateTime,
+  Effect,
+  Layer,
+  Option,
+  PubSub,
+  Ref,
+  Semaphore,
+  Stream,
+} from "effect";
+import { ServerConfig } from "../store/Config.ts";
+
+/** An item as it was and as it is now, either missing when the item wasn't or isn't there. */
+interface Moved {
+  readonly key: string;
+  readonly before: LiveItem | undefined;
+  readonly after: LiveItem | undefined;
+}
+
+const liveStates = [
+  "starting",
+  "running",
+  "waiting",
+  "idle",
+  "compacting",
+] as const;
+
+const two = (value: number) => String(value).padStart(2, "0");
+
+const matches = (filter: LiveFilter, item: LiveItem) =>
+  (filter.coordinator === undefined ||
+    item.coordinator === filter.coordinator) &&
+  (filter.work === undefined || item.work === filter.work);
+
+const same = (a: LiveItem | undefined, b: LiveItem | undefined) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+const sessionItem = (session: Session): LiveItem =>
+  LiveItem.cases.Session.make({
+    coordinator: session.owner.coordinator,
+    ...(session.owner.work !== undefined && { work: session.owner.work }),
+    machine: session.machine,
+    why: session.why,
+    ...(session.until !== undefined && { until: session.until }),
+    since: session.startedAt,
+    session: session.id,
+    title: session.title,
+    role: session.role,
+    state: session.state,
+    ...(session.owner.parent !== undefined && { parent: session.owner.parent }),
+  });
+
+const checkItem = (check: Check, coordinator: LiveItem["coordinator"]) =>
+  LiveItem.cases.Check.make({
+    coordinator,
+    why: `${check.name} on ${check.repo}@${check.commit.slice(0, 7)}`,
+    since: check.startedAt,
+    check: check.id,
+    name: check.name,
+    repo: check.repo,
+  });
+
+export const layer = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const sessions = yield* Sessions.Service;
+    const runs = yield* Runs.Service;
+    const checks = yield* Checks.Service;
+    const coordinators = yield* Coordinators.Service;
+    const { zone } = yield* ServerConfig;
+
+    const view = yield* Ref.make<ReadonlyMap<string, LiveItem>>(new Map());
+    const lock = yield* Semaphore.make(1);
+
+    const feed = yield* Effect.acquireRelease(
+      PubSub.unbounded<Moved>(),
+      PubSub.shutdown,
+    );
+
+    const clock = (at: DateTime.Utc) => {
+      const parts = DateTime.toParts(DateTime.setZone(at, zone));
+
+      return `${two(parts.hour)}:${two(parts.minute)}`;
+    };
+
+    const firedText = (fired: Fired) =>
+      Fired.match(fired, {
+        Schedule: (value) => `Scheduled ${clock(value.due)}`,
+        GitHub: (value) =>
+          value.event === "push"
+            ? `push to ${value.repo}`
+            : `${value.event} on ${value.repo}`,
+        Upkeep: (value) =>
+          value.repo === undefined
+            ? value.event
+            : `${value.event} on ${value.repo}`,
+        ByHand: (value) => `Started by hand from the ${value.by}`,
+        TryIt: () => "Trial",
+      });
+
+    const untilText = (run: Run) => {
+      switch (run.state) {
+        case "queued":
+          return "Waiting for a free lane";
+        case "deferred":
+          return run.deferredUntil === undefined
+            ? "Deferred"
+            : `Deferred until ${clock(run.deferredUntil)}`;
+        case "leased":
+          return run.lease === undefined
+            ? "Starting"
+            : `Starting on ${run.lease.machine}`;
+        case "running":
+          return `Step ${(run.step ?? 0) + 1}`;
+      }
+    };
+
+    const runItem = (run: Run): LiveItem => {
+      const machine = run.lease?.machine ?? run.machine;
+      const step = run.step === undefined ? undefined : run.steps[run.step];
+
+      return LiveItem.cases.Run.make({
+        coordinator: run.coordinator,
+        ...(machine !== undefined && { machine }),
+        why: `${run.definition.title}: ${firedText(run.fired)}`,
+        until: untilText(run),
+        since: run.startedAt ?? run.queuedAt,
+        run: run.id,
+        automation: run.automation,
+        ...(step !== undefined && { step: step._tag }),
+        ...(run.bindings.repo !== undefined && { repo: run.bindings.repo }),
+      });
+    };
+
+    /** Sets or clears one item, telling subscribers if it changed. Callers hold the lock. */
+    const put = (key: string, next: LiveItem | undefined) =>
+      Effect.gen(function* () {
+        const before = (yield* Ref.get(view)).get(key);
+
+        if (same(before, next)) return;
+
+        yield* Ref.update(view, (items) => {
+          const updated = new Map(items);
+
+          if (next === undefined) updated.delete(key);
+          else updated.set(key, next);
+
+          return updated;
+        });
+        yield* PubSub.publish(feed, { key, before, after: next });
+      });
+
+    const locked = <A, E>(effect: Effect.Effect<A, E>) =>
+      lock.withPermits(1)(effect);
+
+    const checkItemOf = (check: Check) =>
+      coordinators
+        .route({ repo: check.repo })
+        .pipe(Effect.map((routed) => checkItem(check, routed.coordinator)));
+
+    const onSession = (session: Session) =>
+      locked(
+        put(
+          `session:${session.id}`,
+          session.state === "ended" ? undefined : sessionItem(session),
+        ),
+      );
+
+    const onRun = (change: RunChange) =>
+      RunChange.match(change, {
+        Ended: (ended) => locked(put(`run:${ended.run}`, undefined)),
+        Changed: (changed) =>
+          locked(put(`run:${changed.run.id}`, runItem(changed.run))),
+      });
+
+    const onCheck = (check: Check) =>
+      check.state === "running"
+        ? checkItemOf(check).pipe(
+            Effect.flatMap((item) => locked(put(`check:${check.id}`, item))),
+          )
+        : locked(put(`check:${check.id}`, undefined));
+
+    /** A remit changed: every running check goes to whoever routes its repository now. */
+    const rerouteChecks = Effect.gen(function* () {
+      const running = yield* checks.list({ states: ["running"], limit: 200 });
+
+      yield* Effect.forEach(running, onCheck, { discard: true });
+    });
+
+    const listen = <A>(
+      stream: Stream.Stream<A>,
+      handle: (item: A) => Effect.Effect<void>,
+    ) =>
+      stream.pipe(
+        Stream.runForEach((item) =>
+          handle(item).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logError("Live: applying a change failed", cause),
+            ),
+          ),
+        ),
+        Effect.forkScoped,
+      );
+
+    yield* listen(sessions.changes(), onSession);
+    yield* listen(runs.changes(), onRun);
+    yield* listen(checks.changes(), onCheck);
+    yield* listen(
+      coordinators
+        .changes()
+        .pipe(Stream.filter(CoordinatorChange.guards.Coordinator)),
+      () => rerouteChecks,
+    );
+    yield* Effect.yieldNow;
+
+    yield* locked(
+      Effect.gen(function* () {
+        for (const session of yield* sessions.list({ states: liveStates }))
+          yield* put(`session:${session.id}`, sessionItem(session));
+
+        for (const run of yield* runs.list({}))
+          yield* put(`run:${run.id}`, runItem(run));
+
+        for (const check of yield* checks.list({
+          states: ["running"],
+          limit: 200,
+        }))
+          yield* put(`check:${check.id}`, yield* checkItemOf(check));
+      }),
+    );
+
+    const snapshot = Effect.fn("Live.snapshot")(function* (filter: LiveFilter) {
+      const items = yield* Ref.get(view);
+
+      return [...items.entries()]
+        .filter(([, item]) => matches(filter, item))
+        .toSorted(
+          ([aKey, a], [bKey, b]) =>
+            DateTime.toEpochMillis(a.since) - DateTime.toEpochMillis(b.since) ||
+            (aKey < bKey ? -1 : aKey > bKey ? 1 : 0),
+        )
+        .map(([, item]) => item);
+    });
+
+    const changes = (filter: LiveFilter): Stream.Stream<LiveChange> =>
+      Stream.fromPubSub(feed).pipe(
+        Stream.flatMap((moved): Stream.Stream<LiveChange> => {
+          if (moved.after !== undefined && matches(filter, moved.after))
+            return Stream.make(
+              LiveChange.cases.Upsert.make({ item: moved.after }),
+            );
+
+          if (moved.before !== undefined && matches(filter, moved.before))
+            return Stream.make(
+              LiveChange.cases.Remove.make({ key: moved.key }),
+            );
+
+          return Stream.empty;
+        }),
+      );
+
+    const explain = Effect.fn("Live.explain")(function* (input: LiveKey) {
+      const item = (yield* Ref.get(view)).get(input.key);
+
+      if (item === undefined)
+        return yield* new LiveItemGone({ key: input.key });
+
+      if (!LiveItem.guards.Session(item))
+        return Explained.make({ item, chain: [] });
+
+      const chain: Array<LiveItem> = [];
+
+      let top = yield* sessions
+        .get({ session: item.session })
+        .pipe(Effect.option);
+
+      let parent = item.parent;
+
+      while (parent !== undefined) {
+        const found = yield* sessions
+          .get({ session: parent })
+          .pipe(Effect.option);
+
+        if (Option.isNone(found)) break;
+
+        chain.push(sessionItem(found.value));
+        top = found;
+        parent = found.value.owner.parent;
+      }
+
+      const run = Option.flatMapNullishOr(top, (session) => session.owner.run);
+
+      if (Option.isSome(run)) {
+        const found = yield* runs.get({ run: run.value }).pipe(Effect.option);
+
+        if (Option.isSome(found)) chain.push(runItem(found.value));
+      }
+
+      return Explained.make({ item, chain });
+    });
+
+    return Service.of({ snapshot, changes, explain });
+  }),
+);
