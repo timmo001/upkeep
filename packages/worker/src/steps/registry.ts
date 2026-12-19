@@ -4,18 +4,19 @@
  * Steps join as their parts merge; so far `noop`, which `upkeep selftest`
  * runs, `labels`, whose `Host` is built
  * here from W1's run log, GitHub access and config and W4's checkouts,
- * W3's `agent` and `review`, which take the runtime's `AgentRun`, W6's
- * and W7's steps, which take the runtime's services as they are, and W5's
- * `deps`, `bump`, `sync` and `stalled-updates`, which share one `Host` built
- * here from the run log, GitHub access, config, `Tracked` and the server's
- * parks. Every
- * worker offers the agent steps; the server gives them only to a machine
- * with a session runner. Nothing tells the server that `model-check` reads
+ * W3's `agent` and `review`, which take the runtime's `AgentRun`, W6's,
+ * W7's and W9's steps, which take the runtime's services as they are, and
+ * W5's `deps`, `bump`, `sync` and `stalled-updates`, which share one `Host`
+ * built here from the run log, GitHub access, config, `Tracked` and the
+ * server's parks. Every worker offers the steps that start agents (`agent`,
+ * `review`, `wiki-check`); the server gives them only to a machine with a
+ * session runner. Nothing tells the server that `model-check` reads
  * the models this machine's OpenCode serves, so only a worker with
  * `opencode` among its tools offers it. A step's folder is its id but for
  * `daily-summary` (`summary/`), `commits-since` (`commits/`),
- * `projects-candidates` (`projects/`), `model-check` (`models/`) and
- * `stalled-updates` (`stalled/`).
+ * `projects-candidates` (`projects/`), `model-check` (`models/`),
+ * `stalled-updates` (`stalled/`), `wiki-filing` (`wiki/`), `machine-stages`
+ * (`machines/`), `hass-scan` (`hass/`) and `kestrel-health` (`kestrel/`).
  */
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import { StepFailed } from "@upkeep/api/steps";
@@ -33,12 +34,16 @@ import * as Bump from "./bump/index.ts";
 import * as CatchUp from "./catch-up/index.ts";
 import * as Ci from "./ci/index.ts";
 import * as CommitsSince from "./commits/index.ts";
+import * as DecisionCheck from "./decision-check/index.ts";
 import { Host as DepsHost } from "./deps/Host.ts";
 import * as Deps from "./deps/index.ts";
 import * as Drift from "./drift/index.ts";
+import * as HassScan from "./hass/index.ts";
+import * as KestrelHealth from "./kestrel/index.ts";
 import { LabelsConfig, sectionKey } from "./labels/config.ts";
 import { Host as LabelsHost } from "./labels/Host.ts";
 import * as Labels from "./labels/index.ts";
+import * as MachineStages from "./machines/index.ts";
 import * as ModelCheck from "./models/index.ts";
 import * as Noop from "./noop/index.ts";
 import * as Notifications from "./notifications/index.ts";
@@ -49,6 +54,9 @@ import * as Skills from "./skills/index.ts";
 import * as StalledUpdates from "./stalled/index.ts";
 import * as DailySummary from "./summary/index.ts";
 import * as Sync from "./sync/index.ts";
+import * as Triage from "./triage/index.ts";
+import * as WikiFiling from "./wiki/index.ts";
+import * as WikiCheck from "./wiki-check/index.ts";
 
 /**
  * A line into the run the step is in. The host is built once, but
@@ -165,6 +173,13 @@ const steps = [
   Bump.step,
   Sync.step,
   StalledUpdates.step,
+  WikiFiling.step,
+  WikiCheck.step,
+  DecisionCheck.step,
+  MachineStages.step,
+  HassScan.step,
+  Triage.step,
+  KestrelHealth.step,
 ] as const;
 
 const withOpenCode = [...steps, ModelCheck.step] as const;
