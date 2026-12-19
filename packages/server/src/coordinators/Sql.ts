@@ -98,6 +98,9 @@ interface NewMessage {
 
 const openStates = ["backlog", "todo", "in-progress", "review"] as const;
 
+/** The most held items a brief lists, newest first. */
+const briefHeldCap = 10;
+
 const general = CoordinatorId.make("general");
 
 const decodeCoordinator = Schema.decodeUnknownSync(Coordinator);
@@ -815,6 +818,12 @@ export const layerSql = Layer.effect(
       const unread = yield* sql<MessageRow>`SELECT * FROM coordinator_messages
         WHERE to_id = ${self.id} AND read = 0 ORDER BY at, rowid`;
 
+      const open = yield* held.list({
+        coordinator: self.id,
+        states: ["open"],
+        area: "all",
+      });
+
       return {
         coordinator: self,
         others: active
@@ -823,6 +832,19 @@ export const layerSql = Layer.effect(
         openWork: own.map((item) => item.id),
         othersOnRepos: others.flat(),
         unreadMessages: unread.map(messageOf),
+        held: open
+          .toSorted(
+            (a, b) =>
+              DateTime.toEpochMillis(b.createdAt) -
+                DateTime.toEpochMillis(a.createdAt) || (a.id < b.id ? 1 : -1),
+          )
+          .slice(0, briefHeldCap)
+          .map((item) => ({
+            id: item.id,
+            kind: item.kind,
+            title: item.title,
+            at: item.createdAt,
+          })),
         wiki: yield* hooks.wikiPages(self.id),
         prompt: promptFor(self.id),
       };

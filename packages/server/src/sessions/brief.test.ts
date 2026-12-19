@@ -1,17 +1,20 @@
 /**
  * The brief's text as a property: for any brief, however many messages, work
- * items and wiki pages it has and however long they run, the rendered text
- * stays under 4,000 characters and never carries a log entry, which a brief
- * has no place for. When messages have to go, the oldest go first.
+ * items, held items and wiki pages it has and however long they run, the
+ * rendered text stays under 4,000 characters and never carries a log entry,
+ * which a brief has no place for. When messages have to go, the oldest go
+ * first; held items read newest first, each with its kind and age.
  */
 import { expect } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { Brief } from "@upkeep/api/coordinators/Schema";
-import { Schema } from "effect";
+import { DateTime, Schema } from "effect";
 import { limit, renderBrief } from "./brief.ts";
 
 const decode = Schema.decodeUnknownSync(Brief);
+
+const now = DateTime.makeUnsafe("2026-12-18T14:00:00.000Z");
 
 const text = (max: number) => gen.string({ minLength: 0, maxLength: max });
 
@@ -25,6 +28,7 @@ interface Parts {
   readonly work: ReadonlyArray<number>;
   readonly onRepos: ReadonlyArray<number>;
   readonly wiki: ReadonlyArray<number>;
+  readonly held: ReadonlyArray<{ title: string; hours: number }>;
   readonly messages: ReadonlyArray<{
     kind: (typeof kinds)[number];
     body: string;
@@ -41,6 +45,13 @@ const parts = gen.record({
   work: gen.array(gen.int({ min: 0, max: 99999 }), { maxLength: 80 }),
   onRepos: gen.array(gen.int({ min: 0, max: 99999 }), { maxLength: 40 }),
   wiki: gen.array(gen.int({ min: 0, max: 99999 }), { maxLength: 60 }),
+  held: gen.array(
+    gen.record({
+      title: text(120),
+      hours: gen.int({ min: 1, max: 20 }),
+    }),
+    { maxLength: 10 },
+  ),
   messages: gen.array(
     gen.record({ kind: gen.constantFrom(...kinds), body: text(900) }),
     { maxLength: 12 },
@@ -87,6 +98,12 @@ const briefOf = (given: Parts) =>
       read: false,
       at: `2026-12-18T12:${String(minuteOf(index)).padStart(2, "0")}:00.000Z`,
     })),
+    held: given.held.map((item, index) => ({
+      id: `held_${index}`,
+      kind: "failure",
+      title: item.title === "" ? `Failure ${index}` : item.title,
+      at: DateTime.formatIso(DateTime.subtract(now, { hours: item.hours })),
+    })),
     wiki: given.wiki.map((id) => `repos/page-${id}`),
     prompt: given.prompt,
   });
@@ -94,7 +111,7 @@ const briefOf = (given: Parts) =>
 propTest(
   "a rendered brief stays under 4,000 characters",
   property(parts, (given) => {
-    expect(renderBrief(briefOf(given)).length).toBeLessThan(limit);
+    expect(renderBrief(briefOf(given), now).length).toBeLessThan(limit);
   }),
 );
 
@@ -105,14 +122,14 @@ propTest(
       log: [{ text: "LOG-ENTRY-MARKER" }],
     });
 
-    expect(renderBrief(brief)).not.toContain("LOG-ENTRY-MARKER");
+    expect(renderBrief(brief, now)).not.toContain("LOG-ENTRY-MARKER");
   }),
 );
 
 propTest(
   "when messages have to go the oldest go first: the ones kept are the newest",
   property(parts, (given) => {
-    const rendered = renderBrief(briefOf(given));
+    const rendered = renderBrief(briefOf(given), now);
 
     const byAge = given.messages
       .map((_entry, index) => index)
@@ -125,4 +142,41 @@ propTest(
     if (firstKept !== -1)
       expect(kept.slice(firstKept).every(Boolean)).toBe(true);
   }),
+);
+
+propTest(
+  "held items show their id, kind and age, in the order the brief gives them",
+  property(
+    gen.array(gen.int({ min: 1, max: 20 }), { minLength: 1, maxLength: 4 }),
+    (hours) => {
+      const rendered = renderBrief(
+        briefOf({
+          name: "",
+          description: "",
+          prompt: "",
+          others: [],
+          work: [],
+          onRepos: [],
+          wiki: [],
+          messages: [],
+          held: hours.map((each, index) => ({
+            title: `Failure ${index}`,
+            hours: each,
+          })),
+        }),
+        now,
+      );
+
+      const lines = rendered
+        .split("\n")
+        .filter((line) => line.startsWith("- held_"));
+
+      expect(lines).toEqual(
+        hours.map(
+          (each, index) =>
+            `- held_${index} (failure, ${each}h): Failure ${index}`,
+        ),
+      );
+    },
+  ),
 );

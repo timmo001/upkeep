@@ -108,10 +108,20 @@ every compaction or fresh session. It holds:
 - its open work, in backlog, todo, in progress or review;
 - open work by others on its repositories, so worktrees don't collide;
 - unread handovers, FYIs and asks, oldest first;
+- its own open held items, with id, kind, title and age, newest first, at most
+  ten;
 - the wiki pages for its remit, with your marked decisions and fresh verified
   facts only, cut to what fits.
 
 The log is never in a brief.
+
+A new failure, permission, unowned session or question that asks you wakes the
+coordinator that owns it once, with the item's title, summary and id. An item
+on a coordinator's own session, or on one that no longer exists, goes to
+General. Wiki changes and reviews wake no one. The woken coordinator says what
+broke, the cause and the fix, and does the fix when it's obvious and the
+repository pushes first; otherwise it holds the fix as a decision with a
+recommendation.
 
 ## The prompt
 

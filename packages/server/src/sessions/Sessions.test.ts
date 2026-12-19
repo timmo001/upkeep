@@ -12,9 +12,12 @@ import { expect, test } from "bun:test";
 import { CurrentCaller } from "@upkeep/api/auth";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import * as Held from "@upkeep/api/held/Service";
+import type { NewHeld } from "@upkeep/api/held/Schema";
 import {
   AutomationId,
   CoordinatorId,
+  InboxMessageId,
+  InboxThreadId,
   MachineId,
   RunId,
   SessionId,
@@ -1443,6 +1446,10 @@ test("a permission answered allow-for wakes the coordinator with its scope, allo
 
       const ask = (title: string) => permission(worker.id, title);
 
+      /** The wake his allow always or allow for sends; opening each prompt woke the coordinator too. */
+      const allowed = (delivery: { readonly message: string }) =>
+        delivery.message.startsWith("He allowed");
+
       const once = yield* ask("Push once");
       const denied = yield* ask("Push denied");
       const wide = yield* ask("Push to anything");
@@ -1460,7 +1467,7 @@ test("a permission answered allow-for wakes the coordinator with its scope, allo
       });
       yield* settle;
 
-      const quiet = yield* fixture.delivered;
+      const quiet = (yield* fixture.delivered).filter(allowed);
 
       yield* held.answer({
         held: wide.id,
@@ -1479,7 +1486,7 @@ test("a permission answered allow-for wakes the coordinator with its scope, allo
         own,
         worker,
         quiet,
-        woken: yield* fixture.delivered,
+        woken: (yield* fixture.delivered).filter(allowed),
       };
     }),
   );
@@ -1493,6 +1500,155 @@ test("a permission answered allow-for wakes the coordinator with its scope, allo
   expect(result.woken[0]?.message).toContain("allow-for for these-repos");
   expect(result.woken[0]?.message).toContain(result.worker.id);
   expect(result.woken[1]?.message).toContain("allow-always");
+});
+
+const holdOf = (
+  kind:
+    | "failure"
+    | "permission"
+    | "asks-you"
+    | "review"
+    | "wiki-change"
+    | "decision"
+    | "output",
+  title: string,
+  fields: Partial<NewHeld> = {},
+): NewHeld => ({
+  kind,
+  coordinator: upkeep,
+  title,
+  summary: `About ${title}`,
+  choices: [],
+  about: {},
+  ...fields,
+});
+
+test("a new failure, permission, asks-you or unowned item wakes its coordinator once with its title, summary and id; reviews, wiki changes and the rest wake no one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+      const own = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      const failure = yield* held.hold(holdOf("failure", "Deps failed"));
+
+      yield* held.markSent({
+        held: failure.id,
+        thread: InboxThreadId.make("thread_1"),
+        message: InboxMessageId.make("message_1"),
+      });
+
+      const permissionItem = yield* held.hold(
+        holdOf("permission", "Worker asks: push", {
+          about: { session: worker.id },
+        }),
+      );
+
+      const asks = yield* held.hold(holdOf("asks-you", "A PR asks you"));
+
+      yield* held.hold(holdOf("review", "Skill change"));
+      yield* held.hold(holdOf("wiki-change", "3 wiki decision changes"));
+      yield* held.hold(
+        holdOf("decision", "Which one?", { recommendation: "a" }),
+      );
+      yield* held.hold(holdOf("output", "Held output"));
+      yield* settle;
+
+      const woken = (yield* fixture.delivered).filter(
+        (delivery) => delivery.session === own.id,
+      );
+
+      return { woken, failure, permissionItem, asks };
+    }),
+  );
+
+  expect(result.woken).toHaveLength(3);
+  expect(result.woken[0]?.message).toContain("Deps failed");
+  expect(result.woken[0]?.message).toContain("About Deps failed");
+  expect(result.woken[0]?.message).toContain(result.failure.id);
+  expect(result.woken[1]?.message).toContain(result.permissionItem.id);
+  expect(result.woken[2]?.message).toContain(result.asks.id);
+});
+
+test("an item on a coordinator's own session, or on one that's gone, goes to General", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+      const own = yield* coordinatorOf(upkeep);
+      const top = yield* coordinatorOf(general);
+
+      const onOwnSession = yield* held.hold(
+        holdOf("permission", "I ask: push", { about: { session: own.id } }),
+      );
+
+      const onGone = yield* held.hold(
+        holdOf("failure", "Nobody's failure", {
+          coordinator: CoordinatorId.make("gone"),
+        }),
+      );
+
+      const onGeneral = yield* held.hold(
+        holdOf("permission", "General asks: push", {
+          coordinator: general,
+          about: { session: top.id },
+        }),
+      );
+
+      yield* settle;
+
+      return {
+        own,
+        top,
+        onOwnSession,
+        onGone,
+        onGeneral,
+        delivered: yield* fixture.delivered,
+      };
+    }),
+  );
+
+  const toGeneral = result.delivered.filter(
+    (delivery) => delivery.session === result.top.id,
+  );
+
+  expect(
+    result.delivered.filter((delivery) => delivery.session === result.own.id),
+  ).toEqual([]);
+  expect(toGeneral).toHaveLength(2);
+  expect(toGeneral[0]?.message).toContain(result.onOwnSession.id);
+  expect(toGeneral[0]?.message).toContain("for upkeep, which can't take it");
+  expect(toGeneral[1]?.message).toContain(result.onGone.id);
+});
+
+test("a failure that repeats an earlier open item on its subject says so", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+      const own = yield* coordinatorOf(upkeep);
+
+      const again = (title: string) =>
+        held.hold(
+          holdOf("failure", title, {
+            about: { subject: "deps:timmo001/upkeep" },
+          }),
+        );
+
+      yield* again("Deps failed once");
+      yield* again("Deps failed twice");
+      yield* settle;
+
+      return (yield* fixture.delivered).filter(
+        (delivery) => delivery.session === own.id,
+      );
+    }),
+  );
+
+  expect(result).toHaveLength(2);
+  expect(result[0]?.message).not.toContain("repeats");
+  expect(result[1]?.message).toContain("repeats 1 earlier open item");
 });
 
 test("a reply of his wakes the session it's about, and an unowned session answered moves to the coordinator he chose", async () => {

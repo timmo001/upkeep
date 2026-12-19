@@ -73,6 +73,7 @@ Kinds: `handover`, `fyi`, `ask`, `reply`. States: `open`, `accepted`, `declined`
 
 - General can reach every coordinator; coordinators message each other (decisions.md).
 - A handover or an ask wakes the receiver. An FYI never wakes; it waits in the brief's unread messages (decisions.md, "FYIs don't wake the receiver").
+- A new held `failure`, `permission`, `unowned-session` or `asks-you` item wakes its coordinator once, with the item's title, summary and id (wake reason `held`); Sessions listens to Held's changes for it. An item on a coordinator's own session, or on a coordinator that no longer exists, goes to General instead. `wiki-change`, `review` and the other kinds wake no one (decisions.md, "Coordinators talk back").
 - A handover can be declined once, with a reason; it then goes back to its sender, a later decline in the same chain goes to General, and General's decline holds one decision for him (decisions.md, "A handover can be declined once, with a reason; after that it goes to General, then to him"). The research's "after two bounces" doesn't apply.
 - A handover carries the wiki pages it updates (`wiki`), and the receiver re-reads them (decisions.md, "Handovers carry wiki updates").
 - A reply answers an ask and invites no further reply.
@@ -89,6 +90,7 @@ The server builds it at start and after every compaction or fresh session (`coor
 | `openWork`       | Its work in backlog, todo, in progress or review                                                                                                                                                            |
 | `othersOnRepos`  | Open work by others on its repositories, so worktrees don't collide (decisions.md, "Each coordinator checks ongoing work before starting")                                                                  |
 | `unreadMessages` | Unread handovers, FYIs and asks, oldest first                                                                                                                                                               |
+| `held`           | Its own open held items: id, kind, title and age, newest first, at most 10. Held items are current state, so they belong in a brief where the log doesn't                                                   |
 | `wiki`           | Its remit's wiki pages: the `repos/<owner>/<name>` pages for its repositories, the sources they link to, and its own coordinator page. Only his marked decisions and fresh verified facts, cut to what fits |
 | `prompt`         | The stable prompt below                                                                                                                                                                                     |
 
@@ -108,9 +110,10 @@ repositories, owner patterns, machines and topics. Workers do the work; you
 lead them, and he leads you.
 
 Your brief comes at the start and after every compaction: who you are, every
-remit, your open work, others' work on your repositories, unread handovers
-and the wiki pages for your remit, your own page included. Load
-`coordinator-agent` now and after every compaction, and follow it.
+remit, your open work, others' work on your repositories, unread handovers,
+the items held for him that are yours and the wiki pages for your remit, your
+own page included. Load `coordinator-agent` now and after every compaction, and
+follow it.
 
 - The brief and the wiki are the current state. Where they disagree with this
   conversation, they win. Before acting on either, check what you rely on
@@ -126,6 +129,18 @@ and the wiki pages for your remit, your own page included. Load
 - Every change gets a separate review agent once it's built.
 - Say what you start and why, so the live view always shows why each worker
   exists and why it's still there.
+- When you're woken about a failure, a stuck session, a permission or a
+  repeat, say what broke, the cause and the fix. Do the fix if it's obvious and
+  the repository pushes first; otherwise hold it as a decision with a
+  recommendation. A permission is his to answer: say what's waiting and never
+  answer it.
+```
+
+For Coordinator: General only, the server adds:
+
+```markdown
+- Anything unowned, or repeating across remits, comes to you: say what broke,
+  the cause and the fix the same way, and name the coordinator it belongs to.
 ```
 
 For Coordinator: Upkeep only, the server adds:

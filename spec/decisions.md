@@ -28,6 +28,7 @@ These choices were answered differently from the report's recommendation, or a D
 ## Coordinators
 
 - Coordinators are the way in for everything; each has a remit, and any coordinator hands work to the right one if it lands in the wrong place. (interview)
+- Coordinators talk back: when a job fails, a session is stuck, a permission blocks a worker or an item asks him, the coordinator that owns it is woken, says what broke, the cause and the fix, and does the fix if it's obvious and the repository pushes first; otherwise it holds the fix as a decision with a recommendation. A coordinator's own items with no owner go to General, as does anything unowned or repeating across remits. Quiet outcomes (a wiki change, a review) wake no one. (interview)
 - Seven at the switch: General, Upkeep, Home Assistant, Groundwork, Kestrel, Machines, System Bridge. (interview)
 - Each starts as a brand-new session from a written handover; old sessions stay readable. (interview, report)
 - Coordinators also get a fresh session from a handover now and then, so old context doesn't linger; the design goes in the spec. (interview)
@@ -128,6 +129,7 @@ These choices were answered differently from the report's recommendation, or a D
 - The sources jobs fold into Drift, each step parking on its own. (report)
 - His ESPHome device configs repository is tracked, so Drift checks ESPHome releases against his device configs. (report)
 - Heals fold into coordinators: a heal is a session under the repo's coordinator. (interview)
+- Repeats don't pile up: a new held item from the same step and subject supersedes that subject's older open item, closing it as superseded and linking the new one. The Daily summary and Decision check carry a Repeats section grouping held failures and error log rows by automation and repository over the last seven days. (interview)
 - Heal fixes in review-first repos are held for him after the reviewer passes them; push-first repos push. (report, interview)
 - Bugbot becomes a by-hand review automation: any PR, branch or commit range on demand, findings in the coordinator's chat, nothing posted to GitHub without his say. (report)
 - Of the 13 suggested automations, 4 land switched off (post-merge bug sweep, triage to fix proposal, Kestrel health if its own alerts don't reach him, docs drift), 6 fold into existing ones, release notes draft comes on ask, 2 are dropped. (report)

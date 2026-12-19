@@ -178,6 +178,16 @@ const Brief = Schema.Struct({
   ),
   openWork: Schema.Array(Schema.String),
   unreadMessages: Schema.Array(Schema.Unknown),
+  held: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        kind: Schema.String,
+        title: Schema.String,
+        at: Schema.String,
+      }),
+    ),
+  ),
   wiki: Schema.Array(Schema.String),
   prompt: Schema.String,
 });
@@ -188,6 +198,19 @@ const list = (title: string, lines: ReadonlyArray<string>) =>
   lines.length === 0
     ? []
     : ["", `## ${title}`, ...lines.map((line) => `- ${line}`)];
+
+const ageOf = (at: string) => {
+  const minutes = Math.max(
+    0,
+    Math.floor((Date.now() - Date.parse(at)) / 60_000),
+  );
+
+  if (minutes < 60) return `${minutes}m`;
+
+  return minutes < 24 * 60
+    ? `${Math.floor(minutes / 60)}h`
+    : `${Math.floor(minutes / (24 * 60))}d`;
+};
 
 /** The brief as the text a coordinator's session is given after a compaction. */
 export const briefMessage = (brief: unknown): string => {
@@ -212,6 +235,12 @@ export const briefMessage = (brief: unknown): string => {
     ...list(
       "Unread messages",
       value.unreadMessages.map((message) => JSON.stringify(message)),
+    ),
+    ...list(
+      "Held for him",
+      (value.held ?? []).map(
+        (item) => `${item.id} (${item.kind}, ${ageOf(item.at)}): ${item.title}`,
+      ),
     ),
     ...list("Wiki pages of your remit", value.wiki),
   ].join("\n");

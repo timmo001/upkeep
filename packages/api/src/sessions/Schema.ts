@@ -141,7 +141,9 @@ export interface Link extends Schema.Schema.Type<typeof Link> {}
  * Wakes a session with a message. An FYI never wakes; this is for real asks.
  * `worker`: one of the coordinator's worker sessions went idle, is waiting on
  * him, or ended. `permission`: he allowed a permission always or for a scope,
- * so the coordinator makes the wider config change.
+ * so the coordinator makes the wider config change. `held`: a new failure,
+ * permission, unowned-session or asks-you item, with its title, summary and
+ * id, so the coordinator says what broke and proposes or makes the fix.
  */
 export const Wake = Schema.Struct({
   session: SessionId,
@@ -154,6 +156,7 @@ export const Wake = Schema.Struct({
     "review-findings",
     "wiki-change",
     "worker",
+    "held",
   ]),
   message: Schema.String,
 });

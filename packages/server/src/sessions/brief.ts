@@ -13,6 +13,21 @@ export const limit = 4000;
 
 const more = (hidden: number) => `- ... and ${hidden} more`;
 
+const ageOf = (from: DateTime.Utc, now: DateTime.Utc) => {
+  const minutes = Math.max(
+    0,
+    Math.floor(
+      (DateTime.toEpochMillis(now) - DateTime.toEpochMillis(from)) / 60_000,
+    ),
+  );
+
+  if (minutes < 60) return `${minutes}m`;
+
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h`;
+
+  return `${Math.floor(minutes / (24 * 60))}d`;
+};
+
 const list = (items: ReadonlyArray<string>, keep: number) =>
   items.length <= keep
     ? items
@@ -28,6 +43,7 @@ const render = (
   brief: Brief,
   messages: Brief["unreadMessages"],
   keep: number,
+  now: DateTime.Utc,
 ) => {
   const { coordinator } = brief;
 
@@ -76,6 +92,16 @@ const render = (
       ),
     ),
     ...section(
+      "Held for him",
+      list(
+        brief.held.map(
+          (item) =>
+            `- ${item.id} (${item.kind}, ${ageOf(item.at, now)}): ${item.title}`,
+        ),
+        keep,
+      ),
+    ),
+    ...section(
       "Wiki pages",
       list(
         brief.wiki.map((path) => `- ${path}`),
@@ -86,7 +112,7 @@ const render = (
   ].join("\n");
 };
 
-export const renderBrief = (brief: Brief): string => {
+export const renderBrief = (brief: Brief, now: DateTime.Utc): string => {
   const oldestFirst = brief.unreadMessages.toSorted((a, b) =>
     DateTime.toEpochMillis(a.at) < DateTime.toEpochMillis(b.at) ? -1 : 1,
   );
@@ -94,16 +120,16 @@ export const renderBrief = (brief: Brief): string => {
   const fits = (text: string) => text.length < limit;
 
   for (let dropped = 0; dropped <= oldestFirst.length; dropped++) {
-    const text = render(brief, oldestFirst.slice(dropped), Infinity);
+    const text = render(brief, oldestFirst.slice(dropped), Infinity, now);
 
     if (fits(text)) return text;
   }
 
   for (const keep of [20, 10, 5, 2, 1, 0]) {
-    const text = render(brief, [], keep);
+    const text = render(brief, [], keep, now);
 
     if (fits(text)) return text;
   }
 
-  return `${render(brief, [], 0).slice(0, limit - 2)}…`;
+  return `${render(brief, [], 0, now).slice(0, limit - 2)}…`;
 };

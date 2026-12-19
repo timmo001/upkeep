@@ -812,7 +812,10 @@ export const layerSql = Layer.effect(
     ) {
       if (role !== "coordinator") return undefined;
 
-      return renderBrief(yield* coordinators.brief({ coordinator }));
+      return renderBrief(
+        yield* coordinators.brief({ coordinator }),
+        yield* DateTime.now,
+      );
     });
 
     const start = Effect.fn("Sessions.start")(function* (spec: StartSpec) {
@@ -1559,6 +1562,80 @@ export const layerSql = Layer.effect(
       );
     });
 
+    /** What wakes a coordinator when it's newly held. */
+    const wakingKinds: ReadonlyArray<HeldItem["kind"]> = [
+      "failure",
+      "permission",
+      "unowned-session",
+      "asks-you",
+    ];
+
+    /** Past this age an open item is old news, so a later write to it (a send to the Inbox) wakes no one. */
+    const freshFor = Duration.minutes(10);
+
+    /**
+     * Wakes the owning coordinator once for each new failure, permission,
+     * unowned session or asks-you item; wiki-change and review items wake
+     * no one. An item on a coordinator's own session, or on a coordinator
+     * that's gone, goes to General.
+     */
+    const opened = Effect.fnUntraced(function* (item: HeldItem) {
+      if (item.state !== "open" || !wakingKinds.includes(item.kind)) return;
+
+      const age =
+        DateTime.toEpochMillis(yield* DateTime.now) -
+        DateTime.toEpochMillis(item.createdAt);
+
+      if (age > Duration.toMillis(freshFor)) return;
+
+      if (!(yield* claimKey(`held:new:${item.id}`, item.about.session ?? "")))
+        return;
+
+      const origin =
+        item.about.session === undefined
+          ? undefined
+          : yield* rowOf(item.about.session);
+
+      const active = yield* coordinators
+        .get({ coordinator: item.coordinator })
+        .pipe(
+          Effect.map((found) => found.state === "active"),
+          Effect.catchTag("CoordinatorNotFound", () => Effect.succeed(false)),
+        );
+
+      const target =
+        active && origin?.role !== "coordinator" ? item.coordinator : general;
+
+      // General's own session is the one asking, so there's no one to tell
+      if (
+        target === general &&
+        origin?.role === "coordinator" &&
+        origin.owner_coordinator === general
+      )
+        return;
+
+      const repeats = (yield* held.list({
+        states: ["superseded"],
+        area: "all",
+      })).filter((older) => older.supersededBy === item.id).length;
+
+      yield* wakeCoordinator(
+        target,
+        "held",
+        [
+          target === item.coordinator
+            ? `Held ${item.kind} ${item.id}: ${item.title}`
+            : `Held ${item.kind} ${item.id} for ${item.coordinator}, which can't take it: ${item.title}`,
+          item.summary,
+          repeats === 0
+            ? ""
+            : `It repeats ${repeats} earlier open ${repeats === 1 ? "item" : "items"} on the same subject, now superseded.`,
+        ]
+          .filter((line) => line !== "")
+          .join("\n"),
+      );
+    });
+
     const catchUpAnswers = Effect.gen(function* () {
       const cutoff =
         DateTime.toEpochMillis(yield* DateTime.now) -
@@ -1707,7 +1784,10 @@ export const layerSql = Layer.effect(
 
     yield* held.changes().pipe(
       Stream.runForEach((item) =>
-        answered(item).pipe(logged("answering a held item")),
+        answered(item).pipe(
+          Effect.andThen(opened(item)),
+          logged("reacting to a held item"),
+        ),
       ),
       Effect.forkScoped,
     );

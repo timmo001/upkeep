@@ -5,8 +5,10 @@
  * with a reason, after which it goes to General.
  */
 import { Schema } from "effect";
+import { HeldKind } from "../held/Schema.ts";
 import {
   CoordinatorId,
+  HeldId,
   Instant,
   MachineId,
   MessageId,
@@ -116,7 +118,8 @@ export interface Message extends Schema.Schema.Type<typeof Message> {}
 
 /**
  * The brief the server builds at start and after every compaction or fresh
- * session. The log is never in it.
+ * session. The log is never in it; held items are current state, so the
+ * coordinator's own open ones are.
  */
 export const Brief = Schema.Struct({
   coordinator: Coordinator,
@@ -132,6 +135,15 @@ export const Brief = Schema.Struct({
     Schema.Struct({ work: WorkId, coordinator: CoordinatorId, repo: RepoSlug }),
   ),
   unreadMessages: Schema.Array(Message),
+  /** The coordinator's own open held items, newest first, capped. */
+  held: Schema.Array(
+    Schema.Struct({
+      id: HeldId,
+      kind: HeldKind,
+      title: Schema.String,
+      at: Instant,
+    }),
+  ),
   /** The remit's wiki pages: his decisions and fresh verified facts only. */
   wiki: Schema.Array(WikiPath),
   /** The stable prompt, with Coordinator: Upkeep's "Upkeep changes; it doesn't add". */
