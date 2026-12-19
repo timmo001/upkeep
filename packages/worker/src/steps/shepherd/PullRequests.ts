@@ -1,0 +1,870 @@
+/**
+ * Reading one of Shepherd's pull requests from GitHub, and what on it needs
+ * a look: failed checks on its head, reviews, unresolved threads someone
+ * else spoke last in, new comments and conflicts with its base. A light read
+ * says whether anything moved; a full read finds what. Every event has a
+ * key made of the pull request and the thing itself, so the same read twice
+ * gives the same keys and one a fix took up is never found again.
+ */
+import { Api, GitHub, type GitHubError, Graphql } from "@timmo001/effect-gh";
+import { StepFailed } from "@upkeep/api/steps";
+import { Effect, Predicate, Schema } from "effect";
+import { githubFailure } from "../../runtime/GitHub.ts";
+
+const Author = Schema.NullOr(Schema.Struct({ login: Schema.String }));
+
+const Comment = Schema.Struct({
+  id: Schema.String,
+  author: Author,
+  authorAssociation: Schema.String,
+  body: Schema.String,
+  createdAt: Schema.String,
+  url: Schema.String,
+});
+
+export interface Comment extends Schema.Schema.Type<typeof Comment> {}
+
+const Context = Schema.Struct({
+  __typename: Schema.String,
+  name: Schema.optionalKey(Schema.String),
+  status: Schema.optionalKey(Schema.String),
+  conclusion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  detailsUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  completedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  context: Schema.optionalKey(Schema.String),
+  state: Schema.optionalKey(Schema.String),
+  targetUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  createdAt: Schema.optionalKey(Schema.String),
+});
+
+const Review = Schema.Struct({
+  id: Schema.String,
+  author: Author,
+  authorAssociation: Schema.String,
+  state: Schema.String,
+  body: Schema.String,
+  submittedAt: Schema.NullOr(Schema.String),
+  url: Schema.String,
+});
+
+export interface Review extends Schema.Schema.Type<typeof Review> {}
+
+const Thread = Schema.Struct({
+  id: Schema.String,
+  isResolved: Schema.Boolean,
+  isOutdated: Schema.Boolean,
+  path: Schema.String,
+  line: Schema.NullOr(Schema.Int),
+  comments: Schema.Struct({ nodes: Schema.Array(Comment) }),
+});
+
+export interface Thread extends Schema.Schema.Type<typeof Thread> {}
+
+const baseFields =
+  "number title url state merged mergeable mergeStateStatus headRefOid headRefName baseRefName isCrossRepository maintainerCanModify headRepository { nameWithOwner } stack { number size entries(first: 50) { nodes { position pullRequest { number } } } }";
+
+/** A pull request's GitHub stack as a read has it, every entry merged ones too. */
+const GitHubStack = Schema.NullOr(
+  Schema.Struct({
+    number: Schema.Int,
+    size: Schema.Int,
+    entries: Schema.Struct({
+      nodes: Schema.Array(
+        Schema.Struct({
+          position: Schema.Int,
+          pullRequest: Schema.NullOr(Schema.Struct({ number: Schema.Int })),
+        }),
+      ),
+    }),
+  }),
+);
+
+/** Where a pull request sits in its GitHub stack. */
+export interface Place {
+  readonly number: number;
+  readonly size: number;
+  readonly position: number;
+}
+
+const placeOf = (
+  number: number,
+  stack: typeof GitHubStack.Type | undefined,
+): Place | null => {
+  if (stack === undefined || stack === null) return null;
+
+  const entry = stack.entries.nodes.find(
+    (node) => node.pullRequest?.number === number,
+  );
+
+  return entry === undefined
+    ? null
+    : { number: stack.number, size: stack.size, position: entry.position };
+};
+
+const Light = {
+  number: Schema.Int,
+  title: Schema.String,
+  url: Schema.String,
+  state: Schema.Literals(["OPEN", "CLOSED", "MERGED"]),
+  merged: Schema.Boolean,
+  mergeable: Schema.String,
+  mergeStateStatus: Schema.String,
+  headRefOid: Schema.String,
+  headRefName: Schema.String,
+  baseRefName: Schema.String,
+  isCrossRepository: Schema.Boolean,
+  maintainerCanModify: Schema.Boolean,
+  headRepository: Schema.NullOr(
+    Schema.Struct({ nameWithOwner: Schema.String }),
+  ),
+  stack: Schema.optionalKey(GitHubStack),
+};
+
+const DefaultBranch = Schema.NullOr(Schema.Struct({ name: Schema.String }));
+
+const LightData = Schema.Struct({
+  repository: Schema.NullOr(
+    Schema.Struct({
+      defaultBranchRef: DefaultBranch,
+      pullRequest: Schema.NullOr(
+        Schema.Struct({
+          ...Light,
+          commits: Schema.Struct({
+            nodes: Schema.Array(
+              Schema.Struct({
+                commit: Schema.Struct({
+                  statusCheckRollup: Schema.NullOr(
+                    Schema.Struct({ state: Schema.String }),
+                  ),
+                }),
+              }),
+            ),
+          }),
+        }),
+      ),
+    }),
+  ),
+});
+
+const FullData = Schema.Struct({
+  viewer: Schema.Struct({ login: Schema.String }),
+  repository: Schema.NullOr(
+    Schema.Struct({
+      defaultBranchRef: DefaultBranch,
+      pullRequest: Schema.NullOr(
+        Schema.Struct({
+          ...Light,
+          commits: Schema.Struct({
+            nodes: Schema.Array(
+              Schema.Struct({
+                commit: Schema.Struct({
+                  statusCheckRollup: Schema.NullOr(
+                    Schema.Struct({
+                      state: Schema.String,
+                      contexts: Schema.Struct({
+                        nodes: Schema.Array(Context),
+                      }),
+                    }),
+                  ),
+                }),
+              }),
+            ),
+          }),
+          reviews: Schema.Struct({ nodes: Schema.Array(Review) }),
+          reviewThreads: Schema.Struct({ nodes: Schema.Array(Thread) }),
+          comments: Schema.Struct({ nodes: Schema.Array(Comment) }),
+        }),
+      ),
+    }),
+  ),
+});
+
+export const lightDocument = `
+query ($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      ${baseFields}
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    }
+  }
+}
+`;
+
+export const fullDocument = `
+query ($owner: String!, $name: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      ${baseFields}
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              state
+              contexts(first: 100) {
+                nodes {
+                  __typename
+                  ... on CheckRun { name status conclusion detailsUrl completedAt }
+                  ... on StatusContext { context state targetUrl createdAt }
+                }
+              }
+            }
+          }
+        }
+      }
+      reviews(last: 50) {
+        nodes { id author { login } authorAssociation state body submittedAt url }
+      }
+      reviewThreads(first: 100) {
+        nodes {
+          id isResolved isOutdated path line
+          comments(first: 50) {
+            nodes { id author { login } authorAssociation body createdAt url }
+          }
+        }
+      }
+      comments(last: 50) {
+        nodes { id author { login } authorAssociation body createdAt url }
+      }
+    }
+  }
+}
+`;
+
+/** A pull request that wasn't there to read, such as one deleted or out of reach. */
+export class PullRequestMissing extends Schema.TaggedError<PullRequestMissing>()(
+  "PullRequestMissing",
+  { repo: Schema.String, number: Schema.Int },
+) {
+  override get message() {
+    return `${this.repo}#${this.number} couldn't be read`;
+  }
+}
+
+/** A read's failure as the step's. */
+export const readFailure = (error: GitHubError | PullRequestMissing) =>
+  Predicate.isTagged(error, "PullRequestMissing")
+    ? new StepFailed({
+        step: "shepherd",
+        message: error.message,
+        transient: false,
+      })
+    : githubFailure("shepherd", error);
+
+/** Where a pull request stands, from a light read. */
+export interface Glance {
+  readonly number: number;
+  readonly title: string;
+  readonly url: string;
+  readonly state: "OPEN" | "CLOSED" | "MERGED";
+  readonly mergeable: string;
+  /** Such as CLEAN, BEHIND, DIRTY or BLOCKED. */
+  readonly mergeState: string;
+  readonly head: string;
+  readonly branch: string;
+  /** The branch it merges into. */
+  readonly base: string;
+  /** The repository's default branch; a pull request into another is stacked. */
+  readonly defaultBranch: string | null;
+  /** Whether its branch is on a fork. */
+  readonly fork: boolean;
+  /** The repository its branch is on, as `owner/name`, or null when that's gone. */
+  readonly headRepo: string | null;
+  /** Whether the base repository's maintainers may push to a fork's branch. */
+  readonly maintainersCanPush: boolean;
+  /** The checks on its head, such as SUCCESS, PENDING or FAILURE; NONE without any. */
+  readonly checks: string;
+  /** Its place in its GitHub stack, or null outside one. */
+  readonly stack: Place | null;
+}
+
+/** A check on the head commit, as a read finds it. */
+export interface Check {
+  readonly name: string;
+  /** SUCCESS, FAILURE, PENDING and the rest, from a check run's conclusion or a status's state. */
+  readonly state: string;
+  readonly url: string | null;
+  readonly at: string | null;
+}
+
+/** Everything a full read finds on a pull request. */
+export interface Full extends Glance {
+  readonly viewer: string;
+  readonly checksRun: ReadonlyArray<Check>;
+  readonly reviews: ReadonlyArray<Review>;
+  readonly threads: ReadonlyArray<Thread>;
+  readonly comments: ReadonlyArray<Comment>;
+}
+
+const variables = (repo: string, number: number) => {
+  const [owner = "", name = ""] = repo.split("/");
+
+  return { owner, name, number };
+};
+
+/** What a pass compares to tell whether anything moved since the last full read. */
+export const markOf = (glance: Glance) => `${glance.head}:${glance.checks}`;
+
+/** Where a pull request stands, in one small query. */
+export const glance = Effect.fnUntraced(function* (
+  repo: string,
+  number: number,
+) {
+  const data = yield* Graphql.query(
+    lightDocument,
+    variables(repo, number),
+    LightData,
+  );
+
+  const pull = data.repository?.pullRequest;
+
+  if (pull === null || pull === undefined)
+    return yield* new PullRequestMissing({ repo, number });
+
+  return {
+    number: pull.number,
+    title: pull.title,
+    url: pull.url,
+    state: pull.state,
+    mergeable: pull.mergeable,
+    mergeState: pull.mergeStateStatus,
+    head: pull.headRefOid,
+    branch: pull.headRefName,
+    base: pull.baseRefName,
+    defaultBranch: data.repository?.defaultBranchRef?.name ?? null,
+    fork: pull.isCrossRepository,
+    headRepo: pull.headRepository?.nameWithOwner ?? null,
+    maintainersCanPush: pull.maintainerCanModify,
+    checks: pull.commits.nodes[0]?.commit.statusCheckRollup?.state ?? "NONE",
+    stack: placeOf(pull.number, pull.stack),
+  } satisfies Glance;
+});
+
+/**
+ * Each check once, by name: a workflow run again on the same commit, or one
+ * a newer run superseded, leaves its old checks in the list, so the latest
+ * of each counts, and one still running beats any that finished.
+ */
+export const latestChecks = (checks: ReadonlyArray<Check>) => {
+  const latest = new Map<string, Check>();
+
+  const rank = (check: Check) =>
+    check.state === "PENDING" ? Infinity : Date.parse(check.at ?? "") || 0;
+
+  for (const check of checks) {
+    const kept = latest.get(check.name);
+
+    if (kept === undefined || rank(check) >= rank(kept))
+      latest.set(check.name, check);
+  }
+
+  return [...latest.values()];
+};
+
+/** Everything on a pull request: its checks, reviews, threads and comments. */
+export const read = Effect.fnUntraced(function* (repo: string, number: number) {
+  const data = yield* Graphql.query(
+    fullDocument,
+    variables(repo, number),
+    FullData,
+  );
+
+  const pull = data.repository?.pullRequest;
+
+  if (pull === null || pull === undefined)
+    return yield* new PullRequestMissing({ repo, number });
+
+  const rollup = pull.commits.nodes[0]?.commit.statusCheckRollup ?? null;
+
+  return {
+    viewer: data.viewer.login,
+    number: pull.number,
+    title: pull.title,
+    url: pull.url,
+    state: pull.state,
+    mergeable: pull.mergeable,
+    mergeState: pull.mergeStateStatus,
+    head: pull.headRefOid,
+    branch: pull.headRefName,
+    base: pull.baseRefName,
+    defaultBranch: data.repository?.defaultBranchRef?.name ?? null,
+    fork: pull.isCrossRepository,
+    headRepo: pull.headRepository?.nameWithOwner ?? null,
+    maintainersCanPush: pull.maintainerCanModify,
+    checks: rollup?.state ?? "NONE",
+    stack: placeOf(pull.number, pull.stack),
+    checksRun: latestChecks(
+      (rollup?.contexts.nodes ?? []).map((context): Check =>
+        context.__typename === "CheckRun"
+          ? {
+              name: context.name ?? "check",
+              state:
+                context.status === "COMPLETED"
+                  ? (context.conclusion ?? "NEUTRAL")
+                  : "PENDING",
+              url: context.detailsUrl ?? null,
+              at: context.completedAt ?? null,
+            }
+          : {
+              name: context.context ?? "status",
+              state: context.state ?? "PENDING",
+              url: context.targetUrl ?? null,
+              at: context.createdAt ?? null,
+            },
+      ),
+    ),
+    reviews: pull.reviews.nodes,
+    threads: pull.reviewThreads.nodes,
+    comments: pull.comments.nodes,
+  } satisfies Full;
+});
+
+/** One pull request in a stack, as the agent is told of it. */
+export interface Layer {
+  readonly number: number;
+  readonly title: string;
+  readonly branch: string;
+}
+
+/**
+ * The stack a pull request is in, bottom first, with the branch the bottom
+ * one merges into. One on its own is a stack of one.
+ */
+export interface Stack {
+  readonly trunk: string;
+  readonly layers: ReadonlyArray<Layer>;
+}
+
+const LayerNodes = Schema.Struct({
+  repository: Schema.NullOr(
+    Schema.Struct({
+      pullRequests: Schema.Struct({
+        nodes: Schema.Array(
+          Schema.Struct({
+            number: Schema.Int,
+            title: Schema.String,
+            headRefName: Schema.String,
+            baseRefName: Schema.String,
+            isCrossRepository: Schema.Boolean,
+          }),
+        ),
+      }),
+    }),
+  ),
+});
+
+const layerFields =
+  "nodes { number title headRefName baseRefName isCrossRepository }";
+
+const belowDocument = `
+query ($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(headRefName: $branch, states: OPEN, first: 5) { ${layerFields} }
+  }
+}
+`;
+
+const aboveDocument = `
+query ($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(baseRefName: $branch, states: OPEN, first: 5) { ${layerFields} }
+  }
+}
+`;
+
+/** How far a stack is followed each way. */
+const stackReach = 10;
+
+/** A pull request as a stack of one. */
+export const alone = (pull: Glance): Stack => ({
+  trunk: pull.base,
+  layers: [{ number: pull.number, title: pull.title, branch: pull.branch }],
+});
+
+/**
+ * The stack a pull request is in, followed through the open pull requests of
+ * the same repository: down through each one whose branch it merges into
+ * until the default branch, and up through each one that merges into its
+ * branch. A branch with more than one on it ends the walk that way, as the
+ * stack isn't a line there. A fork's pull request is a stack of one.
+ */
+export const stackOf = Effect.fnUntraced(function* (
+  repo: string,
+  pull: Glance,
+) {
+  if (pull.fork) return alone(pull);
+
+  const [owner = "", name = ""] = repo.split("/");
+
+  const next = (document: string, branch: string) =>
+    Graphql.query(document, { owner, name, branch }, LayerNodes).pipe(
+      Effect.map((data) => {
+        const found = (data.repository?.pullRequests.nodes ?? []).filter(
+          (node) => !node.isCrossRepository,
+        );
+
+        return found.length === 1 ? found[0] : undefined;
+      }),
+    );
+
+  const below: Array<Layer> = [];
+  let trunk = pull.base;
+
+  while (trunk !== pull.defaultBranch && below.length < stackReach) {
+    const found = yield* next(belowDocument, trunk);
+
+    if (found === undefined) break;
+
+    below.unshift({
+      number: found.number,
+      title: found.title,
+      branch: found.headRefName,
+    });
+    trunk = found.baseRefName;
+  }
+
+  const above: Array<Layer> = [];
+  let top = pull.branch;
+
+  while (above.length < stackReach) {
+    const found = yield* next(aboveDocument, top);
+
+    if (found === undefined) break;
+
+    above.push({
+      number: found.number,
+      title: found.title,
+      branch: found.headRefName,
+    });
+    top = found.headRefName;
+  }
+
+  return {
+    trunk,
+    layers: [...below, ...alone(pull).layers, ...above],
+  } satisfies Stack;
+});
+
+/** A check's state that means it failed. */
+export const failedStates: ReadonlySet<string> = new Set([
+  "FAILURE",
+  "ERROR",
+  "TIMED_OUT",
+  "STARTUP_FAILURE",
+  "ACTION_REQUIRED",
+]);
+
+/** The logins Copilot reviews and comments as. */
+const copilot: ReadonlySet<string> = new Set([
+  "copilot",
+  "copilot-pull-request-reviewer",
+  "copilot-pull-request-reviewer[bot]",
+  "github-copilot[bot]",
+]);
+
+/** Whether someone counts on a repository, as {@link makeTrust} decides. */
+export type Trust = (
+  repo: string,
+  viewer: string,
+  login: string | null,
+  association: string,
+) => Effect.Effect<boolean>;
+
+/**
+ * Who Shepherd acts for: him, people with write access to the repository,
+ * Copilot and the bots he added. Write access is asked of GitHub once per
+ * person and repository; when GitHub won't say, only the owner and the
+ * repository's collaborators count, since the stricter call wins.
+ */
+export const makeTrust = Effect.fnUntraced(function* (
+  bots: ReadonlyArray<string>,
+) {
+  const github = yield* GitHub;
+  const added = new Set(bots.map((login) => login.toLowerCase()));
+  const answers = new Map<string, boolean>();
+
+  const canWrite = Effect.fnUntraced(function* (
+    repo: string,
+    login: string,
+    association: string,
+  ) {
+    const key = `${repo.toLowerCase()} ${login.toLowerCase()}`;
+    const known = answers.get(key);
+
+    if (known !== undefined) return known;
+
+    const answer = yield* Api.json(
+      {
+        endpoint: `repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`,
+        method: "GET",
+      },
+      Schema.Struct({ permission: Schema.String }),
+    ).pipe(
+      Effect.map(({ permission }) =>
+        ["admin", "maintain", "write"].includes(permission),
+      ),
+      Effect.orElseSucceed(
+        () => association === "OWNER" || association === "COLLABORATOR",
+      ),
+      Effect.provideService(GitHub, github),
+    );
+
+    answers.set(key, answer);
+
+    return answer;
+  });
+
+  const trust: Trust = Effect.fnUntraced(function* (
+    repo: string,
+    viewer: string,
+    login: string | null,
+    association: string,
+  ) {
+    if (login === null) return false;
+
+    const lower = login.toLowerCase();
+
+    if (
+      lower === viewer.toLowerCase() ||
+      copilot.has(lower) ||
+      added.has(lower)
+    )
+      return true;
+
+    return yield* canWrite(repo, login, association);
+  });
+
+  return trust;
+});
+
+/** The kinds of thing Shepherd notices on a pull request. */
+export type EventKind =
+  "check" | "review" | "thread" | "comment" | "conflict" | "feedback";
+
+/** Something that came in on a pull request, before it's recorded. */
+export interface Noticed {
+  /** Stable across reads: `<repo>#<number>:<kind>:<id>`. */
+  readonly key: string;
+  readonly kind: EventKind;
+  readonly title: string;
+  readonly url: string | null;
+  readonly author: string | null;
+  readonly trusted: boolean;
+  readonly at: number;
+}
+
+const isKind = (text: string): text is EventKind =>
+  text === "check" ||
+  text === "review" ||
+  text === "thread" ||
+  text === "comment" ||
+  text === "conflict" ||
+  text === "feedback";
+
+export const keyOf = (
+  repo: string,
+  number: number,
+  kind: EventKind,
+  id: string,
+) => `${repo}#${number}:${kind}:${id}`;
+
+/** What an event key says it is about: its kind and the rest of its id, or none for a key that isn't a noticed event's. */
+export const partsOf = (key: string) => {
+  const rest = key.slice(key.indexOf(":") + 1);
+  const kind = rest.split(":")[0] ?? "";
+
+  return key.includes(":") && isKind(kind)
+    ? { kind, id: rest.slice(kind.length + 1) }
+    : undefined;
+};
+
+/** A comment or body as one short line for an event's title. */
+const line = (text: string) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+
+  return flat.length > 140 ? `${flat.slice(0, 139)}…` : flat;
+};
+
+const timeOf = (at: string | null, fallback: number) => {
+  const parsed = at === null ? Number.NaN : Date.parse(at);
+
+  return Number.isNaN(parsed) ? fallback : parsed;
+};
+
+/**
+ * Copilot's review summary when it found nothing, such as "Needs a closer
+ * look" with "No open issues": it posts one after every push, and what it
+ * did find comes as review threads of their own, so the summary alone has
+ * nothing to fix.
+ */
+export const emptyCopilotReview = (review: {
+  readonly author: { readonly login: string } | null;
+  readonly state: string;
+  readonly body: string;
+}) =>
+  review.author !== null &&
+  copilot.has(review.author.login.toLowerCase()) &&
+  review.state !== "CHANGES_REQUESTED" &&
+  /\bno open issues\b/i.test(review.body);
+
+/** What a conflict with the base, or a stacked base moving, looks like as events, from any read. */
+export const baseEvents = (
+  repo: string,
+  glance: Glance,
+  now: number,
+): ReadonlyArray<Noticed> => {
+  const stacked =
+    glance.defaultBranch !== null && glance.base !== glance.defaultBranch;
+
+  if (glance.mergeable === "CONFLICTING")
+    return [
+      {
+        key: keyOf(repo, glance.number, "conflict", glance.head),
+        kind: "conflict",
+        title: "Conflicts with its base branch",
+        url: glance.url,
+        author: null,
+        trusted: true,
+        at: now,
+      },
+    ];
+
+  return stacked && glance.mergeState === "BEHIND"
+    ? [
+        {
+          key: keyOf(repo, glance.number, "conflict", `behind:${glance.head}`),
+          kind: "conflict",
+          title: "The branch it stacks on moved",
+          url: glance.url,
+          author: null,
+          trusted: true,
+          at: now,
+        },
+      ]
+    : [];
+};
+
+/**
+ * What on a full read needs a look: each failed check on the head, each
+ * review asking for changes or saying something, each unresolved thread
+ * someone else spoke last in, each comment since Shepherd took the pull
+ * request, and a conflict. Each has a key, so one seen before is skipped.
+ */
+export const eventsOf = Effect.fnUntraced(function* (
+  repo: string,
+  full: Full,
+  since: number,
+  trust: Trust,
+  now: number,
+) {
+  const trusted = (login: string | null, association: string) =>
+    trust(repo, full.viewer, login, association);
+
+  const key = (kind: EventKind, id: string) =>
+    keyOf(repo, full.number, kind, id);
+
+  const checks = full.checksRun
+    .filter((check) => failedStates.has(check.state))
+    .map((check): Noticed => ({
+      key: key("check", `${full.head}:${check.name}`),
+      kind: "check",
+      title: `${check.name} failed`,
+      url: check.url,
+      author: null,
+      trusted: true,
+      at: timeOf(check.at, now),
+    }));
+
+  const reviews = yield* Effect.forEach(
+    full.reviews.filter(
+      (review) =>
+        review.author?.login !== full.viewer &&
+        timeOf(review.submittedAt, 0) >= since &&
+        !emptyCopilotReview(review) &&
+        (review.state === "CHANGES_REQUESTED" ||
+          (review.state === "COMMENTED" && review.body.trim() !== "")),
+    ),
+    Effect.fnUntraced(function* (review) {
+      const author = review.author?.login ?? null;
+
+      return {
+        key: key("review", review.id),
+        kind: "review",
+        title: `${author ?? "Someone"} ${review.state === "CHANGES_REQUESTED" ? "asked for changes" : "reviewed"}: ${line(review.body) || "(no summary)"}`,
+        url: review.url,
+        author,
+        trusted: yield* trusted(author, review.authorAssociation),
+        at: timeOf(review.submittedAt, now),
+      } satisfies Noticed;
+    }),
+  );
+
+  const threads = yield* Effect.forEach(
+    full.threads.flatMap((thread) => {
+      const last = thread.comments.nodes.at(-1);
+
+      return thread.isResolved ||
+        last === undefined ||
+        last.author?.login === full.viewer
+        ? []
+        : [{ thread, last }];
+    }),
+    Effect.fnUntraced(function* ({ thread, last }) {
+      const author = last.author?.login ?? null;
+
+      return {
+        key: key("thread", `${thread.id}:${last.id}`),
+        kind: "thread",
+        title: `${thread.path}${thread.line === null ? "" : `:${thread.line}`}: ${line(last.body)}`,
+        url: last.url,
+        author,
+        trusted: yield* trusted(author, last.authorAssociation),
+        at: timeOf(last.createdAt, now),
+      } satisfies Noticed;
+    }),
+  );
+
+  const comments = yield* Effect.forEach(
+    full.comments.filter((comment) => timeOf(comment.createdAt, 0) >= since),
+    Effect.fnUntraced(function* (comment) {
+      const author = comment.author?.login ?? null;
+
+      return {
+        key: key("comment", comment.id),
+        kind: "comment",
+        title: `${author ?? "Someone"}: ${line(comment.body)}`,
+        url: comment.url,
+        author,
+        trusted: yield* trusted(author, comment.authorAssociation),
+        at: timeOf(comment.createdAt, now),
+      } satisfies Noticed;
+    }),
+  );
+
+  return [
+    ...checks,
+    ...reviews,
+    ...threads,
+    ...comments,
+    ...baseEvents(repo, full, now),
+  ];
+});
+
+/** The events a read found that a fix hasn't taken up. */
+export const untaken = (
+  noticed: ReadonlyArray<Noticed>,
+  takenUp: ReadonlyArray<string>,
+): ReadonlyArray<Noticed> => {
+  const taken = new Set(takenUp);
+
+  return noticed.filter((event) => !taken.has(event.key));
+};
+
+/** What a fix is given to work on: the untaken events someone trusted raised, never the rest. */
+export const forFix = (
+  noticed: ReadonlyArray<Noticed>,
+  takenUp: ReadonlyArray<string>,
+): ReadonlyArray<Noticed> =>
+  untaken(noticed, takenUp).filter((event) => event.trusted);
