@@ -246,7 +246,7 @@ const holdAll = Effect.fn("skills.hold")(function* (
     title,
     summary,
     choices: [],
-    about: { run: context.run },
+    about: { run: context.run, subject: `skills:${title}` },
   });
 
   return {

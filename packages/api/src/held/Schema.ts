@@ -76,6 +76,12 @@ export const About = Schema.Struct({
   repo: Schema.optionalKey(RepoSlug),
   number: Schema.optionalKey(Schema.Int),
   wiki: Schema.optionalKey(WikiPath),
+  /**
+   * A stable name for what a step's item is about, such as `skills:Skill
+   * changes to land` or `ci:timmo001/upkeep`: a newer open item of the same
+   * kind about the same subject supersedes the older one.
+   */
+  subject: Schema.optionalKey(Schema.NonEmptyString),
 });
 
 export interface About extends Schema.Schema.Type<typeof About> {}

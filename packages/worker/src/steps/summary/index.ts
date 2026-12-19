@@ -22,6 +22,7 @@ import { DateTime, Effect, Option, Schema } from "effect";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { StepState } from "../../runtime/StepState.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
+import { lastWeek, repeatFinding } from "../repeats.ts";
 import { type Answered, gather, outputsOf, type Row } from "./important.ts";
 
 const Last = Schema.Struct({ day: Schema.String });
@@ -102,18 +103,25 @@ export const check = Effect.fn("daily-summary.check")(function* (
       ? { previous: `daily-summary:${last.day}` }
       : {};
 
-  return items.map((item): Finding => {
-    const found: Finding = {
-      key: item.key,
-      kind: item.kind,
-      summary: item.summary,
-      data: { section: item.section, day: today, ...item.data, ...previous },
-    };
+  const repeats = (yield* lastWeek).map((each) =>
+    repeatFinding(each, { day: today, ...previous }),
+  );
 
-    return item.repo !== undefined && isRepo(item.repo)
-      ? Object.assign(found, { repo: item.repo })
-      : found;
-  });
+  return [
+    ...items.map((item): Finding => {
+      const found: Finding = {
+        key: item.key,
+        kind: item.kind,
+        summary: item.summary,
+        data: { section: item.section, day: today, ...item.data, ...previous },
+      };
+
+      return item.repo !== undefined && isRepo(item.repo)
+        ? Object.assign(found, { repo: item.repo })
+        : found;
+    }),
+    ...repeats,
+  ];
 });
 
 export const act = Effect.fn("daily-summary.act")(function* (
@@ -142,7 +150,7 @@ export const act = Effect.fn("daily-summary.act")(function* (
 
   return {
     outcome: "done",
-    summary: `${findings.length} things for ${day}: ${count("behaviour")} behaviour, ${count("fix")} fixes, ${count("patch")} updates, ${count("decision")} decisions`,
+    summary: `${findings.length} things for ${day}: ${count("behaviour")} behaviour, ${count("fix")} fixes, ${count("patch")} updates, ${count("decision")} decisions, ${count("repeat")} repeats`,
     findings,
     outputs: [],
     agent: false,

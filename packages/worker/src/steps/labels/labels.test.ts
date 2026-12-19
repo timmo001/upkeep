@@ -227,7 +227,11 @@ test("hold changes nothing on GitHub and holds one item for the run, once", asyn
     expect(items).toHaveLength(1);
     expect(items[0]?.title).toBe("Label changes for acme/widgets");
     expect(items[0]?.summary).toContain("Rename bugfix to Bug");
-    expect(items[0]?.about).toEqual({ run: context(true).run, repo });
+    expect(items[0]?.about).toEqual({
+      run: context(true).run,
+      repo,
+      subject: `labels:${repo}`,
+    });
   } finally {
     await world.runtime.dispose();
   }

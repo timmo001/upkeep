@@ -327,7 +327,7 @@ export const act = Effect.fn("notifications.act")(function* (
       title,
       summary,
       choices: [],
-      about: { run: context.run },
+      about: { run: context.run, subject: "notifications" },
     });
 
     return {

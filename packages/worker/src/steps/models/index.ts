@@ -324,6 +324,7 @@ export const act = Effect.fn("model-check.act")(function* (
         ],
         about: {
           run: context.run,
+          subject: `model-check:${place}`,
           ...(each.repo !== undefined && { repo: each.repo }),
         },
       });

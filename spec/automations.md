@@ -763,6 +763,7 @@ Structure the report in this order:
 3. **What you asked for** (`section: "asked"`): one short section per piece of work that moved today (what was asked, what landed, current state, review verdict, screenshots where helpful). Behaviour changes first, fixes folded.
 4. **Home Assistant catch-up**: if a `kind: "catch-up"` finding is present, include it as one folded `<details>` card linking to its report.
 5. **Waiting on you**: counts and links to open held items and decisions. Do not re-ask questions here.
+6. **Repeats** (`section: "repeats"`, `kind: "repeat"`): one line per automation and repository that failed more than once in the last 7 days, with the count, the latest failure and what the coordinator is doing about it. Leave the section out when there are none.
 
 Include pictures from the findings where they help; never include videos unless explicitly requested. Link back to yesterday's summary if provided in the findings.
 ```
@@ -804,6 +805,7 @@ Produce a concise Decision check report covering:
 2. **Lost decisions**: any decision answered in Held that never reached the wiki.
 3. **Unapproved changes**: any decision entry modified without approval.
 4. **Regressions**: check each relevant decision against current code and wiki state. Mark each as `holds`, `regressed` (citing the exact code or commit that diverges), or `cannot verify` (stating what could not be checked).
+5. **Repeats** (`kind: "repeat"`): one line per automation and repository that failed more than once in the last 7 days, with the count and the latest failure. Leave the section out when there are none.
 
 Never invent or apply a new decision. If a regression or conflict needs resolution, raise a clear `question` with a recommendation.
 ```

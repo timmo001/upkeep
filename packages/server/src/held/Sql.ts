@@ -284,6 +284,18 @@ export const layerSql = Layer.effect(
                   else superseded.push(toHeld(row));
                 }
 
+                // A repeat: the same step, kind and subject replaces what it
+                // found last time and is still open, so Decisions doesn't pile up
+                if (input.about.subject !== undefined) {
+                  const repeats = yield* sql<Row>`UPDATE held
+                    SET state = 'superseded', superseded_by = ${id}
+                    WHERE state = 'open' AND id != ${id} AND kind = ${input.kind}
+                    AND json_extract(about, '$.subject') = ${input.about.subject}
+                    RETURNING *`;
+
+                  superseded.push(...repeats.map(toHeld));
+                }
+
                 const created = yield* find(id);
 
                 if (created === undefined)

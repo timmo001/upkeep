@@ -241,7 +241,7 @@ export const act = Effect.fn("wiki-check.act")(function* (
       title,
       summary: body,
       choices: [],
-      about: { run: context.run },
+      about: { run: context.run, subject: "wiki-check" },
     });
 
     return {

@@ -875,7 +875,7 @@ const heldOf = Effect.fnUntraced(function* (
     title,
     summary,
     choices: [],
-    about: { run: context.run },
+    about: { run: context.run, subject: `releases:${title}` },
   });
 
   return {

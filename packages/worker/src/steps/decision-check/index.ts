@@ -22,6 +22,7 @@ import { Service as Wiki } from "@upkeep/api/wiki/Service";
 import { Clock, DateTime, Effect, Predicate } from "effect";
 import { RunLog } from "../../runtime/RunLog.ts";
 import { CurrentRun } from "../../runtime/Steps.ts";
+import { lastWeek, repeatFinding } from "../repeats.ts";
 import { daysOf, gather, rangeOf, within } from "./range.ts";
 
 export const check = Effect.fn("decision-check.check")(function* (
@@ -103,18 +104,23 @@ export const check = Effect.fn("decision-check.check")(function* (
   if (gathered.length === 0)
     yield* runLog.info(`No decisions in the last ${input.range}`);
 
-  return gathered.map((each): Finding => ({
-    key: `decision-check:${each.id}`,
-    kind: each.source,
-    summary: each.text,
-    data: {
-      source: each.source,
-      text: each.text,
-      at: DateTime.formatIso(DateTime.makeUnsafe(each.at)),
-      ...(each.path !== undefined && { path: each.path }),
-      ...(each.held !== undefined && { held: each.held }),
-    },
-  }));
+  const repeats = yield* lastWeek;
+
+  return [
+    ...gathered.map((each): Finding => ({
+      key: `decision-check:${each.id}`,
+      kind: each.source,
+      summary: each.text,
+      data: {
+        source: each.source,
+        text: each.text,
+        at: DateTime.formatIso(DateTime.makeUnsafe(each.at)),
+        ...(each.path !== undefined && { path: each.path }),
+        ...(each.held !== undefined && { held: each.held }),
+      },
+    })),
+    ...repeats.map((each) => repeatFinding(each, {})),
+  ];
 });
 
 export const act = (
@@ -124,7 +130,7 @@ export const act = (
 ) =>
   Effect.succeed({
     outcome: "done",
-    summary: `Gathered ${findings.length} decisions from the last ${input.range}`,
+    summary: `Gathered ${findings.filter((each) => each.kind !== "repeat").length} decisions and ${findings.filter((each) => each.kind === "repeat").length} repeats from the last ${input.range}`,
     findings,
     outputs: [],
     agent: false,

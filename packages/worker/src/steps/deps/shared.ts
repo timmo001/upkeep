@@ -459,7 +459,7 @@ export const holdPush = Effect.fnUntraced(function* (input: {
     title: would.title,
     summary: would.summary,
     choices: [],
-    about: { run: context.run, repo },
+    about: { run: context.run, repo, subject: `${input.step}:${repo}` },
   });
 
   return Output.cases.Held.make({

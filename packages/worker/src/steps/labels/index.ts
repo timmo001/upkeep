@@ -184,7 +184,7 @@ export const act = Effect.fn("labels.act")(function* (
       title,
       summary,
       choices: [],
-      about: { run: context.run, repo },
+      about: { run: context.run, repo, subject: `labels:${repo}` },
     });
 
     return {

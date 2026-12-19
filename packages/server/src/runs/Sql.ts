@@ -559,6 +559,7 @@ export const layerSql = Layer.effect(
           agent: closing.agent,
           steps: closing.steps,
           outputs: closing.outputs,
+          ...(run.bindings.repo !== undefined && { repo: run.bindings.repo }),
         },
       });
 

@@ -86,10 +86,14 @@ changes, sessions nothing owned, questions from coordinators and landings.
 Each item shows its summary and a recommendation. Press a choice to answer, or
 write your own. The first answer stands, wherever it came from: the dashboard,
 the Inbox, the CLI or a session. A second one shows the answer that already
-stood. A newer item can supersede an older one.
+stood. A newer item can supersede an older one, and a step that holds the same
+kind of item each run supersedes the last one it held about the same subject,
+so repeats don't pile up.
 
 A permission request offers its three allows, **Allow for** with its scopes
-(these repositories, all repositories, or globally), and **Deny**, set apart.
+(these repositories, all repositories, or globally), and **Deny**, set apart. A
+request that blocks a running session is urgent, so it pushes to your phone and
+desktops.
 
 **Send to Inbox** shows the message the server made for an item, without an
 agent, and sends it only when you press **Send**. Replies to it route back and

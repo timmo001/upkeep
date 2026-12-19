@@ -358,6 +358,75 @@ test("supersede chain: open ones are replaced, unknown and closed ones skipped w
   expect(entries.filter((entry) => entry.level === "warn")).toHaveLength(2);
 });
 
+test("a new item with the same kind and subject supersedes the older open one, and nothing else", async () => {
+  const { first, second, third, other, otherKind, answered, after } = await run(
+    () =>
+      Effect.gen(function* () {
+        const service = yield* Service;
+
+        const output = (title: string, subject: string): NewHeld => ({
+          kind: "output",
+          coordinator: coordinator("general"),
+          title,
+          summary: "",
+          choices: [],
+          about: { subject },
+        });
+
+        const first = yield* service.hold(output("Skills 1", "skills:land"));
+        const other = yield* service.hold(output("CI", "ci:timmo001/upkeep"));
+
+        const otherKind = yield* service.hold(
+          decision("Same subject, another kind", {
+            about: { subject: "skills:land" },
+          }),
+        );
+
+        const answered = yield* service.hold(output("Answered", "skills:done"));
+
+        yield* service
+          .answer({ held: answered.id, text: "ok", from: "cli" })
+          .pipe(Effect.orDie);
+
+        const second = yield* service.hold(output("Skills 2", "skills:land"));
+        const third = yield* service.hold(output("Skills 3", "skills:land"));
+        const again = yield* service.hold(output("Skills 4", "skills:done"));
+
+        const after = yield* Effect.forEach(
+          [first, second, third, other, otherKind, answered, again],
+          (item) => service.get({ held: item.id }),
+        );
+
+        return { first, second, third, other, otherKind, answered, after };
+      }),
+  );
+
+  const [
+    afterFirst,
+    afterSecond,
+    afterThird,
+    afterOther,
+    afterKind,
+    afterAnswered,
+  ] = after;
+
+  expect(afterFirst).toMatchObject({
+    state: "superseded",
+    supersededBy: second.id,
+  });
+  expect(afterSecond).toMatchObject({
+    state: "superseded",
+    supersededBy: third.id,
+  });
+  expect(afterThird).toMatchObject({ state: "open" });
+  expect(afterOther).toMatchObject({ state: "open" });
+  expect(afterKind).toMatchObject({ state: "open" });
+  expect(afterAnswered).toMatchObject({ state: "answered" });
+  expect([first.id, other.id, otherKind.id, answered.id]).not.toContain(
+    third.id,
+  );
+});
+
 test("list: open by default, in held order, with closed ones after when asked for", async () => {
   const listed = await run(() =>
     Effect.gen(function* () {

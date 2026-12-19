@@ -392,7 +392,7 @@ export const act = Effect.fn("ci.act")(function* (
       title,
       summary,
       choices: [],
-      about: { run: context.run, repo },
+      about: { run: context.run, repo, subject: `ci:${repo}` },
     });
 
     return {

@@ -527,7 +527,7 @@ const actPins = Effect.fn("drift.actPins")(function* (
         title: pushed.title,
         summary: pushed.summary,
         choices: [],
-        about: { run: context.run, repo },
+        about: { run: context.run, repo, subject: `drift:${repo}` },
       });
 
       return {
