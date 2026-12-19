@@ -1,12 +1,28 @@
 /**
  * Test stand-ins for the Notifier: a push sender that records what it was
  * asked to send, and answers `PushGone` for an endpoint containing `gone`
- * (the 404 or 410 of a dead subscription), and a work-time calendar with a
- * fixed status, so a test picks the hour's verdict. Everything else the
- * tests use is real.
+ * (the 404 or 410 of a dead subscription); a work-time calendar with a fixed
+ * status, so a test picks the hour's verdict; and `desktops`, a Machines and
+ * Channel pair whose machines are in-memory RPC clients that record each
+ * `worker.notify` they get (or die on it, for a machine named `broken`), so
+ * a test needs no sockets. Everything else the tests use is real.
  */
-import { Effect, Layer } from "effect";
-import type { DateTime } from "effect";
+import { WorkerRpcs } from "@upkeep/api/channel";
+import { MachineId } from "@upkeep/api/ids";
+import type { Machine } from "@upkeep/api/machines/Schema";
+import * as Machines from "@upkeep/api/machines/Service";
+import {
+  Context,
+  DateTime,
+  Effect,
+  Layer,
+  Option,
+  Ref,
+  Scope,
+  Stream,
+} from "effect";
+import { RpcTest } from "effect/rpc";
+import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { WorkTimeCalendar } from "../runs/WorkTimeCalendar.ts";
 import { type Destination, PushGone, PushSender } from "./Push.ts";
 
@@ -41,6 +57,112 @@ export const fixedCalendar = (status: {
     WorkTimeCalendar,
     WorkTimeCalendar.of({
       current: Effect.die("Not used by this test"),
-      status: Effect.succeed(status),
+      status: Effect.yieldNow.pipe(Effect.as(status)),
+    }),
+  );
+
+const unused = () => Effect.die("Not used by the Notifier");
+
+const handlers = (machine: string, received: Ref.Ref<ReadonlyArray<string>>) =>
+  WorkerRpcs.toLayer({
+    "worker.describe": unused,
+    "worker.nudge": unused,
+    "worker.cancelRun": unused,
+    "worker.followRun": () => Stream.die("not used by the Notifier"),
+    "worker.startSession": unused,
+    "worker.message": unused,
+    "worker.transcript": unused,
+    "worker.followSession": () => Stream.die("not used by the Notifier"),
+    "worker.compact": unused,
+    "worker.stopSession": unused,
+    "worker.notify": (notification) =>
+      Ref.update(received, (all) => [
+        ...all,
+        `${machine}:${notification.title}`,
+      ]).pipe(
+        Effect.andThen(
+          machine === "broken"
+            ? Effect.die("The desktop fell over")
+            : Effect.void,
+        ),
+      ),
+    "worker.inboxSend": unused,
+    "worker.inboxWithdraw": unused,
+    "worker.selfUpdate": unused,
+  } satisfies Parameters<typeof WorkerRpcs.toLayer>[0]);
+
+/** A connected machine's name and the tools it advertises. */
+export interface Desktop {
+  readonly machine: string;
+  readonly tools: ReadonlyArray<string>;
+}
+
+/**
+ * Machines and a Channel over `desktops`, all connected, plus `received`, the
+ * `machine:title` of each `worker.notify` any of them got, in order.
+ */
+export const desktops = (
+  list: ReadonlyArray<Desktop>,
+  received: Ref.Ref<ReadonlyArray<string>>,
+) =>
+  Layer.effectContext(
+    Effect.gen(function* () {
+      const scope = yield* Effect.scope;
+      const now = yield* DateTime.now;
+
+      const clients = new Map<string, WorkerClient>();
+      const records: Array<Machine> = [];
+
+      for (const each of list) {
+        clients.set(
+          each.machine,
+          yield* RpcTest.makeClient(WorkerRpcs).pipe(
+            Effect.provide(handlers(each.machine, received)),
+            Scope.provide(scope),
+          ),
+        );
+
+        records.push({
+          id: MachineId.make(each.machine),
+          version: "0.0.0",
+          protocol: 15,
+          capabilities: {
+            os: "linux",
+            arch: "x64",
+            runners: ["headless"],
+            tools: each.tools,
+            steps: [],
+          },
+          placement: {
+            lanes: 1,
+            takesRuns: true,
+            takesSessions: true,
+            herdrHome: false,
+          },
+          connected: true,
+          lastSeen: now,
+        });
+      }
+
+      const machines = Machines.Service.of({
+        list: () => Effect.succeed(records),
+        get: unused,
+        hello: unused,
+        setPlacement: unused,
+        place: unused,
+        forget: unused,
+      });
+
+      const channel = Channel.of({
+        connect: unused,
+        worker: (machine) =>
+          Effect.succeed(Option.fromNullishOr(clients.get(machine))),
+        connected: Effect.succeed(records.map((each) => each.id)),
+        changes: Stream.empty,
+      });
+
+      return Context.make(Machines.Service, machines).pipe(
+        Context.add(Channel, channel),
+      );
     }),
   );

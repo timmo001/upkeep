@@ -657,6 +657,107 @@ test("Shepherd's add, record, update and stop round-trip, and a stopped pull req
   });
 });
 
+test("concurrent Shepherd updates each keep their own fields", async () => {
+  const result = await run(
+    { definitions: [shepherd] },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      yield* github.shepherdAdd({ repo: upkeep, number: 7 });
+
+      yield* Effect.all(
+        [
+          github.shepherdUpdate({ repo: upkeep, number: 7, setting: "strict" }),
+          github.shepherdUpdate({ repo: upkeep, number: 7, hours: "any" }),
+          github.shepherdUpdate({
+            repo: upkeep,
+            number: 7,
+            seen: { reviews: 3 },
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      return yield* github.shepherdList({});
+    }),
+  );
+
+  expect(result).toHaveLength(1);
+
+  expect(result[0]).toMatchObject({
+    setting: "strict",
+    hours: "any",
+    seen: { reviews: 3 },
+  });
+});
+
+test("a mark made while a refresh is throttled stays pending for the next sweep", async () => {
+  const seen: Array<Seen> = [];
+  const mine = "repo:timmo001/system-bridge";
+
+  const searches = () =>
+    seen.filter((call) => call.query.includes(mine)).length;
+
+  const settle = Effect.forEach(
+    Array.from({ length: 300 }, (_, index) => index),
+    () => Effect.yieldNow,
+    { discard: true },
+  );
+
+  const minute = Effect.andThen(TestClock.adjust(60 * 1000), settle);
+
+  const result = await run(
+    {
+      seen,
+      config: { userToken: Option.some(Redacted.make("ghp_test")) },
+      reply: (call) =>
+        call.path === "/user"
+          ? { status: 200, body: { login: "timmo001" } }
+          : { status: 200, body: { items: [] } },
+    },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      yield* settle;
+
+      // 09:01, the first sweep: everyone is refreshed once.
+      yield* minute;
+      const first = searches();
+
+      // 09:02, a mark arrives, but the 5 minute retry guard holds the refresh.
+      yield* minute;
+
+      yield* github.ingest({
+        events: [
+          event({
+            delivery: "mark-1",
+            event: "issues",
+            repo: "timmo001/system-bridge",
+          }),
+        ],
+      });
+
+      yield* minute;
+      const throttled = searches();
+
+      // 09:04 and 09:05 stay throttled too.
+      yield* minute;
+      yield* minute;
+      const stillThrottled = searches();
+
+      // 09:06, the guard has passed, so the kept mark refreshes it.
+      yield* minute;
+
+      return { first, throttled, stillThrottled, after: searches() };
+    }),
+  );
+
+  expect(result.first).toBeGreaterThan(0);
+  expect(result.throttled).toBe(result.first);
+  expect(result.stillThrottled).toBe(result.first);
+  expect(result.after).toBeGreaterThan(result.first);
+});
+
 test("an installation token is made for the use's permissions and cached per installation and use", async () => {
   const seen: Array<Seen> = [];
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });

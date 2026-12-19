@@ -708,7 +708,7 @@ export const layerSql = Layer.effect(
       if (!status.workTime) return;
 
       const now = DateTime.toEpochMillis(yield* DateTime.now);
-      const marked = yield* Ref.getAndSet(pending, new Set());
+      const marked = yield* Ref.get(pending);
 
       const refreshed = yield* sql<{
         readonly coordinator: string;
@@ -740,6 +740,14 @@ export const layerSql = Layer.effect(
           continue;
 
         yield* Ref.update(tried, (all) => new Map(all).set(each.id, now));
+
+        yield* Ref.update(pending, (all) => {
+          const rest = new Set(all);
+
+          rest.delete(each.id);
+
+          return rest;
+        });
 
         yield* refreshAttention({ coordinator: each.id }).pipe(
           Effect.catchTag("GitHubUnavailable", (error) =>
@@ -864,33 +872,25 @@ export const layerSql = Layer.effect(
     const shepherdUpdate = Effect.fn("GitHub.shepherdUpdate")(function* (
       input: UpdateShepherd,
     ) {
-      const before = yield* findPr(input.repo, input.number);
+      const now = iso(yield* DateTime.now);
 
-      if (before === undefined)
+      const updated = yield* sql<PrRow>`UPDATE shepherd_prs SET
+        setting = COALESCE(${input.setting ?? null}, setting),
+        hours = COALESCE(${input.hours ?? null}, hours),
+        state = COALESCE(${input.state ?? null}, state),
+        stopped = COALESCE(${input.stopped ?? null}, stopped),
+        seen = COALESCE(${input.seen === undefined ? null : JSON.stringify(input.seen)}, seen),
+        updated_at = ${now}
+        WHERE repo = ${input.repo} AND number = ${input.number}
+        RETURNING *`.pipe(Effect.orDie);
+
+      const row = updated[0];
+
+      if (row === undefined)
         return yield* new NotShepherded({
           repo: input.repo,
           number: input.number,
         });
-
-      const now = iso(yield* DateTime.now);
-
-      yield* sql`UPDATE shepherd_prs SET
-        setting = ${input.setting ?? before.setting},
-        hours = ${input.hours ?? before.hours},
-        state = ${input.state ?? before.state},
-        stopped = ${input.stopped ?? before.stopped},
-        seen = ${input.seen === undefined ? before.seen : JSON.stringify(input.seen)},
-        updated_at = ${now}
-        WHERE repo = ${input.repo} AND number = ${input.number}`.pipe(
-        Effect.orDie,
-      );
-
-      const row = yield* findPr(input.repo, input.number);
-
-      if (row === undefined)
-        return yield* Effect.die(
-          `Shepherd's ${input.repo}#${input.number} vanished`,
-        );
 
       return toPr(row);
     });

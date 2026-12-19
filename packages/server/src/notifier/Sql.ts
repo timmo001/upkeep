@@ -29,6 +29,7 @@ import {
   Predicate,
   Schedule,
   Schema,
+  Semaphore,
   Stream,
 } from "effect";
 import { SqlClient } from "effect/sql";
@@ -82,6 +83,8 @@ export const layerSql = Layer.effect(
     const calendar = yield* WorkTimeCalendar;
     const config = yield* ServerConfig;
     const sender = yield* PushSender;
+
+    const gate = yield* Semaphore.make(1);
 
     const subscriptionRows =
       sql<SubscriptionRow>`SELECT * FROM push_subscriptions
@@ -153,23 +156,36 @@ export const layerSql = Layer.effect(
         ...machineIds.map((machine) => Target.cases.Desktop.make({ machine })),
       ];
 
-      const recent = yield* sql<{
-        readonly key: string;
-      }>`SELECT key FROM notify_keys
-        WHERE at > ${DateTime.formatIso(DateTime.subtractDuration(now, duplicateWindow))}`.pipe(
-        Effect.orDie,
+      const decision = yield* gate.withPermits(1)(
+        Effect.gen(function* () {
+          const recent = yield* sql<{
+            readonly key: string;
+          }>`SELECT key FROM notify_keys
+            WHERE at > ${DateTime.formatIso(DateTime.subtractDuration(now, duplicateWindow))}`.pipe(
+            Effect.orDie,
+          );
+
+          const status = yield* calendar.status;
+
+          const decision = decide({
+            notification,
+            now: DateTime.setZone(now, config.zone),
+            workTime: status.workTime,
+            away: status.away,
+            targets,
+            recentKeys: recent.map((row) => row.key),
+          });
+
+          if (Predicate.isTagged(decision, "Sent"))
+            yield* sql`INSERT INTO notify_keys (key, at)
+              VALUES (${notification.key}, ${DateTime.formatIso(now)})
+              ON CONFLICT (key) DO UPDATE SET at = excluded.at`.pipe(
+              Effect.orDie,
+            );
+
+          return decision;
+        }),
       );
-
-      const status = yield* calendar.status;
-
-      const decision = decide({
-        notification,
-        now: DateTime.setZone(now, config.zone),
-        workTime: status.workTime,
-        away: status.away,
-        targets,
-        recentKeys: recent.map((row) => row.key),
-      });
 
       if (Predicate.isTagged(decision, "Quiet")) return decision;
 
@@ -216,16 +232,14 @@ export const layerSql = Layer.effect(
               Option.match({
                 onNone: () => Effect.void,
                 onSome: (client) =>
-                  client["worker.notify"](notification).pipe(Effect.ignore),
+                  client["worker.notify"](notification).pipe(
+                    Effect.ignoreCause,
+                  ),
               }),
             ),
           ),
         { concurrency: 4, discard: true },
       );
-
-      yield* sql`INSERT INTO notify_keys (key, at)
-        VALUES (${notification.key}, ${DateTime.formatIso(now)})
-        ON CONFLICT (key) DO UPDATE SET at = excluded.at`.pipe(Effect.orDie);
 
       return decision;
     });
