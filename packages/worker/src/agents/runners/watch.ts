@@ -1,0 +1,137 @@
+/**
+ * Pure: what the relay does about one session, given what it remembers and
+ * what it sees now. The state follows the spec: archived is `ended` (and
+ * stays so), a pending permission or question is `waiting`, active is
+ * `running`, anything else `idle`. A change of state, of what it waits on,
+ * or of title is observed once; a title OpenCode's titler changed is put
+ * back once per rename; a permission pending for a minute is held once; and
+ * one that is no longer pending, or whose session ended, is withdrawn once.
+ */
+import type { SessionState } from "@upkeep/api/sessions/Schema";
+
+/** How long a permission waits before it's held for him. */
+export const holdAfter = 60_000;
+
+export interface Pending {
+  readonly id: string;
+  readonly title: string;
+}
+
+/** What one session looks like in one snapshot. */
+export interface Seen {
+  /** OpenCode's title now. */
+  readonly title: string;
+  /** The title Upkeep gave it, when it's known. */
+  readonly wanted: string | undefined;
+  readonly archived: boolean;
+  readonly active: boolean;
+  readonly permissions: ReadonlyArray<Pending>;
+  readonly forms: ReadonlyArray<Pending>;
+}
+
+export interface Observation {
+  readonly state: SessionState;
+  readonly until: string | undefined;
+  readonly title: string;
+}
+
+export interface Memory {
+  /** The last observation the server took. */
+  readonly observed: Observation | undefined;
+  /** The title last put back, so one rename is put back once. */
+  readonly reverted: string | undefined;
+  /** When each pending permission was first seen, in ms. */
+  readonly pending: ReadonlyMap<string, number>;
+  /** The permissions held for him and not yet withdrawn. */
+  readonly held: ReadonlySet<string>;
+}
+
+export const empty: Memory = {
+  observed: undefined,
+  reverted: undefined,
+  pending: new Map(),
+  held: new Set(),
+};
+
+export interface Decision {
+  readonly memory: Memory;
+  readonly observe: Observation | undefined;
+  readonly retitle: string | undefined;
+  readonly hold: ReadonlyArray<Pending>;
+  readonly withdraw: ReadonlyArray<string>;
+}
+
+export const stateOf = (memory: Memory, seen: Seen): Observation => {
+  const title = seen.wanted ?? seen.title;
+
+  if (memory.observed?.state === "ended" || seen.archived)
+    return { state: "ended", until: undefined, title };
+
+  const [permission] = seen.permissions;
+
+  if (permission !== undefined)
+    return {
+      state: "waiting",
+      until: `permission: ${permission.title}`,
+      title,
+    };
+
+  const [form] = seen.forms;
+
+  if (form !== undefined)
+    return { state: "waiting", until: `question: ${form.title}`, title };
+
+  return { state: seen.active ? "running" : "idle", until: undefined, title };
+};
+
+const same = (one: Observation | undefined, other: Observation) =>
+  one?.state === other.state &&
+  one.until === other.until &&
+  one.title === other.title;
+
+export const decide = (memory: Memory, seen: Seen, now: number): Decision => {
+  const next = stateOf(memory, seen);
+  const ended = next.state === "ended";
+  const pending = new Map<string, number>();
+
+  if (!ended)
+    for (const permission of seen.permissions)
+      pending.set(permission.id, memory.pending.get(permission.id) ?? now);
+
+  const hold = ended
+    ? []
+    : seen.permissions.filter(
+        (permission) =>
+          !memory.held.has(permission.id) &&
+          now - (pending.get(permission.id) ?? now) >= holdAfter,
+      );
+
+  const withdraw = [...memory.held].filter((id) => !pending.has(id));
+
+  const held = new Set(memory.held);
+
+  for (const id of withdraw) held.delete(id);
+
+  for (const permission of hold) held.add(permission.id);
+
+  const renamed =
+    !ended && seen.wanted !== undefined && seen.title !== seen.wanted;
+
+  const retitle =
+    renamed && seen.title !== memory.reverted ? seen.wanted : undefined;
+
+  const reverted = renamed ? seen.title : undefined;
+
+  return {
+    memory: {
+      observed: next,
+      reverted,
+      pending,
+      held,
+    },
+    observe: same(memory.observed, next) ? undefined : next,
+    retitle,
+    hold,
+    withdraw,
+  };
+};

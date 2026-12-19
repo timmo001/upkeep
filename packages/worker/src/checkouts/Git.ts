@@ -1,0 +1,148 @@
+/**
+ * Running `git`, and the other commands a checkout needs, through
+ * `ChildProcessSpawner`. Nothing may prompt or wait on stdin, git speaks C so
+ * its messages can be read, and a token goes in the environment as an extra
+ * HTTP header, never argv or disk. A failure quotes the command's output with
+ * every secret in it replaced by `***`.
+ */
+import { Effect, Redacted, Schema, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+export class GitFailed extends Schema.TaggedError<GitFailed>()("GitFailed", {
+  command: Schema.String,
+  exitCode: Schema.Int,
+  message: Schema.String,
+}) {}
+
+export interface Output {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number;
+}
+
+export interface Options {
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly token?: Redacted.Redacted;
+}
+
+/** The environment that gives git a token for github.com over HTTPS. */
+export const authEnv = (token: Redacted.Redacted) => ({
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+  GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${Redacted.value(token)}`)}`,
+});
+
+/** Text with every secret in it replaced by `***`. */
+export const redact = (text: string, secrets: ReadonlyArray<string>) =>
+  secrets.reduce(
+    (out, secret) => (secret === "" ? out : out.replaceAll(secret, "***")),
+    text,
+  );
+
+const secretsOf = (token: Redacted.Redacted | undefined) =>
+  token === undefined
+    ? []
+    : [Redacted.value(token), btoa(`x-access-token:${Redacted.value(token)}`)];
+
+const collect = (stream: Stream.Stream<Uint8Array, unknown>) =>
+  stream.pipe(Stream.decodeText(), Stream.mkString);
+
+export interface Git {
+  /** Runs any command to the end; it fails only when it can't start, never on a non-zero exit. */
+  readonly exec: (
+    command: string,
+    args: ReadonlyArray<string>,
+    options?: Options,
+  ) => Effect.Effect<Output, GitFailed>;
+  /** `git`, reading its output without failing on a non-zero exit. */
+  readonly attempt: (
+    args: ReadonlyArray<string>,
+    options?: Options,
+  ) => Effect.Effect<Output, GitFailed>;
+  /** `git`, returning its stdout and failing with its output on a non-zero exit. */
+  readonly run: (
+    args: ReadonlyArray<string>,
+    options?: Options,
+  ) => Effect.Effect<string, GitFailed>;
+}
+
+export const make = Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+  const exec = Effect.fnUntraced(function* (
+    command: string,
+    args: ReadonlyArray<string>,
+    options: Options = {},
+  ) {
+    const secrets = secretsOf(options.token);
+    const label = redact([command, ...args].join(" "), secrets);
+
+    const [stdout, stderr, exitCode] = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const handle = yield* spawner.spawn(
+          ChildProcess.make(command, [...args], {
+            ...(options.cwd !== undefined && { cwd: options.cwd }),
+            stdin: "ignore",
+            detached: true,
+            forceKillAfter: "2 seconds",
+            extendEnv: true,
+            env: {
+              ...options.env,
+              ...(options.token !== undefined && authEnv(options.token)),
+            },
+          }),
+        );
+
+        return yield* Effect.all(
+          [collect(handle.stdout), collect(handle.stderr), handle.exitCode],
+          { concurrency: "unbounded" },
+        );
+      }),
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new GitFailed({
+            command: label,
+            exitCode: -1,
+            message: redact(String(cause), secrets),
+          }),
+      ),
+    );
+
+    return {
+      stdout: redact(stdout, secrets),
+      stderr: redact(stderr, secrets),
+      exitCode: Number(exitCode),
+    } satisfies Output;
+  });
+
+  const attempt = (args: ReadonlyArray<string>, options: Options = {}) =>
+    exec("git", args, {
+      ...options,
+      env: {
+        LC_ALL: "C",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_EDITOR: "true",
+        GIT_SEQUENCE_EDITOR: "true",
+        ...options.env,
+      },
+    });
+
+  const run = Effect.fnUntraced(function* (
+    args: ReadonlyArray<string>,
+    options: Options = {},
+  ) {
+    const out = yield* attempt(args, options);
+
+    if (out.exitCode === 0) return out.stdout;
+
+    return yield* new GitFailed({
+      command: redact(`git ${args.join(" ")}`, secretsOf(options.token)),
+      exitCode: out.exitCode,
+      message: (out.stderr.trim() || out.stdout.trim()).slice(-1000),
+    });
+  });
+
+  return { exec, attempt, run } satisfies Git;
+});

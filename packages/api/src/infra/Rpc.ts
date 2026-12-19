@@ -1,0 +1,82 @@
+/**
+ * The Infra service's RPC group, and `layerRemote`, the service answered by
+ * the server over whichever RPC protocol the caller provides.
+ */
+import { Effect, Layer, Schema } from "effect";
+import { Rpc, RpcClient, RpcGroup } from "effect/rpc";
+import { Authenticated } from "../auth.ts";
+import { call, callKeepingUnauthorized } from "../remote.ts";
+import {
+  AccessToken,
+  Backup,
+  BackupFailed,
+  BackupNotFound,
+  BackupRef,
+  Caller,
+  CompletePairing,
+  IssuedToken,
+  NewToken,
+  Pairing,
+  PairingExpired,
+  Profiles,
+  RestoreCheck,
+  RestoreRefused,
+  Settings,
+  StartPairing,
+  TokenNotFound,
+  TokenRef,
+  Unauthorized,
+  Verify,
+} from "./Schema.ts";
+import { Service } from "./Service.ts";
+
+export class Rpcs extends RpcGroup.make(
+  Rpc.make("infra.settings", { success: Settings }),
+  Rpc.make("infra.setSettings", { payload: Settings, success: Settings }),
+  Rpc.make("infra.profiles", { success: Profiles }),
+  Rpc.make("infra.setProfiles", { payload: Profiles, success: Profiles }),
+  Rpc.make("infra.tokens", { success: Schema.Array(AccessToken) }),
+  Rpc.make("infra.issueToken", { payload: NewToken, success: IssuedToken }),
+  Rpc.make("infra.revokeToken", { payload: TokenRef, error: TokenNotFound }),
+  Rpc.make("infra.verify", {
+    payload: Verify,
+    success: Caller,
+    error: Unauthorized,
+  }),
+  Rpc.make("infra.startPairing", { payload: StartPairing, success: Pairing }),
+  Rpc.make("infra.completePairing", {
+    payload: CompletePairing,
+    success: IssuedToken,
+    error: PairingExpired,
+  }),
+  Rpc.make("infra.backups", { success: Schema.Array(Backup) }),
+  Rpc.make("infra.backup", { success: Backup, error: BackupFailed }),
+  Rpc.make("infra.checkRestore", {
+    payload: BackupRef,
+    success: RestoreCheck,
+    error: Schema.Union([BackupNotFound, RestoreRefused]),
+  }),
+) {}
+
+export const layerRemote = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const client = yield* RpcClient.make(Rpcs.middleware(Authenticated));
+
+    return Service.of({
+      settings: () => call(client["infra.settings"]()),
+      setSettings: (input) => call(client["infra.setSettings"](input)),
+      profiles: () => call(client["infra.profiles"]()),
+      setProfiles: (input) => call(client["infra.setProfiles"](input)),
+      tokens: () => call(client["infra.tokens"]()),
+      issueToken: (input) => call(client["infra.issueToken"](input)),
+      revokeToken: (input) => call(client["infra.revokeToken"](input)),
+      verify: (input) => callKeepingUnauthorized(client["infra.verify"](input)),
+      startPairing: (input) => call(client["infra.startPairing"](input)),
+      completePairing: (input) => call(client["infra.completePairing"](input)),
+      backups: () => call(client["infra.backups"]()),
+      backup: () => call(client["infra.backup"]()),
+      checkRestore: (input) => call(client["infra.checkRestore"](input)),
+    });
+  }),
+);

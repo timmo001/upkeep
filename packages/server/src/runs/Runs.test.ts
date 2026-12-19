@@ -1,0 +1,1179 @@
+/**
+ * Runs on its real `layerSql` over S1's `:memory:` store, the real Log, Work,
+ * Held, Coordinators, Infra and Automations, and stand-ins for the
+ * Machines channel, on a test clock: a run's whole life from queue to finish,
+ * what the gate does with it on the way in, leases that lapse, cancels,
+ * parks, Upkeep events, the scheduler, the work-time calendar and `changes`.
+ */
+/* oxlint-disable anti-slop-effect/no-manual-tagged-construction, anti-slop-effect/no-manual-tag-comparison -- the tests spell firings, steps and decisions as plain data and read replies by tag */
+import { expect, test } from "bun:test";
+import * as Automations from "@upkeep/api/automations/Service";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import {
+  AutomationId,
+  CoordinatorId,
+  MachineId,
+  RepoSlug,
+  RunId,
+  Sha,
+} from "@upkeep/api/ids";
+import * as Log from "@upkeep/api/log/Service";
+import { Fired, type Finished } from "@upkeep/api/runs/Schema";
+import { Service } from "@upkeep/api/runs/Service";
+import { DateTime, Duration, Effect, Fiber, Option, Ref, Stream } from "effect";
+import { TestClock } from "effect/testing";
+import { definitionOf, github } from "./fixtures.ts";
+import { Fixture, layer, type Options, start } from "./testing.ts";
+
+const run = <A, E>(
+  body: Effect.Effect<
+    A,
+    E,
+    Service | Fixture | Log.Service | Coordinators.Service | Automations.Service
+  >,
+  options?: Options,
+) => Effect.runPromise(body.pipe(Effect.provide(layer(options))));
+
+const noop = AutomationId.make("noop");
+const alpha = MachineId.make("alpha");
+const beta = MachineId.make("beta");
+
+const byHand = Fired.cases.ByHand.make({ by: "cli" });
+
+const finished = (
+  key: string,
+  runId: RunId,
+  machine: MachineId,
+  fields: Partial<Finished> = {},
+): Finished => ({
+  key,
+  run: runId,
+  machine,
+  result: "done",
+  summary: "",
+  steps: [],
+  outputs: [],
+  agent: false,
+  ...fields,
+});
+
+const runLog = Effect.flatMap(Log.Service, (log) =>
+  log.read({ kinds: ["run"], limit: 100 }),
+);
+
+const minutes = (value: number) => Duration.minutes(value);
+
+test("a run is queued, claimed, progressed and finished, leaves the table, and its pushes mark its own echoes", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+      yield* fixture.connect("alpha");
+
+      const queued = yield* runs.queue({ automation: noop, fired: byHand });
+
+      yield* TestClock.adjust(1);
+
+      const nudged = yield* fixture.nudges;
+      const claimed = yield* runs.claim({ machine: alpha, lanes: 2 });
+      const again = yield* runs.claim({ machine: alpha, lanes: 2 });
+      const stranger = yield* runs.claim({ machine: beta, lanes: 2 });
+      const claim = claimed[0];
+
+      if (claim === undefined) throw new Error("nothing claimed");
+
+      const running = yield* runs.progress({
+        key: `${claim.id}:0`,
+        run: claim.id,
+        machine: alpha,
+        step: 0,
+      });
+
+      const sha = "d".repeat(40);
+
+      yield* runs.finish(
+        finished("end", claim.id, alpha, {
+          outputs: [
+            {
+              _tag: "Push",
+              repo: RepoSlug.make("timmo001/upkeep"),
+              branch: "main",
+              sha: Sha.make(sha),
+            },
+          ],
+        }),
+      );
+
+      const open = yield* runs.list({});
+
+      const echo = yield* runs.queue({
+        automation: noop,
+        fired: github({ event: "push", sha, madeBy: claim.id }),
+      });
+
+      const rows = (yield* runLog).entries;
+
+      return {
+        queued,
+        nudged,
+        claimed,
+        again,
+        stranger,
+        running,
+        open,
+        echo,
+        rows,
+        claim,
+      };
+    }),
+  );
+
+  expect(result.queued.decision._tag).toBe("Queued");
+  expect(result.queued.run?.state).toBe("queued");
+  expect(result.queued.run?.hold).toBe(false);
+  expect(result.queued.run?.coordinator).toBe(CoordinatorId.make("upkeep"));
+  expect(result.nudged).toEqual(["alpha"]);
+  expect(result.claimed).toHaveLength(1);
+  expect(result.claimed[0]?.state).toBe("leased");
+  expect(result.claimed[0]?.lease?.attempt).toBe(1);
+  expect(result.again.map((claimed) => claimed.id)).toEqual([result.claim.id]);
+  expect(result.stranger).toEqual([]);
+  expect(result.running.state).toBe("running");
+  expect(result.running.step).toBe(0);
+  expect(result.open).toEqual([]);
+  expect(result.echo.decision).toEqual({ _tag: "Refused", reason: "own push" });
+
+  const ended = result.rows.find((row) => row.run === result.claim.id);
+
+  // The outputs ride on the end row, so daily-summary can read them from log.day
+  expect(ended).toMatchObject({
+    notable: true,
+    level: "info",
+    automation: "noop",
+    data: {
+      result: "done",
+      merged: 0,
+      agent: false,
+      steps: 0,
+      outputs: [
+        {
+          _tag: "Push",
+          repo: "timmo001/upkeep",
+          branch: "main",
+          sha: "d".repeat(40),
+        },
+      ],
+    },
+  });
+});
+
+test("a repeated finish or progress key changes nothing, even after the run is gone", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+      yield* fixture.connect("alpha");
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+
+      const [claim] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (claim === undefined) throw new Error("nothing claimed");
+
+      const progress = {
+        key: "p1",
+        run: claim.id,
+        machine: alpha,
+        step: 0,
+      };
+
+      const first = yield* runs.progress(progress);
+
+      yield* TestClock.adjust(minutes(1));
+
+      const second = yield* runs.progress({ ...progress, step: 3 });
+
+      yield* runs.finish(finished("f1", claim.id, alpha, { result: "failed" }));
+      yield* runs.finish(finished("f1", claim.id, alpha, { result: "done" }));
+
+      const late = yield* runs
+        .finish(finished("f2", claim.id, alpha))
+        .pipe(Effect.flip);
+
+      const rows = (yield* runLog).entries.filter(
+        (row) => row.run === claim.id,
+      );
+
+      return { first, second, late, rows };
+    }),
+  );
+
+  expect(result.second.step).toBe(0);
+  expect(result.second.startedAt).toEqual(result.first.startedAt);
+  expect(result.late._tag).toBe("RunNotFound");
+  expect(result.rows).toHaveLength(1);
+  expect(result.rows[0]).toMatchObject({ level: "error", notable: true });
+});
+
+test("a report from a machine without the lease is refused, and an unknown run isn't found", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+      yield* fixture.connect("alpha");
+      yield* fixture.connect("beta");
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+
+      const [claim] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (claim === undefined) throw new Error("nothing claimed");
+
+      return {
+        heartbeat: yield* runs
+          .heartbeat({ run: claim.id, machine: beta })
+          .pipe(Effect.flip),
+        progress: yield* runs
+          .progress({ key: "k", run: claim.id, machine: beta, step: 0 })
+          .pipe(Effect.flip),
+        finish: yield* runs
+          .finish(finished("k2", claim.id, beta))
+          .pipe(Effect.flip),
+        unknown: yield* runs
+          .heartbeat({ run: RunId.make("run_missing"), machine: alpha })
+          .pipe(Effect.flip),
+        stillOurs: yield* runs.heartbeat({ run: claim.id, machine: alpha }),
+      };
+    }),
+  );
+
+  expect(result.heartbeat._tag).toBe("LeaseLost");
+  expect(result.progress._tag).toBe("LeaseLost");
+  expect(result.finish._tag).toBe("LeaseLost");
+  expect(result.unknown._tag).toBe("RunNotFound");
+  expect(result.stillOurs.lease?.machine).toBe(alpha);
+});
+
+test("a run waits for the machine placed to take it, and for one with the steps and a runner it needs", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf({ id: "placed", machine: "beta" }));
+
+      yield* fixture.put(
+        definitionOf({
+          id: "agent",
+          steps: [
+            { _tag: "noop" },
+            {
+              _tag: "agent",
+              role: "builder",
+              prompt: "Do it",
+              output: "answer",
+            },
+          ],
+        }),
+      );
+
+      yield* fixture.connect("alpha", { runners: [] });
+      yield* fixture.connect("beta", { steps: ["noop"] });
+
+      yield* runs.queue({
+        automation: AutomationId.make("placed"),
+        fired: byHand,
+      });
+
+      yield* runs.queue({
+        automation: AutomationId.make("agent"),
+        fired: byHand,
+      });
+
+      return {
+        alpha: yield* runs.claim({ machine: alpha, lanes: 5 }),
+        beta: yield* runs.claim({ machine: beta, lanes: 5 }),
+        none: yield* runs.claim({ machine: beta, lanes: 0 }),
+      };
+    }),
+  );
+
+  expect(result.alpha).toEqual([]);
+  expect(result.beta.map((claimed) => claimed.automation)).toEqual([
+    AutomationId.make("placed"),
+  ]);
+  expect(result.none).toEqual([]);
+});
+
+test("a firing the gate defers waits until its time, then is queued and nudged", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf({ when: "overnight" }));
+      yield* fixture.connect("alpha");
+
+      const queued = yield* runs.queue({
+        automation: noop,
+        fired: github({ event: "push" }),
+      });
+
+      yield* TestClock.adjust(minutes(5));
+
+      const early = yield* runs.claim({ machine: alpha, lanes: 1 });
+      const waiting = yield* runs.list({ states: ["deferred"] });
+
+      // 22:00 on the same day
+      yield* TestClock.adjust(minutes(10 * 60));
+
+      const late = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      return { queued, early, waiting, late };
+    }),
+  );
+
+  expect(result.queued.decision._tag).toBe("Deferred");
+  expect(result.queued.run?.state).toBe("deferred");
+  expect(result.early).toEqual([]);
+  expect(result.waiting).toHaveLength(1);
+  expect(result.late).toHaveLength(1);
+});
+
+test("a by-repo run belongs to the coordinator Coordinators routes its repository to, and General with none", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+      const coordinators = yield* Coordinators.Service;
+
+      yield* fixture.put(definitionOf({ coordinator: "by-repo" }));
+
+      const repo = "home-assistant/core";
+
+      const routed = yield* coordinators.route({
+        repo: github({ repo }).repo,
+      });
+
+      const named = yield* runs.queue({
+        automation: noop,
+        fired: github({ repo, event: "release" }),
+      });
+
+      const none = yield* runs.queue({
+        automation: noop,
+        fired: Fired.cases.ByHand.make({ by: "cli" }),
+      });
+
+      return { routed, named, none };
+    }),
+  );
+
+  expect(result.named.run?.coordinator).toBe(result.routed.coordinator);
+  expect(result.none.run?.coordinator).toBe(CoordinatorId.make("general"));
+});
+
+test("a try-it run is held, and so is every run when the server is", async () => {
+  const tryIt = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+
+      return yield* runs.queue({
+        automation: noop,
+        fired: Fired.cases.TryIt.make({}),
+      });
+    }),
+  );
+
+  const held = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+
+      return yield* runs.queue({ automation: noop, fired: byHand });
+    }),
+    { hold: true },
+  );
+
+  expect(tryIt.run?.hold).toBe(true);
+  expect(held.run?.hold).toBe(true);
+});
+
+test("a firing the steps can't bind is refused as unbound, and a missing automation isn't found", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(
+        definitionOf({ steps: [{ _tag: "noop" }, { _tag: "labels" }] }),
+      );
+
+      return {
+        unbound: yield* runs.queue({ automation: noop, fired: byHand }),
+        bound: yield* runs.queue({
+          automation: noop,
+          fired: github({ event: "label" }),
+        }),
+        missing: yield* runs
+          .queue({ automation: AutomationId.make("nothing"), fired: byHand })
+          .pipe(Effect.flip),
+        rows: (yield* runLog).entries,
+      };
+    }),
+  );
+
+  expect(result.unbound.decision).toEqual({
+    _tag: "Refused",
+    reason: "unbound",
+  });
+
+  expect(result.bound.run?.steps[1]).toEqual({
+    _tag: "labels",
+    repo: RepoSlug.make("timmo001/upkeep"),
+  });
+
+  expect(result.missing._tag).toBe("AutomationNotFound");
+
+  expect(result.rows[0]?.text).toBe(
+    "Refused Noop: unbound (step 2 has no repo)",
+  );
+});
+
+test("a lease that lapses requeues the run once, and fails it the second time with automation.failed fired", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+
+      yield* fixture.put(
+        definitionOf({
+          id: "healer",
+          triggers: [{ _tag: "Upkeep", event: "automation.failed" }],
+        }),
+      );
+
+      yield* fixture.connect("alpha");
+      yield* fixture.connect("beta");
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+
+      const [first] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      yield* TestClock.adjust(minutes(11));
+
+      const requeued = yield* runs.list({ automation: noop });
+
+      const [second] = yield* runs.claim({ machine: beta, lanes: 1 });
+
+      const lateBeat = yield* runs
+        .heartbeat({ run: first?.id ?? RunId.make("none"), machine: alpha })
+        .pipe(Effect.flip);
+
+      yield* TestClock.adjust(minutes(11));
+
+      const afterSecond = yield* runs.list({});
+      const rows = (yield* runLog).entries;
+
+      return { first, requeued, second, lateBeat, afterSecond, rows };
+    }),
+  );
+
+  expect(result.first?.lease?.attempt).toBe(1);
+  expect(result.requeued).toHaveLength(1);
+  expect(result.requeued[0]?.state).toBe("queued");
+  expect(result.requeued[0]?.lease).toBeUndefined();
+  expect(result.second?.id).toBe(result.first?.id);
+  expect(result.second?.lease?.attempt).toBe(2);
+  expect(result.lateBeat._tag).toBe("LeaseLost");
+
+  expect(result.afterSecond.map((open) => open.automation)).toEqual([
+    AutomationId.make("healer"),
+  ]);
+
+  expect(result.afterSecond[0]?.fired).toMatchObject({
+    _tag: "Upkeep",
+    event: "automation.failed",
+  });
+
+  expect(
+    result.rows.some(
+      (row) =>
+        row.level === "error" &&
+        row.text.includes("Lost: the worker stopped sending heartbeats"),
+    ),
+  ).toBe(true);
+});
+
+test("a heartbeat or progress keeps a lease from lapsing", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+      yield* fixture.connect("alpha");
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+
+      const [claim] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (claim === undefined) throw new Error("nothing claimed");
+
+      for (let beat = 0; beat < 5; beat++) {
+        yield* TestClock.adjust(minutes(6));
+        yield* runs.heartbeat({ run: claim.id, machine: alpha });
+      }
+
+      return yield* runs.get({ run: claim.id });
+    }),
+  );
+
+  expect(result.state).toBe("leased");
+  expect(result.lease?.attempt).toBe(1);
+});
+
+test("cancelling a queued run removes it; a leased one is cancelled on its worker, and removed when that worker can't", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+      yield* fixture.connect("alpha");
+
+      const queued = yield* runs.queue({ automation: noop, fired: byHand });
+
+      yield* runs.cancel({ run: queued.run?.id ?? RunId.make("none") });
+
+      const afterQueued = yield* runs.list({});
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+      const [claim] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (claim === undefined) throw new Error("nothing claimed");
+
+      yield* runs.cancel({ run: claim.id });
+
+      const afterAsked = yield* runs.list({});
+      const asked = yield* fixture.cancels;
+
+      yield* Ref.set(fixture.cancelAnswer, "not-running");
+      yield* runs.cancel({ run: claim.id });
+
+      const afterRefused = yield* runs.list({});
+
+      const missing = yield* runs.cancel({ run: claim.id }).pipe(Effect.flip);
+
+      return {
+        afterQueued,
+        afterAsked,
+        asked,
+        afterRefused,
+        missing,
+        rows: (yield* runLog).entries,
+      };
+    }),
+  );
+
+  expect(result.afterQueued).toEqual([]);
+  expect(result.afterAsked).toHaveLength(1);
+  expect(result.asked).toEqual(["alpha"]);
+  expect(result.afterRefused).toEqual([]);
+  expect(result.missing._tag).toBe("RunNotFound");
+
+  expect(
+    result.rows.filter((row) => row.text.endsWith("was cancelled")),
+  ).toHaveLength(2);
+});
+
+test("a park refuses its repository until it ends or is lifted, and expired parks are dropped as they're read", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+
+      const repo = github().repo;
+
+      const parked = yield* runs.park({
+        repo,
+        reason: "migrating",
+        until: DateTime.add(yield* DateTime.now, { minutes: 30 }),
+      });
+
+      const refused = yield* runs.queue({
+        automation: noop,
+        fired: github({ event: "release" }),
+      });
+
+      yield* TestClock.adjust(minutes(31));
+
+      const expired = yield* runs.parks();
+
+      const allowed = yield* runs.queue({
+        automation: noop,
+        fired: github({ event: "release" }),
+      });
+
+      yield* runs.park({ repo, automation: noop, reason: "just this" });
+
+      const scoped = yield* runs.queue({
+        automation: noop,
+        fired: github({ event: "release" }),
+      });
+
+      yield* runs.unpark({ repo, automation: noop });
+      yield* runs.unpark({ repo, automation: noop });
+
+      const lifted = yield* runs.parks();
+
+      return { parked, refused, expired, allowed, scoped, lifted };
+    }),
+  );
+
+  expect(result.parked.reason).toBe("migrating");
+  expect(result.refused.decision).toEqual({
+    _tag: "Refused",
+    reason: "parked",
+  });
+  expect(result.expired).toEqual([]);
+  expect(result.allowed.decision._tag).toBe("Queued");
+  expect(result.scoped.decision).toEqual({ _tag: "Refused", reason: "parked" });
+  expect(result.lifted).toEqual([]);
+});
+
+test("an Upkeep event queues each automation triggered by it, only for the repositories a trigger names", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(
+        definitionOf({
+          id: "anywhere",
+          triggers: [{ _tag: "Upkeep", event: "release.found" }],
+        }),
+      );
+
+      yield* fixture.put(
+        definitionOf({
+          id: "only-upkeep",
+          triggers: [
+            {
+              _tag: "Upkeep",
+              event: "release.found",
+              repos: ["timmo001/upkeep"],
+            },
+          ],
+        }),
+      );
+
+      yield* fixture.put(
+        definitionOf({
+          id: "other-event",
+          triggers: [{ _tag: "Upkeep", event: "repo.inducted" }],
+        }),
+      );
+
+      yield* fixture.put(
+        definitionOf({
+          id: "off",
+          triggers: [{ _tag: "Upkeep", event: "release.found" }],
+        }),
+        false,
+      );
+
+      const names = (queued: ReadonlyArray<{ run?: { automation: string } }>) =>
+        queued
+          .flatMap((one) => (one.run === undefined ? [] : [one.run.automation]))
+          .toSorted((a, b) => a.localeCompare(b));
+
+      return {
+        upkeep: yield* runs.emit({
+          event: "release.found",
+          repo: github().repo,
+          package: "@upkeep/cli",
+          version: "1.0.0",
+        }),
+        elsewhere: yield* runs.emit({
+          event: "release.found",
+          repo: github({ repo: "timmo001/other" }).repo,
+        }),
+        noRepo: yield* runs.emit({ event: "release.found" }),
+        names,
+      };
+    }),
+  );
+
+  const { names } = result;
+
+  expect(names(result.upkeep)).toEqual(["anywhere", "only-upkeep"]);
+  expect(names(result.elsewhere)).toEqual(["anywhere"]);
+  expect(names(result.noRepo)).toEqual(["anywhere"]);
+
+  expect(result.upkeep[0]?.run?.bindings).toMatchObject({
+    repo: "timmo001/upkeep",
+    package: "@upkeep/cli",
+    version: "1.0.0",
+  });
+});
+
+test("a newer release merging into a gathering burst's bump replaces the one it carries, and a prerelease never replaces a stable one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(
+        definitionOf({
+          id: "bump",
+          coalesce: "release-burst",
+          when: "overnight",
+          steps: [{ _tag: "bump" }],
+          triggers: [{ _tag: "Upkeep", event: "release.found" }],
+        }),
+      );
+
+      const found = (
+        repo: string,
+        version: string,
+        prerelease: boolean,
+        pkg = repo,
+      ) =>
+        runs.emit({
+          event: "release.found",
+          repo: github({ repo }).repo,
+          package: pkg,
+          version,
+          payload: { prerelease },
+        });
+
+      const carried = (repo: string) =>
+        runs.list({ automation: AutomationId.make("bump") }).pipe(
+          Effect.map((open) =>
+            open
+              .filter((one) => one.bindings.repo === repo)
+              .map((one) => ({
+                version: one.bindings.version,
+                step: one.steps[0],
+                merged: one.merged,
+                state: one.state,
+              })),
+          ),
+        );
+
+      // A stable burst, a prerelease after it and an older release delivered late
+      yield* found("acme/workflows", "v1.1.0", false);
+      yield* found("acme/workflows", "v1.2.0", false);
+      yield* found("acme/workflows", "v1.3.0-rc.1", true);
+      yield* found("acme/workflows", "v1.1.5", false);
+
+      // A prerelease first, then a newer prerelease, then the stable release
+      yield* found("acme/setup", "v2.0.0-rc.1", true);
+      yield* found("acme/setup", "v2.0.0-rc.2", true);
+      const afterRc = yield* carried("acme/setup");
+      yield* found("acme/setup", "v1.9.0", false);
+
+      // Another package's release in the same repository's burst
+      yield* found("acme/tools", "v3.1.0", false, "acme/tools");
+      yield* found("acme/tools", "v9.0.0", false, "acme/other");
+
+      return {
+        workflows: yield* carried("acme/workflows"),
+        afterRc,
+        setup: yield* carried("acme/setup"),
+        tools: yield* carried("acme/tools"),
+      };
+    }),
+  );
+
+  expect(result.workflows).toEqual([
+    {
+      version: "v1.2.0",
+      step: {
+        _tag: "bump",
+        repo: RepoSlug.make("acme/workflows"),
+        package: "acme/workflows",
+        version: "v1.2.0",
+      },
+      merged: 3,
+      state: "deferred",
+    },
+  ]);
+
+  expect(result.afterRc.map((one) => one.version)).toEqual(["v2.0.0-rc.2"]);
+  expect(result.setup.map((one) => [one.version, one.merged])).toEqual([
+    ["v1.9.0", 2],
+  ]);
+  expect(result.setup[0]?.step).toMatchObject({ version: "v1.9.0" });
+  expect(result.tools.map((one) => [one.version, one.merged])).toEqual([
+    ["v3.1.0", 1],
+  ]);
+});
+
+test("the scheduler never fires at boot, fires a due schedule once, catches a missed one up once and doesn't make up for the time an automation was off", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(
+        definitionOf({
+          id: "hourly",
+          triggers: [{ _tag: "Schedule", cron: "0 * * * *" }],
+        }),
+      );
+
+      yield* fixture.put(
+        definitionOf({
+          id: "disabled",
+          triggers: [{ _tag: "Schedule", cron: "0 * * * *" }],
+        }),
+        false,
+      );
+
+      yield* TestClock.adjust(Duration.seconds(10));
+
+      const atBoot = yield* runs.list({});
+
+      // 13:00 fires once
+      yield* TestClock.adjust(minutes(61));
+
+      const first = yield* runs.list({});
+
+      // a long gap with the scheduler's own ticks, four more hours
+      yield* TestClock.adjust(minutes(4 * 60));
+
+      const later = yield* runs.list({
+        automation: AutomationId.make("hourly"),
+      });
+
+      const nothingFromOff = yield* runs.list({
+        automation: AutomationId.make("disabled"),
+      });
+
+      return { atBoot, first, later, nothingFromOff };
+    }),
+  );
+
+  expect(result.atBoot).toEqual([]);
+  expect(result.first.map((open) => open.automation)).toEqual([
+    AutomationId.make("hourly"),
+  ]);
+  expect(result.first[0]?.fired).toMatchObject({ _tag: "Schedule" });
+  expect(result.later).toHaveLength(5);
+  expect(result.nothingFromOff).toEqual([]);
+});
+
+test("times answers the newest finished or open run and the next scheduled one, moved to work time", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+      const automations = yield* Automations.Service;
+
+      yield* fixture.put(
+        definitionOf({
+          triggers: [{ _tag: "Schedule", cron: "*/15 * * * *" }],
+        }),
+      );
+
+      yield* fixture.put(
+        definitionOf({
+          id: "morning",
+          when: "work-time",
+          triggers: [{ _tag: "Schedule", cron: "0 3 * * *" }],
+        }),
+      );
+
+      yield* fixture.connect("alpha");
+
+      const before = yield* automations.get({ automation: noop });
+
+      const morning = yield* automations.get({
+        automation: AutomationId.make("morning"),
+      });
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+      const [claim] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (claim === undefined) throw new Error("nothing claimed");
+
+      yield* TestClock.adjust(minutes(1));
+      yield* runs.finish(finished("f", claim.id, alpha));
+
+      yield* TestClock.adjust(minutes(1));
+
+      const after = yield* automations.get({ automation: noop });
+
+      yield* automations.setEnabled({ automation: noop, enabled: false });
+
+      const off = yield* automations.get({ automation: noop });
+
+      return { before, morning, after, off };
+    }),
+  );
+
+  expect(result.before.lastRun).toBeUndefined();
+  expect(result.before.nextRun).toEqual(
+    DateTime.makeUnsafe("2026-12-14T12:15:00.000Z"),
+  );
+  expect(result.morning.nextRun).toEqual(
+    DateTime.makeUnsafe("2026-12-15T07:00:00.000Z"),
+  );
+  expect(result.after.lastRun).toEqual(
+    DateTime.makeUnsafe("2026-12-14T12:01:00.000Z"),
+  );
+  expect(result.off.nextRun).toBeUndefined();
+});
+
+test("the work-time status follows his hours and his leave from the command, which is cached for 10 minutes", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* Ref.set(fixture.leave, Option.some('{"work":false}'));
+
+      const onLeave = yield* runs.workTime();
+
+      yield* Ref.set(fixture.leave, Option.some('{"work":true}'));
+
+      const cached = yield* runs.workTime();
+
+      yield* TestClock.adjust(minutes(11));
+
+      const back = yield* runs.workTime();
+
+      yield* Ref.set(fixture.leave, Option.none());
+      yield* TestClock.adjust(minutes(11));
+
+      const failed = yield* runs.workTime();
+
+      return {
+        onLeave,
+        cached,
+        back,
+        failed,
+        rows: (yield* Effect.flatMap(Log.Service, (log) =>
+          log.read({ kinds: ["system"], limit: 10 }),
+        )).entries,
+      };
+    }),
+    { command: "dot work-time" },
+  );
+
+  expect(result.onLeave).toMatchObject({ workTime: false, away: true });
+  expect(result.cached).toMatchObject({ workTime: false, away: true });
+  expect(result.back).toMatchObject({ workTime: true, away: false });
+  expect(result.failed).toMatchObject({ workTime: true, away: false });
+  expect(result.rows.filter((row) => row.level === "warn")).toHaveLength(1);
+});
+
+test("a work-time command that exits non-zero is a failure, even with valid JSON on stdout", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* Ref.set(fixture.leave, Option.some('{"work":false}'));
+      yield* Ref.set(fixture.leaveExit, 1);
+
+      return {
+        status: yield* runs.workTime(),
+        rows: (yield* Effect.flatMap(Log.Service, (log) =>
+          log.read({ kinds: ["system"], limit: 10 }),
+        )).entries,
+      };
+    }),
+    { command: "dot work-time" },
+  );
+
+  expect(result.status).toMatchObject({ workTime: true, away: false });
+  expect(result.rows.filter((row) => row.level === "warn")).toHaveLength(1);
+});
+
+test("only a failed or held run keeps its raw log", async () => {
+  const results = ["failed", "held", "done", "nothing", "cancelled"] as const;
+
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+      const log = yield* Log.Service;
+
+      yield* fixture.connect("alpha");
+
+      const kept: Array<[string, boolean]> = [];
+
+      for (const closing of results) {
+        yield* fixture.put(definitionOf({ id: `raw-${closing}` }));
+
+        yield* runs.queue({
+          automation: AutomationId.make(`raw-${closing}`),
+          fired: byHand,
+        });
+
+        const [claim] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+        if (claim === undefined) throw new Error("nothing claimed");
+
+        yield* runs.finish(
+          finished(`end-${closing}`, claim.id, alpha, {
+            result: closing,
+            log: `log of ${closing}`,
+          }),
+        );
+
+        kept.push([
+          closing,
+          Option.isSome(yield* log.raw({ run: claim.id }).pipe(Effect.option)),
+        ]);
+      }
+
+      return kept;
+    }),
+  );
+
+  expect(result).toEqual([
+    ["failed", true],
+    ["held", true],
+    ["done", false],
+    ["nothing", false],
+    ["cancelled", false],
+  ]);
+});
+
+test("a run fired by automation.failed that fails does not fire automation.failed again", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(
+        definitionOf({
+          id: "healer",
+          triggers: [{ _tag: "Upkeep", event: "automation.failed" }],
+        }),
+      );
+
+      yield* fixture.connect("alpha");
+
+      yield* runs.emit({ event: "automation.failed" });
+
+      const [claim] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (claim === undefined) throw new Error("nothing claimed");
+
+      yield* runs.finish(
+        finished("end", claim.id, alpha, { result: "failed" }),
+      );
+
+      return {
+        fired: claim.fired,
+        open: yield* runs.list({}),
+      };
+    }),
+  );
+
+  expect(result.fired).toMatchObject({
+    _tag: "Upkeep",
+    event: "automation.failed",
+  });
+
+  expect(result.open).toEqual([]);
+});
+
+test("the machine a run is queued for overrides the one its definition names", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf({ id: "placed", machine: "beta" }));
+      yield* fixture.connect("alpha");
+      yield* fixture.connect("beta");
+
+      const queued = yield* runs.queue({
+        automation: AutomationId.make("placed"),
+        fired: byHand,
+        machine: alpha,
+      });
+
+      return {
+        queued,
+        beta: yield* runs.claim({ machine: beta, lanes: 1 }),
+        alpha: yield* runs.claim({ machine: alpha, lanes: 1 }),
+      };
+    }),
+  );
+
+  expect(result.queued.run?.machine).toBe(alpha);
+  expect(result.beta).toEqual([]);
+  expect(result.alpha.map((claimed) => claimed.automation)).toEqual([
+    AutomationId.make("placed"),
+  ]);
+});
+
+test("changes announces every queue, lease, progress and end, once each, from when it's subscribed", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf());
+      yield* fixture.connect("alpha");
+
+      const seen = yield* runs
+        .changes()
+        .pipe(Stream.take(4), Stream.runCollect, Effect.forkChild);
+
+      yield* Effect.yieldNow;
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+      const [claim] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (claim === undefined) throw new Error("nothing claimed");
+
+      yield* runs.progress({
+        key: "p",
+        run: claim.id,
+        machine: alpha,
+        step: 0,
+      });
+      yield* runs.finish(finished("f", claim.id, alpha));
+
+      return yield* Fiber.join(seen);
+    }),
+  );
+
+  expect(result.map((change) => change._tag)).toEqual([
+    "Changed",
+    "Changed",
+    "Changed",
+    "Ended",
+  ]);
+
+  expect(
+    result.flatMap((change) =>
+      change._tag === "Changed" ? [change.run.state] : [],
+    ),
+  ).toEqual(["queued", "leased", "running"]);
+
+  expect(start).toBeGreaterThan(0);
+});

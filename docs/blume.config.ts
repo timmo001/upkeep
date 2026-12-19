@@ -10,7 +10,16 @@ export default defineConfig(
     site: "upkeep.timmo.dev",
     github: { owner: "timmo001", repo: "upkeep" },
     navigation: {
-      sidebar: ["/", "/running", "/events", "/agents"],
+      sidebar: [
+        "/",
+        "/running",
+        "/coordinators",
+        "/automations",
+        "/dashboard",
+        "/events",
+        "/agents",
+        "/android",
+      ],
     },
   }),
 );

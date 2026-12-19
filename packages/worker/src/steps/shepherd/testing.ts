@@ -1,0 +1,874 @@
+/**
+ * What the shepherd step's tests and Tear model run against: a GitHub held in
+ * memory (one pull request on `feature`, and an optional one stacked on it),
+ * real Checkouts over `file://` origins, the real GitHub, Work, Held, Runs and
+ * Checks services on their `layerSql` over `:memory:`, and stand-ins only for
+ * the agent, which commits what it's told to and ends with the row it's told
+ * to pick, and the repository's check. `open` builds one of them with the
+ * pull request handed over to Shepherd, `pass` runs one pass of the step
+ * (`check`, then `act`, as the executor does) and `close` tears it down.
+ */
+/* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real git and files, outside the code under test */
+import { cpSync } from "node:fs";
+import { BunServices } from "@effect/platform-bun";
+import { GitHub, layerHttpClient } from "@timmo001/effect-gh";
+import { Service as GitHubRecords } from "@upkeep/api/github/Service";
+import { Trigger } from "@upkeep/api/automations/Schema";
+import {
+  CoordinatorId,
+  MachineId,
+  RepoSlug,
+  SessionId,
+  type WorkId,
+} from "@upkeep/api/ids";
+import {
+  isBound,
+  type Finding,
+  StepCall,
+  StepFailed,
+  type StepContext,
+  type StepInput,
+  type StepOutcome,
+} from "@upkeep/api/steps";
+import { Service as Held } from "@upkeep/api/held/Service";
+import { Service as Work } from "@upkeep/api/work/Service";
+import { layerSql as checksLayer } from "@upkeep/server/checks/Sql";
+import { layerTest as configLayer } from "@upkeep/server/github/config";
+import { layer as searchLayer } from "@upkeep/server/github/Search";
+import { layerSql } from "@upkeep/server/github/Sql";
+import { definition, recordedHttp } from "@upkeep/server/github/testing";
+import { layer as tokensLayer } from "@upkeep/server/github/Tokens";
+import { Fixture, layer as runsLayer } from "@upkeep/server/runs/testing";
+import {
+  Cause,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Predicate,
+  Random,
+  Redacted,
+  Result,
+  Schema,
+} from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import type { HttpClientRequest } from "effect/http";
+import { AgentRun } from "../../agents/run/AgentRun.ts";
+import { CheckRunner } from "../../agents/run/Checks.ts";
+import {
+  Checkouts,
+  layer as checkoutsLayer,
+} from "../../checkouts/Checkouts.ts";
+import { layerAmbient } from "../../checkouts/GitAuth.ts";
+import {
+  outsidePush,
+  removeRoot,
+  seedOrigin,
+  tempRoot,
+  tipOn,
+} from "../../checkouts/testing.ts";
+import { layerOf, type File } from "../../runtime/Config.ts";
+import { GitHubAccess } from "../../runtime/GitHub.ts";
+import { claimedRun } from "../../runtime/fixtures.ts";
+import { layerWith as runLogLayer } from "../../runtime/RunLog.ts";
+import { CurrentRun } from "../../runtime/Steps.ts";
+import { step } from "./index.ts";
+
+export const repoName = "acme/widgets";
+
+export const branch = "feature";
+
+/** The branch of the pull request stacked on `feature`, when there is one. */
+export const upper = "upper";
+
+export const monday = Date.parse("2026-12-14T12:00:00.000Z");
+
+export const night = Date.parse("2026-12-14T23:30:00.000Z");
+
+export const hour = 3_600_000;
+
+export type Row = "ship" | "ask" | "failing-check";
+
+export type Mid = "none" | "workOn" | "outside" | "stop" | "fail";
+
+export type Mode = "watch" | "fix" | "sweep";
+
+export const decodeRepo = Schema.decodeUnknownSync(RepoSlug);
+
+const decodeMachine = Schema.decodeUnknownSync(MachineId);
+
+const decodeCoordinator = Schema.decodeUnknownSync(CoordinatorId);
+
+const decodeSession = Schema.decodeUnknownSync(SessionId);
+
+export interface Comment {
+  readonly id: string;
+  readonly login: string;
+  readonly body: string;
+  readonly at: number;
+}
+
+export interface Notification {
+  readonly id: string;
+  readonly type: "PullRequest" | "CheckSuite";
+  readonly title: string;
+  readonly url: string | null;
+}
+
+/** What GitHub says, and where the origins are. */
+export interface World {
+  state: "OPEN" | "MERGED";
+  mergeable: "MERGEABLE" | "CONFLICTING";
+  failHead: string | null;
+  /** A pull request stacked on `feature`, on the branch `upper`. */
+  stacked: boolean;
+  readonly comments: Array<Comment>;
+  readonly notifications: Array<Notification>;
+  /** The ids of the notification threads marked done. */
+  readonly done: Array<string>;
+  clock: number;
+  readonly root: string;
+}
+
+/** What the stand-in agent does next, and what it saw. */
+export interface Probe {
+  calls: number;
+  active: number;
+  maxActive: number;
+  repeats: number;
+  row: Row;
+  mid: Mid;
+  workOn: string | null;
+  work: WorkId | null;
+  /** The files it writes and commits, or one small file by default. */
+  files: ReadonlyArray<{ readonly name: string; readonly content: string }>;
+  /** What it adds after its row line, such as `Item 1: reply ...`. */
+  talk: string;
+  /** The row it names, in place of the one `row` stands for. */
+  rowLine: string | null;
+  readonly prompts: Array<{
+    readonly run: string;
+    readonly ids: ReadonlyArray<string>;
+    readonly text: string;
+    readonly ref: string | undefined;
+    readonly worktree: string;
+  }>;
+  readonly settled: Set<string>;
+  readonly outsiders: Array<string>;
+  checkFails: boolean;
+}
+
+export const newProbe = (): Probe => ({
+  calls: 0,
+  active: 0,
+  maxActive: 0,
+  repeats: 0,
+  row: "ship",
+  mid: "none",
+  workOn: null,
+  work: null,
+  files: [],
+  talk: "",
+  rowLine: null,
+  prompts: [],
+  settled: new Set(),
+  outsiders: [],
+  checkFails: false,
+});
+
+export const newWorld = (root: string): World => ({
+  state: "OPEN",
+  mergeable: "MERGEABLE",
+  failHead: null,
+  stacked: false,
+  comments: [],
+  notifications: [],
+  done: [],
+  clock: monday,
+  root,
+});
+
+const rowText: Readonly<Record<Row, string>> = {
+  ship: "Small docs, strings, skill text",
+  ask: "Turning down a person's comment",
+  "failing-check": "Small docs, strings, skill text",
+};
+
+const decoder = new TextDecoder();
+
+const textOf = (request: HttpClientRequest.HttpClientRequest) =>
+  Predicate.isTagged(request.body, "Uint8Array")
+    ? decoder.decode(request.body.body)
+    : "{}";
+
+const GraphqlBody = Schema.Struct({
+  query: Schema.String,
+  variables: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+
+const json = (
+  request: HttpClientRequest.HttpClientRequest,
+  status: number,
+  body: Schema.Json,
+) =>
+  Effect.succeed(
+    HttpClientResponse.fromWeb(
+      request,
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      }),
+    ),
+  );
+
+const iso = (at: number) => new Date(at).toISOString();
+
+export const originOf = (world: World) =>
+  `${world.root}/origins/${repoName}.git`;
+
+export const headOf = (world: World) =>
+  tipOn(world.root, repoName, branch) ?? "";
+
+/** A pull request stacked on `feature`, as the stack walk finds it. */
+const layerNode = {
+  number: 2,
+  title: "Upper",
+  headRefName: upper,
+  baseRefName: branch,
+  isCrossRepository: false,
+};
+
+/**
+ * GitHub as the step reads it: pull request 1 on `feature`, answered from the
+ * world and the origin's branch. `writes` counts what's said or changed on it.
+ */
+export const newClient = (world: World, writes: { n: number }) =>
+  HttpClient.make((request, url) => {
+    const path = decodeURIComponent(url.pathname);
+
+    if (path === "/graphql") {
+      const { query, variables } = Schema.decodeUnknownSync(
+        Schema.fromJsonString(GraphqlBody),
+      )(textOf(request));
+
+      if (query.includes("mutation")) {
+        writes.n += 1;
+
+        return json(request, 200, { data: {} });
+      }
+
+      if (query.includes("pullRequests(")) {
+        const above =
+          query.includes("baseRefName:") &&
+          world.stacked &&
+          variables?.["branch"] === branch;
+
+        return json(request, 200, {
+          data: {
+            repository: {
+              pullRequests: { nodes: above ? [layerNode] : [] },
+            },
+          },
+        });
+      }
+
+      const head = headOf(world);
+      const failing = world.failHead === head;
+      const full = query.includes("reviewThreads");
+
+      const rollup = {
+        state: failing ? "FAILURE" : "SUCCESS",
+        ...(full && {
+          contexts: {
+            nodes: failing
+              ? [
+                  {
+                    __typename: "CheckRun",
+                    name: "ci",
+                    status: "COMPLETED",
+                    conclusion: "FAILURE",
+                    detailsUrl: "https://ci.example.test/1",
+                    completedAt: iso(world.clock),
+                  },
+                ]
+              : [],
+          },
+        }),
+      };
+
+      return json(request, 200, {
+        data: {
+          ...(full && { viewer: { login: "me" } }),
+          repository: {
+            defaultBranchRef: { name: "main" },
+            pullRequest: {
+              number: 1,
+              title: "Feature",
+              url: `https://github.com/${repoName}/pull/1`,
+              state: world.state,
+              merged: world.state === "MERGED",
+              mergeable: world.mergeable,
+              mergeStateStatus: "CLEAN",
+              headRefOid: head,
+              headRefName: branch,
+              baseRefName: "main",
+              isCrossRepository: false,
+              maintainerCanModify: true,
+              headRepository: { nameWithOwner: repoName },
+              stack: null,
+              commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] },
+              ...(full && {
+                reviews: { nodes: [] },
+                reviewThreads: { nodes: [] },
+                comments: {
+                  nodes: world.comments.map((each) => ({
+                    id: each.id,
+                    author: { login: each.login },
+                    authorAssociation: "NONE",
+                    body: each.body,
+                    createdAt: iso(each.at),
+                    url: `https://github.com/${repoName}/pull/1#${each.id}`,
+                  })),
+                },
+              }),
+            },
+          },
+        },
+      });
+    }
+
+    const permission = /\/collaborators\/([^/]+)\/permission$/.exec(path);
+
+    if (permission !== null)
+      return json(request, 200, {
+        permission: permission[1] === "reviewer" ? "write" : "read",
+      });
+
+    if (path.endsWith("/notifications") && request.method === "GET")
+      return json(
+        request,
+        200,
+        world.notifications.map((each) => ({
+          id: each.id,
+          repository: { full_name: repoName },
+          subject: { title: each.title, type: each.type, url: each.url },
+        })),
+      );
+
+    const thread = /\/notifications\/threads\/([^/]+)$/.exec(path);
+
+    if (thread !== null && request.method === "PATCH") {
+      world.done.push(thread[1] ?? "");
+
+      return json(request, 200, {});
+    }
+
+    if (request.method === "GET") return json(request, 200, []);
+
+    writes.n += 1;
+
+    return json(request, 200, {});
+  });
+
+export const githubLayer = (client: HttpClient.HttpClient) =>
+  Layer.effect(
+    GitHubAccess,
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      return GitHubAccess.of({
+        client: () => Effect.succeed(github),
+        asUser: () => Effect.succeed(github),
+        token: () => Effect.succeed(Option.none()),
+      });
+    }),
+  ).pipe(
+    Layer.provide(
+      layerHttpClient({ token: Redacted.make("token") }).pipe(
+        Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+        Layer.provide(BunServices.layer),
+      ),
+    ),
+  );
+
+/** The agent: a session that commits its files on the branch and ends with the row it was told to pick. */
+const agentLayer = (probe: Probe, world: World) =>
+  Layer.effect(
+    AgentRun,
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const work = yield* Work;
+      const records = yield* GitHubRecords;
+      const fs = yield* FileSystem.FileSystem;
+
+      return AgentRun.of({
+        run: (request) =>
+          Effect.gen(function* () {
+            const current = yield* CurrentRun;
+            const ids = [...new Set(request.prompt.match(/ev\d+/g) ?? [])];
+
+            probe.calls += 1;
+            probe.active += 1;
+            probe.maxActive = Math.max(probe.maxActive, probe.active);
+
+            const failed = (message: string) =>
+              new StepFailed({ step: "agent", message, transient: false });
+
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                probe.active -= 1;
+              }),
+            );
+
+            const worktree = yield* checkouts
+              .worktree({
+                repo: decodeRepo(repoName),
+                ...(request.ref !== undefined && { ref: request.ref }),
+                name: "agent",
+                run: current.run.id,
+              })
+              .pipe(Effect.mapError((error) => failed(error.message)));
+
+            probe.prompts.push({
+              run: current.run.id,
+              ids,
+              text: request.prompt,
+              ref: request.ref,
+              worktree: worktree.path,
+            });
+
+            const files =
+              probe.files.length === 0
+                ? [{ name: `fix-${probe.calls}.txt`, content: "fix\n" }]
+                : probe.files;
+
+            for (const file of files)
+              yield* fs
+                .writeFileString(`${worktree.path}/${file.name}`, file.content)
+                .pipe(Effect.mapError((error) => failed(String(error))));
+
+            yield* checkouts
+              .commit(worktree, {
+                message: `Fix ${current.run.id}`,
+                run: current.run.id,
+              })
+              .pipe(Effect.mapError((error) => failed(error.message)));
+
+            if (probe.mid === "workOn" && probe.work !== null) {
+              const claimed = yield* work
+                .workOn({
+                  work: probe.work,
+                  repo: decodeRepo(repoName),
+                  branch,
+                })
+                .pipe(Effect.result);
+
+              probe.workOn = Result.isFailure(claimed)
+                ? claimed.failure._tag
+                : "claimed";
+            }
+
+            if (probe.mid === "stop")
+              yield* records
+                .shepherdStop({ repo: decodeRepo(repoName), number: 1 })
+                .pipe(Effect.ignore);
+
+            if (probe.mid === "fail")
+              return yield* failed("The agent fell over");
+
+            if (probe.mid === "outside") {
+              const seq = probe.outsiders.length;
+
+              probe.outsiders.push(
+                outsidePush(
+                  world.root,
+                  repoName,
+                  branch,
+                  `m-${seq}-${probe.calls}.txt`,
+                  `${seq}-${probe.calls}`,
+                  `outside meanwhile ${seq}`,
+                ),
+              );
+            }
+
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+
+            return {
+              outcome: {
+                outcome: "done",
+                summary: "Fixed what came in",
+                findings: [],
+                outputs: [],
+                agent: true,
+              },
+              text: [
+                "Fixed what came in.",
+                `Row: ${probe.rowLine ?? rowText[probe.row]}`,
+                "Evidence: it ran",
+                ...(probe.talk === "" ? [] : [probe.talk]),
+              ].join("\n"),
+              session: decodeSession("ses_model"),
+              worktree,
+            };
+          }),
+      });
+    }),
+  );
+
+const checkLayer = (probe: Probe) =>
+  Layer.succeed(
+    CheckRunner,
+    CheckRunner.of({
+      run: () =>
+        Effect.succeed({
+          passed: !probe.checkFails,
+          skipped: false,
+          summary: probe.checkFails ? "1 failed" : "ok",
+        }),
+    }),
+  );
+
+/** The worker's config, with a repository's check that always runs. */
+export const configFile = {
+  settings: {
+    shepherd: {
+      workRepos: [repoName],
+      checks: { [repoName]: "true" },
+    },
+  },
+};
+
+export const makeRuntime = (
+  root: string,
+  world: World,
+  probe: Probe,
+  writes: { n: number },
+  config: File = configFile,
+) => {
+  const server = layerSql.pipe(
+    Layer.provideMerge(checksLayer),
+    Layer.provideMerge(
+      Layer.mergeAll(tokensLayer, searchLayer).pipe(
+        Layer.provide(recordedHttp(() => ({ status: 404, body: {} }))),
+      ),
+    ),
+    Layer.provideMerge(configLayer()),
+    Layer.provideMerge(runsLayer({ now: monday })),
+  );
+
+  const checkouts = checkoutsLayer({
+    mirrors: `${root}/mirrors`,
+    worktrees: `${root}/worktrees`,
+    remote: `file://${root}/origins/{repo}.git`,
+    author: { name: "Upkeep", email: "upkeep@example.test" },
+  }).pipe(Layer.provide(layerAmbient), Layer.provide(BunServices.layer));
+
+  return ManagedRuntime.make(
+    Layer.mergeAll(
+      agentLayer(probe, world),
+      checkLayer(probe),
+      githubLayer(newClient(world, writes)),
+      runLogLayer(),
+      layerOf(config),
+    ).pipe(
+      Layer.provideMerge(checkouts),
+      Layer.provideMerge(BunServices.layer),
+      Layer.provideMerge(server),
+    ),
+  );
+};
+
+export type Runtime = ReturnType<typeof makeRuntime>;
+
+export const contextFor = (current: CurrentRun["Service"]): StepContext => ({
+  run: current.run.id,
+  automation: current.automation,
+  coordinator: current.coordinator,
+  machine: current.machine,
+  bindings: { repo: decodeRepo(repoName), pr: 1 },
+  hold: current.hold,
+});
+
+export const inputFor = (mode: Mode): StepInput<"shepherd"> => {
+  const call = StepCall.cases.shepherd.make({
+    mode,
+    repo: decodeRepo(repoName),
+    pr: 1,
+  });
+
+  if (!isBound(call) || !Predicate.isTagged(call, "shepherd"))
+    throw new Error("The shepherd step's call didn't bind");
+
+  return call;
+};
+
+/** The run a pass is, as the executor hands it to a step. */
+export const currentFor = (
+  run: string,
+  mode: Mode,
+  hold: boolean,
+): CurrentRun["Service"] => {
+  const claimed = claimedRun({
+    id: run,
+    leaseUntil: 0,
+    hold,
+    steps: [inputFor(mode)],
+  });
+
+  return {
+    run: claimed,
+    step: "shepherd",
+    index: 0,
+    automation: claimed.automation,
+    coordinator: claimed.coordinator,
+    machine: decodeMachine("worker-a"),
+    fired: claimed.fired,
+    bindings: claimed.bindings,
+    hold,
+    previous: [],
+  };
+};
+
+/** The pull request's events recorded so far, of every kind. */
+export const recordedCount = Effect.gen(function* () {
+  const records = yield* GitHubRecords;
+
+  return (yield* records.shepherdEvents({
+    repo: decodeRepo(repoName),
+    number: 1,
+    limit: 500,
+  })).length;
+});
+
+export const claimsOf = Effect.gen(function* () {
+  const work = yield* Work;
+
+  return (yield* work.claims({ repo: decodeRepo(repoName) })).length;
+});
+
+/** The fixes waiting on his say. */
+export const openHeld = Effect.gen(function* () {
+  const held = yield* Held;
+
+  return (yield* held.list({})).filter(
+    (each) =>
+      each.state === "open" &&
+      each.choices.length > 0 &&
+      each.title.includes("#1"),
+  );
+});
+
+/** The origin every trial starts from, built once and copied. */
+const template = (() => {
+  let made: string | undefined;
+
+  return () => {
+    if (made !== undefined) return made;
+
+    made = tempRoot();
+
+    const built = made;
+
+    process.on("exit", () => removeRoot(built));
+
+    seedOrigin(made, repoName);
+    outsidePush(made, repoName, branch, "f.txt", "f", "Feature");
+
+    return made;
+  };
+})();
+
+export interface Env {
+  readonly runtime: Runtime;
+  readonly world: World;
+  readonly probe: Probe;
+  readonly seed: string;
+  readonly calls: { n: number };
+  readonly runs: { n: number };
+  readonly counter: { n: number };
+  readonly writes: { n: number };
+  readonly work: WorkId;
+}
+
+/** Runs an effect on the environment's services, its randomness seeded so it replays. */
+export const on = <A, E>(
+  env: Env,
+  effect: Effect.Effect<A, E, ManagedRuntime.ManagedRuntime.Services<Runtime>>,
+) =>
+  env.runtime.runPromiseExit(
+    effect.pipe(Random.withSeed(`${env.seed}:${env.calls.n++}`)),
+  );
+
+/** A fresh environment: `feature` on origin with a commit, handed over to Shepherd as pull request 1, and a piece of work for Work to try to take its branch. */
+export const open = async (
+  seed: string,
+  config: File = configFile,
+): Promise<Env> => {
+  const root = tempRoot();
+
+  cpSync(`${template()}/origins`, `${root}/origins`, { recursive: true });
+
+  const world = newWorld(root);
+  const probe = newProbe();
+  const writes = { n: 0 };
+  const runtime = makeRuntime(root, world, probe, writes, config);
+
+  const work = await runtime.runPromise(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+      const records = yield* GitHubRecords;
+      const items = yield* Work;
+
+      yield* fixture.put(
+        definition(
+          "shepherd",
+          [Trigger.cases.ByHand.make({})],
+          [StepCall.cases.shepherd.make({ mode: "watch" })],
+        ),
+      );
+
+      yield* records.shepherdAdd({ repo: decodeRepo(repoName), number: 1 });
+
+      const created = yield* items.create({
+        kind: "task",
+        title: "Work on the feature",
+        stages: ["build"],
+        coordinator: decodeCoordinator("general"),
+      });
+
+      return created.id;
+    }),
+  );
+
+  probe.work = work;
+
+  return {
+    runtime,
+    world,
+    probe,
+    seed,
+    calls: { n: 0 },
+    runs: { n: 0 },
+    counter: { n: 0 },
+    writes,
+    work,
+  };
+};
+
+export const close = async (env: Env) => {
+  await env.runtime.dispose();
+  removeRoot(env.world.root);
+};
+
+/** What a pass came to, or why it threw. */
+export interface Passed {
+  readonly found: ReadonlyArray<Finding>;
+  readonly out: StepOutcome | undefined;
+  readonly failure: string | undefined;
+}
+
+/** One pass of the step on pull request 1, its run `run_<n>`. */
+export const pass = async (
+  env: Env,
+  mode: Mode,
+  options: { readonly hold?: boolean } = {},
+): Promise<Passed> => {
+  env.runs.n += 1;
+
+  const hold = options.hold ?? false;
+  const current = currentFor(`run_${env.runs.n}`, mode, hold);
+
+  const exit = await on(
+    env,
+    Effect.gen(function* () {
+      const input = inputFor(mode);
+      const context = contextFor(current);
+      const found = yield* step.check(input, context);
+
+      return {
+        found,
+        out:
+          found.length === 0
+            ? undefined
+            : yield* step.act(found, input, context),
+      };
+    }).pipe(Effect.provideService(CurrentRun, current)),
+  );
+
+  return Exit.isSuccess(exit)
+    ? { ...exit.value, failure: undefined }
+    : {
+        found: [],
+        out: undefined,
+        failure: Cause.pretty(exit.cause).slice(0, 800),
+      };
+};
+
+/** The `act` of a pass on findings of the test's own making, as a sweep or a watch hands it. */
+export const actOn = async (
+  env: Env,
+  mode: Mode,
+  found: ReadonlyArray<Finding>,
+): Promise<Passed> => {
+  env.runs.n += 1;
+
+  const current = currentFor(`run_${env.runs.n}`, mode, false);
+
+  const exit = await on(
+    env,
+    step
+      .act(found, inputFor(mode), contextFor(current))
+      .pipe(Effect.provideService(CurrentRun, current)),
+  );
+
+  return Exit.isSuccess(exit)
+    ? { found, out: exit.value, failure: undefined }
+    : {
+        found,
+        out: undefined,
+        failure: Cause.pretty(exit.cause).slice(0, 800),
+      };
+};
+
+/** Someone with write access comments on the pull request. */
+export const comment = (env: Env, body = "please change this") => {
+  env.counter.n += 1;
+
+  env.world.comments.push({
+    id: `c${env.counter.n}`,
+    login: "reviewer",
+    body: `ev${env.counter.n} ${body}`,
+    at: env.world.clock + 1000,
+  });
+};
+
+/** Answers the fix waiting on his say, as the dashboard would. */
+export const answer = async (
+  env: Env,
+  choice: "approve" | "send-back" | "drop",
+  text?: string,
+) => {
+  const exit = await on(
+    env,
+    Effect.gen(function* () {
+      const held = yield* Held;
+      const [item] = yield* openHeld;
+
+      if (item === undefined) return "none";
+
+      yield* held.answer({
+        held: item.id,
+        choice,
+        ...(text !== undefined && { text }),
+        from: "dashboard",
+      });
+
+      return choice;
+    }),
+  );
+
+  return Exit.isSuccess(exit) ? exit.value : "failed";
+};

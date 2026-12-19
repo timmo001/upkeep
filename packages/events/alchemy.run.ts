@@ -1,8 +1,13 @@
 /**
  * The events Worker's infrastructure as an Alchemy stack: the `upkeep-events`
  * Worker at events.upkeep.timmo.dev, producing to the `upkeep-events` Queue
- * the server pulls from. Deploy it with `mise run events:deploy`, with the
- * GitHub App's webhook secret in WEBHOOK_SECRET.
+ * the server pulls from. The GitHub App's webhook secret goes in
+ * WEBHOOK_SECRET, and the union of the automations' `GitHub` triggers in
+ * EVENT_TRIGGERS (JSON, see src/triggers.ts), which sets what's queued.
+ *
+ * Until the switch the live Worker stays on main's build: run
+ * `mise run events:plan` from the rebuild branch to see the change, and never
+ * `events:deploy`.
  */
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
@@ -32,6 +37,7 @@ export default Alchemy.Stack(
       env: {
         EVENTS: queue,
         WEBHOOK_SECRET: Config.Redacted("WEBHOOK_SECRET"),
+        EVENT_TRIGGERS: Config.String("EVENT_TRIGGERS"),
       },
     }).pipe(Alchemy.AdoptPolicy.adopt(true));
 

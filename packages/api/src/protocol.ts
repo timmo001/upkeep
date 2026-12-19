@@ -1,0 +1,55 @@
+/**
+ * The protocol workers, the CLI, the plugin and the dashboard speak with the
+ * server, and the routes they speak it on. Raise `protocol` with any change
+ * to an RPC group's shape; the server refuses a worker on another protocol,
+ * and a release ships in the same rollout so mise-installed workers can
+ * catch up.
+ */
+export const protocol = 15;
+
+/**
+ * `ServerRpcs` for the dashboard, CLI and plugin: Effect RPC over HTTP POST
+ * with the NDJSON serialization. Streams arrive as a chunked response.
+ */
+export const rpcPath = "/api/rpc";
+
+/**
+ * `ServerRpcs` for the dashboard: the same group over one WebSocket, so every
+ * call and stream shares one connection, where HTTP/1.1 would hold one each
+ * and a browser opens only six to a server. A browser can't set a header on
+ * a WebSocket, so the page offers two subprotocols, `rpcSocketProtocol` then
+ * `bearerProtocol(token)`, and the server answers with the first; the token
+ * stays out of the URL and so out of every log.
+ */
+export const rpcSocketPath = "/api/rpc/socket";
+
+export const rpcSocketProtocol = "upkeep.rpc";
+
+export const bearerProtocolPrefix = "upkeep.bearer.";
+
+export const bearerProtocol = (token: string) =>
+  `${bearerProtocolPrefix}${token}`;
+
+/**
+ * The worker channel: a WebSocket upgrade, with Effect RPC both ways over it
+ * through the multiplexer in `mux.ts`.
+ */
+export const channelPath = "/api/channel";
+
+/** Pairing, over plain HTTP: a new device has no token yet. */
+export const pairingPaths = {
+  /** POST `StartPairing` with a dashboard token; answers `Pairing`. */
+  start: "/api/pairing/start",
+  /** POST `CompletePairing` with no token; answers `IssuedToken`. */
+  complete: "/api/pairing/complete",
+} as const;
+
+/**
+ * Every route but `/api/health`, `pairingPaths.complete` and the dashboard's
+ * static files needs `Authorization: Bearer <token>`. The worker sends it on
+ * the channel's upgrade, which is where its identity comes from; the
+ * dashboard's socket carries it as `bearerProtocol(token)` instead.
+ */
+export const authHeader = "authorization";
+
+export const bearer = (token: string) => `Bearer ${token}`;

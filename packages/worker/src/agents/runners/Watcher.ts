@@ -1,0 +1,384 @@
+/**
+ * The relay: the worker's side of what a session is doing. Every 15 seconds
+ * (Effect `Clock`) it reads the sessions Upkeep marked and their pending
+ * permissions and questions, and `watch.ts` decides what changed: it tells
+ * the server (`sessions.observe`), puts a renamed title back, holds a
+ * permission that has waited a minute for him (`held.hold`, keyed by the
+ * session and the permission, with its last summary line `Permission <id>`
+ * so a restarted worker finds what it already held), and withdraws one whose
+ * prompt is gone. His answers arrive through `held.changes`: allow once
+ * replies `once`, allow always and allow for reply `always` (the coordinator
+ * makes the scope's change when Sessions wakes it), deny replies `reject`;
+ * a reply to a prompt that's gone is ignored, and one that couldn't reach
+ * OpenCode is tried again on the next pass.
+ */
+import type { HeldId } from "@upkeep/api/ids";
+import { SessionId } from "@upkeep/api/ids";
+import type { Held } from "@upkeep/api/held/Schema";
+import { Service as HeldService } from "@upkeep/api/held/Service";
+import { Service as SessionsService } from "@upkeep/api/sessions/Service";
+import { OpenCode, type SessionError } from "@upkeep/opencode-client/Client";
+import type * as Wire from "@upkeep/opencode-client/Schema";
+import { Clock, Duration, Effect, Layer, Option, Schema, Stream } from "effect";
+import { markingOf } from "./meta.ts";
+import {
+  decide,
+  empty,
+  type Memory,
+  type Pending,
+  type Seen,
+} from "./watch.ts";
+
+export const every = Duration.seconds(15);
+
+const decodeSession = Schema.decodeUnknownSync(SessionId);
+
+const permissionTitle = (request: Wire.PermissionRequest) => {
+  const message = request.message?.trim();
+
+  return message === undefined || message === ""
+    ? [request.action, ...request.resources].join(" ")
+    : message;
+};
+
+const lastLine = /(?:^|\n)Permission (\S+)\s*$/;
+
+const keyOf = (session: string, permission: string) =>
+  `permission:${session}:${permission}`;
+
+type Reply = "once" | "always" | "reject";
+
+const replyFor = (choice: string | undefined): Reply | undefined => {
+  if (choice === "allow-once") return "once";
+
+  if (choice === "allow-always" || choice === "allow-for") return "always";
+
+  if (choice === "deny") return "reject";
+
+  return undefined;
+};
+
+interface Hold {
+  readonly session: string;
+  readonly permission: string;
+}
+
+export const make = Effect.gen(function* () {
+  const oc = yield* OpenCode;
+  const sessions = yield* SessionsService;
+  const held = yield* HeldService;
+  const memories = new Map<string, Memory>();
+  const stopped = new Set<string>();
+  const holds = new Map<HeldId, Hold>();
+  let rebuilt = false;
+
+  const heldIdOf = (session: string, permission: string) => {
+    for (const [id, hold] of holds)
+      if (hold.session === session && hold.permission === permission) return id;
+
+    return undefined;
+  };
+
+  const rebuild = held.list({ kinds: ["permission"], states: ["open"] }).pipe(
+    Effect.map((items) => {
+      for (const item of items) {
+        const session = item.about.session;
+        const permission = lastLine.exec(item.summary)?.[1];
+
+        if (session !== undefined && permission !== undefined)
+          holds.set(item.id, { session, permission });
+      }
+
+      rebuilt = true;
+    }),
+  );
+
+  const memoryOf = (session: string): Memory =>
+    memories.get(session) ?? {
+      ...empty,
+      held: new Set(
+        [...holds.values()].flatMap((hold) =>
+          hold.session === session ? [hold.permission] : [],
+        ),
+      ),
+    };
+
+  const seenOf = Effect.fnUntraced(function* (
+    session: string,
+    listed: Wire.SessionInfo | undefined,
+    active: boolean,
+  ) {
+    const found: Wire.SessionInfo | undefined =
+      listed ??
+      (yield* oc
+        .get(session)
+        .pipe(
+          Effect.catchTag("SessionGone", () =>
+            Effect.succeed<Wire.SessionInfo | undefined>(undefined),
+          ),
+        ));
+
+    if (found === undefined)
+      return {
+        title: "",
+        wanted: undefined,
+        archived: true,
+        active: false,
+        permissions: [],
+        forms: [],
+      } satisfies Seen;
+
+    const archived = found.time.archived !== undefined;
+
+    const gone = <A>(effect: Effect.Effect<A, SessionError>) =>
+      effect.pipe(
+        Effect.catchTag("SessionGone", () =>
+          Effect.succeed<ReadonlyArray<never>>([]),
+        ),
+      );
+
+    const permissions = archived
+      ? []
+      : yield* gone(oc.permissions(session)).pipe(
+          Effect.map((all) =>
+            all.map((request): Pending => ({
+              id: request.id,
+              title: permissionTitle(request),
+            })),
+          ),
+        );
+
+    const forms = archived
+      ? []
+      : yield* gone(oc.forms(session)).pipe(
+          Effect.map((all) =>
+            all.map((form): Pending => ({ id: form.id, title: form.title })),
+          ),
+        );
+
+    return {
+      title: found.title ?? "",
+      wanted: Option.getOrUndefined(markingOf(found.metadata))?.title,
+      archived,
+      active,
+      permissions,
+      forms,
+    } satisfies Seen;
+  });
+
+  const watchOne = Effect.fnUntraced(function* (
+    session: string,
+    listed: Wire.SessionInfo | undefined,
+    active: boolean,
+    now: number,
+  ) {
+    const before = memoryOf(session);
+    const seen = yield* seenOf(session, listed, active);
+    const decision = decide(before, seen, now);
+    let next = decision.memory;
+
+    if (decision.observe !== undefined) {
+      const observed = decision.observe;
+
+      const ok = yield* sessions
+        .observe({
+          session: decodeSession(session),
+          state: observed.state,
+          ...(observed.until !== undefined && { until: observed.until }),
+          ...(observed.title !== "" && { title: observed.title }),
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.catchTag("SessionNotFound", () =>
+            Effect.sync(() => {
+              stopped.add(session);
+              memories.delete(session);
+
+              return undefined;
+            }),
+          ),
+        );
+
+      if (ok === undefined) return;
+    }
+
+    if (decision.retitle !== undefined)
+      yield* oc
+        .update(session, { title: decision.retitle })
+        .pipe(Effect.ignore);
+
+    for (const permission of decision.hold) {
+      const owner = yield* sessions
+        .ownerOf({ session: decodeSession(session) })
+        .pipe(Effect.option);
+
+      const made = Option.isNone(owner)
+        ? Option.none<Held>()
+        : yield* held
+            .hold({
+              key: keyOf(session, permission.id),
+              kind: "permission",
+              coordinator: owner.value.coordinator,
+              title: `${seen.wanted ?? (seen.title || "A session")} asks: ${permission.title}`,
+              summary: `${permission.title}\nPermission ${permission.id}`,
+              choices: [],
+              about: { session: decodeSession(session) },
+              urgent: false,
+            })
+            .pipe(Effect.map(Option.some));
+
+      if (Option.isSome(made))
+        holds.set(made.value.id, { session, permission: permission.id });
+      else {
+        const withheld = new Set(next.held);
+
+        withheld.delete(permission.id);
+        next = { ...next, held: withheld };
+      }
+    }
+
+    for (const permission of decision.withdraw) {
+      const id = heldIdOf(session, permission);
+
+      if (id === undefined) continue;
+
+      // Forgotten only once the server has it withdrawn, so a failure is
+      // tried again on the next pass instead of leaving an open item for a
+      // prompt that is gone.
+      const done = yield* held.withdraw({ held: id }).pipe(
+        Effect.as(true),
+        Effect.catchTag("HeldNotFound", () => Effect.succeed(true)),
+        Effect.catchCause(() => Effect.succeed(false)),
+      );
+
+      if (done) holds.delete(id);
+      else next = { ...next, held: new Set([...next.held, permission]) };
+    }
+
+    if (
+      next.observed?.state === "ended" &&
+      decision.observe !== undefined &&
+      next.held.size === 0
+    )
+      memories.delete(session);
+    else memories.set(session, next);
+  });
+
+  const applying = new Set<HeldId>();
+
+  /** His answer to a held permission, applied to the prompt. */
+  const reply = Effect.fnUntraced(function* (item: Held) {
+    const hold = holds.get(item.id);
+
+    if (hold === undefined || item.state !== "answered") return;
+
+    const decision = replyFor(item.answer?.choice);
+
+    if (decision === undefined) return;
+
+    yield* oc.replyPermission(hold.session, hold.permission, decision).pipe(
+      Effect.catchTags({
+        SessionGone: () => Effect.void,
+        OpenCodeRejected: () => Effect.void,
+      }),
+      Effect.tap(() => Effect.sync(() => holds.delete(item.id))),
+      Effect.catchTag("OpenCodeUnavailable", () => Effect.void),
+    );
+  });
+
+  /** One answer at a time: `listen` and a pass can see the same one. */
+  const apply = (item: Held) =>
+    Effect.suspend(() => {
+      if (applying.has(item.id)) return Effect.void;
+
+      applying.add(item.id);
+
+      return reply(item).pipe(
+        Effect.ensuring(Effect.sync(() => applying.delete(item.id))),
+      );
+    });
+
+  /** One look at every session, and at the answers waiting to be applied. */
+  const pass = Effect.gen(function* () {
+    if (!rebuilt) yield* rebuild;
+
+    const now = yield* Clock.currentTimeMillis;
+    const listed = yield* oc.list();
+    const running = new Set(yield* oc.active());
+
+    const byId = new Map(
+      listed
+        .filter(
+          (info) =>
+            Option.isSome(markingOf(info.metadata)) && !stopped.has(info.id),
+        )
+        .map((info) => [info.id, info] as const),
+    );
+
+    const ids = new Set([
+      ...byId.keys(),
+      ...memories.keys(),
+      ...[...holds.values()].flatMap((hold) =>
+        stopped.has(hold.session) ? [] : [hold.session],
+      ),
+    ]);
+
+    yield* Effect.forEach(
+      ids,
+      (id) =>
+        watchOne(id, byId.get(id), running.has(id), now).pipe(
+          Effect.catchTags({
+            OpenCodeUnavailable: () => Effect.void,
+            OpenCodeRejected: () => Effect.void,
+          }),
+        ),
+      { discard: true },
+    );
+
+    yield* Effect.forEach(
+      [...holds.keys()],
+      (id) =>
+        held.get({ held: id }).pipe(
+          Effect.flatMap(apply),
+          Effect.catchTag("HeldNotFound", () =>
+            Effect.sync(() => holds.delete(id)),
+          ),
+        ),
+      { discard: true },
+    );
+  }).pipe(
+    Effect.catchTags({
+      OpenCodeUnavailable: () => Effect.void,
+      OpenCodeRejected: () => Effect.void,
+    }),
+  );
+
+  /** His answers as they come, resubscribing after the link drops. */
+  const listen = Effect.forever(
+    held.changes().pipe(
+      Stream.runForEach(apply),
+      Effect.catchCause(() => Effect.void),
+      Effect.andThen(Effect.sleep("1 second")),
+    ),
+  );
+
+  return { pass, listen };
+});
+
+/** The relay running for as long as the layer lives. */
+export const layer = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const relay = yield* make;
+
+    yield* Effect.forkScoped(
+      Effect.forever(
+        relay.pass.pipe(
+          Effect.catchCause(() => Effect.void),
+          Effect.andThen(Effect.sleep(every)),
+        ),
+      ),
+    );
+
+    yield* Effect.forkScoped(relay.listen);
+  }),
+);

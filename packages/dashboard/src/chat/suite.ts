@@ -1,0 +1,514 @@
+/**
+ * What the chat's and the column's browser suites share, on top of the
+ * dashboard harness: the same built page, token and server, with actions that
+ * select a coordinator or a worker, type, send and scroll in the page, and a
+ * snapshot of what the chat and the left column drew. The harness's own page
+ * can only resize and open sheets and reads nothing of an area, so this takes
+ * its options (`page.platform().options`), keeps its `act` and `observe` for
+ * what they know, and adds these on top. It declares the test as `dashboardTest`
+ * does, with `checkEverywhere` first at every step.
+ *
+ * Counting changes to the DOM: an observer on each element's shadow root adds
+ * one to `data-tear-edits` on the message or the column row whose content
+ * changed, once per batch of changes, so a suite can show that a streamed
+ * chunk or a live change touched one row only. Selecting goes through
+ * `click()` on the element rather than a pointer press, which the harness
+ * counts as an input after which streams stop reaching the page.
+ */
+import { test, type Choice, type World } from "@anomaly/tear/mbt";
+import { browser, type Page } from "@anomaly/tear-browser";
+import {
+  links as systemLinks,
+  serverHost,
+  services,
+  type ServerOptions,
+} from "@upkeep/system-test/harness";
+import { Schema } from "effect";
+import {
+  type Action,
+  checkEverywhere,
+  decodeSnap,
+  page as base,
+  type PageAction,
+  type Snap,
+} from "../system-harness.ts";
+
+export type ChatAction =
+  | { kind: "coordinator"; id: string }
+  | { kind: "worker"; id: string }
+  | { kind: "type"; text: string }
+  | { kind: "send" }
+  | { kind: "say"; text: string; to: string | null }
+  | { kind: "scroll"; to: "top" | "middle" | "bottom" }
+  | { kind: "held-link" }
+  | { kind: "divider" }
+  | { kind: "successor" };
+
+const MessageRow = Schema.Struct({
+  id: Schema.String,
+  role: Schema.String,
+  text: Schema.String,
+  /** How many times this message's content changed in place since the page was watched. */
+  edits: Schema.Number,
+});
+
+const SessionRow = Schema.Struct({
+  id: Schema.String,
+  state: Schema.String,
+  role: Schema.String,
+  /** The session whose row this one is drawn inside. */
+  nestedUnder: Schema.NullOr(Schema.String),
+  unowned: Schema.Boolean,
+  mark: Schema.Boolean,
+  work: Schema.NullOr(Schema.String),
+  until: Schema.NullOr(Schema.String),
+  edits: Schema.Number,
+});
+
+const Section = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  description: Schema.String,
+  unread: Schema.Number,
+  openWork: Schema.Number,
+  work: Schema.Array(Schema.String),
+  current: Schema.Boolean,
+  sessions: Schema.Array(SessionRow),
+});
+
+const ChatView = Schema.Struct({
+  session: Schema.String,
+  /** The coordinator whose chat is selected, and the worker picked under it, if one is. */
+  coordinator: Schema.String,
+  worker: Schema.String,
+  status: Schema.String,
+  view: Schema.String,
+  title: Schema.String,
+  workerOf: Schema.String,
+  work: Schema.String,
+  banner: Schema.NullOr(Schema.String),
+  successor: Schema.NullOr(Schema.String),
+  divider: Schema.NullOr(Schema.String),
+  noSession: Schema.Boolean,
+  note: Schema.NullOr(Schema.String),
+  draft: Schema.NullOr(Schema.String),
+  /** What the last `type` put in the selected coordinator's composer, or null when it was never typed or has been sent since. */
+  typed: Schema.NullOr(Schema.String),
+  /** Whether a message was sent to the selected coordinator from this page, as far as the suite saw. */
+  sent: Schema.Boolean,
+  /** Whether the composer has the page's focus. */
+  focused: Schema.Boolean,
+  /** The kind of the last action the page was given. */
+  last: Schema.String,
+  scrollTop: Schema.Number,
+  scrollHeight: Schema.Number,
+  clientHeight: Schema.Number,
+  messages: Schema.Array(MessageRow),
+  heldLinks: Schema.Array(Schema.String),
+  /** Where he had scrolled to in this session when he last left it, if the last action came back to it. */
+  returned: Schema.NullOr(
+    Schema.Struct({ top: Schema.Number, pinned: Schema.Boolean }),
+  ),
+});
+
+const Extra = Schema.Struct({
+  chat: ChatView,
+  column: Schema.Struct({
+    connection: Schema.String,
+    coordinators: Schema.Array(Section),
+  }),
+});
+
+const decodeExtra = Schema.decodeUnknownSync(Extra);
+
+export type Full = Snap & typeof Extra.Type;
+
+const extraKinds: ReadonlyArray<string> = [
+  "coordinator",
+  "worker",
+  "type",
+  "send",
+  "say",
+  "scroll",
+  "held-link",
+  "divider",
+  "successor",
+];
+
+const isChatAction = (action: PageAction | ChatAction): action is ChatAction =>
+  extraKinds.includes(action.kind);
+
+/** Notes the action about to be taken, and that it isn't a selection (which sets `tearSelected` itself). */
+const noting = (page: Page, kind: string) =>
+  page.evaluate((last) => {
+    document.documentElement.dataset["tearSelected"] = "0";
+    document.documentElement.dataset["tearLast"] = last;
+  }, kind);
+
+/** Clicks the column's element, after noting where the chat is scrolled to in the session it leaves. */
+const select = async (page: Page, selector: string) => {
+  await page.evaluate((target) => {
+    const app = document.querySelector("upkeep-app")?.shadowRoot;
+    const chat = app?.querySelector("upkeep-chat");
+    const scroller = chat?.shadowRoot?.querySelector("[data-scroller]");
+    const session = chat?.getAttribute("data-session");
+
+    if (
+      chat != null &&
+      scroller instanceof HTMLElement &&
+      session != null &&
+      session !== ""
+    ) {
+      const pinned =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+
+      chat.setAttribute(
+        `data-tear-left-${session}`,
+        `${scroller.scrollTop},${pinned}`,
+      );
+    }
+
+    document.documentElement.dataset["tearSelected"] = "1";
+
+    const element = app
+      ?.querySelector("upkeep-sessions")
+      ?.shadowRoot?.querySelector(target);
+
+    if (element instanceof HTMLElement) element.click();
+  }, selector);
+};
+
+const doChat = async (page: Page, action: ChatAction) => {
+  if (action.kind === "coordinator" || action.kind === "worker") {
+    await noting(page, action.kind);
+
+    return select(
+      page,
+      action.kind === "coordinator"
+        ? `section[data-coordinator="${action.id}"] > button.coordinator`
+        : `li[data-session="${action.id}"] > button`,
+    );
+  }
+
+  await noting(page, action.kind);
+
+  if (action.kind === "say" && action.to !== null) {
+    await select(
+      page,
+      `section[data-coordinator="${action.to}"] > button.coordinator`,
+    );
+    await noting(page, action.kind);
+    await page
+      .locator(
+        `upkeep-chat[data-coordinator="${action.to}"] textarea[data-composer]`,
+      )
+      .fill(action.text);
+  }
+
+  if (action.kind === "type") {
+    await page.locator("upkeep-chat textarea[data-composer]").fill(action.text);
+
+    return page.evaluate((text) => {
+      const chat = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat");
+
+      const coordinator = chat?.getAttribute("data-coordinator");
+
+      if (chat != null && coordinator != null)
+        chat.setAttribute(`data-tear-typed-${coordinator}`, text);
+    }, action.text);
+  }
+
+  if (action.kind === "send" || action.kind === "say") {
+    if (action.kind === "say" && action.to === null)
+      await page
+        .locator("upkeep-chat textarea[data-composer]")
+        .fill(action.text);
+
+    return page.evaluate(() => {
+      const chat = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-chat");
+
+      const form = chat?.shadowRoot?.querySelector("form.composer");
+      const coordinator = chat?.getAttribute("data-coordinator");
+
+      // Whether the text stays depends on whether it went, which only the server knows
+      if (chat != null && coordinator != null)
+        chat.setAttribute(`data-tear-typed-${coordinator}`, "?");
+
+      if (form instanceof HTMLFormElement) form.requestSubmit();
+    });
+  }
+
+  if (
+    action.kind === "held-link" ||
+    action.kind === "divider" ||
+    action.kind === "successor"
+  )
+    return page.evaluate(
+      (selector) => {
+        const link = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-chat")
+          ?.shadowRoot?.querySelector(selector);
+
+        if (link instanceof HTMLElement) link.click();
+      },
+      {
+        "held-link": "[data-held]",
+        divider: "[data-divider] button",
+        successor: "[data-successor]",
+      }[action.kind],
+    );
+
+  return page.evaluate((to) => {
+    const scroller = document
+      .querySelector("upkeep-app")
+      ?.shadowRoot?.querySelector("upkeep-chat")
+      ?.shadowRoot?.querySelector("[data-scroller]");
+
+    if (!(scroller instanceof HTMLElement)) return;
+
+    const max = scroller.scrollHeight - scroller.clientHeight;
+
+    scroller.scrollTop = { bottom: max + 1, top: 0, middle: max / 2 }[to];
+  }, action.to);
+};
+
+const extra = (page: Page) =>
+  page.evaluate(() => {
+    const app = document.querySelector("upkeep-app")?.shadowRoot;
+    const chat = app?.querySelector("upkeep-chat");
+    const column = app?.querySelector("upkeep-sessions");
+    const chatRoot = chat?.shadowRoot;
+    const columnRoot = column?.shadowRoot;
+
+    const text = (element: Element | null | undefined) =>
+      element?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+
+    const attr = (element: Element | null | undefined, name: string) =>
+      element?.getAttribute(name) ?? null;
+
+    // One count per batch of changes to a message's or a row's content
+    const watch = (host: Element | null | undefined, within: string) => {
+      if (host == null || host.shadowRoot == null) return;
+
+      if (host.hasAttribute("data-tear-watching")) return;
+
+      host.setAttribute("data-tear-watching", "");
+
+      new MutationObserver((records) => {
+        const hit = new Set<Element>();
+
+        for (const record of records) {
+          const name = record.attributeName ?? "";
+
+          if (
+            record.type === "attributes" &&
+            (name.startsWith("data-tear") || name === "aria-current")
+          )
+            continue;
+
+          const node = record.target;
+          const element = node instanceof Element ? node : node.parentElement;
+          const owner = element?.closest(within);
+
+          if (owner != null) hit.add(owner);
+        }
+
+        for (const owner of hit)
+          owner.setAttribute(
+            "data-tear-edits",
+            String(Number(owner.getAttribute("data-tear-edits") ?? "0") + 1),
+          );
+      }).observe(host.shadowRoot, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+      });
+    };
+
+    watch(chat, "article.message");
+    watch(column, "li[data-session]");
+
+    const edits = (element: Element) =>
+      Number(element.getAttribute("data-tear-edits") ?? "0");
+
+    const scroller = chatRoot?.querySelector("[data-scroller]");
+    const composer = chatRoot?.querySelector("textarea[data-composer]");
+    const session = chat?.getAttribute("data-session") ?? "";
+    const coordinator = chat?.getAttribute("data-coordinator") ?? "";
+    const left = chat?.getAttribute(`data-tear-left-${session}`) ?? null;
+    const typed = chat?.getAttribute(`data-tear-typed-${coordinator}`) ?? null;
+    const selected = document.documentElement.dataset["tearSelected"] === "1";
+    const [leftTop, leftPinned] = (left ?? "").split(",");
+
+    const sections = [
+      ...(columnRoot?.querySelectorAll("section[data-coordinator]") ?? []),
+    ].map((section) => ({
+      id: section.getAttribute("data-coordinator") ?? "",
+      name: text(section.querySelector("button.coordinator > span")),
+      description: text(section.querySelector(".description")),
+      unread: Number(
+        section.querySelector("[data-unread]")?.getAttribute("data-unread") ??
+          "0",
+      ),
+      openWork: Number(
+        section
+          .querySelector("[data-open-work]")
+          ?.getAttribute("data-open-work") ?? "0",
+      ),
+      work: [...section.querySelectorAll("li[data-work]")].map(
+        (item) => item.getAttribute("data-work") ?? "",
+      ),
+      current:
+        section
+          .querySelector("button.coordinator")
+          ?.getAttribute("aria-current") === "true",
+      sessions: [...section.querySelectorAll("li[data-session]")].map(
+        (item) => ({
+          id: item.getAttribute("data-session") ?? "",
+          state: item.getAttribute("data-state") ?? "",
+          role: item.getAttribute("data-role") ?? "",
+          nestedUnder:
+            item.parentElement
+              ?.closest("li[data-session]")
+              ?.getAttribute("data-session") ?? null,
+          unowned: item.hasAttribute("data-unowned"),
+          mark: item.querySelector(":scope > button [data-mark]") !== null,
+          work:
+            item.closest("li[data-work]")?.getAttribute("data-work") ?? null,
+          until:
+            item.querySelector(":scope > button .until")?.textContent?.trim() ??
+            null,
+          edits: edits(item),
+        }),
+      ),
+    }));
+
+    return {
+      chat: {
+        session,
+        coordinator,
+        worker: chat?.getAttribute("data-worker") ?? "",
+        status: chat?.getAttribute("data-status") ?? "",
+        view: attr(chatRoot?.querySelector("header.bar"), "data-view") ?? "",
+        title: text(chatRoot?.querySelector("header.bar h2")),
+        workerOf: text(
+          chatRoot?.querySelector("header.bar [data-coordinator]"),
+        ),
+        work: text(chatRoot?.querySelector("header.bar [data-work]")),
+        banner: attr(chatRoot?.querySelector("[data-banner]"), "data-banner"),
+        successor: attr(
+          chatRoot?.querySelector("[data-successor]"),
+          "data-successor",
+        ),
+        divider: attr(
+          chatRoot?.querySelector("[data-divider]"),
+          "data-divider",
+        ),
+        noSession: chatRoot?.querySelector("[data-no-session]") != null,
+        note:
+          chatRoot?.querySelector("[data-note]") == null
+            ? null
+            : text(chatRoot.querySelector("[data-note]")),
+        draft: composer instanceof HTMLTextAreaElement ? composer.value : null,
+        typed: typed === "?" ? null : typed,
+        sent: typed === "?",
+        focused: composer != null && chatRoot?.activeElement === composer,
+        last: document.documentElement.dataset["tearLast"] ?? "",
+        scrollTop: scroller instanceof HTMLElement ? scroller.scrollTop : 0,
+        scrollHeight:
+          scroller instanceof HTMLElement ? scroller.scrollHeight : 0,
+        clientHeight:
+          scroller instanceof HTMLElement ? scroller.clientHeight : 0,
+        messages: [
+          ...(chatRoot?.querySelectorAll("article.message") ?? []),
+        ].map((message) => ({
+          id: message.getAttribute("data-id") ?? "",
+          role: message.getAttribute("data-role") ?? "",
+          text: text(message.querySelector(".body")),
+          edits: edits(message),
+        })),
+        heldLinks: [...(chatRoot?.querySelectorAll("[data-held]") ?? [])].map(
+          (link) => link.getAttribute("data-held") ?? "",
+        ),
+        returned:
+          selected && left !== null
+            ? { top: Number(leftTop), pinned: leftPinned === "true" }
+            : null,
+      },
+      column: {
+        connection: column?.getAttribute("data-connection") ?? "",
+        coordinators: sections,
+      },
+    };
+  });
+
+const options = base.platform().options;
+
+const chatPage = browser<void, PageAction | ChatAction, Full>({
+  ...options,
+  act: async (page, action, ctx, app) => {
+    if (isChatAction(action)) return doChat(page, action);
+
+    await noting(page, action.kind);
+
+    return options.act?.(page, action, ctx, app);
+  },
+  observe: async (page, ctx, app) => {
+    if (options.observe === undefined)
+      throw new Error("the dashboard harness's page has no observe");
+
+    return {
+      ...decodeSnap(await options.observe(page, ctx, app)),
+      ...decodeExtra(await extra(page)),
+    };
+  },
+});
+
+export const decodeFull = (w: World): Full => ({
+  ...decodeSnap(w.snapshots["page"]),
+  ...decodeExtra(w.snapshots["page"]),
+});
+
+export interface AreaSuite<S = never> {
+  readonly id: string;
+  readonly maxSteps: number;
+  readonly seed?: ServerOptions<S>["seed"];
+  readonly act?: ServerOptions<S>["act"];
+  readonly observe?: ServerOptions<S>["observe"];
+  readonly choices: (
+    w: World,
+    snap: Full,
+  ) => Array<Choice<Action<ChatAction, S>>>;
+  readonly check: (w: World, snap: Full) => void;
+}
+
+/** The dashboard harness's `dashboardTest`, on a page that also drives and reads the chat and the column. */
+export const areaTest = <S = never>(suite: AreaSuite<S>) =>
+  test<Action<ChatAction, S>>({
+    id: suite.id,
+    maxSteps: suite.maxSteps,
+    horizonMs: 60,
+    hosts: {
+      page: chatPage,
+      server: serverHost<S>({
+        ...(suite.seed !== undefined && { seed: suite.seed }),
+        ...(suite.act !== undefined && { act: suite.act }),
+        ...(suite.observe !== undefined && { observe: suite.observe }),
+      }),
+    },
+    services,
+    links: { server: systemLinks.server, page: ["server"] },
+    choices: (w) => suite.choices(w, decodeFull(w)),
+    check(w) {
+      const snap = decodeFull(w);
+
+      checkEverywhere(snap);
+      suite.check(w, snap);
+    },
+  });

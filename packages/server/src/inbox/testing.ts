@@ -1,0 +1,328 @@
+/**
+ * What the Inbox tests and Tear model share: its real `layerSql` over S1's
+ * `:memory:` store with the real Log, Work, Held, Coordinators, Machines
+ * and Channel beside it, a stand-in for Sessions that records the wakes it's
+ * asked for and can fail them, and a door: the real mux and a worker end
+ * that answers `worker.inboxSend` and `worker.inboxWithdraw` in process (W2
+ * builds the real one). Sessions stays a stand-in so a wake can die, which
+ * the real one never does, to show a reply whose delivery dies is delivered
+ * on its retry; the host's tests route a reply through the real Sessions.
+ */
+import { Described, InboxSent, WorkerRpcs } from "@upkeep/api/channel";
+import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
+import type { Send } from "@upkeep/api/inbox/Schema";
+import { InboxMessageId, InboxThreadId, MachineId } from "@upkeep/api/ids";
+import type { Hello } from "@upkeep/api/machines/Schema";
+import { makeLinkServer, openLink, type Link } from "@upkeep/api/mux";
+import { protocol } from "@upkeep/api/protocol";
+import {
+  SessionEnded,
+  SessionNotFound,
+  type Wake,
+} from "@upkeep/api/sessions/Schema";
+import * as Sessions from "@upkeep/api/sessions/Service";
+import { Context, Effect, Layer, Schedule, type Scope, Stream } from "effect";
+import {
+  RpcClient,
+  type RpcClientError,
+  RpcSerialization,
+  RpcServer,
+} from "effect/rpc";
+import { Socket, SocketServer } from "effect/socket";
+import * as CoordinatorsSql from "../coordinators/Sql.ts";
+import { layer as hooksLayer } from "../coordinators/Hooks.ts";
+import * as HeldSql from "../held/Sql.ts";
+import {
+  type ServerHooks,
+  TestRpcs,
+  layer as machinesLayer,
+  memoryPair,
+} from "../machines/testing.ts";
+import { Channel } from "../machines/Channel.ts";
+import * as WorkSql from "../work/Sql.ts";
+import { layerSql } from "./Sql.ts";
+
+export const machineId = (id: string) => MachineId.make(id);
+export const threadId = (id: string) => InboxThreadId.make(id);
+export const messageId = (id: string) => InboxMessageId.make(id);
+
+/** How the stand-in Sessions answers a wake for a session. */
+export type Outcome = "ok" | "ended" | "unknown" | "die";
+
+/** The wakes the stand-in Sessions took, and what it does with the next ones. */
+export class SessionLog extends Context.Service<
+  SessionLog,
+  {
+    readonly wakes: Array<Wake>;
+    /** Sessions that answer `SessionEnded`; every other is woken. */
+    readonly ended: Set<string>;
+    /** How many of the next wakes die, whichever session they're for. */
+    dieNext: number;
+  }
+>()("@upkeep/server/inbox/testing/SessionLog") {}
+
+const unused = (name: string) => () =>
+  Effect.die(new Error(`The Sessions stand-in doesn't do ${name}`));
+
+const logLayer = Layer.sync(SessionLog, () =>
+  SessionLog.of({ wakes: [], ended: new Set(), dieNext: 0 }),
+);
+
+export const sessionsLayer = Layer.effect(
+  Sessions.Service,
+  Effect.gen(function* () {
+    const sessions = yield* SessionLog;
+
+    return Sessions.Service.of({
+      start: unused("start"),
+      get: unused("get"),
+      list: unused("list"),
+      ownerOf: unused("ownerOf"),
+      link: unused("link"),
+      wake: (input) =>
+        Effect.gen(function* () {
+          if (sessions.dieNext > 0) {
+            sessions.dieNext -= 1;
+
+            return yield* Effect.die(new Error("A wake died"));
+          }
+
+          if (input.session === "ses_unknown")
+            return yield* new SessionNotFound({ session: input.session });
+
+          if (sessions.ended.has(input.session))
+            return yield* new SessionEnded({ session: input.session });
+
+          sessions.wakes.push(input);
+        }),
+      compact: unused("compact"),
+      fresh: unused("fresh"),
+      end: unused("end"),
+      observe: unused("observe"),
+      transcript: unused("transcript"),
+      follow: () =>
+        Stream.die(new Error("The Sessions stand-in doesn't follow")),
+      say: unused("say"),
+      search: unused("search"),
+      changes: () =>
+        Stream.die(new Error("The Sessions stand-in has no changes")),
+    });
+  }),
+).pipe(Layer.provideMerge(logLayer));
+
+/** What a door was asked, and how it answers. */
+export interface DoorState {
+  readonly sends: Array<{
+    readonly key: string;
+    readonly send: Send;
+    readonly thread: string;
+    readonly message: string;
+  }>;
+  readonly withdrawals: Array<{
+    readonly thread: string;
+    readonly message: string;
+    readonly reason: string;
+  }>;
+  /** How many of the next sends the door refuses with its own `InboxUnreachable`. */
+  failSends: number;
+  /** The key of every `worker.inboxSend` call that arrived, answered or not. */
+  readonly calls: Array<string>;
+  /** How many of the next sends hang after arriving, so a test can drop the link under them. */
+  hang: number;
+  /** Sends already answered by key, kept across reconnects as a real worker's would be. */
+  readonly answered: Map<string, InboxSent>;
+}
+
+export const newDoorState = (): DoorState => ({
+  sends: [],
+  withdrawals: [],
+  failSends: 0,
+  calls: [],
+  hang: 0,
+  answered: new Map(),
+});
+
+/** The part of `WorkerRpcs` a door answers. */
+export const DoorRpcs = WorkerRpcs.omit(
+  "worker.nudge",
+  "worker.cancelRun",
+  "worker.followRun",
+  "worker.startSession",
+  "worker.message",
+  "worker.transcript",
+  "worker.followSession",
+  "worker.compact",
+  "worker.stopSession",
+  "worker.notify",
+  "worker.selfUpdate",
+);
+
+export interface Door {
+  readonly machine: MachineId;
+  readonly state: DoorState;
+  readonly server: RpcClient.FromGroup<
+    typeof TestRpcs,
+    RpcClientError.RpcClientError
+  >;
+  readonly link: Link;
+  readonly drop: Effect.Effect<void>;
+}
+
+/** A door's worker end over `socket`, as `machine`; sends are keyed, so a repeated key returns the first answer. */
+export const doorEnd = Effect.fnUntraced(function* (
+  socket: Socket.Socket,
+  machine: MachineId,
+  state: DoorState,
+): Effect.fn.Return<Door, Socket.SocketError, Scope.Scope> {
+  const link = yield* openLink(socket, "W");
+
+  const clientContext = yield* Effect.gen(function* () {
+    return yield* Layer.build(
+      RpcClient.layerProtocolSocket({
+        retryPolicy: Schedule.recurs(0),
+        pingInterval: "10 seconds",
+      }).pipe(
+        Layer.provide(Layer.succeed(Socket.Socket, link.calls)),
+        Layer.provide(RpcSerialization.layerJson),
+      ),
+    );
+  });
+
+  const server = yield* RpcClient.make(TestRpcs).pipe(
+    Effect.provideContext(clientContext),
+  );
+
+  const { server: linkServer, accept } = yield* makeLinkServer;
+
+  yield* Layer.build(
+    RpcServer.layer(DoorRpcs).pipe(
+      Layer.provide(RpcServer.layerProtocolSocketServer),
+      Layer.provide(Layer.succeed(SocketServer.SocketServer, linkServer)),
+      Layer.provide(RpcSerialization.layerJson),
+      Layer.provide(
+        DoorRpcs.toLayer({
+          "worker.describe": () =>
+            Effect.succeed(
+              Described.make({
+                machine,
+                version: "stand-in",
+                protocol,
+                freeLanes: 2,
+                runs: [],
+                sessions: [],
+              }),
+            ),
+          "worker.inboxSend": ({ key, send }) =>
+            Effect.gen(function* () {
+              state.calls.push(key);
+
+              const first = state.answered.get(key);
+
+              if (first !== undefined) return first;
+
+              if (state.hang > 0) {
+                state.hang -= 1;
+
+                return yield* Effect.never;
+              }
+
+              if (state.failSends > 0) {
+                state.failSends -= 1;
+
+                return yield* new InboxUnreachable({
+                  door: machine,
+                  message: "Plannotator isn't answering",
+                });
+              }
+
+              const n = state.sends.length + 1;
+
+              const reply = InboxSent.make({
+                thread:
+                  "thread" in send
+                    ? send.thread
+                    : threadId(`${machine}-thr-${n}`),
+                message: messageId(`${machine}-msg-${n}`),
+              });
+
+              state.sends.push({
+                key,
+                send,
+                thread: reply.thread,
+                message: reply.message,
+              });
+              state.answered.set(key, reply);
+
+              return reply;
+            }),
+          "worker.inboxWithdraw": (input) =>
+            Effect.sync(() => {
+              state.withdrawals.push(input);
+            }),
+        }),
+      ),
+    ),
+  );
+
+  yield* accept(link);
+
+  const writer = yield* socket.writer;
+
+  return {
+    machine,
+    state,
+    server,
+    link,
+    drop: writer
+      .write(new Socket.CloseEvent(1000, "dropped"))
+      .pipe(Effect.ignore),
+  };
+});
+
+export const capabilities: Hello["capabilities"] = {
+  os: "linux",
+  arch: "x64",
+  runners: ["headless"],
+  tools: ["plannotator"],
+  steps: [],
+};
+
+/** Connects a door for `machine` in the caller's scope and says hello, so it's a connected door. */
+export const attachDoor = Effect.fnUntraced(function* (
+  machine: MachineId,
+  state: DoorState = newDoorState(),
+  tools: Hello["capabilities"]["tools"] = capabilities.tools,
+) {
+  const channel = yield* Channel;
+  const pair = yield* memoryPair;
+
+  yield* Effect.forkScoped(
+    channel.connect(TestRpcs, pair.server, {
+      token: `tok_${machine}`,
+      scope: "worker",
+      machine,
+    }),
+  );
+
+  const door = yield* doorEnd(pair.worker, machine, state);
+
+  yield* door.server["machines.hello"]({
+    machine,
+    protocol,
+    version: "1.0.0",
+    capabilities: { ...capabilities, tools },
+  });
+
+  return door;
+});
+
+/** The real `layerSql` and its neighbours over a `:memory:` store. */
+export const layer = (hooks: ServerHooks) =>
+  layerSql.pipe(
+    Layer.provideMerge(sessionsLayer),
+    Layer.provideMerge(CoordinatorsSql.layerSql),
+    Layer.provideMerge(hooksLayer),
+    Layer.provideMerge(HeldSql.layerSql),
+    Layer.provideMerge(WorkSql.layerSql),
+    Layer.provideMerge(machinesLayer(hooks)),
+  );

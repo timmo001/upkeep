@@ -1,0 +1,1593 @@
+/**
+ * The Sessions service over the store: `layerSql`, the one implementation. It
+ * owns the `sessions`, `sessions_search`, `session_starts`, `session_says`
+ * and `session_wakes` tables and an in-process `PubSub` of every session as
+ * it's written, after its transaction commits, which Live and the dashboard's
+ * rail apply. Transcripts stay on the session's machine: everything that
+ * reaches a session goes through the worker channel, with a key where a
+ * repeat must change nothing.
+ *
+ * Writes that must not interleave run in a transaction that touches only
+ * these tables; what other services do (owners, briefs, held items, log
+ * rows) happens around it, never inside.
+ *
+ * It also fills the other end of `CoordinatorHooks` (wake a coordinator's
+ * current session, start a fresh one), listens to `Held.changes` for answers
+ * that wake a session, and delivers wakes stored for a machine that was away
+ * once it's back.
+ */
+import { CurrentCaller } from "@upkeep/api/auth";
+import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import * as Held from "@upkeep/api/held/Service";
+import type { Held as HeldItem } from "@upkeep/api/held/Schema";
+import { CoordinatorId, MachineId, SessionId } from "@upkeep/api/ids";
+import * as Infra from "@upkeep/api/infra/Service";
+import * as Log from "@upkeep/api/log/Service";
+import type { NewEntry } from "@upkeep/api/log/Schema";
+import * as Machines from "@upkeep/api/machines/Service";
+import * as Runs from "@upkeep/api/runs/Service";
+import {
+  type Fresh,
+  type Link,
+  LinkFailed,
+  NoRunner,
+  type Observed,
+  type Owner,
+  Profile,
+  type ReadTranscript,
+  type Role,
+  Runner,
+  type Say,
+  Session,
+  SessionEnded,
+  type SessionFilter,
+  SessionNotFound,
+  type SessionRef,
+  type StartSpec,
+  type TranscriptMessage,
+  type Wake,
+} from "@upkeep/api/sessions/Schema";
+import { Service } from "@upkeep/api/sessions/Service";
+import type { SearchQuery } from "@upkeep/api/search";
+import * as Work from "@upkeep/api/work/Service";
+import { WorkNotFound } from "@upkeep/api/work/Schema";
+import {
+  DateTime,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Predicate,
+  PubSub,
+  Result,
+  Schedule,
+  Schema,
+  Semaphore,
+  Stream,
+} from "effect";
+import type { RpcClientError } from "effect/rpc";
+import { SqlClient } from "effect/sql";
+import { CoordinatorHooks } from "../coordinators/Hooks.ts";
+import { Channel, type WorkerClient } from "../machines/Channel.ts";
+import { newId } from "../store/ids.ts";
+import { renderBrief } from "./brief.ts";
+import {
+  chooseOwner,
+  general,
+  type OwnerFacts,
+  type OwnerRequest,
+  type Refusal,
+} from "./owner.ts";
+
+interface Row {
+  readonly id: string;
+  readonly title: string;
+  readonly role: string;
+  readonly owner: string;
+  readonly owner_coordinator: string;
+  readonly owner_work: string | null;
+  readonly owner_run: string | null;
+  readonly parent: string | null;
+  readonly why: string;
+  readonly until: string | null;
+  readonly profile: string;
+  readonly machine: string;
+  readonly runner: string;
+  readonly directory: string;
+  readonly state: string;
+  readonly started_at: string;
+  readonly ended_at: string | null;
+  readonly replaces: string | null;
+  readonly compacted_at: string | null;
+}
+
+interface WakeRow {
+  readonly id: string;
+  readonly session: string;
+  readonly reason: string;
+  readonly message: string;
+  readonly at: string;
+}
+
+const decodeSession = Schema.decodeUnknownSync(Session);
+const decodeSessionId = Schema.decodeUnknownSync(SessionId);
+const decodeCoordinatorId = Schema.decodeUnknownSync(CoordinatorId);
+const decodeRunner = Schema.decodeUnknownSync(Runner);
+const ownerJson = Schema.fromJsonString(Schema.Unknown);
+const decodeJson = Schema.decodeUnknownSync(ownerJson);
+const encodeJson = Schema.encodeSync(ownerJson);
+
+const unknownProfile = Profile.make("unknown/unknown");
+
+const present = (entries: ReadonlyArray<readonly [string, unknown]>) =>
+  Object.fromEntries(entries.filter(([, value]) => value !== null));
+
+const toSession = (row: Row): Session =>
+  decodeSession(
+    present([
+      ["id", row.id],
+      ["title", row.title],
+      ["role", row.role],
+      ["owner", decodeJson(row.owner)],
+      ["why", row.why],
+      ["until", row.until],
+      ["profile", row.profile],
+      ["machine", row.machine],
+      ["runner", row.runner],
+      ["directory", row.directory],
+      ["state", row.state],
+      ["startedAt", row.started_at],
+      ["endedAt", row.ended_at],
+      ["replaces", row.replaces],
+    ]),
+  );
+
+const toOwner = (row: Row): Owner => toSession(row).owner;
+
+const ownerKey = (owner: Owner) =>
+  [
+    owner.coordinator,
+    owner.work ?? "",
+    owner.parent ?? "",
+    owner.run ?? "",
+    owner.flagged ?? "",
+  ].join("|");
+
+/** A transport failure the channel's retry covers: the link dropped under the call. */
+const isTransport = (error: { readonly _tag: string }) =>
+  Predicate.isTagged(error, "RpcClientError");
+
+class MachineGone extends Schema.TaggedError<MachineGone>()("MachineGone", {
+  machine: Schema.String,
+}) {}
+
+const retries = 3;
+const retryEvery = Duration.seconds(1);
+const keptFor = Duration.days(7);
+const compactEvery = Duration.minutes(10);
+const midConversation = Duration.hours(1);
+
+const wordsOf = (text: string) =>
+  text
+    .split(/\s+/)
+    .filter((word) => word !== "")
+    .map((word) => `"${word.replaceAll('"', '""')}"`)
+    .join(" ");
+
+const refusalText: Record<Refusal, string> = {
+  "parent-unknown": "the parent session isn't known",
+  "work-unknown": "the work isn't known",
+  "run-unknown": "the run is gone",
+  "coordinator-unknown": "the coordinator is unknown or retired",
+  conflict: "the owner it asks for conflicts with the one it already has",
+};
+
+const noRunner = (row: { readonly runner: string; readonly machine: string }) =>
+  new NoRunner({
+    runner: decodeRunner(row.runner),
+    machine: MachineId.make(row.machine),
+  });
+
+export const layerSql = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const log = yield* Log.Service;
+    const coordinators = yield* Coordinators.Service;
+    const hooks = yield* CoordinatorHooks;
+    const works = yield* Work.Service;
+    const held = yield* Held.Service;
+    const runs = yield* Runs.Service;
+    const machines = yield* Machines.Service;
+    const channel = yield* Channel;
+    const infra = yield* Infra.Service;
+
+    const pubsub = yield* Effect.acquireRelease(
+      PubSub.unbounded<Session>(),
+      PubSub.shutdown,
+    );
+
+    const delivery = yield* Semaphore.make(1);
+
+    const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+
+    const rowOf = (id: string) =>
+      sql<Row>`SELECT * FROM sessions WHERE id = ${id}`.pipe(
+        Effect.map((rows) => rows[0]),
+        Effect.orDie,
+      );
+
+    const requireRow = Effect.fnUntraced(function* (id: SessionId) {
+      const row = yield* rowOf(id);
+
+      if (row === undefined) return yield* new SessionNotFound({ session: id });
+
+      return row;
+    });
+
+    const publish = Effect.fnUntraced(function* (id: string) {
+      const row = yield* rowOf(id);
+
+      if (row !== undefined) yield* PubSub.publish(pubsub, toSession(row));
+    });
+
+    const note = (
+      text: string,
+      row: Row,
+      level: "info" | "warn" = "info",
+      notable = true,
+    ) => {
+      const { work } = toOwner(row);
+
+      return log.append({
+        kind: "session",
+        text,
+        notable,
+        level,
+        coordinator: decodeCoordinatorId(row.owner_coordinator),
+        session: decodeSessionId(row.id),
+        ...(work !== undefined && { work }),
+      } satisfies NewEntry);
+    };
+
+    const warn = (text: string, coordinator: CoordinatorId) =>
+      log.append({
+        kind: "system",
+        text,
+        notable: true,
+        level: "warn",
+        coordinator,
+      });
+
+    const currentSessionOf = (coordinator: CoordinatorId) =>
+      coordinators.get({ coordinator }).pipe(
+        Effect.map((found) => found.session),
+        Effect.catchTag("CoordinatorNotFound", () => Effect.succeed(undefined)),
+      );
+
+    /** The newest live session after `row`, following `replaces` forward; undefined when the last one is ended. */
+    const liveSuccessor = Effect.fnUntraced(function* (row: Row) {
+      let current = row;
+
+      for (;;) {
+        const next =
+          (yield* sql<Row>`SELECT * FROM sessions WHERE replaces = ${current.id}
+            ORDER BY started_at DESC, rowid DESC LIMIT 1`.pipe(
+            Effect.orDie,
+          ))[0];
+
+        if (next === undefined) break;
+
+        current = next;
+      }
+
+      return current.id === row.id || current.state === "ended"
+        ? undefined
+        : current;
+    });
+
+    const pruneKeys = Effect.gen(function* () {
+      const cutoff = DateTime.formatIso(
+        DateTime.subtractDuration(yield* DateTime.now, keptFor),
+      );
+
+      yield* sql`DELETE FROM session_says WHERE at < ${cutoff}`.pipe(
+        Effect.orDie,
+      );
+    });
+
+    /** Records a dedupe key; true when it wasn't there. */
+    const claimKey = Effect.fnUntraced(function* (
+      key: string,
+      session: string,
+    ) {
+      const at = yield* nowIso;
+
+      const claimed = yield* sql<{
+        readonly key: string;
+      }>`INSERT INTO session_says (key, session, at) VALUES (${key}, ${session}, ${at})
+        ON CONFLICT (key) DO NOTHING RETURNING key`.pipe(Effect.orDie);
+
+      return claimed.length > 0;
+    });
+
+    /** Calls the session's machine, retrying a dropped link with the same key; fails `MachineGone` when it isn't connected. */
+    const viaWorker = <A, E extends { readonly _tag: string }>(
+      machine: string,
+      call: (
+        client: WorkerClient,
+      ) => Effect.Effect<A, E | RpcClientError.RpcClientError>,
+    ): Effect.Effect<A, E | RpcClientError.RpcClientError | MachineGone> =>
+      Effect.gen(function* () {
+        const client = yield* channel.worker(MachineId.make(machine));
+
+        if (Option.isNone(client)) return yield* new MachineGone({ machine });
+
+        return yield* call(client.value);
+      }).pipe(
+        Effect.retry({
+          schedule: Schedule.spaced(retryEvery),
+          times: retries,
+          while: isTransport,
+        }),
+      );
+
+    // ---- owners ---------------------------------------------------------
+
+    const facts = Effect.fnUntraced(function* (request: OwnerRequest) {
+      const parent =
+        request.parent === undefined
+          ? undefined
+          : yield* rowOf(request.parent).pipe(
+              Effect.map((row) =>
+                row === undefined ? undefined : toOwner(row),
+              ),
+            );
+
+      const work =
+        request.work === undefined
+          ? undefined
+          : yield* works.ownerOf({ work: request.work }).pipe(
+              Effect.map((owner) => owner.coordinator),
+              Effect.catchTag("WorkNotFound", () => Effect.succeed(undefined)),
+            );
+
+      const lookedUpRun =
+        request.parent === undefined &&
+        request.work === undefined &&
+        request.run !== undefined;
+
+      const run =
+        lookedUpRun && request.run !== undefined
+          ? yield* runs.get({ run: request.run }).pipe(
+              Effect.map((found) => found.coordinator),
+              Effect.catchTag("RunNotFound", () => Effect.succeed(undefined)),
+            )
+          : undefined;
+
+      const lookedUpCoordinator =
+        request.parent === undefined &&
+        request.work === undefined &&
+        request.run === undefined &&
+        request.coordinator !== undefined;
+
+      const coordinatorActive =
+        lookedUpCoordinator && request.coordinator !== undefined
+          ? yield* coordinators.get({ coordinator: request.coordinator }).pipe(
+              Effect.map((found) => found.state === "active"),
+              Effect.catchTag("CoordinatorNotFound", () =>
+                Effect.succeed(false),
+              ),
+            )
+          : undefined;
+
+      return { parent, work, run, coordinatorActive } satisfies OwnerFacts;
+    });
+
+    const chooseFor = Effect.fnUntraced(function* (request: OwnerRequest) {
+      return chooseOwner(request, yield* facts(request));
+    });
+
+    /** `start`'s owner: a refusal is its typed error. */
+    const ownerForStart = Effect.fnUntraced(function* (request: OwnerRequest) {
+      const chosen = yield* chooseFor(request);
+
+      if (Result.isSuccess(chosen)) return chosen.success;
+
+      const reason = chosen.failure;
+
+      if (reason === "work-unknown" && request.work !== undefined)
+        return yield* new WorkNotFound({ work: request.work });
+
+      if (reason === "coordinator-unknown" && request.coordinator !== undefined)
+        return yield* new CoordinatorNotFound({
+          coordinator: request.coordinator,
+        });
+
+      return yield* new LinkFailed({ reason, message: refusalText[reason] });
+    });
+
+    const holdUnowned = Effect.fnUntraced(function* (session: Session) {
+      const active = (yield* coordinators.list()).filter(
+        (found) => found.state === "active",
+      );
+
+      yield* held.hold({
+        key: `unowned:${session.id}`,
+        kind: "unowned-session",
+        coordinator: general,
+        title: `Unowned session: ${session.title}`,
+        summary: session.why,
+        recommendation: general,
+        choices: active.map((found) => ({ id: found.id, label: found.name })),
+        about: { session: session.id },
+      });
+    });
+
+    // ---- profiles -------------------------------------------------------
+
+    const profileFor = Effect.fnUntraced(function* (
+      role: Role,
+      coordinator: CoordinatorId,
+    ) {
+      const profiles = yield* infra.profiles();
+
+      return (
+        (role === "coordinator"
+          ? profiles.coordinators[coordinator]
+          : undefined) ?? profiles.roles[role]
+      );
+    });
+
+    // ---- writing --------------------------------------------------------
+
+    const insertSession = Effect.fnUntraced(function* (
+      session: Session,
+      compactedAt?: string,
+    ) {
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`INSERT INTO sessions (id, title, role, owner, owner_coordinator, owner_work, owner_run, parent, why, until, profile, machine, runner, directory, state, started_at, ended_at, replaces, compacted_at)
+              VALUES (${session.id}, ${session.title}, ${session.role}, ${encodeJson(session.owner)}, ${session.owner.coordinator},
+                ${session.owner.work ?? null}, ${session.owner.run ?? null}, ${session.owner.parent ?? null}, ${session.why},
+                ${session.until ?? null}, ${session.profile}, ${session.machine}, ${session.runner}, ${session.directory},
+                ${session.state}, ${DateTime.formatIso(session.startedAt)}, ${session.endedAt === undefined ? null : DateTime.formatIso(session.endedAt)},
+                ${session.replaces ?? null}, ${compactedAt ?? null})
+              ON CONFLICT (id) DO NOTHING`;
+
+            yield* sql`DELETE FROM sessions_search WHERE id = ${session.id}`;
+            yield* sql`INSERT INTO sessions_search (title, why, id) VALUES (${session.title}, ${session.why}, ${session.id})`;
+          }),
+        )
+        .pipe(Effect.orDie);
+
+      yield* publish(session.id);
+    });
+
+    /** Marks a session ended and settles the wakes waiting on it. */
+    const markEnded = Effect.fnUntraced(function* (
+      row: Row,
+    ): Effect.fn.Return<void> {
+      if (row.state !== "ended") {
+        const at = yield* nowIso;
+
+        yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at} WHERE id = ${row.id}`.pipe(
+          Effect.orDie,
+        );
+      }
+
+      const after = yield* rowOf(row.id);
+
+      if (after === undefined) return;
+
+      yield* publish(row.id);
+      yield* moveEndedWakes(after);
+    });
+
+    const wakesOf = (id: string) =>
+      sql<WakeRow>`SELECT * FROM session_wakes WHERE session = ${id} ORDER BY at, rowid`.pipe(
+        Effect.orDie,
+      );
+
+    const storeWake = Effect.fnUntraced(function* (
+      id: string,
+      session: string,
+      reason: string,
+      message: string,
+    ) {
+      const at = yield* nowIso;
+
+      yield* sql`INSERT INTO session_wakes (id, session, reason, message, at)
+        VALUES (${id}, ${session}, ${reason}, ${message}, ${at}) ON CONFLICT (id) DO NOTHING`.pipe(
+        Effect.orDie,
+      );
+    });
+
+    /** Sends a session's stored wakes, oldest first, while its machine is connected and it's neither ended nor compacting. The caller holds `delivery`. */
+    const deliverUnlocked = Effect.fnUntraced(function* (id: string) {
+      const row = yield* rowOf(id);
+
+      if (
+        row === undefined ||
+        row.state === "ended" ||
+        row.state === "compacting"
+      )
+        return "nothing" as const;
+
+      const client = yield* channel.worker(MachineId.make(row.machine));
+
+      if (Option.isNone(client)) return "nothing" as const;
+
+      for (const wake of yield* wakesOf(id)) {
+        const sent = yield* client.value["worker.message"]({
+          key: wake.id,
+          session: decodeSessionId(id),
+          message: wake.message,
+        }).pipe(Effect.result);
+
+        if (Result.isFailure(sent)) {
+          return Predicate.isTagged(sent.failure, "NotRunningHere")
+            ? ("ended" as const)
+            : ("nothing" as const);
+        }
+
+        yield* sql`DELETE FROM session_wakes WHERE id = ${wake.id}`.pipe(
+          Effect.orDie,
+        );
+      }
+
+      return "nothing" as const;
+    });
+
+    const deliverStored = Effect.fnUntraced(function* (
+      id: string,
+    ): Effect.fn.Return<void> {
+      const outcome = yield* delivery.withPermits(1)(deliverUnlocked(id));
+
+      if (outcome === "ended") {
+        const row = yield* rowOf(id);
+
+        if (row !== undefined) yield* markEnded(row);
+      }
+    });
+
+    /**
+     * His replies are never archived away: when a session ends, the replies
+     * still waiting on it go to its coordinator's current session, said to
+     * come from it. Other wakes die with the session. With nowhere to go the
+     * replies stay stored, for a fresh session to inherit. Moving them holds
+     * `delivery`, so a wake being stored for the session can't slip in after.
+     */
+    const moveEndedWakes = Effect.fnUntraced(function* (
+      row: Row,
+    ): Effect.fn.Return<void> {
+      const target = yield* delivery.withPermits(1)(
+        Effect.gen(function* () {
+          const coordinator = decodeCoordinatorId(row.owner_coordinator);
+          const current = yield* currentSessionOf(coordinator);
+
+          const currentRow =
+            current === undefined ? undefined : yield* rowOf(current);
+
+          const found =
+            currentRow === undefined || currentRow.id === row.id
+              ? undefined
+              : currentRow.state === "ended"
+                ? yield* liveSuccessor(currentRow)
+                : currentRow;
+
+          yield* sql`DELETE FROM session_wakes WHERE session = ${row.id} AND reason != 'reply'`.pipe(
+            Effect.orDie,
+          );
+
+          if (found === undefined) return undefined;
+
+          for (const wake of yield* wakesOf(row.id)) {
+            yield* sql`UPDATE session_wakes SET session = ${found.id},
+              message = ${`From ${row.title}, which ended: ${wake.message}`} WHERE id = ${wake.id}`.pipe(
+              Effect.orDie,
+            );
+          }
+
+          return found;
+        }),
+      );
+
+      if (target !== undefined) yield* deliverStored(target.id);
+    });
+
+    // ---- wake -----------------------------------------------------------
+
+    /**
+     * Sends or stores a wake for a session that was live when asked. Under
+     * `delivery` it reads the session again: an ended one sends the wake on
+     * to its successor instead of storing it, and a live one with wakes
+     * already stored stores this one behind them, so no wake overtakes an
+     * older one.
+     */
+    const wakeLive = Effect.fnUntraced(function* (
+      row: Row,
+      input: Wake,
+    ): Effect.fn.Return<void, SessionEnded | NoRunner> {
+      const key = yield* newId("wake");
+
+      const known = yield* machines
+        .get({ machine: MachineId.make(row.machine) })
+        .pipe(
+          Effect.map(() => true),
+          Effect.catchTag("MachineNotFound", () => Effect.succeed(false)),
+        );
+
+      if (!known) return yield* noRunner(row);
+
+      const outcome = yield* delivery.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* rowOf(row.id);
+
+          if (current === undefined || current.state === "ended")
+            return "ended" as const;
+
+          const store = storeWake(key, row.id, input.reason, input.message);
+
+          if (current.state === "compacting") {
+            yield* store;
+
+            return "stored" as const;
+          }
+
+          const client = yield* channel.worker(MachineId.make(row.machine));
+
+          if (Option.isNone(client)) {
+            yield* store;
+
+            return "stored" as const;
+          }
+
+          if ((yield* wakesOf(row.id)).length > 0) {
+            yield* store;
+
+            return "queued" as const;
+          }
+
+          const sent = yield* viaWorker(row.machine, (worker) =>
+            worker["worker.message"]({
+              key,
+              session: decodeSessionId(row.id),
+              message: input.message,
+            }),
+          ).pipe(Effect.result);
+
+          if (Result.isSuccess(sent)) return "sent" as const;
+
+          if (Predicate.isTagged(sent.failure, "NotRunningHere"))
+            return "gone" as const;
+
+          yield* store;
+
+          return "stored" as const;
+        }),
+      );
+
+      if (outcome === "queued") return yield* deliverStored(row.id);
+
+      if (outcome === "ended" || outcome === "gone") {
+        const latest = (yield* rowOf(row.id)) ?? row;
+
+        if (outcome === "gone") yield* markEnded(latest);
+
+        return yield* wakeEnded(latest, input);
+      }
+    });
+
+    /** An ended session's wake goes to its newest successor, or fails `SessionEnded`. */
+    const wakeEnded = Effect.fnUntraced(function* (
+      row: Row,
+      input: Wake,
+    ): Effect.fn.Return<void, SessionEnded | NoRunner> {
+      const successor = yield* liveSuccessor(row);
+
+      if (successor === undefined)
+        return yield* new SessionEnded({ session: decodeSessionId(row.id) });
+
+      return yield* wakeLive(successor, {
+        session: decodeSessionId(successor.id),
+        reason: input.reason,
+        message: input.message,
+      });
+    });
+
+    const wake = Effect.fn("Sessions.wake")(function* (input: Wake) {
+      const row = yield* requireRow(input.session);
+
+      return yield* row.state === "ended"
+        ? wakeEnded(row, input)
+        : wakeLive(row, input);
+    });
+
+    const wakeCoordinator = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId,
+      reason: Wake["reason"],
+      message: string,
+    ) {
+      const session = yield* currentSessionOf(coordinator);
+
+      if (session === undefined)
+        return yield* warn(
+          `Couldn't wake ${coordinator}: it has no session`,
+          coordinator,
+        );
+
+      yield* wake({ session, reason, message }).pipe(
+        Effect.catch((error) =>
+          warn(`Couldn't wake ${coordinator}: ${error._tag}`, coordinator),
+        ),
+      );
+    });
+
+    // ---- start, link, fresh ---------------------------------------------
+
+    const noRunnerFor = (
+      runner: Runner | undefined,
+      machine: MachineId | undefined,
+    ) =>
+      new NoRunner({
+        ...(runner !== undefined && { runner }),
+        ...(machine !== undefined && { machine }),
+      });
+
+    /** Places the session, asks the machine to start it under a key and keeps the key until it has. */
+    const launch = Effect.fnUntraced(function* (
+      spec: StartSpec,
+      profile: Profile,
+      brief: string | undefined,
+    ) {
+      const placed = yield* machines
+        .place({
+          kind: "session",
+          ...(spec.runner !== undefined && { runner: spec.runner }),
+          ...(spec.machine !== undefined && { machine: spec.machine }),
+        })
+        .pipe(
+          Effect.catchTag("NoMachine", () =>
+            Effect.fail(noRunnerFor(spec.runner, spec.machine)),
+          ),
+        );
+
+      const key = yield* newId("start");
+      const at = yield* nowIso;
+
+      yield* sql`INSERT INTO session_starts (key, session, at) VALUES (${key}, NULL, ${at})`.pipe(
+        Effect.orDie,
+      );
+
+      const started = yield* viaWorker(placed, (worker) =>
+        worker["worker.startSession"]({
+          key,
+          spec: Object.assign({}, spec, { machine: placed }),
+          profile,
+          ...(brief !== undefined && { brief }),
+        }),
+      ).pipe(Effect.mapError(() => noRunnerFor(spec.runner, placed)));
+
+      yield* sql`UPDATE session_starts SET session = ${started.id} WHERE key = ${key}`.pipe(
+        Effect.orDie,
+      );
+
+      return started;
+    });
+
+    const briefFor = Effect.fnUntraced(function* (
+      role: Role,
+      coordinator: CoordinatorId,
+    ) {
+      if (role !== "coordinator") return undefined;
+
+      return renderBrief(yield* coordinators.brief({ coordinator }));
+    });
+
+    const start = Effect.fn("Sessions.start")(function* (spec: StartSpec) {
+      const owner = yield* ownerForStart({
+        role: spec.role,
+        parent: spec.parent,
+        work: spec.work,
+        run: spec.run,
+        coordinator: spec.coordinator,
+      });
+
+      const profile = yield* profileFor(spec.role, owner.coordinator);
+      const brief = yield* briefFor(spec.role, owner.coordinator);
+      const started = yield* launch(spec, profile, brief);
+
+      const session: Session = {
+        id: started.id,
+        title: spec.title,
+        role: spec.role,
+        owner,
+        why: spec.why,
+        profile,
+        machine: started.machine,
+        runner: started.runner,
+        directory: started.directory,
+        state: started.state,
+        startedAt: yield* DateTime.now,
+      };
+
+      yield* insertSession(session);
+
+      const row = yield* requireRow(session.id).pipe(Effect.orDie);
+
+      yield* note(
+        `Started ${spec.role} ${spec.title} for ${owner.coordinator}: ${spec.why}`,
+        row,
+        owner.flagged === undefined ? "info" : "warn",
+      );
+
+      if (owner.flagged !== undefined) yield* holdUnowned(session);
+
+      return toSession(row);
+    });
+
+    const link = Effect.fn("Sessions.link")(function* (input: Link) {
+      const caller = yield* Effect.serviceOption(CurrentCaller);
+
+      if (
+        Option.isSome(caller) &&
+        caller.value.scope === "worker" &&
+        caller.value.machine !== input.machine
+      )
+        return yield* new LinkFailed({
+          session: input.session,
+          reason: "conflict",
+          message: `This worker is for ${caller.value.machine ?? "another machine"}, not ${input.machine}`,
+        });
+
+      const role = input.role ?? "builder";
+
+      const chosen = yield* chooseFor({
+        role,
+        parent: input.parent,
+        work: input.work,
+        coordinator: input.coordinator,
+      });
+
+      const known = yield* rowOf(input.session);
+
+      if (Result.isFailure(chosen)) {
+        return yield* new LinkFailed({
+          session: input.session,
+          reason: chosen.failure,
+          message: refusalText[chosen.failure],
+        });
+      }
+
+      const owner = chosen.success;
+
+      if (known !== undefined) {
+        if (ownerKey(toOwner(known)) === ownerKey(owner))
+          return toSession(known);
+
+        return yield* new LinkFailed({
+          session: input.session,
+          reason: "conflict",
+          message: refusalText.conflict,
+        });
+      }
+
+      const session: Session = {
+        id: input.session,
+        title: input.title ?? "Linked session",
+        role,
+        owner,
+        why: input.why ?? "Linked from OpenCode",
+        profile: unknownProfile,
+        machine: input.machine,
+        runner: input.runner,
+        directory: input.directory,
+        state: "running",
+        startedAt: yield* DateTime.now,
+      };
+
+      yield* insertSession(session);
+
+      const row = yield* requireRow(session.id).pipe(Effect.orDie);
+
+      yield* note(
+        `Linked ${role} ${session.title} for ${owner.coordinator}: ${session.why}`,
+        row,
+        owner.flagged === undefined ? "info" : "warn",
+      );
+
+      if (owner.flagged !== undefined) yield* holdUnowned(session);
+
+      return toSession(row);
+    });
+
+    const freshFrom = Effect.fnUntraced(function* (
+      input: Fresh,
+      attach: boolean,
+    ) {
+      const old = yield* requireRow(input.session);
+      const session = toSession(old);
+      const { owner } = session;
+      const coordinator = owner.coordinator;
+
+      const profile = yield* profileFor(session.role, coordinator);
+
+      const brief = yield* briefFor(session.role, coordinator).pipe(
+        Effect.catchTag("CoordinatorNotFound", Effect.die),
+      );
+
+      const spec: StartSpec = {
+        title: session.title,
+        role: session.role,
+        why: session.why,
+        prompt: input.handover,
+        ...(owner.parent !== undefined && { parent: owner.parent }),
+        ...(owner.work !== undefined && { work: owner.work }),
+        ...(owner.run !== undefined && { run: owner.run }),
+        ...(session.role === "coordinator" && { coordinator }),
+        machine: session.machine,
+        runner: session.runner,
+        directory: session.directory,
+      };
+
+      const started = yield* launch(spec, profile, brief);
+
+      const successor: Session = {
+        id: started.id,
+        title: session.title,
+        role: session.role,
+        owner,
+        why: session.why,
+        profile,
+        machine: started.machine,
+        runner: started.runner,
+        directory: started.directory,
+        state: started.state,
+        startedAt: yield* DateTime.now,
+        replaces: session.id,
+      };
+
+      yield* insertSession(successor);
+
+      yield* delivery.withPermits(1)(
+        Effect.gen(function* () {
+          const at = yield* nowIso;
+
+          yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at} WHERE id = ${old.id} AND state != 'ended'`.pipe(
+            Effect.orDie,
+          );
+          yield* sql`UPDATE session_wakes SET session = ${successor.id} WHERE session = ${old.id}`.pipe(
+            Effect.orDie,
+          );
+        }),
+      );
+
+      yield* publish(old.id);
+
+      const row = yield* requireRow(successor.id).pipe(Effect.orDie);
+
+      yield* note(
+        `Started a fresh ${session.role} session for ${session.title}, replacing ${old.id}`,
+        row,
+      );
+
+      if (attach && session.role === "coordinator")
+        yield* coordinators
+          .attachSession({ coordinator, session: successor.id })
+          .pipe(Effect.catchTag("CoordinatorNotFound", () => Effect.void));
+
+      return toSession(row);
+    });
+
+    const fresh = Effect.fn("Sessions.fresh")((input: Fresh) =>
+      freshFrom(input, true),
+    );
+
+    // ---- reading --------------------------------------------------------
+
+    const get = Effect.fn("Sessions.get")(function* (input: SessionRef) {
+      return toSession(yield* requireRow(input.session));
+    });
+
+    const list = Effect.fn("Sessions.list")(function* (input: SessionFilter) {
+      if (input.states?.length === 0) return [];
+
+      const conditions = [
+        ...(input.coordinator === undefined
+          ? []
+          : [sql`owner_coordinator = ${input.coordinator}`]),
+        ...(input.work === undefined ? [] : [sql`owner_work = ${input.work}`]),
+        ...(input.machine === undefined
+          ? []
+          : [sql`machine = ${input.machine}`]),
+        ...(input.states === undefined ? [] : [sql.in("state", input.states)]),
+        ...(input.flagged === undefined
+          ? []
+          : [
+              input.flagged
+                ? sql`json_extract(owner, '$.flagged') = 'unowned'`
+                : sql`json_extract(owner, '$.flagged') IS NULL`,
+            ]),
+        ...(input.run === undefined ? [] : [sql`owner_run = ${input.run}`]),
+      ];
+
+      const rows =
+        yield* sql<Row>`SELECT * FROM sessions WHERE ${sql.and(conditions)}
+        ORDER BY started_at DESC, id DESC`.pipe(Effect.orDie);
+
+      return rows.map(toSession);
+    });
+
+    const ownerOf = Effect.fn("Sessions.ownerOf")(function* (
+      input: SessionRef,
+    ) {
+      return toOwner(yield* requireRow(input.session));
+    });
+
+    const search = Effect.fn("Sessions.search")(function* (input: SearchQuery) {
+      const match = wordsOf(input.text);
+
+      if (match === "") return [];
+
+      const limit = Math.min(50, Math.max(1, input.limit));
+
+      const rows =
+        input.coordinator === undefined
+          ? yield* sql<Row>`SELECT s.* FROM sessions_search JOIN sessions s ON s.id = sessions_search.id
+              WHERE sessions_search MATCH ${match}
+              ORDER BY s.started_at DESC, s.id DESC LIMIT ${limit}`
+          : yield* sql<Row>`SELECT s.* FROM sessions_search JOIN sessions s ON s.id = sessions_search.id
+              WHERE sessions_search MATCH ${match} AND s.owner_coordinator = ${input.coordinator}
+              ORDER BY s.started_at DESC, s.id DESC LIMIT ${limit}`;
+
+      return rows.map(toSession);
+    }, Effect.orDie);
+
+    // ---- compaction and the end -----------------------------------------
+
+    const compact = Effect.fn("Sessions.compact")(function* (
+      input: SessionRef,
+    ) {
+      const row = yield* requireRow(input.session);
+
+      if (row.state === "ended")
+        return yield* new SessionEnded({ session: input.session });
+
+      const known = yield* machines
+        .get({ machine: MachineId.make(row.machine) })
+        .pipe(
+          Effect.map(() => true),
+          Effect.catchTag("MachineNotFound", () => Effect.succeed(false)),
+        );
+
+      if (!known) return yield* noRunner(row);
+
+      const done = yield* viaWorker(row.machine, (worker) =>
+        worker["worker.compact"]({ session: input.session }),
+      ).pipe(Effect.result);
+
+      if (Result.isFailure(done)) {
+        if (Predicate.isTagged(done.failure, "NotRunningHere")) {
+          yield* markEnded(row);
+
+          return yield* new SessionEnded({ session: input.session });
+        }
+
+        return yield* noRunner(row);
+      }
+
+      const at = yield* nowIso;
+
+      yield* sql`UPDATE sessions SET state = 'compacting', compacted_at = ${at} WHERE id = ${row.id}`.pipe(
+        Effect.orDie,
+      );
+      yield* publish(row.id);
+      yield* note(`Compacting ${row.title}`, row, "info", false);
+    });
+
+    const end = Effect.fn("Sessions.end")(function* (input: SessionRef) {
+      const row = yield* requireRow(input.session);
+
+      if (row.state === "ended") return;
+
+      yield* viaWorker(row.machine, (worker) =>
+        worker["worker.stopSession"]({ session: input.session }),
+      ).pipe(Effect.ignore);
+
+      yield* markEnded(row);
+      yield* note(`Ended ${row.role} ${row.title}`, row);
+    });
+
+    // ---- observing ------------------------------------------------------
+
+    const coordinatorIdle = Effect.fnUntraced(function* (row: Row) {
+      const coordinator = decodeCoordinatorId(row.owner_coordinator);
+      const now = yield* DateTime.now;
+      const nowMillis = DateTime.toEpochMillis(now);
+
+      const compactedAt =
+        row.compacted_at === null
+          ? undefined
+          : DateTime.toEpochMillis(DateTime.makeUnsafe(row.compacted_at));
+
+      const finished = yield* works.list({
+        coordinator,
+        states: ["done"],
+      });
+
+      const inProgress = yield* works.list({
+        coordinator,
+        states: ["in-progress"],
+      });
+
+      const newlyDone = finished.some(
+        (item) =>
+          compactedAt === undefined ||
+          DateTime.toEpochMillis(item.updatedAt) > compactedAt,
+      );
+
+      const recently =
+        compactedAt !== undefined &&
+        nowMillis - compactedAt < Duration.toMillis(compactEvery);
+
+      if (newlyDone && !recently && inProgress.length === 0) {
+        yield* compact({ session: decodeSessionId(row.id) });
+
+        return;
+      }
+
+      const days = (yield* infra.settings()).freshSessionDays;
+
+      if (days <= 0) return;
+
+      const age =
+        nowMillis - DateTime.toEpochMillis(DateTime.makeUnsafe(row.started_at));
+
+      if (age < Duration.toMillis(Duration.days(days))) return;
+
+      const asking = (yield* held.list({ states: ["open"], area: "all" })).some(
+        (item) => item.about.session === row.id,
+      );
+
+      if (asking) return;
+
+      const since = DateTime.formatIso(
+        DateTime.subtractDuration(now, midConversation),
+      );
+
+      const talking = yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM session_says WHERE session = ${row.id} AND at > ${since}
+        AND key NOT LIKE 'held:%' AND key NOT LIKE 'fresh-check:%' LIMIT 1`.pipe(
+        Effect.orDie,
+      );
+
+      if (talking.length > 0) return;
+
+      const day = DateTime.formatIso(now).slice(0, 10);
+
+      if (!(yield* claimKey(`fresh-check:${row.id}:${day}`, row.id))) return;
+
+      yield* wake({
+        session: decodeSessionId(row.id),
+        reason: "check",
+        message: `This session is more than ${days} days old. Write a handover of what you're doing and what comes next, then call coordinators.freshSession with it so a fresh session takes over.`,
+      });
+    });
+
+    const workerSaid = (row: Row, before: string) => {
+      if (before === row.state) return undefined;
+
+      switch (row.state) {
+        case "idle":
+          return `${row.title} (${row.id}) is idle. sessions.transcript reads its output.`;
+        case "waiting":
+          return `${row.title} (${row.id}) is waiting: ${row.until ?? "on you"}. sessions.transcript reads its output.`;
+        case "ended":
+          return `${row.title} (${row.id}) ended. sessions.transcript reads its output.`;
+        default:
+          return undefined;
+      }
+    };
+
+    const react = Effect.fnUntraced(function* (before: Row, after: Row) {
+      if (after.role === "coordinator") {
+        if (after.state === "idle") yield* coordinatorIdle(after);
+
+        return;
+      }
+
+      if (after.owner_run !== null) return;
+
+      const message = workerSaid(after, before.state);
+
+      if (message === undefined) return;
+
+      yield* wakeCoordinator(
+        decodeCoordinatorId(after.owner_coordinator),
+        "worker",
+        message,
+      );
+    });
+
+    const observe = Effect.fn("Sessions.observe")(function* (input: Observed) {
+      const before = yield* requireRow(input.session);
+      const at = yield* nowIso;
+      const title = input.title ?? before.title;
+
+      const endedAt =
+        input.state === "ended" ? (before.ended_at ?? at) : before.ended_at;
+
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`UPDATE sessions SET state = ${input.state}, until = ${input.until ?? null},
+              title = ${title}, ended_at = ${endedAt} WHERE id = ${before.id}`;
+
+            if (title !== before.title) {
+              yield* sql`DELETE FROM sessions_search WHERE id = ${before.id}`;
+              yield* sql`INSERT INTO sessions_search (title, why, id) VALUES (${title}, ${before.why}, ${before.id})`;
+            }
+          }),
+        )
+        .pipe(Effect.orDie);
+
+      const after = yield* requireRow(input.session);
+
+      yield* publish(after.id);
+
+      if (input.state === "ended" && before.state !== "ended")
+        yield* moveEndedWakes(after);
+
+      if (input.state === "idle" || input.state === "running")
+        yield* deliverStored(after.id);
+
+      yield* react(before, after).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError(`Reacting to ${after.id} failed`, cause),
+        ),
+      );
+
+      return toSession(after);
+    });
+
+    // ---- transcripts ----------------------------------------------------
+
+    const transcript = Effect.fn("Sessions.transcript")(function* (
+      input: ReadTranscript,
+    ) {
+      const row = yield* requireRow(input.session);
+
+      return yield* viaWorker(row.machine, (worker) =>
+        worker["worker.transcript"](input),
+      ).pipe(Effect.mapError(() => noRunner(row)));
+    });
+
+    const follow = (
+      input: SessionRef,
+    ): Stream.Stream<TranscriptMessage, SessionNotFound | NoRunner> =>
+      Stream.unwrap(
+        requireRow(input.session).pipe(
+          Effect.flatMap((row) =>
+            channel.worker(MachineId.make(row.machine)).pipe(
+              Effect.map(
+                Option.match({
+                  onNone: () => Stream.fail(noRunner(row)),
+                  onSome: (worker) =>
+                    worker["worker.followSession"]({
+                      session: input.session,
+                    }).pipe(Stream.mapError(() => noRunner(row))),
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+
+    const say = Effect.fn("Sessions.say")(function* (input: Say) {
+      const row = yield* requireRow(input.session);
+
+      if (row.state === "ended")
+        return yield* new SessionEnded({ session: input.session });
+
+      const said = yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM session_says WHERE key = ${input.key}`.pipe(
+        Effect.orDie,
+      );
+
+      if (said.length > 0) return;
+
+      yield* viaWorker(row.machine, (worker) =>
+        worker["worker.message"]({
+          key: input.key,
+          session: input.session,
+          message: input.text,
+        }),
+      ).pipe(
+        Effect.catchTag("NotRunningHere", () =>
+          markEnded(row).pipe(
+            Effect.andThen(
+              Effect.fail(new SessionEnded({ session: input.session })),
+            ),
+          ),
+        ),
+        Effect.catchTags({
+          RunnerFailed: () => Effect.fail(noRunner(row)),
+          RpcClientError: () => Effect.fail(noRunner(row)),
+          MachineGone: () => Effect.fail(noRunner(row)),
+        }),
+      );
+
+      yield* claimKey(input.key, row.id);
+      yield* pruneKeys;
+    });
+
+    // ---- his answers ----------------------------------------------------
+
+    const answerText = (item: HeldItem) => {
+      const answer = item.answer;
+
+      if (answer === undefined) return "";
+
+      const label = item.choices.find(
+        (choice) => choice.id === answer.choice,
+      )?.label;
+
+      return [label ?? answer.choice, answer.text]
+        .filter((part) => part !== undefined && part !== "")
+        .join(": ");
+    };
+
+    const moveOwner = Effect.fnUntraced(function* (
+      id: SessionId,
+      coordinator: CoordinatorId,
+    ) {
+      const row = yield* rowOf(id);
+
+      if (row === undefined) return;
+
+      const { flagged: _flagged, ...owner } = toOwner(row);
+      const moved: Owner = { ...owner, coordinator };
+
+      yield* sql`UPDATE sessions SET owner = ${encodeJson(moved)}, owner_coordinator = ${coordinator} WHERE id = ${id}`.pipe(
+        Effect.orDie,
+      );
+
+      yield* publish(id);
+
+      const after = yield* rowOf(id);
+
+      if (after !== undefined)
+        yield* note(`Moved ${row.title} to ${coordinator}`, after);
+    });
+
+    /** A reply goes to the session; one it can't reach goes to its coordinator's current session instead. */
+    const deliverReply = Effect.fnUntraced(function* (
+      id: SessionId,
+      message: string,
+    ) {
+      const row = yield* rowOf(id);
+
+      yield* wake({ session: id, reason: "reply", message }).pipe(
+        Effect.catchTags({
+          SessionNotFound: () => Effect.void,
+          SessionEnded: () => reroute(row, message),
+          NoRunner: () => reroute(row, message),
+        }),
+      );
+    });
+
+    const reroute = Effect.fnUntraced(function* (
+      row: Row | undefined,
+      message: string,
+    ) {
+      if (row === undefined) return;
+
+      const coordinator = decodeCoordinatorId(row.owner_coordinator);
+      const target = yield* currentSessionOf(coordinator);
+
+      if (target === undefined || target === row.id)
+        return yield* warn(
+          `A reply of his to ${row.title} had nowhere to go`,
+          coordinator,
+        );
+
+      yield* wake({
+        session: target,
+        reason: "reply",
+        message: `From ${row.title}, which ended: ${message}`,
+      }).pipe(
+        Effect.catch((error) =>
+          warn(
+            `A reply of his to ${row.title} wasn't delivered: ${error._tag}`,
+            coordinator,
+          ),
+        ),
+      );
+    });
+
+    const answered = Effect.fnUntraced(function* (item: HeldItem) {
+      if (item.state !== "answered" || item.answer === undefined) return;
+
+      const session = item.about.session;
+      const claimed = yield* claimKey(`held:${item.id}`, session ?? "");
+
+      if (!claimed) return;
+
+      if (item.kind === "unowned-session") {
+        const chosen = item.answer.choice;
+
+        if (session === undefined || chosen === undefined) return;
+
+        const exists = yield* coordinators
+          .get({ coordinator: decodeCoordinatorId(chosen) })
+          .pipe(
+            Effect.map((found) => found.state === "active"),
+            Effect.catchTag("CoordinatorNotFound", () => Effect.succeed(false)),
+          );
+
+        if (exists) yield* moveOwner(session, decodeCoordinatorId(chosen));
+
+        return;
+      }
+
+      if (item.kind === "permission") {
+        const choice = item.answer.choice;
+
+        if (choice !== "allow-always" && choice !== "allow-for") return;
+
+        const scope =
+          choice === "allow-for" && item.answer.scope !== undefined
+            ? ` for ${item.answer.scope}`
+            : "";
+
+        yield* wakeCoordinator(
+          item.coordinator,
+          "permission",
+          `He allowed "${item.title}"${session === undefined ? "" : ` from session ${session}`}: ${choice}${scope}. Make the wider config change and report done.`,
+        );
+
+        return;
+      }
+
+      if (session === undefined) return;
+
+      yield* deliverReply(
+        session,
+        `Answered "${item.title}": ${answerText(item)}`,
+      );
+    });
+
+    const catchUpAnswers = Effect.gen(function* () {
+      const cutoff =
+        DateTime.toEpochMillis(yield* DateTime.now) -
+        Duration.toMillis(keptFor);
+
+      const items = yield* held.list({ states: ["answered"], area: "all" });
+
+      for (const item of items) {
+        if (
+          item.answer !== undefined &&
+          DateTime.toEpochMillis(item.answer.at) >= cutoff
+        )
+          yield* answered(item);
+      }
+    });
+
+    const deliverTo = Effect.fnUntraced(function* (machine: MachineId) {
+      const waiting = yield* sql<{
+        readonly id: string;
+      }>`SELECT DISTINCT s.id FROM sessions s JOIN session_wakes w ON w.session = s.id
+        WHERE s.machine = ${machine}`.pipe(Effect.orDie);
+
+      for (const session of waiting) yield* deliverStored(session.id);
+    });
+
+    const logged =
+      (what: string) =>
+      <A, E>(effect: Effect.Effect<A, E>) =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError(`Sessions: ${what} failed`, cause),
+          ),
+        );
+
+    yield* held.changes().pipe(
+      Stream.runForEach((item) =>
+        answered(item).pipe(logged("answering a held item")),
+      ),
+      Effect.forkScoped,
+    );
+
+    yield* channel.changes.pipe(
+      Stream.filter((change) => change.connected),
+      Stream.runForEach((change) =>
+        deliverTo(change.machine).pipe(logged("delivering stored wakes")),
+      ),
+      Effect.forkScoped,
+    );
+
+    yield* hooks.registerSessions({
+      wake: (input) =>
+        wakeCoordinator(input.coordinator, input.reason, input.message).pipe(
+          logged("waking a coordinator"),
+        ),
+      startFresh: (input) =>
+        Effect.gen(function* () {
+          const replaced =
+            input.replaces === undefined
+              ? undefined
+              : yield* freshFrom(
+                  { session: input.replaces, handover: input.handover },
+                  false,
+                ).pipe(
+                  Effect.catchTag("SessionNotFound", () =>
+                    Effect.succeed(undefined),
+                  ),
+                );
+
+          if (replaced !== undefined) return replaced;
+
+          const name = yield* coordinators
+            .get({ coordinator: input.coordinator })
+            .pipe(
+              Effect.map((found) => found.name),
+              Effect.catchTag("CoordinatorNotFound", () =>
+                Effect.succeed(input.coordinator),
+              ),
+            );
+
+          return yield* start({
+            title: `Coordinator: ${name}`,
+            role: "coordinator",
+            why: `Fresh session (${input.reason})`,
+            prompt: input.handover,
+            coordinator: input.coordinator,
+          }).pipe(
+            Effect.catchTags({
+              WorkNotFound: (error) =>
+                Effect.fail(
+                  new LinkFailed({
+                    reason: "work-unknown",
+                    message: `${error.work} isn't known`,
+                  }),
+                ),
+              CoordinatorNotFound: () =>
+                Effect.fail(
+                  new LinkFailed({
+                    reason: "coordinator-unknown",
+                    message: refusalText["coordinator-unknown"],
+                  }),
+                ),
+            }),
+          );
+        }),
+    });
+
+    yield* pruneKeys;
+    yield* Effect.yieldNow;
+    yield* catchUpAnswers.pipe(logged("catching up answers"));
+
+    return Service.of({
+      start,
+      get,
+      list,
+      ownerOf,
+      link,
+      wake,
+      compact,
+      fresh,
+      end,
+      observe,
+      transcript,
+      follow,
+      say,
+      search,
+      changes: () => Stream.fromPubSub(pubsub),
+    });
+  }),
+);

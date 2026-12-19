@@ -1,16 +1,17 @@
 ---
 # What F-Droid clients show for the app.
 Name: Upkeep
-Summary: Your Upkeep server's tasks, workers and agent chat, with push alerts
+Summary: Your Upkeep server's coordinators, work and decisions, with push alerts
 Description: |-
   The Android app for Upkeep, which keeps your repositories and the
   repositories that consume them up to date, on your own server.
 
   * Pair this phone with your Upkeep server by scanning a code, or open it at
     its address, behind a sign-in of your own such as Authelia with a passkey
-  * Follow tasks, workers and the agent chat
-  * Get push alerts with the app closed, and answer a question from its
-    notification
+  * Chat with your coordinators, and follow their work, what's running and
+    the decisions waiting on you
+  * Get push alerts with the app closed, and open the decision or sheet an
+    alert is about
 AuthorName: timmo001
 License: Apache-2.0
 Categories:

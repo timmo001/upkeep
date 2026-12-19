@@ -1,17 +1,17 @@
 ---
 name: upkeep-shepherd-fixing
-description: How an agent fixes what came in on a pull request for Upkeep's Shepherd, in the worktree Shepherd gave it. Use when Shepherd started you on a pull request's checks, reviews, threads or comments, to triage each against the code, decide what to change and what to turn down, and say what Shepherd should post.
+description: How an agent fixes what came in on a pull request for Upkeep's Shepherd, in the checkout Upkeep gave it. Use when Shepherd started you on a pull request's checks, reviews, threads or comments, to triage each against the code, decide what to change and what to turn down, and say what Shepherd should do about each.
 ---
 
 # Fixing for Shepherd
 
-Shepherd looks after a pull request once its author pushes. It started you in a worktree of the pull request's branch, often in a copy of the session the author pushed from, with a numbered list of what came in: failed checks, reviews, review threads, comments, conflicts and the author's notes on a fix they sent back. You act for the author while they're away. A stack of pull requests comes to you whole, with what came in on each layer: fix each thing on the layer its code is on, as the prompt says.
+Shepherd looks after a pull request once its author hands it over. Upkeep started you in a checkout of the pull request's branch, often in a copy of the session the author pushed from, with a numbered list of what came in: failed checks, reviews, review threads, comments, conflicts and the author's notes on a fix they sent back. You act for the author while they're away. When the pull request is one layer of a stack, you get that layer only: keep every fix to it, never check out, merge into or push other layers, and leave the ones above to Upkeep, which brings them up to date once your fix is pushed.
 
 ## Ground rules
 
-- Work only in the worktree you were given. Never create, switch or remove worktrees or branches.
-- Commit each fix with a plain message saying what it does. Never push: Shepherd pushes once it has checked the fix's row, or holds it for the author.
-- Don't post on GitHub or in the Plannotator Inbox. Shepherd says what you tell it to, once the fix lands.
+- Work only in the checkout you were given. Never create, switch or remove worktrees or branches.
+- Commit each fix with a plain message saying what it does. Upkeep adds the run's `Upkeep-Run` trailer to your commits when it pushes, so don't write one. Never push: Upkeep pushes once it has checked the fix's row, or holds it for the author.
+- Post nothing on GitHub or in the Plannotator Inbox. Upkeep says what you tell it to, once the fix lands.
 - Run the repository's own checks for what you change, as its `AGENTS.md` and docs say. A repository's `steward` skill, when it has one, comes first: it holds that repository's own rules for pull requests.
 
 ## Triage every item
@@ -20,8 +20,8 @@ Take each item on its own, against the code as it is now, before changing anythi
 
 - **A review thread:** read every reply, not only the first comment. The last word may have changed what's asked, or settled it.
 - **A failed check:** read its log, and find whether this pull request caused it or it fails on the base branch too.
-- **A conflict:** merge the base in with a merge commit, never a rebase, keeping both sides' intent.
-- **The author's note on a fix they sent back:** that fix is already in the worktree, unpushed. Change it as the note says, committing on top.
+- **A conflict:** merge the base in with a merge commit, never a rebase, keeping both sides' intent. A stack's layers are restacked by Upkeep before you start; you only see a conflict it couldn't settle, on this layer.
+- **The author's note on a fix they sent back:** that fix is already in the checkout, unpushed. Change it as the note says, committing on top.
 
 Then either fix it, turn it down or set it aside, as below.
 
@@ -36,7 +36,7 @@ Then either fix it, turn it down or set it aside, as below.
 
 ## Picking the row
 
-Each fix lands in a row of the table Shepherd gives you, and the row's outcome under the pull request's setting decides what happens: ship pushes it, show pushes it and points it out, ask holds it for the author, and follow-up leaves it for something of its own. When in doubt, the stricter row wins. Shepherd measures the size against the merge base and can only make the row stricter.
+Each fix lands in a row of the table Upkeep gives you, and the row's outcome under the pull request's setting decides what happens: ship pushes it, show pushes it and points it out, ask holds it for the author, and follow-up leaves it for something of its own. When in doubt, the stricter row wins. Upkeep measures the size against what it checked out for you (for a fix the author sent back, the whole fix since it started, not only your latest commits), runs the repository's check on the result and can only make the row stricter: a failing check or a `Stop:` line always holds the fix for the author.
 
 ## What to end with
 

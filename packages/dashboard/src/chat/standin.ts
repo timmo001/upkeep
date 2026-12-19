@@ -1,0 +1,223 @@
+/**
+ * A stand-in worker for the chat's and the column's browser suites. The
+ * suites' page talks to the real server, whose sessions live on a machine's
+ * worker, and under Tear no worker can dial in (there are no sockets), so
+ * the server's `sessions.transcript`, `sessions.follow` and `sessions.say`
+ * would only ever answer `NoRunner`. This registers one machine's
+ * `WorkerRpcs` client, served in process, on the server's own connection
+ * state, as a worker's hello would: the server then reaches it the way it
+ * reaches a real one. It keeps each session's transcript, answers the
+ * newest page first with a cursor, replays nothing on `follow`, and takes
+ * what he says as a user message. A suite also makes the runner write: a
+ * `worker.message` whose key is `write:<role>:<id>` is the runner's own
+ * output, put in the transcript under that id and followed live, so the same
+ * id written again is a rewrite, as OpenCode streams one.
+ *
+ * It reaches the server's `Connections` through the system harness: the
+ * dashboard package doesn't depend on the server (the server serves the
+ * dashboard).
+ */
+import { NotRunningHere, WorkerRpcs } from "@upkeep/api/channel";
+import { MachineId, type SessionId } from "@upkeep/api/ids";
+import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
+import { Connections, type WorkerClient } from "@upkeep/system-test/harness";
+import { DateTime, Effect, Option, PubSub, Ref, Scope, Stream } from "effect";
+import { RpcTest } from "effect/rpc";
+
+export const machine = MachineId.make("stand-in");
+
+/** A message a suite seeds a transcript with. */
+export interface Line {
+  readonly id: string;
+  readonly role: TranscriptMessage["role"];
+  readonly text: string;
+  readonly parts?: TranscriptMessage["parts"];
+}
+
+const unused = () => Effect.die("not used by the chat suite");
+
+const writing = "write:";
+
+/** The runner's output as the key of a `worker.message` carries it: `write:<role>:<id>`. */
+const written = (
+  key: string,
+):
+  | { readonly role: TranscriptMessage["role"]; readonly id: string }
+  | undefined => {
+  if (!key.startsWith(writing)) return undefined;
+
+  const [role, ...id] = key.slice(writing.length).split(":");
+
+  return role === "assistant" || role === "user" || role === "system"
+    ? { role, id: id.join(":") }
+    : undefined;
+};
+
+/** Registers the stand-in machine, with these sessions' transcripts, oldest message first. */
+export const connect = Effect.fnUntraced(function* (
+  seeds: ReadonlyArray<readonly [SessionId, ReadonlyArray<Line>]>,
+) {
+  const connections = yield* Connections;
+  const scope = yield* Scope.make();
+  const now = DateTime.toEpochMillis(yield* DateTime.now);
+
+  const book = yield* Ref.make<
+    ReadonlyMap<SessionId, ReadonlyArray<TranscriptMessage>>
+  >(
+    new Map(
+      seeds.map(([session, lines]) => [
+        session,
+        lines.map((line, index) => ({
+          id: line.id,
+          role: line.role,
+          text: line.text,
+          ...(line.parts !== undefined && { parts: line.parts }),
+          at: DateTime.makeUnsafe(now - (lines.length - index) * 1000),
+        })),
+      ]),
+    ),
+  );
+
+  const live = yield* PubSub.unbounded<{
+    readonly session: SessionId;
+    readonly message: TranscriptMessage;
+  }>();
+
+  const known = (session: SessionId) =>
+    Ref.get(book).pipe(
+      Effect.flatMap((all) => {
+        const messages = all.get(session);
+
+        return messages === undefined
+          ? Effect.fail(new NotRunningHere({ session }))
+          : Effect.succeed(messages);
+      }),
+    );
+
+  const put = Effect.fnUntraced(function* (
+    session: SessionId,
+    message: TranscriptMessage,
+  ) {
+    yield* Ref.update(book, (all) => {
+      const messages = all.get(session) ?? [];
+      const index = messages.findIndex((each) => each.id === message.id);
+
+      return new Map(all).set(
+        session,
+        index === -1 ? [...messages, message] : messages.with(index, message),
+      );
+    });
+    yield* PubSub.publish(live, { session, message });
+  });
+
+  const handlers = WorkerRpcs.toLayer({
+    "worker.describe": unused,
+    "worker.nudge": unused,
+    "worker.cancelRun": unused,
+    "worker.followRun": () => Stream.die("not used by the chat suite"),
+    "worker.startSession": unused,
+    "worker.message": ({ key, session, message }) =>
+      Effect.gen(function* () {
+        yield* known(session);
+
+        const output = written(key);
+        const at = yield* DateTime.now;
+
+        yield* put(session, {
+          id: output?.id ?? `said-${key}`,
+          role: output?.role ?? "user",
+          text: message,
+          at,
+        });
+      }),
+    "worker.transcript": ({ session, before, limit }) =>
+      known(session).pipe(
+        Effect.map((messages) => {
+          const end =
+            before === undefined
+              ? messages.length
+              : messages.findIndex((each) => each.id === before);
+
+          const upto = end === -1 ? messages.length : end;
+          const from = Math.max(0, upto - limit);
+          const page = messages.slice(from, upto).toReversed();
+          const oldest = page.at(-1);
+
+          return {
+            session,
+            messages: page,
+            ...(from > 0 && oldest !== undefined && { next: oldest.id }),
+          };
+        }),
+      ),
+    "worker.followSession": ({ session }) =>
+      Stream.unwrap(
+        known(session).pipe(
+          Effect.map(() =>
+            Stream.fromPubSub(live).pipe(
+              Stream.filter((each) => each.session === session),
+              Stream.map((each) => each.message),
+            ),
+          ),
+        ),
+      ),
+    "worker.compact": unused,
+    "worker.stopSession": unused,
+    "worker.notify": unused,
+    "worker.inboxSend": unused,
+    "worker.inboxWithdraw": unused,
+    "worker.selfUpdate": unused,
+  } satisfies Parameters<typeof WorkerRpcs.toLayer>[0]);
+
+  const client: WorkerClient = yield* RpcTest.makeClient(WorkerRpcs).pipe(
+    Effect.provide(handlers),
+    Scope.provide(scope),
+  );
+
+  const number = yield* connections.next;
+
+  yield* connections.ready(
+    {
+      number,
+      machine,
+      client,
+      close: Effect.void,
+      isOpen: () => true,
+    },
+    Effect.void,
+  );
+});
+
+const worker = Effect.gen(function* () {
+  const connections = yield* Connections;
+
+  return yield* connections.get(machine).pipe(
+    Effect.flatMap(
+      Option.match({
+        onNone: () => Effect.die("the stand-in worker isn't connected"),
+        onSome: (connection) => Effect.succeed(connection.client),
+      }),
+    ),
+  );
+});
+
+/** The runner writes a message: new when `id` is, a rewrite when it isn't. */
+export const write = (
+  session: SessionId,
+  role: Exclude<TranscriptMessage["role"], "system">,
+  id: string,
+  text: string,
+) =>
+  Effect.flatMap(worker, (client) =>
+    client["worker.message"]({
+      key: `${writing}${role}:${id}`,
+      session,
+      message: text,
+    }),
+  );
+
+/** What the stand-in holds for a session, oldest message first. */
+export const read = (session: SessionId) =>
+  Effect.flatMap(worker, (client) =>
+    client["worker.transcript"]({ session, limit: 1000 }),
+  ).pipe(Effect.map((page) => page.messages.toReversed()));

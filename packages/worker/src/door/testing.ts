@@ -1,0 +1,440 @@
+/**
+ * An Inbox door's stand-ins, for the door's Tear model: this machine's
+ * Plannotator Inbox as an in-memory fake answered through a stand-in
+ * `ChildProcessSpawner` (what the door runs is `plannotator inbox call
+ * <action> <json>`; stdout is one JSON result, a refusal is exit 1 with
+ * `<code>: <message>` on stderr), and a small stand-in for the server's Inbox
+ * service (S11, which merges after this part) that de-duplicates `ingest` by
+ * message id and records what it was given. Times come from the model's own
+ * clock, never the machine's.
+ *
+ * The fake refuses what the live Inbox refuses: a thread's id is its first
+ * message's; `supersedes` must be a list of message ids; a key reused with
+ * other parameters; a question in a window of a read sits inline on its
+ * message and, for a message outside the window, in the thread's list with
+ * the id of the message that asked; a question counts as an answer only once
+ * it's sent (`sent` or `closed`), never while it's a draft (`open`, `picked`).
+ * Its refusals are long, as the live ones are.
+ */
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import type { IncomingReply } from "@upkeep/api/inbox/Schema";
+import { Routed } from "@upkeep/api/inbox/Schema";
+import type { Interface } from "@upkeep/api/inbox/Service";
+import { Service as InboxService } from "@upkeep/api/inbox/Service";
+import { CoordinatorId, InboxThreadId, MachineId } from "@upkeep/api/ids";
+import {
+  Effect,
+  Layer,
+  Predicate,
+  Redacted,
+  Schema,
+  Sink,
+  Stream,
+} from "effect";
+
+export const machine = Schema.decodeUnknownSync(MachineId)("door-machine");
+
+const decodeThread = Schema.decodeUnknownSync(InboxThreadId);
+const general = Schema.decodeUnknownSync(CoordinatorId)("general");
+
+/** What the door passes `plannotator inbox call`, as far as the fake reads it. */
+const CallInput = Schema.Struct({
+  idempotency_key: Schema.optionalKey(Schema.String),
+  body: Schema.optionalKey(Schema.String),
+  reply_to: Schema.optionalKey(Schema.String),
+  supersedes: Schema.optionalKey(Schema.Json),
+  subject: Schema.optionalKey(Schema.String),
+  thread_id: Schema.optionalKey(Schema.String),
+  after: Schema.optionalKey(Schema.String),
+  limit: Schema.optionalKey(Schema.Number),
+});
+
+type CallInput = typeof CallInput.Type;
+
+const decodeInput = Schema.decodeUnknownSync(Schema.fromJsonString(CallInput));
+
+export type QuestionState = "open" | "picked" | "sent" | "closed" | "replaced";
+
+export interface FakeQuestion {
+  readonly key: string;
+  state: QuestionState;
+  answer: string | undefined;
+}
+
+export interface FakeMessage {
+  readonly id: string;
+  readonly author: "agent" | "person";
+  readonly body: string;
+  readonly replyTo: string | undefined;
+  readonly at: number;
+  /** The questions this message asks, with the state of each. */
+  readonly questions: Array<FakeQuestion>;
+  readonly key: string | undefined;
+}
+
+const padding =
+  " It can only replace a message of yours that still has an open question, and this one has none.".repeat(
+    4,
+  );
+
+export class FakeInbox {
+  up = true;
+  now = 0;
+  /** A thread by its id, which is its first message's. */
+  readonly threads = new Map<string, Array<FakeMessage>>();
+  /** Posted messages by idempotency key. */
+  readonly keyed = new Map<
+    string,
+    { thread: string; message: string; signature: string }
+  >();
+  /** Every post that reached the Inbox with a key, counting repeats that were refused. */
+  readonly posts: Array<{ key: string | undefined; fresh: boolean }> = [];
+  /** How many of the next sends write their message and then fail, as a dropped link does. */
+  dropReplies = 0;
+  private counter = 0;
+
+  private id(prefix: string) {
+    this.counter += 1;
+
+    return `${prefix}_${String(this.counter).padStart(6, "0")}`;
+  }
+
+  private find(message: string) {
+    for (const [thread, list] of this.threads)
+      if (list.some((each) => each.id === message)) return thread;
+
+    return undefined;
+  }
+
+  private messageOf(id: string) {
+    for (const list of this.threads.values()) {
+      const found = list.find((each) => each.id === id);
+
+      if (found !== undefined) return found;
+    }
+
+    return undefined;
+  }
+
+  /** The agent asks a question on its newest message of a thread. */
+  ask(thread: string, key: string) {
+    const asking = this.threads
+      .get(thread)
+      ?.findLast((each) => each.author === "agent");
+
+    asking?.questions.push({ key, state: "open", answer: undefined });
+
+    return asking;
+  }
+
+  private questionOf(thread: string, key: string, otherwise: FakeMessage) {
+    const found = this.threads
+      .get(thread)
+      ?.flatMap((message) => message.questions)
+      .find((question) => question.key === key);
+
+    if (found !== undefined) return found;
+
+    const made: FakeQuestion = { key, state: "open", answer: undefined };
+
+    otherwise.questions.push(made);
+
+    return made;
+  }
+
+  /**
+   * He writes in a thread, under its newest message unless `replyTo` says
+   * otherwise. `answers` are questions he sends an answer to with the reply
+   * (made on the message he replies to when the thread has none by that
+   * key); `drafts` are ones he has picked but not sent.
+   */
+  person(
+    thread: string,
+    body: string,
+    answers: Record<string, string> = {},
+    options: {
+      readonly replyTo?: string;
+      readonly drafts?: Record<string, string>;
+    } = {},
+  ) {
+    const list = this.threads.get(thread);
+
+    if (list === undefined) return undefined;
+
+    const newest = list.at(-1);
+    const replyTo = options.replyTo ?? newest?.id;
+    const under = list.find((each) => each.id === replyTo) ?? newest;
+
+    for (const [key, text] of Object.entries(options.drafts ?? {})) {
+      if (under === undefined) break;
+
+      const question = this.questionOf(thread, key, under);
+
+      question.state = "picked";
+      question.answer = text;
+    }
+
+    for (const [key, text] of Object.entries(answers)) {
+      if (under === undefined) break;
+
+      const question = this.questionOf(thread, key, under);
+
+      question.state = "closed";
+      question.answer = text;
+    }
+
+    const message: FakeMessage = {
+      id: this.id("msg"),
+      author: "person",
+      body,
+      replyTo,
+      at: this.now,
+      questions: [],
+      key: undefined,
+    };
+
+    list.push(message);
+
+    return message;
+  }
+
+  /** What the Inbox does with one `inbox call`: stdout, or a refusal. */
+  call(action: string, input: CallInput) {
+    const refuse = (text: string) => ({ exit: 1, out: "", err: text });
+
+    const ok = (value: Schema.Json) => ({
+      exit: 0,
+      out: JSON.stringify(value),
+      err: "",
+    });
+
+    if (!this.up) return refuse("inbox_off: The Inbox is off");
+
+    if (action === "send_message") {
+      const key = input.idempotency_key;
+      const body = input.body ?? "";
+      const replyTo = input.reply_to;
+      const known = key === undefined ? undefined : this.keyed.get(key);
+
+      const signature = JSON.stringify([
+        body,
+        replyTo ?? null,
+        input.supersedes ?? null,
+        input.subject ?? null,
+      ]);
+
+      this.posts.push({ key, fresh: known === undefined });
+
+      if (known !== undefined)
+        return known.signature === signature
+          ? ok({ message_id: known.message, thread_id: known.thread })
+          : refuse(
+              "idempotency_conflict: that idempotency_key was used with a different body, reply_to, subject or supersedes; send it with the same parameters, or use a new key",
+            );
+
+      let replaced: Array<FakeQuestion> = [];
+
+      if (input.supersedes !== undefined) {
+        if (
+          !Array.isArray(input.supersedes) ||
+          !input.supersedes.every(Predicate.isString)
+        )
+          return refuse(
+            "validation_error: supersedes must be a list of message ids",
+          );
+
+        replaced = input.supersedes.flatMap(
+          (id) =>
+            this.messageOf(id)?.questions.filter(
+              (question) =>
+                question.state === "open" || question.state === "picked",
+            ) ?? [],
+        );
+
+        if (replaced.length === 0)
+          return refuse(
+            `invalid_supersedes: ${input.supersedes.join(", ")} can't be superseded.${padding}`,
+          );
+      }
+
+      let thread: string | undefined;
+
+      if (replyTo !== undefined) {
+        thread = this.find(replyTo);
+
+        if (thread === undefined)
+          return refuse("not_found: no message " + replyTo);
+      } else if (input.subject === undefined)
+        return refuse("validation_error: needs a subject or reply_to");
+
+      const message: FakeMessage = {
+        id: this.id("msg"),
+        author: "agent",
+        body,
+        replyTo,
+        at: this.now,
+        questions: [],
+        key,
+      };
+
+      thread ??= message.id;
+
+      const list = this.threads.get(thread) ?? [];
+
+      this.threads.set(thread, list);
+      list.push(message);
+
+      for (const question of replaced) question.state = "replaced";
+
+      if (key !== undefined)
+        this.keyed.set(key, { thread, message: message.id, signature });
+
+      if (this.dropReplies > 0) {
+        this.dropReplies -= 1;
+
+        return refuse("inbox_off: the link dropped before the answer");
+      }
+
+      return ok({ message_id: message.id, thread_id: thread });
+    }
+
+    if (action === "read_thread") {
+      const thread = this.threads.get(input.thread_id ?? "");
+
+      if (thread === undefined) return refuse("not_found: no such thread");
+
+      const after = input.after;
+
+      const from =
+        after === undefined
+          ? 0
+          : thread.findIndex((each) => each.id === after) + 1;
+
+      const limit = input.limit ?? thread.length;
+
+      const shown = thread.slice(from).slice(-limit);
+      const inline = new Set(shown.map((message) => message.id));
+
+      const wire = (question: FakeQuestion) => ({
+        key: question.key,
+        state: question.state,
+        ...(question.answer !== undefined && {
+          answer: { selected: [question.answer] },
+        }),
+      });
+
+      return ok({
+        thread: {
+          thread_id: thread[0]?.id ?? "",
+          messages: shown.map((message) => ({
+            id: message.id,
+            author: { kind: message.author },
+            created_at: new Date(message.at).toISOString(),
+            reply_to: message.replyTo ?? null,
+            body: message.body,
+            ...(message.questions.length > 0 && {
+              questions: message.questions.map(wire),
+            }),
+          })),
+          // As the live Inbox does: the questions of messages the window
+          // leaves out, each with the id of the message that asked it.
+          ...(thread.some((message) => !inline.has(message.id)) && {
+            questions: thread.flatMap((message) =>
+              inline.has(message.id)
+                ? []
+                : message.questions.map((question) => ({
+                    message_id: message.id,
+                    ...wire(question),
+                  })),
+            ),
+          }),
+        },
+      });
+    }
+
+    return refuse(`unknown_action: ${action}`);
+  }
+
+  /** The `ChildProcessSpawner` the door runs `plannotator` through. */
+  readonly spawner = Layer.succeed(
+    ChildProcessSpawner.ChildProcessSpawner,
+    ChildProcessSpawner.make((command) =>
+      Effect.sync(() => {
+        const [, , action = "", json = "{}"] = ChildProcess.isStandardCommand(
+          command,
+        )
+          ? command.args.map((word) =>
+              Predicate.isString(word) ? word : Redacted.value(word),
+            )
+          : [];
+
+        const answer = this.call(action, decodeInput(json));
+
+        const stdout = new TextEncoder().encode(answer.out);
+        const stderr = new TextEncoder().encode(answer.err);
+
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(answer.exit)),
+          exitStatus: Effect.die("not used"),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: Stream.make(stdout),
+          stderr: Stream.make(stderr),
+          all: Stream.make(stdout, stderr),
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        });
+      }),
+    ),
+  );
+}
+
+/** What the server's Inbox was given, and how it routed it. */
+export interface Ingested {
+  readonly reply: IncomingReply;
+  readonly routed: Routed;
+}
+
+export class Server {
+  /** The threads Upkeep sent into through this door. */
+  readonly threads = new Set<string>();
+  readonly ingested: Array<Ingested> = [];
+  private readonly seen = new Set<string>();
+
+  readonly layer = Layer.succeed(
+    InboxService,
+    InboxService.of({
+      doors: () => Effect.succeed([]),
+      setPrimary: () => Effect.die("not used"),
+      send: () => Effect.die("not used"),
+      sendHeld: () => Effect.die("not used"),
+      withdraw: () => Effect.die("not used"),
+      ingest: (reply) =>
+        Effect.sync((): Routed => {
+          const duplicate = this.seen.has(reply.message);
+
+          this.seen.add(reply.message);
+
+          const routed: Routed = duplicate
+            ? Routed.cases.Duplicate.make({ message: reply.message })
+            : Routed.cases.Coordinator.make({ coordinator: general });
+
+          this.ingested.push({ reply, routed });
+
+          return routed;
+        }),
+      markHandled: () => Effect.die("not used"),
+      threads: () =>
+        Effect.succeed(
+          [...this.threads].map((id) => ({
+            id: decodeThread(id),
+            subject: "s",
+            door: machine,
+          })),
+        ),
+    } satisfies Interface),
+  );
+}

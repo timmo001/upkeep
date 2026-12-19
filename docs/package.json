@@ -21,7 +21,7 @@
     "@fontsource-variable/mona-sans": "5.3.1",
     "@timmo001/docs-kit": "0.85.0",
     "@timmo001/groundwork-tokens": "0.85.0",
-    "blume": "2.3.1",
+    "blume": "2.3.0",
     "sharp": "0.35.6"
   },
   "devDependencies": {
@@ -31,7 +31,7 @@
     "alchemy": "2.0.0-beta.88",
     "astro": "7.5.2",
     "effect": "4.2.1",
-    "wrangler": "4.176.0"
+    "wrangler": "4.175.0"
   },
   "trustedDependencies": [
     "esbuild",

@@ -1,0 +1,64 @@
+/**
+ * The Sessions service's tables, written by S9. The store's baseline runs
+ * these in its fixed order; no other service reads or writes them.
+ *
+ * `owner` is the whole owner as JSON; its coordinator, work and run, and the
+ * parent session, are columns of their own so they can be filtered and
+ * indexed. `sessions_search` is an FTS5 table, which can't be STRICT: `id`
+ * is the session it belongs to, kept in step by the service in the same
+ * transaction as each write to the title or `why`. `session_starts` keeps a
+ * start's key as long as the session it made, `session_says` the keys of
+ * his messages (and the dedupe keys of answers and daily checks) for 7 days,
+ * and `session_wakes` the wakes waiting on a machine, each with the key its
+ * delivery will carry.
+ */
+export const statements: ReadonlyArray<string> = [
+  `CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    role TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    owner_coordinator TEXT NOT NULL,
+    owner_work TEXT,
+    owner_run TEXT,
+    parent TEXT,
+    why TEXT NOT NULL,
+    until TEXT,
+    profile TEXT NOT NULL,
+    machine TEXT NOT NULL,
+    runner TEXT NOT NULL,
+    directory TEXT NOT NULL,
+    state TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    replaces TEXT,
+    compacted_at TEXT
+  ) STRICT`,
+  `CREATE INDEX IF NOT EXISTS sessions_by_coordinator ON sessions (owner_coordinator)`,
+  `CREATE INDEX IF NOT EXISTS sessions_by_work ON sessions (owner_work)`,
+  `CREATE INDEX IF NOT EXISTS sessions_by_run ON sessions (owner_run)`,
+  `CREATE INDEX IF NOT EXISTS sessions_by_parent ON sessions (parent)`,
+  `CREATE VIRTUAL TABLE IF NOT EXISTS sessions_search USING fts5 (
+    title,
+    why,
+    id UNINDEXED
+  )`,
+  `CREATE TABLE IF NOT EXISTS session_starts (
+    key TEXT PRIMARY KEY,
+    session TEXT,
+    at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE TABLE IF NOT EXISTS session_says (
+    key TEXT PRIMARY KEY,
+    session TEXT NOT NULL,
+    at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE TABLE IF NOT EXISTS session_wakes (
+    id TEXT PRIMARY KEY,
+    session TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    message TEXT NOT NULL,
+    at TEXT NOT NULL
+  ) STRICT`,
+  `CREATE INDEX IF NOT EXISTS session_wakes_by_session ON session_wakes (session, at)`,
+];

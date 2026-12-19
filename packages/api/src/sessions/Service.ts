@@ -1,0 +1,91 @@
+/**
+ * The Sessions service: every agent session Upkeep starts or links, with its
+ * owner chain. A worker's worker inherits its work and coordinator; a
+ * session a run started belongs to the run's `coordinator`; a
+ * session with no parent, work or run is General's, flagged, and shows in
+ * Decisions. There is no "newest coordinator" path: a link that can't place
+ * a session fails with `LinkFailed`. Compaction and periodic fresh sessions
+ * are started here; the plugin only rebuilds the brief. Transcripts stay on
+ * the session's machine: `transcript`, `follow` and `say` reach it through
+ * the worker channel. The server implements it in `server/src/sessions/`.
+ */
+import { Context, type Effect, type Stream } from "effect";
+import type { CoordinatorNotFound } from "../coordinators/Schema.ts";
+import type { SearchQuery } from "../search.ts";
+import type { WorkNotFound } from "../work/Schema.ts";
+import type {
+  Fresh,
+  Link,
+  LinkFailed,
+  NoRunner,
+  Observed,
+  Owner,
+  ReadTranscript,
+  Say,
+  Session,
+  SessionEnded,
+  SessionFilter,
+  SessionNotFound,
+  SessionRef,
+  StartSpec,
+  Transcript,
+  TranscriptMessage,
+  Wake,
+} from "./Schema.ts";
+
+export interface Interface {
+  /** Places the session in the owner chain, then asks a machine to run it. */
+  readonly start: (
+    input: StartSpec,
+  ) => Effect.Effect<
+    Session,
+    LinkFailed | NoRunner | WorkNotFound | CoordinatorNotFound
+  >;
+  readonly get: (input: SessionRef) => Effect.Effect<Session, SessionNotFound>;
+  readonly list: (
+    input: SessionFilter,
+  ) => Effect.Effect<ReadonlyArray<Session>>;
+  readonly ownerOf: (
+    input: SessionRef,
+  ) => Effect.Effect<Owner, SessionNotFound>;
+  /** Puts a session started outside Upkeep into the owner chain. */
+  readonly link: (input: Link) => Effect.Effect<Session, LinkFailed>;
+  readonly wake: (
+    input: Wake,
+  ) => Effect.Effect<void, SessionNotFound | SessionEnded | NoRunner>;
+  /** Asks the session to compact; the plugin rebuilds its brief after. */
+  readonly compact: (
+    input: SessionRef,
+  ) => Effect.Effect<void, SessionNotFound | SessionEnded | NoRunner>;
+  /** Starts a successor from a handover; the old session stays readable. */
+  readonly fresh: (
+    input: Fresh,
+  ) => Effect.Effect<Session, SessionNotFound | NoRunner>;
+  readonly end: (input: SessionRef) => Effect.Effect<void, SessionNotFound>;
+  /** A worker's report of what it saw on a session. */
+  readonly observe: (
+    input: Observed,
+  ) => Effect.Effect<Session, SessionNotFound>;
+  /** The session's transcript, recent first, read from its machine. */
+  readonly transcript: (
+    input: ReadTranscript,
+  ) => Effect.Effect<Transcript, SessionNotFound | NoRunner>;
+  /** New transcript messages as they're written, from its machine. */
+  readonly follow: (
+    input: SessionRef,
+  ) => Stream.Stream<TranscriptMessage, SessionNotFound | NoRunner>;
+  /** Sends the session his message, through its machine to its runner. */
+  readonly say: (
+    input: Say,
+  ) => Effect.Effect<void, SessionNotFound | SessionEnded | NoRunner>;
+  /** Sessions whose title or why matches, newest first. */
+  readonly search: (
+    input: SearchQuery,
+  ) => Effect.Effect<ReadonlyArray<Session>>;
+  /** Every started, linked or changed session, from an in-process pubsub. */
+  readonly changes: () => Stream.Stream<Session>;
+}
+
+export class Service extends Context.Service<Service, Interface>()(
+  "@upkeep/api/sessions/Service",
+) {}

@@ -1,33 +1,97 @@
 ---
 name: upkeep
-description: Read, start, retry and cancel Upkeep's runs from an agent, and offer change jobs. Use when asked which jobs Upkeep has, how a run went, why one failed, to run a job, to run a failed run or heal again, to dismiss one or to cancel a run, and when work turns up that an Upkeep change job could make, such as the follow-ups a review or a fix finds in other repositories.
+description: Use Upkeep's tools from an agent session to find a repository's owning coordinator, link sessions, hand over work, send an FYI or ask, hold a decision with a recommendation, propose a wiki change, report a check or queue an automation. Use when a task touches Upkeep's coordinators, work, decisions, wiki, checks or automations.
 ---
 
 # Upkeep
 
-Prefer the `upkeep` Code Mode namespace, then the MCP server (`upkeep mcp`); fall back to the CLI with `--json`. Server operations need `UPKEEP_SERVER` and `UPKEEP_ADMIN_TOKEN`.
+Upkeep's OpenCode plugin gives a session one tool for each operation it may call,
+named `upkeep_<service>_<op>`. Use those. A call that fails says the error's name
+and fields, such as `LinkFailed`, `BranchClaimed` or `AlreadyDeclined`: act on it
+by name. Without the plugin, run the same operation as
+`upkeep <service> <op> --json '<input>'`; `upkeep ops` lists them all.
 
-- `upkeep status --json` says what needs you, with the dashboard page for each, the parked jobs and the live workers. Start here.
-- `upkeep jobs --json` lists the jobs Upkeep runs.
-- `upkeep runs --json` lists runs, newest first; filter with `--job` and `--state failed`.
-- `upkeep log <run> --json` prints a run's log as JSON lines. A failed run's `error` holds why it failed.
-- `upkeep run <job>` queues a run (write). `upkeep run <job> --local` runs it on this machine and reports nothing, which is the safe way to try a job. Add `--repo owner/name` to work on only that tracked repository.
-- `upkeep change <owner/repo>... --prompt "<change>"` queues a change job: an agent on a free worker makes the change in each repository, runs their checks and pushes to the default branch (write). Several can wait at once. It asks in the Plannotator Inbox when it needs you, and your answer there goes to Upkeep's coordinator to carry on. For a mechanical change, add `--script "<shell command>"`: the worker runs it in each checkout, runs the checks and pushes with no agent, the prompt's first line as the commit subject, and the agent takes over only where it fails.
-- `upkeep cancel <run>` drops a queued run or stops a running one (write).
-- `upkeep retry <run>` runs a finished run again, a heal as the same heal, and dismisses the old one (write). `upkeep dismiss <run>` clears what a run left for a person and its Needs you item (write).
-- `upkeep runs --job heal` lists heals: what each one heals, what was decided and what was done (read).
-- `upkeep unpark <job>` lets a parked job be queued again (write). With triage set up, resolving the job's triage issue unparks it too.
-- `upkeep repos list --json` lists the repositories Upkeep works on and the jobs each is opted into (read). `upkeep repos add <owner/name>`, with `--job` to opt into only some jobs, and `upkeep repos remove <owner/name>` change them (write).
-- `upkeep schedules list <run> --json` lists the OpenCode schedules on the agent's session a run worked in, such as a heal's (read). `upkeep schedules pause|resume|delete <run> <schedule>` changes one and `upkeep schedules add <run> "every 30 minutes" <prompt>` adds one, on the session's worker (write).
-- `upkeep tasks list --json` lists the coordinator agent's open tasks, each with its state, summary and links to Inbox threads, sessions, panes, issues, pull requests and runs (read; `--all` adds the done and failed ones). `upkeep tasks add|edit|link|unlink` start and keep them up to date (write), as the `task_*` tools do; deleting one (`upkeep tasks delete`, `task_delete`) is the person's call.
-- `reports` and `report_get` list and read the structured scanner and agent reports configured in Upkeep, with their latest saved entry and run history (read). `report_add`, `report_edit` and `report_run` create, update and queue reports directly (write), while `report_delete` deletes one (ask). `report_export` reads an entry as a standalone Groundwork HTML page or Markdown (read). From the CLI, `upkeep reports list|run|delete` do the same, and `upkeep reports export <id> [--entry <id>] [--format html|markdown] [--output <file>]` saves an export. Finished runs appear on Upkeep's `/reports/<id>` dashboard and optionally post a summary linking there in Plannotator Inbox.
-- `opencode_restart` restarts this machine's OpenCode service safely (write): it waits until no session but yours is running a turn, since a restart stops their tools, then schedules the restart after your turn ends; on timeout nothing restarts and it lists the sessions still running. Use it instead of `opencode2` `service_restart`, only when `opencode reload` isn't enough, then check each open task's workers.
-- `workers` lists the workers the coordinator started for its tasks, headless on OpenCode here or on another machine running Upkeep (pass it in `machines`; machines whose sessions your open tasks link to are asked anyway), or in hc terminals here or on other machines, each with its state (read; Code Mode or MCP only, no CLI command). `worker_start` starts one with its prompt, `worker_send` prompts it again and `worker_stop` stops it (write); `worker` and `worker_read` read its state and what it said. A worker starts on the first machine in your session's machine order that's online (set with **New** when the session was made), or on `machine` when you give it; with `repo`, that machine's own checkout makes the worktree. A pane worker goes to the first of them that can make its worktree, skipping any that can't, and opens in an hc terminal there. When none in the order is online, nothing starts and the call says so. The result's `machine` says where it landed; pass it with `session` to the other worker tools, as for a session on another machine taken on with `worker_take`. One whose machine is offline reads as `unreachable`, not gone. Always pass `task` to `worker_start`: it links the worker's session (or its pane) with its machine and your own session to that task, so the worker shows under you on the dashboard, and its `note` says when your session couldn't be linked. For several at once, `swarm_start` starts and links them the same way, its headless ones all on the first online machine in your order and its pane ones following the order the same way: `parts` splits a task into independent pieces, each in its own worktree, and `prompt` with `repo` and `runs` (2 to 5, "x3" is 3) runs the same task in parallel to compare, on `models` when given, each told not to push. `swarm` compares them (state, last reply, branch, commits, diff stat) and `swarm_stop` stops the rest once you `keep` one, removing their worktrees (`discard` drops unpushed work). Workers never talk to each other. Upkeep's worker watches these sessions and the coordinator's own session: it nudges idle-but-unfinished workers in place (surviving OpenCode restarts and telling you in the Inbox if a nudge doesn't take) and prompts the running coordinator session over OpenCode's API when a worker moves to blocked (an open question or a permission prompt, which the prompt names), done, failed or gone, or when you reply in the Inbox. Every 30 minutes of one turn it also checks in on any session: a throwaway read-only agent writes a line into its task's summary, and only a stuck turn wakes the task's coordinator, or you under Needs you.
-- The person moves a session to another machine with **Move to another machine** in the dashboard, or `upkeep moves start <session> --to <machine>`, with no agent involved: its workers on that machine and every subagent go with it, a running turn is stopped, and the checkouts' uncommitted changes and unpushed commits land in fresh worktrees there at the same commit. `upkeep moves list --json` lists the moves going on and the machines to move to (read); `upkeep moves cancel <move>` drops one that waits for its machine (write). Moving your own session stops your turn, so only start one when the person asks, and nothing after it runs. A moved session gets a handoff message, "Upkeep moved this session from … to …", saying where it works now and what came with it: check `git status` and that `HEAD` matches before carrying on, and re-read files you changed, since paths can differ. Workers that moved with you are on your machine again, so reach them without `machine`; ones it lists as left on other machines keep theirs.
-- `upkeep agent tools --json` prints every operation with its input schema and how an agent may use it; `upkeep agent call <tool>` runs one with JSON input on stdin.
+Your brief says who you are. It, and the wiki, are the current state. Don't
+restate or second-guess the coordinator prompt here.
 
-## Offering change jobs
+## Find the owner
 
-When you find work a change job suits, such as the issues a review's proposals lead to or a fix that belongs in another repository, offer to start it rather than only listing it or starting it unasked. Ask with a question (in the Plannotator Inbox where you have it), with one choice per change naming its repositories and the prompt you'd give it, and a choice to make it here in this session when that works. Queue each one they pick with `upkeep change`, and say which runs it started. Separate changes are separate runs; don't fold unrelated work into one prompt.
+`upkeep_coordinators_route` takes a `repo`, a `path`, a `machine`, a `topic`, a
+`work` or a named `coordinator` and answers who owns it and by which rule. Use it
+before starting, handing over or asking. Never guess an owner: a request that
+can't be placed goes to General.
 
-Token commands (`upkeep admins`, `upkeep workers`) hand out secrets: leave them to the person.
+## Sessions
+
+Your own session is linked when it starts, so you rarely call
+`upkeep_sessions_link`. Start a worker with `upkeep_sessions_start`: a `title`,
+a `role`, a `prompt` and a `why`, so the live view shows why it exists, and its
+`work` and `parent`. List and read sessions with `upkeep_sessions_list` and
+`upkeep_sessions_transcript`, and see who owns one with
+`upkeep_sessions_ownerOf`. Wake one with `upkeep_sessions_wake`, and end a
+settled one with `upkeep_sessions_end`.
+
+## Talk to another coordinator
+
+`upkeep_coordinators_send` takes a `kind`, `from`, `to`, a `body`, and optionally
+a `work` and the `wiki` pages it updates.
+
+- **handover**: gives work to the coordinator that owns it. Wakes the receiver.
+  Carry the wiki pages you changed, so it re-reads them.
+- **fyi**: tells without waking. Use it for work that isn't theirs but touches
+  them.
+- **ask**: a question that wakes the receiver. Answer one with
+  `upkeep_coordinators_reply`, which invites no further reply.
+
+A handover you receive is `upkeep_coordinators_accept`ed, or
+`upkeep_coordinators_decline`d once with a reason. Read what's waiting with
+`upkeep_coordinators_messages` and clear it with `upkeep_coordinators_markRead`.
+`upkeep_coordinators_brief` rebuilds your brief.
+
+## Work
+
+Check `upkeep_work_list` and `upkeep_work_ownerOf` before starting anything, so
+two sessions don't take one branch. Claim the branch with `upkeep_work_workOn`
+(a `work`, `repo` and `branch`), which fails with `BranchClaimed` when other
+work holds it, and `upkeep_work_release` it when done. Create work with
+`upkeep_work_create`, move it with `upkeep_work_advance`, and link what it
+touches with `upkeep_work_link`.
+
+## Hold a decision
+
+When you can't go on without him, hold it with `upkeep_held_hold`: a `kind`, the
+`coordinator`, a `title`, a `summary`, the `choices` and a `recommendation`, the
+id of the choice you recommend. Every decision comes with one. Add a `key`, so
+repeating the call returns the item already held. The first answer stands,
+wherever it came from. `upkeep_held_answer` records an answer as a session; use
+it only for what he told you, never to answer for him. Don't ask in chat what
+Decisions can hold.
+
+## Propose a wiki change
+
+`upkeep_wiki_search` and `upkeep_wiki_page` read it. `upkeep_wiki_propose` takes a
+`path`, a `kind` (`fix`, `decision` or `new-page`), `text` (the entry as it
+should read now, replacing what's there), a `why` and `by`. Fixes land. A
+decision, or a change to one of his, is held for him. Don't write the wiki
+directly.
+
+## Report a check
+
+Before running a test, lint or suite, ask `upkeep_checks_fresh` with the repo,
+commit, name, speed and inputs. When it's fresh, don't run it again. Otherwise
+`upkeep_checks_start` it, and `upkeep_checks_finish` it with whether it passed
+and a summary. A failure is never skipped.
+
+## Queue an automation
+
+`upkeep_runs_queue` takes an `automation` and what `fired` it, here
+`{"_tag":"ByHand","by":"session"}` and optionally a `repo`. It goes through the
+gate like every other path, so an off or
+parked automation is refused and the answer says why. Don't work around a
+refusal. `upkeep_automations_list` finds them, and `upkeep_automations_tryIt`
+runs one with every output held.
+
+## Read what's happening
+
+`upkeep_live_snapshot` and `upkeep_live_explain` say what's running and why.
+`upkeep_log_read` reads the one log. Neither is in a brief.

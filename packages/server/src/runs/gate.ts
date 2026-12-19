@@ -1,0 +1,215 @@
+/**
+ * The gate, a pure module: whether a firing becomes a run. Every way of
+ * queueing goes through it, by hand included, so a disabled or parked
+ * automation is refused on every path and an echo of Upkeep's own push never
+ * queues. A firing whose steps `bind` can't fill is refused `unbound` before
+ * it reaches the gate.
+ *
+ * In order: off, then parked, then an own push are refused; a firing its
+ * coalescing key matches an open run merges into it (per head SHA, per
+ * release burst), before any deferring, so a night of events makes one
+ * deferred run per key, and a newer release that merges into a burst's run
+ * replaces the one it carries (`supersedes`); a time the definition's `when` doesn't allow is
+ * deferred to the next one it does (fixes may run overnight, reads wait); a
+ * release burst waits to gather; then backoff defers an automation that
+ * keeps failing or firing; anything else is queued. By hand and Try it are
+ * never merged, deferred or backed off: he's there.
+ */
+import type { Automation, Coalesce } from "@upkeep/api/automations/Schema";
+import type { RunId } from "@upkeep/api/ids";
+import { bindingsOf } from "@upkeep/api/runs/bind";
+import {
+  GateDecision,
+  type Fired,
+  type Park,
+  type Refusal,
+  type Run,
+} from "@upkeep/api/runs/Schema";
+import type { Bindings } from "@upkeep/api/steps";
+import { compareVersions, type Version, versionOf } from "@upkeep/api/versions";
+import { DateTime, Duration, Option, Predicate } from "effect";
+import type { WorkTime } from "./schedule.ts";
+
+export interface GateInput {
+  readonly automation: Automation;
+  readonly fired: Fired;
+  readonly parks: ReadonlyArray<Park>;
+  /** Open runs of this automation, for coalescing. */
+  readonly open: ReadonlyArray<Run>;
+  /** Runs Upkeep made that pushed, for telling its own echoes apart. */
+  readonly pushedBy: ReadonlySet<RunId>;
+  /** This automation's consecutive latest failures, newest first, for backoff. */
+  readonly failures: ReadonlyArray<DateTime.Utc>;
+  /** When this automation's runs were queued in the last hour, for backoff. */
+  readonly queuedLastHour: ReadonlyArray<DateTime.Utc>;
+  readonly now: DateTime.Utc;
+  readonly workTime: WorkTime;
+}
+
+export type Gate = (input: GateInput) => GateDecision;
+
+export const burstGather = Duration.minutes(30);
+
+const backoffBase = Duration.minutes(5);
+const backoffCap = Duration.hours(1);
+const hourlyCap = 12;
+
+const queued = GateDecision.cases.Queued.make({});
+
+const refused = (reason: Refusal) =>
+  GateDecision.cases.Refused.make({ reason });
+
+/** What two firings must share to fold into one run, or nothing when this coalescing never merges them. */
+export const coalesceKey = (
+  coalesce: Coalesce,
+  bindings: Bindings,
+): string | undefined => {
+  switch (coalesce) {
+    case "none":
+      return undefined;
+    case "head-sha":
+      return bindings.repo === undefined || bindings.sha === undefined
+        ? undefined
+        : `${bindings.repo}@${bindings.sha}`;
+    case "release-burst":
+    case "repo":
+      return bindings.repo;
+  }
+};
+
+/** Whether a release is a prerelease: as GitHub marked it, else by its tag. */
+const isPrerelease = (bindings: Bindings, version: Option.Option<Version>) =>
+  Predicate.hasProperty(bindings.payload, "prerelease") &&
+  Predicate.isBoolean(bindings.payload.prerelease)
+    ? bindings.payload.prerelease
+    : Option.isSome(version) && version.value.prerelease !== undefined;
+
+/**
+ * Whether a release merging into a gathering `release-burst` run replaces the
+ * one it carries, so a burst rolls out its newest release. A stable release
+ * beats a prerelease either way round; otherwise the higher version wins, or,
+ * when either tag isn't a version, the later one. A release of another
+ * package never replaces it.
+ */
+export const supersedes = (current: Bindings, incoming: Bindings) => {
+  if (incoming.package !== current.package || incoming.version === undefined)
+    return false;
+
+  if (current.version === undefined) return true;
+
+  const was = versionOf(current.version, true);
+  const now = versionOf(incoming.version, true);
+  const wasPre = isPrerelease(current, was);
+
+  if (wasPre !== isPrerelease(incoming, now)) return wasPre;
+
+  return Option.isSome(was) && Option.isSome(now)
+    ? compareVersions(now.value, was.value) > 0
+    : incoming.version !== current.version;
+};
+
+const later = (a: DateTime.Utc, b: DateTime.Utc) => DateTime.max(a, b);
+
+export const gate: Gate = (input) => {
+  const { automation, fired, now } = input;
+  const { definition } = automation;
+
+  const wanted =
+    Predicate.isTagged(fired, "ByHand") || Predicate.isTagged(fired, "TryIt");
+
+  if (!automation.enabled) return refused("off");
+
+  const repo = bindingsOf(fired).repo;
+
+  if (
+    repo !== undefined &&
+    input.parks.some(
+      (park) =>
+        park.repo === repo &&
+        (park.automation === undefined || park.automation === definition.id) &&
+        (park.until === undefined || DateTime.isGreaterThan(park.until, now)),
+    )
+  )
+    return refused("parked");
+
+  if (
+    Predicate.isTagged(fired, "GitHub") &&
+    fired.event === "push" &&
+    fired.madeBy !== undefined &&
+    input.pushedBy.has(fired.madeBy)
+  )
+    return refused("own push");
+
+  if (wanted) return queued;
+
+  const key = coalesceKey(definition.coalesce, bindingsOf(fired));
+
+  if (key !== undefined) {
+    const mergeable = input.open
+      .filter(
+        (run) =>
+          coalesceKey(definition.coalesce, run.bindings) === key &&
+          (definition.coalesce === "head-sha" ||
+            run.state === "queued" ||
+            run.state === "deferred"),
+      )
+      .toSorted(
+        (a, b) =>
+          DateTime.toEpochMillis(a.queuedAt) -
+            DateTime.toEpochMillis(b.queuedAt) || a.id.localeCompare(b.id),
+      )[0];
+
+    if (mergeable !== undefined)
+      return GateDecision.cases.Merged.make({ into: mergeable.id });
+  }
+
+  const timeUntil = input.workTime.allows(definition.when, now)
+    ? undefined
+    : input.workTime.next(definition.when, now);
+
+  const gathered =
+    definition.coalesce === "release-burst"
+      ? later(DateTime.addDuration(now, burstGather), timeUntil ?? now)
+      : timeUntil;
+
+  const backoffs: Array<DateTime.Utc> = [];
+
+  const [newestFailure] = input.failures;
+
+  if (newestFailure !== undefined) {
+    const doublings = Math.min(input.failures.length - 1, 20);
+
+    const wait = Duration.min(
+      Duration.times(backoffBase, 2 ** doublings),
+      backoffCap,
+    );
+
+    backoffs.push(DateTime.addDuration(newestFailure, wait));
+  }
+
+  if (input.queuedLastHour.length >= hourlyCap) {
+    const oldest = input.queuedLastHour.reduce((a, b) =>
+      DateTime.isLessThan(b, a) ? b : a,
+    );
+
+    backoffs.push(DateTime.addDuration(oldest, Duration.hours(1)));
+  }
+
+  const backoff = backoffs
+    .filter((until) => DateTime.isGreaterThan(until, now))
+    .reduce<DateTime.Utc | undefined>(
+      (best, until) => (best === undefined ? until : later(best, until)),
+      undefined,
+    );
+
+  const until =
+    gathered === undefined
+      ? backoff
+      : backoff === undefined
+        ? gathered
+        : later(gathered, backoff);
+
+  return until === undefined
+    ? queued
+    : GateDecision.cases.Deferred.make({ until });
+};

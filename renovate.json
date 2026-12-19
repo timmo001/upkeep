@@ -10,7 +10,7 @@
     },
     {
       "description": "jactionlint 3.0.0 is the project renamed to arbitre, which mise can't verify under the jactionlint name. Hold on 2.x until the move to arbitre.",
-      "matchPackageNames": ["jactionlint", "jdx/jactionlint"],
+      "matchPackageNames": ["jactionlint"],
       "allowedVersions": "<3"
     }
   ]

@@ -1,0 +1,68 @@
+---
+title: The Android app
+description: Install the Android app, give it Upkeep's address, pair it with a code, and get pushes that open the right page.
+---
+
+The Android app is Upkeep's dashboard in a shell of its own, with pushes. It
+opens the same [one page](/dashboard) as the browser, at the address you give
+it. Nothing is answered from a notification: decisions are answered in the
+dashboard the notification opens.
+
+Build and install it with `mise run android:build` and `mise run android:install`,
+which build the debug APK and put it on a running emulator or phone.
+
+## The address
+
+The first time it opens, the app shows an address page. Type Upkeep's address,
+such as `upkeep.example.com`. A missing `https://` is added and only `http` and
+`https` addresses are taken. A path is kept, so a server served under one, behind
+a proxy, works.
+
+Whatever signs in before Upkeep, such as an identity provider with a password
+manager, one-time codes or a passkey, stays in the app as it does in a browser.
+A passkey works where the site lists the app in its `assetlinks.json`.
+
+Android 17 asks before an app reaches a device on the home network. When the
+address is on a private network (a `10.`, `172.16.` to `172.31.` or `192.168.`
+address, an `.local` name or a name with no dots), the app asks you to allow
+that first, and says so if you haven't.
+
+When the address can't be reached, the app comes back to the address page and
+says so.
+
+## Pairing
+
+A phone has its own token, from a pairing code:
+
+1. In the dashboard, open **Settings**, then **Tokens and pairing**, choose the
+   `dashboard` scope and press **Start pairing**. Settings shows the code as
+   text, with a button to copy it. A code lasts 10 minutes and works once.
+2. In the app, type the address and enter the code. The app has a button to
+   scan a pairing QR code, but the dashboard doesn't show one yet.
+
+The app redeems the code at the server's `api/pairing/complete`, relative to the
+address, so a server under a path works. The server answers the new token's
+record and its secret once, the app keeps it and opens Upkeep with it. The
+phone's name is the token's name, and shows in the dashboard's list of tokens.
+A token, and the pushes it signed up for, belong to the server they came from.
+
+## Pushes
+
+The app gets pushes through UnifiedPush, with an embedded FCM distributor for a
+phone that has none of its own. After pairing it subscribes with the server's
+Notifier, using the paired token, and sends the subscription again each time
+the app opens, in case Android renewed the push address while it was closed.
+A repeat keeps the subscription.
+
+A push carries a title, text and a link. Each push shows as a notification or a
+Live Update, which shows the push's own text, and times out when the server says
+it expires. One that arrives already expired takes its notification away
+instead. Notifications are grouped as **Upkeep**, and running work as
+**Running work**.
+
+### Links
+
+The links the server sends are relative to the app's address, such as `./` or
+`./?sheet=decisions`, so the app resolves them against the address it holds. A
+tap, and each button, opens the one page, with a sheet over it when the link
+names one. That's why the same server works at an address or under a path.

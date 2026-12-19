@@ -1,0 +1,1122 @@
+/**
+ * The Runs service over the store: `layerSql`, the one implementation. It
+ * owns the `runs` table (open runs only; a finished run becomes log rows and
+ * a `run_recent` result) and the parks, schedule, pushes and keys beside it.
+ * `queue` is the only way a run is made, through the one pure gate. Scoped
+ * fibers run the lease sweep and the deferral release every 30 seconds and
+ * the scheduler every 60. It registers `tryIt` and `times` with
+ * `AutomationHooks`, which is how Automations reaches it.
+ */
+import type { Automation } from "@upkeep/api/automations/Schema";
+import * as Automations from "@upkeep/api/automations/Service";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
+import * as Log from "@upkeep/api/log/Service";
+import * as Machines from "@upkeep/api/machines/Service";
+import { bind, bindingsOf } from "@upkeep/api/runs/bind";
+import {
+  Fired,
+  GateDecision,
+  LeaseLost,
+  Park,
+  Run,
+  RunChange,
+  type Claim,
+  type Finished,
+  type LeaseRef,
+  type NewPark,
+  type Progress,
+  type Queue,
+  type Queued,
+  type RunFilter,
+  type RunRef,
+  RunNotFound,
+  type Unpark,
+  type UpkeepEvent,
+} from "@upkeep/api/runs/Schema";
+import { Service } from "@upkeep/api/runs/Service";
+import { agentSteps, Bindings, type Output, StepCall } from "@upkeep/api/steps";
+import { Definition } from "@upkeep/api/automations/Schema";
+import {
+  Context,
+  Cron,
+  DateTime,
+  Duration,
+  Effect,
+  Layer,
+  Match,
+  Option,
+  Predicate,
+  PubSub,
+  Result,
+  Schedule,
+  Schema,
+  Stream,
+} from "effect";
+import { SqlClient } from "effect/sql";
+import { AutomationHooks } from "../automations/Hooks.ts";
+import { Channel } from "../machines/Channel.ts";
+import { ServerConfig } from "../store/Config.ts";
+import { newId } from "../store/ids.ts";
+import { coalesceKey, gate, supersedes } from "./gate.ts";
+import { due } from "./schedule.ts";
+import { WorkTimeCalendar } from "./WorkTimeCalendar.ts";
+
+interface Row {
+  readonly id: string;
+  readonly automation: string;
+  readonly spec: string;
+  readonly definition: string;
+  readonly steps: string;
+  readonly bindings: string;
+  readonly coordinator: string;
+  readonly fired: string;
+  readonly fired_repo: string | null;
+  readonly fired_sha: string | null;
+  readonly coalesce_key: string | null;
+  readonly merged: number;
+  readonly state: string;
+  readonly hold: number;
+  readonly machine: string | null;
+  readonly queued_at: string;
+  readonly deferred_until: string | null;
+  readonly lease_machine: string | null;
+  readonly lease_until: string | null;
+  readonly attempt: number;
+  readonly started_at: string | null;
+  readonly step: number | null;
+}
+
+interface ParkRow {
+  readonly repo: string;
+  readonly automation: string;
+  readonly reason: string;
+  readonly until: string | null;
+  readonly at: string;
+}
+
+const decodeRun = Schema.decodeUnknownSync(Run);
+const decodePark = Schema.decodeUnknownSync(Park);
+
+const encodeDefinition = Schema.encodeSync(Schema.fromJsonString(Definition));
+
+const encodeSteps = Schema.encodeSync(
+  Schema.fromJsonString(Schema.NonEmptyArray(StepCall)),
+);
+
+const encodeBindings = Schema.encodeSync(Schema.fromJsonString(Bindings));
+const encodeFired = Schema.encodeSync(Schema.fromJsonString(Fired));
+
+const toRun = (row: Row): Run =>
+  decodeRun({
+    id: row.id,
+    automation: row.automation,
+    spec: row.spec,
+    definition: JSON.parse(row.definition),
+    steps: JSON.parse(row.steps),
+    bindings: JSON.parse(row.bindings),
+    coordinator: row.coordinator,
+    fired: JSON.parse(row.fired),
+    merged: row.merged,
+    state: row.state,
+    hold: row.hold === 1,
+    ...(row.machine !== null && { machine: row.machine }),
+    queuedAt: row.queued_at,
+    ...(row.deferred_until !== null && { deferredUntil: row.deferred_until }),
+    ...(row.lease_machine !== null &&
+      row.lease_until !== null && {
+        lease: {
+          machine: row.lease_machine,
+          until: row.lease_until,
+          attempt: row.attempt,
+        },
+      }),
+    ...(row.started_at !== null && { startedAt: row.started_at }),
+    ...(row.step !== null && { step: row.step }),
+  });
+
+const toPark = (row: ParkRow): Park =>
+  decodePark({
+    repo: row.repo,
+    ...(row.automation !== "" && { automation: row.automation }),
+    reason: row.reason,
+    ...(row.until !== null && { until: row.until }),
+    at: row.at,
+  });
+
+/** Whether this machine could run every step of the run. */
+const canRun = (
+  run: Run,
+  capabilities: {
+    steps: ReadonlyArray<string>;
+    runners: ReadonlyArray<string>;
+  },
+) => {
+  const tags = run.steps.map((step) => step._tag);
+
+  return (
+    (capabilities.steps.length === 0 ||
+      tags.every((tag) => capabilities.steps.includes(tag))) &&
+    (capabilities.runners.length > 0 ||
+      !tags.some((tag) => agentSteps.includes(tag)))
+  );
+};
+
+const leaseFor = Duration.minutes(10);
+const keptFor = Duration.days(7);
+const sweepEvery = Duration.seconds(30);
+const scheduleEvery = Duration.seconds(60);
+
+/** Set while Runs asks Automations for a definition, so its `times` hook isn't asked again and again. */
+const InTimes = Context.Reference<boolean>("@upkeep/server/runs/InTimes", {
+  defaultValue: () => false,
+});
+
+const iso = DateTime.formatIso;
+
+const wasWanted = (fired: Fired) =>
+  Predicate.isTagged(fired, "ByHand") || Predicate.isTagged(fired, "TryIt");
+
+interface Closing {
+  readonly result: Finished["result"];
+  readonly summary: string;
+  readonly steps: number;
+  readonly outputs: ReadonlyArray<Output>;
+  readonly agent: boolean;
+  readonly log?: string;
+  readonly key?: string;
+  /** Only close the run when its lease still lapsed before this, so a late heartbeat keeps it. */
+  readonly lapsedBefore?: string;
+}
+
+const verb = {
+  nothing: "found nothing",
+  done: "finished",
+  held: "needs you",
+  failed: "failed",
+  cancelled: "was cancelled",
+} as const satisfies Record<Finished["result"], string>;
+
+export const layerSql = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const log = yield* Log.Service;
+    const automations = yield* Automations.Service;
+    const coordinators = yield* Coordinators.Service;
+    const machines = yield* Machines.Service;
+    const channel = yield* Channel;
+    const calendar = yield* WorkTimeCalendar;
+    const hooks = yield* AutomationHooks;
+    const { zone, hold } = yield* ServerConfig;
+    const scope = yield* Effect.scope;
+
+    const changes = yield* Effect.acquireRelease(
+      PubSub.unbounded<RunChange>(),
+      PubSub.shutdown,
+    );
+
+    const byId = (id: string) =>
+      sql<Row>`SELECT * FROM runs WHERE id = ${id}`.pipe(
+        Effect.map((rows) => rows[0]),
+      );
+
+    const publishChanged = (id: string) =>
+      byId(id).pipe(
+        Effect.orDie,
+        Effect.flatMap((row) =>
+          row === undefined
+            ? Effect.void
+            : PubSub.publish(
+                changes,
+                RunChange.cases.Changed.make({ run: toRun(row) }),
+              ),
+        ),
+      );
+
+    const getAutomation = (automation: Queue["automation"]) =>
+      automations
+        .get({ automation })
+        .pipe(Effect.provideService(InTimes, true));
+
+    const nudge = (only?: MachineId) =>
+      Effect.gen(function* () {
+        const all = yield* machines.list();
+
+        yield* Effect.forEach(
+          all.filter(
+            (machine) =>
+              machine.connected &&
+              machine.placement.takesRuns &&
+              (only === undefined || machine.id === only),
+          ),
+          (machine) =>
+            channel.worker(machine.id).pipe(
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => Effect.void,
+                  onSome: (client) =>
+                    client["worker.nudge"]().pipe(Effect.ignoreCause),
+                }),
+              ),
+            ),
+          { concurrency: "unbounded", discard: true },
+        );
+      }).pipe(Effect.ignoreCause, Effect.forkIn(scope), Effect.asVoid);
+
+    const queue = Effect.fn("Runs.queue")(function* (input: Queue) {
+      const automation = yield* getAutomation(input.automation);
+      const { definition } = automation;
+      const wanted = wasWanted(input.fired);
+      const bindings = bindingsOf(input.fired);
+      const bound = bind(definition.steps, bindings);
+
+      const coordinator: CoordinatorId =
+        definition.coordinator !== "by-repo"
+          ? definition.coordinator
+          : bindings.repo === undefined
+            ? CoordinatorId.make("general")
+            : (yield* coordinators.route({ repo: bindings.repo })).coordinator;
+
+      if (Result.isFailure(bound)) {
+        const { step, field } = bound.failure;
+
+        yield* log.append({
+          kind: "run",
+          text: `Refused ${definition.title}: unbound (step ${step + 1} has no ${field})`,
+          notable: wanted,
+          level: "info",
+          automation: definition.id,
+          coordinator,
+        });
+
+        return {
+          decision: GateDecision.cases.Refused.make({ reason: "unbound" }),
+        } satisfies Queued;
+      }
+
+      const now = yield* DateTime.now;
+      const workTime = yield* calendar.current;
+      const id = RunId.make(yield* newId("run"));
+
+      const outcome = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const nowIso = iso(now);
+
+            const hourAgo = iso(
+              DateTime.subtractDuration(now, Duration.hours(1)),
+            );
+
+            const weekAgo = iso(DateTime.subtractDuration(now, keptFor));
+
+            const parks = (yield* sql<ParkRow>`SELECT * FROM run_parks
+              WHERE until IS NULL OR until > ${nowIso}`).map(toPark);
+
+            const open = (yield* sql<Row>`SELECT * FROM runs
+              WHERE automation = ${definition.id}`).map(toRun);
+
+            const pushers = yield* sql<{
+              readonly run: string;
+            }>`SELECT id AS run FROM runs
+              UNION SELECT run FROM run_pushes WHERE at > ${weekAgo}`;
+
+            const recent = yield* sql<{
+              readonly result: string;
+              readonly at: string;
+            }>`SELECT result, at FROM run_recent
+              WHERE automation = ${definition.id}
+              ORDER BY at DESC, run DESC LIMIT 20`;
+
+            const queuedLastHour = yield* sql<{
+              readonly queued_at: string;
+            }>`SELECT queued_at FROM run_recent
+                WHERE automation = ${definition.id} AND queued_at > ${hourAgo}
+              UNION ALL SELECT queued_at FROM runs
+                WHERE automation = ${definition.id} AND queued_at > ${hourAgo}`;
+
+            const failures: Array<DateTime.Utc> = [];
+
+            for (const row of recent) {
+              if (row.result !== "failed") break;
+
+              failures.push(DateTime.makeUnsafe(row.at));
+            }
+
+            const decision = gate({
+              automation,
+              fired: input.fired,
+              parks,
+              open,
+              pushedBy: new Set(pushers.map((row) => RunId.make(row.run))),
+              failures,
+              queuedLastHour: queuedLastHour.map((row) =>
+                DateTime.makeUnsafe(row.queued_at),
+              ),
+              now,
+              workTime,
+            });
+
+            const insert = (
+              state: "queued" | "deferred",
+              until: string | null,
+            ) =>
+              sql`INSERT INTO runs (id, automation, spec, definition, steps, bindings, coordinator, fired, fired_repo, fired_sha, coalesce_key, merged, state, hold, machine, queued_at, deferred_until, attempt)
+                  VALUES (${id}, ${definition.id}, ${automation.spec}, ${encodeDefinition(definition)}, ${encodeSteps(bound.success)}, ${encodeBindings(bindings)}, ${coordinator}, ${encodeFired(input.fired)}, ${bindings.repo ?? null}, ${bindings.sha ?? null}, ${coalesceKey(definition.coalesce, bindings) ?? null}, 0, ${state}, ${Predicate.isTagged(input.fired, "TryIt") || hold ? 1 : 0}, ${input.machine ?? definition.machine ?? null}, ${nowIso}, ${until}, 0)`;
+
+            return yield* Match.value(decision).pipe(
+              Match.tagsExhaustive({
+                Refused: (refusal) =>
+                  Effect.succeed({ decision: refusal, id: undefined }),
+                Merged: (merged) => {
+                  const into = open.find((each) => each.id === merged.into);
+
+                  // A burst's newer release replaces the one its run carries
+                  const replaced =
+                    into !== undefined &&
+                    definition.coalesce === "release-burst" &&
+                    supersedes(into.bindings, bindings)
+                      ? bind(into.definition.steps, bindings)
+                      : undefined;
+
+                  return (
+                    replaced !== undefined && Result.isSuccess(replaced)
+                      ? sql`UPDATE runs SET merged = merged + 1, fired = ${encodeFired(input.fired)}, bindings = ${encodeBindings(bindings)}, steps = ${encodeSteps(replaced.success)}, fired_sha = ${bindings.sha ?? null} WHERE id = ${merged.into}`
+                      : sql`UPDATE runs SET merged = merged + 1 WHERE id = ${merged.into}`
+                  ).pipe(Effect.as({ decision: merged, id: merged.into }));
+                },
+                Queued: (now) =>
+                  insert("queued", null).pipe(Effect.as({ decision: now, id })),
+                Deferred: (later) =>
+                  insert("deferred", iso(later.until)).pipe(
+                    Effect.as({ decision: later, id }),
+                  ),
+              }),
+            );
+          }),
+        )
+        .pipe(Effect.orDie);
+
+      const { decision } = outcome;
+
+      if (outcome.id === undefined) {
+        yield* log.append({
+          kind: "run",
+          text: `Refused ${definition.title}: ${Predicate.isTagged(decision, "Refused") ? decision.reason : ""}`,
+          notable: wanted,
+          level: "info",
+          automation: definition.id,
+          coordinator,
+        });
+
+        return { decision } satisfies Queued;
+      }
+
+      yield* publishChanged(outcome.id);
+
+      if (Predicate.isTagged(decision, "Queued")) {
+        yield* nudge(input.machine ?? definition.machine);
+      }
+
+      const row = yield* byId(outcome.id).pipe(Effect.orDie);
+
+      return row === undefined
+        ? ({ decision } satisfies Queued)
+        : ({ decision, run: toRun(row) } satisfies Queued);
+    });
+
+    const get = Effect.fn("Runs.get")(function* (input: RunRef) {
+      const row = yield* byId(input.run).pipe(Effect.orDie);
+
+      if (row === undefined) return yield* new RunNotFound({ run: input.run });
+
+      return toRun(row);
+    });
+
+    const list = Effect.fn("Runs.list")(function* (filter: RunFilter) {
+      if (filter.states?.length === 0) return [];
+
+      const conditions = [
+        ...(filter.automation === undefined
+          ? []
+          : [sql`automation = ${filter.automation}`]),
+        ...(filter.machine === undefined
+          ? []
+          : [
+              sql`(machine = ${filter.machine} OR lease_machine = ${filter.machine})`,
+            ]),
+        ...(filter.states === undefined
+          ? []
+          : [sql.in("state", filter.states)]),
+      ];
+
+      const rows =
+        yield* sql<Row>`SELECT * FROM runs WHERE ${sql.and(conditions)}
+        ORDER BY queued_at, id`.pipe(Effect.orDie);
+
+      return rows.map(toRun);
+    });
+
+    /** In a transaction: the run leaves the table and its result, pushes and key are written. False when it was already gone. */
+    const leave = Effect.fnUntraced(function* (
+      run: Run,
+      closing: Closing,
+      now: DateTime.Utc,
+    ) {
+      const gone =
+        closing.lapsedBefore === undefined
+          ? yield* sql<{
+              readonly id: string;
+            }>`DELETE FROM runs WHERE id = ${run.id} RETURNING id`
+          : yield* sql<{
+              readonly id: string;
+            }>`DELETE FROM runs WHERE id = ${run.id}
+              AND state IN ('leased', 'running') AND lease_until < ${closing.lapsedBefore}
+              RETURNING id`;
+
+      if (gone.length === 0) return false;
+
+      const at = iso(now);
+
+      yield* sql`INSERT OR REPLACE INTO run_recent (run, automation, result, queued_at, at)
+        VALUES (${run.id}, ${run.automation}, ${closing.result}, ${iso(run.queuedAt)}, ${at})`;
+
+      for (const output of closing.outputs) {
+        if (Predicate.isTagged(output, "Push"))
+          yield* sql`INSERT INTO run_pushes (run, repo, sha, at)
+            VALUES (${run.id}, ${output.repo}, ${output.sha}, ${at})`;
+      }
+
+      if (closing.key !== undefined)
+        yield* sql`INSERT OR IGNORE INTO run_keys (key, run, at)
+          VALUES (${closing.key}, ${run.id}, ${at})`;
+
+      return true;
+    });
+
+    const emit = Effect.fn("Runs.emit")(function* (event: UpkeepEvent) {
+      const all = yield* automations
+        .list({})
+        .pipe(Effect.provideService(InTimes, true));
+
+      const results: Array<Queued> = [];
+
+      for (const automation of all) {
+        const triggered = automation.definition.triggers.some(
+          (trigger) =>
+            Predicate.isTagged(trigger, "Upkeep") &&
+            trigger.event === event.event &&
+            (trigger.repos === undefined ||
+              (event.repo !== undefined && trigger.repos.includes(event.repo))),
+        );
+
+        if (!triggered) continue;
+
+        const queued = yield* queue({
+          automation: automation.definition.id,
+          fired: Fired.cases.Upkeep.make({
+            event: event.event,
+            ...(event.repo !== undefined && { repo: event.repo }),
+            ...(event.package !== undefined && { package: event.package }),
+            ...(event.version !== undefined && { version: event.version }),
+            ...(event.payload !== undefined && { payload: event.payload }),
+          }),
+        }).pipe(Effect.option);
+
+        if (Option.isSome(queued)) results.push(queued.value);
+      }
+
+      return results;
+    });
+
+    /** After a run has left the table: its log row, its raw log, `automation.failed` and the change. */
+    const announce = Effect.fnUntraced(function* (
+      run: Run,
+      closing: Closing,
+      now: DateTime.Utc,
+    ) {
+      const failed = closing.result === "failed";
+
+      yield* log.append({
+        kind: "run",
+        text: `${run.definition.title} ${verb[closing.result]}${
+          closing.summary === "" ? "" : `: ${closing.summary.slice(0, 200)}`
+        }`,
+        notable:
+          failed ||
+          closing.result === "held" ||
+          closing.result === "cancelled" ||
+          closing.outputs.length > 0 ||
+          wasWanted(run.fired),
+        level: failed ? "error" : "info",
+        run: run.id,
+        automation: run.automation,
+        coordinator: run.coordinator,
+        key: `run-end:${run.id}`,
+        data: {
+          result: closing.result,
+          merged: run.merged,
+          agent: closing.agent,
+          steps: closing.steps,
+          outputs: closing.outputs,
+        },
+      });
+
+      if (
+        closing.log !== undefined &&
+        (closing.result === "failed" || closing.result === "held")
+      )
+        yield* log.keepRaw({
+          run: run.id,
+          text: closing.log,
+          until: DateTime.addDuration(now, keptFor),
+        });
+
+      yield* PubSub.publish(
+        changes,
+        RunChange.cases.Ended.make({
+          run: run.id,
+          automation: run.automation,
+          result: closing.result,
+        }),
+      );
+
+      if (
+        failed &&
+        !(
+          Predicate.isTagged(run.fired, "Upkeep") &&
+          run.fired.event === "automation.failed"
+        )
+      )
+        yield* emit({
+          event: "automation.failed",
+          ...(run.bindings.repo !== undefined && { repo: run.bindings.repo }),
+        });
+    });
+
+    /** Takes a run out of the table with `closing`, for the paths that aren't a worker's `finish`. */
+    const close = Effect.fnUntraced(function* (run: Run, closing: Closing) {
+      const now = yield* DateTime.now;
+
+      const left = yield* sql
+        .withTransaction(leave(run, closing, now))
+        .pipe(Effect.orDie);
+
+      if (left) yield* announce(run, closing, now);
+    });
+
+    const claim = Effect.fn("Runs.claim")(function* (input: Claim) {
+      if (input.lanes <= 0) return [];
+
+      const machine = yield* machines
+        .get({ machine: input.machine })
+        .pipe(
+          Effect.catchTag("MachineNotFound", () => Effect.succeed(undefined)),
+        );
+
+      if (machine === undefined || !machine.placement.takesRuns) return [];
+
+      const now = yield* DateTime.now;
+      const leaseUntil = iso(DateTime.addDuration(now, leaseFor));
+
+      const taken = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const ids: Array<string> = [];
+            const fresh: Array<string> = [];
+
+            const already = yield* sql<Row>`SELECT * FROM runs
+              WHERE state = 'leased' AND lease_machine = ${input.machine}
+              ORDER BY queued_at, id LIMIT ${input.lanes}`;
+
+            for (const row of already) {
+              yield* sql`UPDATE runs SET lease_until = ${leaseUntil} WHERE id = ${row.id}`;
+
+              ids.push(row.id);
+            }
+
+            if (ids.length >= input.lanes) return { ids, fresh };
+
+            const queued = yield* sql<Row>`SELECT * FROM runs
+              WHERE state = 'queued' AND (machine IS NULL OR machine = ${input.machine})
+              ORDER BY queued_at, id`;
+
+            for (const row of queued) {
+              if (ids.length >= input.lanes) break;
+
+              if (!canRun(toRun(row), machine.capabilities)) continue;
+
+              const leasedNow = yield* sql<{
+                readonly id: string;
+              }>`UPDATE runs SET state = 'leased', lease_machine = ${input.machine}, lease_until = ${leaseUntil}, attempt = attempt + 1
+                WHERE id = ${row.id} AND state = 'queued' RETURNING id`;
+
+              if (leasedNow.length === 0) continue;
+
+              ids.push(row.id);
+              fresh.push(row.id);
+            }
+
+            return { ids, fresh };
+          }),
+        )
+        .pipe(Effect.orDie);
+
+      const claimed: Array<Run> = [];
+
+      for (const id of taken.ids) {
+        const row = yield* byId(id).pipe(Effect.orDie);
+
+        if (row !== undefined) claimed.push(toRun(row));
+      }
+
+      for (const id of taken.fresh) yield* publishChanged(id);
+
+      return claimed;
+    });
+
+    const heartbeat = Effect.fn("Runs.heartbeat")(function* (input: LeaseRef) {
+      const now = yield* DateTime.now;
+
+      const row = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const found = yield* byId(input.run);
+
+            if (found === undefined)
+              return yield* new RunNotFound({ run: input.run });
+
+            if (found.lease_machine !== input.machine)
+              return yield* new LeaseLost({
+                run: input.run,
+                machine: input.machine,
+              });
+
+            const updated =
+              yield* sql<Row>`UPDATE runs SET lease_until = ${iso(DateTime.addDuration(now, leaseFor))}
+              WHERE id = ${input.run} AND lease_machine = ${input.machine} RETURNING *`;
+
+            const [extended] = updated;
+
+            if (extended === undefined)
+              return yield* new LeaseLost({
+                run: input.run,
+                machine: input.machine,
+              });
+
+            return extended;
+          }),
+        )
+        .pipe(Effect.catchTag("SqlError", Effect.die));
+
+      return toRun(row);
+    });
+
+    const progress = Effect.fn("Runs.progress")(function* (input: Progress) {
+      const now = yield* DateTime.now;
+
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const seen = yield* sql<{
+              readonly key: string;
+            }>`SELECT key FROM run_keys WHERE key = ${input.key}`;
+
+            if (seen.length > 0) return;
+
+            const row = yield* byId(input.run);
+
+            if (row === undefined)
+              return yield* new RunNotFound({ run: input.run });
+
+            if (row.lease_machine !== input.machine)
+              return yield* new LeaseLost({
+                run: input.run,
+                machine: input.machine,
+              });
+
+            yield* sql`UPDATE runs SET state = 'running', started_at = COALESCE(started_at, ${iso(now)}), step = ${input.step},
+              lease_until = ${iso(DateTime.addDuration(now, leaseFor))}
+              WHERE id = ${input.run}`;
+
+            yield* sql`INSERT INTO run_keys (key, run, at)
+              VALUES (${input.key}, ${input.run}, ${iso(now)})`;
+
+            return input.run;
+          }),
+        )
+        .pipe(
+          Effect.catchTag("SqlError", Effect.die),
+          Effect.flatMap((changed) =>
+            changed === undefined ? Effect.void : publishChanged(changed),
+          ),
+        );
+
+      return yield* get({ run: input.run });
+    });
+
+    const finish = Effect.fn("Runs.finish")(function* (input: Finished) {
+      const now = yield* DateTime.now;
+
+      const closing: Closing = {
+        result: input.result,
+        summary: input.summary,
+        steps: input.steps.length,
+        outputs: input.outputs,
+        agent: input.agent,
+        key: input.key,
+        ...(input.log !== undefined && { log: input.log }),
+      };
+
+      const finished = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const seen = yield* sql<{
+              readonly key: string;
+            }>`SELECT key FROM run_keys WHERE key = ${input.key}`;
+
+            if (seen.length > 0) return undefined;
+
+            const row = yield* byId(input.run);
+
+            if (row === undefined)
+              return yield* new RunNotFound({ run: input.run });
+
+            if (row.lease_machine !== input.machine)
+              return yield* new LeaseLost({
+                run: input.run,
+                machine: input.machine,
+              });
+
+            const run = toRun(row);
+
+            yield* leave(run, closing, now);
+
+            return run;
+          }),
+        )
+        .pipe(Effect.catchTag("SqlError", Effect.die));
+
+      if (finished !== undefined) yield* announce(finished, closing, now);
+    });
+
+    const cancel = Effect.fn("Runs.cancel")(function* (input: RunRef) {
+      const row = yield* byId(input.run).pipe(Effect.orDie);
+
+      if (row === undefined) return yield* new RunNotFound({ run: input.run });
+
+      const run = toRun(row);
+
+      if (row.lease_machine !== null) {
+        const asked = yield* channel
+          .worker(MachineId.make(row.lease_machine))
+          .pipe(
+            Effect.flatMap(
+              Option.match({
+                onNone: () => Effect.succeed(false),
+                onSome: (client) =>
+                  client["worker.cancelRun"]({ run: input.run }).pipe(
+                    Effect.as(true),
+                    Effect.catch(() => Effect.succeed(false)),
+                  ),
+              }),
+            ),
+          );
+
+        if (asked) return;
+      }
+
+      yield* close(run, {
+        result: "cancelled",
+        summary: "",
+        steps: 0,
+        outputs: [],
+        agent: false,
+      });
+    });
+
+    const park = Effect.fn("Runs.park")(function* (input: NewPark) {
+      const now = yield* DateTime.now;
+
+      yield* sql`INSERT OR REPLACE INTO run_parks (repo, automation, reason, until, at)
+        VALUES (${input.repo}, ${input.automation ?? ""}, ${input.reason}, ${input.until === undefined ? null : iso(input.until)}, ${iso(now)})`.pipe(
+        Effect.orDie,
+      );
+
+      yield* log.append({
+        kind: "run",
+        text: `Parked ${input.repo}${input.automation === undefined ? "" : ` for ${input.automation}`}: ${input.reason}`,
+        notable: true,
+        level: "info",
+        ...(input.automation !== undefined && { automation: input.automation }),
+      });
+
+      return decodePark({
+        repo: input.repo,
+        ...(input.automation !== undefined && {
+          automation: input.automation,
+        }),
+        reason: input.reason,
+        ...(input.until !== undefined && { until: iso(input.until) }),
+        at: iso(now),
+      });
+    });
+
+    const unpark = Effect.fn("Runs.unpark")(function* (input: Unpark) {
+      yield* sql`DELETE FROM run_parks
+        WHERE repo = ${input.repo} AND automation = ${input.automation ?? ""}`.pipe(
+        Effect.orDie,
+      );
+
+      yield* log.append({
+        kind: "run",
+        text: `Unparked ${input.repo}${input.automation === undefined ? "" : ` for ${input.automation}`}`,
+        notable: true,
+        level: "info",
+        ...(input.automation !== undefined && { automation: input.automation }),
+      });
+    });
+
+    const parks = Effect.fn("Runs.parks")(function* () {
+      const now = iso(yield* DateTime.now);
+
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`DELETE FROM run_parks WHERE until IS NOT NULL AND until <= ${now}`;
+
+            return (yield* sql<ParkRow>`SELECT * FROM run_parks
+              ORDER BY repo, automation`).map(toPark);
+          }),
+        )
+        .pipe(Effect.orDie);
+    });
+
+    const times = Effect.fn("Runs.times")(function* (
+      automation: Queue["automation"],
+    ) {
+      if (yield* InTimes) return {};
+
+      const found: Automation | undefined = yield* getAutomation(
+        automation,
+      ).pipe(
+        Effect.catchTag("AutomationNotFound", () => Effect.succeed(undefined)),
+      );
+
+      const recent = yield* sql<{
+        readonly at: string | null;
+      }>`SELECT MAX(at) AS at FROM run_recent WHERE automation = ${automation}`.pipe(
+        Effect.orDie,
+      );
+
+      const openRuns = yield* sql<{
+        readonly at: string | null;
+      }>`SELECT MAX(COALESCE(started_at, queued_at)) AS at FROM runs WHERE automation = ${automation}`.pipe(
+        Effect.orDie,
+      );
+
+      const last = [recent[0]?.at, openRuns[0]?.at]
+        .filter((at) => at !== null && at !== undefined)
+        .toSorted()
+        .at(-1);
+
+      const now = yield* DateTime.now;
+      const workTime = yield* calendar.current;
+      const upcoming: Array<DateTime.Utc> = [];
+
+      if (found?.enabled === true) {
+        for (const trigger of found.definition.triggers) {
+          if (!Predicate.isTagged(trigger, "Schedule")) continue;
+
+          const cron = Cron.parse(trigger.cron, zone);
+
+          if (Result.isFailure(cron)) continue;
+
+          const at = DateTime.makeUnsafe(Cron.next(cron.success, now));
+
+          upcoming.push(
+            workTime.allows(found.definition.when, at)
+              ? at
+              : workTime.next(found.definition.when, at),
+          );
+        }
+      }
+
+      const next = upcoming.toSorted(
+        (a, b) => DateTime.toEpochMillis(a) - DateTime.toEpochMillis(b),
+      )[0];
+
+      return {
+        ...(last !== undefined && { lastRun: DateTime.makeUnsafe(last) }),
+        ...(next !== undefined && { nextRun: next }),
+      };
+    });
+
+    yield* hooks.registerRuns({
+      tryIt: (input) =>
+        queue({
+          automation: input.automation,
+          fired: Fired.cases.TryIt.make(
+            input.repo === undefined ? {} : { repo: input.repo },
+          ),
+        }),
+      times,
+    });
+
+    const sweepLeases = Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const nowIso = iso(now);
+
+      const lapsed = yield* sql<Row>`SELECT * FROM runs
+        WHERE state IN ('leased', 'running') AND lease_until < ${nowIso}`.pipe(
+        Effect.orDie,
+      );
+
+      let requeued = false;
+
+      for (const row of lapsed) {
+        if (row.attempt >= 2) {
+          yield* close(toRun(row), {
+            result: "failed",
+            summary: "Lost: the worker stopped sending heartbeats, again",
+            steps: 0,
+            outputs: [],
+            agent: false,
+            lapsedBefore: nowIso,
+          });
+
+          continue;
+        }
+
+        const back = yield* sql<{
+          readonly id: string;
+        }>`UPDATE runs SET state = 'queued', lease_machine = NULL, lease_until = NULL, started_at = NULL, step = NULL
+          WHERE id = ${row.id} AND state IN ('leased', 'running') AND lease_until < ${nowIso}
+          RETURNING id`.pipe(Effect.orDie);
+
+        if (back.length === 0) continue;
+
+        requeued = true;
+
+        yield* publishChanged(row.id);
+      }
+
+      if (requeued) yield* nudge();
+
+      const cutoff = iso(DateTime.subtractDuration(now, keptFor));
+
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`DELETE FROM run_pushes WHERE at < ${cutoff}`;
+            yield* sql`DELETE FROM run_recent WHERE at < ${cutoff}`;
+            yield* sql`DELETE FROM run_keys WHERE at < ${cutoff}`;
+          }),
+        )
+        .pipe(Effect.orDie);
+    });
+
+    const releaseDeferred = Effect.gen(function* () {
+      const nowIso = iso(yield* DateTime.now);
+
+      const released = yield* sql<{
+        readonly id: string;
+      }>`UPDATE runs SET state = 'queued', deferred_until = NULL
+        WHERE state = 'deferred' AND deferred_until <= ${nowIso} RETURNING id`.pipe(
+        Effect.orDie,
+      );
+
+      for (const row of released) yield* publishChanged(row.id);
+
+      if (released.length > 0) yield* nudge();
+    });
+
+    const schedulePass = Effect.gen(function* () {
+      const now = yield* DateTime.now;
+
+      const all = yield* automations
+        .list({})
+        .pipe(Effect.provideService(InTimes, true));
+
+      for (const automation of all) {
+        for (const trigger of automation.definition.triggers) {
+          if (!Predicate.isTagged(trigger, "Schedule")) continue;
+
+          const rows = yield* sql<{
+            readonly last: string;
+          }>`SELECT last FROM run_schedule
+            WHERE automation = ${automation.definition.id} AND cron = ${trigger.cron}`.pipe(
+            Effect.orDie,
+          );
+
+          const seen = rows[0];
+
+          if (seen === undefined || !automation.enabled) {
+            yield* sql`INSERT OR REPLACE INTO run_schedule (automation, cron, last)
+              VALUES (${automation.definition.id}, ${trigger.cron}, ${iso(now)})`.pipe(
+              Effect.orDie,
+            );
+
+            continue;
+          }
+
+          const firing = due({
+            cron: trigger.cron,
+            last: DateTime.makeUnsafe(seen.last),
+            now,
+            zone,
+          });
+
+          if (firing === undefined) continue;
+
+          yield* sql`UPDATE run_schedule SET last = ${iso(firing)}
+            WHERE automation = ${automation.definition.id} AND cron = ${trigger.cron}`.pipe(
+            Effect.orDie,
+          );
+
+          yield* queue({
+            automation: automation.definition.id,
+            fired: Fired.cases.Schedule.make({
+              cron: trigger.cron,
+              due: firing,
+            }),
+          }).pipe(Effect.catchTag("AutomationNotFound", () => Effect.void));
+        }
+      }
+    });
+
+    const every = (
+      name: string,
+      interval: Duration.Duration,
+      pass: Effect.Effect<void>,
+    ) =>
+      pass.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError(`The runs ${name} failed`, cause),
+        ),
+        Effect.repeat(Schedule.spaced(interval)),
+        Effect.forkScoped,
+      );
+
+    yield* every("lease sweep", sweepEvery, sweepLeases);
+    yield* every("deferral release", sweepEvery, releaseDeferred);
+    yield* every("scheduler", scheduleEvery, schedulePass);
+
+    return Service.of({
+      queue,
+      get,
+      list,
+      cancel,
+      claim,
+      heartbeat,
+      progress,
+      finish,
+      park,
+      unpark,
+      parks,
+      emit,
+      workTime: () => calendar.status,
+      changes: () => Stream.fromPubSub(changes),
+    });
+  }),
+);

@@ -1,0 +1,44 @@
+/**
+ * Maps what the OpenCode client fails with onto the channel's errors: a
+ * session OpenCode doesn't have is `NotRunningHere`, and a service that's
+ * down or refuses is `RunnerFailed` with its message, never a defect.
+ */
+import { NotRunningHere, RunnerFailed } from "@upkeep/api/channel";
+import type { SessionId } from "@upkeep/api/ids";
+import type { CallError, SessionError } from "@upkeep/opencode-client/Client";
+import { Effect, Predicate, Stream } from "effect";
+
+const failed = (error: CallError) =>
+  new RunnerFailed({
+    message: Predicate.isTagged(error, "OpenCodeRejected")
+      ? `OpenCode refused (${error.status}): ${error.message}`
+      : error.message,
+  });
+
+/** A call on a session: gone is `NotRunningHere`. */
+export const onSession =
+  (session: SessionId) =>
+  <A>(
+    effect: Effect.Effect<A, SessionError>,
+  ): Effect.Effect<A, NotRunningHere | RunnerFailed> =>
+    Effect.mapError(effect, (error) =>
+      Predicate.isTagged(error, "SessionGone")
+        ? new NotRunningHere({ session })
+        : failed(error),
+    );
+
+/** A call that names no session. */
+export const onService = <A>(
+  effect: Effect.Effect<A, CallError>,
+): Effect.Effect<A, RunnerFailed> => Effect.mapError(effect, failed);
+
+export const streamOnSession =
+  (session: SessionId) =>
+  <A>(
+    stream: Stream.Stream<A, SessionError>,
+  ): Stream.Stream<A, NotRunningHere | RunnerFailed> =>
+    Stream.mapError(stream, (error) =>
+      Predicate.isTagged(error, "SessionGone")
+        ? new NotRunningHere({ session })
+        : failed(error),
+    );

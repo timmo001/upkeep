@@ -11,7 +11,7 @@
     "build": "rm -rf ${DASHBOARD_OUT:-dist} && bun build index.html --outdir ${DASHBOARD_OUT:-dist} --production --splitting --external elkjs --external 'elkjs/*' --define \"process.env.UPKEEP_BUILD_VERSION='${UPKEEP_BUILD_VERSION:-dev}'\" && bun scripts/inline-boot.ts && bun scripts/pwa.ts",
     "icons": "bun scripts/icons.ts",
     "test": "bun test --pass-with-no-tests",
-    "test:tear": "bun run build && tear test src/ActionTracker.tear.ts --runs 300 && tear test src/Chat.system.ts --runs 20 && tear test src/Rail.system.ts --runs 20 && tear test src/TaskDrawer.system.ts --runs 20 && tear test src/Links.system.ts --runs 20 && tear test src/Header.system.ts --runs 20 && tear test src/Sessions.system.ts --runs 20 && tear test src/ChatSettings.system.ts --runs 20 && tear test src/NewSession.system.ts --runs 20 && tear test src/Issues.system.ts --runs 20 && tear test src/Reports.system.ts --runs 20",
+    "test:tear": "bun run build && tear test src --runs 20",
     "lint": "oxlint .",
     "typecheck": "tsc"
   },
@@ -39,15 +39,16 @@
   "devDependencies": {
     "@anomaly/tear": "0.4.0",
     "@anomaly/tear-browser": "0.4.0",
-    "@effect/tsgo": "0.78.3",
+    "@effect/tsgo": "0.78.0",
     "@happy-dom/global-registrator": "21.0.4",
     "@oxlint/plugins": "1.98.0",
     "@phosphor-icons/core": "2.1.1",
     "@timmo001/oxlint-rules": "0.7.1",
     "@types/bun": "1.4.5",
+    "@upkeep/system-test": "workspace:*",
     "oxlint": "1.98.0",
-    "oxlint-tsgolint": "7.1.2000",
+    "oxlint-tsgolint": "7.0.2009",
     "svgpath": "2.7.2",
-    "typescript": "7.1.2"
+    "typescript": "7.0.2"
   }
 }

@@ -1,6 +1,7 @@
 /**
  * Write Renovate's built-in presets and its manager names, at the release
- * pinned below, to packages/worker/src/deps/renovate-presets.json. Upkeep
+ * pinned below, to packages/worker/src/steps/deps/renovate-presets.json, for
+ * the deps step. Upkeep
  * reads Renovate configs without running Renovate, so it needs the presets
  * they extend as data, and the managers so config for one it doesn't read
  * can be left out. Run it with `mise run renovate-presets` after moving the
@@ -10,7 +11,7 @@ import { $ } from "bun";
 
 const version = "44.210.0";
 const output = new URL(
-  "../packages/worker/src/deps/renovate-presets.json",
+  "../packages/worker/src/steps/deps/renovate-presets.json",
   import.meta.url,
 );
 

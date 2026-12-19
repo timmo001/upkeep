@@ -5,21 +5,21 @@
 min_version = "2025.1.0"
 
 [tools]
-node = "26.15.1"
+node = "26.15.0"
 bun = "1.4.5"
 # The linters the shared hk pre-push hook runs, matching CI.
-uv = "0.14.0"
+uv = "0.13.17"
 # yamllint's PyYAML has no wheels for Python 3.15 yet, which mise lock needs.
 python = "3.14.11"
 "pipx:yamllint" = "1.38.0"
-"npm:markdownlint-cli2" = "0.25.0"
+"npm:markdownlint-cli2" = "0.24.2"
 jactionlint = "2.7.2"
 shellcheck = "0.12.0"
 
 [tasks.install]
 description = "Install dependencies"
 run = "bun install --frozen-lockfile"
-sources = ["package.json", "packages/*/package.json", "docs/package.json", "bun.lock"]
+sources = ["package.json", "packages/*/package.json", "test/system/package.json", "docs/package.json", "bun.lock"]
 
 [tasks."docs:dev"]
 description = "Run the docs dev server in the foreground; agents use serve:docs"
@@ -155,17 +155,53 @@ dir = "packages/opencode"
 run = "bun run build"
 
 [tasks.test]
-description = "Run every package's tests"
+description = "Run every package's unit and property tests, and the trial kit's and the cut runbook's"
 depends = ["install"]
-run = "bun run --filter './packages/*' test"
+run = [
+  "bun run --filter './packages/*' test",
+  "bun test scripts/trial scripts/switch",
+]
 
 [tasks."test:tear"]
-description = "Run the Tear models across server, worker and dashboard; slower than test, so not in CI"
+description = "Run the Tear models across the packages, the system suites and the dashboard's browser suites, or one model by name; slower than test, so not in CI"
 depends = ["install"]
-run = "bun run --filter './packages/*' test:tear"
+usage = '''
+arg "[model]" help="Only this model, by its file name before .tear.ts, such as Runs"
+flag "--runs <runs>" default="300" help="Runs of the one model"
+'''
+run = '''
+if [ -z "${usage_model:-}" ]; then
+  bun run --filter './packages/*' --filter './test/system' test:tear
+  exit
+fi
+file=$(find packages -path '*/node_modules' -prune -o -path '*/src/*' -name "${usage_model}.tear.ts" -print | head -n 1)
+if [ -z "$file" ]; then
+  echo "No model ${usage_model}.tear.ts under packages/*/src" >&2
+  exit 1
+fi
+package=${file%%/src/*}
+cd "$package" && bunx tear test "${file#"$package"/}" --runs "${usage_runs}"
+'''
+
+[tasks."test:tear:system"]
+description = "Run one system suite over the server and two workers, 5 runs: boot, then runs, agents and steps as they land"
+depends = ["install"]
+dir = "test/system"
+usage = '''
+arg "<suite>" help="The suite's file name before .system.ts or .tear.ts, such as boot"
+flag "--runs <runs>" default="5" help="Runs of the suite"
+'''
+# A suite whose workers need real WebSockets is a local-host `.tear.ts`, as
+# Tear's process hosts don't carry headers. Its steps wait on real processes,
+# so a step or open may take longer than Tear's 10 seconds.
+run = '''
+file="${usage_suite}.system.ts"
+[ -f "$file" ] || file="${usage_suite}.tear.ts"
+TEAR_CALL_TIMEOUT_MS=60000 TEAR_OPEN_TIMEOUT_MS=60000 bunx tear test "$file" --runs "${usage_runs}"
+'''
 
 [tasks."test:tear:dashboard"]
-description = "Build the dashboard and run one area's browser suite, 5 runs: Chat, Rail, TaskDrawer, Links, Header, Sessions, NewSession, Issues, ChatSettings or Reports"
+description = "Build the dashboard and run one area's browser suite against the real server, 5 runs: Chat, Sessions, Now, Work, Decisions, Automations, Log, GitHub, Settings or Header"
 depends = ["install"]
 dir = "packages/dashboard"
 usage = '''
@@ -177,14 +213,20 @@ flag "--max-stalls <n>" default="20" help="How long a failure is narrowed down b
 run = 'export DASHBOARD_OUT=$(mktemp -d -t upkeep-dashboard-tear-XXXXXX) && trap "rm -rf $DASHBOARD_OUT" EXIT && bun run build && bunx tear test src/${usage_suite}.system.ts --runs ${usage_runs} $(if [ "${usage_no_shrink:-false}" = true ]; then echo --no-shrink; else echo --max-stalls ${usage_max_stalls}; fi)'
 
 [tasks.lint]
-description = "Lint every package with the shared Oxlint rules"
+description = "Lint every package and the system harness with the shared Oxlint rules"
 depends = ["install"]
-run = "bun run --filter './packages/*' lint"
+# Type-aware linting builds each package's TypeScript program, up to 2 GiB
+# apiece, so two at a time keeps a CI runner's memory in hand.
+run = "bun scripts/workspaces.ts lint --jobs 2"
 
 [tasks.typecheck]
-description = "Type-check every package"
+description = "Type-check every package and the system harness"
 depends = ["install"]
-run = "bun run --filter './packages/*' typecheck"
+# After lint when both run, as in check, so their programs never share the
+# memory; three at a time, each with one checker thread, which halves tsc's
+# memory for a second or so. All at once ran a CI runner out of memory.
+wait_for = ["lint"]
+run = "bun scripts/workspaces.ts typecheck --jobs 3 -- --checkers 1"
 
 [tasks.format]
 description = "Format source and configuration"
@@ -201,8 +243,12 @@ description = "Regenerate the Renovate built-in presets the deps job reads"
 run = "bun scripts/renovate-presets.ts"
 
 [tasks.check]
-description = "Lint, type-check, verify formatting and check the docs"
-depends = ["lint", "typecheck", "format:check", "docs:check"]
+description = "Lint, type-check, verify formatting, check the docs and the part specs' paths"
+depends = ["lint", "typecheck", "format:check", "docs:check", "check:spec-paths"]
+
+[tasks."check:spec-paths"]
+description = "Check the part specs own disjoint paths, and that every path they name exists or is theirs to create"
+run = "bun scripts/check-spec-paths.ts"
 
 # The Android app's tools and tasks live in packages/android/mise.toml, so
 # only building the app installs a JDK and the Android SDK.

@@ -1,0 +1,952 @@
+/**
+ * The GitHub service on its real `layerSql` over S1's `:memory:` store, with
+ * the real Log, Coordinators, Held, Checks, Automations (definitions written
+ * to a temporary wiki) and Runs, its gate included: a delivery ingested twice
+ * queues once; a queued run's firing carries the event's branch, pull
+ * request and package; a finished workflow run reports a CI check with its
+ * run URL and opens or clears the `ci` row; an Attention refresh against a
+ * recorded search reply places a Core item with `integration: system_bridge`
+ * under System Bridge, holds an asks-you item once across two refreshes, and
+ * withdraws it when it stops asking; App tokens are cached per installation
+ * and use; and Shepherd's add, record, update and stop round-trip.
+ */
+import { generateKeyPairSync } from "node:crypto";
+import { expect, test } from "bun:test";
+import { type Definition, Trigger } from "@upkeep/api/automations/Schema";
+import { Service as Checks } from "@upkeep/api/checks/Service";
+import { Event, type AttentionChange } from "@upkeep/api/github/Schema";
+import { Service as GitHub } from "@upkeep/api/github/Service";
+import { Service as Held } from "@upkeep/api/held/Service";
+import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
+import type { Queue } from "@upkeep/api/runs/Schema";
+import { Service as Runs } from "@upkeep/api/runs/Service";
+import { StepCall } from "@upkeep/api/steps";
+import {
+  DateTime,
+  Effect,
+  Fiber,
+  Layer,
+  Option,
+  Predicate,
+  Redacted,
+  Schema,
+  Stream,
+} from "effect";
+import { TestClock } from "effect/testing";
+import { SqlClient } from "effect/sql";
+import { layerSql as checksLayer } from "../checks/Sql.ts";
+import { Fixture, layer as runsLayer } from "../runs/testing.ts";
+import { layerTest as configLayer } from "./config.ts";
+import { layerSql } from "./Sql.ts";
+import { layer as searchLayer } from "./Search.ts";
+import { layer as tokensLayer } from "./Tokens.ts";
+import { definition, recordedHttp, type Reply, type Seen } from "./testing.ts";
+
+const start = Date.parse("2026-12-18T09:00:00.000Z");
+
+const sha = "0123456789abcdef0123456789abcdef01234567";
+const upkeep = RepoSlug.make("timmo001/upkeep");
+
+const decodeEvent = Schema.decodeUnknownSync(Event);
+
+const event = (fields: Readonly<Record<string, string | number | boolean>>) =>
+  decodeEvent({
+    delivery: "d1",
+    event: "push",
+    repo: upkeep,
+    actor: "someone",
+    bot: false,
+    receivedAt: "2026-12-18T09:00:00.000Z",
+    ...fields,
+  });
+
+const ci = definition("ci", [
+  Trigger.cases.GitHub.make({
+    event: "workflow_run",
+    actions: ["completed"],
+    conclusions: ["failure"],
+    defaultBranch: true,
+  }),
+  Trigger.cases.GitHub.make({
+    event: "workflow_run",
+    actions: ["completed"],
+    conclusions: ["success"],
+    defaultBranch: true,
+    onlyIf: "open-failure",
+  }),
+]);
+
+const watch = definition("watch", [
+  Trigger.cases.GitHub.make({ event: "push" }),
+  Trigger.cases.GitHub.make({ event: "pull_request" }),
+]);
+
+const shepherd = definition(
+  "shepherd",
+  [Trigger.cases.ByHand.make({})],
+  [StepCall.cases.shepherd.make({ mode: "watch" })],
+);
+
+interface Options {
+  readonly definitions?: ReadonlyArray<Definition>;
+  /** Filled after the body with what Runs queued, oldest first. */
+  readonly queued?: Array<Queue>;
+  readonly reply?: (seen: Seen) => Reply;
+  readonly seen?: Array<Seen>;
+  readonly config?: Parameters<typeof configLayer>[0];
+}
+
+const run = <A, E>(
+  options: Options,
+  body: Effect.Effect<A, E, GitHub | Held | Checks | SqlClient.SqlClient>,
+) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+
+      yield* Effect.forEach(options.definitions ?? [], (each) =>
+        fixture.put(each),
+      );
+
+      const result = yield* body;
+      const open = yield* Effect.flatMap(Runs, (runs) => runs.list({}));
+
+      options.queued?.push(
+        ...open.map((each) => ({
+          automation: each.automation,
+          fired: each.fired,
+        })),
+      );
+
+      return result;
+    }).pipe(
+      Effect.provide(
+        layerSql.pipe(
+          Layer.provideMerge(checksLayer),
+          Layer.provideMerge(
+            Layer.mergeAll(tokensLayer, searchLayer).pipe(
+              Layer.provide(
+                recordedHttp(
+                  options.reply ?? (() => ({ status: 404, body: {} })),
+                  options.seen,
+                ),
+              ),
+            ),
+          ),
+          Layer.provideMerge(configLayer(options.config)),
+          Layer.provideMerge(runsLayer({ now: start })),
+        ),
+      ),
+    ),
+  );
+
+test("a delivery ingested twice is kept and queued once", async () => {
+  const queued: Array<Queue> = [];
+
+  const result = await run(
+    { definitions: [watch], queued },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+      const push = event({ ref: "refs/heads/main", sha });
+
+      const first = yield* github.ingest({ events: [push] });
+      const second = yield* github.ingest({ events: [push] });
+      const kept = yield* github.events({ limit: 10 });
+
+      return { first, second, kept };
+    }),
+  );
+
+  expect(result.first).toEqual({ accepted: 1, duplicates: 0 });
+  expect(result.second).toEqual({ accepted: 0, duplicates: 1 });
+  expect(result.kept).toHaveLength(1);
+  expect(queued).toHaveLength(1);
+});
+
+test("a queued run's firing carries the event's branch, pull request and package", async () => {
+  const queued: Array<Queue> = [];
+
+  await run(
+    { definitions: [watch], queued },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      yield* github.ingest({
+        events: [
+          event({
+            delivery: "push-1",
+            ref: "refs/heads/feature",
+            sha,
+            package: "@upkeep/api",
+            version: "1.2.3",
+            actor: "timmo001",
+          }),
+          event({
+            delivery: "pr-1",
+            event: "pull_request",
+            action: "opened",
+            number: 42,
+          }),
+        ],
+      });
+    }),
+  );
+
+  const fired = (name: string) =>
+    queued
+      .map((each) => each.fired)
+      .find(
+        (each) => Predicate.isTagged(each, "GitHub") && each.event === name,
+      );
+
+  const push = fired("push");
+  const pull = fired("pull_request");
+
+  expect(queued.map((each) => String(each.automation))).toEqual([
+    "watch",
+    "watch",
+  ]);
+
+  expect(push).toMatchObject({
+    delivery: "push-1",
+    event: "push",
+    repo: upkeep,
+    sha,
+    branch: "feature",
+    package: "@upkeep/api",
+    version: "1.2.3",
+    actor: "timmo001",
+  });
+
+  expect(push?._tag).toBe("GitHub");
+  expect(pull).toMatchObject({ pr: 42 });
+});
+
+test("a finished workflow run reports a CI check with its run URL, and opens and clears the ci row", async () => {
+  const queued: Array<Queue> = [];
+  const runUrl = "https://github.com/timmo001/upkeep/actions/runs/1";
+
+  const result = await run(
+    { definitions: [ci], queued },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+      const checks = yield* Checks;
+      const coordinator = CoordinatorId.make("upkeep");
+
+      const seen = yield* github
+        .attentionChanges({ coordinator })
+        .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild);
+
+      yield* Effect.yieldNow;
+
+      const red = (delivery: string, conclusion: string) =>
+        event({
+          delivery,
+          event: "workflow_run",
+          action: "completed",
+          sha,
+          conclusion,
+          workflow: "CI",
+          url: runUrl,
+          defaultBranch: true,
+          actor: "github-actions[bot]",
+          bot: true,
+        });
+
+      yield* github.ingest({ events: [red("r1", "failure")] });
+      const opened = yield* github.attention({ coordinator });
+
+      // A green build while the failure is open queues the green trigger, and clears it.
+      yield* github.ingest({ events: [red("g1", "success")] });
+      const cleared = yield* github.attention({ coordinator });
+
+      // The next green build queues nothing.
+      yield* github.ingest({ events: [red("g2", "success")] });
+
+      return {
+        opened,
+        cleared,
+        changes: Array.from(yield* Fiber.join(seen)),
+        checks: yield* checks.list({ limit: 10 }),
+      };
+    }),
+  );
+
+  expect(result.opened).toHaveLength(1);
+  expect(result.opened[0]).toMatchObject({
+    kind: "ci",
+    repo: upkeep,
+    title: "CI failing",
+    state: "failure",
+    url: runUrl,
+    asksYou: false,
+  });
+
+  expect(result.cleared).toEqual([]);
+
+  expect(result.changes.map((change: AttentionChange) => change._tag)).toEqual([
+    "Upsert",
+    "Remove",
+  ]);
+
+  // The red run, then the green that cleared it: not the second green.
+  expect(queued.map((each) => each.fired._tag)).toEqual(["GitHub", "GitHub"]);
+
+  expect(result.checks).toHaveLength(3);
+
+  expect(
+    result.checks
+      .map((check) => [check.name, check.state, check.kind].join(" "))
+      .sort((a, b) => a.localeCompare(b)),
+  ).toEqual(["ci:CI failed suite", "ci:CI passed suite", "ci:CI passed suite"]);
+
+  expect(
+    result.checks.every(
+      (check) =>
+        Predicate.isTagged(check.ran, "Ci") && check.ran.url === runUrl,
+    ),
+  ).toBe(true);
+});
+
+test("a workflow run off the default branch opens no ci row", async () => {
+  const rows = await run(
+    { definitions: [ci] },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      yield* github.ingest({
+        events: [
+          event({
+            event: "workflow_run",
+            action: "completed",
+            sha,
+            conclusion: "failure",
+            workflow: "CI",
+            defaultBranch: false,
+          }),
+        ],
+      });
+
+      return yield* github.attention({
+        coordinator: CoordinatorId.make("upkeep"),
+      });
+    }),
+  );
+
+  expect(rows).toEqual([]);
+});
+
+const searchItem = (fields: {
+  readonly repo: string;
+  readonly number: number;
+  readonly labels?: ReadonlyArray<string>;
+  readonly assigned?: boolean;
+}) => ({
+  number: fields.number,
+  title: `Item ${fields.number}`,
+  state: "open",
+  html_url: `https://github.com/${fields.repo}/pull/${fields.number}`,
+  updated_at: "2026-12-18T08:00:00Z",
+  pull_request: {},
+  user: { login: "someone" },
+  assignees: fields.assigned === false ? [] : [{ login: "timmo001" }],
+  labels: (fields.labels ?? []).map((name) => ({ name })),
+  repository_url: `https://api.github.com/repos/${fields.repo}`,
+  comments: 0,
+});
+
+test("an Attention refresh places a Core item under System Bridge, holds an asks-you item once and withdraws it when it stops asking", async () => {
+  const seen: Array<Seen> = [];
+  let assigned = true;
+
+  const reply = (call: Seen): Reply =>
+    call.path === "/user"
+      ? { status: 200, body: { login: "timmo001" } }
+      : call.query.includes("review-requested")
+        ? { status: 200, body: { items: [] } }
+        : {
+            status: 200,
+            body: {
+              items: [
+                searchItem({
+                  repo: "home-assistant/core",
+                  number: 1,
+                  labels: ["integration: system_bridge"],
+                  assigned,
+                }),
+                searchItem({
+                  repo: "home-assistant/core",
+                  number: 2,
+                  labels: ["integration: hue"],
+                }),
+              ],
+            },
+          };
+
+  const result = await run(
+    {
+      seen,
+      reply,
+      config: { userToken: Option.some(Redacted.make("ghp_test")) },
+    },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+      const held = yield* Held;
+      const systemBridge = CoordinatorId.make("system-bridge");
+      const homeAssistant = CoordinatorId.make("home-assistant");
+
+      const changes = yield* github
+        .attentionChanges({ coordinator: systemBridge })
+        .pipe(Stream.take(2), Stream.runCollect, Effect.forkChild);
+
+      yield* Effect.yieldNow;
+
+      const first = yield* github.refreshAttention({
+        coordinator: systemBridge,
+      });
+
+      const second = yield* github.refreshAttention({
+        coordinator: systemBridge,
+      });
+
+      const openAfterTwo = yield* held.list({
+        kinds: ["asks-you"],
+        coordinator: systemBridge,
+      });
+
+      const core = yield* github.refreshAttention({
+        coordinator: homeAssistant,
+      });
+
+      assigned = false;
+
+      const third = yield* github.refreshAttention({
+        coordinator: systemBridge,
+      });
+
+      const openAfterThird = yield* held.list({
+        kinds: ["asks-you"],
+        coordinator: systemBridge,
+      });
+
+      const everything = yield* held.list({
+        kinds: ["asks-you"],
+        states: ["open", "withdrawn"],
+      });
+
+      return {
+        first,
+        second,
+        openAfterTwo,
+        core,
+        third,
+        openAfterThird,
+        everything,
+        changes: Array.from(yield* Fiber.join(changes)),
+      };
+    }),
+  );
+
+  expect(result.first).toHaveLength(1);
+
+  expect(result.first[0]).toMatchObject({
+    repo: "home-assistant/core",
+    number: 1,
+    kind: "pull-request",
+    asksYou: true,
+    coordinator: "system-bridge",
+  });
+
+  expect(result.second).toHaveLength(1);
+
+  expect(result.openAfterTwo).toHaveLength(1);
+
+  expect(result.openAfterTwo[0]).toMatchObject({
+    kind: "asks-you",
+    coordinator: "system-bridge",
+    about: { repo: "home-assistant/core", number: 1 },
+  });
+
+  // The Hue item routes to Home Assistant, not System Bridge.
+  expect(result.core.map((item) => item.number)).toEqual([2]);
+
+  expect(result.third).toHaveLength(1);
+  expect(result.third[0]?.asksYou).toBe(false);
+  expect(result.openAfterThird).toEqual([]);
+  expect(result.everything.map((item) => item.state)).toContain("withdrawn");
+
+  // The first refresh added the row; the third changed it (it stopped asking).
+  expect(result.changes.map((change: AttentionChange) => change._tag)).toEqual([
+    "Upsert",
+    "Upsert",
+  ]);
+
+  expect(seen.some((call) => call.query.includes("involves:timmo001"))).toBe(
+    true,
+  );
+
+  expect(seen.every((call) => call.authorization === "Bearer ghp_test")).toBe(
+    true,
+  );
+});
+
+test("a failing search leaves the cache as it was", async () => {
+  let failing = false;
+
+  const result = await run(
+    {
+      config: { userToken: Option.some(Redacted.make("ghp_test")) },
+      reply: (call) =>
+        failing
+          ? {
+              status: 403,
+              body: { message: "rate limited" },
+              headers: { "retry-after": "60" },
+            }
+          : call.path === "/user"
+            ? { status: 200, body: { login: "timmo001" } }
+            : {
+                status: 200,
+                body: {
+                  items: call.query.includes("review-requested")
+                    ? []
+                    : [
+                        searchItem({
+                          repo: "timmo001/system-bridge",
+                          number: 5,
+                        }),
+                      ],
+                },
+              },
+    },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+      const coordinator = CoordinatorId.make("system-bridge");
+
+      yield* github.refreshAttention({ coordinator });
+      failing = true;
+
+      const error = yield* github
+        .refreshAttention({ coordinator })
+        .pipe(Effect.flip);
+
+      return { error, rows: yield* github.attention({ coordinator }) };
+    }),
+  );
+
+  expect(result.error._tag).toBe("GitHubUnavailable");
+  expect(result.error.retryAfter).toBeDefined();
+  expect(result.rows).toHaveLength(1);
+});
+
+test("Shepherd's add, record, update and stop round-trip, and a stopped pull request keeps its events", async () => {
+  const queued: Array<Queue> = [];
+
+  const result = await run(
+    { definitions: [watch, shepherd], queued },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      const added = yield* github.shepherdAdd({ repo: upkeep, number: 7 });
+
+      const note = {
+        key: "review-1",
+        repo: upkeep,
+        number: 7,
+        kind: "noticed",
+        text: "A review came in",
+        author: "someone",
+        trusted: true,
+      } as const;
+
+      const first = yield* github.shepherdRecord(note);
+      const again = yield* github.shepherdRecord(note);
+
+      yield* github.shepherdRecord({
+        ...note,
+        key: "fix-1",
+        kind: "fixed",
+        text: "Fixed the lint",
+      });
+
+      const updated = yield* github.shepherdUpdate({
+        repo: upkeep,
+        number: 7,
+        setting: "strict",
+        hours: "any",
+        seen: { reviews: 1 },
+      });
+
+      const stopped = yield* github.shepherdStop({ repo: upkeep, number: 7 });
+
+      const events = yield* github.shepherdEvents({
+        repo: upkeep,
+        number: 7,
+        limit: 10,
+      });
+
+      const listed = yield* github.shepherdList({ states: ["stopped"] });
+
+      const handedBack = yield* github.shepherdAdd({
+        repo: upkeep,
+        number: 7,
+        setting: "light",
+      });
+
+      const missing = yield* github
+        .shepherdUpdate({ repo: upkeep, number: 8 })
+        .pipe(Effect.flip);
+
+      const unknownRecord = yield* github
+        .shepherdRecord({ ...note, number: 9 })
+        .pipe(Effect.flip);
+
+      return {
+        added,
+        first,
+        again,
+        updated,
+        stopped,
+        events,
+        listed,
+        handedBack,
+        missing,
+        unknownRecord,
+      };
+    }),
+  );
+
+  expect(result.added).toMatchObject({
+    repo: upkeep,
+    number: 7,
+    state: "watching",
+  });
+  expect(result.again).toEqual(result.first);
+  expect(result.updated).toMatchObject({
+    setting: "strict",
+    hours: "any",
+    seen: { reviews: 1 },
+    state: "watching",
+  });
+  expect(result.stopped.state).toBe("stopped");
+  expect(result.stopped.stopped).toBe("Taken away from Shepherd");
+  expect(result.events.map((each) => each.key)).toEqual(["fix-1", "review-1"]);
+  expect(result.listed).toHaveLength(1);
+
+  expect(result.handedBack).toMatchObject({
+    state: "watching",
+    setting: "light",
+    seen: { reviews: 1 },
+  });
+
+  expect(result.handedBack.stopped).toBeUndefined();
+  expect(result.missing._tag).toBe("NotShepherded");
+  expect(result.unknownRecord._tag).toBe("NotShepherded");
+
+  // Handing it over queues every automation with a shepherd step by hand, each time.
+  expect(queued.map((each) => String(each.automation))).toEqual([
+    "shepherd",
+    "shepherd",
+  ]);
+
+  expect(queued[0]?.fired._tag).toBe("ByHand");
+
+  expect(queued[0]?.fired).toMatchObject({
+    by: "cli",
+    bindings: { repo: upkeep, pr: 7 },
+  });
+});
+
+test("an imported pull request keeps its time, writes nothing to the Log and starts no runs", async () => {
+  const queued: Array<Queue> = [];
+  const addedAt = DateTime.makeUnsafe("2026-11-02T08:30:00.000Z");
+
+  const result = await run(
+    { definitions: [watch, shepherd], queued },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+      const sql = yield* SqlClient.SqlClient;
+
+      const count = sql<{
+        readonly n: number;
+      }>`SELECT COUNT(*) AS n FROM log_entries`.pipe(
+        Effect.map((rows) => rows[0]?.n ?? 0),
+        Effect.orDie,
+      );
+
+      const before = yield* count;
+
+      const added = yield* github.shepherdAdd({
+        repo: upkeep,
+        number: 7,
+        at: addedAt,
+      });
+
+      return { added, logged: (yield* count) - before };
+    }),
+  );
+
+  expect(result.added).toMatchObject({
+    repo: upkeep,
+    number: 7,
+    state: "watching",
+  });
+  expect(DateTime.formatIso(result.added.addedAt)).toBe(
+    "2026-11-02T08:30:00.000Z",
+  );
+  expect(result.logged).toBe(0);
+  expect(queued).toEqual([]);
+});
+
+test("concurrent Shepherd updates each keep their own fields", async () => {
+  const result = await run(
+    { definitions: [shepherd] },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      yield* github.shepherdAdd({ repo: upkeep, number: 7 });
+
+      yield* Effect.all(
+        [
+          github.shepherdUpdate({ repo: upkeep, number: 7, setting: "strict" }),
+          github.shepherdUpdate({ repo: upkeep, number: 7, hours: "any" }),
+          github.shepherdUpdate({
+            repo: upkeep,
+            number: 7,
+            seen: { reviews: 3 },
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      return yield* github.shepherdList({});
+    }),
+  );
+
+  expect(result).toHaveLength(1);
+
+  expect(result[0]).toMatchObject({
+    setting: "strict",
+    hours: "any",
+    seen: { reviews: 3 },
+  });
+});
+
+test("a mark made while a refresh is throttled stays pending for the next sweep", async () => {
+  const seen: Array<Seen> = [];
+  const mine = "repo:timmo001/system-bridge";
+
+  const searches = () =>
+    seen.filter((call) => call.query.includes(mine)).length;
+
+  const settle = Effect.forEach(
+    Array.from({ length: 300 }, (_, index) => index),
+    () => Effect.yieldNow,
+    { discard: true },
+  );
+
+  const minute = Effect.andThen(TestClock.adjust(60 * 1000), settle);
+
+  const result = await run(
+    {
+      seen,
+      config: { userToken: Option.some(Redacted.make("ghp_test")) },
+      reply: (call) =>
+        call.path === "/user"
+          ? { status: 200, body: { login: "timmo001" } }
+          : { status: 200, body: { items: [] } },
+    },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      yield* settle;
+
+      // 09:01, the first sweep: everyone is refreshed once.
+      yield* minute;
+      const first = searches();
+
+      // 09:02, a mark arrives, but the 5 minute retry guard holds the refresh.
+      yield* minute;
+
+      yield* github.ingest({
+        events: [
+          event({
+            delivery: "mark-1",
+            event: "issues",
+            repo: "timmo001/system-bridge",
+          }),
+        ],
+      });
+
+      yield* minute;
+      const throttled = searches();
+
+      // 09:04 and 09:05 stay throttled too.
+      yield* minute;
+      yield* minute;
+      const stillThrottled = searches();
+
+      // 09:06, the guard has passed, so the kept mark refreshes it.
+      yield* minute;
+
+      return { first, throttled, stillThrottled, after: searches() };
+    }),
+  );
+
+  expect(result.first).toBeGreaterThan(0);
+  expect(result.throttled).toBe(result.first);
+  expect(result.stillThrottled).toBe(result.first);
+  expect(result.after).toBeGreaterThan(result.first);
+});
+
+test("an installation token is made for the use's permissions and cached per installation and use", async () => {
+  const seen: Array<Seen> = [];
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+
+  const reply = (call: Seen): Reply => {
+    if (call.path === "/repos/timmo001/upkeep/installation")
+      return { status: 200, body: { id: 7 } };
+
+    if (call.path === "/repos/timmo001/nope/installation")
+      return { status: 404, body: { message: "Not Found" } };
+
+    if (call.path === "/app/installations/7/access_tokens")
+      return {
+        status: 201,
+        body: {
+          token: `ghs_${seen.length}`,
+          expires_at: DateTime.formatIso(
+            DateTime.makeUnsafe(start + 60 * 60 * 1000),
+          ),
+        },
+      };
+
+    return {
+      status: 500,
+      body: { message: "down" },
+      headers: { "retry-after": "30" },
+    };
+  };
+
+  const result = await run(
+    {
+      seen,
+      reply,
+      config: {
+        app: Option.some({
+          id: "1234",
+          privateKey: Redacted.make(
+            privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+          ),
+        }),
+      },
+    },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      const first = yield* github.token({ repo: upkeep, use: "read" });
+      const cached = yield* github.token({ repo: upkeep, use: "read" });
+      const push = yield* github.token({ repo: upkeep, use: "push" });
+      yield* github.token({ repo: upkeep, use: "labels" });
+
+      yield* TestClock.adjust(56 * 60 * 1000);
+      const renewed = yield* github.token({ repo: upkeep, use: "read" });
+
+      const none = yield* github
+        .token({ repo: RepoSlug.make("timmo001/nope"), use: "read" })
+        .pipe(Effect.flip);
+
+      return { first, cached, push, renewed, none };
+    }),
+  );
+
+  const minted = seen.filter((call) => call.path.endsWith("/access_tokens"));
+
+  expect(Redacted.value(result.cached.token)).toBe(
+    Redacted.value(result.first.token),
+  );
+
+  // `Api.usage` asks GraphQL for issues and pull requests together, which on
+  // a private repository needs both scopes
+  expect(minted).toHaveLength(4);
+  expect(JSON.parse(minted[0]?.body ?? "{}")).toEqual({
+    permissions: {
+      contents: "read",
+      metadata: "read",
+      pull_requests: "read",
+      issues: "read",
+    },
+  });
+  expect(JSON.parse(minted[1]?.body ?? "{}")).toEqual({
+    permissions: { contents: "write", workflows: "write" },
+  });
+  expect(JSON.parse(minted[2]?.body ?? "{}")).toEqual({
+    permissions: { issues: "write", pull_requests: "read" },
+  });
+
+  expect(Redacted.value(result.renewed.token)).not.toBe(
+    Redacted.value(result.first.token),
+  );
+
+  // The App's JWT signs the installation lookup: three dot-separated parts.
+  expect(
+    seen[0]?.authorization?.replace("Bearer ", "").split("."),
+  ).toHaveLength(3);
+  expect(result.none._tag).toBe("NoInstallation");
+});
+
+test("a server without a GitHub App has no installation for any repository, so workers use their own login", async () => {
+  const seen: Array<Seen> = [];
+
+  const error = await run(
+    { seen },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      return yield* github
+        .token({ repo: upkeep, use: "read" })
+        .pipe(Effect.flip);
+    }),
+  );
+
+  expect(error._tag).toBe("NoInstallation");
+  expect(seen).toEqual([]);
+});
+
+test("GitHub refusing a token is GitHubUnavailable with when to retry", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+
+  const error = await run(
+    {
+      reply: () => ({
+        status: 503,
+        body: { message: "down" },
+        headers: { "retry-after": "30" },
+      }),
+      config: {
+        app: Option.some({
+          id: "1234",
+          privateKey: Redacted.make(
+            privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+          ),
+        }),
+      },
+    },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      return yield* github
+        .token({ repo: upkeep, use: "comment" })
+        .pipe(Effect.flip);
+    }),
+  );
+
+  expect(error._tag).toBe("GitHubUnavailable");
+
+  if (Predicate.isTagged(error, "GitHubUnavailable"))
+    expect(
+      error.retryAfter === undefined
+        ? 0
+        : DateTime.toEpochMillis(error.retryAfter),
+    ).toBe(start + 30_000);
+});

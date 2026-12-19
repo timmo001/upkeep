@@ -1,0 +1,895 @@
+/**
+ * Checkouts over real `git` in a temporary directory, with bare origins on
+ * `file://`: the mirror and its fetches, worktrees and their cleanup, commits
+ * and the run trailer on them (the service's and an agent's plain ones),
+ * leased pushes that never overwrite what they didn't read, the atomic push
+ * of several branches, keeping and sweeping. A test clock is set before the
+ * service builds.
+ */
+/* oxlint-disable timmo-effect/prefer-platform-services -- fixtures need synchronous real git and files, outside the service under test */
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  setDefaultTimeout,
+  test,
+} from "bun:test";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { RunId, Sha } from "@upkeep/api/ids";
+import { DateTime, Effect, Exit, Option, Schema, Scope } from "effect";
+import { TestClock } from "effect/testing";
+import {
+  Checkouts,
+  ForeignCommit,
+  InstallFailed,
+  NotKept,
+  PushRejected,
+  WouldPush,
+  type Worktree,
+} from "./Checkouts.ts";
+import {
+  layer,
+  listedWorktrees,
+  seedOrigin,
+  messagesOn,
+  outsidePush,
+  removeRoot,
+  sh,
+  start,
+  tempRoot,
+  tipOn,
+} from "./testing.ts";
+
+const run = Schema.decodeUnknownSync(RunId);
+const sha = Schema.decodeUnknownSync(Sha);
+const one = run("run-one");
+const two = run("run-two");
+
+let root = "";
+
+setDefaultTimeout(30_000);
+
+beforeEach(() => {
+  root = tempRoot();
+});
+
+afterEach(() => removeRoot(root));
+
+type Body<A, E> = Effect.Effect<A, E, Checkouts | Scope.Scope>;
+
+const program = <A, E>(body: Body<A, E>) =>
+  Effect.runPromise(Effect.scoped(body).pipe(Effect.provide(layer(root))));
+
+const failureOf = <A, E>(result: Exit.Exit<A, E>) =>
+  Option.getOrUndefined(Exit.findErrorOption(result));
+
+const write = (worktree: Worktree, file: string, content: string) =>
+  writeFileSync(`${worktree.path}/${file}`, content);
+
+const remote = (repo: string) => `${root}/origins/${repo}.git`;
+
+test("a mirror is cloned once, then fetched, and sees what others push", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const first = yield* checkouts.mirror(repo);
+      const before = sh(first, ["rev-parse", "refs/remotes/origin/main"]);
+
+      outsidePush(root, repo, "main", "a.txt", "a");
+
+      const again = yield* checkouts.mirror(repo);
+
+      return {
+        same: first === again,
+        moved: sh(again, ["rev-parse", "refs/remotes/origin/main"]) !== before,
+        head: sh(again, ["symbolic-ref", "refs/remotes/origin/HEAD"]),
+      };
+    }),
+  );
+
+  expect(seen).toEqual({
+    same: true,
+    moved: true,
+    head: "refs/remotes/origin/main",
+  });
+  expect(existsSync(`${root}/mirrors/acme/site.git.partial`)).toBe(false);
+});
+
+test("a leftover partial clone is cleared before the next one", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  mkdirSync(`${root}/mirrors/acme/site.git.partial`, { recursive: true });
+  writeFileSync(`${root}/mirrors/acme/site.git.partial/junk`, "half a clone");
+
+  const made = await program(
+    Effect.flatMap(Checkouts, (checkouts) => checkouts.mirror(repo)),
+  );
+
+  expect(sh(made, ["rev-parse", "refs/remotes/origin/main"])).toBe(
+    tipOn(root, repo, "main") ?? "",
+  );
+  expect(existsSync(`${root}/mirrors/acme/site.git.partial`)).toBe(false);
+});
+
+test("stale lock files an interrupted git left in a mirror are cleared before the next fetch", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.mirror(repo);
+
+      const locks = [
+        `${made}/packed-refs.lock`,
+        `${made}/shallow.lock`,
+        `${made}/refs/remotes/origin/main.lock`,
+        `${made}/refs/heads/main.lock`,
+      ];
+
+      for (const lock of locks) {
+        mkdirSync(dirname(lock), { recursive: true });
+        writeFileSync(lock, "");
+      }
+
+      outsidePush(root, repo, "main", "a.txt", "a");
+
+      const again = yield* checkouts.mirror(repo);
+
+      return {
+        tip: sh(again, ["rev-parse", "refs/remotes/origin/main"]),
+        left: locks.filter((lock) => existsSync(lock)),
+      };
+    }),
+  );
+
+  expect(seen.tip).toBe(tipOn(root, repo, "main") ?? "");
+  expect(seen.left).toEqual([]);
+});
+
+test("a mirror git can no longer read is rebuilt, and a worktree opens on it", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.mirror(repo);
+
+      rmSync(`${made}/HEAD`);
+
+      const opened = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const target = yield* checkouts.worktree({ repo, name: "after" });
+
+          return sh(target.path, ["rev-parse", "HEAD"]);
+        }),
+      );
+
+      return { opened, repaired: existsSync(`${made}/HEAD`) };
+    }),
+  );
+
+  expect(seen).toEqual({
+    opened: tipOn(root, repo, "main") ?? "",
+    repaired: true,
+  });
+});
+
+test("a worktree starts detached at the default branch, and is gone when its scope closes", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const inside = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const made = yield* checkouts.worktree({ repo, name: "Bump deps!" });
+
+          return {
+            made,
+            listed: listedWorktrees(root, repo),
+            head: sh(made.path, ["rev-parse", "HEAD"]),
+            branch: sh(made.path, ["branch", "--show-current"]),
+          };
+        }),
+      );
+
+      return { inside, after: listedWorktrees(root, repo) };
+    }),
+  );
+
+  const tip = tipOn(root, repo, "main");
+
+  expect(String(seen.inside.made.base)).toBe(tip ?? "");
+  expect(seen.inside.made.branch).toBe("main");
+  expect(seen.inside.made.remoteTip).toEqual(seen.inside.made.base);
+  expect(seen.inside.head).toBe(tip ?? "");
+  expect(seen.inside.branch).toBe("");
+  expect(seen.inside.made.path).toMatch(
+    new RegExp(`^${root}/worktrees/acme-site/upkeep-bump-deps--[0-9a-f]{8}$`),
+  );
+  expect(seen.inside.listed).toEqual([seen.inside.made.path]);
+  expect(seen.after).toEqual([]);
+  expect(existsSync(seen.inside.made.path)).toBe(false);
+});
+
+test("worktrees can start at a branch, a pull request head or a commit", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const feature = outsidePush(root, repo, "feature", "f.txt", "f");
+
+  sh(remote(repo), ["update-ref", "refs/pull/7/head", feature]);
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const branch = yield* checkouts.worktree({
+        repo,
+        ref: "feature",
+        name: "b",
+      });
+
+      const pull = yield* checkouts.worktree({
+        repo,
+        ref: "refs/pull/7/head",
+        name: "p",
+      });
+
+      const commit = yield* checkouts.worktree({
+        repo,
+        ref: feature,
+        name: "s",
+      });
+
+      return {
+        branch: [branch.base, branch.branch, branch.remoteTip],
+        pull: [pull.base, pull.branch],
+        commit: [commit.base, commit.branch],
+      };
+    }),
+  );
+
+  expect(seen).toEqual({
+    branch: [feature, "feature", feature],
+    pull: [feature, undefined],
+    commit: [feature, undefined],
+  });
+});
+
+test("unsafe refs and run ids are refused before git sees them", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const results = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const bad = yield* Effect.exit(
+        Effect.scoped(
+          checkouts.worktree({ repo, ref: "--upload-pack=x", name: "n" }),
+        ),
+      );
+
+      const odd = yield* Effect.exit(
+        Effect.scoped(checkouts.worktree({ repo, name: "n", run: run("a b") })),
+      );
+
+      return [bad, odd].map((each) => failureOf(each)?._tag);
+    }),
+  );
+
+  expect(results).toEqual(["InvalidInput", "InvalidInput"]);
+});
+
+test("a commit carries the run's trailer, and nothing staged makes none", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.worktree({ repo, name: "c", run: one });
+
+      const none = yield* checkouts.commit(made, {
+        message: "Nothing",
+        run: one,
+      });
+
+      write(made, "a.txt", "a");
+
+      const some = yield* checkouts.commit(made, {
+        message: "Add a",
+        run: one,
+      });
+
+      return {
+        none,
+        some,
+        listed: yield* checkouts.commits(made),
+        body: sh(made.path, ["log", "-1", "--format=%B"]),
+      };
+    }),
+  );
+
+  expect(Option.isNone(seen.none)).toBe(true);
+  expect(Option.isSome(seen.some)).toBe(true);
+  expect(seen.listed).toHaveLength(1);
+  expect(seen.listed[0]).toMatchObject({ subject: "Add a", run: "run-one" });
+  expect(seen.body).toBe("Add a\n\nUpkeep-Run: run-one");
+});
+
+test("a push lands with its trailer, after an agent's plain commits are given it", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const pushed = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.worktree({ repo, name: "agent", run: one });
+
+      write(made, "a.txt", "a");
+      sh(made.path, ["add", "-A"]);
+      sh(made.path, ["commit", "--quiet", "-m", "Agent's change"]);
+      write(made, "b.txt", "b");
+      yield* checkouts.commit(made, { message: "Service change", run: one });
+
+      return yield* checkouts.push(made, {
+        branch: "upkeep/bump",
+        run: one,
+        hold: false,
+      });
+    }),
+  );
+
+  expect(pushed._tag).toBe("Push");
+  expect(pushed).toMatchObject({
+    repo,
+    branch: "upkeep/bump",
+    sha: tipOn(root, repo, "upkeep/bump"),
+  });
+  expect(messagesOn(root, repo, "upkeep/bump").slice(0, 3)).toEqual([
+    "Service change\n\nUpkeep-Run: run-one",
+    "Agent's change\n\nUpkeep-Run: run-one",
+    "Seed",
+  ]);
+});
+
+test("a commit with another run's trailer is refused, never rewritten", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const result = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.worktree({ repo, name: "agent", run: two });
+
+      write(made, "a.txt", "a");
+      yield* checkouts.commit(made, { message: "First", run: one });
+
+      return yield* Effect.exit(
+        checkouts.push(made, { branch: "x", run: two, hold: false }),
+      );
+    }),
+  );
+
+  expect(failureOf(result)).toBeInstanceOf(ForeignCommit);
+  expect(failureOf(result)).toMatchObject({ run: "run-one" });
+  expect(tipOn(root, repo, "x")).toBeUndefined();
+});
+
+test("a held push says what would go and pushes nothing", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const held = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.worktree({ repo, name: "h", run: one });
+
+      write(made, "a.txt", "a");
+      yield* checkouts.commit(made, { message: "First", run: one });
+      write(made, "b.txt", "b");
+      yield* checkouts.commit(made, { message: "Second", run: one });
+
+      return yield* checkouts.push(made, {
+        branch: "x",
+        run: one,
+        hold: true,
+      });
+    }),
+  );
+
+  expect(held).toEqual(
+    WouldPush.make({
+      title: "Would push 2 commits to acme/site x",
+      summary: "First\nSecond",
+    }),
+  );
+  expect(tipOn(root, repo, "x")).toBeUndefined();
+});
+
+test("a push never overwrites a commit it didn't read, forced or not", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  outsidePush(root, repo, "feature", "f.txt", "f");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const made = yield* checkouts.worktree({
+        repo,
+        ref: "feature",
+        name: "r",
+        run: one,
+      });
+
+      write(made, "a.txt", "a");
+      yield* checkouts.commit(made, { message: "Mine", run: one });
+
+      const moved = outsidePush(root, repo, "feature", "g.txt", "g");
+
+      return {
+        moved,
+        plain: yield* Effect.exit(
+          checkouts.push(made, { branch: "feature", run: one, hold: false }),
+        ),
+        forced: yield* Effect.exit(
+          checkouts.push(made, {
+            branch: "feature",
+            run: one,
+            hold: false,
+            force: true,
+          }),
+        ),
+      };
+    }),
+  );
+
+  expect(failureOf(seen.plain)).toBeInstanceOf(PushRejected);
+  expect(failureOf(seen.plain)).toMatchObject({ reason: "moved" });
+  expect(failureOf(seen.forced)).toBeInstanceOf(PushRejected);
+  expect(failureOf(seen.forced)).toMatchObject({ reason: "moved" });
+  expect(tipOn(root, repo, "feature")).toBe(seen.moved);
+});
+
+test("a second push from one worktree builds on the first, and a forced one stays within its lease", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.worktree({ repo, name: "t", run: one });
+
+      write(made, "a.txt", "a");
+      yield* checkouts.commit(made, { message: "One", run: one });
+      yield* checkouts.push(made, { branch: "b", run: one, hold: false });
+      write(made, "b.txt", "b");
+      yield* checkouts.commit(made, { message: "Two", run: one });
+      yield* checkouts.push(made, { branch: "b", run: one, hold: false });
+
+      sh(made.path, ["reset", "--quiet", "--hard", "HEAD~1"]);
+      write(made, "c.txt", "c");
+      yield* checkouts.commit(made, { message: "Three", run: one });
+
+      return {
+        plain: yield* Effect.exit(
+          checkouts.push(made, { branch: "b", run: one, hold: false }),
+        ),
+        forced: yield* checkouts.push(made, {
+          branch: "b",
+          run: one,
+          hold: false,
+          force: true,
+        }),
+      };
+    }),
+  );
+
+  expect(failureOf(seen.plain)).toMatchObject({ reason: "moved" });
+  expect(seen.forced).toMatchObject({ sha: tipOn(root, repo, "b") });
+  expect(messagesOn(root, repo, "b").slice(0, 3)).toEqual([
+    "Three\n\nUpkeep-Run: run-one",
+    "One\n\nUpkeep-Run: run-one",
+    "Seed",
+  ]);
+});
+
+test("pushMany lands every branch or none, each leased on its own tip", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const a0 = outsidePush(root, repo, "a", "a.txt", "a");
+  const b0 = outsidePush(root, repo, "b", "b.txt", "b");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const a = yield* checkouts.worktree({
+        repo,
+        ref: "a",
+        name: "a",
+        run: one,
+      });
+
+      const b = yield* checkouts.worktree({
+        repo,
+        ref: "b",
+        name: "b",
+        run: one,
+      });
+
+      write(a, "a2.txt", "a2");
+      yield* checkouts.commit(a, { message: "A2", run: one });
+      write(b, "b2.txt", "b2");
+      sh(b.path, ["add", "-A"]);
+      sh(b.path, ["commit", "--quiet", "-m", "B2"]);
+
+      const b1 = outsidePush(root, repo, "b", "other.txt", "x");
+
+      const refused = yield* Effect.exit(
+        checkouts.pushMany(one, [
+          { worktree: a, branch: "a", expected: sha(a0) },
+          { worktree: b, branch: "b", expected: sha(b0) },
+        ]),
+      );
+
+      const afterRefusal = tipOn(root, repo, "a");
+
+      const landed = yield* checkouts.pushMany(one, [
+        { worktree: a, branch: "a", expected: sha(a0) },
+        { worktree: b, branch: "b", expected: sha(b1) },
+      ]);
+
+      return {
+        refused,
+        afterRefusal,
+        landed,
+        heads: [
+          sh(a.path, ["rev-parse", "HEAD"]),
+          sh(b.path, ["rev-parse", "HEAD"]),
+        ],
+      };
+    }),
+  );
+
+  expect(failureOf(seen.refused)).toBeInstanceOf(PushRejected);
+  expect(failureOf(seen.refused)).toMatchObject({
+    reason: "moved",
+    branch: "b",
+  });
+  expect(seen.afterRefusal).toBe(a0);
+  expect(seen.landed.map((each) => each.sha)).toEqual(
+    seen.heads.map((each) => sha(each)),
+  );
+  expect([tipOn(root, repo, "a"), tipOn(root, repo, "b")]).toEqual(seen.heads);
+  expect(messagesOn(root, repo, "b")[0]).toBe("B2\n\nUpkeep-Run: run-one");
+});
+
+test("pushMany keeps a restacked stack a stack, with its own commits stamped and the trunk's left alone", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const bottom0 = outsidePush(root, repo, "s1", "one.txt", "1", "Layer one");
+  const top0 = outsidePush(root, repo, "s2", "two.txt", "2", "Layer two", "s1");
+
+  outsidePush(root, repo, "main", "trunk.txt", "t", "Trunk moves");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const a = yield* checkouts.worktree({
+        repo,
+        ref: "s1",
+        name: "a",
+        run: one,
+      });
+
+      const b = yield* checkouts.worktree({
+        repo,
+        ref: "s2",
+        name: "b",
+        run: one,
+      });
+
+      sh(a.path, ["rebase", "--quiet", "refs/remotes/origin/main"]);
+
+      const rebased = sh(a.path, ["rev-parse", "HEAD"]);
+
+      sh(b.path, ["rebase", "--quiet", "--onto", rebased, bottom0]);
+
+      yield* checkouts.pushMany(one, [
+        { worktree: b, branch: "s2", expected: sha(top0) },
+        { worktree: a, branch: "s1", expected: sha(bottom0) },
+      ]);
+
+      return rebased;
+    }),
+  );
+
+  const bare = remote(repo);
+
+  expect(sh(bare, ["merge-base", "--is-ancestor", "s1", "s2"])).toBe("");
+  expect(tipOn(root, repo, "s1")).not.toBe(seen);
+  expect(messagesOn(root, repo, "s2").slice(0, 4)).toEqual([
+    "Layer two\n\nUpkeep-Run: run-one",
+    "Layer one\n\nUpkeep-Run: run-one",
+    "Trunk moves",
+    "Seed",
+  ]);
+});
+
+test("pushMany keeps a three-branch stack a stack when every layer's commits are rewritten at different times", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const bottom0 = outsidePush(root, repo, "s1", "one.txt", "1", "Layer one");
+
+  const middle0 = outsidePush(
+    root,
+    repo,
+    "s2",
+    "two.txt",
+    "2",
+    "Layer two",
+    "s1",
+  );
+
+  const top0 = outsidePush(
+    root,
+    repo,
+    "s3",
+    "three.txt",
+    "3",
+    "Layer three",
+    "s2",
+  );
+
+  outsidePush(root, repo, "main", "trunk.txt", "t", "Trunk moves");
+
+  const pinned = process.env.GIT_COMMITTER_DATE;
+  let tick = Date.parse("2026-12-18T13:00:00Z");
+
+  const clock = setInterval(() => {
+    tick += 1000;
+    process.env.GIT_COMMITTER_DATE = new Date(tick).toISOString();
+  }, 1);
+
+  try {
+    await program(
+      Effect.gen(function* () {
+        const checkouts = yield* Checkouts;
+
+        const a = yield* checkouts.worktree({
+          repo,
+          ref: "s1",
+          name: "a",
+          run: one,
+        });
+
+        const b = yield* checkouts.worktree({
+          repo,
+          ref: "s2",
+          name: "b",
+          run: one,
+        });
+
+        const c = yield* checkouts.worktree({
+          repo,
+          ref: "s3",
+          name: "c",
+          run: one,
+        });
+
+        sh(a.path, ["rebase", "--quiet", "refs/remotes/origin/main"]);
+        sh(b.path, [
+          "rebase",
+          "--quiet",
+          "--onto",
+          sh(a.path, ["rev-parse", "HEAD"]),
+          bottom0,
+        ]);
+        sh(c.path, [
+          "rebase",
+          "--quiet",
+          "--onto",
+          sh(b.path, ["rev-parse", "HEAD"]),
+          middle0,
+        ]);
+
+        yield* checkouts.pushMany(one, [
+          { worktree: c, branch: "s3", expected: sha(top0) },
+          { worktree: a, branch: "s1", expected: sha(bottom0) },
+          { worktree: b, branch: "s2", expected: sha(middle0) },
+        ]);
+      }),
+    );
+  } finally {
+    clearInterval(clock);
+
+    if (pinned === undefined) delete process.env.GIT_COMMITTER_DATE;
+    else process.env.GIT_COMMITTER_DATE = pinned;
+  }
+
+  const bare = remote(repo);
+
+  expect(sh(bare, ["merge-base", "--is-ancestor", "s1", "s2"])).toBe("");
+  expect(sh(bare, ["merge-base", "--is-ancestor", "s2", "s3"])).toBe("");
+  expect(messagesOn(root, repo, "s3").slice(0, 5)).toEqual([
+    "Layer three\n\nUpkeep-Run: run-one",
+    "Layer two\n\nUpkeep-Run: run-one",
+    "Layer one\n\nUpkeep-Run: run-one",
+    "Trunk moves",
+    "Seed",
+  ]);
+});
+
+test("a worktree outlives its scope while kept, is found again, and goes when released", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const made = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const inner = yield* checkouts.worktree({
+            repo,
+            name: "k",
+            run: one,
+          });
+
+          yield* checkouts.keep(
+            inner,
+            DateTime.makeUnsafe(Date.parse("2026-12-19T12:00:00Z")),
+          );
+
+          return inner;
+        }),
+      );
+
+      const stillThere = existsSync(made.path);
+      const found = yield* checkouts.open(made.path);
+
+      yield* checkouts.release(made);
+
+      return {
+        made,
+        stillThere,
+        found,
+        gone: !existsSync(made.path),
+        missing: yield* Effect.exit(checkouts.open(made.path)),
+      };
+    }),
+  );
+
+  expect(seen.stillThere).toBe(true);
+  expect(seen.found).toEqual(seen.made);
+  expect(seen.gone).toBe(true);
+  expect(failureOf(seen.missing)).toBeInstanceOf(NotKept);
+  expect(listedWorktrees(root, repo)).toEqual([]);
+});
+
+test("the sweep removes a kept worktree past its until, never one a scope holds", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const hours = (count: number) =>
+    DateTime.makeUnsafe(Date.parse("2026-12-18T12:00:00Z") + count * 3_600_000);
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      const kept = (name: string, until: number) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const inner = yield* checkouts.worktree({ repo, name });
+
+            yield* checkouts.keep(inner, hours(until));
+
+            return inner;
+          }),
+        );
+
+      const soon = yield* kept("soon", 2);
+      const later = yield* kept("later", 40);
+      const open = yield* checkouts.worktree({ repo, name: "open" });
+      const paths = [soon, later, open].map((each) => each.path);
+
+      yield* TestClock.adjust("3 hours");
+
+      const early = yield* checkouts.sweep();
+      const afterEarly = paths.map((each) => existsSync(each));
+
+      yield* TestClock.adjust("40 hours");
+
+      const late = yield* checkouts.sweep();
+      const afterLate = paths.map((each) => existsSync(each));
+
+      return { early, afterEarly, late, afterLate };
+    }),
+  );
+
+  expect(seen.early).toEqual({ worktrees: 1, mirrors: 0 });
+  expect(seen.afterEarly).toEqual([false, true, true]);
+  expect(seen.late).toEqual({ worktrees: 1, mirrors: 0 });
+  expect(seen.afterLate).toEqual([false, false, true]);
+});
+
+test("a worktree a run left behind is removed at the next start once it is a day old", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const left = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+
+      return yield* checkouts
+        .worktree({ repo, name: "died" })
+        .pipe(Effect.provideService(Scope.Scope, Scope.makeUnsafe()));
+    }),
+  );
+
+  const hour = 3_600_000;
+
+  await Effect.runPromise(
+    Effect.scoped(Effect.void).pipe(
+      Effect.provide(layer(root, { now: start + 23 * hour })),
+    ),
+  );
+
+  expect(existsSync(left.path)).toBe(true);
+
+  await Effect.runPromise(
+    Effect.scoped(Effect.void).pipe(
+      Effect.provide(layer(root, { now: start + 25 * hour })),
+    ),
+  );
+
+  expect(existsSync(left.path)).toBe(false);
+  expect(listedWorktrees(root, repo)).toEqual([]);
+});
+
+test("a mirror unused for 30 days is deleted at the next start, and cloned again when needed", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const day = 24 * 3_600_000;
+
+  const path = await program(
+    Effect.flatMap(Checkouts, (checkouts) => checkouts.mirror(repo)),
+  );
+
+  await Effect.runPromise(
+    Effect.scoped(Effect.void).pipe(
+      Effect.provide(layer(root, { now: start + 29 * day })),
+    ),
+  );
+
+  expect(existsSync(path)).toBe(true);
+
+  await Effect.runPromise(
+    Effect.scoped(Effect.void).pipe(
+      Effect.provide(layer(root, { now: start + 31 * day })),
+    ),
+  );
+
+  expect(existsSync(path)).toBe(false);
+
+  const again = await program(
+    Effect.flatMap(Checkouts, (checkouts) => checkouts.mirror(repo)),
+  );
+
+  expect(again).toBe(path);
+  expect(existsSync(path)).toBe(true);
+});
+
+test("a failed install says which command and why", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const result = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.worktree({ repo, name: "i" });
+
+      write(made, "package.json", "{}");
+      write(made, "package-lock.json", "{ not json");
+
+      return yield* Effect.exit(checkouts.install(made));
+    }),
+  );
+
+  expect(failureOf(result)).toBeInstanceOf(InstallFailed);
+  expect(failureOf(result)).toMatchObject({ command: "npm ci" });
+});

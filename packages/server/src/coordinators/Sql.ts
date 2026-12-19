@@ -1,0 +1,993 @@
+/**
+ * The Coordinators service over SQL: the seven records, routing, the messages
+ * between coordinators, briefs and fresh sessions. It owns `coordinators` and
+ * `coordinator_messages` and nothing else reads them.
+ *
+ * Each write that must not interleave (a decline, an accept, a send's chain)
+ * runs in one transaction that only touches these tables. What other
+ * services do (Work moves, Held, wakes, log rows, change events) happens
+ * after the transaction commits, so a slow neighbour never holds the store
+ * and `changes` only ever shows committed rows.
+ */
+import {
+  AlreadyDeclined,
+  type AttachSession,
+  CannotRetire,
+  Coordinator,
+  CoordinatorChange,
+  CoordinatorExists,
+  CoordinatorNotFound,
+  type CoordinatorRef,
+  CoordinatorRetired,
+  type Decline,
+  type FreshSession,
+  Message,
+  MessageClosed,
+  MessageNotFound,
+  type MessageRef,
+  type MessagesOf,
+  type NewCoordinator,
+  Remit,
+  RemitClash,
+  type Reply,
+  type Retire,
+  type RouteSubject,
+  type Send,
+  type UpdateCoordinator,
+} from "@upkeep/api/coordinators/Schema";
+import { Service } from "@upkeep/api/coordinators/Service";
+import { route } from "@upkeep/api/coordinators/route";
+import * as Held from "@upkeep/api/held/Service";
+import {
+  CoordinatorId,
+  MessageId,
+  SessionId,
+  type WikiPath,
+  type WorkId,
+} from "@upkeep/api/ids";
+import * as Log from "@upkeep/api/log/Service";
+import * as Work from "@upkeep/api/work/Service";
+import { DateTime, Effect, Layer, PubSub, Schema, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import { newId } from "../store/ids.ts";
+import { firstClash } from "./clash.ts";
+import { CoordinatorHooks } from "./Hooks.ts";
+import { promptFor } from "./prompt.ts";
+import { seeds } from "./seed.ts";
+
+interface CoordinatorRow {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly remit: string;
+  readonly session: string | null;
+  readonly state: string;
+  readonly successor: string | null;
+  readonly position: number;
+}
+
+interface MessageRow {
+  readonly id: string;
+  readonly kind: string;
+  readonly from_id: string;
+  readonly to_id: string;
+  readonly work: string | null;
+  readonly body: string;
+  readonly wiki: string;
+  readonly reply_to: string | null;
+  readonly state: string;
+  readonly declined: string | null;
+  readonly read: number;
+  readonly at: string;
+  readonly chain: string;
+}
+
+interface NewMessage {
+  readonly id: MessageId;
+  readonly kind: "handover" | "fyi" | "ask" | "reply";
+  readonly from: CoordinatorId;
+  readonly to: CoordinatorId;
+  readonly work: WorkId | undefined;
+  readonly body: string;
+  readonly wiki: ReadonlyArray<WikiPath>;
+  readonly replyTo: MessageId | undefined;
+  readonly state: "open" | "answered";
+  readonly at: string;
+  readonly chain: string;
+}
+
+const openStates = ["backlog", "todo", "in-progress", "review"] as const;
+
+const general = CoordinatorId.make("general");
+
+const decodeCoordinator = Schema.decodeUnknownSync(Coordinator);
+const decodeMessage = Schema.decodeUnknownSync(Message);
+
+const decodeJson = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Unknown),
+);
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const encodeRemit = Schema.encodeSync(Schema.fromJsonString(Remit));
+
+const decodeDeclined = Schema.decodeUnknownSync(
+  Schema.Struct({ by: CoordinatorId, reason: Schema.NonEmptyString }),
+);
+
+const present = (entries: ReadonlyArray<readonly [string, unknown]>) =>
+  Object.fromEntries(entries.filter(([, value]) => value !== null));
+
+const coordinatorOf = (row: CoordinatorRow): Coordinator =>
+  decodeCoordinator(
+    present([
+      ["id", row.id],
+      ["name", row.name],
+      ["description", row.description],
+      ["remit", decodeJson(row.remit)],
+      ["session", row.session],
+      ["state", row.state],
+      ["successor", row.successor],
+    ]),
+  );
+
+const messageOf = (row: MessageRow): Message =>
+  decodeMessage(
+    present([
+      ["id", row.id],
+      ["kind", row.kind],
+      ["from", row.from_id],
+      ["to", row.to_id],
+      ["work", row.work],
+      ["body", row.body],
+      ["wiki", decodeJson(row.wiki)],
+      ["replyTo", row.reply_to],
+      ["state", row.state],
+      ["declined", row.declined === null ? null : decodeJson(row.declined)],
+      ["read", row.read !== 0],
+      ["at", row.at],
+    ]),
+  );
+
+const excerpt = (text: string) => text.replaceAll(/\s+/g, " ").slice(0, 120);
+
+/** "Declined by X: why", for a row that was declined. */
+const reasonLine = (row: { readonly declined: string | null }) => {
+  const declined = decodeDeclined(decodeJson(row.declined));
+
+  return `Declined by ${declined.by}: ${declined.reason}`;
+};
+
+const retiredError = (id: CoordinatorId, successor: string | null) =>
+  new CoordinatorRetired(
+    successor === null
+      ? { coordinator: id }
+      : { coordinator: id, successor: CoordinatorId.make(successor) },
+  );
+
+export const layerSql = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const log = yield* Log.Service;
+    const works = yield* Work.Service;
+    const held = yield* Held.Service;
+    const hooks = yield* CoordinatorHooks;
+
+    const pubsub = yield* Effect.acquireRelease(
+      PubSub.unbounded<CoordinatorChange>(),
+      PubSub.shutdown,
+    );
+
+    const publishCoordinator = (coordinator: Coordinator) =>
+      PubSub.publish(
+        pubsub,
+        CoordinatorChange.cases.Coordinator.make({ coordinator }),
+      );
+
+    const publishMessage = (message: Message) =>
+      PubSub.publish(pubsub, CoordinatorChange.cases.Message.make({ message }));
+
+    const coordinatorRow = Effect.fnUntraced(function* (id: string) {
+      const rows =
+        yield* sql<CoordinatorRow>`SELECT * FROM coordinators WHERE id = ${id}`;
+
+      return rows[0];
+    });
+
+    const requireCoordinator = Effect.fnUntraced(function* (id: CoordinatorId) {
+      const row = yield* coordinatorRow(id);
+
+      if (row === undefined) {
+        return yield* new CoordinatorNotFound({ coordinator: id });
+      }
+
+      return row;
+    });
+
+    const allRows = sql<CoordinatorRow>`SELECT * FROM coordinators
+      ORDER BY CASE state WHEN 'active' THEN 0 ELSE 1 END, position, id`;
+
+    const activeCoordinators = allRows.pipe(
+      Effect.map((rows) =>
+        rows.map(coordinatorOf).filter((c) => c.state === "active"),
+      ),
+    );
+
+    const messageRow = Effect.fnUntraced(function* (id: MessageId) {
+      const rows =
+        yield* sql<MessageRow>`SELECT * FROM coordinator_messages WHERE id = ${id}`;
+
+      const row = rows[0];
+
+      if (row === undefined) return yield* new MessageNotFound({ message: id });
+
+      return row;
+    });
+
+    /** A row this call just wrote: it being gone is a defect, not a typed error. */
+    const storedMessage = (id: MessageId) =>
+      messageRow(id).pipe(Effect.catchTag("MessageNotFound", Effect.die));
+
+    const storedCoordinator = (id: CoordinatorId) =>
+      requireCoordinator(id).pipe(
+        Effect.catchTag("CoordinatorNotFound", Effect.die),
+      );
+
+    const nameOf = Effect.fnUntraced(function* (id: string) {
+      const row = yield* coordinatorRow(id);
+
+      return row?.name ?? id;
+    });
+
+    const talk = (
+      text: string,
+      coordinator: CoordinatorId,
+      extra: { readonly message?: MessageId; readonly work?: WorkId } = {},
+    ) =>
+      log.append(
+        Object.assign(
+          {
+            kind: "talk" as const,
+            text,
+            notable: true,
+            level: "info" as const,
+            coordinator,
+          },
+          extra,
+        ),
+      );
+
+    /** The notable talk row every message makes, from the sender. */
+    const announce = Effect.fnUntraced(function* (message: Message) {
+      const from = yield* nameOf(message.from);
+      const to = yield* nameOf(message.to);
+      const text = excerpt(message.body);
+
+      const line = {
+        handover: `${from} handed over ${message.work ?? "work"} to ${to}: ${text}`,
+        ask: `${from} asked ${to}: ${text}`,
+        reply: `${from} replied to ${to}: ${text}`,
+        fyi: `${from} sent ${to} an FYI: ${text}`,
+      }[message.kind];
+
+      yield* message.work === undefined
+        ? talk(line, message.from, { message: message.id })
+        : talk(line, message.from, {
+            message: message.id,
+            work: message.work,
+          });
+    });
+
+    const insertMessage = (message: NewMessage) =>
+      sql`INSERT INTO coordinator_messages
+        (id, kind, from_id, to_id, work, body, wiki, reply_to, state, declined, read, at, chain)
+        VALUES (${message.id}, ${message.kind}, ${message.from}, ${message.to}, ${message.work ?? null},
+          ${message.body}, ${encodeJson(message.wiki)}, ${message.replyTo ?? null}, ${message.state}, NULL, 0,
+          ${message.at}, ${message.chain})`;
+
+    const moveWork = Effect.fnUntraced(function* (
+      work: WorkId,
+      coordinator: CoordinatorId,
+    ) {
+      yield* works.update({ work, patch: { coordinator } }).pipe(
+        Effect.catchTag("WorkNotFound", () => Effect.void),
+        Effect.orDie,
+      );
+    });
+
+    yield* sql
+      .withTransaction(
+        Effect.forEach(
+          seeds,
+          (coordinator, index) =>
+            sql`INSERT INTO coordinators (id, name, description, remit, session, state, successor, position)
+              VALUES (${coordinator.id}, ${coordinator.name}, ${coordinator.description},
+                ${encodeRemit(coordinator.remit)}, NULL, 'active', NULL, ${index})
+              ON CONFLICT (id) DO NOTHING`,
+          { discard: true },
+        ),
+      )
+      .pipe(Effect.catchTag("SqlError", Effect.die));
+
+    const list = Effect.fn("Coordinators.list")(function* () {
+      return (yield* allRows).map(coordinatorOf);
+    });
+
+    const get = Effect.fn("Coordinators.get")(function* (
+      input: CoordinatorRef,
+    ) {
+      return coordinatorOf(yield* requireCoordinator(input.coordinator));
+    });
+
+    const create = Effect.fn("Coordinators.create")(function* (
+      input: NewCoordinator,
+    ) {
+      const created = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          if ((yield* coordinatorRow(input.id)) !== undefined) {
+            return yield* new CoordinatorExists({ coordinator: input.id });
+          }
+
+          const clash = firstClash(
+            input.id,
+            input.remit,
+            (yield* allRows).map(coordinatorOf),
+          );
+
+          if (clash) {
+            return yield* new RemitClash({ coordinator: input.id, ...clash });
+          }
+
+          const positions = yield* sql<{
+            readonly next: number;
+          }>`SELECT COALESCE(MAX(position), -1) + 1 AS next FROM coordinators`;
+
+          yield* sql`INSERT INTO coordinators (id, name, description, remit, session, state, successor, position)
+            VALUES (${input.id}, ${input.name}, ${input.description}, ${encodeRemit(input.remit)},
+              NULL, 'active', NULL, ${positions[0]?.next ?? 0})`;
+
+          return coordinatorOf(yield* storedCoordinator(input.id));
+        }),
+      );
+
+      yield* publishCoordinator(created);
+      yield* talk(`Added coordinator ${created.name}`, created.id);
+
+      return created;
+    });
+
+    const update = Effect.fn("Coordinators.update")(function* (
+      input: UpdateCoordinator,
+    ) {
+      const result = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const before = coordinatorOf(
+            yield* requireCoordinator(input.coordinator),
+          );
+
+          if (input.remit !== undefined && before.state === "active") {
+            const clash = firstClash(
+              before.id,
+              input.remit,
+              (yield* allRows).map(coordinatorOf),
+            );
+
+            if (clash) {
+              return yield* new RemitClash({
+                coordinator: before.id,
+                ...clash,
+              });
+            }
+          }
+
+          const name = input.name ?? before.name;
+          const description = input.description ?? before.description;
+          const remit = input.remit ?? before.remit;
+
+          const changed = [
+            name === before.name ? undefined : "name",
+            description === before.description ? undefined : "description",
+            encodeRemit(remit) === encodeRemit(before.remit)
+              ? undefined
+              : "remit",
+          ].filter((key) => key !== undefined);
+
+          yield* sql`UPDATE coordinators
+            SET name = ${name}, description = ${description}, remit = ${encodeRemit(remit)}
+            WHERE id = ${before.id}`;
+
+          return {
+            coordinator: coordinatorOf(yield* requireCoordinator(before.id)),
+            changed,
+          };
+        }),
+      );
+
+      if (result.changed.length > 0) {
+        yield* publishCoordinator(result.coordinator);
+        yield* talk(
+          `Updated ${result.coordinator.name}: ${result.changed.join(", ")}`,
+          result.coordinator.id,
+        );
+      }
+
+      return result.coordinator;
+    });
+
+    const routeSubject = Effect.fn("Coordinators.route")(function* (
+      subject: RouteSubject,
+    ) {
+      const coordinators = yield* activeCoordinators;
+
+      const found =
+        subject.work === undefined
+          ? undefined
+          : yield* works
+              .get({ work: subject.work })
+              .pipe(
+                Effect.catchTag("WorkNotFound", () =>
+                  Effect.succeed(undefined),
+                ),
+              );
+
+      const openWork =
+        found === undefined || found.state === "done"
+          ? []
+          : [
+              {
+                work: found.id,
+                coordinator: found.coordinator,
+                repos: found.repos,
+              },
+            ];
+
+      return route({ subject, coordinators, openWork });
+    });
+
+    const send = Effect.fn("Coordinators.send")(function* (input: Send) {
+      const id = MessageId.make(yield* newId("msg"));
+      const at = DateTime.formatIso(input.at ?? (yield* DateTime.now));
+
+      const message = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* requireCoordinator(input.from);
+
+          const to = yield* requireCoordinator(input.to);
+
+          if (to.state === "retired") {
+            return yield* retiredError(input.to, to.successor);
+          }
+
+          let chain: string = id;
+
+          if (input.kind === "handover" && input.work !== undefined) {
+            const prior = yield* sql<{
+              readonly chain: string;
+              readonly state: string;
+            }>`SELECT chain, state FROM coordinator_messages
+              WHERE kind = 'handover' AND from_id = ${input.from} AND work = ${input.work}
+              ORDER BY at DESC, rowid DESC LIMIT 1`;
+
+            const latest = prior[0];
+
+            if (latest !== undefined && latest.state !== "accepted") {
+              chain = latest.chain;
+            }
+          }
+
+          yield* insertMessage({
+            id,
+            kind: input.kind,
+            from: input.from,
+            to: input.to,
+            work: input.work,
+            body: input.body,
+            wiki: input.wiki ?? [],
+            replyTo: undefined,
+            state: "open",
+            at,
+            chain,
+          });
+
+          return messageOf(yield* storedMessage(id));
+        }),
+      );
+
+      yield* publishMessage(message);
+      yield* announce(message);
+
+      if (message.kind !== "fyi") {
+        yield* hooks.wake({
+          coordinator: message.to,
+          reason: message.kind === "ask" ? "ask" : "handover",
+          message: message.body,
+        });
+      }
+
+      return message;
+    });
+
+    const reply = Effect.fn("Coordinators.reply")(function* (input: Reply) {
+      const id = MessageId.make(yield* newId("msg"));
+      const at = DateTime.formatIso(yield* DateTime.now);
+
+      const result = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const original = messageOf(yield* messageRow(input.message));
+
+          if (original.state !== "open" || original.kind === "reply") {
+            return yield* new MessageClosed({
+              message: original.id,
+              state: original.state,
+            });
+          }
+
+          if (original.kind === "ask") {
+            yield* sql`UPDATE coordinator_messages SET state = 'answered' WHERE id = ${original.id}`;
+          }
+
+          yield* insertMessage({
+            id,
+            kind: "reply",
+            from: input.from,
+            to: original.from,
+            work: original.work,
+            body: input.body,
+            wiki: [],
+            replyTo: original.id,
+            state: "answered",
+            at,
+            chain: id,
+          });
+
+          return {
+            original: messageOf(yield* messageRow(original.id)),
+            reply: messageOf(yield* messageRow(id)),
+          };
+        }),
+      );
+
+      if (result.original.state !== "open") {
+        yield* publishMessage(result.original);
+      }
+
+      yield* publishMessage(result.reply);
+      yield* announce(result.reply);
+      yield* hooks.wake({
+        coordinator: result.reply.to,
+        reason: "reply",
+        message: result.reply.body,
+      });
+
+      return result.reply;
+    });
+
+    const accept = Effect.fn("Coordinators.accept")(function* (
+      input: MessageRef,
+    ) {
+      const accepted = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const message = messageOf(yield* messageRow(input.message));
+
+          if (message.state !== "open") {
+            return yield* new MessageClosed({
+              message: message.id,
+              state: message.state,
+            });
+          }
+
+          yield* sql`UPDATE coordinator_messages SET state = 'accepted' WHERE id = ${message.id}`;
+
+          return messageOf(yield* messageRow(message.id));
+        }),
+      );
+
+      if (accepted.kind === "handover" && accepted.work !== undefined) {
+        yield* moveWork(accepted.work, accepted.to);
+      }
+
+      yield* publishMessage(accepted);
+
+      return accepted;
+    });
+
+    /** The decision for him when General declines a handover. */
+    const holdDecision = Effect.fnUntraced(function* (
+      message: Message,
+      reason: string,
+    ) {
+      const active = yield* activeCoordinators;
+
+      yield* held.hold({
+        key: `decline:${message.id}`,
+        kind: "decision",
+        coordinator: general,
+        title: `Who takes ${message.work ?? "this handover"} from ${yield* nameOf(message.from)}?`,
+        summary: [message.body, `Declined by ${general}: ${reason}`].join(
+          "\n\n",
+        ),
+        recommendation: active.some((c) => c.id === message.from)
+          ? message.from
+          : "keep",
+        choices: [
+          ...active.map((c) => ({ id: c.id, label: c.name })),
+          { id: "keep", label: "Keep it where it is" },
+        ],
+        about: message.work === undefined ? {} : { work: message.work },
+      });
+    });
+
+    const decline = Effect.fn("Coordinators.decline")(function* (
+      input: Decline,
+    ) {
+      const forwardedId = MessageId.make(yield* newId("msg"));
+      const at = DateTime.formatIso(yield* DateTime.now);
+
+      const outcome = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const row = yield* messageRow(input.message);
+          const message = messageOf(row);
+
+          if (message.kind !== "handover") {
+            return yield* new MessageClosed({
+              message: message.id,
+              state: message.state,
+            });
+          }
+
+          if (message.state === "declined") {
+            return yield* new AlreadyDeclined({ message: message.id });
+          }
+
+          if (message.state !== "open") {
+            return yield* new MessageClosed({
+              message: message.id,
+              state: message.state,
+            });
+          }
+
+          const declined = encodeJson({ by: input.by, reason: input.reason });
+
+          const earlier = yield* sql<{
+            readonly declined: string | null;
+          }>`SELECT declined FROM coordinator_messages
+            WHERE chain = ${row.chain} AND kind = 'handover' AND id != ${message.id}
+              AND state IN ('declined', 'bounced')
+            ORDER BY at, rowid`;
+
+          if (input.by === general) {
+            yield* sql`UPDATE coordinator_messages SET state = 'declined', declined = ${declined} WHERE id = ${message.id}`;
+
+            return {
+              kind: "held" as const,
+              message: messageOf(yield* messageRow(message.id)),
+            };
+          }
+
+          if (message.work !== undefined && earlier.length === 0) {
+            yield* sql`UPDATE coordinator_messages SET state = 'declined', declined = ${declined} WHERE id = ${message.id}`;
+
+            return {
+              kind: "declined" as const,
+              message: messageOf(yield* messageRow(message.id)),
+            };
+          }
+
+          yield* sql`UPDATE coordinator_messages SET state = 'bounced', declined = ${declined} WHERE id = ${message.id}`;
+
+          yield* insertMessage({
+            id: forwardedId,
+            kind: "handover",
+            from: message.from,
+            to: general,
+            work: message.work,
+            body: [
+              ...earlier.map(reasonLine),
+              `Declined by ${input.by}: ${input.reason}`,
+            ]
+              .concat(["", message.body])
+              .join("\n"),
+            wiki: message.wiki,
+            replyTo: undefined,
+            state: "open",
+            at,
+            chain: row.chain,
+          });
+
+          return {
+            kind: "bounced" as const,
+            message: messageOf(yield* messageRow(message.id)),
+            forwarded: messageOf(yield* messageRow(forwardedId)),
+          };
+        }),
+      );
+
+      const { message } = outcome;
+
+      yield* publishMessage(message);
+      yield* talk(
+        `${yield* nameOf(input.by)} declined a handover from ${yield* nameOf(message.from)}: ${excerpt(input.reason)}`,
+        input.by,
+        { message: message.id },
+      );
+
+      if (outcome.kind === "held") {
+        yield* holdDecision(message, input.reason);
+      } else if (outcome.kind === "bounced") {
+        yield* publishMessage(outcome.forwarded);
+        yield* announce(outcome.forwarded);
+        yield* hooks.wake({
+          coordinator: general,
+          reason: "handover",
+          message: outcome.forwarded.body,
+        });
+      } else {
+        if (message.work !== undefined) {
+          const current = yield* works
+            .get({ work: message.work })
+            .pipe(
+              Effect.catchTag("WorkNotFound", () => Effect.succeed(undefined)),
+            );
+
+          if (current !== undefined && current.coordinator !== message.from) {
+            yield* moveWork(message.work, message.from);
+          }
+        }
+
+        yield* hooks.wake({
+          coordinator: message.from,
+          reason: "reply",
+          message: `${input.by} declined your handover: ${input.reason}`,
+        });
+      }
+
+      return message;
+    });
+
+    const markRead = Effect.fn("Coordinators.markRead")(function* (
+      input: MessageRef,
+    ) {
+      const flipped = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const row = yield* messageRow(input.message);
+
+          if (row.read !== 0) return undefined;
+
+          yield* sql`UPDATE coordinator_messages SET read = 1 WHERE id = ${row.id}`;
+
+          return messageOf(yield* messageRow(input.message));
+        }),
+      );
+
+      if (flipped !== undefined) yield* publishMessage(flipped);
+    });
+
+    const messages = Effect.fn("Coordinators.messages")(function* (
+      input: MessagesOf,
+    ) {
+      yield* requireCoordinator(input.coordinator);
+
+      const rows =
+        input.unreadOnly === true
+          ? yield* sql<MessageRow>`SELECT * FROM coordinator_messages
+              WHERE to_id = ${input.coordinator} AND read = 0
+              ORDER BY at DESC, rowid DESC`
+          : yield* sql<MessageRow>`SELECT * FROM coordinator_messages
+              WHERE to_id = ${input.coordinator} OR from_id = ${input.coordinator}
+              ORDER BY at DESC, rowid DESC`;
+
+      return rows.map(messageOf);
+    });
+
+    const brief = Effect.fn("Coordinators.brief")(function* (
+      input: CoordinatorRef,
+    ) {
+      const self = coordinatorOf(yield* requireCoordinator(input.coordinator));
+      const active = yield* activeCoordinators;
+
+      const own = yield* works.list({
+        coordinator: self.id,
+        states: openStates,
+      });
+
+      const repos = [
+        ...new Set([
+          ...self.remit.repos,
+          ...self.remit.paths.map((entry) => entry.repo),
+        ]),
+      ];
+
+      const others = yield* Effect.forEach(repos, (repo) =>
+        works.list({ repo, states: openStates }).pipe(
+          Effect.map((found) =>
+            found
+              .filter((item) => item.coordinator !== self.id)
+              .map((item) => ({
+                work: item.id,
+                coordinator: item.coordinator,
+                repo,
+              })),
+          ),
+        ),
+      );
+
+      const unread = yield* sql<MessageRow>`SELECT * FROM coordinator_messages
+        WHERE to_id = ${self.id} AND read = 0 ORDER BY at, rowid`;
+
+      return {
+        coordinator: self,
+        others: active
+          .filter((c) => c.id !== self.id)
+          .map((c) => ({ id: c.id, name: c.name, description: c.description })),
+        openWork: own.map((item) => item.id),
+        othersOnRepos: others.flat(),
+        unreadMessages: unread.map(messageOf),
+        wiki: yield* hooks.wikiPages(self.id),
+        prompt: promptFor(self.id),
+      };
+    });
+
+    const attachSession = Effect.fn("Coordinators.attachSession")(function* (
+      input: AttachSession,
+    ) {
+      const attached = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const row = yield* requireCoordinator(input.coordinator);
+
+          yield* sql`UPDATE coordinators SET session = ${input.session} WHERE id = ${row.id}`;
+
+          return coordinatorOf(yield* requireCoordinator(input.coordinator));
+        }),
+      );
+
+      yield* publishCoordinator(attached);
+      yield* log.append({
+        kind: "session",
+        text: `${attached.name} now runs in session ${input.session}`,
+        notable: true,
+        level: "info",
+        coordinator: attached.id,
+        session: input.session,
+      });
+
+      return attached;
+    });
+
+    const freshSession = Effect.fn("Coordinators.freshSession")(function* (
+      input: FreshSession,
+    ) {
+      const row = yield* requireCoordinator(input.coordinator);
+
+      if (row.state === "retired") {
+        return yield* retiredError(input.coordinator, row.successor);
+      }
+
+      yield* send({
+        kind: "fyi",
+        from: input.coordinator,
+        to: input.coordinator,
+        body: input.handover,
+      }).pipe(Effect.orDie);
+
+      const start = {
+        coordinator: input.coordinator,
+        handover: input.handover,
+        reason: input.reason,
+      };
+
+      const started = yield* hooks.startFresh(
+        row.session === null
+          ? start
+          : { ...start, replaces: SessionId.make(row.session) },
+      );
+
+      yield* attachSession({
+        coordinator: input.coordinator,
+        session: started.id,
+      }).pipe(Effect.orDie);
+
+      return started;
+    });
+
+    const retire = Effect.fn("Coordinators.retire")(function* (input: Retire) {
+      const result = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const row = yield* requireCoordinator(input.coordinator);
+          const successor = yield* requireCoordinator(input.successor);
+
+          const refusal =
+            row.id === general
+              ? "general"
+              : input.successor === input.coordinator
+                ? "own-successor"
+                : row.state === "retired"
+                  ? "already-retired"
+                  : successor.state === "retired"
+                    ? "successor-retired"
+                    : undefined;
+
+          if (refusal !== undefined) {
+            return yield* new CannotRetire({
+              coordinator: input.coordinator,
+              reason: refusal,
+            });
+          }
+
+          yield* sql`UPDATE coordinators SET state = 'retired', successor = ${input.successor} WHERE id = ${input.coordinator}`;
+
+          const open = yield* sql<{
+            readonly id: string;
+          }>`SELECT id FROM coordinator_messages WHERE to_id = ${input.coordinator} AND state = 'open'`;
+
+          yield* sql`UPDATE coordinator_messages SET to_id = ${input.successor}
+            WHERE to_id = ${input.coordinator} AND state = 'open'`;
+
+          return {
+            coordinator: coordinatorOf(
+              yield* requireCoordinator(input.coordinator),
+            ),
+            successorName: successor.name,
+            moved: yield* Effect.forEach(open, (message) =>
+              storedMessage(MessageId.make(message.id)).pipe(
+                Effect.map(messageOf),
+              ),
+            ),
+          };
+        }),
+      );
+
+      const owned = yield* works.list({
+        coordinator: input.coordinator,
+        states: openStates,
+      });
+
+      yield* Effect.forEach(
+        owned,
+        (item) => moveWork(item.id, input.successor),
+        { discard: true },
+      );
+
+      yield* publishCoordinator(result.coordinator);
+      yield* Effect.forEach(result.moved, publishMessage, { discard: true });
+      yield* talk(
+        `Retired ${result.coordinator.name} into ${result.successorName}`,
+        input.coordinator,
+      );
+
+      return result.coordinator;
+    });
+
+    return Service.of({
+      list: () => list().pipe(Effect.catchTag("SqlError", Effect.die)),
+      get: (input) => get(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      create: (input) =>
+        create(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      update: (input) =>
+        update(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      route: (input) =>
+        routeSubject(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      send: (input) =>
+        send(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      reply: (input) =>
+        reply(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      accept: (input) =>
+        accept(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      decline: (input) =>
+        decline(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      markRead: (input) =>
+        markRead(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      messages: (input) =>
+        messages(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      brief: (input) =>
+        brief(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      attachSession: (input) =>
+        attachSession(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      freshSession: (input) =>
+        freshSession(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      retire: (input) =>
+        retire(input).pipe(Effect.catchTag("SqlError", Effect.die)),
+      changes: () => Stream.fromPubSub(pubsub),
+    });
+  }),
+);

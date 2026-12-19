@@ -1,0 +1,73 @@
+/**
+ * The server's front door: HTTP for the dashboard, health, backup download
+ * and pairing, and RPC for everything else: `ServerRpcs` at `rpcPath`, the
+ * dashboard's one socket at `rpcSocketPath` (`socket.ts`) and each worker's
+ * channel at `channelPath`. Every route but health, the
+ * pairing completion and the dashboard's files needs the bearer token in
+ * `authHeader`. The RPC routes answer all of `ServerRpcs` with the handlers
+ * in `rpc.ts`; a worker's channel answers the same group over its
+ * WebSocket. The services and handlers the
+ * routes call come from the caller, through `services.ts`.
+ *
+ * The dashboard is one page at `/`. Its panels and sheets open from the
+ * page, never from paths, so any other path that isn't a built file is a
+ * 404, old routes included.
+ */
+import { protocol, rpcPath } from "@upkeep/api/protocol";
+import { ServerRpcs } from "@upkeep/api/server";
+import { fileResponse } from "@timmo001/groundwork-pwa/server";
+import { Effect, Layer } from "effect";
+import { HttpRouter, HttpServerResponse } from "effect/http";
+import { RpcSerialization, RpcServer } from "effect/rpc";
+import * as BackupsHttp from "../backups/Http.ts";
+import * as ChannelHttp from "../machines/Http.ts";
+import * as PairingHttp from "../pairing/Http.ts";
+import { version } from "../version.ts";
+import { DashboardFiles } from "./DashboardFiles.ts";
+import * as RpcSocket from "./socket.ts";
+
+const health = HttpRouter.add(
+  "GET",
+  "/api/health",
+  HttpServerResponse.jsonUnsafe({ version, protocol }),
+);
+
+const rpc = RpcServer.layerHttp({
+  group: ServerRpcs,
+  path: rpcPath,
+  protocol: "http",
+}).pipe(Layer.provide(RpcSerialization.layerNdjson));
+
+const notFound = HttpServerResponse.empty({ status: 404 });
+
+const dashboard = Layer.unwrap(
+  Effect.gen(function* () {
+    const files = yield* DashboardFiles;
+
+    const responses = new Map(
+      [...files].map(([name, body]) => [name, fileResponse(name, body)]),
+    );
+
+    return HttpRouter.add("GET", "/*", (request) => {
+      const name = new URL(request.url, "http://upkeep").pathname.slice(1);
+
+      return Effect.succeed(
+        responses.get(name === "" ? "index.html" : name) ?? notFound,
+      );
+    });
+  }),
+);
+
+/** The routes, served on whichever `HttpServer` the caller provides. */
+export const layer = HttpRouter.serve(
+  Layer.mergeAll(
+    health,
+    rpc,
+    RpcSocket.route,
+    PairingHttp.routes,
+    BackupsHttp.route,
+    ChannelHttp.route(ServerRpcs),
+    dashboard,
+  ),
+  { disableListenLog: true },
+);

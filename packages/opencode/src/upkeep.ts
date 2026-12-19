@@ -1,122 +1,141 @@
 /**
- * Runs the `upkeep` binary for the plugin and reads its Code Mode manifest.
- * Effect is pinned to the version `@opencode/plugin` uses, so the plugin's
- * effects run on OpenCode's own runtime.
+ * Running the `upkeep` binary: the plugin's only way to Upkeep. It reads the
+ * tools manifest from `upkeep ops --json` and calls `upkeep <service> <op>
+ * --json <input>` for each tool call, so the binary does the typed decoding
+ * and the plugin imports nothing of Upkeep's. A call made with a plugin
+ * token (`UPKEEP_PLUGIN_TOKEN`) sends it as the binary's `UPKEEP_TOKEN`;
+ * without one the binary uses the machine's own pairing.
  */
+/* oxlint-disable timmo-effect/prefer-platform-services, anti-slop/no-conditional-empty-object-spread, anti-slop/no-object-parameters -- the plugin imports nothing from Upkeep, so it spawns the binary with plain Bun and hands tool input over as JSON */
 import { Tool } from "@opencode/schema/tool";
-import { Duration, Effect, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
+import { failureMessage } from "./link";
+import { protocol } from "./protocol";
 
-/** One operation as a Code Mode tool, as `upkeep agent tools --json` prints it. */
-export const ManifestTool = Schema.Struct({
-  name: Schema.String,
-  argv: Schema.Array(Schema.String),
-  description: Schema.String,
-  access: Schema.Literals(["read", "write"]),
-  alwaysAsk: Schema.Boolean,
-  pinned: Schema.Boolean,
-  timeoutMillis: Schema.Int,
-  json: Schema.Boolean,
-  stdin: Schema.Boolean,
-  input: Schema.Record(Schema.String, Schema.Unknown),
+const Manifest = Schema.Struct({
+  version: Schema.String,
+  protocol: Schema.Int,
+  tools: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      tag: Schema.String,
+      service: Schema.String,
+      op: Schema.String,
+      description: Schema.String,
+      keyed: Schema.Boolean,
+      empty: Schema.Boolean,
+      fixed: Schema.Record(Schema.String, Schema.Unknown),
+      input: Schema.Record(Schema.String, Schema.Unknown),
+    }),
+  ),
 });
 
-export type ManifestTool = typeof ManifestTool.Type;
+export type Manifest = typeof Manifest.Type;
 
-const Manifest = Schema.fromJsonString(
-  Schema.Struct({ tools: Schema.Array(ManifestTool) }),
-);
+export type ManifestTool = Manifest["tools"][number];
 
-/** The last lines of a command's output, for error messages. */
-const tail = (text: string) => text.trim().split("\n").slice(-20).join("\n");
-
-interface RunOptions {
-  readonly cwd?: string | undefined;
-  readonly stdin?: string | undefined;
-  readonly timeout: Duration.Input;
-  readonly env?: Readonly<Record<string, string>>;
+export interface Run {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number;
 }
 
-interface Spawn {
-  cwd?: string;
-  env: Record<string, string | undefined>;
-  stdin: "ignore" | Response;
-}
+const binary = () => process.env.UPKEEP_BIN ?? "upkeep";
 
-const spawnOptions = (options: RunOptions) => {
-  const spawn: Spawn = {
-    env: { ...process.env, ...options.env, NO_COLOR: "1" },
-    stdin: "ignore",
-  };
-
-  if (options.cwd !== undefined) spawn.cwd = options.cwd;
-
-  if (options.stdin !== undefined) spawn.stdin = new Response(options.stdin);
-
-  return spawn;
-};
-
-/** Run a command to completion, failing on a non-zero exit, and return stdout. */
-export const runCommand = (
-  command: string,
-  args: readonly string[],
-  options: RunOptions,
-) =>
+/** Runs the binary to completion with `args`, as the plugin token's holder when one is set. */
+export const execute = (args: ReadonlyArray<string>) =>
   Effect.tryPromise({
-    try: async (signal) => {
-      // The platform packages for OpenCode's Effect pull in a newer
-      // platform-node-shared that needs a newer Effect, so this spawns through
-      // Bun, which OpenCode's server runs on.
-      // oxlint-disable-next-line timmo-effect/prefer-platform-services
-      const proc = Bun.spawn([command, ...args], {
-        ...spawnOptions(options),
+    try: async (): Promise<Run> => {
+      const token = process.env.UPKEEP_PLUGIN_TOKEN;
+
+      const child = Bun.spawn([binary(), ...args], {
         stdout: "pipe",
         stderr: "pipe",
-        signal,
+        stdin: "ignore",
+        env: {
+          ...process.env,
+          ...(token === undefined ? {} : { UPKEEP_TOKEN: token }),
+        },
       });
 
       const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
       ]);
 
       return { stdout, stderr, exitCode };
     },
     catch: (error) =>
-      new Tool.Error({
-        message: `Could not run ${command}: ${String(error)}`,
-        error,
-      }),
-  }).pipe(
-    Effect.timeoutOrElse({
-      duration: options.timeout,
-      orElse: () =>
-        Effect.fail(
-          new Tool.Error({
-            message: `${command} ${args.join(" ")} timed out after ${Duration.format(Duration.fromInputUnsafe(options.timeout))}`,
-          }),
-        ),
-    }),
-    Effect.flatMap((run) =>
+      new Tool.Error({ message: `Couldn't run ${binary()}: ${String(error)}` }),
+  });
+
+const decodeJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Unknown),
+);
+
+/** `<service> <op>` with a JSON input: the call's output, or a failed tool call carrying the reason. */
+export const call = (service: string, op: string, input: object | null) =>
+  Effect.flatMap(
+    execute([
+      service,
+      op,
+      ...(input === null ? [] : ["--json", JSON.stringify(input)]),
+    ]),
+    (run) =>
       run.exitCode === 0
-        ? Effect.succeed(run.stdout)
-        : Effect.fail(
-            new Tool.Error({
-              message: `${command} ${args.join(" ")} exited ${run.exitCode}\n${tail(run.stderr || run.stdout)}`,
-              metadata: { exitCode: run.exitCode },
-            }),
-          ),
-    ),
+        ? Effect.succeed(
+            Option.getOrElse(decodeJson(run.stdout.trim()), () => run.stdout),
+          )
+        : Effect.fail(new Tool.Error({ message: failureMessage(run.stderr) })),
   );
 
-/** Run `upkeep` to completion, failing on a non-zero exit, and return stdout. */
-export const runUpkeep = (args: readonly string[], options: RunOptions) =>
-  runCommand("upkeep", args, options);
+const decodeManifest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Manifest),
+);
 
-/** Read the tools from the installed binary, so they always match it. */
-export const loadManifest = runUpkeep(["agent", "tools", "--json"], {
-  timeout: "30 seconds",
-}).pipe(
-  Effect.flatMap(Schema.decodeUnknownEffect(Manifest)),
-  Effect.map(({ tools }) => tools),
+/** What's wrong with the binary's manifest for this plugin, if anything. */
+export const mismatch = (manifest: Manifest) =>
+  manifest.protocol === protocol
+    ? Option.none<string>()
+    : Option.some(
+        `The upkeep binary (${manifest.version}) speaks protocol ${manifest.protocol} and this plugin was built for ${protocol}: update the binary and the plugin together`,
+      );
+
+/**
+ * The manifest when this plugin can use it, else the notice every session
+ * gets: no binary, or one on another protocol. Both leave the plugin with no
+ * tools and no session calls.
+ */
+export const usable = (
+  loaded: Result.Result<Manifest, { readonly message: string }>,
+): Result.Result<Manifest, string> => {
+  if (Result.isFailure(loaded))
+    return Result.fail(
+      `Upkeep's tools aren't available in this session: ${loaded.failure.message}`,
+    );
+
+  const wrong = mismatch(loaded.success);
+
+  return Option.isSome(wrong)
+    ? Result.fail(`Upkeep's tools are off: ${wrong.value}`)
+    : Result.succeed(loaded.success);
+};
+
+/** The tools manifest from `upkeep ops --json`. */
+export const loadManifest = Effect.flatMap(execute(["ops", "--json"]), (run) =>
+  run.exitCode === 0
+    ? decodeManifest(run.stdout).pipe(
+        Effect.mapError(
+          (error) =>
+            new Tool.Error({
+              message: `upkeep ops --json didn't print a manifest: ${error.message}`,
+            }),
+        ),
+      )
+    : Effect.fail(
+        new Tool.Error({
+          message: `upkeep ops --json exited ${run.exitCode}: ${failureMessage(run.stderr)}`,
+        }),
+      ),
 );

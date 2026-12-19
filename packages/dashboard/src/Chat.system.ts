@@ -1,336 +1,576 @@
 /**
- * The dashboard's chat transcript under Tear in headless Chromium, on the
- * shared harness in `system-harness.ts`:
- * - Streaming chat deltas and local part promotion without triggering full
- *   `GET /api/chat` reloads or dropping earlier turns.
- * - A running tool opening its group and row by default with a square
- *   spinner, staying open through its post-finish hold (default 30s) before
- *   easing closed, and manual toggles winning at any point.
- * - Autoscroll staying pinned to the bottom across streaming text, tool
- *   expand/collapse, resizes and session switches, detaching only on genuine
- *   upward user scroll, and never showing "Jump to latest" when at the bottom
- *   or when the transcript fits in the viewport.
- * - An open thought growing to its full height with no scroll of its own,
- *   and the working line keeping a gap above the message box.
- * - Send while working: a click steers at once, a right-click opens the
- *   Steer and Queue menu and the pick sets the delivery, with no Steer,
- *   Queue or Compact button in the composer and its controls never
- *   overlapping. Hold opens the same menu through Groundwork's context menu,
- *   which the clock standing still here can't time.
- * - Enter pressed twice before the first send is answered sending both
- *   messages, in order, each exactly as typed: never dropped, never joined.
+ * The chat's browser suite, on the real server with a stand-in worker
+ * serving the transcripts (`chat/standin.ts`). It seeds a coordinator with a
+ * long transcript and a fresh session that continues an ended one, others
+ * with short or empty ones, one whose session no worker runs, one with no
+ * session, a worker with a message that asked him something, and two unread
+ * messages for Kestrel, then selects each coordinator and the worker, opens
+ * and closes every sheet, resizes, types, sends, scrolls, and has the runner
+ * write and rewrite messages while the page follows. It holds the chat to
+ * what the server has: what it draws is the transcript's newest messages,
+ * with a rewrite changing that message's DOM and no other, new output
+ * followed at the bottom, the scroll position back where he left it,
+ * unsent text kept through everything but a send, the composer always the
+ * selected coordinator's, a session that has ended or can't be reached
+ * shown as such, and one `coordinators.markRead` per unread message when a
+ * coordinator is opened. The runner writes and the page sends only before
+ * the page's first press, as the harness explains.
  */
-import { assert, choice, expect, type Choice } from "@anomaly/tear/mbt";
+import { choice, expect } from "@anomaly/tear/mbt";
 import {
-  coordTurnChoices,
-  dashboardTest,
-  pathOf,
-  quickPrefix,
-  streamChoices,
-  tool2RunningStep,
-  toolInputGrownStep,
-  toolRunningStep,
-  type Action,
-} from "./system-harness.ts";
+  CoordinatorId,
+  MachineId,
+  SessionId,
+  type WorkId,
+} from "@upkeep/api/ids";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import * as Held from "@upkeep/api/held/Service";
+import type { Role } from "@upkeep/api/sessions/Schema";
+import * as SessionsService from "@upkeep/api/sessions/Service";
+import * as WorkService from "@upkeep/api/work/Service";
+import { Effect, Schema } from "effect";
+import { SqlClient } from "effect/sql";
+import { connect, type Line, read, write } from "./chat/standin.ts";
+import { areaTest, type ChatAction } from "./chat/suite.ts";
+import { type Action, launchers, serverView } from "./system-harness.ts";
 
-/** `--gw-space-3` at the default density, the gap between the dock's rows. */
-const statusGapPx = 12;
+const session = (id: string) => SessionId.make(id);
 
-export default dashboardTest({
-  id: "dashboard-chat",
-  maxSteps: 130,
-  choices(w, snap) {
-    const out: Array<Choice<Action>> = [...streamChoices(w, snap)];
+const coordinator = (id: string) => CoordinatorId.make(id);
 
-    // The Steer and Queue menu from Send, once asked for, is answered first
-    if (snap.sendMenuItems.length > 0)
-      return [
-        ...out,
-        choice<Action>({ ui: { kind: "pickSendMenu", pick: "steer" } }, 4),
-        choice<Action>({ ui: { kind: "pickSendMenu", pick: "queue" } }, 4),
-      ];
+const link = (
+  id: string,
+  title: string,
+  role: Role,
+  owner: { readonly coordinator?: string; readonly work?: WorkId },
+) =>
+  Effect.flatMap(SessionsService.Service, (sessions) =>
+    sessions.link({
+      session: session(id),
+      machine: MachineId.make("stand-in"),
+      runner: "headless",
+      directory: "/work",
+      title,
+      role,
+      ...(owner.coordinator !== undefined && {
+        coordinator: coordinator(owner.coordinator),
+      }),
+      ...(owner.work !== undefined && { work: owner.work }),
+    }),
+  );
 
-    if (snap.composerVisible && w.state.activeSession === "ses_coord") {
-      out.push(...coordTurnChoices(w, snap));
+const attach = (owner: string, id: string) =>
+  Effect.flatMap(Coordinators.Service, (coordinators) =>
+    coordinators.attachSession({
+      coordinator: coordinator(owner),
+      session: session(id),
+    }),
+  );
 
-      // While the coordinator works and every earlier send is answered, a
-      // click sends at once and a right-click asks for the menu, never over
-      // a draft restored after a reload
-      if (
-        w.state.coordChatWorking === true &&
-        w.state.reloadPhase !== 1 &&
-        w.state.chatSends.length === w.state.sendsExpected.length
-      )
-        out.push(
-          choice<Action>({ ui: { kind: "sendWhileWorking", via: "click" } }, 2),
-          choice<Action>(
-            { ui: { kind: "sendWhileWorking", via: "contextmenu" } },
-            3,
-          ),
-        );
+/** Every session the stand-in worker runs; any other session's transcript can't be reached. */
+const known = ["ses_gen", "ses_up", "ses_up_old", "ses_gw", "ses_w1"];
+
+const lines = (prefix: string, count: number): ReadonlyArray<Line> =>
+  Array.from({ length: count }, (_, index) => ({
+    id: `${prefix}${index + 1}`,
+    role: index % 2 === 0 ? "user" : "assistant",
+    text: `${prefix} message ${index + 1} v0`,
+  }));
+
+const seed = Effect.gen(function* () {
+  const asked = yield* Effect.flatMap(Held.Service, (held) =>
+    held.hold({
+      key: "chat-asked",
+      kind: "decision",
+      coordinator: coordinator("upkeep"),
+      title: "Which colour should the bar be?",
+      summary: "A worker asked him",
+      recommendation: "Keep the default",
+      choices: [],
+      about: {},
+    }),
+  );
+
+  const work = yield* Effect.flatMap(WorkService.Service, (works) =>
+    works.create({
+      kind: "task",
+      title: "Wire the chat",
+      stages: ["build"],
+      coordinator: coordinator("upkeep"),
+    }),
+  );
+
+  yield* link("ses_gen", "General", "coordinator", { coordinator: "general" });
+  yield* attach("general", "ses_gen");
+
+  yield* link("ses_up_old", "Upkeep (before)", "coordinator", {
+    coordinator: "upkeep",
+  });
+  yield* link("ses_up", "Upkeep", "coordinator", { coordinator: "upkeep" });
+  yield* attach("upkeep", "ses_up");
+
+  yield* Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) =>
+      sql`UPDATE sessions SET replaces = 'ses_up_old' WHERE id = 'ses_up'`,
+  );
+  yield* Effect.flatMap(SessionsService.Service, (sessions) =>
+    sessions.end({ session: session("ses_up_old") }),
+  );
+
+  yield* link("ses_gw", "Groundwork", "coordinator", {
+    coordinator: "groundwork",
+  });
+  yield* attach("groundwork", "ses_gw");
+
+  yield* link("ses_ke", "Kestrel", "coordinator", { coordinator: "kestrel" });
+  yield* attach("kestrel", "ses_ke");
+
+  yield* link("ses_w1", "Build the chat", "builder", { work: work.id });
+
+  yield* Effect.flatMap(Coordinators.Service, (coordinators) =>
+    Effect.forEach(["First note", "Second note"], (body) =>
+      coordinators.send({
+        kind: "fyi",
+        from: coordinator("general"),
+        to: coordinator("kestrel"),
+        body,
+      }),
+    ),
+  );
+
+  yield* connect([
+    [session("ses_gen"), lines("g", 3)],
+    [session("ses_up"), lines("m", 60)],
+    [session("ses_up_old"), lines("o", 3)],
+    [session("ses_gw"), []],
+    [
+      session("ses_w1"),
+      [
+        { id: "w1", role: "user", text: "Build the chat v0" },
+        {
+          id: "w2",
+          role: "assistant",
+          text: "**Started** on `chat/index.ts` v0",
+        },
+        {
+          id: "w3",
+          role: "assistant",
+          text: "I need a decision v0",
+          parts: { held: asked.id },
+        },
+      ],
+    ],
+  ]);
+});
+
+type Server =
+  | {
+      readonly kind: "rewrite";
+      readonly session: string;
+      readonly id: string;
+      readonly text: string;
+    }
+  | { readonly kind: "append"; readonly session: string; readonly id: string };
+
+const act = (change: Server) =>
+  Effect.gen(function* () {
+    if (change.kind === "rewrite") {
+      yield* write(
+        session(change.session),
+        "assistant",
+        change.id,
+        change.text,
+      );
+
+      return;
     }
 
-    // Enter twice before the first send is answered, once the last pair
-    // has gone, a few times a run
-    const quickSettled = w.state.quickSent.length === w.state.quickTyped.length;
+    yield* write(
+      session(change.session),
+      "assistant",
+      change.id,
+      `fresh ${change.id} v0`,
+    );
+  });
 
-    if (
-      snap.composerVisible &&
-      w.state.reloadPhase !== 1 &&
-      quickSettled &&
-      w.state.quickTyped.length < 6
-    ) {
-      const pair = w.state.quickTyped.length / 2 + 1;
+const View = Schema.Struct({
+  sessions: Schema.Record(
+    Schema.String,
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        role: Schema.String,
+        text: Schema.String,
+      }),
+    ),
+  ),
+  coordinators: Schema.Array(
+    Schema.Struct({ id: Schema.String, session: Schema.NullOr(Schema.String) }),
+  ),
+  asked: Schema.String,
+});
 
-      out.push(
-        choice<Action>(
-          {
-            ui: {
-              kind: "enterTwice",
-              texts: [
-                `${quickPrefix}${pair} first`,
-                `${quickPrefix}${pair} second`,
-              ],
-            },
-          },
-          3,
-        ),
-      );
-    }
+const observe = Effect.gen(function* () {
+  const transcripts = yield* Effect.forEach(known, (id) =>
+    Effect.map(
+      read(session(id)),
+      (messages) =>
+        [
+          id,
+          messages.map((message) => ({
+            id: message.id,
+            role: message.role,
+            text: message.text,
+          })),
+        ] as const,
+    ),
+  );
 
-    if (w.state.reloadPhase === 1) {
-      out.push(choice<Action>({ ui: { kind: "sendRestored" } }, 5));
-    } else if (snap.switcherOpen) {
-      out.push(
-        choice<Action>(
-          { ui: { kind: "pickSession", session: "ses_coord" } },
-          3,
-        ),
-        choice<Action>({ ui: { kind: "pickSession", session: "ses_worker" } }),
-      );
-    } else if (snap.composerVisible) {
-      // Not while a quick pair is still going out, which a reload would cut off
-      if (
-        w.state.reloadPhase === 0 &&
-        w.state.activeSession === "ses_coord" &&
-        !w.state.narrow &&
-        quickSettled
-      )
-        out.push(choice<Action>({ ui: { kind: "reloadWithAttachment" } }, 30));
+  const coordinators = yield* Effect.flatMap(Coordinators.Service, (service) =>
+    service.list(),
+  );
 
-      if (snap.toolGroupPresent)
-        out.push(choice<Action>({ ui: { kind: "toggleToolGroup" } }, 2));
+  const asked = yield* Effect.flatMap(Held.Service, (held) =>
+    held.list({ states: ["open"] }),
+  );
 
-      if (snap.toolRowPresent)
-        out.push(choice<Action>({ ui: { kind: "toggleToolRow" } }, 2));
+  return {
+    sessions: Object.fromEntries(transcripts),
+    coordinators: coordinators.map((each) => ({
+      id: each.id,
+      session: each.session ?? null,
+    })),
+    asked: asked[0]?.id ?? "",
+  };
+});
 
-      if (snap.thoughtToggle)
-        out.push(choice<Action>({ ui: { kind: "toggleThought" } }, 3));
+/** What the page draws of a message's markdown source: its text, without the marks. */
+const plain = (text: string) => text.replaceAll("*", "").replaceAll("`", "");
 
-      if (
-        snap.logScrollHeight > snap.logClientHeight + 80 &&
-        !w.state.userScrolledUp
-      )
-        out.push(choice<Action>({ ui: { kind: "scrollUp" } }, 2));
+/** How far the scroll position may differ from where it was left: rows measured after the move shift it a little. */
+const slack = 160;
 
-      if (snap.jumpToLatestVisible)
-        out.push(
-          choice<Action>({ ui: { kind: "clickJumpToLatest" } }, 3),
-          choice<Action>({ ui: { kind: "scrollToBottom" } }, 2),
-        );
+export default areaTest<Server>({
+  id: "chat",
+  maxSteps: 12,
+  seed,
+  act,
+  observe,
+  choices: (w, snap) => {
+    const { chat } = snap;
+    const sections = snap.column.coordinators;
+    const mine = sections.find((section) => section.id === chat.coordinator);
+    const typing = `draft for ${chat.coordinator}`;
+    const quiet = snap.inputs === 0;
+    const here = known.includes(chat.session);
 
-      out.push(
-        choice<Action>({
-          ui: { kind: "resize", to: w.state.narrow ? "wide" : "narrow" },
+    return [
+      choice<Action<ChatAction, Server>>({
+        page: { kind: "resize", to: "wide" },
+      }),
+      choice<Action<ChatAction, Server>>({
+        page: { kind: "resize", to: "narrow" },
+      }),
+      choice<Action<ChatAction, Server>>({
+        page: { kind: "resize", to: "phone" },
+      }),
+      ...launchers.map((sheet) =>
+        choice<Action<ChatAction, Server>>({ page: { kind: "open", sheet } }),
+      ),
+      choice<Action<ChatAction, Server>>({ page: { kind: "close" } }),
+      ...sections.map((section) =>
+        choice<Action<ChatAction, Server>>({
+          page: { kind: "coordinator", id: section.id },
         }),
-        choice<Action>({ ui: { kind: "toggleSessions" } }),
-      );
-    }
-
-    return out;
+      ),
+      ...(mine?.sessions ?? []).map((row) =>
+        choice<Action<ChatAction, Server>>({
+          page: { kind: "worker", id: row.id },
+        }),
+      ),
+      choice<Action<ChatAction, Server>>({
+        page: { kind: "scroll", to: "middle" },
+      }),
+      choice<Action<ChatAction, Server>>({
+        page: { kind: "scroll", to: "bottom" },
+      }),
+      choice<Action<ChatAction, Server>>({
+        page: { kind: "scroll", to: "top" },
+      }),
+      ...(chat.draft === null
+        ? []
+        : [
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "type", text: typing },
+            }),
+          ]),
+      ...(quiet && chat.draft !== null && chat.draft !== ""
+        ? [choice<Action<ChatAction, Server>>({ page: { kind: "send" } })]
+        : []),
+      ...(quiet && chat.draft !== null
+        ? [
+            choice<Action<ChatAction, Server>>({
+              page: {
+                kind: "say",
+                text: `message for ${chat.coordinator}`,
+                to: null,
+              },
+            }),
+          ]
+        : []),
+      // Kestrel's session has no worker, so its message is refused; the notice belongs to Kestrel
+      ...(quiet
+        ? [
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "say", text: "message for kestrel", to: "kestrel" },
+            }),
+          ]
+        : []),
+      ...(chat.heldLinks.length > 0
+        ? [choice<Action<ChatAction, Server>>({ page: { kind: "held-link" } })]
+        : []),
+      ...(chat.divider === null
+        ? []
+        : [choice<Action<ChatAction, Server>>({ page: { kind: "divider" } })]),
+      ...(chat.successor === null
+        ? []
+        : [
+            choice<Action<ChatAction, Server>>({ page: { kind: "successor" } }),
+          ]),
+      // Tear-browser stops a stream reaching the page after a press (see the
+      // harness), so the runner writes only before one
+      ...(quiet && here
+        ? [
+            ...chat.messages.slice(-3).map((message) =>
+              choice<Action<ChatAction, Server>>({
+                server: {
+                  kind: "rewrite",
+                  session: chat.session,
+                  id: message.id,
+                  text: `${message.text.replace(/ v\d+$/, "")} v${w.step}`,
+                },
+              }),
+            ),
+            choice<Action<ChatAction, Server>>({
+              server: {
+                kind: "append",
+                session: chat.session,
+                id: `n${w.step}`,
+              },
+            }),
+            choice<Action<ChatAction, Server>>({
+              server: {
+                kind: "rewrite",
+                session: "ses_gen",
+                id: "g1",
+                text: `g message 1 v${w.step}`,
+              },
+            }),
+          ]
+        : []),
+    ];
   },
-  check(w, snap) {
-    // Steer and Queue live on Send's hold or right-click, never as a button,
-    // and Compact is in the session's details, so the footer keeps to Attach,
-    // the model, Stop and Send without crowding
-    for (const label of snap.composerToolbar)
-      assert(
-        !["Steer", "Queue", "Compact", "Compact session"].includes(label),
-        "no-steer-queue-or-compact-in-composer",
-        `the composer toolbar has ${label}`,
-      );
+  check: (w, snap) => {
+    const view = serverView(w, View);
+    const { chat } = snap;
+    const sections = snap.column.coordinators;
+    const mine = sections.find((section) => section.id === chat.coordinator);
 
-    expect(snap.composerOverlap, "composer-controls-never-overlap").toEqual(
-      false,
+    const owned = view.coordinators.find(
+      (each) => each.id === chat.coordinator,
     );
 
-    // A click sends at once, and only a right-click opens the menu
-    if (snap.sendMenuItems.length > 0) {
-      assert(
-        w.state.sendMenuAsked,
-        "send-menu-opens-only-when-asked",
-        "the Steer and Queue menu opened without a right-click",
-      );
-      expect(snap.sendMenuItems, "send-menu-offers-steer-and-queue").toEqual([
-        "steer",
-        "queue",
-      ]);
-    }
+    const server = view.sessions[chat.session];
+    const asking = chat.worker !== "";
 
-    // Enter pressed twice before the first send is answered sends both, in
-    // order, each exactly as typed: the second waits for the first, is never
-    // dropped and never joins the next text
-    expect(
-      w.state.quickSent,
-      "quick-enters-send-each-in-order-never-joined",
-    ).toEqual(w.state.quickTyped.slice(0, w.state.quickSent.length));
-
-    if (!w.calls.some((call) => pathOf(call) === "/api/chat/messages"))
-      expect(w.state.quickSent, "quick-enters-all-sent-once-answered").toEqual(
-        w.state.quickTyped,
-      );
-
-    // Each message carries the delivery that was picked, or Steer by click
-    expect(w.state.chatSends, "send-delivery-matches-pick").toEqual(
-      w.state.sendsExpected.slice(0, w.state.chatSends.length),
+    expect(chat.status === "loading", "chat-has-loaded").toEqual(false);
+    expect(chat.status === "none", "chat-without-a-session-shows-none").toEqual(
+      chat.session === "",
     );
 
-    // The New session and Move popovers' controls keep their options while
-    // the chat draws again, as a new array redraws and re-measures them each
-    // time, which froze the page while a long run streamed
-    expect(
-      snap.popoverOptionsKept,
-      "popover-options-kept-across-draws",
-    ).toEqual(true);
+    // The chat shows the selected coordinator's session, or the picked worker's
+    expect(chat.session, "chat-shows-the-selected-session").toEqual(
+      asking ? chat.worker : (owned?.session ?? ""),
+    );
 
-    // Streaming deltas, part end and turn end never trigger a full GET /api/chat reload
-    if (w.state.chatGetCountAtStreamStart !== null) {
-      expect(w.state.chatGetCount, "no-full-chat-reload-on-deltas").toEqual(
-        w.state.chatGetCountAtStreamStart,
+    expect(chat.view, "header-names-the-view").toEqual(
+      asking ? "worker" : "coordinator",
+    );
+
+    if (asking) {
+      expect(chat.workerOf, "worker-header-names-its-coordinator").toEqual(
+        mine?.name ?? "",
+      );
+
+      expect(chat.work, "worker-header-names-its-work").toEqual(
+        chat.worker === "ses_w1" ? "Wire the chat" : "",
+      );
+    } else {
+      expect(chat.title, "coordinator-header-names-it").toEqual(
+        mine?.name ?? "",
       );
     }
 
-    // Promoted streamed assistant text stays in the transcript without losing earlier messages
-    if (
-      w.state.streamPromoted &&
-      w.state.activeSession === "ses_coord" &&
-      snap.composerVisible
-    ) {
-      const joined = snap.assistantTexts.join("\n");
+    // The composer is always the coordinator's: there when it has a session, with a notice when it doesn't
+    expect(chat.draft !== null, "composer-when-it-has-a-session").toEqual(
+      owned?.session !== null,
+    );
+    expect(chat.noSession, "no-session-notice-when-it-has-none").toEqual(
+      owned?.session === null,
+    );
 
-      assert(
-        joined.includes("Coordinator ready"),
-        "earlier-turn-preserved",
-        `lost earlier turn after promotion: ${JSON.stringify(snap.assistantTexts)}`,
-      );
-      assert(
-        joined.includes("Streamed reply"),
-        "streamed-text-promoted",
-        `promoted text missing from transcript: ${JSON.stringify(snap.assistantTexts)}`,
-      );
-    }
+    if (chat.typed !== null && chat.draft !== null)
+      expect(chat.draft, "unsent-text-survives").toEqual(chat.typed);
 
-    // A running tool opens its group and row with a square spinner, stays open
-    // through its 30s hold after completing (so it doesn't snap shut), and
-    // manual toggles always win
-    const toolStarted = w.state.streamStep >= toolRunningStep;
-
-    const firstRowRunning =
-      w.state.streamStep === toolRunningStep ||
-      w.state.streamStep === toolInputGrownStep;
-
-    const groupActive =
-      firstRowRunning || w.state.streamStep === tool2RunningStep;
-
-    if (
-      toolStarted &&
-      w.state.activeSession === "ses_coord" &&
-      !w.state.toolPinsStale &&
-      snap.toolGroupPresent &&
-      snap.composerVisible
-    ) {
-      if (groupActive && snap.toolSpinner !== null) {
-        assert(
-          snap.toolSpinner.width > 0 &&
-            Math.abs(snap.toolSpinner.width - snap.toolSpinner.height) < 0.5,
-          "running-tool-spinner-square",
-          `spinner is ${snap.toolSpinner.width}x${snap.toolSpinner.height}`,
-        );
-      }
-
-      expect(
-        snap.toolGroupOpen,
-        "tool-group-stays-open-while-running-and-held-unless-pinned",
-      ).toEqual(w.state.groupPin ?? true);
-
-      if (snap.toolGroupOpen) {
-        expect(
-          snap.toolRowOpen,
-          "tool-row-stays-open-while-running-and-held-unless-pinned",
-        ).toEqual(w.state.rowPin ?? true);
-
-        if (w.state.streamStep < tool2RunningStep) {
-          expect(snap.toolDetailVisible, "tool-detail-matches-row").toEqual(
-            snap.toolRowOpen,
-          );
-        }
-      }
-    }
-
-    // Autoscroll:
-    // - Never show "Jump to latest" when at the bottom (or when content fits)
-    // - While pinned (user has not scrolled up), streaming and tool
-    //   expand/collapse keep the transcript pinned at the bottom with
-    //   "Jump to latest" hidden
-    // - Genuine upward scroll detaches and shows "Jump to latest"
-    if (snap.composerVisible && snap.logClientHeight > 0) {
-      const distanceFromBottom = Math.max(
-        0,
-        snap.logScrollHeight - snap.logScrollTop - snap.logClientHeight,
-      );
-
-      const isOverflowing = snap.logScrollHeight > snap.logClientHeight + 1;
-      const atBottom = distanceFromBottom <= 32;
-
-      if (atBottom) {
-        expect(snap.jumpToLatestVisible, "jump-hidden-at-bottom").toEqual(
+    if ((chat.last === "send" || chat.last === "say") && chat.draft !== null) {
+      if (known.includes(owned?.session ?? "")) {
+        expect(chat.draft, "a-sent-message-leaves-the-composer").toEqual("");
+        expect(chat.note, "a-sent-message-has-no-note").toEqual(null);
+      } else {
+        expect(chat.draft === "", "a-message-that-didnt-go-is-kept").toEqual(
           false,
         );
-      }
-
-      if (!w.state.userScrolledUp) {
-        assert(
-          atBottom,
-          "pinned-stays-at-bottom",
-          `expected pinned at bottom, got distance=${distanceFromBottom} (top=${snap.logScrollTop}, height=${snap.logScrollHeight}, client=${snap.logClientHeight}, streamStep=${w.state.streamStep})`,
-        );
-        expect(snap.jumpToLatestVisible, "jump-hidden-while-pinned").toEqual(
-          false,
-        );
-      } else if (isOverflowing && !atBottom) {
-        expect(snap.jumpToLatestVisible, "jump-shown-when-scrolled-up").toEqual(
+        expect(chat.note !== null, "a-message-that-didnt-go-says-so").toEqual(
           true,
         );
       }
     }
 
-    // An open thought grows to its full height with no scroll of its own
-    for (const thought of snap.openThoughts) {
-      assert(
-        thought.scrollHeight <= thought.clientHeight + 1,
-        "open-thought-has-no-inner-scroll",
-        `an open thought scrolls inside itself: scrollHeight ${thought.scrollHeight}, clientHeight ${thought.clientHeight}`,
+    // A send's refusal belongs to the coordinator it was sent to, not whichever is selected when it lands
+    expect(
+      chat.note === null || chat.sent,
+      "a-send-note-stays-with-its-coordinator",
+    ).toEqual(true);
+
+    // Nothing else has the focus before the first press, so the composer does
+    if (
+      snap.inputs === 0 &&
+      snap.sheet === null &&
+      chat.last === "" &&
+      chat.draft !== null
+    )
+      expect(
+        chat.focused,
+        "the-composer-is-focused-when-the-page-opens",
+      ).toEqual(true);
+
+    // What's drawn is the server's transcript
+    if (chat.session === "") {
+      expect(chat.messages.length, "no-session-draws-no-messages").toEqual(0);
+    } else if (server === undefined) {
+      expect(chat.status, "a-session-no-worker-runs-is-unreachable").toEqual(
+        "unreachable",
+      );
+      expect(
+        chat.messages.length,
+        "unreachable-session-draws-no-messages",
+      ).toEqual(0);
+    } else {
+      const order = server.map((each) => each.id);
+      const drawn = chat.messages.map((each) => each.id);
+
+      expect(
+        drawn.every((id) => order.includes(id)),
+        "only-the-servers-messages-are-drawn",
+      ).toEqual(true);
+
+      expect(drawn, "messages-are-drawn-in-the-servers-order").toEqual(
+        order.filter((id) => drawn.includes(id)),
+      );
+
+      for (const message of chat.messages) {
+        const wrote = server.find((each) => each.id === message.id);
+
+        expect(message.text, `${message.id}-shows-the-servers-text`).toEqual(
+          plain(wrote?.text ?? ""),
+        );
+
+        // A rewrite changes that message in place, and a message nothing rewrote isn't touched
+        const version = Number(/ v(\d+)$/.exec(message.text)?.[1] ?? "0");
+
+        expect(
+          message.edits <= version,
+          `${message.id}-changes-only-when-it-is-rewritten`,
+        ).toEqual(true);
+      }
+
+      const atBottom =
+        chat.clientHeight > 0 &&
+        chat.scrollHeight - chat.scrollTop - chat.clientHeight < 48;
+
+      const newest = server.at(-1);
+
+      if (atBottom && newest !== undefined)
+        expect(drawn.at(-1), "new-output-is-followed-at-the-bottom").toEqual(
+          newest.id,
+        );
+
+      if (chat.session === "ses_w1")
+        expect(
+          chat.heldLinks,
+          "a-message-that-asked-him-links-to-decisions",
+        ).toEqual([view.asked]);
+    }
+
+    // A fresh session continues an ended one, and the ended one reads as ended
+    // (the divider is the transcript's first row, so it's drawn only at the top of it)
+    if (chat.divider !== null)
+      expect(chat.divider, "divider-links-the-session-it-replaces").toEqual(
+        chat.session === "ses_up" ? "ses_up_old" : "",
+      );
+
+    if (
+      chat.session === "ses_up" &&
+      chat.scrollTop === 0 &&
+      chat.messages[0]?.id === "m1"
+    )
+      expect(chat.divider, "divider-opens-the-transcript-it-continues").toEqual(
+        "ses_up_old",
+      );
+
+    if (chat.session === "ses_up_old") {
+      expect(chat.banner, "an-ended-session-is-shown-as-ended").toEqual(
+        "ended",
+      );
+      expect(chat.successor, "an-ended-session-links-its-successor").toEqual(
+        "ses_up",
       );
     }
 
-    // The working line keeps the same gap above the message box as the rows
-    // above it, not sitting on the box's edge
-    if (snap.statusGap !== null) {
-      assert(
-        snap.statusGap >= statusGapPx - 0.5,
-        "working-line-gap",
-        `the working line is ${snap.statusGap}px above the message box, wanted ${statusGapPx}px`,
-      );
+    if (chat.last === "held-link")
+      expect(snap.sheet, "a-held-link-opens-decisions").toEqual("decisions");
+
+    // He's back where he left it, or at the bottom if that's where he was
+    if (chat.returned !== null && chat.clientHeight > 0) {
+      if (chat.returned.pinned)
+        expect(
+          chat.scrollHeight - chat.scrollTop - chat.clientHeight < 64,
+          "switching-back-restores-the-bottom",
+        ).toEqual(true);
+      else
+        expect(
+          Math.abs(chat.scrollTop - chat.returned.top) <= slack,
+          "switching-back-restores-the-scroll-position",
+        ).toEqual(true);
     }
+
+    // Opening Kestrel reads its unread messages, once each
+    const kestrel = sections.find((section) => section.id === "kestrel");
+    const reads = snap.rpcCalls["coordinators.markRead"] ?? 0;
+
+    if (kestrel !== undefined) {
+      if (kestrel.unread > 0)
+        expect(reads, "unread-stays-until-its-chat-is-opened").toEqual(0);
+
+      if (chat.coordinator === "kestrel")
+        expect(kestrel.unread, "opening-a-chat-reads-its-messages").toEqual(0);
+    }
+
+    expect(reads <= 2, "each-unread-message-is-marked-read-once").toEqual(true);
+    expect(
+      snap.rpcCalls["sessions.transcript"] !== undefined,
+      "the-transcript-is-read-from-the-server",
+    ).toEqual(true);
   },
 });

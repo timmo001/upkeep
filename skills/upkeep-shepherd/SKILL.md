@@ -1,49 +1,71 @@
 ---
 name: upkeep-shepherd
-description: Drive Upkeep's Shepherd, which looks after the pull requests it's handed, fixing CI, checks, reviews and conflicts. Use when a pull request is pushed and you'd otherwise watch its CI or reviews, to ask whether to hand it over, when asked what Shepherd is doing on one, to hand it a pull request or take one away, to change how much it does without asking or when, to pause it, or to answer a fix it holds.
+description: Hand a pull request to Upkeep's Shepherd, take one away, change its setting or hours, or check what it's doing. Use when a pull request is pushed and you'd otherwise watch its CI or reviews, or when asked what Shepherd is doing on one, to hand it one, to change how much it does without asking, or to answer a fix it holds.
 ---
 
 # Shepherd
 
-Shepherd is the part of Upkeep that looks after a pull request once it's pushed. It notices failed checks, reviews, review threads, comments and conflicts, then fixes them on a worker, in the pull request's own worktree and a copy of the session it was pushed from. Routine fixes are pushed straight away; bigger ones wait for the author. It reports each fix in the Plannotator Inbox thread the push came from, and replies and resolves threads on GitHub once a fix lands. It never merges by itself.
+Shepherd looks after a pull request once it's handed over: it notices failed
+checks, reviews, review threads, comments and conflicts, and fixes them on a
+worker, in a checkout of the pull request's branch. It's opt in. Never hand it
+a pull request unasked; once a push is done, ask whether to.
 
-Shepherd works as the user: its commits are authored as them and its pushes are their own changes. Never describe them as someone else's work, or as Shepherd's rather than the user's.
+It's the `shepherd` step of two automations, `shepherd` and `shepherd-sweep`,
+with a `mode`:
 
-Prefer the `upkeep` Code Mode namespace, then `upkeep shepherd` on the command line. The dashboard's **Shepherd** page shows the same, with buttons for all of it.
+- `watch`: on a pull request, review, comment or check event. Reads the pull
+  request, records what came in and passes what trusted people and checks raised
+  to a fix.
+- `fix`: fixes it, code first and an agent for the rest, and lands each fix by
+  the pull request's setting.
+- `sweep`: hourly, in work time. Catches up on every pull request, lets go of
+  merged and closed ones, and resumes those held back outside work time.
 
-## Pull requests it looks after
+It runs on events plus the hourly sweep, in work time only, and the automations
+have no schedule while they're off. It never merges by itself. Once it looks
+after a pull request, don't watch or fix its CI and reviews yourself.
 
-- Shepherd is opt in: a pull request joins only when the author adds it, or says yes when you ask. Never hand one over unasked. You may ask after a push whether to hand it over.
-- On a yes, `dot git commit --push --shepherd` or, after the push, `dot git shepherd` hands the branch's pull request to Shepherd, or the branch until its pull request opens, with this session. Later pushes to one it already looks after send it the latest session by themselves.
-- Once Shepherd looks after a pull request, don't start watching its CI or reviews yourself, and don't fix what comes in: Shepherd does.
-- So the remote branch can move under you. When a push is rejected because it has new commits, fetch it and keep them: put your unpushed commits on top of the remote branch and push again, never force-pushing over it.
-- `upkeep shepherd add <url | owner/name#123 | owner/name:branch>` hands one over without a session, also only when asked; `upkeep shepherd remove <pr>` takes it away.
-- Someone else's pull request starts at Strict and waits until the author picks a setting.
+## Hand over, take away, change
 
-## Working on a stack
+Use the plugin's tools:
 
-Shepherd works on every layer of a stack, so an agent rebasing, editing or pushing any layer at the same time ends up on top of its work, or under it. Before touching a stacked pull request that Shepherd looks after:
+- `upkeep_github_shepherdAdd` hands one over: `repo`, `number`, and optionally a
+  `setting` and `hours`. Calling it again for the same pull request changes its
+  setting or hours.
+- `upkeep_github_shepherdList` lists what it looks after, and
+  `upkeep_github_shepherdStop` takes one away.
 
-1. Hold it: `shepherd_hold` with the pull request, or `upkeep shepherd hold <pr>`. That stops Shepherd on every layer of the stack for your session, and waits for a fix it's already running to end.
-2. Fetch whatever it says Shepherd pushed meanwhile before you change anything. When it says a fix is still running, fetch again before you push.
-3. Work as usual. Your push through `dot git commit --push` lets go of your holds. After a `gh stack push` with no commit, let go with `shepherd_release` or `upkeep shepherd release`.
+A pull request's **setting** says how much Shepherd does without asking:
 
-Hold rather than `stop` or `remove`: a hold belongs to your session, keeps Shepherd's history and held fixes, and ends with your push. This is the one change to Shepherd you make without the author asking.
+| Setting     | Pushes without asking                                      |
+| ----------- | ---------------------------------------------------------- |
+| `hands-off` | Every kind of fix, bar one that should be separate         |
+| `light`     | Most fixes, and shows those that change behaviour or logic |
+| `standard`  | Small, safe fixes. The default                             |
+| `strict`    | Only the safest: tests, base merges and small docs         |
 
-## Seeing what it's doing
+One with no setting takes its repository's, else `standard`. Its **hours** are
+`work`, so it's read and fixed only in work time, or `any`. A fix lands as
+**ship** (pushed), **show** (pushed and pointed out), **ask** (held until he
+approves) or **follow-up** (left for an issue or pull request of its own),
+by the row the fix falls in and the setting. A bigger or riskier fix can only
+land stricter than the agent picked.
 
-- `upkeep shepherd list` lists its pull requests with their setting and state, the repositories' settings, whether it's paused and how many fixes are held.
-- `upkeep shepherd events <pr>` shows what it noticed on a pull request, from whom, and each fix it made.
-- `upkeep shepherd watch <pr> [--stop-on review|failure]` follows a pull request's checks and reviews until they settle, a line for each as it comes: run it in a background shell when the next step waits on it. It exits 0 when everything passed, 1 on a failed check, 3 when stopped early and 124 out of time.
-- `upkeep shepherd reviews <pr> [--json]` prints the checks, reviews and every unresolved thread once.
+## What it holds
 
-A state of **off-hours** means it's work outside working time, so Shepherd isn't reading or fixing it until working time is back.
+A fix that needs his say is held in Decisions with the commits kept in its
+checkout, to push or send back on his answer. A sent-back fix is changed as he
+says and held again. Answer one with the dashboard's **Decisions** sheet, or
+`upkeep_held_answer` for what he told you. The **Push first** setting is for
+agent changes made by other automations, not Shepherd's: its fixes land by the
+setting's row.
 
-## Changing what it does (write)
+## What it posts
 
-- `upkeep shepherd level <pr | owner/name> hands-off|light|standard|strict|default` sets how much it does without asking: Hands-off ships everything, Light shows the bigger fixes, Standard asks about changes in behaviour, and Strict asks about anything past the routine.
-- `upkeep shepherd hours <pr | owner/name> work|any|default` sets when it may work on one: working hours only, or any time. Repositories on the author's work sites keep working hours unless they choose otherwise.
-- `upkeep shepherd stop <pr>` and `resume <pr>` stop and restart one; `pause` and `carry-on` stop and restart all of Shepherd.
-- `upkeep shepherd answer <run> approve|send-back|drop [--note]` answers a fix it holds, as the Inbox question and the dashboard do. Approve pushes it; send-back gives the next fix the note; drop lets it go.
+Once a fix lands, it replies on and resolves review threads on GitHub as the
+author, saying what the agent told it to. It never posts test results: CI
+shows them. An agent working inside a fix posts nothing itself. The agent that
+fixes works by `upkeep-shepherd-fixing`, which is built into the worker.
 
-These change what Shepherd does to someone's pull requests, so make them only when the author asks.
+Its pushes carry the run's `Upkeep-Run` trailer, so they never queue more runs
+of their own.

@@ -1,0 +1,96 @@
+/**
+ * The Coordinators service: the seven records, their descriptions and
+ * remits, routing, the messages between them, briefs, and fresh-session
+ * handovers. There is no "newest coordinator": anything `route` can't place
+ * goes to General. The server implements it in `server/src/coordinators/`.
+ */
+import { Context, type Effect, type Stream } from "effect";
+import type {
+  AlreadyDeclined,
+  AttachSession,
+  Brief,
+  CannotRetire,
+  Coordinator,
+  CoordinatorChange,
+  CoordinatorExists,
+  CoordinatorNotFound,
+  CoordinatorRef,
+  CoordinatorRetired,
+  Decline,
+  FreshSession,
+  Message,
+  MessageClosed,
+  MessageNotFound,
+  MessageRef,
+  MessagesOf,
+  NewCoordinator,
+  RemitClash,
+  Reply,
+  Retire,
+  Routed,
+  RouteSubject,
+  Send,
+  UpdateCoordinator,
+} from "./Schema.ts";
+import type { LinkFailed, NoRunner, Session } from "../sessions/Schema.ts";
+
+export interface Interface {
+  readonly list: () => Effect.Effect<ReadonlyArray<Coordinator>>;
+  readonly get: (
+    input: CoordinatorRef,
+  ) => Effect.Effect<Coordinator, CoordinatorNotFound>;
+  /** General suggests a new coordinator; he adds it. */
+  readonly create: (
+    input: NewCoordinator,
+  ) => Effect.Effect<Coordinator, CoordinatorExists | RemitClash>;
+  readonly update: (
+    input: UpdateCoordinator,
+  ) => Effect.Effect<Coordinator, CoordinatorNotFound | RemitClash>;
+  /** Deterministic: the pure `route` over the remits and open work. */
+  readonly route: (input: RouteSubject) => Effect.Effect<Routed>;
+  /** A handover, FYI or ask. An FYI is read, never woken on. */
+  readonly send: (
+    input: Send,
+  ) => Effect.Effect<Message, CoordinatorNotFound | CoordinatorRetired>;
+  readonly reply: (
+    input: Reply,
+  ) => Effect.Effect<Message, MessageNotFound | MessageClosed>;
+  readonly accept: (
+    input: MessageRef,
+  ) => Effect.Effect<Message, MessageNotFound | MessageClosed>;
+  /** Declines once, with a reason; the handover then bounces to General. */
+  readonly decline: (
+    input: Decline,
+  ) => Effect.Effect<
+    Message,
+    MessageNotFound | MessageClosed | AlreadyDeclined
+  >;
+  readonly markRead: (
+    input: MessageRef,
+  ) => Effect.Effect<void, MessageNotFound>;
+  readonly messages: (
+    input: MessagesOf,
+  ) => Effect.Effect<ReadonlyArray<Message>, CoordinatorNotFound>;
+  readonly brief: (
+    input: CoordinatorRef,
+  ) => Effect.Effect<Brief, CoordinatorNotFound>;
+  readonly attachSession: (
+    input: AttachSession,
+  ) => Effect.Effect<Coordinator, CoordinatorNotFound>;
+  /** Starts a new session from a written handover; the old one stays readable. */
+  readonly freshSession: (
+    input: FreshSession,
+  ) => Effect.Effect<
+    Session,
+    CoordinatorNotFound | CoordinatorRetired | NoRunner | LinkFailed
+  >;
+  readonly retire: (
+    input: Retire,
+  ) => Effect.Effect<Coordinator, CoordinatorNotFound | CannotRetire>;
+  /** Records and messages as they change, from an in-process pubsub. */
+  readonly changes: () => Stream.Stream<CoordinatorChange>;
+}
+
+export class Service extends Context.Service<Service, Interface>()(
+  "@upkeep/api/coordinators/Service",
+) {}

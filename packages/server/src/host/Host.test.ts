@@ -1,0 +1,1201 @@
+/**
+ * The host's front door over a real Bun server on a spare port, with the
+ * real services behind it: a missing or unknown token is refused as a typed
+ * `Unauthorized` through every service's `layerRemote`, over HTTP and over
+ * the dashboard's one socket, which carries many streams at once, the backup download
+ * route answers before the dashboard's catch-all, `held.answer` only credits
+ * an answer to the surface the token belongs to, and each service's handlers
+ * refuse the scopes that may not call them. Runs is built here as the binary
+ * builds it, over the worker channel and the work-time calendar, and a
+ * worker dialling the channel with a real WebSocket calls the host's group
+ * through the handlers its connection is served with. An Inbox reply a
+ * worker reads reaches a coordinator's session through the real Sessions,
+ * which stores the wake while that session's machine is away.
+ */
+import { expect, test } from "bun:test";
+import { BunHttpServer, BunServices } from "@effect/platform-bun";
+import * as Automations from "@upkeep/api/automations/Rpc";
+import { Service as AutomationsService } from "@upkeep/api/automations/Service";
+import * as Checks from "@upkeep/api/checks/Rpc";
+import { Ran, StartCheck } from "@upkeep/api/checks/Schema";
+import { Service as ChecksService } from "@upkeep/api/checks/Service";
+import * as Coordinators from "@upkeep/api/coordinators/Rpc";
+import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
+import * as GitHub from "@upkeep/api/github/Rpc";
+import { NewShepherdEvent, TokenRequest } from "@upkeep/api/github/Schema";
+import { Service as GitHubService } from "@upkeep/api/github/Service";
+import * as Held from "@upkeep/api/held/Rpc";
+import { MarkSent } from "@upkeep/api/held/Schema";
+import { Service as HeldService } from "@upkeep/api/held/Service";
+import * as Inbox from "@upkeep/api/inbox/Rpc";
+import { IncomingReply, Routed } from "@upkeep/api/inbox/Schema";
+import { Service as InboxService } from "@upkeep/api/inbox/Service";
+import {
+  AutomationId,
+  CoordinatorId,
+  MachineId,
+  RepoSlug,
+  RunId,
+  SessionId,
+  WikiPath,
+} from "@upkeep/api/ids";
+import * as Infra from "@upkeep/api/infra/Rpc";
+import { Service as InfraService } from "@upkeep/api/infra/Service";
+import * as Live from "@upkeep/api/live/Rpc";
+import { Service as LiveService } from "@upkeep/api/live/Service";
+import * as Log from "@upkeep/api/log/Rpc";
+import { Service as LogService } from "@upkeep/api/log/Service";
+import * as Machines from "@upkeep/api/machines/Rpc";
+import { Hello } from "@upkeep/api/machines/Schema";
+import { Service as MachinesService } from "@upkeep/api/machines/Service";
+import * as Notifier from "@upkeep/api/notifier/Rpc";
+import { Subscription } from "@upkeep/api/notifier/Schema";
+import { Service as NotifierService } from "@upkeep/api/notifier/Service";
+import {
+  authHeader,
+  bearer,
+  bearerProtocol,
+  channelPath,
+  protocol,
+  rpcPath,
+  rpcSocketPath,
+  rpcSocketProtocol,
+} from "@upkeep/api/protocol";
+import { openLink } from "@upkeep/api/mux";
+import { unauthorized } from "@upkeep/api/remote";
+import * as Runs from "@upkeep/api/runs/Rpc";
+import { Fired, NewPark, type Queue } from "@upkeep/api/runs/Schema";
+import { Service as RunsService } from "@upkeep/api/runs/Service";
+import * as Sessions from "@upkeep/api/sessions/Rpc";
+import { Service as SessionsService } from "@upkeep/api/sessions/Service";
+import * as Wiki from "@upkeep/api/wiki/Rpc";
+import { Service as WikiService } from "@upkeep/api/wiki/Service";
+import * as Work from "@upkeep/api/work/Rpc";
+import { ClaimForRun } from "@upkeep/api/work/Schema";
+import { Service as WorkService } from "@upkeep/api/work/Service";
+import {
+  Cause,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Option,
+  Redacted,
+  Schedule,
+  Schema,
+  Stream,
+} from "effect";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientRequest,
+  HttpServer,
+} from "effect/http";
+import { RpcClient, type RpcClientError, RpcSerialization } from "effect/rpc";
+import { Socket } from "effect/socket";
+import { SqlClient } from "effect/sql";
+import { backupsPath } from "../backups/Http.ts";
+import * as GitHubConfig from "../github/config.ts";
+import * as Config from "../store/Config.ts";
+import * as Store from "../store/Store.ts";
+import * as Secrets from "../tokens/Secrets.ts";
+import { DashboardFiles } from "./DashboardFiles.ts";
+import * as Host from "./Host.ts";
+import { ServerRpcs } from "@upkeep/api/server";
+import * as Services from "./services.ts";
+
+const files = Layer.succeed(
+  DashboardFiles,
+  new Map([["index.html", "<!doctype html><title>Upkeep</title>"]]),
+);
+
+/** The host as the binary serves it, over a store in `stateDir`. */
+const server = (stateDir: string) =>
+  Host.layer.pipe(
+    Layer.provide(files),
+    Layer.provideMerge(Services.layer),
+    Layer.provide(GitHubConfig.layerTest()),
+    Layer.provide(Secrets.layerRandom),
+    Layer.provideMerge(Store.layer),
+    Layer.provideMerge(
+      Config.layerTest({ stateDir, wikiDir: `${stateDir}/wiki` }),
+    ),
+    Layer.provideMerge(BunHttpServer.layerTest),
+  );
+
+/** Every landed service's `layerRemote`, calling the server at `server` with `token`, over HTTP or the dashboard's socket. */
+const remote = (
+  server: string,
+  token: string | undefined,
+  transport: "http" | "socket" = "http",
+) =>
+  Layer.mergeAll(
+    Automations.layerRemote,
+    Checks.layerRemote,
+    Coordinators.layerRemote,
+    GitHub.layerRemote,
+    Held.layerRemote,
+    Inbox.layerRemote,
+    Infra.layerRemote,
+    Live.layerRemote,
+    Log.layerRemote,
+    Machines.layerRemote,
+    Notifier.layerRemote,
+    Runs.layerRemote,
+    Sessions.layerRemote,
+    Wiki.layerRemote,
+    Work.layerRemote,
+  ).pipe(
+    Layer.provide(
+      transport === "socket"
+        ? RpcClient.layerProtocolSocket().pipe(
+            Layer.provide(
+              Socket.layerWebSocket(
+                new URL(rpcSocketPath, server.replace(/^http/, "ws")).href,
+                {
+                  protocols:
+                    token === undefined
+                      ? [rpcSocketProtocol]
+                      : [rpcSocketProtocol, bearerProtocol(token)],
+                },
+              ),
+            ),
+            Layer.provide(Socket.layerWebSocketConstructorGlobal),
+            Layer.provide(RpcSerialization.layerJson),
+          )
+        : RpcClient.layerProtocolHttp({
+            url: new URL(rpcPath, server).href,
+            transformClient:
+              token === undefined
+                ? (client) => client
+                : HttpClient.mapRequest(HttpClientRequest.bearerToken(token)),
+          }).pipe(
+            Layer.provide(RpcSerialization.layerNdjson),
+            Layer.provide(FetchHttpClient.layer),
+          ),
+    ),
+  );
+
+type Remote = Layer.Success<ReturnType<typeof remote>>;
+
+/** How a remote call ended: `ok`, `Unauthorized: <message>`, or anything else. */
+const outcome = <A, E>(
+  effect: Effect.Effect<A, E, Remote>,
+  token?: string,
+  transport: "http" | "socket" = "http",
+) =>
+  HttpServer.addressFormattedWith((server) =>
+    effect.pipe(Effect.provide(remote(server, token, transport)), Effect.exit),
+  ).pipe(
+    Effect.map((exit) =>
+      Exit.isSuccess(exit)
+        ? "ok"
+        : Option.match(unauthorized(exit.cause), {
+            onNone: () => `other: ${Cause.pretty(exit.cause)}`,
+            onSome: (error) => `Unauthorized: ${error.message}`,
+          }),
+    ),
+  );
+
+const get = (path: string, token?: string) =>
+  Effect.gen(function* () {
+    const http = yield* HttpClient.HttpClient;
+    const request = HttpClientRequest.get(path);
+
+    const response = yield* http.execute(
+      token === undefined
+        ? request
+        : request.pipe(HttpClientRequest.bearerToken(token)),
+    );
+
+    return {
+      status: response.status,
+      text: yield* response.text,
+    };
+  });
+
+const start = Schema.decodeUnknownSync(StartCheck)({
+  key: "host-test",
+  repo: "timmo001/upkeep",
+  commit: "0123456789abcdef0123456789abcdef01234567",
+  name: "mise run test",
+  kind: "test",
+  speed: "full",
+  inputs: "lock-1",
+  ran: Ran.cases.Run.make({ run: RunId.make("run_host") }),
+});
+
+const sent = Schema.decodeUnknownSync(MarkSent);
+
+const claim = Schema.decodeUnknownSync(ClaimForRun)({
+  repo: "timmo001/upkeep",
+  branch: "fix",
+  run: "run_1",
+  machine: "other",
+});
+
+/** A by-hand run of `noop`, said to come from the CLI. */
+const byHand: Queue = {
+  automation: AutomationId.make("noop"),
+  fired: Fired.cases.ByHand.make({ by: "cli" }),
+};
+
+const park = Schema.decodeUnknownSync(NewPark)({
+  repo: "timmo001/upkeep",
+  reason: "host test",
+});
+
+/** An Upkeep event no automation in the test store listens for. */
+const emit = Effect.flatMap(RunsService, (runs) =>
+  runs.emit({ event: "release.found" }),
+);
+
+const hello = Schema.decodeUnknownSync(Hello)({
+  machine: "box",
+  protocol,
+  version: "0.0.0",
+  capabilities: { os: "linux", arch: "x64", runners: [], tools: [], steps: [] },
+});
+
+const tokenFor = Schema.decodeUnknownSync(TokenRequest)({
+  repo: "timmo001/upkeep",
+  use: "read",
+});
+
+const shepherd = { repo: RepoSlug.make("timmo001/upkeep"), number: 7 };
+
+const shepherdNote = Schema.decodeUnknownSync(NewShepherdEvent)({
+  key: "host-test",
+  repo: "timmo001/upkeep",
+  number: 7,
+  kind: "noticed",
+  text: "From the host test",
+});
+
+const subscription = Schema.decodeUnknownSync(Subscription)({
+  endpoint: "https://push.example/host-test",
+  keys: { p256dh: "key", auth: "auth" },
+  label: "Host test",
+});
+
+/** A coordinator's session on another machine than the worker token's `box`. */
+const linked = SessionId.make("ses_host_test");
+
+const link = Effect.flatMap(SessionsService, (sessions) =>
+  sessions.link({
+    session: linked,
+    coordinator: CoordinatorId.make("general"),
+    role: "coordinator",
+    machine: MachineId.make("other"),
+    runner: "headless",
+    directory: "/work",
+  }),
+);
+
+const observe = Effect.flatMap(SessionsService, (sessions) =>
+  sessions.observe({ session: linked, state: "idle" }),
+);
+
+const snapshot = Effect.flatMap(LiveService, (live) => live.snapshot({}));
+
+/** A reply read on `door`, into a thread the server hasn't seen. */
+const replyOn = (door: string) =>
+  Schema.decodeUnknownSync(IncomingReply)({
+    door,
+    thread: "thr_host",
+    message: `msg_host_${door}`,
+    text: "From the host test",
+    answers: {},
+    at: "2026-12-19T12:00:00.000Z",
+  });
+
+const ingest = (door: string) =>
+  Effect.flatMap(InboxService, (inbox) => inbox.ingest(replyOn(door)));
+
+const wikiPath = WikiPath.make("coordinators/upkeep");
+
+/** Upkeep's own coordinator page, which its brief always carries. */
+const upkeepPage = [
+  "---",
+  "title: Upkeep",
+  "---",
+  "# Upkeep",
+  "",
+  "The Upkeep coordinator.",
+  "",
+  "## Decisions",
+  "",
+  "### Rebuild from scratch",
+  "",
+  "Kind: design decision, set by him on 2026-12-18",
+  "Says: Rebuild it as one system.",
+  "",
+].join("\n");
+
+const wikiCall = <A, E>(
+  use: (wiki: WikiService["Service"]) => Effect.Effect<A, E>,
+) => Effect.flatMap(WikiService, use);
+
+const proposal = {
+  path: wikiPath,
+  kind: "fix",
+  text: "Says: Rebuild it as one system.",
+  why: "From the host test",
+  by: { coordinator: CoordinatorId.make("upkeep") },
+} as const;
+
+/** Runs `body` against a server over a fresh state folder, with `wiki`'s pages in its wiki folder. */
+const run = <A, E>(
+  body: Effect.Effect<A, E, Layer.Success<ReturnType<typeof server>>>,
+  wiki: Record<string, string> = {},
+) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.makeTempDirectoryScoped();
+
+        for (const [path, text] of Object.entries(wiki)) {
+          const file = `${stateDir}/wiki/${path}.md`;
+
+          yield* fs.makeDirectory(file.slice(0, file.lastIndexOf("/")), {
+            recursive: true,
+          });
+          yield* fs.writeFileString(file, text);
+        }
+
+        return yield* body.pipe(Effect.provide(server(stateDir)));
+      }),
+    ).pipe(Effect.provide(BunServices.layer)),
+  );
+
+/** Issues a token of each scope in process, as `upkeep token issue` would. */
+const tokens = Effect.gen(function* () {
+  const infra = yield* InfraService;
+
+  const issue = (scope: "dashboard" | "cli" | "plugin") =>
+    infra
+      .issueToken({ name: scope, scope })
+      .pipe(Effect.map((issued) => Redacted.value(issued.secret)));
+
+  const worker = yield* infra.issueToken({
+    name: "worker",
+    scope: "worker",
+    machine: MachineId.make("box"),
+  });
+
+  return {
+    dashboard: yield* issue("dashboard"),
+    cli: yield* issue("cli"),
+    plugin: yield* issue("plugin"),
+    worker: Redacted.value(worker.secret),
+  };
+});
+
+test("a missing or unknown token is refused as Unauthorized through layerRemote", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard } = yield* tokens;
+      const list = Effect.flatMap(WorkService, (work) => work.projects());
+      const read = Effect.flatMap(LogService, (log) => log.read({ limit: 5 }));
+
+      return {
+        none: yield* outcome(list),
+        unknown: yield* outcome(read, "upk_nothing"),
+        known: yield* outcome(list, dashboard),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    none: "Unauthorized: Missing bearer token",
+    unknown: "Unauthorized: Unknown token",
+    known: "ok",
+  });
+});
+
+test("the dashboard's socket takes its token as a subprotocol and carries many streams at once", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard } = yield* tokens;
+      const held = yield* HeldService;
+      const list = Effect.flatMap(WorkService, (work) => work.projects());
+      const read = Effect.flatMap(LogService, (log) => log.read({ limit: 5 }));
+
+      // More streams than a browser opens HTTP/1.1 connections, all on the
+      // one socket, each taking the first item held once they're open
+      const streams = Effect.gen(function* () {
+        const remoteHeld = yield* HeldService;
+
+        const followers = yield* Effect.forEach(Array.from({ length: 8 }), () =>
+          remoteHeld
+            .changes()
+            .pipe(
+              Stream.take(1),
+              Stream.runCount,
+              Effect.forkChild({ startImmediately: true }),
+            ),
+        );
+
+        const holding = held
+          .hold({
+            kind: "decision",
+            coordinator: CoordinatorId.make("general"),
+            title: "Over the socket",
+            summary: "Held while the streams are open",
+            choices: [],
+            about: {},
+          })
+          .pipe(Effect.repeat(Schedule.spaced("50 millis")));
+
+        return yield* Effect.raceFirst(
+          Fiber.joinAll(followers),
+          Effect.andThen(holding, Effect.never),
+        );
+      });
+
+      return {
+        none: yield* outcome(list, undefined, "socket"),
+        unknown: yield* outcome(read, "upk_nothing", "socket"),
+        known: yield* outcome(list, dashboard, "socket"),
+        streams: yield* HttpServer.addressFormattedWith((server) =>
+          streams.pipe(Effect.provide(remote(server, dashboard, "socket"))),
+        ),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    none: "Unauthorized: Missing bearer token",
+    unknown: "Unauthorized: Unknown token",
+    known: "ok",
+    streams: [1, 1, 1, 1, 1, 1, 1, 1],
+  });
+});
+
+/** How a real WebSocket dial offering `protocols` went: `open <answered protocol>`, or `refused`. */
+const dial = (protocols: ReadonlyArray<string>) =>
+  HttpServer.addressFormattedWith((server) =>
+    Effect.callback<string>((resume) => {
+      const socket = new WebSocket(
+        new URL(rpcSocketPath, server.replace(/^http/, "ws")).href,
+        [...protocols],
+      );
+
+      socket.addEventListener("open", () => {
+        resume(Effect.succeed(`open ${socket.protocol}`));
+        socket.close();
+      });
+      socket.addEventListener("error", () => resume(Effect.succeed("refused")));
+    }),
+  );
+
+test("the dashboard's socket takes only an upgrade that offers upkeep.rpc first, so the 101 never echoes a token", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard } = yield* tokens;
+
+      return {
+        plainGet: (yield* get(rpcSocketPath, dashboard)).status,
+        tokenOnly: yield* dial([bearerProtocol(dashboard)]),
+        tokenFirst: yield* dial([bearerProtocol(dashboard), rpcSocketProtocol]),
+        nothingOffered: yield* dial([]),
+        rpcFirst: yield* dial([rpcSocketProtocol, bearerProtocol(dashboard)]),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    plainGet: 400,
+    tokenOnly: "refused",
+    tokenFirst: "refused",
+    nothingOffered: "refused",
+    rpcFirst: `open ${rpcSocketProtocol}`,
+  });
+});
+
+test("a backup download matches its own route before the dashboard's catch-all", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard } = yield* tokens;
+
+      const backup = yield* Effect.flatMap(InfraService, (infra) =>
+        infra.backup(),
+      );
+
+      const download = yield* get(`${backupsPath}/${backup.id}`, dashboard);
+
+      return {
+        download: [download.status, download.text.slice(0, 15)],
+        noToken: (yield* get(`${backupsPath}/${backup.id}`)).status,
+        page: (yield* get("/")).status,
+        missing: (yield* get("/no-such-file")).status,
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    download: [200, "SQLite format 3"],
+    noToken: 401,
+    page: 200,
+    missing: 404,
+  });
+});
+
+test("the worker channel takes only a worker's WebSocket upgrade", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+
+      return {
+        noToken: (yield* get(channelPath)).status,
+        dashboard: (yield* get(channelPath, scoped.dashboard)).status,
+        workerWithoutUpgrade: (yield* get(channelPath, scoped.worker)).status,
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    noToken: 401,
+    dashboard: 401,
+    workerWithoutUpgrade: 400,
+  });
+});
+
+const webSocketConstructor = Layer.succeed(
+  Socket.WebSocketConstructor,
+  (url, options) => Reflect.construct(globalThis.WebSocket, [url, options]),
+);
+
+/**
+ * Dials the host's channel as a worker with `token`, through the real mux,
+ * and hands `use` a client for the host's own group over it, as the worker
+ * calls the server.
+ */
+const viaChannel = <A, E>(
+  token: string,
+  use: (
+    client: RpcClient.FromGroup<
+      typeof ServerRpcs,
+      RpcClientError.RpcClientError
+    >,
+  ) => Effect.Effect<A, E>,
+) =>
+  HttpServer.addressFormattedWith((base) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const url = new URL(channelPath, base.replace(/^http/, "ws")).href;
+        const make = yield* Socket.WebSocketConstructor;
+
+        const socket = yield* Socket.fromWebSocket(
+          Effect.acquireRelease(
+            Effect.sync(() =>
+              make(url, { headers: { [authHeader]: bearer(token) } }),
+            ),
+            (ws) => Effect.sync(() => ws.close(1000)),
+          ),
+          { disableReconnects: true },
+        );
+
+        const link = yield* openLink(socket, "W");
+
+        const context = yield* Layer.build(
+          RpcClient.layerProtocolSocket({
+            retryPolicy: Schedule.recurs(0),
+          }).pipe(
+            Layer.provide(Layer.succeed(Socket.Socket, link.calls)),
+            Layer.provide(RpcSerialization.layerJson),
+          ),
+        );
+
+        const client = yield* RpcClient.make(ServerRpcs).pipe(
+          Effect.provideContext(context),
+        );
+
+        return yield* use(client);
+      }),
+    ).pipe(Effect.provide(webSocketConstructor)),
+  );
+
+const failure = (error: { readonly _tag: string; readonly message: string }) =>
+  `${error._tag}: ${error.message}`;
+
+test("a worker's channel serves the host's group with its own login: hello, then Runs", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+
+      return yield* viaChannel(scoped.worker, (client) =>
+        Effect.gen(function* () {
+          const welcome = yield* client["machines.hello"](hello);
+
+          const claimed = yield* client["runs.claim"]({
+            machine: MachineId.make("box"),
+            lanes: 1,
+          });
+
+          const forOther = yield* client["runs.claim"]({
+            machine: MachineId.make("other"),
+            lanes: 1,
+          }).pipe(Effect.flip);
+
+          const emitted = yield* client["runs.emit"]({
+            event: "release.found",
+          });
+
+          return {
+            welcome: String(welcome.machine),
+            claimed,
+            forOther: failure(forOther),
+            emitted,
+          };
+        }),
+      );
+    }),
+  );
+
+  expect(result).toEqual({
+    welcome: "box",
+    claimed: [],
+    forOther: "Unauthorized: This token is for another machine than other",
+    emitted: [],
+  });
+});
+
+test("an Inbox reply on a worker's door is routed through the real Sessions, and a repeat is a duplicate", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { worker } = yield* tokens;
+      const general = CoordinatorId.make("general");
+      const session = SessionId.make("ses_general_host");
+
+      // `box` is known but away, so a wake for its session is stored for it
+      yield* viaChannel(worker, (client) => client["machines.hello"](hello));
+
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session,
+          coordinator: general,
+          role: "coordinator",
+          machine: MachineId.make("box"),
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+
+      yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.attachSession({ coordinator: general, session }),
+      );
+
+      const routed = HttpServer.addressFormattedWith((server) =>
+        ingest("box").pipe(Effect.provide(remote(server, worker))),
+      );
+
+      const first = yield* routed;
+      const again = yield* routed;
+
+      const stored = yield* Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql<{
+            readonly reason: string;
+            readonly message: string;
+          }>`SELECT reason, message FROM session_wakes WHERE session = ${session}`,
+      );
+
+      return { first, again: again._tag, stored };
+    }),
+  );
+
+  expect(result).toEqual({
+    first: Routed.cases.Coordinator.make({
+      coordinator: CoordinatorId.make("general"),
+    }),
+    again: "Duplicate",
+    stored: [{ reason: "reply", message: "From the host test" }],
+  });
+});
+
+test("held.answer credits only the token's own surface, and only writers hold, withdraw and send", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+
+      const item = yield* Effect.flatMap(HeldService, (held) =>
+        held.hold({
+          kind: "decision",
+          coordinator: CoordinatorId.make("general"),
+          title: "Ship it?",
+          summary: "",
+          recommendation: "yes",
+          choices: [
+            { id: "yes", label: "Yes" },
+            { id: "no", label: "No" },
+          ],
+          about: {},
+        }),
+      );
+
+      const answer = (from: "dashboard" | "inbox" | "session" | "cli") =>
+        Effect.flatMap(HeldService, (held) =>
+          held.answer({ held: item.id, from, choice: "yes" }),
+        );
+
+      const withHeld = <A, E>(
+        f: (held: HeldService["Service"]) => Effect.Effect<A, E>,
+      ) => Effect.flatMap(HeldService, f);
+
+      return {
+        dashboardAsInbox: yield* outcome(answer("inbox"), scoped.dashboard),
+        cliAsDashboard: yield* outcome(answer("dashboard"), scoped.cli),
+        pluginAsCli: yield* outcome(answer("cli"), scoped.plugin),
+        dashboardAsSession: yield* outcome(answer("session"), scoped.dashboard),
+        worker: yield* outcome(answer("session"), scoped.worker),
+        dashboardHolds: yield* outcome(
+          withHeld((held) =>
+            held.hold({
+              kind: "failure",
+              coordinator: CoordinatorId.make("general"),
+              title: "From the page",
+              summary: "",
+              choices: [],
+              about: {},
+            }),
+          ),
+          scoped.dashboard,
+        ),
+        dashboardWithdraws: yield* outcome(
+          withHeld((held) => held.withdraw({ held: item.id })),
+          scoped.dashboard,
+        ),
+        dashboardSends: yield* outcome(
+          withHeld((held) =>
+            held.markSent(
+              sent({ held: item.id, thread: "thr_1", message: "msg_1" }),
+            ),
+          ),
+          scoped.dashboard,
+        ),
+        cliAsCli: yield* outcome(answer("cli"), scoped.cli),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    dashboardAsInbox: "Unauthorized: A dashboard token can't answer as inbox",
+    cliAsDashboard: "Unauthorized: A cli token can't answer as dashboard",
+    pluginAsCli: "Unauthorized: A plugin token can't answer as cli",
+    dashboardAsSession:
+      "Unauthorized: A dashboard token can't answer as session",
+    worker: "Unauthorized: A worker token can't do this",
+    dashboardHolds: "Unauthorized: A dashboard token can't do this",
+    dashboardWithdraws: "Unauthorized: A dashboard token can't do this",
+    dashboardSends: "Unauthorized: A dashboard token can't do this",
+    cliAsCli: "ok",
+  });
+});
+
+test("each service's handlers refuse the scopes that may not call them", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+
+      return {
+        infraIssue: yield* outcome(
+          Effect.flatMap(InfraService, (infra) =>
+            infra.issueToken({ name: "more", scope: "cli" }),
+          ),
+          scoped.plugin,
+        ),
+        logAppend: yield* outcome(
+          Effect.flatMap(LogService, (log) =>
+            log.append({
+              kind: "system",
+              text: "hello",
+              notable: false,
+              level: "info",
+            }),
+          ),
+          scoped.dashboard,
+        ),
+        logPrune: yield* outcome(
+          Effect.flatMap(LogService, (log) => log.prune()),
+          scoped.worker,
+        ),
+        coordinatorsRetire: yield* outcome(
+          Effect.flatMap(CoordinatorsService, (coordinators) =>
+            coordinators.retire({
+              coordinator: CoordinatorId.make("kestrel"),
+              successor: CoordinatorId.make("general"),
+            }),
+          ),
+          scoped.plugin,
+        ),
+        workCreate: yield* outcome(
+          Effect.flatMap(WorkService, (work) =>
+            work.create({
+              kind: "task",
+              title: "From a worker",
+              stages: [],
+              coordinator: CoordinatorId.make("general"),
+            }),
+          ),
+          scoped.worker,
+        ),
+        workClaimForRun: yield* outcome(
+          Effect.flatMap(WorkService, (work) => work.claimForRun(claim)),
+          scoped.worker,
+        ),
+        checksStart: yield* outcome(
+          Effect.flatMap(ChecksService, (checks) => checks.start(start)),
+          scoped.dashboard,
+        ),
+        checksStartAsWorker: yield* outcome(
+          Effect.flatMap(ChecksService, (checks) => checks.start(start)),
+          scoped.worker,
+        ),
+        automationsReload: yield* outcome(
+          Effect.flatMap(AutomationsService, (automations) =>
+            automations.reload(),
+          ),
+          scoped.worker,
+        ),
+        automationsReloadAsPlugin: yield* outcome(
+          Effect.flatMap(AutomationsService, (automations) =>
+            automations.reload(),
+          ),
+          scoped.plugin,
+        ),
+        automationsList: yield* outcome(
+          Effect.flatMap(AutomationsService, (automations) =>
+            automations.list({}),
+          ),
+          scoped.worker,
+        ),
+        machinesForget: yield* outcome(
+          Effect.flatMap(MachinesService, (machines) =>
+            machines.forget({ machine: MachineId.make("other") }),
+          ),
+          scoped.plugin,
+        ),
+        machinesList: yield* outcome(
+          Effect.flatMap(MachinesService, (machines) => machines.list()),
+          scoped.plugin,
+        ),
+        runsQueueAsWorker: yield* outcome(
+          Effect.flatMap(RunsService, (runs) => runs.queue(byHand)),
+          scoped.worker,
+        ),
+        runsQueueAsAnotherSurface: yield* outcome(
+          Effect.flatMap(RunsService, (runs) => runs.queue(byHand)),
+          scoped.plugin,
+        ),
+        runsCancel: yield* outcome(
+          Effect.flatMap(RunsService, (runs) =>
+            runs.cancel({ run: RunId.make("run_host") }),
+          ),
+          scoped.worker,
+        ),
+        runsPark: yield* outcome(
+          Effect.flatMap(RunsService, (runs) => runs.park(park)),
+          scoped.worker,
+        ),
+        runsParkAsDashboard: yield* outcome(
+          Effect.flatMap(RunsService, (runs) => runs.park(park)),
+          scoped.dashboard,
+        ),
+        runsClaim: yield* outcome(
+          Effect.flatMap(RunsService, (runs) =>
+            runs.claim({ machine: MachineId.make("other"), lanes: 1 }),
+          ),
+          scoped.worker,
+        ),
+        runsList: yield* outcome(
+          Effect.flatMap(RunsService, (runs) => runs.list({})),
+          scoped.worker,
+        ),
+        runsEmitAsDashboard: yield* outcome(emit, scoped.dashboard),
+        runsEmitAsWorker: yield* outcome(emit, scoped.worker),
+        runsEmitAsPlugin: yield* outcome(emit, scoped.plugin),
+        runsEmitAsCli: yield* outcome(emit, scoped.cli),
+        machinesHelloOverHttp: yield* outcome(
+          Effect.flatMap(MachinesService, (machines) => machines.hello(hello)),
+          scoped.worker,
+        ),
+        githubIngest: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.ingest({ events: [] }),
+          ),
+          scoped.dashboard,
+        ),
+        githubIngestAsCli: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.ingest({ events: [] }),
+          ),
+          scoped.cli,
+        ),
+        githubToken: yield* outcome(
+          Effect.flatMap(GitHubService, (github) => github.token(tokenFor)),
+          scoped.plugin,
+        ),
+        githubAttention: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.attention({ coordinator: CoordinatorId.make("upkeep") }),
+          ),
+          scoped.worker,
+        ),
+        githubShepherdAdd: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.shepherdAdd(shepherd),
+          ),
+          scoped.worker,
+        ),
+        githubShepherdAddAsPlugin: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.shepherdAdd(shepherd),
+          ),
+          scoped.plugin,
+        ),
+        githubShepherdRecord: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.shepherdRecord(shepherdNote),
+          ),
+          scoped.plugin,
+        ),
+        githubShepherdRecordAsWorker: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.shepherdRecord(shepherdNote),
+          ),
+          scoped.worker,
+        ),
+        notifierNotify: yield* outcome(
+          Effect.flatMap(NotifierService, (notifier) =>
+            notifier.notify({
+              title: "Host test",
+              body: "",
+              urgent: false,
+              active: false,
+              key: "host-test",
+            }),
+          ),
+          scoped.worker,
+        ),
+        notifierSubscribe: yield* outcome(
+          Effect.flatMap(NotifierService, (notifier) =>
+            notifier.subscribe(subscription),
+          ),
+          scoped.cli,
+        ),
+        notifierSubscribeAsDashboard: yield* outcome(
+          Effect.flatMap(NotifierService, (notifier) =>
+            notifier.subscribe(subscription),
+          ),
+          scoped.dashboard,
+        ),
+        notifierPublicKey: yield* outcome(
+          Effect.flatMap(NotifierService, (notifier) => notifier.publicKey()),
+          scoped.worker,
+        ),
+        sessionsLinkAsWorker: yield* outcome(link, scoped.worker),
+        sessionsLink: yield* outcome(link, scoped.plugin),
+        sessionsList: yield* outcome(
+          Effect.flatMap(SessionsService, (sessions) => sessions.list({})),
+          scoped.worker,
+        ),
+        sessionsStart: yield* outcome(
+          Effect.flatMap(SessionsService, (sessions) =>
+            sessions.start({
+              title: "From a worker",
+              role: "coordinator",
+              why: "Host test",
+              prompt: "Hello",
+              coordinator: CoordinatorId.make("general"),
+            }),
+          ),
+          scoped.worker,
+        ),
+        sessionsSay: yield* outcome(
+          Effect.flatMap(SessionsService, (sessions) =>
+            sessions.say({ key: "host-test", session: linked, text: "Hi" }),
+          ),
+          scoped.plugin,
+        ),
+        sessionsObserve: yield* outcome(observe, scoped.dashboard),
+        sessionsObserveAnotherMachine: yield* outcome(observe, scoped.worker),
+        liveSnapshot: yield* outcome(snapshot, scoped.worker),
+        liveSnapshotAsPlugin: yield* outcome(snapshot, scoped.plugin),
+        inboxDoors: yield* outcome(
+          Effect.flatMap(InboxService, (inbox) => inbox.doors()),
+          scoped.worker,
+        ),
+        inboxThreads: yield* outcome(
+          Effect.flatMap(InboxService, (inbox) => inbox.threads({})),
+          scoped.plugin,
+        ),
+        inboxSetPrimary: yield* outcome(
+          Effect.flatMap(InboxService, (inbox) =>
+            inbox.setPrimary({ machine: MachineId.make("box") }),
+          ),
+          scoped.plugin,
+        ),
+        inboxSend: yield* outcome(
+          Effect.flatMap(InboxService, (inbox) =>
+            inbox.send({ subject: "From a worker", body: "Hello" }),
+          ),
+          scoped.worker,
+        ),
+        inboxIngestAsDashboard: yield* outcome(ingest("box"), scoped.dashboard),
+        inboxIngestAnotherDoor: yield* outcome(ingest("other"), scoped.worker),
+        // Routed for real: an unknown thread with no session or work wakes
+        // General through Sessions, which has no session for it
+        inboxIngest: yield* outcome(ingest("box"), scoped.worker),
+        wikiIndex: yield* outcome(
+          wikiCall((wiki) => wiki.index()),
+          scoped.worker,
+        ),
+        wikiBrief: yield* outcome(
+          wikiCall((wiki) =>
+            wiki.brief({ coordinator: CoordinatorId.make("upkeep") }),
+          ),
+          scoped.plugin,
+        ),
+        wikiPropose: yield* outcome(
+          wikiCall((wiki) => wiki.propose(proposal)),
+          scoped.dashboard,
+        ),
+        wikiStamp: yield* outcome(
+          wikiCall((wiki) =>
+            wiki.stamp({
+              path: wikiPath,
+              by: CoordinatorId.make("upkeep"),
+            }),
+          ),
+          scoped.dashboard,
+        ),
+        wikiLand: yield* outcome(
+          wikiCall((wiki) => wiki.land({ batch: 1 })),
+          scoped.plugin,
+        ),
+        wikiReindex: yield* outcome(
+          wikiCall((wiki) => wiki.reindex()),
+          scoped.plugin,
+        ),
+        wikiReindexAsCli: yield* outcome(
+          wikiCall((wiki) => wiki.reindex()),
+          scoped.cli,
+        ),
+        wikiApprove: yield* outcome(
+          wikiCall((wiki) => wiki.approve({ proposal: "wpr_none" })),
+          scoped.worker,
+        ),
+        wikiReject: yield* outcome(
+          wikiCall((wiki) => wiki.reject({ proposal: "wpr_none" })),
+          scoped.plugin,
+        ),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    infraIssue: "Unauthorized: A plugin token can't do this",
+    logAppend: "Unauthorized: A dashboard token can't do this",
+    logPrune: "Unauthorized: A worker token can't do this",
+    coordinatorsRetire: "Unauthorized: A plugin token can't do this",
+    workCreate: "Unauthorized: A worker token can't do this",
+    workClaimForRun:
+      "Unauthorized: This token is for another machine than other",
+    checksStart: "Unauthorized: A dashboard token can't do this",
+    checksStartAsWorker: "ok",
+    automationsReload: "Unauthorized: A worker token can't do this",
+    automationsReloadAsPlugin: "ok",
+    automationsList: "ok",
+    machinesForget: "Unauthorized: A plugin token can't do this",
+    machinesList: "ok",
+    runsQueueAsWorker: "Unauthorized: A worker token can't do this",
+    runsQueueAsAnotherSurface:
+      "Unauthorized: A plugin token can only queue a by-hand run of its own",
+    runsCancel: "Unauthorized: A worker token can't do this",
+    runsPark: "Unauthorized: A worker token can't do this",
+    runsParkAsDashboard: "ok",
+    runsClaim: "Unauthorized: This token is for another machine than other",
+    runsList: "ok",
+    runsEmitAsDashboard: "Unauthorized: A dashboard token can't do this",
+    runsEmitAsWorker: "ok",
+    runsEmitAsPlugin: "ok",
+    runsEmitAsCli: "ok",
+    machinesHelloOverHttp:
+      "Unauthorized: A hello is only accepted on the worker channel",
+    githubIngest: "Unauthorized: A dashboard token can't do this",
+    githubIngestAsCli: "ok",
+    githubToken: "Unauthorized: A plugin token can't do this",
+    githubAttention: "ok",
+    githubShepherdAdd: "Unauthorized: A worker token can't do this",
+    githubShepherdAddAsPlugin: "ok",
+    githubShepherdRecord: "Unauthorized: A plugin token can't do this",
+    githubShepherdRecordAsWorker: "ok",
+    notifierNotify: "Unauthorized: A worker token can't do this",
+    notifierSubscribe: "Unauthorized: A cli token can't do this",
+    notifierSubscribeAsDashboard: "ok",
+    notifierPublicKey: "ok",
+    sessionsLinkAsWorker: "Unauthorized: A worker token can't do this",
+    sessionsLink: "ok",
+    sessionsList: "ok",
+    sessionsStart: "Unauthorized: A worker token can't do this",
+    sessionsSay: "Unauthorized: A plugin token can't do this",
+    sessionsObserve: "Unauthorized: A dashboard token can't do this",
+    sessionsObserveAnotherMachine:
+      "Unauthorized: This token is for another machine than other",
+    liveSnapshot: "ok",
+    liveSnapshotAsPlugin: "ok",
+    inboxDoors: "ok",
+    inboxThreads: "ok",
+    inboxSetPrimary: "Unauthorized: A plugin token can't do this",
+    inboxSend: "Unauthorized: A worker token can't do this",
+    inboxIngestAsDashboard: "Unauthorized: A dashboard token can't do this",
+    inboxIngestAnotherDoor:
+      "Unauthorized: This token is for another machine than other",
+    inboxIngest: "ok",
+    wikiIndex: "ok",
+    wikiBrief: "ok",
+    wikiPropose: "Unauthorized: A dashboard token can't do this",
+    wikiStamp: "Unauthorized: A dashboard token can't do this",
+    wikiLand: "Unauthorized: A plugin token can't do this",
+    wikiReindex: "Unauthorized: A plugin token can't do this",
+    wikiReindexAsCli: "ok",
+    wikiApprove: "Unauthorized: A worker token can't do this",
+    wikiReject: "Unauthorized: A plugin token can't do this",
+  });
+});
+
+test("a coordinator's brief carries the wiki's pages for it, through the real Wiki", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { worker } = yield* tokens;
+      const upkeep = CoordinatorId.make("upkeep");
+
+      const brief = yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.brief({ coordinator: upkeep }),
+      );
+
+      const page = yield* HttpServer.addressFormattedWith((server) =>
+        wikiCall((wiki) => wiki.page({ path: wikiPath })).pipe(
+          Effect.provide(remote(server, worker)),
+        ),
+      );
+
+      return {
+        wiki: brief.wiki,
+        title: page.entry.title,
+        his: page.decisions.map((each) => [each.heading, each.his]),
+      };
+    }),
+    { "coordinators/upkeep": upkeepPage },
+  );
+
+  expect(result).toEqual({
+    wiki: [wikiPath],
+    title: "Upkeep",
+    his: [["Rebuild from scratch", true]],
+  });
+});

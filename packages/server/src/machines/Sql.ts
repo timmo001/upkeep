@@ -1,0 +1,412 @@
+/**
+ * Machines and the server's end of the worker channel, over the store. The
+ * `machines` table holds what each worker said in its hello and how it's
+ * placed; whether it's connected is live state in `Connections`. `layerService`
+ * builds `Machines.Service` over that state and `layerChannel` builds
+ * `Channel` over the same state. Each connection serves the group it's
+ * handed with the handlers from the connecting effect's context (the HTTP
+ * route's, in production), so the channel builds before the services whose
+ * handlers call workers through it, such as Runs.
+ *
+ * Each connection gets its own `RpcServer` for that group, so every handler
+ * sees that worker's login, and one `RpcClient` for `WorkerRpcs`. `hello` is
+ * the only way a connection becomes usable.
+ */
+import { Authenticated } from "@upkeep/api/auth";
+import { WorkerRpcs } from "@upkeep/api/channel";
+import { CurrentCaller } from "@upkeep/api/auth";
+import type { MachineId } from "@upkeep/api/ids";
+import type { Caller } from "@upkeep/api/infra/Schema";
+import { Service as Log } from "@upkeep/api/log/Service";
+import {
+  Capabilities,
+  Machine,
+  MachineNotFound,
+  type MachineRef,
+  NoMachine,
+  type PlaceRequest,
+  Placement,
+  ProtocolMismatch,
+  type SetPlacement,
+  Welcome,
+  WrongMachine,
+  type Hello,
+} from "@upkeep/api/machines/Schema";
+import { Service } from "@upkeep/api/machines/Service";
+import { openLink, makeLinkServer } from "@upkeep/api/mux";
+import { protocol } from "@upkeep/api/protocol";
+import {
+  Context,
+  DateTime,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Ref,
+  Schedule,
+  Schema,
+  Scope,
+} from "effect";
+import {
+  type Rpc,
+  RpcClient,
+  RpcSerialization,
+  RpcServer,
+  type RpcGroup,
+} from "effect/rpc";
+import { Socket, SocketServer } from "effect/socket";
+import { SqlClient } from "effect/sql";
+import { forCaller } from "../tokens/Authenticated.ts";
+import { version } from "../version.ts";
+import { Channel, type Served, type WorkerClient } from "./Channel.ts";
+import * as Live from "./Connections.ts";
+import { place } from "./place.ts";
+
+interface Row {
+  readonly id: string;
+  readonly version: string;
+  readonly protocol: number;
+  readonly capabilities: string;
+  readonly placement: string;
+  readonly last_seen: string;
+}
+
+const capabilitiesJson = Schema.fromJsonString(Capabilities);
+const placementJson = Schema.fromJsonString(Placement);
+const encodeCapabilities = Schema.encodeSync(capabilitiesJson);
+const encodePlacement = Schema.encodeSync(placementJson);
+const decodeMachine = Schema.decodeUnknownSync(Machine);
+
+const defaultPlacement: Placement = {
+  lanes: 2,
+  takesRuns: true,
+  takesSessions: true,
+  herdrHome: false,
+};
+
+const toMachine = (row: Row, connected: boolean): Machine =>
+  decodeMachine({
+    id: row.id,
+    version: row.version,
+    protocol: row.protocol,
+    capabilities: JSON.parse(row.capabilities),
+    placement: JSON.parse(row.placement),
+    connected,
+    lastSeen: row.last_seen,
+  });
+
+export const layerService = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const log = yield* Log;
+    const connections = yield* Live.Connections;
+
+    const rowOf = (machine: MachineId) =>
+      sql<Row>`SELECT * FROM machines WHERE id = ${machine}`.pipe(
+        Effect.map((rows) => rows[0]),
+        Effect.orDie,
+      );
+
+    const all = Effect.gen(function* () {
+      const rows = yield* sql<Row>`SELECT * FROM machines ORDER BY id`.pipe(
+        Effect.orDie,
+      );
+
+      const connected = new Set<string>(yield* connections.connected);
+
+      return rows.map((row) => toMachine(row, connected.has(row.id)));
+    });
+
+    const list = Effect.fn("Machines.list")(() => all);
+
+    const get = Effect.fn("Machines.get")(function* (input: MachineRef) {
+      const row = yield* rowOf(input.machine);
+
+      if (row === undefined)
+        return yield* new MachineNotFound({ machine: input.machine });
+
+      return toMachine(
+        row,
+        Option.isSome(yield* connections.get(input.machine)),
+      );
+    });
+
+    /** Without a caller or a connection (a call made in process) there's nothing to check or mark. */
+    const hello = Effect.fn("Machines.hello")(function* (input: Hello) {
+      const caller = yield* Effect.serviceOption(CurrentCaller);
+      const connection = yield* Effect.serviceOption(Live.CurrentConnection);
+
+      if (Option.isSome(caller)) {
+        const login = caller.value.machine;
+
+        if (login === undefined)
+          return yield* Effect.die(
+            new Error("A hello arrived on a token with no machine"),
+          );
+
+        if (login !== input.machine)
+          return yield* new WrongMachine({ login, hello: input.machine });
+      }
+
+      if (input.protocol !== protocol)
+        return yield* new ProtocolMismatch({
+          server: protocol,
+          worker: input.protocol,
+        });
+
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const before = yield* Ref.make<Row | undefined>(undefined);
+
+      const persist = sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const existing =
+              (yield* sql<Row>`SELECT * FROM machines WHERE id = ${input.machine}`)[0];
+
+            yield* sql`INSERT INTO machines (id, version, protocol, capabilities, placement, last_seen)
+              VALUES (${input.machine}, ${input.version}, ${input.protocol}, ${encodeCapabilities(input.capabilities)}, ${encodePlacement(defaultPlacement)}, ${now})
+              ON CONFLICT (id) DO UPDATE SET version = excluded.version, protocol = excluded.protocol,
+                capabilities = excluded.capabilities, last_seen = excluded.last_seen`;
+
+            yield* Ref.set(before, existing);
+          }),
+        )
+        .pipe(Effect.orDie);
+
+      yield* Option.isSome(connection)
+        ? connections.ready(connection.value, persist)
+        : persist;
+
+      const known = yield* Ref.get(before);
+      const changed = known === undefined || known.version !== input.version;
+
+      yield* log.append({
+        kind: "system",
+        text: `${input.machine} connected (version ${input.version})`,
+        notable: changed,
+        level: "info",
+      });
+
+      const row = yield* rowOf(input.machine);
+
+      return Welcome.make({
+        machine: input.machine,
+        serverVersion: version,
+        placement:
+          row === undefined ? defaultPlacement : toMachine(row, true).placement,
+      });
+    });
+
+    const setPlacement = Effect.fn("Machines.setPlacement")(function* (
+      input: SetPlacement,
+    ) {
+      const done = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const row =
+              (yield* sql<Row>`SELECT * FROM machines WHERE id = ${input.machine}`)[0];
+
+            if (row === undefined) return false;
+
+            yield* sql`UPDATE machines SET placement = ${encodePlacement(input.placement)} WHERE id = ${input.machine}`;
+
+            if (input.placement.herdrHome)
+              yield* sql`UPDATE machines SET placement = json_set(placement, '$.herdrHome', json('false'))
+                WHERE id != ${input.machine}`;
+
+            return true;
+          }),
+        )
+        .pipe(Effect.orDie);
+
+      if (!done) return yield* new MachineNotFound({ machine: input.machine });
+
+      yield* log.append({
+        kind: "system",
+        text: `Placement of ${input.machine} changed: ${input.placement.lanes} lanes, ${input.placement.takesRuns ? "takes runs" : "no runs"}, ${input.placement.takesSessions ? "takes sessions" : "no sessions"}${input.placement.herdrHome ? ", Herdr home" : ""}`,
+        notable: true,
+        level: "info",
+      });
+
+      return yield* get({ machine: input.machine });
+    });
+
+    const placeOn = Effect.fn("Machines.place")(function* (
+      request: PlaceRequest,
+    ) {
+      const chosen = place(request, yield* all);
+
+      if (chosen === undefined) return yield* new NoMachine({ request });
+
+      return chosen;
+    });
+
+    const forget = Effect.fn("Machines.forget")(function* (input: MachineRef) {
+      const row = yield* rowOf(input.machine);
+
+      if (row === undefined)
+        return yield* new MachineNotFound({ machine: input.machine });
+
+      yield* connections.evict(
+        input.machine,
+        sql`DELETE FROM machines WHERE id = ${input.machine}`.pipe(
+          Effect.orDie,
+          Effect.asVoid,
+        ),
+      );
+      yield* log.append({
+        kind: "system",
+        text: `${input.machine} forgotten`,
+        notable: true,
+        level: "info",
+      });
+    });
+
+    return Service.of({
+      list,
+      get,
+      hello,
+      setPlacement,
+      place: placeOn,
+      forget,
+    });
+  }),
+).pipe(Layer.provideMerge(Live.layer));
+
+/** Every virtual socket of a link is closed together, so closing the real one is enough. */
+const closing = (real: Socket.Socket) =>
+  Effect.gen(function* () {
+    const writer = yield* real.writer;
+
+    return writer
+      .write(new Socket.CloseEvent(1000, "closed by the server"))
+      .pipe(Effect.ignore);
+  });
+
+const pingEvery = "10 seconds";
+
+/** How long a dropped connection's client keeps answering with `RpcClientError` before it's released. */
+const clientGrace = "30 seconds";
+
+export const layerChannel = Layer.effect(
+  Channel,
+  Effect.gen(function* () {
+    const connections = yield* Live.Connections;
+    const channelScope = yield* Effect.scope;
+
+    const connect = Effect.fn("Channel.connect")(function* <
+      Rpcs extends Rpc.Any,
+    >(group: RpcGroup.RpcGroup<Rpcs>, socket: Socket.Socket, caller: Caller) {
+      const machine = caller.machine;
+
+      if (machine === undefined) return;
+
+      const handlers = yield* Effect.context<Served<Rpcs>>();
+      const number = yield* connections.next;
+      const close = yield* closing(socket);
+      const opened = yield* Effect.option(openLink(socket, "S"));
+
+      if (Option.isNone(opened)) return;
+
+      const link = opened.value;
+
+      // The client outlives the request's scope by a moment, so a call that
+      // was in flight when the link dropped, or is made on a client a caller
+      // still holds, fails with `RpcClientError` instead of being interrupted.
+      const clientScope = yield* Scope.make();
+
+      const setup = Effect.gen(function* () {
+        const clientContext = yield* Layer.buildWithScope(
+          RpcClient.layerProtocolSocket({
+            retryPolicy: Schedule.recurs(0),
+            pingInterval: pingEvery,
+            onPingTimeout: close,
+          }).pipe(
+            Layer.provide(Layer.succeed(Socket.Socket, link.calls)),
+            Layer.provide(RpcSerialization.layerJson),
+          ),
+          clientScope,
+        );
+
+        const client: WorkerClient = yield* RpcClient.make(WorkerRpcs).pipe(
+          Effect.provideContext(clientContext),
+          Scope.provide(clientScope),
+        );
+
+        const connection: Live.Connection = {
+          number,
+          machine,
+          client,
+          close,
+          isOpen: link.isOpen,
+        };
+
+        const login = Context.get(
+          yield* Layer.build(forCaller(caller)),
+          Authenticated,
+        );
+
+        const middleware = Authenticated.of((effect, options) =>
+          login(
+            Effect.provideService(effect, Live.CurrentConnection, connection),
+            options,
+          ),
+        );
+
+        const { server, accept } = yield* makeLinkServer;
+
+        yield* Layer.build(
+          RpcServer.layer(group).pipe(
+            Layer.provide(RpcServer.layerProtocolSocketServer),
+            Layer.provide(Layer.succeed(SocketServer.SocketServer, server)),
+            Layer.provide(RpcSerialization.layerJson),
+            Layer.provide(
+              Layer.succeedContext(
+                Context.add(handlers, Authenticated, middleware),
+              ),
+            ),
+          ),
+        );
+
+        yield* accept(link);
+
+        return connection;
+      }).pipe(
+        Effect.onExit((exit) =>
+          Exit.isFailure(exit)
+            ? Scope.close(clientScope, Exit.void)
+            : Effect.void,
+        ),
+      );
+
+      const connection = yield* setup;
+
+      yield* link.closed.pipe(
+        Effect.ensuring(
+          connections.closed(connection).pipe(
+            Effect.andThen(
+              Effect.forkIn(
+                Effect.sleep(clientGrace).pipe(
+                  Effect.andThen(Scope.close(clientScope, Exit.void)),
+                  Effect.onInterrupt(() => Scope.close(clientScope, Exit.void)),
+                ),
+                channelScope,
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+
+    return Channel.of({
+      connect,
+      worker: (machine) =>
+        connections
+          .get(machine)
+          .pipe(Effect.map(Option.map((connection) => connection.client))),
+      connected: connections.connected,
+      changes: connections.changes,
+    });
+  }),
+);

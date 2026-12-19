@@ -1,0 +1,1080 @@
+/**
+ * Coordinators over its real `layerSql`, S1's `:memory:` store and the real
+ * Log, Work and Held: seeding, messages, declines
+ * and bounces, retiring, remit clashes, briefs, fresh sessions and the
+ * change stream.
+ */
+import { expect, test } from "bun:test";
+import { Service } from "@upkeep/api/coordinators/Service";
+import {
+  builtInCoordinators,
+  CoordinatorId,
+  MachineId,
+  MessageId,
+  RepoSlug,
+  SessionId,
+  WikiPath,
+} from "@upkeep/api/ids";
+import { CannotRetire } from "@upkeep/api/coordinators/Schema";
+import {
+  Effect,
+  Fiber,
+  Layer,
+  Predicate,
+  Ref,
+  type Scope,
+  Stream,
+} from "effect";
+import { CoordinatorHooks } from "./Hooks.ts";
+import * as Log from "@upkeep/api/log/Service";
+import * as Work from "@upkeep/api/work/Service";
+import { heldItems, recordSessions, testLayer } from "./testing.ts";
+import { layerSql } from "./Sql.ts";
+
+const id = (value: string) => CoordinatorId.make(value);
+
+const run = <A, E>(
+  effect: Effect.Effect<A, E, Scope.Scope | Layer.Success<typeof testLayer>>,
+) => Effect.runPromise(effect.pipe(Effect.scoped, Effect.provide(testLayer)));
+
+const emptyRemit = {
+  repos: [],
+  ownerGlobs: [],
+  paths: [],
+  machines: [],
+  topics: [],
+};
+
+const newWork = (coordinator: string) =>
+  Work.Service.use((work) =>
+    work.create({
+      kind: "task",
+      title: "A task",
+      stages: ["build"],
+      coordinator: id(coordinator),
+    }),
+  );
+
+test("seeding gives the seven in order, and running it again changes nothing", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      const seeded = yield* coordinators.list();
+
+      expect(seeded.map((c) => c.id)).toEqual(
+        builtInCoordinators.map((name) => id(name)),
+      );
+
+      yield* coordinators.update({
+        coordinator: id("kestrel"),
+        description: "Edited by hand",
+      });
+
+      const again = yield* Service.pipe(Effect.provide(layerSql));
+      const after = yield* again.list();
+
+      expect(after).toHaveLength(7);
+      expect(after.find((c) => c.id === id("kestrel"))?.description).toBe(
+        "Edited by hand",
+      );
+    }),
+  );
+});
+
+test("the seeded remits route Home Assistant Core's integration to System Bridge", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      expect(
+        yield* coordinators.route({
+          repo: RepoSlug.make("home-assistant/core"),
+          path: "homeassistant/components/system_bridge/sensor.py",
+        }),
+      ).toEqual({ coordinator: id("system-bridge"), by: "repo-path" });
+
+      expect(
+        yield* coordinators.route({
+          repo: RepoSlug.make("home-assistant/core"),
+          path: "homeassistant/components/hue/light.py",
+        }),
+      ).toEqual({ coordinator: id("home-assistant"), by: "owner-glob" });
+
+      expect(
+        yield* coordinators.route({
+          repo: RepoSlug.make("timmo001/kestrel"),
+        }),
+      ).toEqual({ coordinator: id("kestrel"), by: "repo" });
+    }),
+  );
+});
+
+test("routing uses the work's coordinator while it is open, and not once it is done", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const work = yield* Work.Service;
+      const item = yield* newWork("machines");
+
+      expect(
+        yield* coordinators.route({
+          work: item.id,
+          repo: RepoSlug.make("timmo001/kestrel"),
+        }),
+      ).toEqual({ coordinator: id("machines"), by: "open-work" });
+
+      yield* work.update({ work: item.id, patch: { state: "done" } });
+
+      expect(
+        yield* coordinators.route({
+          work: item.id,
+          repo: RepoSlug.make("timmo001/kestrel"),
+        }),
+      ).toEqual({ coordinator: id("kestrel"), by: "repo" });
+    }),
+  );
+});
+
+test("a handover wakes its receiver, is accepted and moves the work; an FYI never wakes", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const work = yield* Work.Service;
+      const { wakes } = yield* recordSessions;
+      const item = yield* newWork("upkeep");
+
+      const handover = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "Please take this",
+      });
+
+      expect(handover.state).toBe("open");
+      expect(handover.read).toBe(false);
+      expect(yield* Ref.get(wakes)).toEqual([
+        {
+          coordinator: id("kestrel"),
+          reason: "handover",
+          message: "Please take this",
+        },
+      ]);
+
+      yield* coordinators.send({
+        kind: "fyi",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        body: "For your information",
+      });
+
+      expect(yield* Ref.get(wakes)).toHaveLength(1);
+
+      const accepted = yield* coordinators.accept({ message: handover.id });
+
+      expect(accepted.state).toBe("accepted");
+      expect((yield* work.get({ work: item.id })).coordinator).toBe(
+        id("kestrel"),
+      );
+
+      const closed = yield* coordinators
+        .accept({ message: handover.id })
+        .pipe(Effect.flip);
+
+      expect(closed._tag).toBe("MessageClosed");
+    }),
+  );
+});
+
+test("an ask is answered by one reply, which never invites another", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const { wakes } = yield* recordSessions;
+
+      const ask = yield* coordinators.send({
+        kind: "ask",
+        from: id("upkeep"),
+        to: id("machines"),
+        body: "Which disk?",
+      });
+
+      const answer = yield* coordinators.reply({
+        message: ask.id,
+        from: id("machines"),
+        body: "The big one",
+      });
+
+      expect(answer.kind).toBe("reply");
+      expect(answer.to).toBe(id("upkeep"));
+      expect(answer.replyTo).toBe(ask.id);
+      expect(answer.state).toBe("answered");
+
+      const messages = yield* coordinators.messages({
+        coordinator: id("upkeep"),
+      });
+
+      expect(messages.map((m) => m.id)).toEqual([answer.id, ask.id]);
+      expect(messages.find((m) => m.id === ask.id)?.state).toBe("answered");
+      expect((yield* Ref.get(wakes)).map((w) => w.reason)).toEqual([
+        "ask",
+        "reply",
+      ]);
+
+      for (const message of [ask.id, answer.id]) {
+        const error = yield* coordinators
+          .reply({ message, from: id("upkeep"), body: "And another" })
+          .pipe(Effect.flip);
+
+        expect(error._tag).toBe("MessageClosed");
+      }
+    }),
+  );
+});
+
+test("markRead clears unread, and an unknown message isn't found", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      const fyi = yield* coordinators.send({
+        kind: "fyi",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        body: "Read me",
+      });
+
+      expect(
+        yield* coordinators.messages({
+          coordinator: id("kestrel"),
+          unreadOnly: true,
+        }),
+      ).toHaveLength(1);
+
+      yield* coordinators.markRead({ message: fyi.id });
+
+      expect(
+        yield* coordinators.messages({
+          coordinator: id("kestrel"),
+          unreadOnly: true,
+        }),
+      ).toHaveLength(0);
+
+      const missing = yield* coordinators
+        .markRead({ message: MessageId.make("msg_missing") })
+        .pipe(Effect.flip);
+
+      expect(missing._tag).toBe("MessageNotFound");
+
+      const unknown = yield* coordinators
+        .messages({ coordinator: id("nobody") })
+        .pipe(Effect.flip);
+
+      expect(unknown._tag).toBe("CoordinatorNotFound");
+    }),
+  );
+});
+
+test("a declined handover goes back, a second decline bounces to General, and General's decline holds one decision", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const work = yield* Work.Service;
+      const { wakes } = yield* recordSessions;
+      const item = yield* newWork("upkeep");
+
+      const first = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "A task for you",
+      });
+
+      const declined = yield* coordinators.decline({
+        message: first.id,
+        by: id("kestrel"),
+        reason: "Not cameras",
+      });
+
+      expect(declined.state).toBe("declined");
+      expect(declined.declined).toEqual({
+        by: id("kestrel"),
+        reason: "Not cameras",
+      });
+      expect((yield* work.get({ work: item.id })).coordinator).toBe(
+        id("upkeep"),
+      );
+      expect((yield* Ref.get(wakes)).map((w) => w.coordinator)).toEqual([
+        id("kestrel"),
+        id("upkeep"),
+      ]);
+
+      const again = yield* coordinators
+        .decline({ message: first.id, by: id("kestrel"), reason: "Still no" })
+        .pipe(Effect.flip);
+
+      expect(again._tag).toBe("AlreadyDeclined");
+
+      const resent = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("groundwork"),
+        work: item.id,
+        body: "A task for you",
+      });
+
+      const bounced = yield* coordinators.decline({
+        message: resent.id,
+        by: id("groundwork"),
+        reason: "Not the library",
+      });
+
+      expect(bounced.state).toBe("bounced");
+
+      const forwarded = (yield* coordinators.messages({
+        coordinator: id("general"),
+      })).find((m) => m.kind === "handover");
+
+      expect(forwarded?.from).toBe(id("upkeep"));
+      expect(forwarded?.state).toBe("open");
+      expect(forwarded?.body).toContain("Declined by kestrel: Not cameras");
+      expect(forwarded?.body).toContain(
+        "Declined by groundwork: Not the library",
+      );
+      expect(forwarded?.body).toContain("A task for you");
+
+      yield* coordinators.decline({
+        message: forwarded?.id ?? first.id,
+        by: id("general"),
+        reason: "Nobody should have it",
+      });
+
+      const decisions = yield* heldItems;
+
+      expect(decisions).toHaveLength(1);
+      expect(decisions[0]?.kind).toBe("decision");
+      expect(decisions[0]?.coordinator).toBe(id("general"));
+      expect(decisions[0]?.recommendation).toBe("upkeep");
+      expect(decisions[0]?.choices.map((c) => c.id)).toEqual([
+        ...builtInCoordinators,
+        "keep",
+      ]);
+
+      const toGeneral = (yield* coordinators.messages({
+        coordinator: id("general"),
+      })).filter((m) => m.kind === "handover");
+
+      expect(toGeneral).toHaveLength(1);
+      expect(toGeneral[0]?.state).toBe("declined");
+    }),
+  );
+});
+
+test("an ask or an FYI can't be declined, and a handover without work bounces at once", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      const ask = yield* coordinators.send({
+        kind: "ask",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        body: "A question",
+      });
+
+      const closed = yield* coordinators
+        .decline({ message: ask.id, by: id("kestrel"), reason: "No" })
+        .pipe(Effect.flip);
+
+      expect(closed._tag).toBe("MessageClosed");
+
+      const handover = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        body: "No work attached",
+      });
+
+      const bounced = yield* coordinators.decline({
+        message: handover.id,
+        by: id("kestrel"),
+        reason: "Not mine",
+      });
+
+      expect(bounced.state).toBe("bounced");
+      expect(
+        (yield* coordinators.messages({ coordinator: id("general") })).some(
+          (m) => m.kind === "handover" && m.body.includes("Not mine"),
+        ),
+      ).toBe(true);
+    }),
+  );
+});
+
+test("retiring moves open work and open messages, and refuses the four cases", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const work = yield* Work.Service;
+
+      const open = yield* newWork("kestrel");
+      const done = yield* newWork("kestrel");
+
+      yield* work.update({ work: done.id, patch: { state: "done" } });
+
+      const message = yield* coordinators.send({
+        kind: "fyi",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        body: "Heads up",
+      });
+
+      const retired = yield* coordinators.retire({
+        coordinator: id("kestrel"),
+        successor: id("upkeep"),
+      });
+
+      expect(retired.state).toBe("retired");
+      expect(retired.successor).toBe(id("upkeep"));
+      expect((yield* work.get({ work: open.id })).coordinator).toBe(
+        id("upkeep"),
+      );
+      expect((yield* work.get({ work: done.id })).coordinator).toBe(
+        id("kestrel"),
+      );
+      expect(
+        (yield* coordinators.messages({ coordinator: id("upkeep") })).some(
+          (m) => m.id === message.id && m.to === id("upkeep"),
+        ),
+      ).toBe(true);
+
+      const to = yield* coordinators
+        .send({
+          kind: "fyi",
+          from: id("upkeep"),
+          to: id("kestrel"),
+          body: "Too late",
+        })
+        .pipe(Effect.flip);
+
+      expect(to._tag).toBe("CoordinatorRetired");
+      expect(to).toMatchObject({ successor: id("upkeep") });
+
+      const reason = (coordinator: string, successor: string) =>
+        coordinators
+          .retire({ coordinator: id(coordinator), successor: id(successor) })
+          .pipe(
+            Effect.flip,
+            Effect.map((error) =>
+              error instanceof CannotRetire ? error.reason : error._tag,
+            ),
+          );
+
+      expect(yield* reason("general", "upkeep")).toBe("general");
+      expect(yield* reason("machines", "machines")).toBe("own-successor");
+      expect(yield* reason("kestrel", "upkeep")).toBe("already-retired");
+      expect(yield* reason("machines", "kestrel")).toBe("successor-retired");
+      expect(yield* reason("nobody", "upkeep")).toBe("CoordinatorNotFound");
+      expect(yield* reason("machines", "nobody")).toBe("CoordinatorNotFound");
+    }),
+  );
+});
+
+test("a remit clash is refused and writes nothing; overlapping globs and retired remits don't clash", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      const before = yield* coordinators.list();
+
+      const created = yield* coordinators
+        .create({
+          id: id("cameras"),
+          name: "Cameras",
+          description: "",
+          remit: {
+            ...emptyRemit,
+            repos: [RepoSlug.make("timmo001/KESTREL")],
+          },
+        })
+        .pipe(Effect.flip);
+
+      expect(created._tag).toBe("RemitClash");
+      expect(created).toMatchObject({
+        coordinator: id("cameras"),
+        other: id("kestrel"),
+      });
+      expect(yield* coordinators.list()).toEqual(before);
+
+      yield* coordinators.update({
+        coordinator: id("upkeep"),
+        remit: { ...emptyRemit, machines: [MachineId.make("m1")] },
+      });
+
+      const updated = yield* coordinators
+        .update({
+          coordinator: id("machines"),
+          remit: { ...emptyRemit, machines: [MachineId.make("m1")] },
+        })
+        .pipe(Effect.flip);
+
+      expect(updated._tag).toBe("RemitClash");
+      expect(updated).toMatchObject({
+        other: id("upkeep"),
+        entry: "m1",
+      });
+
+      yield* coordinators.create({
+        id: id("overlap"),
+        name: "Overlap",
+        description: "",
+        remit: { ...emptyRemit, ownerGlobs: ["home-assistant/c*"] },
+      });
+
+      yield* coordinators.retire({
+        coordinator: id("overlap"),
+        successor: id("general"),
+      });
+
+      yield* coordinators.create({
+        id: id("again"),
+        name: "Again",
+        description: "",
+        remit: { ...emptyRemit, ownerGlobs: ["home-assistant/c*"] },
+      });
+
+      const created2 = yield* coordinators.get({ coordinator: id("again") });
+
+      expect(created2.state).toBe("active");
+
+      const exists = yield* coordinators
+        .create({
+          id: id("again"),
+          name: "Again",
+          description: "",
+          remit: emptyRemit,
+        })
+        .pipe(Effect.flip);
+
+      expect(exists._tag).toBe("CoordinatorExists");
+    }),
+  );
+});
+
+test("a creation gets the next position, and an update replaces a remit whole", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      yield* coordinators.create({
+        id: id("eighth"),
+        name: "Eighth",
+        description: "New",
+        remit: { ...emptyRemit, topics: ["a"] },
+      });
+
+      const all = yield* coordinators.list();
+
+      expect(all.at(-1)?.id).toBe(id("eighth"));
+
+      const updated = yield* coordinators.update({
+        coordinator: id("eighth"),
+        remit: { ...emptyRemit, topics: ["b"] },
+      });
+
+      expect(updated.remit.topics).toEqual(["b"]);
+      expect(updated.name).toBe("Eighth");
+    }),
+  );
+});
+
+test("a subscriber to changes sees every send once", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      const seen = yield* coordinators
+        .changes()
+        .pipe(Stream.take(3), Stream.runCollect, Effect.forkScoped);
+
+      yield* Effect.yieldNow;
+
+      const sent = yield* Effect.forEach(["one", "two", "three"], (body) =>
+        coordinators.send({
+          kind: "fyi",
+          from: id("upkeep"),
+          to: id("kestrel"),
+          body,
+        }),
+      );
+
+      const changes = yield* Fiber.join(seen);
+
+      expect(
+        changes.map((change) =>
+          Predicate.isTagged(change, "Message") ? change.message.id : undefined,
+        ),
+      ).toEqual(sent.map((message) => message.id));
+    }),
+  );
+});
+
+test("the brief carries the remit's own work, others' work on its repositories, unread messages and the prompt", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const hooks = yield* CoordinatorHooks;
+      const work = yield* Work.Service;
+
+      yield* hooks.registerWiki(() =>
+        Effect.succeed([WikiPath.make("repos/timmo001/kestrel")]),
+      );
+
+      const mine = yield* newWork("kestrel");
+      const finished = yield* newWork("kestrel");
+
+      const theirs = yield* work.create({
+        kind: "bug",
+        title: "On Kestrel's repository",
+        stages: ["build"],
+        coordinator: id("machines"),
+        repos: [RepoSlug.make("timmo001/kestrel")],
+      });
+
+      yield* work.update({ work: finished.id, patch: { state: "done" } });
+
+      yield* coordinators.send({
+        kind: "fyi",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        body: "Unread",
+      });
+
+      const brief = yield* coordinators.brief({ coordinator: id("kestrel") });
+
+      expect(brief.coordinator.id).toBe(id("kestrel"));
+      expect(brief.others.map((other) => other.id)).toEqual(
+        builtInCoordinators.filter((name) => name !== "kestrel").map(id),
+      );
+      expect(brief.openWork).toEqual([mine.id]);
+      expect(brief.othersOnRepos).toEqual([
+        {
+          work: theirs.id,
+          coordinator: id("machines"),
+          repo: RepoSlug.make("timmo001/kestrel"),
+        },
+      ]);
+      expect(brief.unreadMessages.map((m) => m.body)).toEqual(["Unread"]);
+      expect(brief.wiki).toEqual([WikiPath.make("repos/timmo001/kestrel")]);
+      expect(brief.prompt).toContain("# Coordinator");
+      expect(brief.prompt).not.toContain("Upkeep changes; it doesn't add.");
+
+      const upkeep = yield* coordinators.brief({ coordinator: id("upkeep") });
+
+      expect(upkeep.prompt).toContain("Upkeep changes; it doesn't add.");
+    }),
+  );
+});
+
+test("a fresh session without Sessions fails NoRunner but keeps the handover; with it, it attaches the new session", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      const failed = yield* coordinators
+        .freshSession({
+          coordinator: id("kestrel"),
+          handover: "State of play",
+          reason: "by-hand",
+        })
+        .pipe(Effect.flip);
+
+      expect(failed._tag).toBe("NoRunner");
+      expect(
+        (yield* coordinators.messages({ coordinator: id("kestrel") })).map(
+          (m) => m.body,
+        ),
+      ).toEqual(["State of play"]);
+
+      const { started } = yield* recordSessions;
+
+      yield* coordinators.attachSession({
+        coordinator: id("kestrel"),
+        session: SessionId.make("old"),
+      });
+
+      const session = yield* coordinators.freshSession({
+        coordinator: id("kestrel"),
+        handover: "State of play",
+        reason: "periodic",
+      });
+
+      expect(session.replaces).toBe(SessionId.make("old"));
+      expect((yield* Ref.get(started))[0]).toEqual({
+        coordinator: id("kestrel"),
+        handover: "State of play",
+        reason: "periodic",
+        replaces: SessionId.make("old"),
+      });
+      expect(
+        (yield* coordinators.get({ coordinator: id("kestrel") })).session,
+      ).toBe(session.id);
+
+      yield* coordinators.retire({
+        coordinator: id("kestrel"),
+        successor: id("upkeep"),
+      });
+
+      const retired = yield* coordinators
+        .freshSession({
+          coordinator: id("kestrel"),
+          handover: "Too late",
+          reason: "by-hand",
+        })
+        .pipe(Effect.flip);
+
+      expect(retired._tag).toBe("CoordinatorRetired");
+    }),
+  );
+});
+
+test("waking before Sessions registers logs a warning and succeeds", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const log = yield* Log.Service;
+
+      yield* coordinators.send({
+        kind: "ask",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        body: "Anyone there?",
+      });
+
+      expect(
+        (yield* log.read({ limit: 200 })).entries.some(
+          (entry) =>
+            entry.level === "warn" &&
+            entry.text === "Couldn't wake kestrel: sessions aren't running",
+        ),
+      ).toBe(true);
+    }),
+  );
+});
+
+test("every message is also a notable talk row", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const log = yield* Log.Service;
+      const item = yield* newWork("upkeep");
+
+      const message = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("groundwork"),
+        work: item.id,
+        body: "Fix the library",
+      });
+
+      const entry = (yield* log.read({ limit: 200 })).entries.find(
+        (row) => row.message === message.id,
+      );
+
+      expect(entry).toMatchObject({
+        kind: "talk",
+        notable: true,
+        work: item.id,
+        text: `Upkeep handed over ${item.id} to Groundwork: Fix the library`,
+      });
+    }),
+  );
+});
+
+test("a handover re-sent while General's bounced one is still open stays in the chain, so the next decline bounces", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const item = yield* newWork("upkeep");
+
+      const send = (to: string) =>
+        coordinators.send({
+          kind: "handover",
+          from: id("upkeep"),
+          to: id(to),
+          work: item.id,
+          body: "A task for you",
+        });
+
+      const decline = (message: MessageId, by: string) =>
+        coordinators.decline({ message, by: id(by), reason: `${by} says no` });
+
+      const first = yield* send("kestrel");
+
+      expect((yield* decline(first.id, "kestrel")).state).toBe("declined");
+
+      const second = yield* send("groundwork");
+
+      expect((yield* decline(second.id, "groundwork")).state).toBe("bounced");
+
+      const forwarded = (yield* coordinators.messages({
+        coordinator: id("general"),
+      })).find((m) => m.kind === "handover");
+
+      expect(forwarded?.state).toBe("open");
+
+      const third = yield* send("machines");
+
+      expect((yield* decline(third.id, "machines")).state).toBe("bounced");
+
+      const toGeneral = (yield* coordinators.messages({
+        coordinator: id("general"),
+      })).filter((m) => m.kind === "handover");
+
+      expect(toGeneral).toHaveLength(2);
+    }),
+  );
+});
+
+test("only an accepted handover starts a new chain", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const item = yield* newWork("upkeep");
+
+      const first = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "Take it",
+      });
+
+      yield* coordinators.accept({ message: first.id });
+
+      const second = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "Take it again",
+      });
+
+      const declined = yield* coordinators.decline({
+        message: second.id,
+        by: id("kestrel"),
+        reason: "No",
+      });
+
+      expect(declined.state).toBe("declined");
+    }),
+  );
+});
+
+test("General's decision shows each earlier decline reason once", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const item = yield* newWork("upkeep");
+
+      const first = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "A task for you",
+      });
+
+      yield* coordinators.decline({
+        message: first.id,
+        by: id("kestrel"),
+        reason: "Not cameras",
+      });
+
+      const second = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("groundwork"),
+        work: item.id,
+        body: "A task for you",
+      });
+
+      yield* coordinators.decline({
+        message: second.id,
+        by: id("groundwork"),
+        reason: "Not the library",
+      });
+
+      const forwarded = (yield* coordinators.messages({
+        coordinator: id("general"),
+      })).find((m) => m.kind === "handover");
+
+      yield* coordinators.decline({
+        message: forwarded?.id ?? first.id,
+        by: id("general"),
+        reason: "Nobody",
+      });
+
+      const summary = (yield* heldItems)[0]?.summary ?? "";
+
+      expect(summary.split("Declined by kestrel: Not cameras")).toHaveLength(2);
+      expect(
+        summary.split("Declined by groundwork: Not the library"),
+      ).toHaveLength(2);
+      expect(summary.split("Declined by general: Nobody")).toHaveLength(2);
+    }),
+  );
+});
+
+test("a retired coordinator is never routed to, by name or by remit", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+
+      yield* coordinators.retire({
+        coordinator: id("kestrel"),
+        successor: id("upkeep"),
+      });
+
+      expect(yield* coordinators.route({ coordinator: id("kestrel") })).toEqual(
+        { coordinator: id("general"), by: "general" },
+      );
+      expect(
+        yield* coordinators.route({ repo: RepoSlug.make("timmo001/kestrel") }),
+      ).toEqual({ coordinator: id("general"), by: "general" });
+    }),
+  );
+});
+
+test("a refused retire moves no work and no messages", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const work = yield* Work.Service;
+
+      yield* coordinators.retire({
+        coordinator: id("kestrel"),
+        successor: id("upkeep"),
+      });
+
+      const owned = yield* newWork("machines");
+      const heldByGeneral = yield* newWork("general");
+
+      const message = yield* coordinators.send({
+        kind: "fyi",
+        from: id("upkeep"),
+        to: id("machines"),
+        body: "Stay",
+      });
+
+      const refused = [
+        yield* coordinators
+          .retire({ coordinator: id("machines"), successor: id("kestrel") })
+          .pipe(Effect.flip),
+        yield* coordinators
+          .retire({ coordinator: id("machines"), successor: id("machines") })
+          .pipe(Effect.flip),
+        yield* coordinators
+          .retire({ coordinator: id("general"), successor: id("upkeep") })
+          .pipe(Effect.flip),
+      ];
+
+      expect(refused.map((error) => error._tag)).toEqual([
+        "CannotRetire",
+        "CannotRetire",
+        "CannotRetire",
+      ]);
+      expect((yield* work.get({ work: owned.id })).coordinator).toBe(
+        id("machines"),
+      );
+      expect((yield* work.get({ work: heldByGeneral.id })).coordinator).toBe(
+        id("general"),
+      );
+      expect(
+        (yield* coordinators.messages({ coordinator: id("machines") })).some(
+          (m) => m.id === message.id,
+        ),
+      ).toBe(true);
+      expect(
+        (yield* coordinators.get({ coordinator: id("machines") })).state,
+      ).toBe("active");
+    }),
+  );
+});
+
+test("a reply to a handover or an FYI leaves it open", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const item = yield* newWork("upkeep");
+
+      const handover = yield* coordinators.send({
+        kind: "handover",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "Take it",
+      });
+
+      const fyi = yield* coordinators.send({
+        kind: "fyi",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        body: "Note",
+      });
+
+      for (const original of [handover, fyi]) {
+        const answer = yield* coordinators.reply({
+          message: original.id,
+          from: id("kestrel"),
+          body: "Noted",
+        });
+
+        expect(answer.replyTo).toBe(original.id);
+        expect(answer.state).toBe("answered");
+      }
+
+      const sent = yield* coordinators.messages({ coordinator: id("kestrel") });
+
+      expect(sent.find((m) => m.id === handover.id)?.state).toBe("open");
+      expect(sent.find((m) => m.id === fyi.id)?.state).toBe("open");
+    }),
+  );
+});
+
+test("accepting an ask or an FYI closes it without moving any work", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const work = yield* Work.Service;
+      const item = yield* newWork("upkeep");
+
+      const ask = yield* coordinators.send({
+        kind: "ask",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        work: item.id,
+        body: "Question",
+      });
+
+      const fyi = yield* coordinators.send({
+        kind: "fyi",
+        from: id("upkeep"),
+        to: id("kestrel"),
+        body: "Note",
+      });
+
+      expect((yield* coordinators.accept({ message: ask.id })).state).toBe(
+        "accepted",
+      );
+      expect((yield* coordinators.accept({ message: fyi.id })).state).toBe(
+        "accepted",
+      );
+      expect((yield* work.get({ work: item.id })).coordinator).toBe(
+        id("upkeep"),
+      );
+    }),
+  );
+});

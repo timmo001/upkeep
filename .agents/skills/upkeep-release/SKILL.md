@@ -1,76 +1,94 @@
 ---
 name: upkeep-release
-description: Roll an Upkeep change out to the server, dashboard and workers, and release Upkeep's Home Assistant app and binaries. Use after pushing a change to main that the server, dashboard or workers need (a new job in the catalogue, a server or dashboard change), to check or force the server's update, when bumping home-assistant/app/config.yaml, publishing a release, or debugging the Publish Arch git package or Release workflows.
+description: Roll an Upkeep change out to the server, dashboard and workers, and release its binaries. Use after pushing a change to main that the server, dashboard or workers need, when a change raises `protocol` in packages/api/src/protocol.ts, to check or force a worker's update, to publish a release, to debug the Publish Arch git package or Release workflows, or to roll back within the 14 days after the switch.
 license: Apache-2.0
-compatibility: Needs mise, Bun and the gh and upkeep Code Mode tools, from the upkeep repository root.
+compatibility: Needs mise, Bun and the gh Code Mode tools, and the upkeep CLI paired with the server, from the upkeep repository root.
 ---
 
 # Rolling out and releasing Upkeep
 
-The server and dashboard run from the `upkeep-git` Arch package under
-`upkeep-server.service`, on the always-on machine that also runs a worker
-(the private machine notes name it). Workers run from `upkeep-git` too, or
-from a release's `upkeep-linux-x64` and `upkeep-linux-arm64` binaries through
-mise on machines without it.
+The server and dashboard run from the `upkeep-git` Arch package under a service
+on the always-on machine, which also runs a worker (the private machine notes
+name it). Workers run from `upkeep-git` too, or from a release's
+`upkeep-linux-x64` and `upkeep-linux-arm64` binaries through mise on machines
+without it.
 
 So a push to `main` is what updates the server, the dashboard and the
-`upkeep-git` workers, with no release. A release only matters for the Home
-Assistant app, which is no longer what runs the server, and for mise-installed
-workers.
+`upkeep-git` workers, with no release. A release only matters for
+mise-installed workers.
 
-## After a push
+## After a push to main
 
-`publish-arch-git.yml` builds `upkeep-git` on each push to `main` that changes
-the binary, then dispatches it to timmo001/packages, whose Publish upkeep-git
-run puts it in the package repository. That run succeeding is what queues
-`first-party` on every worker, which upgrades the package; its install script
-restarts `upkeep-server.service` and drains the worker onto the new binary.
-Check it landed for every change the server or dashboard serves, such as a job
-added to `packages/api`'s catalogue or anything in the server or dashboard:
+`publish-arch-git.yml` builds `upkeep-git` on each push to `main` that changes a
+package's source or manifest, the lockfile or the packaging, and dispatches it to
+the package repository, whose own publish run puts it in the package repository.
+That run succeeding is what fires each machine's `first-party` automation
+(`machine-<machine>-first-party`): it runs the machine's `first-party` stage,
+which upgrades the package, and the package's
+install script restarts the server service and drains the worker onto the new
+binary. The automation is debounced, so a day of pushes upgrades a worker at most
+once an hour in work time, and a daily run is the safety net.
 
-1. Watch the Publish Arch git package run for the pushed commit in a
-   background shell with `gh run watch <id> --exit-status`. Once it has
-   dispatched, watch the newest Publish upkeep-git run in timmo001/packages
-   the same way; `first-party` isn't queued until that one ends.
-2. Read `upkeep.runs` with `job: "first-party"`. The server machine's worker's
-   latest run should say it upgraded `upkeep-git` to a version with
-   `.g<short sha>` of the pushed commit or a later one in it, such as
-   `0.0.0.r741.g31886aa-1`.
-3. If it hasn't run since the build, or failed, force it with
-   `upkeep.run({ job: "first-party" })`, then read the runs again.
-4. `upkeep.status` shows the server healthy with its workers live, and
-   `upkeep.jobs` lists anything the change added, such as a new job.
+Check it landed for every change the server or dashboard serves:
 
-Workers lose the server for a few seconds while it restarts. They retry on
-their poll interval, so a worker log warning about a refused connection then
-is expected.
+1. Watch the Publish Arch git package run for the pushed commit in a background
+   shell with `gh run watch <id> --exit-status`. Once it has dispatched, watch
+   the newest publish run in the package repository the same way.
+2. Read that machine's `first-party` runs from the Log, with
+   `upkeep log read --json '{"coordinator":"machines","limit":20}'`, since a
+   finished run is a log row. The server machine's latest run should say it
+   upgraded `upkeep-git` to a version with the pushed commit's short SHA, or a
+   later one, in it.
+3. If it hasn't run since the build, or failed, queue it by hand with
+   `upkeep runs queue --json '{"automation":"<id>","fired":{"_tag":"ByHand","by":"cli"}}'`,
+   which goes through the gate, then read the log again.
+4. `curl` the server's `/api/health`, and read Now in the dashboard: the server
+   should be healthy with its workers live.
 
-## Release
+Workers lose the server for a few seconds while it restarts and reconnect, so a
+refused connection in a worker's log then is expected.
 
-Release when a change should reach the Home Assistant app or mise-installed
-workers, and always when it raises `protocol` in `packages/api/src/Api.ts`:
-the server refuses workers older than itself, and a mise-installed worker's
-self-update finds nothing newer until a release, so it takes no runs at all.
-Releases are part of this repository's rollout and need no go-ahead.
+## When `protocol` rises
 
-1. Set `version` in `home-assistant/app/config.yaml`. The Release workflow
-   fails unless the tag matches it exactly, with no `v`.
-2. Run `mise run check`, commit `Release <version>` through `dot git commit`
-   and push.
-3. Write the changelog in full from `git log <last tag>..HEAD`, grouped by
-   area (Jobs, Dashboard, Server, CLI, Internals), each entry saying what
-   changed for someone running Upkeep. End with
+Raise `protocol` in `packages/api/src/protocol.ts` with any change to an RPC
+group's shape. The server refuses a worker on another protocol, and a
+mise-installed worker's `upkeep self-update` finds nothing newer until a release,
+so it takes no runs at all. So a change that raises `protocol` is released in the
+same rollout. Releases are part of this repository's rollout and need no go-ahead.
+
+1. Run `mise run check`, commit and push the change.
+2. Write the changelog in full from `git log <last tag>..HEAD`, grouped by area
+   (Automations, Dashboard, Server, Worker, CLI, Internals), each entry saying
+   what changed for someone running Upkeep. End with
    `**Full Changelog**: https://github.com/timmo001/upkeep/compare/<last>...<version>`.
    Never ship generated or one-line notes.
-4. Create the release with `gh.release_create`, tag and title the bare
-   version, `target` the release commit's full SHA.
-5. Watch the Release run in a background shell with
-   `gh run watch <id> --exit-status`. It builds the image per architecture,
-   pushes the manifest to `ghcr.io/timmo001/upkeep-app`, then dispatches to
-   timmo001/home-assistant-apps; check that repository's Update app run
-   succeeded. Beside the image it builds the binary for each architecture and
-   attaches `upkeep-linux-x64`, `upkeep-linux-arm64` and `SHA256SUMS`; check
+3. Create the release with `gh.release_create`, tag and title the bare version
+   (such as `1.2.0`, with no `v`), `target` the release commit's full SHA.
+4. Watch the Release run in a background shell with
+   `gh run watch <id> --exit-status`. It builds the binary for each
+   architecture at that tag, checks `upkeep --version` prints `upkeep v<version>`,
+   and attaches `upkeep-linux-x64`, `upkeep-linux-arm64` and `SHA256SUMS`. Check
    `gh.release_view` lists all three.
+5. Run `upkeep self-update` on each mise-installed worker, or let its service
+   do it, and check the worker connects.
 
-Don't install or start the Home Assistant app as part of a rollout: it isn't
-what runs the server, and starting it would run a second server.
+## The 14 days after the switch
+
+For 14 days after the switch the old store, its backups and the old worker
+caches stay as the rollback point, and `packages/migrate` stays for the import.
+Fix forward: a bad change is fixed and pushed like any other.
+
+A rollback is only for a failure that can't be fixed forward, and is the switch
+runbook's own, in this order:
+
+1. Revert the merge on `main` and push. A downgrade of the package alone would
+   be reinstalled by `first-party`.
+2. Redeploy the events Worker and the docs at the reverted commit.
+3. Pin the mise-installed workers to the previous release.
+4. Swap the old store back in for the new one.
+5. Check out `main` in the live plugin checkout and restart OpenCode.
+6. Reset the wiki to its pre-switch point.
+
+It costs whatever the new system recorded after the switch. Pushes and comments
+it made on GitHub stay. On day 14 the old store, its backups, the old caches and
+`packages/migrate` are deleted, after your say, since that can't be undone.

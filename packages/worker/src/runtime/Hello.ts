@@ -1,0 +1,230 @@
+/**
+ * What the worker says when a link comes up, and what the server answers. On
+ * every new link it calls `machines.hello` with its machine, protocol,
+ * version and capabilities, retrying a link that isn't carrying calls yet,
+ * and the answer sets its state: connected with a placement, or refused (a
+ * protocol the server doesn't speak, or a token that names another machine),
+ * in which case it claims nothing but keeps the link open, so the server can
+ * still ask it to describe itself or update.
+ */
+import type { MachineId } from "@upkeep/api/ids";
+import type { StepId } from "@upkeep/api/steps";
+import { Capabilities } from "@upkeep/api/machines/Schema";
+import type { Placement } from "@upkeep/api/machines/Schema";
+import { protocol } from "@upkeep/api/protocol";
+import {
+  Config,
+  Context,
+  Data,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Predicate,
+  Schedule,
+  Schema,
+  Stream,
+  SubscriptionRef,
+} from "effect";
+import { Link } from "./Link.ts";
+import { WorkerConfig } from "./Config.ts";
+import { SessionRunner } from "./Ports.ts";
+import { ServerClient } from "./Server.ts";
+import { StepRegistry } from "./Steps.ts";
+
+/** Who this worker is: the machine its token names, and the version it runs. */
+export class Identity extends Context.Service<
+  Identity,
+  { readonly machine: MachineId; readonly version: string }
+>()("@upkeep/worker/runtime/Hello/Identity") {}
+
+/** Refused: the server wouldn't take this worker; it claims nothing until the next link. */
+export type State = Data.TaggedEnum<{
+  Down: {};
+  Connected: { readonly placement: Placement };
+  Refused: { readonly reason: string };
+}>;
+
+export const State = Data.taggedEnum<State>();
+
+export class UnsupportedPlatform extends Schema.TaggedError<UnsupportedPlatform>()(
+  "UnsupportedPlatform",
+  { os: Schema.String, arch: Schema.String },
+) {}
+
+export class Hello extends Context.Service<
+  Hello,
+  {
+    readonly state: SubscriptionRef.SubscriptionRef<State>;
+    /** The steps it offers: the registry's, narrowed by the config's `steps`. */
+    readonly steps: ReadonlyArray<StepId>;
+    /** The placement the server last gave, refreshed on a nudge. */
+    readonly setPlacement: (placement: Placement) => Effect.Effect<void>;
+  }
+>()("@upkeep/worker/runtime/Hello/Hello") {}
+
+/** The tools the hello names when the config doesn't. */
+export const probed = [
+  "gh",
+  "git",
+  "hc",
+  "plannotator",
+  "dot",
+  "mise",
+  "opencode",
+] as const;
+
+const osOf = Schema.decodeUnknownOption(Capabilities.fields.os);
+
+const archOf = Schema.decodeUnknownOption(Capabilities.fields.arch);
+
+/** Which of the tools are on `PATH`. */
+const findTools = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const paths = yield* Config.String("PATH").pipe(Config.withDefault(""));
+  const dirs = paths.split(":").filter((dir) => dir !== "");
+
+  return yield* Effect.filter(
+    probed,
+    (name) =>
+      Effect.findFirst(dirs, (dir) =>
+        fs.exists(path.join(dir, name)).pipe(Effect.orElseSucceed(() => false)),
+      ).pipe(Effect.map(Option.isSome)),
+    { concurrency: 4 },
+  );
+});
+
+/** The tools this machine has: the config's `tools`, else those on `PATH`. */
+export const toolsOf = (
+  config: WorkerConfig["Service"],
+): Effect.Effect<
+  ReadonlyArray<string>,
+  Config.ConfigError,
+  FileSystem.FileSystem | Path.Path
+> =>
+  Option.isSome(config.tools) ? Effect.succeed(config.tools.value) : findTools;
+
+export const layer = Layer.effect(
+  Hello,
+  Effect.gen(function* () {
+    const identity = yield* Identity;
+    const link = yield* Link;
+    const client = yield* ServerClient;
+    const runner = yield* SessionRunner;
+    const config = yield* WorkerConfig;
+    const registry = yield* StepRegistry;
+
+    const os = yield* Option.match(osOf(process.platform), {
+      onNone: () =>
+        Effect.fail(
+          new UnsupportedPlatform({ os: process.platform, arch: process.arch }),
+        ),
+      onSome: Effect.succeed,
+    });
+
+    const arch = yield* Option.match(archOf(process.arch), {
+      onNone: () =>
+        Effect.fail(
+          new UnsupportedPlatform({ os: process.platform, arch: process.arch }),
+        ),
+      onSome: Effect.succeed,
+    });
+
+    const tools = yield* toolsOf(config);
+
+    // An empty list tells the server every step, so a worker with none to
+    // offer still says none but never claims (`Lanes`).
+    const steps =
+      config.steps.length === 0
+        ? registry.ids
+        : registry.ids.filter((id) => config.steps.includes(id));
+
+    const missing = config.steps.filter(
+      (id) => !registry.ids.some((each) => each === id),
+    );
+
+    if (missing.length > 0)
+      yield* Effect.logWarning(
+        `The config names steps this worker doesn't have, so it won't offer them: ${missing.join(", ")}`,
+      );
+
+    const state = yield* SubscriptionRef.make<State>(State.Down());
+
+    const capabilities = Effect.fnUntraced(function* () {
+      return {
+        os,
+        arch,
+        runners: yield* runner.runners(),
+        tools,
+        steps,
+      } satisfies Capabilities;
+    });
+
+    /** The hello on one link, through to the server's answer. */
+    const say = Effect.fnUntraced(function* () {
+      const welcome = yield* client["machines.hello"]({
+        machine: identity.machine,
+        protocol,
+        version: identity.version,
+        capabilities: yield* capabilities(),
+      }).pipe(
+        Effect.retry({
+          while: Predicate.isTagged("RpcClientError"),
+          schedule: Schedule.spaced("1 second"),
+          times: 10,
+        }),
+      );
+
+      yield* SubscriptionRef.set(
+        state,
+        State.Connected({ placement: welcome.placement }),
+      );
+    });
+
+    const refuse = (reason: string) =>
+      Effect.logError(reason).pipe(
+        Effect.andThen(SubscriptionRef.set(state, State.Refused({ reason }))),
+      );
+
+    const hello = say().pipe(
+      Effect.catchTags({
+        ProtocolMismatch: (error) =>
+          refuse(
+            `The server speaks protocol ${error.server} and this worker ${error.worker}, so it claims nothing until it updates`,
+          ),
+        WrongMachine: (error) =>
+          refuse(
+            `This worker's token is for ${error.login}, but it's set up as ${error.hello}, so it claims nothing`,
+          ),
+        Unauthorized: (error) =>
+          refuse(`The server refused this worker's token: ${error.message}`),
+        RpcClientError: () =>
+          Effect.logError(
+            "The server isn't answering the hello; redialling",
+          ).pipe(Effect.andThen(link.drop)),
+      }),
+    );
+
+    yield* link.ups.pipe(
+      Stream.runForEach((up) =>
+        hello.pipe(
+          Effect.andThen(up.closed),
+          Effect.raceFirst(up.closed),
+          Effect.ensuring(SubscriptionRef.set(state, State.Down())),
+        ),
+      ),
+      Effect.forkScoped,
+    );
+
+    return Hello.of({
+      state,
+      steps,
+      setPlacement: (placement) =>
+        SubscriptionRef.update(state, (now): State =>
+          State.$is("Connected")(now) ? State.Connected({ placement }) : now,
+        ),
+    });
+  }),
+);
