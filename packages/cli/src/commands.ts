@@ -9,8 +9,6 @@
 import { MachineId } from "@upkeep/api/ids";
 import { protocol } from "@upkeep/api/protocol";
 import { serve, version } from "@upkeep/server";
-import * as ServerConfig from "@upkeep/server/store/Config";
-import * as Secrets from "@upkeep/server/tokens/Secrets";
 import { work } from "@upkeep/worker";
 import {
   WorkerConfig,
@@ -28,7 +26,7 @@ import { follow, run } from "./ops/run.ts";
 import { type Operation, operations, services } from "./ops/table.ts";
 import { pair } from "./pair.ts";
 import { selftest } from "./selftest/selftest.ts";
-import { issueFirst } from "./token/issue.ts";
+import { issueFirst, layer as issueLayer } from "./token/issue.ts";
 import { manifest } from "./tools/manifest.ts";
 
 /** Sets the process's exit code once the command's output is written. */
@@ -259,8 +257,7 @@ const issueCommand = Command.make(
         ),
       ),
       Effect.catchTags({ ScopeRefused: refuse, NameRefused: refuse }),
-      Effect.provide(Secrets.layer),
-      Effect.provide(ServerConfig.layer),
+      Effect.provide(issueLayer),
     ),
 ).pipe(
   Command.withDescription(

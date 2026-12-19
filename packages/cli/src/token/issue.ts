@@ -8,9 +8,11 @@
  * issued; a worker pairs, as its token names its machine.
  */
 import type { IssuedToken } from "@upkeep/api/infra/Schema";
+import * as ServerConfig from "@upkeep/server/store/Config";
 import * as Store from "@upkeep/server/store/Store";
+import * as Secrets from "@upkeep/server/tokens/Secrets";
 import * as Tokens from "@upkeep/server/tokens/Tokens";
-import { Effect, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 
 export const firstScopes = ["dashboard", "cli"] as const;
 
@@ -55,3 +57,6 @@ export const issueFirst = Effect.fn("token.issueFirst")(function* (input: {
     })) satisfies IssuedToken;
   }).pipe(Effect.provide(Store.layer));
 });
+
+/** What the command runs on: the secrets and the store's folder, from `UPKEEP_STATE_DIR` alone. */
+export const layer = Layer.merge(Secrets.layer, ServerConfig.layerStore);

@@ -2,7 +2,8 @@
  * `upkeep token issue` over an empty state folder: the secret it makes is one
  * the server's own verify accepts, with the scope asked for, from the same
  * store; a second run makes a different token; and a worker or plugin scope
- * is refused before anything is written, and so is an empty name.
+ * is refused before anything is written, and so is an empty name. The
+ * command's own layer runs with `UPKEEP_STATE_DIR` as its only setting.
  */
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
@@ -10,8 +11,8 @@ import * as Config from "@upkeep/server/store/Config";
 import * as Store from "@upkeep/server/store/Store";
 import * as Secrets from "@upkeep/server/tokens/Secrets";
 import * as Tokens from "@upkeep/server/tokens/Tokens";
-import { Effect, FileSystem, Layer, Redacted } from "effect";
-import { issueFirst } from "./issue.ts";
+import { ConfigProvider, Effect, FileSystem, Layer, Redacted } from "effect";
+import { issueFirst, layer } from "./issue.ts";
 
 const inFolder = <A, E>(
   body: (
@@ -67,6 +68,33 @@ test("a first token verifies over the same store with the scope asked for, and a
     scopes: ["cli", "dashboard"],
     prefix: true,
   });
+}, 30_000);
+
+test("the command issues with UPKEEP_STATE_DIR as its only setting", async () => {
+  const result = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = `${yield* fs.makeTempDirectoryScoped()}/state`;
+
+        const onlyState = ConfigProvider.layer(
+          ConfigProvider.fromEnvRecord({ UPKEEP_STATE_DIR: stateDir }),
+        );
+
+        const issued = yield* issueFirst({ scope: "cli", name: "state" }).pipe(
+          Effect.provide(layer.pipe(Layer.provide(onlyState))),
+        );
+
+        const caller = yield* verify(Redacted.value(issued.secret)).pipe(
+          Effect.provide(Config.layerTest({ stateDir })),
+        );
+
+        return caller.scope;
+      }),
+    ).pipe(Effect.provide(BunServices.layer)),
+  );
+
+  expect(result).toBe("cli");
 }, 30_000);
 
 test("a worker or plugin scope is refused without writing anything", async () => {

@@ -41,6 +41,25 @@ export const layer = Layer.effect(
   }),
 );
 
+/**
+ * Only `UPKEEP_STATE_DIR`, for `upkeep token issue`, which opens the store
+ * and nothing else: it has no wiki folder, runs in the host's zone and
+ * holds nothing, so it doesn't ask for the rest.
+ */
+export const layerStore = Layer.effect(
+  ServerConfig,
+  Effect.gen(function* () {
+    const stateDir = yield* Config.String("UPKEEP_STATE_DIR");
+
+    return ServerConfig.of({
+      stateDir,
+      wikiDir: "",
+      zone: DateTime.zoneMakeLocal(),
+      hold: false,
+    });
+  }),
+);
+
 /** A fixed configuration for tests; `overrides` replace the defaults. */
 export const layerTest = (overrides: Partial<ServerConfig["Service"]> = {}) =>
   Layer.succeed(
