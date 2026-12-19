@@ -39,7 +39,7 @@
   "devDependencies": {
     "@anomaly/tear": "0.4.0",
     "@anomaly/tear-browser": "0.4.0",
-    "@effect/tsgo": "0.78.0",
+    "@effect/tsgo": "0.78.3",
     "@happy-dom/global-registrator": "21.0.4",
     "@oxlint/plugins": "1.98.0",
     "@phosphor-icons/core": "2.1.1",
