@@ -1,0 +1,1229 @@
+/**
+ * The Wiki service over SQL: the index of the wiki checkout's pages, briefs
+ * by remit, proposals and their landing, notices and verify stamps. It owns
+ * `wiki_pages`, `wiki_search`, `wiki_proposals`, `wiki_notices` and
+ * `wiki_relies`, and it's the only thing that writes the checkout's files.
+ *
+ * Git steps (landing, saving an automation, the periodic pull) take one
+ * lock, so the checkout is never written twice at once. A failed step resets
+ * the checkout to the commit before and removes the files it made. Batching
+ * decision changes into held items takes a lock of its own, so two proposals
+ * at once make one item.
+ *
+ * Log rows (all `wiki`): proposing, rejecting, landing (one per notice, with
+ * the commit), saving and stamping are notable; a failed landing or save is a
+ * notable warning, a failed periodic pull a plain one. Rows are written after
+ * the write they describe has committed.
+ */
+import {
+  CoordinatorId,
+  HeldId,
+  MachineId,
+  RepoSlug,
+  WikiPath,
+} from "@upkeep/api/ids";
+import type { Save } from "@upkeep/api/automations/Schema";
+import { SaveFailed } from "@upkeep/api/automations/Schema";
+import * as Automations from "@upkeep/api/automations/Service";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import * as Held from "@upkeep/api/held/Service";
+import type { Held as HeldItem } from "@upkeep/api/held/Schema";
+import * as Infra from "@upkeep/api/infra/Service";
+import type { NewEntry } from "@upkeep/api/log/Schema";
+import * as Log from "@upkeep/api/log/Service";
+import * as Sessions from "@upkeep/api/sessions/Service";
+import * as Work from "@upkeep/api/work/Service";
+import type { SearchQuery } from "@upkeep/api/search";
+import {
+  BriefPages,
+  Decision,
+  IndexEntry,
+  type Land,
+  type Landed,
+  LandingFailed,
+  type NewProposal,
+  Notice,
+  NotApproved,
+  Page,
+  PageNotFound,
+  type PathRef,
+  Proposal,
+  ProposalNotFound,
+  type ProposalRef,
+  type Rely,
+  type Stamp,
+} from "@upkeep/api/wiki/Schema";
+import { Service } from "@upkeep/api/wiki/Service";
+import type { CoordinatorRef } from "@upkeep/api/coordinators/Schema";
+import {
+  Clock,
+  DateTime,
+  Effect,
+  Exit,
+  FileSystem,
+  Layer,
+  Option,
+  Schema,
+  Semaphore,
+  Stream,
+} from "effect";
+import { SqlClient } from "effect/sql";
+import { AutomationHooks } from "../automations/Hooks.ts";
+import { CoordinatorHooks } from "../coordinators/Hooks.ts";
+import { ServerConfig } from "../store/Config.ts";
+import { newId } from "../store/ids.ts";
+import { orDieSql } from "../store/Store.ts";
+import { make as makeGit } from "./Git.ts";
+import { factsOf, idOf, parsePage, repoOf } from "./parse.ts";
+import { rewrite } from "./rewrite.ts";
+
+interface PageRow {
+  readonly path: string;
+  readonly title: string;
+  readonly kind: string;
+  readonly summary: string;
+  readonly coordinators: string;
+  readonly markdown: string;
+  readonly decisions: string;
+  readonly verified_at: string | null;
+  readonly updated_at: string;
+}
+
+interface ProposalRow {
+  readonly id: string;
+  readonly key: string | null;
+  readonly path: string;
+  readonly kind: string;
+  readonly text: string;
+  readonly heading: string | null;
+  readonly why: string;
+  readonly by: string;
+  readonly state: string;
+  readonly held: string | null;
+  readonly urgent: number;
+  readonly at: string;
+}
+
+interface NoticeRow {
+  readonly path: string;
+  readonly heading: string | null;
+  readonly summary: string;
+  readonly coordinators: string;
+  readonly at: string;
+}
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+const decodeEntry = Schema.decodeUnknownSync(IndexEntry);
+const decodeDecisions = Schema.decodeUnknownSync(Schema.Array(Decision));
+const decodeProposal = Schema.decodeUnknownSync(Proposal);
+const decodeNotice = Schema.decodeUnknownSync(Notice);
+const isCoordinator = Schema.is(CoordinatorId);
+const isRepo = Schema.is(RepoSlug);
+const isMachine = Schema.is(MachineId);
+
+const decodeJson = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Unknown),
+);
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const present = (entries: ReadonlyArray<readonly [string, unknown]>) =>
+  Object.fromEntries(entries.filter(([, value]) => value !== null));
+
+const entryOf = (row: PageRow): IndexEntry =>
+  decodeEntry(
+    present([
+      ["path", row.path],
+      ["title", row.title],
+      ["kind", row.kind],
+      ["summary", row.summary],
+      ["coordinators", decodeJson(row.coordinators)],
+      ["verifiedAt", row.verified_at],
+      ["updatedAt", row.updated_at],
+    ]),
+  );
+
+const proposalOf = (row: ProposalRow): Proposal =>
+  decodeProposal(
+    present([
+      ["id", row.id],
+      ["path", row.path],
+      ["kind", row.kind],
+      ["text", row.text],
+      ["heading", row.heading],
+      ["why", row.why],
+      ["by", decodeJson(row.by)],
+      ["state", row.state],
+      ["held", row.held],
+      ["at", row.at],
+    ]),
+  );
+
+const noticeOf = (row: NoticeRow): Notice =>
+  decodeNotice(
+    present([
+      ["path", row.path],
+      ["heading", row.heading],
+      ["summary", row.summary],
+      ["coordinators", decodeJson(row.coordinators)],
+      ["at", row.at],
+    ]),
+  );
+
+/** A page's path as the index keeps it: the file's, without `.md`. */
+const pathOf = (path: string) => WikiPath.make(path.replace(/\.md$/, ""));
+
+/** A path that stays inside the checkout. */
+const isSafe = (path: string) =>
+  path !== "" &&
+  !path.startsWith("/") &&
+  !path.includes("\0") &&
+  !path.split("/").some((part) => part === ".." || part === ".git");
+
+/** One line of the text, cut to `length` characters. */
+const excerpt = (text: string, length: number) =>
+  text.replaceAll(/\s+/g, " ").trim().slice(0, length);
+
+const hour = 3_600_000;
+const day = 24 * hour;
+const factsFresh = 30 * day;
+const briefLimit = 4_000;
+const noticesKept = 50;
+const pullEvery = "30 minutes";
+
+/** The checkout's file for a page path or a saved file's path. */
+const fileOf = (dir: string, path: string) =>
+  `${dir}/${path.endsWith(".md") ? path : `${path}.md`}`;
+
+/** What a git or file step failed with. */
+interface Failure {
+  readonly message: string;
+}
+
+export const layerSql = Layer.effect(
+  Service,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const config = yield* ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const log = yield* Log.Service;
+    const held = yield* Held.Service;
+    const coordinators = yield* Coordinators.Service;
+    const works = yield* Work.Service;
+    const sessions = yield* Sessions.Service;
+    const automations = yield* Automations.Service;
+    const infra = yield* Infra.Service;
+    const coordinatorHooks = yield* CoordinatorHooks;
+    const automationHooks = yield* AutomationHooks;
+    const git = yield* makeGit(config.wikiDir);
+
+    const checkout = yield* Semaphore.make(1);
+    const batching = yield* Semaphore.make(1);
+
+    const note = (
+      text: string,
+      fields: {
+        readonly path?: string;
+        readonly coordinator?: string;
+        readonly notable?: boolean;
+        readonly level?: "info" | "warn";
+      } = {},
+    ) => {
+      const entry: Mutable<NewEntry> = {
+        kind: "wiki",
+        text,
+        notable: fields.notable ?? true,
+        level: fields.level ?? "info",
+      };
+
+      if (fields.path !== undefined) entry.wiki = pathOf(fields.path);
+
+      if (fields.coordinator !== undefined && isCoordinator(fields.coordinator))
+        entry.coordinator = fields.coordinator;
+
+      return log.append(entry);
+    };
+
+    const pageRow = Effect.fnUntraced(function* (path: string) {
+      const rows =
+        yield* sql<PageRow>`SELECT * FROM wiki_pages WHERE path = ${pathOf(path)}`;
+
+      return rows[0];
+    });
+
+    const requirePage = Effect.fnUntraced(function* (path: WikiPath) {
+      const row = yield* pageRow(path);
+
+      if (row === undefined) return yield* new PageNotFound({ path });
+
+      return row;
+    });
+
+    const proposalRow = Effect.fnUntraced(function* (id: string) {
+      const rows =
+        yield* sql<ProposalRow>`SELECT * FROM wiki_proposals WHERE id = ${id}`;
+
+      return rows[0];
+    });
+
+    const requireProposal = Effect.fnUntraced(function* (id: string) {
+      const row = yield* proposalRow(id);
+
+      if (row === undefined)
+        return yield* new ProposalNotFound({ proposal: id });
+
+      return row;
+    });
+
+    /** A proposal this call just wrote or read: it being gone is a defect, not a typed error. */
+    const storedProposal = (id: string) =>
+      requireProposal(id).pipe(Effect.catchTag("ProposalNotFound", Effect.die));
+
+    /** Who owns a page by its path: the coordinator its repository, page or machine routes to. */
+    const ownersOf = Effect.fnUntraced(function* (path: string) {
+      const repo = repoOf(path);
+
+      if (repo !== undefined && isRepo(repo))
+        return [(yield* coordinators.route({ repo })).coordinator];
+
+      const own = idOf(path, "coordinators");
+
+      if (own !== undefined) return isCoordinator(own) ? [own] : [];
+
+      const machine = idOf(path, "machines");
+
+      if (machine !== undefined && isMachine(machine))
+        return [(yield* coordinators.route({ machine })).coordinator];
+
+      return [];
+    });
+
+    const reindexNow = Effect.fnUntraced(function* () {
+      const listed = yield* fs
+        .readDirectory(config.wikiDir, { recursive: true })
+        .pipe(Effect.option);
+
+      const existing = yield* sql<PageRow>`SELECT * FROM wiki_pages`;
+
+      if (Option.isNone(listed)) {
+        yield* note(`The wiki folder couldn't be read`, {
+          notable: false,
+          level: "warn",
+        });
+
+        return existing.length;
+      }
+
+      const files = listed.value
+        .filter(
+          (file) =>
+            file.endsWith(".md") &&
+            !file.split("/").some((part) => part.startsWith(".")),
+        )
+        .toSorted();
+
+      const before = new Map(existing.map((row) => [row.path, row]));
+      const seen = new Set<string>();
+      const written: Array<PageRow> = [];
+      let automationsChanged = false;
+
+      for (const file of files) {
+        const path = pathOf(file);
+        const full = `${config.wikiDir}/${file}`;
+        const markdown = yield* fs.readFileString(full).pipe(Effect.option);
+
+        if (Option.isNone(markdown)) {
+          seen.add(path);
+          continue;
+        }
+
+        const info = yield* fs.stat(full).pipe(Effect.option);
+
+        const modified =
+          Option.isSome(info) && Option.isSome(info.value.mtime)
+            ? info.value.mtime.value.toISOString()
+            : DateTime.formatIso(yield* DateTime.now);
+
+        const parsed = parsePage(path, markdown.value);
+        const owners = yield* ownersOf(path);
+        const old = before.get(path);
+
+        const row: PageRow = {
+          path,
+          title: parsed.title,
+          kind: parsed.kind,
+          summary: parsed.summary,
+          coordinators: encodeJson(owners),
+          markdown: markdown.value,
+          decisions: encodeJson(parsed.decisions),
+          verified_at: old?.verified_at ?? null,
+          updated_at: modified,
+        };
+
+        seen.add(path);
+
+        if (
+          old !== undefined &&
+          old.title === row.title &&
+          old.kind === row.kind &&
+          old.summary === row.summary &&
+          old.coordinators === row.coordinators &&
+          old.markdown === row.markdown &&
+          old.decisions === row.decisions &&
+          old.updated_at === row.updated_at
+        )
+          continue;
+
+        if (
+          path.startsWith("automations/") &&
+          (old === undefined || old.markdown !== row.markdown)
+        )
+          automationsChanged = true;
+
+        written.push(row);
+      }
+
+      const gone = existing.filter((row) => !seen.has(row.path));
+
+      if (gone.some((row) => row.path.startsWith("automations/")))
+        automationsChanged = true;
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          for (const row of gone) {
+            yield* sql`DELETE FROM wiki_pages WHERE path = ${row.path}`;
+            yield* sql`DELETE FROM wiki_search WHERE path = ${row.path}`;
+          }
+
+          for (const row of written) {
+            yield* sql`INSERT INTO wiki_pages
+              (path, title, kind, summary, coordinators, markdown, decisions, verified_at, updated_at)
+              VALUES (${row.path}, ${row.title}, ${row.kind}, ${row.summary}, ${row.coordinators},
+                ${row.markdown}, ${row.decisions}, ${row.verified_at}, ${row.updated_at})
+              ON CONFLICT (path) DO UPDATE SET
+                title = excluded.title, kind = excluded.kind, summary = excluded.summary,
+                coordinators = excluded.coordinators, markdown = excluded.markdown,
+                decisions = excluded.decisions, updated_at = excluded.updated_at`;
+
+            yield* sql`DELETE FROM wiki_search WHERE path = ${row.path}`;
+            yield* sql`INSERT INTO wiki_search (path, title, summary, markdown)
+              VALUES (${row.path}, ${row.title}, ${row.summary}, ${row.markdown})`;
+          }
+        }),
+      );
+
+      if (automationsChanged)
+        yield* automations.reload().pipe(
+          Effect.asVoid,
+          Effect.catchCause((cause) =>
+            Effect.logError(
+              "The automations reload after a reindex failed",
+              cause,
+            ),
+          ),
+        );
+
+      return seen.size;
+    });
+
+    const reindex = Effect.fn("Wiki.reindex")(function* () {
+      return yield* checkout.withPermit(reindexNow());
+    });
+
+    const index = Effect.fn("Wiki.index")(function* () {
+      const rows = yield* sql<PageRow>`SELECT * FROM wiki_pages ORDER BY path`;
+
+      return rows.map(entryOf);
+    });
+
+    const page = Effect.fn("Wiki.page")(function* (input: PathRef) {
+      const row = yield* requirePage(input.path);
+
+      return Page.make({
+        entry: entryOf(row),
+        markdown: row.markdown,
+        decisions: decodeDecisions(decodeJson(row.decisions)),
+      });
+    });
+
+    const search = Effect.fn("Wiki.search")(function* (input: SearchQuery) {
+      const match = input.text
+        .replaceAll("\0", " ")
+        .split(/\s+/)
+        .filter((word) => word !== "")
+        .map((word) => `"${word.replaceAll('"', '""')}"`)
+        .join(" ");
+
+      if (match === "") return [];
+
+      const limit = Math.min(50, Math.max(1, input.limit));
+
+      const rows =
+        input.coordinator === undefined
+          ? yield* sql<PageRow>`SELECT p.* FROM wiki_search JOIN wiki_pages p ON p.path = wiki_search.path
+              WHERE wiki_search MATCH ${match}
+              ORDER BY bm25(wiki_search), p.path LIMIT ${limit}`
+          : yield* sql<PageRow>`SELECT p.* FROM wiki_search JOIN wiki_pages p ON p.path = wiki_search.path
+              WHERE wiki_search MATCH ${match}
+                AND EXISTS (SELECT 1 FROM json_each(p.coordinators) WHERE value = ${input.coordinator})
+              ORDER BY bm25(wiki_search), p.path LIMIT ${limit}`;
+
+      return rows.map(entryOf);
+    });
+
+    const brief = Effect.fn("Wiki.brief")(function* (input: CoordinatorRef) {
+      const own = `coordinators/${input.coordinator}`;
+
+      const rows = yield* sql<PageRow>`SELECT * FROM wiki_pages
+        WHERE EXISTS (SELECT 1 FROM json_each(coordinators) WHERE value = ${input.coordinator})
+          OR path = ${own}
+          OR path IN (SELECT path FROM wiki_relies WHERE coordinator = ${input.coordinator})
+        ORDER BY path`;
+
+      const now = yield* Clock.currentTimeMillis;
+
+      interface Carried {
+        readonly path: WikiPath;
+        readonly title: string;
+        readonly verified: number;
+        decisions: ReadonlyArray<Decision>;
+        facts: string;
+      }
+
+      const carried: Array<Carried> = rows.map((row) => {
+        const verified =
+          row.verified_at === null ? undefined : Date.parse(row.verified_at);
+
+        return {
+          path: pathOf(row.path),
+          title: row.title,
+          verified: verified ?? Number.NEGATIVE_INFINITY,
+          decisions: decodeDecisions(decodeJson(row.decisions)).filter(
+            (decision) => decision.his,
+          ),
+          facts:
+            verified !== undefined && now - verified <= factsFresh
+              ? factsOf(row.markdown)
+              : "",
+        };
+      });
+
+      const size = () =>
+        carried.reduce(
+          (total, each) =>
+            total +
+            each.facts.length +
+            each.decisions.reduce(
+              (sum, decision) =>
+                sum + decision.heading.length + decision.text.length,
+              0,
+            ),
+          0,
+        );
+
+      const oldestFirst = carried.toSorted(
+        (a, b) => a.verified - b.verified || a.path.localeCompare(b.path),
+      );
+
+      for (const each of oldestFirst) {
+        if (size() <= briefLimit) break;
+
+        each.facts = "";
+      }
+
+      for (const each of oldestFirst) {
+        if (size() <= briefLimit) break;
+
+        each.decisions = [];
+      }
+
+      return BriefPages.make({
+        coordinator: input.coordinator,
+        pages: carried.map((each) => ({
+          path: each.path,
+          title: each.title,
+          decisions: each.decisions,
+          facts: each.facts,
+        })),
+      });
+    });
+
+    const rely = Effect.fn("Wiki.rely")(function* (input: Rely) {
+      yield* requirePage(input.path);
+
+      yield* sql`INSERT OR IGNORE INTO wiki_relies (coordinator, path)
+        VALUES (${input.coordinator}, ${pathOf(input.path)})`;
+    });
+
+    const notices = Effect.fn("Wiki.notices")(function* (
+      input: CoordinatorRef,
+    ) {
+      const rows = yield* sql<NoticeRow>`SELECT * FROM wiki_notices
+        WHERE EXISTS (SELECT 1 FROM json_each(coordinators) WHERE value = ${input.coordinator})
+        ORDER BY at DESC, id DESC LIMIT ${noticesKept}`;
+
+      return rows.map(noticeOf);
+    });
+
+    const stamp = Effect.fn("Wiki.stamp")(function* (input: Stamp) {
+      const at = DateTime.formatIso(yield* DateTime.now);
+
+      const rows = yield* sql<PageRow>`UPDATE wiki_pages SET verified_at = ${at}
+        WHERE path = ${pathOf(input.path)} RETURNING *`;
+
+      const row = rows[0];
+
+      if (row === undefined)
+        return yield* new PageNotFound({ path: input.path });
+
+      yield* note(`Verified ${row.path}`, {
+        path: row.path,
+        coordinator: input.by,
+      });
+
+      return entryOf(row);
+    });
+
+    /** Whether the entry named by `heading` is a decision on the page. */
+    const namesDecision = Effect.fnUntraced(function* (
+      path: string,
+      heading: string,
+    ) {
+      const row = yield* pageRow(path);
+
+      if (row === undefined) return false;
+
+      const name = heading.replace(/^#+[ \t]*/, "").trim();
+
+      return decodeDecisions(decodeJson(row.decisions)).some(
+        (decision) => decision.heading === name,
+      );
+    });
+
+    /** Holds the coordinator's unbatched decision changes as one item, once enough, old enough or urgent. */
+    const batch = Effect.fnUntraced(function* (coordinator: string) {
+      yield* batching.withPermit(
+        Effect.gen(function* () {
+          const rows = yield* sql<ProposalRow>`SELECT * FROM wiki_proposals
+            WHERE state = 'held' AND held IS NULL AND json_extract(by, '$.coordinator') = ${coordinator}
+            ORDER BY at, rowid`;
+
+          const first = rows[0];
+
+          if (first === undefined || !isCoordinator(coordinator)) return;
+
+          const settings = yield* infra.settings();
+          const now = yield* Clock.currentTimeMillis;
+          const urgent = rows.some((row) => row.urgent === 1);
+
+          const due =
+            urgent ||
+            rows.length >= settings.wikiBatch.entries ||
+            now - Date.parse(first.at) >= settings.wikiBatch.hours * hour;
+
+          if (!due) return;
+
+          const paths = [...new Set(rows.map((row) => row.path))];
+          const only = paths.length === 1 ? paths[0] : undefined;
+
+          const item = yield* held.hold({
+            key: `wiki-change:${first.id}:${rows.length}`,
+            kind: "wiki-change",
+            coordinator,
+            title: `${rows.length} wiki decision changes`,
+            summary: rows
+              .map(
+                (row) =>
+                  `${row.path}${row.heading === null ? "" : ` ${row.heading}`}: ${excerpt(row.text, 100)}`,
+              )
+              .join("\n"),
+            recommendation: "approve",
+            choices: [
+              { id: "approve", label: "Approve all" },
+              { id: "reject", label: "Reject all" },
+            ],
+            about: only === undefined ? {} : { wiki: pathOf(only) },
+            urgent,
+          });
+
+          for (const row of rows) {
+            yield* sql`UPDATE wiki_proposals SET held = ${item.id}
+              WHERE id = ${row.id} AND state = 'held' AND held IS NULL`;
+          }
+
+          yield* settle(item);
+        }),
+      );
+    });
+
+    /** An answered `wiki-change` item approves or rejects every proposal still waiting in it. */
+    const settle = Effect.fnUntraced(function* (item: HeldItem) {
+      if (item.kind !== "wiki-change" || item.state !== "answered") return;
+
+      const choice = item.answer?.choice;
+
+      if (choice === "approve")
+        yield* sql`UPDATE wiki_proposals SET state = 'queued'
+          WHERE held = ${item.id} AND state = 'held'`;
+
+      if (choice === "reject")
+        yield* sql`UPDATE wiki_proposals SET state = 'rejected'
+          WHERE held = ${item.id} AND state = 'held'`;
+    });
+
+    const batchAll = Effect.fnUntraced(function* () {
+      const owners = yield* sql<{
+        readonly coordinator: string;
+      }>`SELECT DISTINCT json_extract(by, '$.coordinator') AS coordinator FROM wiki_proposals
+        WHERE state = 'held' AND held IS NULL`;
+
+      for (const owner of owners) yield* batch(owner.coordinator);
+    });
+
+    const catchUp = Effect.fnUntraced(function* () {
+      const answered = yield* held.list({
+        kinds: ["wiki-change"],
+        states: ["answered"],
+        area: "all",
+      });
+
+      for (const item of answered) yield* settle(item);
+    });
+
+    const propose = Effect.fn("Wiki.propose")(function* (input: NewProposal) {
+      const made = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          if (input.key !== undefined) {
+            const same =
+              yield* sql<ProposalRow>`SELECT * FROM wiki_proposals WHERE key = ${input.key}`;
+
+            if (same[0] !== undefined) return { row: same[0], created: false };
+          }
+
+          const id = yield* newId("prop");
+          const at = DateTime.formatIso(input.at ?? (yield* DateTime.now));
+          const path = pathOf(input.path);
+
+          const decisionChange =
+            input.kind === "decision" ||
+            path.startsWith("automations/") ||
+            (input.heading !== undefined &&
+              (yield* namesDecision(path, input.heading)));
+
+          const state = !isSafe(path)
+            ? "rejected"
+            : decisionChange
+              ? "held"
+              : "queued";
+
+          yield* sql`INSERT INTO wiki_proposals
+            (id, key, path, kind, text, heading, why, by, state, held, urgent, at)
+            VALUES (${id}, ${input.key ?? null}, ${path}, ${input.kind}, ${input.text},
+              ${input.heading ?? null}, ${input.why}, ${encodeJson(input.by)}, ${state}, NULL,
+              ${input.urgent === true ? 1 : 0}, ${at})`;
+
+          const row = yield* storedProposal(id);
+
+          return { row, created: true };
+        }),
+      );
+
+      if (!made.created) return proposalOf(made.row);
+
+      const proposal = proposalOf(made.row);
+
+      if (made.row.state === "rejected")
+        yield* note(
+          `${proposal.path} isn't a path in the wiki, so its ${proposal.kind} was refused`,
+          {
+            path: proposal.path,
+            coordinator: proposal.by.coordinator,
+            level: "warn",
+          },
+        );
+      else
+        yield* note(
+          `Proposed ${proposal.kind} to ${proposal.path}: ${proposal.why}`,
+          {
+            path: proposal.path,
+            coordinator: proposal.by.coordinator,
+          },
+        );
+
+      if (made.row.state === "held") yield* batch(proposal.by.coordinator);
+
+      return proposalOf(yield* storedProposal(proposal.id));
+    });
+
+    const proposals = Effect.fn("Wiki.proposals")(function* () {
+      const rows = yield* sql<ProposalRow>`SELECT * FROM wiki_proposals
+        WHERE state IN ('queued', 'held') ORDER BY at, rowid`;
+
+      return rows.map(proposalOf);
+    });
+
+    /** The item's answer, when it was answered `approve`. */
+    const approvedBy = Effect.fnUntraced(function* (row: ProposalRow) {
+      if (row.held === null) return false;
+
+      const item = yield* held
+        .get({ held: HeldId.make(row.held) })
+        .pipe(Effect.option);
+
+      return (
+        Option.isSome(item) &&
+        item.value.state === "answered" &&
+        item.value.answer?.choice === "approve"
+      );
+    });
+
+    const approve = Effect.fn("Wiki.approve")(function* (input: ProposalRef) {
+      const row = yield* requireProposal(input.proposal);
+
+      const refused = new NotApproved(
+        row.held === null
+          ? { proposal: row.id }
+          : { proposal: row.id, held: HeldId.make(row.held) },
+      );
+
+      if (row.state === "rejected" || !(yield* approvedBy(row)))
+        return yield* refused;
+
+      if (row.state === "held")
+        yield* sql`UPDATE wiki_proposals SET state = 'queued' WHERE id = ${row.id} AND state = 'held'`;
+
+      return proposalOf(yield* storedProposal(row.id));
+    });
+
+    const reject = Effect.fn("Wiki.reject")(function* (input: ProposalRef) {
+      const row = yield* requireProposal(input.proposal);
+
+      if (row.state !== "held" && row.state !== "queued")
+        return proposalOf(row);
+
+      /** A queued proposal may be landing: wait for it, then see what it became. */
+      const flipped = yield* checkout.withPermit(
+        sql<ProposalRow>`UPDATE wiki_proposals SET state = 'rejected'
+          WHERE id = ${row.id} AND state IN ('held', 'queued') RETURNING *`,
+      );
+
+      if (flipped[0] === undefined)
+        return proposalOf(yield* storedProposal(row.id));
+
+      const rejected = proposalOf(flipped[0]);
+
+      yield* note(
+        `Rejected ${rejected.kind} to ${rejected.path}: ${rejected.why}`,
+        {
+          path: rejected.path,
+          coordinator: rejected.by.coordinator,
+        },
+      );
+
+      if (row.held !== null) {
+        const siblings = yield* sql<{
+          readonly state: string;
+        }>`SELECT state FROM wiki_proposals WHERE held = ${row.held}`;
+
+        if (
+          siblings.every(
+            (each) => each.state === "rejected" || each.state === "landed",
+          )
+        ) {
+          const id = HeldId.make(row.held);
+          const item = yield* held.get({ held: id }).pipe(Effect.option);
+
+          if (Option.isSome(item) && item.value.state === "open")
+            yield* held.withdraw({ held: id }).pipe(Effect.ignore);
+        }
+      }
+
+      return rejected;
+    });
+
+    /** Puts the checkout back on `before`, and removes the files this step made. */
+    const recover = (before: () => string, created: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        yield* git.attempt(["rebase", "--abort"]);
+        yield* git.attempt(["reset", "--hard", before()]);
+        yield* Effect.forEach(
+          created,
+          (file) => fs.remove(file, { force: true }),
+          { discard: true },
+        );
+      }).pipe(Effect.ignore);
+
+    /** Pulls, writes each change, and commits and pushes them as one commit; undone if any step fails. */
+    const commitChanges = Effect.fnUntraced(function* (
+      subject: string,
+      trailers: ReadonlyArray<string>,
+      changes: (
+        created: Array<string>,
+      ) => Effect.Effect<ReadonlyArray<string>, Failure>,
+    ) {
+      const before = (yield* git.run(["rev-parse", "HEAD"])).trim();
+      const created: Array<string> = [];
+
+      const steps = Effect.gen(function* () {
+        yield* git.run(["pull", "--rebase"]);
+
+        const touched = yield* changes(created);
+
+        yield* git.run(["add", "-A", "--", ...touched]);
+
+        const staged = yield* git.attempt(["diff", "--cached", "--quiet"]);
+
+        if (staged.exitCode === 0) return undefined;
+
+        yield* git.run([
+          "commit",
+          "-m",
+          subject,
+          ...(trailers.length === 0 ? [] : ["-m", trailers.join("\n")]),
+        ]);
+        yield* git.run(["push"]);
+
+        return (yield* git.run(["rev-parse", "HEAD"])).trim();
+      });
+
+      return yield* steps.pipe(
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit) ? Effect.void : recover(() => before, created),
+        ),
+      );
+    });
+
+    const land = Effect.fn("Wiki.land")(function* (input: Land) {
+      const named = input.proposals;
+
+      const taken = yield* checkout.withPermit(
+        Effect.gen(function* () {
+          const queued = (yield* sql<ProposalRow>`SELECT * FROM wiki_proposals
+            WHERE state = 'queued' ORDER BY at, rowid`).filter(
+            (row) => named === undefined || named.includes(row.id),
+          );
+
+          const limited =
+            named === undefined && input.batch !== undefined
+              ? queued.slice(0, Math.max(0, input.batch))
+              : queued;
+
+          const rows: Array<ProposalRow> = [];
+
+          for (const row of limited) {
+            if (row.held === null || (yield* approvedBy(row))) rows.push(row);
+          }
+
+          if (rows.length === 0) return undefined;
+
+          const heldIds = [
+            ...new Set(
+              rows.flatMap((row) => (row.held === null ? [] : [row.held])),
+            ),
+          ];
+
+          const commit = yield* commitChanges(
+            `Land ${rows.length} wiki changes`,
+            heldIds.map((id) => `Approved-by: held/${id}`),
+            (created) =>
+              Effect.gen(function* () {
+                const touched = new Set<string>();
+
+                for (const row of rows) {
+                  const file = fileOf(config.wikiDir, row.path);
+                  const exists = yield* fs.exists(file);
+                  const current = exists ? yield* fs.readFileString(file) : "";
+
+                  if (!exists) {
+                    yield* fs.makeDirectory(
+                      file.slice(0, file.lastIndexOf("/")),
+                      { recursive: true },
+                    );
+                    created.push(file);
+                  }
+
+                  yield* fs.writeFileString(
+                    file,
+                    row.kind === "new-page"
+                      ? row.text.endsWith("\n")
+                        ? row.text
+                        : `${row.text}\n`
+                      : rewrite(current, row.heading ?? undefined, row.text),
+                  );
+
+                  touched.add(`${row.path}.md`);
+                }
+
+                return [...touched];
+              }),
+          ).pipe(
+            Effect.tapError((error) =>
+              note(
+                `Landing ${rows.length} wiki changes failed: ${error.message}`,
+                { level: "warn" },
+              ),
+            ),
+            Effect.mapError(
+              (error) => new LandingFailed({ message: error.message }),
+            ),
+          );
+
+          yield* sql.withTransaction(
+            Effect.forEach(
+              rows,
+              (row) =>
+                sql`UPDATE wiki_proposals SET state = 'landed' WHERE id = ${row.id}`,
+              { discard: true },
+            ),
+          );
+
+          return { rows, commit };
+        }),
+      );
+
+      if (taken === undefined)
+        return { proposals: [], notices: [] } satisfies Landed;
+
+      const { rows, commit } = taken;
+
+      yield* reindex();
+
+      const landed: Array<Proposal> = [];
+      const told: Array<Notice> = [];
+
+      for (const row of rows) {
+        const proposal = proposalOf(yield* storedProposal(row.id));
+
+        const at = DateTime.formatIso(yield* DateTime.now);
+
+        const owners = decodeJson(
+          (yield* pageRow(row.path))?.coordinators ?? "[]",
+        );
+
+        const relying = yield* sql<{
+          readonly coordinator: string;
+        }>`SELECT coordinator FROM wiki_relies WHERE path = ${row.path}`;
+
+        const recipients = [
+          ...new Set([
+            ...(Array.isArray(owners) ? owners.map(String) : []),
+            ...relying.map((each) => each.coordinator),
+          ]),
+        ].filter(
+          (each): each is CoordinatorId =>
+            isCoordinator(each) && each !== proposal.by.coordinator,
+        );
+
+        const summary = `${proposal.heading ?? proposal.path} now: ${excerpt(proposal.text, 160)}`;
+        const id = yield* newId("note");
+
+        yield* sql`INSERT INTO wiki_notices (id, path, heading, summary, coordinators, at)
+          VALUES (${id}, ${row.path}, ${row.heading}, ${summary}, ${encodeJson(recipients)}, ${at})`;
+
+        const notice = noticeOf({
+          path: row.path,
+          heading: row.heading,
+          summary,
+          coordinators: encodeJson(recipients),
+          at,
+        });
+
+        landed.push(proposal);
+        told.push(notice);
+
+        yield* note(
+          commit === undefined
+            ? summary
+            : `${summary} (commit ${commit.slice(0, 7)})`,
+          { path: row.path, coordinator: proposal.by.coordinator },
+        );
+
+        for (const to of recipients) {
+          yield* coordinators
+            .send({
+              kind: "fyi",
+              from: proposal.by.coordinator,
+              to,
+              body: summary,
+              wiki: [notice.path],
+            })
+            .pipe(
+              Effect.catchTags({
+                CoordinatorNotFound: () =>
+                  note(`Couldn't tell ${to} about ${row.path}`, {
+                    level: "warn",
+                    notable: false,
+                  }),
+                CoordinatorRetired: () =>
+                  note(`Couldn't tell ${to} about ${row.path}`, {
+                    level: "warn",
+                    notable: false,
+                  }),
+              }),
+            );
+
+          if (row.held !== null) yield* wakeIfBusy(to, summary);
+        }
+      }
+
+      const result: Mutable<Landed> = { proposals: landed, notices: told };
+
+      if (commit !== undefined) result.commit = commit;
+
+      return result;
+    });
+
+    /** A decision change reaches work in flight: wake the coordinator's session so it re-checks. */
+    const wakeIfBusy = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId,
+      message: string,
+    ) {
+      const busy = yield* works.list({ coordinator, states: ["in-progress"] });
+
+      if (busy.length === 0) return;
+
+      const record = yield* coordinators
+        .get({ coordinator })
+        .pipe(Effect.option);
+
+      const session = Option.isSome(record) ? record.value.session : undefined;
+
+      if (session === undefined) return;
+
+      yield* sessions.wake({ session, reason: "wiki-change", message }).pipe(
+        Effect.catch(() =>
+          note(`Couldn't wake ${coordinator} about a wiki change`, {
+            level: "warn",
+            notable: false,
+          }),
+        ),
+      );
+    });
+
+    /** His own edit from the dashboard: written whole and committed, with no proposal and no landing guard. */
+    const write = Effect.fn("Wiki.write")(function* (input: Save) {
+      const failed = (message: string) =>
+        new SaveFailed({ path: input.path, message });
+
+      if (!isSafe(input.path))
+        return yield* failed(`${input.path} isn't a path in the wiki`);
+
+      yield* checkout
+        .withPermit(
+          commitChanges(
+            `Save ${input.path}`,
+            ["Saved-by: dashboard"],
+            (created) =>
+              Effect.gen(function* () {
+                const file = fileOf(config.wikiDir, input.path);
+
+                if (!(yield* fs.exists(file))) {
+                  yield* fs.makeDirectory(
+                    file.slice(0, file.lastIndexOf("/")),
+                    {
+                      recursive: true,
+                    },
+                  );
+                  created.push(file);
+                }
+
+                yield* fs.writeFileString(file, input.text);
+
+                return [
+                  input.path.endsWith(".md") ? input.path : `${input.path}.md`,
+                ];
+              }),
+          ),
+        )
+        .pipe(
+          Effect.tapError((error) =>
+            note(`Saving ${input.path} failed: ${error.message}`, {
+              level: "warn",
+              path: input.path,
+            }),
+          ),
+          Effect.mapError((error) => failed(error.message)),
+        );
+
+      yield* note(`Saved ${input.path}`, { path: input.path });
+      yield* reindex();
+    });
+
+    const pull = checkout.withPermit(
+      Effect.gen(function* () {
+        const pulled = yield* git.attempt(["pull", "--rebase"]);
+
+        if (pulled.exitCode === 0) return yield* reindexNow();
+
+        yield* git.attempt(["rebase", "--abort"]);
+        yield* note(
+          `Pulling the wiki failed: ${(pulled.stderr.trim() || pulled.stdout.trim()).slice(-300)}`,
+          { level: "warn", notable: false },
+        );
+      }),
+    );
+
+    const quietly = (label: string) =>
+      Effect.catchCause((cause) => Effect.logError(label, cause));
+
+    yield* coordinatorHooks.registerWiki((coordinator) =>
+      brief({ coordinator }).pipe(
+        Effect.map((found) => found.pages.map((each) => each.path)),
+        orDieSql,
+      ),
+    );
+
+    yield* automationHooks.registerWiki({
+      write: (input) => write(input).pipe(orDieSql),
+    });
+
+    yield* reindexNow().pipe(orDieSql, quietly("The first wiki index failed"));
+    yield* catchUp().pipe(
+      orDieSql,
+      quietly("Catching up on wiki decisions failed"),
+    );
+    yield* batchAll().pipe(orDieSql, quietly("Batching wiki decisions failed"));
+
+    yield* held.changes().pipe(
+      Stream.runForEach((item) =>
+        settle(item).pipe(orDieSql, quietly("Settling a wiki decision failed")),
+      ),
+      Effect.forkScoped,
+    );
+
+    yield* Effect.sleep("1 hour").pipe(
+      Effect.andThen(
+        catchUp().pipe(
+          Effect.andThen(batchAll()),
+          orDieSql,
+          quietly("The hourly wiki check failed"),
+        ),
+      ),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+
+    yield* Effect.sleep(pullEvery).pipe(
+      Effect.andThen(pull.pipe(orDieSql, quietly("The wiki pull failed"))),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+
+    return Service.of({
+      index: () => index().pipe(orDieSql),
+      page: (input) => page(input).pipe(orDieSql),
+      search: (input) => search(input).pipe(orDieSql),
+      brief: (input) => brief(input).pipe(orDieSql),
+      propose: (input) => propose(input).pipe(orDieSql),
+      proposals: () => proposals().pipe(orDieSql),
+      land: (input) => land(input).pipe(orDieSql),
+      reject: (input) => reject(input).pipe(orDieSql),
+      approve: (input) => approve(input).pipe(orDieSql),
+      rely: (input) => rely(input).pipe(orDieSql),
+      notices: (input) => notices(input).pipe(orDieSql),
+      stamp: (input) => stamp(input).pipe(orDieSql),
+      reindex: () => reindex().pipe(orDieSql),
+    });
+  }),
+);

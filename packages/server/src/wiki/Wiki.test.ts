@@ -1,0 +1,847 @@
+/**
+ * The Wiki on its real `layerSql` over S1's `:memory:` store, with the real
+ * Log, Held, Work, Coordinators, Automations and Infra, a real git checkout
+ * whose remote is a bare repository, and a test clock: reindex, search and
+ * briefs; a fix landing as one commit with a notice and an FYI to a relying
+ * coordinator; a batch landing the oldest of the queued; a repeated key
+ * making one proposal; a failed push leaving the proposals queued and the
+ * checkout clean; his saved automation landing and reloading; and decision
+ * changes batched at 10 entries, at 24 hours and at once when urgent, then
+ * answered and landed only on his approval. Sessions' `wake` is a stand-in.
+ */
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { Service as Automations } from "@upkeep/api/automations/Service";
+import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
+import { Service as Held } from "@upkeep/api/held/Service";
+import {
+  AutomationId,
+  CoordinatorId,
+  SessionId,
+  WikiPath,
+} from "@upkeep/api/ids";
+import { Service as Log } from "@upkeep/api/log/Service";
+import { Service as Work } from "@upkeep/api/work/Service";
+import {
+  LandingFailed,
+  NotApproved,
+  PageNotFound,
+  ProposalNotFound,
+} from "@upkeep/api/wiki/Schema";
+import { SaveFailed } from "@upkeep/api/automations/Schema";
+import type { NewProposal } from "@upkeep/api/wiki/Schema";
+import { Service as Wiki } from "@upkeep/api/wiki/Service";
+import { Effect, type Layer, Ref, type Scope } from "effect";
+import { TestClock } from "effect/testing";
+import { AutomationHooks } from "../automations/Hooks.ts";
+import { definitionText } from "../automations/testing.ts";
+import { CoordinatorHooks } from "../coordinators/Hooks.ts";
+import {
+  allowPushes,
+  checkoutHead,
+  commitCount,
+  dirty,
+  type Options,
+  lastMessage,
+  layer,
+  pushElsewhere,
+  read,
+  refusePushes,
+  remoteHead,
+  Woken,
+} from "./testing.ts";
+
+const coordinator = (id: string) => CoordinatorId.make(id);
+const path = (value: string) => WikiPath.make(value);
+
+const upkeepPage = [
+  "---",
+  "title: Upkeep",
+  "---",
+  "# Upkeep",
+  "",
+  "Upkeep keeps repositories current.",
+  "",
+  "## Decisions",
+  "",
+  "### Rebuild from scratch",
+  "",
+  "Kind: design decision, set by him on 2026-12-18",
+  "Says: Rebuild it as one system.",
+  "",
+  "### Proposed idea",
+  "",
+  "Kind: design decision, proposed by an agent",
+  "Says: Try a thing.",
+  "",
+  "### Bun",
+  "",
+  "Kind: fact",
+  "Says: Runs on Bun 1.4.5.",
+  "",
+  "### Odd quirk",
+  "",
+  "Kind: quirk",
+  "Says: Reloads every ten minutes.",
+  "",
+].join("\n");
+
+const files: Options["files"] = {
+  "repos/timmo001/upkeep.md": upkeepPage,
+  "repos/timmo001/kestrel.md": "# Kestrel\n\nCameras and recordings.\n",
+  "repos/nobody/lost.md": "# Lost\n\nOwned by no one yet.\n",
+  "sources/bun.md":
+    "---\ntitle: Bun\n---\n\nBun is a JavaScript runtime. Bun runs TypeScript.\n",
+  "coordinators/upkeep.md": "# Upkeep coordinator\n\nStanding notes.\n",
+  "interests.md": "# Interests\n\nThings he follows.\n",
+};
+
+/** Each test spawns many git processes, which a busy machine can slow past bun's 5 s. */
+setDefaultTimeout(60_000);
+
+const run = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    Scope.Scope | Layer.Success<ReturnType<typeof layer>>
+  >,
+) =>
+  Effect.runPromise(
+    effect.pipe(Effect.scoped, Effect.provide(layer({ files }))),
+  );
+
+/** Waits in real time, since the test clock only moves when told to. */
+const realMillis = (millis: number) =>
+  Effect.promise(() => new Promise((resolve) => setTimeout(resolve, millis)));
+
+/** Reads until `done`, giving background fibers real time to run in between. */
+const until = <A, E, R>(
+  check: Effect.Effect<A, E, R>,
+  done: (value: A) => boolean,
+) =>
+  Effect.gen(function* () {
+    let last = yield* check;
+
+    for (let attempt = 0; attempt < 200 && !done(last); attempt++) {
+      yield* realMillis(25);
+      last = yield* check;
+    }
+
+    return last;
+  });
+
+const proposal = (
+  fields: Partial<NewProposal> & Pick<NewProposal, "path" | "kind" | "text">,
+  by = "machines",
+): NewProposal => ({
+  why: "it changed",
+  by: { coordinator: coordinator(by) },
+  ...fields,
+});
+
+const wikiTexts = Effect.gen(function* () {
+  const log = yield* Log;
+  const page = yield* log.read({ kinds: ["wiki"], limit: 200 });
+
+  return page.entries.map((entry) => entry.text);
+});
+
+test("reindex reads every page, search finds by words and remit, and the brief carries only his decisions and fresh facts", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const hooks = yield* CoordinatorHooks;
+
+      const index = yield* wiki.index();
+
+      expect(index.map((entry) => String(entry.path))).toEqual([
+        "README",
+        "coordinators/upkeep",
+        "interests",
+        "repos/nobody/lost",
+        "repos/timmo001/kestrel",
+        "repos/timmo001/upkeep",
+        "sources/bun",
+      ]);
+
+      const upkeep = index.find(
+        (entry) => entry.path === "repos/timmo001/upkeep",
+      );
+
+      expect(upkeep).toMatchObject({
+        title: "Upkeep",
+        kind: "repo",
+        summary: "Upkeep keeps repositories current.",
+        coordinators: ["upkeep"],
+      });
+      expect(upkeep?.verifiedAt).toBeUndefined();
+      expect(
+        Object.fromEntries(index.map((entry) => [entry.path, entry.kind])),
+      ).toMatchObject({
+        "coordinators/upkeep": "coordinator",
+        interests: "interests",
+        "sources/bun": "source",
+        README: "note",
+      });
+      expect(
+        index
+          .find((entry) => entry.path === "repos/nobody/lost")
+          ?.coordinators.map(String),
+      ).toEqual(["general"]);
+
+      const found = yield* wiki.page({ path: path("repos/timmo001/upkeep") });
+
+      expect(found.decisions.map((d) => [d.heading, d.his])).toEqual([
+        ["Rebuild from scratch", true],
+        ["Proposed idea", false],
+      ]);
+
+      expect(
+        yield* Effect.flip(wiki.page({ path: path("nope") })),
+      ).toBeInstanceOf(PageNotFound);
+
+      const hits = yield* wiki.search({ text: "Bun", limit: 10 });
+
+      expect(hits.map((entry) => String(entry.path)).toSorted()).toEqual([
+        "repos/timmo001/upkeep",
+        "sources/bun",
+      ]);
+      expect(
+        (yield* wiki.search({
+          text: "Bun",
+          coordinator: coordinator("upkeep"),
+          limit: 10,
+        })).map((entry) => String(entry.path)),
+      ).toEqual(["repos/timmo001/upkeep"]);
+      expect(yield* wiki.search({ text: "Bun", limit: 0 })).toHaveLength(1);
+      expect(yield* wiki.search({ text: '"" *', limit: 5 })).toEqual([]);
+
+      const own = yield* wiki.brief({ coordinator: coordinator("upkeep") });
+
+      const ofUpkeep = own.pages.find(
+        (p) => p.path === "repos/timmo001/upkeep",
+      );
+
+      expect(own.pages.map((p) => String(p.path))).toEqual([
+        "coordinators/upkeep",
+        "repos/timmo001/upkeep",
+      ]);
+      expect(ofUpkeep?.decisions.map((d) => d.heading)).toEqual([
+        "Rebuild from scratch",
+      ]);
+      expect(ofUpkeep?.facts).toBe("");
+
+      yield* wiki.stamp({
+        path: path("repos/timmo001/upkeep"),
+        by: coordinator("upkeep"),
+      });
+
+      const fresh = yield* wiki.brief({ coordinator: coordinator("upkeep") });
+
+      expect(
+        fresh.pages.find((p) => p.path === "repos/timmo001/upkeep")?.facts,
+      ).toBe("Bun: Runs on Bun 1.4.5.\nOdd quirk: Reloads every ten minutes.");
+
+      yield* TestClock.adjust("31 days");
+
+      expect(
+        (yield* wiki.brief({ coordinator: coordinator("upkeep") })).pages.find(
+          (p) => p.path === "repos/timmo001/upkeep",
+        )?.facts,
+      ).toBe("");
+
+      yield* wiki.rely({
+        coordinator: coordinator("kestrel"),
+        path: path("sources/bun"),
+      });
+      yield* wiki.rely({
+        coordinator: coordinator("kestrel"),
+        path: path("sources/bun"),
+      });
+
+      expect(
+        (yield* wiki.brief({ coordinator: coordinator("kestrel") })).pages.map(
+          (p) => String(p.path),
+        ),
+      ).toEqual(["repos/timmo001/kestrel", "sources/bun"]);
+      expect(
+        (yield* hooks.wikiPages(coordinator("kestrel"))).map(String),
+      ).toEqual(["repos/timmo001/kestrel", "sources/bun"]);
+
+      expect(
+        yield* Effect.flip(
+          wiki.rely({
+            coordinator: coordinator("kestrel"),
+            path: path("nope"),
+          }),
+        ),
+      ).toBeInstanceOf(PageNotFound);
+      expect(
+        yield* Effect.flip(
+          wiki.stamp({ path: path("nope"), by: coordinator("kestrel") }),
+        ),
+      ).toBeInstanceOf(PageNotFound);
+    }),
+  );
+});
+
+test("a fix lands as one commit with a notice, and an FYI goes to a relying coordinator", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const coordinators = yield* Coordinators;
+      const before = yield* commitCount;
+      const upkeep = path("repos/timmo001/upkeep");
+
+      yield* wiki.rely({ coordinator: coordinator("kestrel"), path: upkeep });
+
+      const made = yield* wiki.propose(
+        proposal({
+          path: upkeep,
+          kind: "fix",
+          heading: "Bun",
+          text: "Kind: fact\nSays: Runs on Bun 1.5.0.",
+        }),
+      );
+
+      expect(made.state).toBe("queued");
+      expect((yield* wiki.proposals()).map((p) => p.id)).toEqual([made.id]);
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => [p.id, p.state])).toEqual([
+        [made.id, "landed"],
+      ]);
+      expect(landed.commit).toBe(yield* checkoutHead);
+      expect(landed.commit).toBe(yield* remoteHead);
+      expect(yield* commitCount).toBe(before + 1);
+      expect(yield* lastMessage).toBe("Land 1 wiki changes");
+      expect(yield* dirty).toBe("");
+
+      const text = (yield* read("repos/timmo001/upkeep.md")) ?? "";
+
+      expect(text).toContain(
+        "### Bun\n\nKind: fact\nSays: Runs on Bun 1.5.0.\n\n### Odd quirk",
+      );
+      expect(text).not.toContain("1.4.5");
+      expect(text.split("### Bun")).toHaveLength(2);
+
+      const [notice] = landed.notices;
+
+      expect(notice?.summary).toBe(
+        "Bun now: Kind: fact Says: Runs on Bun 1.5.0.",
+      );
+      expect([...(notice?.coordinators ?? [])].map(String).toSorted()).toEqual([
+        "kestrel",
+        "upkeep",
+      ]);
+
+      expect(
+        (yield* wiki.notices({ coordinator: coordinator("kestrel") })).map(
+          (n) => n.summary,
+        ),
+      ).toEqual([notice?.summary ?? ""]);
+      expect(
+        yield* wiki.notices({ coordinator: coordinator("machines") }),
+      ).toEqual([]);
+
+      const messages = yield* coordinators.messages({
+        coordinator: coordinator("kestrel"),
+      });
+
+      expect(
+        messages.map((m) => [
+          m.kind,
+          String(m.from),
+          String(m.to),
+          (m.wiki ?? []).map(String),
+        ]),
+      ).toEqual([["fyi", "machines", "kestrel", [String(upkeep)]]]);
+      expect((yield* wiki.page({ path: upkeep })).markdown).toContain(
+        "Runs on Bun 1.5.0.",
+      );
+      expect((yield* wikiTexts).some((line) => line.includes("(commit "))).toBe(
+        true,
+      );
+      expect(yield* wiki.proposals()).toEqual([]);
+      expect((yield* wiki.land({})).proposals).toEqual([]);
+      expect(yield* commitCount).toBe(before + 1);
+
+      yield* wiki.propose(
+        proposal({
+          path: upkeep,
+          kind: "fix",
+          heading: "Bun",
+          text: "Kind: fact\nSays: Runs on Bun 1.5.0.",
+        }),
+      );
+
+      const again = yield* wiki.land({});
+
+      expect(again.proposals).toHaveLength(1);
+      expect(again.commit).toBeUndefined();
+      expect(yield* commitCount).toBe(before + 1);
+    }),
+  );
+});
+
+test("land with a batch of 2 takes the oldest two of five queued", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const before = yield* commitCount;
+      const ids: Array<string> = [];
+
+      for (let index = 0; index < 5; index++) {
+        ids.push(
+          (yield* wiki.propose(
+            proposal({
+              path: path(`notes/page-${index}`),
+              kind: "new-page",
+              text: `# Page ${index}\n`,
+            }),
+          )).id,
+        );
+        yield* TestClock.adjust("1 minute");
+      }
+
+      const landed = yield* wiki.land({ batch: 2 });
+
+      expect(landed.proposals.map((p) => p.id)).toEqual(ids.slice(0, 2));
+      expect((yield* wiki.proposals()).map((p) => p.id)).toEqual(ids.slice(2));
+      expect(yield* commitCount).toBe(before + 1);
+      expect(yield* lastMessage).toBe("Land 2 wiki changes");
+      expect(yield* read("notes/page-0.md")).toBe("# Page 0\n");
+      expect(yield* read("notes/page-2.md")).toBeUndefined();
+
+      const named = yield* wiki.land({ proposals: [ids[4] ?? "", "unknown"] });
+
+      expect(named.proposals.map((p) => p.id)).toEqual([ids[4] ?? ""]);
+      expect((yield* wiki.proposals()).map((p) => p.id)).toEqual(
+        ids.slice(2, 4),
+      );
+      expect(
+        (yield* wiki.index()).map((entry) => String(entry.path)),
+      ).toContain("notes/page-4");
+    }),
+  );
+});
+
+test("a repeated propose key makes one proposal", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+
+      const make = (why: string) =>
+        wiki.propose(
+          proposal({
+            key: "run:1:wiki",
+            path: path("notes/keyed"),
+            kind: "new-page",
+            text: "# Keyed\n",
+            why,
+          }),
+        );
+
+      const first = yield* make("first");
+      const second = yield* make("second");
+
+      expect(second).toEqual(first);
+      expect(yield* wiki.proposals()).toHaveLength(1);
+      expect(
+        (yield* wikiTexts).filter((line) =>
+          line.startsWith("Proposed new-page"),
+        ),
+      ).toHaveLength(1);
+    }),
+  );
+});
+
+test("a failed push leaves the proposals queued and the checkout clean, and the next land works", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const head = yield* checkoutHead;
+
+      yield* refusePushes;
+
+      yield* wiki.propose(
+        proposal({
+          path: path("notes/fresh"),
+          kind: "new-page",
+          text: "# Fresh\n",
+        }),
+      );
+      yield* wiki.propose(
+        proposal({
+          path: path("repos/timmo001/upkeep"),
+          kind: "fix",
+          heading: "Bun",
+          text: "Kind: fact\nSays: Changed.",
+        }),
+      );
+
+      const failed = yield* Effect.flip(wiki.land({}));
+
+      expect(failed).toBeInstanceOf(LandingFailed);
+      expect(failed.message).toContain("refused");
+      expect(yield* checkoutHead).toBe(head);
+      expect(yield* dirty).toBe("");
+      expect(yield* read("notes/fresh.md")).toBeUndefined();
+      expect(
+        (yield* read("repos/timmo001/upkeep.md"))?.includes("Changed."),
+      ).toBe(false);
+      expect((yield* wiki.proposals()).map((p) => p.state)).toEqual([
+        "queued",
+        "queued",
+      ]);
+      expect(
+        (yield* wikiTexts).some((line) =>
+          line.startsWith("Landing 2 wiki changes failed"),
+        ),
+      ).toBe(true);
+
+      yield* allowPushes;
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals).toHaveLength(2);
+      expect(yield* remoteHead).toBe(yield* checkoutHead);
+      expect(yield* read("notes/fresh.md")).toBe("# Fresh\n");
+    }),
+  );
+});
+
+test("saving his automation lands the file as his own commit and reloads it", async () => {
+  await run(
+    Effect.gen(function* () {
+      const automations = yield* Automations;
+      const hooks = yield* AutomationHooks;
+      const before = yield* commitCount;
+
+      const saved = yield* automations.save({
+        path: path("automations/saved.md"),
+        text: definitionText({ id: "saved", title: "Saved" }),
+      });
+
+      expect(saved.definition.id).toBe(AutomationId.make("saved"));
+      expect(yield* commitCount).toBe(before + 1);
+      expect(yield* lastMessage).toBe(
+        "Save automations/saved.md\n\nSaved-by: dashboard",
+      );
+      expect(yield* remoteHead).toBe(yield* checkoutHead);
+      expect(yield* dirty).toBe("");
+      expect(
+        (yield* (yield* Wiki).index()).map((entry) => String(entry.path)),
+      ).toContain("automations/saved");
+      expect(
+        (yield* automations.get({ automation: AutomationId.make("saved") }))
+          .definition.title,
+      ).toBe("Saved");
+
+      yield* refusePushes;
+
+      const failed = yield* Effect.flip(
+        hooks.write({
+          path: path("automations/other.md"),
+          text: definitionText({ id: "other" }),
+        }),
+      );
+
+      expect(failed).toBeInstanceOf(SaveFailed);
+      expect(failed.message).toContain("refused");
+      expect(yield* dirty).toBe("");
+      expect(yield* read("automations/other.md")).toBeUndefined();
+    }),
+  );
+});
+
+test("the periodic pull brings in other authors' pages and reloads their automations", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const automations = yield* Automations;
+
+      yield* pushElsewhere(
+        "notes/from-elsewhere.md",
+        "# Elsewhere\n\nNew words.\n",
+      );
+      yield* pushElsewhere(
+        "automations/pulled.md",
+        definitionText({ id: "pulled" }),
+      );
+
+      yield* TestClock.adjust("30 minutes");
+
+      const index = yield* until(wiki.index(), (all) =>
+        all.some((entry) => entry.path === "automations/pulled"),
+      );
+
+      expect(index.map((entry) => String(entry.path))).toContain(
+        "notes/from-elsewhere",
+      );
+      expect(
+        (yield* automations.list({})).map((a) => a.definition.id),
+      ).toContain(AutomationId.make("pulled"));
+    }),
+  );
+});
+
+test("decision changes are held at 10 entries, at 24 hours and at once when urgent", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+
+      const open = held.list({
+        kinds: ["wiki-change"],
+        states: ["open"],
+        area: "all",
+      });
+
+      const decision = (
+        index: number,
+        by = "machines",
+        more: Partial<NewProposal> = {},
+      ) =>
+        wiki.propose(
+          proposal(
+            {
+              path: path(`notes/decision-${by}-${index}`),
+              kind: "decision",
+              text: `Decision ${index}`,
+              ...more,
+            },
+            by,
+          ),
+        );
+
+      for (let index = 0; index < 9; index++) {
+        expect((yield* decision(index)).state).toBe("held");
+      }
+
+      expect(yield* open).toEqual([]);
+
+      yield* decision(9, "kestrel");
+
+      expect(yield* open).toEqual([]);
+
+      yield* decision(9);
+
+      const [item] = yield* open;
+
+      expect(item).toMatchObject({
+        kind: "wiki-change",
+        coordinator: "machines",
+        title: "10 wiki decision changes",
+        recommendation: "approve",
+        urgent: false,
+      });
+      expect(item?.choices.map((choice) => [choice.id, choice.label])).toEqual([
+        ["approve", "Approve all"],
+        ["reject", "Reject all"],
+      ]);
+      expect(item?.summary.split("\n")).toHaveLength(10);
+      expect(item?.summary.split("\n")[0]).toBe(
+        "notes/decision-machines-0: Decision 0",
+      );
+      expect(item?.about.wiki).toBeUndefined();
+
+      const proposals = yield* wiki.proposals();
+
+      expect(proposals.filter((p) => p.held === item?.id)).toHaveLength(10);
+      expect(
+        proposals.find((p) => p.by.coordinator === "kestrel")?.held,
+      ).toBeUndefined();
+
+      const urgent = yield* decision(20, "groundwork", { urgent: true });
+
+      expect(urgent.held).toBeDefined();
+
+      const urgentItem = (yield* open).find((each) => each.id === urgent.held);
+
+      expect(urgentItem).toMatchObject({
+        coordinator: "groundwork",
+        urgent: true,
+        title: "1 wiki decision changes",
+      });
+      expect(urgentItem?.about.wiki).toBe(path("notes/decision-groundwork-20"));
+
+      yield* TestClock.adjust("23 hours");
+      yield* realMillis(100);
+
+      expect(
+        (yield* wiki.proposals()).find((p) => p.by.coordinator === "kestrel")
+          ?.held,
+      ).toBeUndefined();
+
+      yield* TestClock.adjust("1 hour");
+
+      const kestrel = yield* until(
+        wiki.proposals(),
+        (all) =>
+          all.find((p) => p.by.coordinator === "kestrel")?.held !== undefined,
+      );
+
+      expect(
+        kestrel.find((p) => p.by.coordinator === "kestrel")?.held,
+      ).toBeDefined();
+    }),
+  );
+});
+
+test("a decision change reaches the checkout only after his approve answer, then notifies and wakes", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const coordinators = yield* Coordinators;
+      const works = yield* Work;
+      const woken = yield* Woken;
+      const upkeep = path("repos/timmo001/upkeep");
+
+      yield* coordinators.attachSession({
+        coordinator: coordinator("upkeep"),
+        session: SessionId.make("session-1"),
+      });
+      yield* coordinators.attachSession({
+        coordinator: coordinator("kestrel"),
+        session: SessionId.make("session-2"),
+      });
+      yield* wiki.rely({ coordinator: coordinator("kestrel"), path: upkeep });
+
+      const busy = yield* works.create({
+        kind: "task",
+        title: "In flight",
+        stages: [],
+        coordinator: coordinator("upkeep"),
+      });
+
+      yield* works.update({ work: busy.id, patch: { state: "in-progress" } });
+
+      const change = yield* wiki.propose(
+        proposal(
+          {
+            path: upkeep,
+            kind: "fix",
+            heading: "Rebuild from scratch",
+            text: "Kind: design decision, set by him on 2026-12-19\nSays: Rebuild it in place.",
+            urgent: true,
+          },
+          "machines",
+        ),
+      );
+
+      expect(change.state).toBe("held");
+      expect(change.held).toBeDefined();
+
+      const heldId = change.held;
+
+      if (heldId === undefined) return;
+
+      const refused = yield* Effect.flip(wiki.approve({ proposal: change.id }));
+
+      expect(refused).toBeInstanceOf(NotApproved);
+      expect(refused).toMatchObject({
+        proposal: change.id,
+        held: heldId,
+      });
+
+      expect((yield* wiki.land({})).proposals).toEqual([]);
+      expect((yield* wiki.land({ proposals: [change.id] })).proposals).toEqual(
+        [],
+      );
+      expect(
+        (yield* read("repos/timmo001/upkeep.md"))?.includes("in place"),
+      ).toBe(false);
+
+      yield* held.answer({
+        held: heldId,
+        choice: "approve",
+        from: "dashboard",
+      });
+
+      const approved = yield* wiki.approve({ proposal: change.id });
+
+      expect(approved.state).toBe("queued");
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => p.state)).toEqual(["landed"]);
+      expect(yield* lastMessage).toBe(
+        `Land 1 wiki changes\n\nApproved-by: held/${heldId}`,
+      );
+      expect(
+        (yield* read("repos/timmo001/upkeep.md"))?.includes(
+          "Rebuild it in place.",
+        ),
+      ).toBe(true);
+      expect((yield* wiki.page({ path: upkeep })).decisions[0]?.text).toContain(
+        "in place",
+      );
+
+      expect(
+        [...(landed.notices[0]?.coordinators ?? [])].map(String).toSorted(),
+      ).toEqual(["kestrel", "upkeep"]);
+      expect(
+        (yield* Ref.get(woken)).map((w) => [String(w.session), w.reason]),
+      ).toEqual([["session-1", "wiki-change"]]);
+      expect(
+        yield* Effect.flip(wiki.approve({ proposal: "missing" })),
+      ).toBeInstanceOf(ProposalNotFound);
+    }),
+  );
+});
+
+test("rejecting every proposal in an item withdraws it, and Reject all rejects them", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+
+      const decision = (index: number, urgent = false) =>
+        wiki.propose(
+          proposal({
+            path: path(`notes/reject-${index}`),
+            kind: "decision",
+            text: `Text ${index}`,
+            urgent,
+          }),
+        );
+
+      const first = yield* decision(0, true);
+      const second = yield* decision(1, true);
+
+      expect(first.held).toBeDefined();
+      expect(second.held).toBeDefined();
+      expect(second.held).not.toBe(first.held);
+
+      const rejected = yield* wiki.reject({ proposal: first.id });
+
+      expect(rejected.state).toBe("rejected");
+
+      const heldFirst = first.held;
+
+      if (heldFirst === undefined) return;
+
+      expect((yield* held.get({ held: heldFirst })).state).toBe("withdrawn");
+      expect(
+        (yield* Effect.flip(wiki.approve({ proposal: first.id })))._tag,
+      ).toBe("NotApproved");
+
+      const heldSecond = second.held;
+
+      if (heldSecond === undefined) return;
+
+      yield* held.answer({ held: heldSecond, choice: "reject", from: "inbox" });
+
+      const settled = yield* until(wiki.proposals(), (all) =>
+        all.every((p) => p.id !== second.id),
+      );
+
+      expect(settled).toEqual([]);
+      expect((yield* wiki.land({})).proposals).toEqual([]);
+      expect(yield* read("notes/reject-1.md")).toBeUndefined();
+      expect(yield* read("notes/reject-0.md")).toBeUndefined();
+    }),
+  );
+});
