@@ -16,6 +16,7 @@ import {
   WikiPath,
 } from "@upkeep/api/ids";
 import { CannotRetire } from "@upkeep/api/coordinators/Schema";
+import * as Held from "@upkeep/api/held/Service";
 import {
   Effect,
   Fiber,
@@ -674,6 +675,50 @@ test("the brief carries the remit's own work, others' work on its repositories, 
       const upkeep = yield* coordinators.brief({ coordinator: id("upkeep") });
 
       expect(upkeep.prompt).toContain("Upkeep changes; it doesn't add.");
+    }),
+  );
+});
+
+test("a brief lists the most pressing held items first, up to ten", async () => {
+  await run(
+    Effect.gen(function* () {
+      const coordinators = yield* Service;
+      const held = yield* Held.Service;
+
+      const hold = (
+        kind: "failure" | "permission" | "asks-you" | "review" | "output",
+        title: string,
+        urgent = false,
+      ) =>
+        held.hold({
+          kind,
+          coordinator: id("kestrel"),
+          title,
+          summary: "",
+          choices: [],
+          about: {},
+          ...(urgent && { urgent }),
+        });
+
+      yield* hold("output", "Output");
+      yield* hold("review", "Review");
+      yield* hold("asks-you", "Asks you");
+      yield* hold("permission", "Permission");
+      yield* hold("failure", "Failure");
+      yield* hold("output", "Urgent output", true);
+
+      for (let n = 0; n < 8; n++) yield* hold("output", `Output ${n}`);
+
+      const brief = yield* coordinators.brief({ coordinator: id("kestrel") });
+
+      expect(brief.held).toHaveLength(10);
+      expect(brief.held.slice(0, 5).map((item) => item.title)).toEqual([
+        "Urgent output",
+        "Failure",
+        "Permission",
+        "Asks you",
+        "Output 7",
+      ]);
     }),
   );
 });

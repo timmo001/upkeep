@@ -73,7 +73,7 @@ Kinds: `handover`, `fyi`, `ask`, `reply`. States: `open`, `accepted`, `declined`
 
 - General can reach every coordinator; coordinators message each other (decisions.md).
 - A handover or an ask wakes the receiver. An FYI never wakes; it waits in the brief's unread messages (decisions.md, "FYIs don't wake the receiver").
-- A new held `failure`, `permission`, `unowned-session` or `asks-you` item wakes its coordinator once, with the item's title, summary and id (wake reason `held`); Sessions listens to Held's changes for it. An item on a coordinator's own session, or on a coordinator that no longer exists, goes to General instead. `wiki-change`, `review` and the other kinds wake no one (decisions.md, "Coordinators talk back").
+- A new held `failure`, `permission`, `unowned-session` or `asks-you` item wakes its coordinator, with the item's title, summary and id (wake reason `held`); Sessions listens to Held's changes for it, and items opened for one coordinator within a few seconds come in one wake. An item on a coordinator's own session, or on a coordinator that no longer exists or has no live session, goes to General instead. `wiki-change`, `review` and the other kinds wake no one (decisions.md, "Coordinators talk back"). Detail in `s9.md`.
 - A handover can be declined once, with a reason; it then goes back to its sender, a later decline in the same chain goes to General, and General's decline holds one decision for him (decisions.md, "A handover can be declined once, with a reason; after that it goes to General, then to him"). The research's "after two bounces" doesn't apply.
 - A handover carries the wiki pages it updates (`wiki`), and the receiver re-reads them (decisions.md, "Handovers carry wiki updates").
 - A reply answers an ask and invites no further reply.
@@ -83,16 +83,16 @@ Kinds: `handover`, `fyi`, `ask`, `reply`. States: `open`, `accepted`, `declined`
 
 The server builds it at start and after every compaction or fresh session (`coordinators.brief`, `Brief` in the contract). The log is never in it (decisions.md, "The log never goes in briefs").
 
-| Field            | What                                                                                                                                                                                                        |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `coordinator`    | Its record: name, description, remit                                                                                                                                                                        |
-| `others`         | Every other active coordinator's id, name and description                                                                                                                                                   |
-| `openWork`       | Its work in backlog, todo, in progress or review                                                                                                                                                            |
-| `othersOnRepos`  | Open work by others on its repositories, so worktrees don't collide (decisions.md, "Each coordinator checks ongoing work before starting")                                                                  |
-| `unreadMessages` | Unread handovers, FYIs and asks, oldest first                                                                                                                                                               |
-| `held`           | Its own open held items: id, kind, title and age, newest first, at most 10. Held items are current state, so they belong in a brief where the log doesn't                                                   |
-| `wiki`           | Its remit's wiki pages: the `repos/<owner>/<name>` pages for its repositories, the sources they link to, and its own coordinator page. Only his marked decisions and fresh verified facts, cut to what fits |
-| `prompt`         | The stable prompt below                                                                                                                                                                                     |
+| Field            | What                                                                                                                                                                                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `coordinator`    | Its record: name, description, remit                                                                                                                                                                                                                          |
+| `others`         | Every other active coordinator's id, name and description                                                                                                                                                                                                     |
+| `openWork`       | Its work in backlog, todo, in progress or review                                                                                                                                                                                                              |
+| `othersOnRepos`  | Open work by others on its repositories, so worktrees don't collide (decisions.md, "Each coordinator checks ongoing work before starting")                                                                                                                    |
+| `unreadMessages` | Unread handovers, FYIs and asks, oldest first                                                                                                                                                                                                                 |
+| `held`           | Its own open held items: id, kind, title and age, urgent first, then failures, permissions, asks-you and unowned sessions, then the rest, newest first within each, at most 10. Held items are current state, so they belong in a brief where the log doesn't |
+| `wiki`           | Its remit's wiki pages: the `repos/<owner>/<name>` pages for its repositories, the sources they link to, and its own coordinator page. Only his marked decisions and fresh verified facts, cut to what fits                                                   |
+| `prompt`         | The stable prompt below                                                                                                                                                                                                                                       |
 
 Coordinators' standing notes live on each coordinator's wiki page, not in a notes table (decisions.md, Settled by this plan).
 
@@ -129,10 +129,10 @@ follow it.
 - Every change gets a separate review agent once it's built.
 - Say what you start and why, so the live view always shows why each worker
   exists and why it's still there.
-- When you're woken about a failure, a stuck session, a permission or a
-  repeat, say what broke, the cause and the fix. Do the fix if it's obvious and
-  the repository pushes first; otherwise hold it as a decision with a
-  recommendation. A permission is his to answer: say what's waiting and never
+- When you're woken about a failure, a stuck session, a permission, an asks-you
+  item or a repeat, say what broke, the cause and the fix. Do the fix if it's
+  obvious and the repository pushes first; otherwise hold it as a decision with
+  a recommendation. A permission is his to answer: say what's waiting and never
   answer it.
 ```
 

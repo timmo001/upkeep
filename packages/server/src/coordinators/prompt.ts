@@ -33,10 +33,10 @@ follow it.
 - Every change gets a separate review agent once it's built.
 - Say what you start and why, so the live view always shows why each worker
   exists and why it's still there.
-- When you're woken about a failure, a stuck session, a permission or a
-  repeat, say what broke, the cause and the fix. Do the fix if it's obvious and
-  the repository pushes first; otherwise hold it as a decision with a
-  recommendation. A permission is his to answer: say what's waiting and never
+- When you're woken about a failure, a stuck session, a permission, an asks-you
+  item or a repeat, say what broke, the cause and the fix. Do the fix if it's
+  obvious and the repository pushes first; otherwise hold it as a decision with
+  a recommendation. A permission is his to answer: say what's waiting and never
   answer it.
 `;
 

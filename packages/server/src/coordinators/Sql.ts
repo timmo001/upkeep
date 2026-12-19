@@ -38,6 +38,7 @@ import {
 import { Service } from "@upkeep/api/coordinators/Service";
 import { route } from "@upkeep/api/coordinators/route";
 import * as Held from "@upkeep/api/held/Service";
+import type { Held as HeldItem } from "@upkeep/api/held/Schema";
 import {
   CoordinatorId,
   MessageId,
@@ -98,8 +99,22 @@ interface NewMessage {
 
 const openStates = ["backlog", "todo", "in-progress", "review"] as const;
 
-/** The most held items a brief lists, newest first. */
+/** The most held items a brief lists. */
 const briefHeldCap = 10;
+
+/** The kinds a brief lists first, in this order, before the rest: what broke or waits on him. */
+const briefFirst: ReadonlyArray<HeldItem["kind"]> = [
+  "failure",
+  "permission",
+  "asks-you",
+  "unowned-session",
+];
+
+const briefKind = (item: HeldItem) => {
+  const rank = briefFirst.indexOf(item.kind);
+
+  return rank === -1 ? briefFirst.length : rank;
+};
 
 const general = CoordinatorId.make("general");
 
@@ -835,8 +850,11 @@ export const layerSql = Layer.effect(
         held: open
           .toSorted(
             (a, b) =>
+              Number(b.urgent) - Number(a.urgent) ||
+              briefKind(a) - briefKind(b) ||
               DateTime.toEpochMillis(b.createdAt) -
-                DateTime.toEpochMillis(a.createdAt) || (a.id < b.id ? 1 : -1),
+                DateTime.toEpochMillis(a.createdAt) ||
+              (a.id < b.id ? 1 : -1),
           )
           .slice(0, briefHeldCap)
           .map((item) => ({
