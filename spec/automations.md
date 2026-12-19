@@ -18,7 +18,7 @@ Every definition below conforms strictly to `Definition` (`packages/api/src/auto
 
 ## Summary table
 
-### Built-in core automations (24)
+### Built-in core automations (25)
 
 | Id                           | Coordinator      | Enabled | When        | Coalesce        | Triggers                                                                                           | Steps                                                                                                               |
 | ---------------------------- | ---------------- | ------- | ----------- | --------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -46,6 +46,7 @@ Every definition below conforms strictly to `Definition` (`packages/api/src/auto
 | `decision-check`             | `general`        | `true`  | `work-time` | `none`          | `schedule` (`0 8 * * 1`), `by-hand`                                                                | `decision-check` (`week`), `agent` (`investigator`, `report`)                                                       |
 | `ha-frontend-hass-migration` | `home-assistant` | `true`  | `work-time` | `repo`          | `upkeep` (`release.found` for `home-assistant/frontend`), `schedule` (`0 9 * * 1`), `by-hand`      | `hass-scan` (`home-assistant/frontend`)                                                                             |
 | `ha-catch-up`                | `home-assistant` | `false` | `work-time` | `none`          | `schedule` (`0 8 * * 1-5`), `by-hand`                                                              | `catch-up` (`home-assistant`), `agent` (`researcher`, `report`)                                                     |
+| `heal`                       | `by-repo`        | `true`  | `any-time`  | `none`          | `upkeep` (`automation.failed`), `by-hand`                                                          | `heal`, `agent` (`investigator`, `change`)                                                                          |
 
 ### Built-in machine stage templates (11)
 
@@ -875,6 +876,50 @@ Order within each area:
 3. Fixes (`tag: "fix"`) folded in one `<details>` block per area, plus a count of skipped routine items.
 
 If a `tag: "dabble"` finding is present (activity in an unfollowed area), include one short question asking whether to add that area to his interests or treat it as a one-off, with a recommendation.
+```
+
+### 24a. `automations/heal.md`
+
+```markdown
+---
+id: heal
+title: Heal
+description: Settle a failed run by rule or send it to an investigator under the failed run's coordinator, and hold a failure only when nothing could fix it
+coordinator: by-repo
+enabled: true
+when: any-time
+coalesce: none
+triggers:
+  - upkeep:
+      event: automation.failed
+  - by-hand: {}
+steps:
+  - heal: {}
+  - agent:
+      role: investigator
+      prompt: section:heal
+      output: change
+      timeBox: 30
+---
+
+The consumer of `automation.failed`, which Runs emits when a run fails, with the failed run, its automation, coordinator and failure text, and the firing that made it, so it can be replayed. Each run belongs to the coordinator `coordinators.route({ repo })` gives for the failed run's repository, and to the failed run's own coordinator when it has no repository. `coalesce: none` keeps each failure its own run.
+
+`heal` classifies the failure text (`@upkeep/api/runs/heal`) and decides, in order:
+
+1. A lost lease or a rate limit is retried once: the firing is replayed through the gate, and the firing is marked so a second failure isn't retried. A by-hand run has no firing to replay.
+2. A missing token, permission or tool parks the repository for the failed automation for 24 hours (nothing is parked for a run with no repository) and holds a `failure` on the coordinator naming what's missing. If a failure for the same automation, repository and cause is still open, the Log notes it again and nothing new is held.
+3. Any other failure for the same automation, repository and cause that is already open gets a Log note and no investigator.
+4. Anything else goes to the `agent` step as a finding.
+
+A heal never triggers a heal: Runs doesn't emit `automation.failed` for a run fired by it, and `heal` itself leaves such a firing and a trial's alone. A question the investigator asks is held as a `failure`, not a decision.
+
+## Prompt: heal
+
+A run failed, and the rules couldn't settle why. The finding says which automation, which run, the coordinator it belongs to, the failure text and the repository, if there is one.
+
+Find the cause: read the run's log with `upkeep log read` filtered to that run, and the repository's code that the failure points to. If the cause is obvious and the fix belongs in this repository, make the fix, run the repository's checks and commit. Upkeep pushes it in a push-first repository and holds it for him to review otherwise.
+
+If you can't fix it, the fix isn't this repository's, or it needs a decision, change nothing and end with `result: "needs-you"` and a question that names the cause and recommends a fix. When the finding has no repository, always do that: there is nothing to change here.
 ```
 
 ---

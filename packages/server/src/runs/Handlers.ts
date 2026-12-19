@@ -3,7 +3,9 @@
  * are open to any authenticated caller; a worker claims and reports only for
  * its own machine; `queue` over RPC is for by-hand runs from the dashboard,
  * CLI and plugin, each as itself, and from a worker only its own machine's
- * `first-party` update.
+ * `first-party` update, or a heal replaying the firing of a run that failed;
+ * `park` is also a worker's, for a heal that parks the repository a missing
+ * token, permission or tool failed on.
  */
 import { Unauthorized, type TokenScope } from "@upkeep/api/infra/Schema";
 import type { MachineId } from "@upkeep/api/ids";
@@ -24,6 +26,9 @@ const byHandFrom: Readonly<
   plugin: "session",
   worker: undefined,
 };
+
+const isFirstParty = (automation: string) =>
+  automation.startsWith("machine-") && automation.endsWith("-first-party");
 
 /**
  * Whether a worker may queue this: a by-hand run, from its shell or a session
@@ -69,16 +74,19 @@ export const layer = Layer.unwrap(
           const caller = yield* requireScope(...editors, "worker");
 
           if (caller.scope === "worker") {
-            if (!queuesItsFirstParty(input, caller.machine))
+            // A heal retries a failed run by replaying the firing that made it,
+            // never a machine's first-party update, which only it may start
+            const replays =
+              !Predicate.isTagged(input.fired, "ByHand") &&
+              !Predicate.isTagged(input.fired, "TryIt") &&
+              !isFirstParty(input.automation);
+
+            if (!replays && !queuesItsFirstParty(input, caller.machine))
               return yield* new Unauthorized({
                 message:
-                  "A worker token can only queue a by-hand first-party update of its own machine",
+                  "A worker token can only queue a by-hand first-party update of its own machine, or replay the firing of a run that failed",
               });
-
-            return yield* runs.queue(input);
-          }
-
-          if (
+          } else if (
             !Predicate.isTagged(input.fired, "ByHand") ||
             input.fired.by !== byHandFrom[caller.scope]
           )
@@ -93,7 +101,9 @@ export const layer = Layer.unwrap(
         requireScope(...editors).pipe(Effect.andThen(runs.cancel(input))),
       ),
       ServerRpcs.toLayerHandler("runs.park", (input) =>
-        requireScope(...editors).pipe(Effect.andThen(runs.park(input))),
+        requireScope(...editors, "worker").pipe(
+          Effect.andThen(runs.park(input)),
+        ),
       ),
       ServerRpcs.toLayerHandler("runs.unpark", (input) =>
         requireScope(...editors).pipe(Effect.andThen(runs.unpark(input))),

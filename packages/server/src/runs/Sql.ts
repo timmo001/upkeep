@@ -10,11 +10,13 @@
 import type { Automation } from "@upkeep/api/automations/Schema";
 import * as Automations from "@upkeep/api/automations/Service";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
+import { CoordinatorRef } from "@upkeep/api/coordinators/Schema";
 import * as Held from "@upkeep/api/held/Service";
 import { AutomationId, CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
 import { bind, bindingsOf, routeSubjectOf } from "@upkeep/api/runs/bind";
+import { FailedRun, isHeal } from "@upkeep/api/runs/heal";
 import {
   Fired,
   GateDecision,
@@ -107,6 +109,10 @@ const encodeSteps = Schema.encodeSync(
 
 const encodeBindings = Schema.encodeSync(Schema.fromJsonString(Bindings));
 const encodeFired = Schema.encodeSync(Schema.fromJsonString(Fired));
+const encodeFailed = Schema.encodeSync(FailedRun);
+
+/** How much of a failure's text `automation.failed` carries. */
+const failureSummaryLimit = 500;
 
 const toRun = (row: Row): Run =>
   decodeRun({
@@ -305,6 +311,22 @@ export const layerSql = Layer.effect(
       });
     });
 
+    /** A by-repo run with no repository goes to the coordinator its event's payload names, such as a failed run's, else General. */
+    const named = (bindings: Bindings) =>
+      Option.match(
+        Schema.decodeUnknownOption(CoordinatorRef)(bindings.payload),
+        {
+          onNone: () => Effect.succeed(CoordinatorId.make("general")),
+          onSome: (ref) =>
+            coordinators.get(ref).pipe(
+              Effect.map((found) => found.id),
+              Effect.catchTag("CoordinatorNotFound", () =>
+                Effect.succeed(CoordinatorId.make("general")),
+              ),
+            ),
+        },
+      );
+
     const queue = Effect.fn("Runs.queue")(function* (input: Queue) {
       const automation = yield* getAutomation(input.automation);
       const { definition } = automation;
@@ -318,7 +340,7 @@ export const layerSql = Layer.effect(
         definition.coordinator !== "by-repo"
           ? definition.coordinator
           : subject === undefined
-            ? CoordinatorId.make("general")
+            ? yield* named(bindings)
             : (yield* coordinators.route(subject)).coordinator;
 
       if (Result.isFailure(bound)) {
@@ -643,16 +665,18 @@ export const layerSql = Layer.effect(
         }),
       );
 
-      if (
-        failed &&
-        !(
-          Predicate.isTagged(run.fired, "Upkeep") &&
-          run.fired.event === "automation.failed"
-        )
-      )
+      if (failed && !isHeal(run.fired))
         yield* emit({
           event: "automation.failed",
           ...(run.bindings.repo !== undefined && { repo: run.bindings.repo }),
+          payload: encodeFailed({
+            run: run.id,
+            automation: run.automation,
+            title: run.definition.title,
+            coordinator: run.coordinator,
+            summary: closing.summary.slice(0, failureSummaryLimit),
+            fired: run.fired,
+          }),
         });
     });
 

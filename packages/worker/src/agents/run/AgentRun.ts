@@ -5,7 +5,8 @@
  * guess), and what each contract does with it. A `change` is read off the
  * worktree's commits, reviewed by a separate reviewer session, and pushed or
  * held for him by the repository's push policy; a question from the agent is
- * held for him with the session left open for his answer.
+ * held for him with the session left open for his answer (as a failure when
+ * the run is a heal, fired by a failed run).
  *
  * A step that holds calls `held.hold` itself, keyed `<key>:<what>`, and
  * records `Output.Held` with the returned id and the same title and summary.
@@ -16,6 +17,7 @@ import type { Choice } from "@upkeep/api/held/Schema";
 import type { HeldKind } from "@upkeep/api/held/Schema";
 import type { RepoSlug, SessionId } from "@upkeep/api/ids";
 import { Service as Infra } from "@upkeep/api/infra/Service";
+import { isHeal } from "@upkeep/api/runs/heal";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import type { Role } from "@upkeep/api/sessions/Schema";
 import {
@@ -394,12 +396,19 @@ export const make = Effect.gen(function* () {
     });
   });
 
-  const asQuestion = (question: Question) => ({
-    kind: "decision" as const,
-    title: question.title,
-    summary: question.summary,
-    choices: question.choices,
-    recommendation: question.recommendation,
+  /** What an agent's question is held as: a failure when it comes out of a heal, since the run it works on has failed. */
+  const asQuestion = Effect.fnUntraced(function* (question: Question) {
+    const current = yield* CurrentRun;
+
+    return {
+      kind: isHeal(current.run.fired)
+        ? ("failure" as const)
+        : ("decision" as const),
+      title: question.title,
+      summary: question.summary,
+      choices: question.choices,
+      recommendation: question.recommendation,
+    };
   });
 
   const checkoutFailed = (error: { readonly message: string }) =>
@@ -580,7 +589,7 @@ export const make = Effect.gen(function* () {
           request,
           "question",
           conversation.session,
-          asQuestion(reworked.parsed.question),
+          yield* asQuestion(reworked.parsed.question),
         );
 
         return yield* Effect.as(
@@ -652,7 +661,7 @@ export const make = Effect.gen(function* () {
         request,
         "question",
         conversation.session,
-        asQuestion(parsed.question),
+        yield* asQuestion(parsed.question),
       );
 
       yield* keepOpen;

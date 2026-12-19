@@ -30,8 +30,8 @@ const definitions = [...catalogue.matchAll(/```markdown\n([\s\S]*?)\n```/g)]
   .map((text) => ({ id: /^id: (.+)$/m.exec(text)?.[1] ?? "", text }));
 
 test("the catalogue holds every built-in, machine stage and suggested definition", () => {
-  expect(definitions).toHaveLength(39);
-  expect(new Set(definitions.map(({ id }) => id)).size).toBe(39);
+  expect(definitions).toHaveLength(40);
+  expect(new Set(definitions.map(({ id }) => id)).size).toBe(40);
 });
 
 test("every definition in the catalogue parses", () => {

@@ -917,6 +917,17 @@ test("each service's handlers refuse the scopes that may not call them", async (
           ),
           scoped.worker,
         ),
+        runsQueueReplayAsWorker: yield* outcome(
+          Effect.flatMap(RunsService, (runs) =>
+            runs
+              .queue({
+                automation: byHand.automation,
+                fired: Fired.cases.Upkeep.make({ event: "release.found" }),
+              })
+              .pipe(Effect.catchTag("AutomationNotFound", () => Effect.void)),
+          ),
+          scoped.worker,
+        ),
         runsQueueAsAnotherSurface: yield* outcome(
           Effect.flatMap(RunsService, (runs) => runs.queue(byHand)),
           scoped.plugin,
@@ -1143,16 +1154,17 @@ test("each service's handlers refuse the scopes that may not call them", async (
     machinesForget: "Unauthorized: A plugin token can't do this",
     machinesList: "ok",
     runsQueueAsWorker:
-      "Unauthorized: A worker token can only queue a by-hand first-party update of its own machine",
+      "Unauthorized: A worker token can only queue a by-hand first-party update of its own machine, or replay the firing of a run that failed",
+    runsQueueReplayAsWorker: "ok",
     runsQueueItsFirstPartyAsWorker: "ok",
     runsQueueAnotherFirstPartyAsWorker:
-      "Unauthorized: A worker token can only queue a by-hand first-party update of its own machine",
+      "Unauthorized: A worker token can only queue a by-hand first-party update of its own machine, or replay the firing of a run that failed",
     runsQueueItsFirstPartyFromAnEventAsWorker:
-      "Unauthorized: A worker token can only queue a by-hand first-party update of its own machine",
+      "Unauthorized: A worker token can only queue a by-hand first-party update of its own machine, or replay the firing of a run that failed",
     runsQueueAsAnotherSurface:
       "Unauthorized: A plugin token can only queue a by-hand run of its own",
     runsCancel: "Unauthorized: A worker token can't do this",
-    runsPark: "Unauthorized: A worker token can't do this",
+    runsPark: "ok",
     runsParkAsDashboard: "ok",
     runsClaim: "Unauthorized: This token is for another machine than other",
     runsList: "ok",

@@ -1237,6 +1237,66 @@ test("a run fired by automation.failed that fails does not fire automation.faile
   expect(result.open).toEqual([]);
 });
 
+test("a failed run fires automation.failed with its coordinator, failure text and firing, and a by-repo heal with no repository belongs to that coordinator", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(definitionOf({ coordinator: "machines" }));
+
+      yield* fixture.put(
+        definitionOf({
+          id: "healer",
+          coordinator: "by-repo",
+          triggers: [{ _tag: "Upkeep", event: "automation.failed" }],
+        }),
+      );
+
+      yield* fixture.connect("alpha");
+
+      yield* runs.queue({ automation: noop, fired: byHand });
+
+      const [claim] = yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      if (claim === undefined) throw new Error("nothing claimed");
+
+      yield* runs.finish(
+        finished("end", claim.id, alpha, {
+          result: "failed",
+          summary: "x".repeat(900),
+        }),
+      );
+
+      const [open] = yield* runs.list({});
+
+      const stray = yield* runs.emit({
+        event: "automation.failed",
+        payload: { coordinator: "nobody" },
+      });
+
+      return { claim, open, stray };
+    }),
+  );
+
+  expect(result.open?.automation).toBe(AutomationId.make("healer"));
+  expect(result.open?.coordinator).toBe(CoordinatorId.make("machines"));
+
+  expect(result.open?.bindings.payload).toMatchObject({
+    run: result.claim.id,
+    automation: "noop",
+    title: "Noop",
+    coordinator: "machines",
+    fired: { _tag: "ByHand", by: "cli" },
+  });
+
+  expect(result.open?.bindings.payload).toMatchObject({
+    summary: "x".repeat(500),
+  });
+
+  expect(result.stray[0]?.run?.coordinator).toBe(CoordinatorId.make("general"));
+});
+
 test("the machine a run is queued for overrides the one its definition names", async () => {
   const result = await run(
     Effect.gen(function* () {

@@ -16,7 +16,8 @@
  * `daily-summary` (`summary/`), `commits-since` (`commits/`),
  * `projects-candidates` (`projects/`), `model-check` (`models/`),
  * `stalled-updates` (`stalled/`), `wiki-filing` (`wiki/`), `machine-stages`
- * (`machines/`), `hass-scan` (`hass/`) and `kestrel-health` (`kestrel/`).
+ * (`machines/`), `hass-scan` (`hass/`), `kestrel-health` (`kestrel/`) and
+ * `heal` (`heal/`).
  */
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import { StepFailed } from "@upkeep/api/steps";
@@ -39,6 +40,7 @@ import { Host as DepsHost } from "./deps/Host.ts";
 import * as Deps from "./deps/index.ts";
 import * as Drift from "./drift/index.ts";
 import * as HassScan from "./hass/index.ts";
+import * as Heal from "./heal/index.ts";
 import * as KestrelHealth from "./kestrel/index.ts";
 import { LabelsConfig, sectionKey } from "./labels/config.ts";
 import { Host as LabelsHost } from "./labels/Host.ts";
@@ -181,6 +183,7 @@ const steps = [
   HassScan.step,
   Triage.step,
   KestrelHealth.step,
+  Heal.step,
   Shepherd.step,
 ] as const;
 

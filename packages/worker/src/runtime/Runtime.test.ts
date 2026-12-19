@@ -92,6 +92,7 @@ test.each([
       "hass-scan",
       "triage",
       "kestrel-health",
+      "heal",
       "shepherd",
     ],
   },
