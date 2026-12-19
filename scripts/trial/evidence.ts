@@ -6,14 +6,23 @@
  * (`@upkeep/report-page`), so it looks like every other report. A proof
  * passes when the Log has rows that show it and none of them is an error; the
  * patterns below follow the Log's wording and are what to adjust, never the
- * rule, when a proof's rows are worded differently.
+ * rule, when a proof's rows are worded differently. Proof 12 is decided by the
+ * budgets alone. It reads the running server (its Log, its page), so it must
+ * run before `stop.ts`, and says so when the server isn't there.
  *
  *   UPKEEP_TRIAL_CONFIG=<file> bun scripts/trial/evidence.ts
  */
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { render } from "../../packages/report-page/src/index.ts";
-import { call, field, loadConfig, serverUrl, type TrialConfig } from "./kit.ts";
+import {
+  call,
+  field,
+  healthy,
+  loadConfig,
+  serverUrl,
+  type TrialConfig,
+} from "./kit.ts";
 
 export interface Proof {
   readonly number: number;
@@ -91,7 +100,7 @@ export const proofs: ReadonlyArray<Proof> = [
     kinds: ["check"],
     rows: /fresh|skipped|already|passed/i,
   },
-  { number: 12, title: "Budgets", kinds: ["run", "system"], rows: /./ },
+  { number: 12, title: "Budgets", kinds: [], rows: /./ },
 ];
 
 interface Row {
@@ -216,6 +225,7 @@ const storeSize = (config: TrialConfig) => {
   const own = new Set([
     "trial.json",
     "trial.token",
+    "trial.dashboard.token",
     "server.log",
     "imported",
     "evidence.md",
@@ -243,38 +253,52 @@ const paintBudget = 6_600_000;
 /** A day's runs have to stay under this. */
 const dayBudget = 600;
 
-export const reportOf = (
-  judged: ReadonlyArray<Judged>,
-  budgets: {
-    readonly paint: {
-      readonly raw: number;
-      readonly gzip: number;
-      readonly files: number;
-    };
-    readonly store: number;
-    readonly days: ReadonlyArray<{
-      readonly day: string;
-      readonly runs: number;
-    }>;
-  },
-) => {
+export interface Budgets {
+  readonly paint: {
+    readonly raw: number;
+    readonly gzip: number;
+    readonly files: number;
+  };
+  readonly store: number;
+  readonly days: ReadonlyArray<{
+    readonly day: string;
+    readonly runs: number;
+  }>;
+}
+
+/**
+ * Proof 12 stands on the budgets alone: first paint under its budget, every
+ * logged day under its run budget, and at least one day logged, so a trial
+ * that logged no runs doesn't pass for having nothing to count. Other proofs'
+ * rows, errors included, don't touch it.
+ */
+export const budgetsHold = (budgets: Budgets) =>
+  budgets.paint.raw < paintBudget &&
+  budgets.days.length > 0 &&
+  budgets.days.every((each) => each.runs < dayBudget);
+
+export const reportOf = (judged: ReadonlyArray<Judged>, budgets: Budgets) => {
   const paintOk = budgets.paint.raw < paintBudget;
   const daysOk = budgets.days.every((each) => each.runs < dayBudget);
 
   const lines = judged.map((each) => {
-    const passed =
-      each.proof.number === 12 ? each.passed && paintOk && daysOk : each.passed;
+    const budget = each.proof.number === 12;
+    const passed = budget ? budgetsHold(budgets) : each.passed;
 
     return [
       `## ${each.proof.number}. ${each.proof.title}: ${passed ? "passed" : "failed"}`,
       "",
-      each.why,
-      ...(each.proof.number === 12
+      budget
+        ? budgets.days.length === 0
+          ? "No runs are logged, so there is no day to count."
+          : "The budgets decide it, not the Log's other rows."
+        : each.why,
+      ...(budget
         ? [
             "",
             `- First paint: ${mb(budgets.paint.raw)} over ${budgets.paint.files} files (${mb(budgets.paint.gzip)} compressed), budget ${mb(paintBudget)}: ${paintOk ? "within" : "over"}.`,
             `- Store: ${mb(budgets.store)}, expected near 25 to 40 MB.`,
-            `- Runs per day (budget under ${dayBudget}): ${budgets.days.length === 0 ? "none logged" : budgets.days.map((day) => `${day.day} ${day.runs}`).join(", ")}: ${daysOk ? "within" : "over"}.`,
+            `- Runs per day (budget under ${dayBudget}): ${budgets.days.length === 0 ? "none logged" : budgets.days.map((day) => `${day.day} ${day.runs}`).join(", ")}: ${budgets.days.length === 0 ? "nothing to count" : daysOk ? "within" : "over"}.`,
           ]
         : []),
       "",
@@ -296,8 +320,14 @@ export const reportOf = (
   ].join("\n")}\n`;
 };
 
+/** Why evidence can't be collected from a trial that isn't answering. */
+export const notRunning = (config: TrialConfig) =>
+  `The trial server at ${serverUrl(config)} isn't answering. evidence.ts reads the Log and the page from the running server, so run it before stop.ts, not after.`;
+
 /** Writes the page and its Markdown beside the trial's state; returns the page's path. */
 export const collect = async (config: TrialConfig) => {
+  if (!(await healthy(config))) throw new Error(notRunning(config));
+
   const log = await readLog(config);
 
   const markdown = reportOf(
@@ -321,5 +351,11 @@ export const collect = async (config: TrialConfig) => {
   return page;
 };
 
-if (import.meta.main)
-  console.log(`Wrote ${await collect(loadConfig(process.env))}`);
+if (import.meta.main) {
+  try {
+    console.log(`Wrote ${await collect(loadConfig(process.env))}`);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
