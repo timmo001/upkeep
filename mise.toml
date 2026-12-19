@@ -212,12 +212,18 @@ run = 'export DASHBOARD_OUT=$(mktemp -d -t upkeep-dashboard-tear-XXXXXX) && trap
 [tasks.lint]
 description = "Lint every package and the system harness with the shared Oxlint rules"
 depends = ["install"]
-run = "bun run --filter './packages/*' --filter './test/system' lint"
+# Type-aware linting builds each package's TypeScript program, up to 2 GiB
+# apiece, so two at a time keeps a CI runner's memory in hand.
+run = "bun scripts/workspaces.ts lint --jobs 2"
 
 [tasks.typecheck]
 description = "Type-check every package and the system harness"
 depends = ["install"]
-run = "bun run --filter './packages/*' --filter './test/system' typecheck"
+# After lint when both run, as in check, so their programs never share the
+# memory; three at a time, each with one checker thread, which halves tsc's
+# memory for a second or so. All at once ran a CI runner out of memory.
+wait_for = ["lint"]
+run = "bun scripts/workspaces.ts typecheck --jobs 3 -- --checkers 1"
 
 [tasks.format]
 description = "Format source and configuration"
