@@ -8,8 +8,13 @@
  * `nothing`, and a change logs each notable action for the run's coordinator
  * and, when it changed skills or agent plugins, runs the `agents` stage
  * straight after so running agents reload. Under `hold` the stage isn't run.
+ * After `first-party`, a machine running a swapped build (`live:swap`) is
+ * handed back to the package once the package contains the swapped commit,
+ * and the live checkout the OpenCode plugin loads from is brought to the
+ * package's commit.
  */
 import { Service as Log } from "@upkeep/api/log/Service";
+import { CatchUp } from "@upkeep/api/swap";
 import {
   defineStep,
   StepFailed,
@@ -18,7 +23,7 @@ import {
   type StepInput,
   type StepOutcome,
 } from "@upkeep/api/steps";
-import { Effect, Predicate, Result, Stream } from "effect";
+import { Config, Effect, FileSystem, Predicate, Result, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { WorkerConfig } from "../../runtime/Config.ts";
 import { RunLog } from "../../runtime/RunLog.ts";
@@ -32,9 +37,13 @@ import {
   isIdentifier,
   readStage,
 } from "./stage.ts";
+import { catchUp, commandsFor, keepPluginCurrent, untouched } from "./swap.ts";
 
-const failed = (message: string) =>
-  new StepFailed({ step: "machine-stages", message, transient: false });
+/** The stage that upgrades the package, and so the one that hands a swapped build back to it. */
+const firstPartyStage = "first-party";
+
+const failed = (message: string, transient = false) =>
+  new StepFailed({ step: "machine-stages", message, transient });
 
 const settings = Effect.gen(function* () {
   const worker = yield* WorkerConfig;
@@ -182,16 +191,76 @@ export const act = Effect.fn("machine-stages.act")(function* (
       agent: false,
     } satisfies StepOutcome;
 
-  if (!Predicate.isTagged(decision, "Changed"))
+  const commands = commandsFor(yield* Config.String("HOME").pipe(Effect.orDie));
+
+  // A swapped build gives way to a package that contains it, even when this stage installed nothing
+  const handed =
+    input.stage === firstPartyStage
+      ? yield* catchUp(commands).pipe(
+          Effect.mapError((error) =>
+            failed(
+              `The package is installed, but handing the machine back to it failed: ${Predicate.hasProperty(error, "message") ? String(error.message) : String(error)}`,
+              true,
+            ),
+          ),
+        )
+      : untouched;
+
+  if (CatchUp.guards.Keep(handed.verdict))
+    yield* runLog.info(`Swapped build stays: ${handed.verdict.why}`);
+
+  const notable: Array<string> = [];
+
+  if (handed.note !== undefined) {
+    yield* runLog.info(handed.note);
+    notable.push(handed.note);
+  }
+
+  // The plugin loads from the live checkout, which must not fall behind the package
+  if (input.stage === firstPartyStage) {
+    const plugin = yield* keepPluginCurrent(commands);
+
+    if (plugin.note !== undefined) yield* runLog.info(plugin.note);
+
+    if (plugin.notable && plugin.note !== undefined) notable.push(plugin.note);
+  }
+
+  const logNotable = Effect.fnUntraced(function* (
+    texts: ReadonlyArray<string>,
+  ) {
+    for (const [index, text] of texts.entries())
+      yield* log.append({
+        key: `${context.run}:machine-stages:${index}`,
+        kind: "system",
+        text,
+        notable: true,
+        level: "info",
+        coordinator: context.coordinator,
+      });
+  });
+
+  if (!Predicate.isTagged(decision, "Changed")) {
+    if (notable.length === 0)
+      return {
+        outcome: "nothing",
+        summary: `Nothing to update for ${input.stage}`,
+        findings: [],
+        outputs: [],
+        agent: false,
+      } satisfies StepOutcome;
+
+    yield* logNotable(notable);
+
     return {
-      outcome: "nothing",
-      summary: `Nothing to update for ${input.stage}`,
-      findings: [],
+      outcome: "done",
+      summary: notable.join("; "),
+      findings,
       outputs: [],
       agent: false,
     } satisfies StepOutcome;
+  }
 
-  const notable = [...decision.notable];
+  notable.unshift(...decision.notable);
 
   if (decision.agents) {
     const followed = decide(yield* run(agentsStage));
@@ -209,15 +278,7 @@ export const act = Effect.fn("machine-stages.act")(function* (
       notable.push(...followed.notable);
   }
 
-  for (const [index, text] of notable.entries())
-    yield* log.append({
-      key: `${context.run}:machine-stages:${index}`,
-      kind: "system",
-      text,
-      notable: true,
-      level: "info",
-      coordinator: context.coordinator,
-    });
+  yield* logNotable(notable);
 
   return {
     outcome: "done",
@@ -235,5 +296,6 @@ export const step = defineStep<
   | RunLog
   | WorkerConfig
   | CurrentRun
+  | FileSystem.FileSystem
   | ChildProcessSpawner.ChildProcessSpawner
 >({ id: "machine-stages", check, act });

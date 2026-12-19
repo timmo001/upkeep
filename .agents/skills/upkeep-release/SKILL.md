@@ -17,6 +17,38 @@ So a push to `main` is what updates the server, the dashboard and the
 `upkeep-git` workers, with no release. A release only matters for
 mise-installed workers.
 
+## Prove it on a branch build first
+
+CI is a check that runs after a push, not how a change gets proved. On Station,
+which runs the server and a worker from `upkeep-git`, a builder puts its own
+tested build live before pushing:
+
+1. `mise run check` passes, and the change is committed (rebased onto what
+   you'll push, so the commit's SHA is the one the package is built from).
+2. `mise run live:swap` from your worktree (`--check` runs and records the
+   check). It refuses on a dirty tree, a check that hasn't passed for exactly
+   that tree, runs mid-step (`upkeep live snapshot`), or a `protocol` change
+   (`--allow-protocol` accepts it and says which workers get refused). Then it
+   builds, copies the binary to `~/.local/lib/upkeep/<version>/`, points the
+   server and worker units at it with a systemd drop-in, restarts the server,
+   drains the worker and waits for `/api/health` and the worker to report the
+   new version. Pacman's files aren't touched, and a swap that doesn't come up
+   rolls itself back. It also fast-forwards the live checkout OpenCode loads
+   the plugin from (only if clean and on `main`) and rebuilds the plugin part;
+   sessions pick it up on their next reload or service restart, which is
+   Machines' call, not the swap's. Every first-party run does the same for the
+   installed package's commit, so the plugin can't fall behind it.
+3. Look at it running (`mise run live:status`, the dashboard, the log), and
+   `mise run live:rollback` (`--package` for `/usr/bin/upkeep`) if it's wrong.
+4. Push the same commit. When the package that push builds is installed, the
+   `first-party` stage removes the drop-ins, restarts the units onto the
+   package and logs it, if the package contains the swapped commit. A package
+   older than the swap leaves the swap in place. `upkeep status` names a
+   machine running a swapped build, and its commit.
+
+Other machines keep the packaged path below, and the checks after the push
+(CI, the publish run, `first-party`) still run as a check.
+
 ## After a push to main
 
 `publish-arch-git.yml` builds `upkeep-git` on each push to `main` that changes a

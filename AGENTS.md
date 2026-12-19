@@ -162,20 +162,35 @@ is how it gathers debt, so:
 Changes made here are pushed as they land, with no go-ahead needed and no
 Plannotator review. Until the switch, rebuild work goes to the `rebuild`
 branch, never `main`; `main` takes only emergency fixes, each with a row in
-`spec/ported-fixes.md`. Once `mise run check` passes for a change:
+`spec/ported-fixes.md`. CI is a check that runs after the push, not the way a
+change gets proved. Once `mise run check` passes for a change:
 
 1. Commit the session's own changes through `dot git commit`, leaving other
-   sessions' work alone, and push.
-2. When the change touches what the server or dashboard serves on `main`,
-   check the server picked it up, forcing its update when it hasn't, as the
-   `upkeep-release` skill says. A push to main is what updates it, not a
-   release. Pushes to `rebuild` update nothing live.
-3. When the change raises `protocol` in `packages/api/src/protocol.ts` on
+   sessions' work alone, but don't push yet.
+2. When the change touches what the server, dashboard or worker does on
+   Station, prove it on your branch build first: rebase onto what you'll
+   push, commit, then `mise run live:swap` (`--check` runs and records
+   `mise run check`) puts that build live on Station's server and worker, with
+   the old one kept for `mise run live:rollback`. Look at it running, then push
+   the same commit: the first-party stage hands Station back to the published
+   package once it contains the commit, and a package older than the swap
+   leaves the swap alone. The swap also puts the plugin live (the live
+   checkout, fast-forwarded when clean and on `main`, and rebuilt); OpenCode
+   sessions load it on their next reload or restart, which is Machines' call.
+   Every first-party run does the same for the installed package's commit, so
+   the plugin can't fall behind it.
+   A swap refuses with runs mid-step, and on another
+   `protocol` without `--allow-protocol`. Other machines keep the packaged
+   path. `mise run live:status` shows where Station is.
+3. Push. Pushes to `rebuild` update nothing live; a push to `main` updates
+   the server through the package, not a release. Check it picked it up as the
+   `upkeep-release` skill says.
+4. When the change raises `protocol` in `packages/api/src/protocol.ts` on
    `main`, release in the same rollout, as the `upkeep-release` skill says.
    The server refuses older workers, and those installed from releases
    through mise can only catch up through a new one.
-4. When the change has an issue, tick it off there, with a link to the commit.
-5. Report what landed and anything flagged.
+5. When the change has an issue, tick it off there, with a link to the commit.
+6. Report what landed and anything flagged.
 
 ## Notifications
 

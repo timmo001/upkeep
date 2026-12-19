@@ -40,8 +40,16 @@ test("the status the widget reads: needs newest first, workers by connection, th
         held: [held("Older", 1_000), held("Newer", 2_000)],
         live: [],
         machines: [
-          { id: MachineId.make("desktop"), connected: true },
-          { id: MachineId.make("laptop"), connected: false },
+          {
+            id: MachineId.make("desktop"),
+            connected: true,
+            version: "0.0.0.r5.gabcdef0",
+          },
+          {
+            id: MachineId.make("laptop"),
+            connected: false,
+            version: "0.0.0.r4.g1234567-swap",
+          },
         ],
         work: [{ state: "todo" }, { state: "review" }],
         at: 3_000,
@@ -56,6 +64,32 @@ test("the status the widget reads: needs newest first, workers by connection, th
   expect(read.needs.every((item) => item.kind === "needs")).toBe(true);
   expect(read.workers).toEqual(["desktop"]);
   expect(read.bar.text).toBe("\uf0ad 2");
+});
+
+test("a connected machine running a swapped build is named in the summary, with its commit", () => {
+  const status = build({
+    held: [],
+    live: [],
+    machines: [
+      {
+        id: MachineId.make("station"),
+        connected: true,
+        version: "0.0.0.r9.g1234567-swap",
+      },
+      {
+        id: MachineId.make("desktop"),
+        connected: true,
+        version: "0.0.0.r9.gabcdef0",
+      },
+    ],
+    work: [],
+    at: 0,
+  });
+
+  expect(status.swapped).toEqual([{ machine: "station", commit: "1234567" }]);
+  expect(status.summary).toBe(
+    "Nothing needs you; station runs a swapped build (1234567)",
+  );
 });
 
 test("nothing waiting and no worker connected is degraded, and the bar says so", () => {

@@ -141,6 +141,49 @@ new binary. So a run that upgrades the package its own worker runs from, such
 as the `first-party` stage, ends `succeeded` rather than losing its lease. A
 SIGTERM still stops the worker at once.
 
+### Swapping a tested build in
+
+On the machine that runs the server and a worker from the `upkeep-git`
+package, a checked branch build can go live without waiting for CI to publish
+the package:
+
+```bash
+mise run live:swap       # --check runs and records mise run check first
+mise run live:status
+mise run live:rollback   # --package returns to /usr/bin/upkeep
+```
+
+`live:swap` needs a clean, committed worktree whose `mise run check` passed (it
+asks Checks, or runs and records it with `--check`), the live protocol (a
+change needs `--allow-protocol`, and says which workers it would refuse) and
+no run mid-step. It builds, copies the binary to
+`~/.local/lib/upkeep/<version>/`, points the server and worker units at it with
+a systemd drop-in, restarts the server, drains the worker and waits for both to
+report the new version. Pacman's files are never touched. The previous swapped
+build stays for `live:rollback`, and `~/.local/lib/upkeep/swap.log` records each
+swap, rollback and hand-back. A swapped build reports a version ending in
+`-swap`, which `upkeep status` and the machines list show.
+
+OpenCode loads the Upkeep plugin from the machine's live checkout
+(`packages/opencode`), so a swap also fast-forwards that checkout to the
+swapped commit, only when it is clean and on `main` (it never discards
+anything), and rebuilds the plugin part with `mise run build:opencode`. OpenCode
+sessions pick the plugin up on their next reload or service restart, which a
+swap doesn't do. A rollback doesn't rewind the checkout.
+
+When the `first-party` stage leaves a package installed whose commit contains
+the swapped commit (`git merge-base --is-ancestor`), it removes the drop-ins,
+restarts the units onto the package and logs it. A package older than the swap
+leaves the swap in place. Push the commit you swapped, so its SHA is the one
+the package is built from. `live:swap --dry-run` checks everything, and with
+`--check` records the check, without building.
+
+Every `first-party` run, swapped or not, also brings the live checkout
+(`~/repos/upkeep`) to the installed package's commit the same way (a
+fast-forward, only when it is clean and on `main`), rebuilds the plugin part
+and logs it, so the plugin can't fall behind the package. A checkout that is
+dirty or off `main` is left alone, with a line in the run's log.
+
 ### Selftest
 
 ```bash

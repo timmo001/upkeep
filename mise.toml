@@ -159,8 +159,27 @@ description = "Run every package's unit and property tests, and the trial kit's 
 depends = ["install"]
 run = [
   "bun run --filter './packages/*' test",
-  "bun test scripts/trial scripts/switch",
+  "bun test scripts/trial scripts/switch scripts/live",
 ]
+
+# A tested branch build put live on this machine without waiting for CI to
+# publish the package; the first-party stage hands back to the package once it
+# contains the swapped commit. Flags follow the task name: `mise run live:swap
+# --check`, `mise run live:rollback --package`.
+[tasks."live:swap"]
+description = "Build this committed, checked checkout and put it live on this machine's server and worker in place of the package, keeping the previous build for live:rollback; --check runs and records the check, --dry-run stops before building, --force swaps with runs mid-step, --allow-protocol accepts a protocol change"
+depends = ["install"]
+run = "bun scripts/live/swap.ts"
+
+[tasks."live:rollback"]
+description = "Return this machine to the build before the last swap, or with --package to the package's /usr/bin/upkeep; --force rolls back with runs mid-step"
+depends = ["install"]
+run = "bun scripts/live/rollback.ts"
+
+[tasks."live:status"]
+description = "Show whether this machine runs a swapped build or its package, which commit, and what the server and workers report"
+depends = ["install"]
+run = "bun scripts/live/status.ts"
 
 [tasks."test:tear"]
 description = "Run the Tear models across the packages, the system suites and the dashboard's browser suites, or one model by name; slower than test, so not in CI"

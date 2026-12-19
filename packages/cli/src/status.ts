@@ -10,6 +10,7 @@
 import { Held } from "@upkeep/api/held/Schema";
 import { LiveItem } from "@upkeep/api/live/Schema";
 import { Machine } from "@upkeep/api/machines/Schema";
+import { buildOf } from "@upkeep/api/swap";
 import { Work } from "@upkeep/api/work/Schema";
 import { Clock, DateTime, Effect, Predicate, Schema } from "effect";
 import { run } from "./ops/run.ts";
@@ -61,6 +62,10 @@ export const Status = Schema.Struct({
   needs: Schema.Array(Need),
   /** The machines whose worker is connected. */
   workers: Schema.Array(Schema.String),
+  /** Connected machines running a swapped branch build, not their package, and the commit it was built from. */
+  swapped: Schema.Array(
+    Schema.Struct({ machine: Schema.String, commit: Schema.String }),
+  ),
   /** Every live session, with the state OpenCode last reported. */
   sessions: Schema.Array(SessionLine),
   /** Work that isn't done, by state. */
@@ -89,7 +94,9 @@ export interface Reads {
   /** The open held items. */
   readonly held: ReadonlyArray<Pick<Held, "title" | "createdAt">>;
   readonly live: ReadonlyArray<LiveItem>;
-  readonly machines: ReadonlyArray<Pick<Machine, "id" | "connected">>;
+  readonly machines: ReadonlyArray<
+    Pick<Machine, "id" | "connected" | "version">
+  >;
   /** The work that isn't done. */
   readonly work: ReadonlyArray<Pick<Work, "state">>;
   readonly at: number;
@@ -121,6 +128,14 @@ export const build = (reads: Reads): Status => {
     .filter((machine) => machine.connected)
     .map((machine) => machine.id);
 
+  const swapped = reads.machines.flatMap((machine) => {
+    const built = buildOf(machine.version);
+
+    return machine.connected && built?.swapped === true
+      ? [{ machine: machine.id, commit: built.commit }]
+      : [];
+  });
+
   const sessions = reads.live.filter(LiveItem.guards.Session).map((item) => ({
     id: item.session,
     title: item.title,
@@ -150,6 +165,9 @@ export const build = (reads: Reads): Status => {
       ? []
       : [plural(work.open, "open work item", "open work items")]),
     ...(workers.length === 0 ? ["no worker live"] : []),
+    ...swapped.map(
+      (each) => `${each.machine} runs a swapped build (${each.commit})`,
+    ),
   ].join("; ");
 
   return {
@@ -158,6 +176,7 @@ export const build = (reads: Reads): Status => {
     summary,
     needs,
     workers,
+    swapped,
     sessions,
     work,
     at: reads.at,
