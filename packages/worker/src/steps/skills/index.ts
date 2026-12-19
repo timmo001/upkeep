@@ -48,7 +48,12 @@ import {
   subjectOf,
   UpdateReport,
 } from "./changes.ts";
-import { type Consumer, parseFailures, parseReport } from "./consumers.ts";
+import {
+  type Consumer,
+  parseFailures,
+  parseReport,
+  verdictOf,
+} from "./consumers.ts";
 import { SkillsConfig, sectionKey } from "./config.ts";
 import {
   build,
@@ -299,13 +304,22 @@ const actConsumers = Effect.fn("skills.actConsumers")(function* (
 
       const result = report.success.result ?? "Synced the shared skills";
 
-      if (ran.exitCode !== 0 && report.success.consumers.length === 0)
+      const verdict = verdictOf({
+        exitCode: ran.exitCode,
+        failures: failed.length,
+        reported: report.success.consumers.length,
+      });
+
+      if (verdict === "crashed")
+        return yield* failure(
+          `skill-maintenance consumers exited ${ran.exitCode}: ${tail(ran)}`,
+          false,
+        );
+
+      if (verdict === "all failed")
         return {
           outcome: "failed",
-          summary:
-            failed.length > 0
-              ? `Every consumer failed: ${result}`
-              : `skill-maintenance consumers exited ${ran.exitCode}: ${tail(ran)}`,
+          summary: `Every consumer failed: ${result}`,
           findings,
           outputs: [],
           agent: false,
@@ -425,9 +439,6 @@ const actChanges = Effect.fn("skills.actChanges")(function* (
     else passed.push(finding);
   }
 
-  if (context.hold)
-    return yield* holdAll(findings, "Skill changes to land", context);
-
   if (imports.length === 0)
     return {
       outcome: passed.length > 0 ? "done" : "nothing",
@@ -439,6 +450,17 @@ const actChanges = Effect.fn("skills.actChanges")(function* (
       outputs: [],
       agent: false,
     } satisfies StepOutcome;
+
+  // Only the imports are held; the reviews go on to the agent as they would
+  if (context.hold) {
+    const held = yield* holdAll(
+      imports.map((each) => each.finding),
+      "Skill changes to land",
+      context,
+    );
+
+    return { ...held, findings: passed } satisfies StepOutcome;
+  }
 
   const repo = yield* skillsRepo(input);
 

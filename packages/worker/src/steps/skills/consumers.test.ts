@@ -8,7 +8,7 @@ import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { expect, test } from "bun:test";
 import { Result } from "effect";
-import { parseFailures, parseReport } from "./consumers.ts";
+import { parseFailures, parseReport, verdictOf } from "./consumers.ts";
 
 const dry = [
   "owner/one: up to date (3 skills)",
@@ -51,6 +51,26 @@ test("each consumer's line, its details and the result line are read", () => {
   expect(report.success.consumers[0]?.details).toEqual([]);
 });
 
+test("a status line whose leading space was trimmed is still a detail", () => {
+  const report = parseReport(
+    [
+      "owner/one: would push to main",
+      "M .agents/skills/a/SKILL.md",
+      "D .agents/skills/b/SKILL.md",
+      "[RESULT] Synced 0 of 1 consumers",
+    ].join("\n"),
+  );
+
+  expect(Result.isSuccess(report)).toBe(true);
+
+  if (!Result.isSuccess(report)) return;
+
+  expect(report.success.consumers[0]?.details).toEqual([
+    "M .agents/skills/a/SKILL.md",
+    "D .agents/skills/b/SKILL.md",
+  ]);
+});
+
 test("a line it doesn't know fails the report, naming it", () => {
   const unknown = parseReport("owner/one: exploded");
 
@@ -84,6 +104,16 @@ test("failures are the failed lines of stderr, other lines being noise", () => {
     { repo: "owner/worse", reason: "no access" },
   ]);
   expect(parseFailures("")).toEqual([]);
+});
+
+test("a sync that crashed after printing a consumer didn't succeed", () => {
+  expect(verdictOf({ exitCode: 0, failures: 0, reported: 2 })).toBe("synced");
+  expect(verdictOf({ exitCode: 1, failures: 0, reported: 1 })).toBe("crashed");
+  expect(verdictOf({ exitCode: 1, failures: 0, reported: 0 })).toBe("crashed");
+  expect(verdictOf({ exitCode: 1, failures: 1, reported: 0 })).toBe(
+    "all failed",
+  );
+  expect(verdictOf({ exitCode: 1, failures: 1, reported: 2 })).toBe("synced");
 });
 
 const consumer = gen.record({

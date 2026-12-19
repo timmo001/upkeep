@@ -28,7 +28,7 @@ export interface Report {
 const repoLine = /^(?<repo>[\w.-]+\/[\w.-]+): (?<rest>.*)$/;
 
 const detailLine =
-  /^(?:[ MADRCUT?!]{2} \S.*|(?:Added|Updated|Removed|Skipped, up to date|Skipped, edited in the repository|Skipped, not installed from here): .+)$/;
+  /^(?:(?:[ MADRCUT?!]{2}|[MADRCUT?!]) \S.*|(?:Added|Updated|Removed|Skipped, up to date|Skipped, edited in the repository|Skipped, not installed from here): .+)$/;
 
 const outcomeOf = (rest: string) => {
   if (rest.startsWith("up to date"))
@@ -113,3 +113,20 @@ export const parseFailures = (stderr: string): ReadonlyArray<Failed> =>
       ? []
       : [{ repo: groups["repo"] ?? "", reason: groups["reason"] ?? "" }];
   });
+
+/**
+ * What a sync's exit says about the run. A non-zero exit that names no failed
+ * consumer is a crash, whatever it printed first; one that names failures
+ * with no consumer reported is every consumer failing; the rest passed on.
+ */
+export const verdictOf = (input: {
+  readonly exitCode: number;
+  readonly failures: number;
+  readonly reported: number;
+}) => {
+  if (input.exitCode === 0) return "synced";
+
+  if (input.failures === 0) return "crashed";
+
+  return input.reported === 0 ? "all failed" : "synced";
+};
