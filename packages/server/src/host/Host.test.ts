@@ -5,7 +5,9 @@
  * route answers before the dashboard's catch-all, `held.answer` only credits
  * an answer to the surface the token belongs to, and each service's handlers
  * refuse the scopes that may not call them. Runs is built here as the binary
- * builds it, over the worker channel and the work-time calendar.
+ * builds it, over the worker channel and the work-time calendar, and a
+ * worker dialling the channel with a real WebSocket calls the host's group
+ * through the handlers its connection is served with.
  */
 import { expect, test } from "bun:test";
 import { BunHttpServer, BunServices } from "@effect/platform-bun";
@@ -39,7 +41,14 @@ import { Service as MachinesService } from "@upkeep/api/machines/Service";
 import * as Notifier from "@upkeep/api/notifier/Rpc";
 import { Subscription } from "@upkeep/api/notifier/Schema";
 import { Service as NotifierService } from "@upkeep/api/notifier/Service";
-import { channelPath, protocol, rpcPath } from "@upkeep/api/protocol";
+import {
+  authHeader,
+  bearer,
+  channelPath,
+  protocol,
+  rpcPath,
+} from "@upkeep/api/protocol";
+import { openLink } from "@upkeep/api/mux";
 import { unauthorized } from "@upkeep/api/remote";
 import * as Runs from "@upkeep/api/runs/Rpc";
 import { Fired, NewPark, type Queue } from "@upkeep/api/runs/Schema";
@@ -55,6 +64,7 @@ import {
   Layer,
   Option,
   Redacted,
+  Schedule,
   Schema,
 } from "effect";
 import {
@@ -63,7 +73,8 @@ import {
   HttpClientRequest,
   HttpServer,
 } from "effect/http";
-import { RpcClient, RpcSerialization } from "effect/rpc";
+import { RpcClient, type RpcClientError, RpcSerialization } from "effect/rpc";
+import { Socket } from "effect/socket";
 import { backupsPath } from "../backups/Http.ts";
 import * as GitHubConfig from "../github/config.ts";
 import * as Config from "../store/Config.ts";
@@ -71,6 +82,7 @@ import * as Store from "../store/Store.ts";
 import * as Secrets from "../tokens/Secrets.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
 import * as Host from "./Host.ts";
+import { group } from "./rpc.ts";
 import * as Services from "./services.ts";
 
 const files = Layer.succeed(
@@ -182,6 +194,11 @@ const park = Schema.decodeUnknownSync(NewPark)({
   repo: "timmo001/upkeep",
   reason: "host test",
 });
+
+/** An Upkeep event no automation in the test store listens for. */
+const emit = Effect.flatMap(RunsService, (runs) =>
+  runs.emit({ event: "release.found" }),
+);
 
 const hello = Schema.decodeUnknownSync(Hello)({
   machine: "box",
@@ -315,6 +332,103 @@ test("the worker channel takes only a worker's WebSocket upgrade", async () => {
     noToken: 401,
     dashboard: 401,
     workerWithoutUpgrade: 400,
+  });
+});
+
+const webSocketConstructor = Layer.succeed(
+  Socket.WebSocketConstructor,
+  (url, options) => Reflect.construct(globalThis.WebSocket, [url, options]),
+);
+
+/**
+ * Dials the host's channel as a worker with `token`, through the real mux,
+ * and hands `use` a client for the host's own group over it, as the worker
+ * calls the server.
+ */
+const viaChannel = <A, E>(
+  token: string,
+  use: (
+    client: RpcClient.FromGroup<typeof group, RpcClientError.RpcClientError>,
+  ) => Effect.Effect<A, E>,
+) =>
+  HttpServer.addressFormattedWith((base) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const url = new URL(channelPath, base.replace(/^http/, "ws")).href;
+        const make = yield* Socket.WebSocketConstructor;
+
+        const socket = yield* Socket.fromWebSocket(
+          Effect.acquireRelease(
+            Effect.sync(() =>
+              make(url, { headers: { [authHeader]: bearer(token) } }),
+            ),
+            (ws) => Effect.sync(() => ws.close(1000)),
+          ),
+          { disableReconnects: true },
+        );
+
+        const link = yield* openLink(socket, "W");
+
+        const context = yield* Layer.build(
+          RpcClient.layerProtocolSocket({
+            retryPolicy: Schedule.recurs(0),
+          }).pipe(
+            Layer.provide(Layer.succeed(Socket.Socket, link.calls)),
+            Layer.provide(RpcSerialization.layerJson),
+          ),
+        );
+
+        const client = yield* RpcClient.make(group).pipe(
+          Effect.provideContext(context),
+        );
+
+        return yield* use(client);
+      }),
+    ).pipe(Effect.provide(webSocketConstructor)),
+  );
+
+const failure = (error: { readonly _tag: string; readonly message: string }) =>
+  `${error._tag}: ${error.message}`;
+
+test("a worker's channel serves the host's group with its own login: hello, then Runs", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const scoped = yield* tokens;
+
+      return yield* viaChannel(scoped.worker, (client) =>
+        Effect.gen(function* () {
+          const welcome = yield* client["machines.hello"](hello);
+
+          const claimed = yield* client["runs.claim"]({
+            machine: MachineId.make("box"),
+            lanes: 1,
+          });
+
+          const forOther = yield* client["runs.claim"]({
+            machine: MachineId.make("other"),
+            lanes: 1,
+          }).pipe(Effect.flip);
+
+          const emitted = yield* client["runs.emit"]({
+            event: "release.found",
+          });
+
+          return {
+            welcome: String(welcome.machine),
+            claimed,
+            forOther: failure(forOther),
+            emitted,
+          };
+        }),
+      );
+    }),
+  );
+
+  expect(result).toEqual({
+    welcome: "box",
+    claimed: [],
+    forOther: "Unauthorized: This token is for another machine than other",
+    emitted: [],
   });
 });
 
@@ -516,6 +630,10 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(RunsService, (runs) => runs.list({})),
           scoped.worker,
         ),
+        runsEmitAsDashboard: yield* outcome(emit, scoped.dashboard),
+        runsEmitAsWorker: yield* outcome(emit, scoped.worker),
+        runsEmitAsPlugin: yield* outcome(emit, scoped.plugin),
+        runsEmitAsCli: yield* outcome(emit, scoped.cli),
         machinesHelloOverHttp: yield* outcome(
           Effect.flatMap(MachinesService, (machines) => machines.hello(hello)),
           scoped.worker,
@@ -621,6 +739,10 @@ test("each service's handlers refuse the scopes that may not call them", async (
     runsParkAsDashboard: "ok",
     runsClaim: "Unauthorized: This token is for another machine than other",
     runsList: "ok",
+    runsEmitAsDashboard: "Unauthorized: A dashboard token can't do this",
+    runsEmitAsWorker: "ok",
+    runsEmitAsPlugin: "ok",
+    runsEmitAsCli: "ok",
     machinesHelloOverHttp:
       "Unauthorized: A hello is only accepted on the worker channel",
     githubIngest: "Unauthorized: A dashboard token can't do this",
