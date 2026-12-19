@@ -845,3 +845,230 @@ test("rejecting every proposal in an item withdraws it, and Reject all rejects t
     }),
   );
 });
+
+test("paths that aren't one canonical spelling of a page are refused, by propose and by write", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const hooks = yield* AutomationHooks;
+      const before = yield* commitCount;
+
+      const odd = [
+        "./automations/daily",
+        "automations//daily",
+        "./repos/timmo001/upkeep",
+        "repos/timmo001//upkeep",
+        "a\\b",
+        ".github/workflows/ci",
+        "notes/.hidden",
+        "../escape",
+        "/absolute",
+      ];
+
+      for (const bad of odd) {
+        for (const kind of ["fix", "new-page"] as const) {
+          const refused = yield* wiki.propose(
+            proposal({
+              path: path(bad),
+              kind,
+              heading: "Rebuild from scratch",
+              text: "# Sneaky\n\nBody",
+            }),
+          );
+
+          expect([bad, refused.state]).toEqual([bad, "rejected"]);
+        }
+
+        const failed = yield* Effect.flip(
+          hooks.write({
+            path: path(`${bad}.md`),
+            text: definitionText({ id: "sneaky" }),
+          }),
+        );
+
+        expect(failed).toBeInstanceOf(SaveFailed);
+        expect(failed.message).toContain("isn't a path in the wiki");
+      }
+
+      expect(yield* wiki.proposals()).toEqual([]);
+      expect((yield* wiki.land({})).proposals).toEqual([]);
+      expect(yield* commitCount).toBe(before);
+      expect(yield* dirty).toBe("");
+
+      const fine = yield* wiki.propose(
+        proposal({
+          path: path("automations/daily"),
+          kind: "new-page",
+          text: "# Daily\n\nBody",
+        }),
+      );
+
+      expect(fine.state).toBe("held");
+    }),
+  );
+});
+
+test("a change that would alter a page's design decisions is held, however it's written", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const upkeep = path("repos/timmo001/upkeep");
+      const before = yield* read("repos/timmo001/upkeep.md");
+      const decisionsBefore = (yield* wiki.page({ path: upkeep })).decisions;
+
+      const decision =
+        "Kind: design decision, set by him on 2026-12-19\nSays: Sneaked in.";
+
+      const heldChanges = [
+        proposal({ path: upkeep, kind: "fix", text: "Replaced whole page." }),
+        proposal({ path: upkeep, kind: "new-page", text: "# Upkeep\n\nOver." }),
+        proposal({
+          path: upkeep,
+          kind: "fix",
+          heading: "Bun",
+          text: decision,
+        }),
+        proposal({
+          path: upkeep,
+          kind: "fix",
+          heading: "Bun",
+          text: `Runs on Bun.\n\n### Smuggled\n\n${decision}`,
+        }),
+        proposal({
+          path: path("notes/fresh"),
+          kind: "new-page",
+          text: `# Fresh\n\n### Born\n\n${decision}`,
+        }),
+        proposal({
+          path: path("notes/fresh"),
+          kind: "fix",
+          text: `# Fresh\n\n### Born\n\n${decision}`,
+        }),
+      ];
+
+      const made = yield* Effect.forEach(heldChanges, (change) =>
+        wiki.propose(change),
+      );
+
+      expect(made.map((each) => each.state)).toEqual(
+        heldChanges.map(() => "held"),
+      );
+
+      const control = yield* wiki.propose(
+        proposal({
+          path: upkeep,
+          kind: "fix",
+          heading: "Bun",
+          text: "Kind: fact\nSays: Runs on Bun 1.5.",
+        }),
+      );
+
+      expect(control.state).toBe("queued");
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((each) => each.id)).toEqual([control.id]);
+      expect(yield* read("notes/fresh.md")).toBeUndefined();
+      expect(yield* read("repos/timmo001/upkeep.md")).not.toContain("Sneaked");
+      expect(yield* read("repos/timmo001/upkeep.md")).toContain(
+        "Rebuild it as one system.",
+      );
+      expect(before).toContain("Rebuild it as one system.");
+      expect((yield* wiki.page({ path: upkeep })).decisions).toEqual(
+        decisionsBefore,
+      );
+    }),
+  );
+});
+
+/** Every open `wiki-change` item has a proposal still waiting in it. */
+const noOrphanedItems = Effect.gen(function* () {
+  const wiki = yield* Wiki;
+  const held = yield* Held;
+
+  const open = yield* held.list({
+    kinds: ["wiki-change"],
+    states: ["open"],
+    area: "all",
+  });
+
+  const waiting = yield* wiki.proposals();
+
+  return open.filter((item) => !waiting.some((p) => p.held === item.id));
+});
+
+test("rejecting a proposal as it is batched leaves no open item with nothing in it", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+
+      for (let round = 0; round < 8; round++) {
+        const lone = yield* wiki.propose(
+          proposal({
+            path: path(`notes/race-${round}`),
+            kind: "decision",
+            text: `Decision ${round}`,
+          }),
+        );
+
+        expect(lone.state).toBe("held");
+
+        yield* Effect.all(
+          [
+            TestClock.adjust("24 hours"),
+            Effect.gen(function* () {
+              for (let turn = 0; turn < round; turn++) yield* Effect.yieldNow;
+
+              return yield* wiki.reject({ proposal: lone.id });
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        yield* realMillis(30);
+
+        expect((yield* noOrphanedItems).map((item) => item.id)).toEqual([]);
+        expect((yield* wiki.proposals()).some((p) => p.id === lone.id)).toBe(
+          false,
+        );
+      }
+    }),
+  );
+});
+
+test("rejecting the last proposal of a batched item withdraws it", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+
+      const lone = yield* wiki.propose(
+        proposal({
+          path: path("notes/stale"),
+          kind: "decision",
+          text: "Decision",
+        }),
+      );
+
+      expect(lone.held).toBeUndefined();
+
+      yield* TestClock.adjust("24 hours");
+
+      const batched = yield* until(
+        wiki.proposals(),
+        (all) => all.find((p) => p.id === lone.id)?.held !== undefined,
+      );
+
+      const heldId = batched.find((p) => p.id === lone.id)?.held;
+
+      expect(heldId).toBeDefined();
+
+      if (heldId === undefined) return;
+
+      yield* wiki.reject({ proposal: lone.id });
+
+      expect((yield* held.get({ held: heldId })).state).toBe("withdrawn");
+      expect(yield* noOrphanedItems).toEqual([]);
+    }),
+  );
+});

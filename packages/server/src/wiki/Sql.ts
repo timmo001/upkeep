@@ -74,7 +74,7 @@ import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
 import { orDieSql } from "../store/Store.ts";
 import { make as makeGit } from "./Git.ts";
-import { factsOf, idOf, parsePage, repoOf } from "./parse.ts";
+import { decisionsOf, factsOf, idOf, parsePage, repoOf } from "./parse.ts";
 import { rewrite } from "./rewrite.ts";
 
 interface PageRow {
@@ -174,12 +174,17 @@ const noticeOf = (row: NoticeRow): Notice =>
 /** A page's path as the index keeps it: the file's, without `.md`. */
 const pathOf = (path: string) => WikiPath.make(path.replace(/\.md$/, ""));
 
-/** A path that stays inside the checkout. */
+/**
+ * A path that stays inside the checkout, and is the one canonical spelling of
+ * its page: no empty, `.`, `..` or dotted segments (so `./automations/x`,
+ * `automations//x` and `.github/x` don't slip past the guards that read the
+ * path's front), and no backslash.
+ */
 const isSafe = (path: string) =>
   path !== "" &&
-  !path.startsWith("/") &&
   !path.includes("\0") &&
-  !path.split("/").some((part) => part === ".." || part === ".git");
+  !path.includes("\\") &&
+  path.split("/").every((part) => part !== "" && !part.startsWith("."));
 
 /** One line of the text, cut to `length` characters. */
 const excerpt = (text: string, length: number) =>
@@ -601,6 +606,30 @@ export const layerSql = Layer.effect(
       );
     });
 
+    /**
+     * Whether landing the change would leave the page with other design
+     * decisions than it has now: a whole-page fix or a new page over a page
+     * that has them, or text that introduces one (in its own entry or in a
+     * heading it carries). Read from the page as the change would write it.
+     */
+    const changesDecisions = Effect.fnUntraced(function* (
+      path: string,
+      input: NewProposal,
+    ) {
+      const row = yield* pageRow(path);
+      const current = row?.markdown ?? "";
+
+      const after =
+        input.kind === "new-page"
+          ? input.text
+          : rewrite(current, input.heading, input.text);
+
+      return (
+        JSON.stringify(decisionsOf(after)) !==
+        JSON.stringify(decisionsOf(current))
+      );
+    });
+
     /** Holds the coordinator's unbatched decision changes as one item, once enough, old enough or urgent. */
     const batch = Effect.fnUntraced(function* (coordinator: string) {
       yield* batching.withPermit(
@@ -709,7 +738,8 @@ export const layerSql = Layer.effect(
             input.kind === "decision" ||
             path.startsWith("automations/") ||
             (input.heading !== undefined &&
-              (yield* namesDecision(path, input.heading)));
+              (yield* namesDecision(path, input.heading))) ||
+            (yield* changesDecisions(path, input));
 
           const state = !isSafe(path)
             ? "rejected"
@@ -802,16 +832,24 @@ export const layerSql = Layer.effect(
       if (row.state !== "held" && row.state !== "queued")
         return proposalOf(row);
 
-      /** A queued proposal may be landing: wait for it, then see what it became. */
-      const flipped = yield* checkout.withPermit(
-        sql<ProposalRow>`UPDATE wiki_proposals SET state = 'rejected'
-          WHERE id = ${row.id} AND state IN ('held', 'queued') RETURNING *`,
+      /**
+       * Taking the batching lock first means a `batch` either linked this
+       * proposal to its item before the flip, or never sees it. A queued
+       * proposal may be landing: waiting for `checkout` lets it finish, and
+       * then we see what it became.
+       */
+      const flipped = yield* batching.withPermit(
+        checkout.withPermit(
+          sql<ProposalRow>`UPDATE wiki_proposals SET state = 'rejected'
+            WHERE id = ${row.id} AND state IN ('held', 'queued') RETURNING *`,
+        ),
       );
 
       if (flipped[0] === undefined)
         return proposalOf(yield* storedProposal(row.id));
 
       const rejected = proposalOf(flipped[0]);
+      const heldId = flipped[0].held;
 
       yield* note(
         `Rejected ${rejected.kind} to ${rejected.path}: ${rejected.why}`,
@@ -821,17 +859,17 @@ export const layerSql = Layer.effect(
         },
       );
 
-      if (row.held !== null) {
+      if (heldId !== null) {
         const siblings = yield* sql<{
           readonly state: string;
-        }>`SELECT state FROM wiki_proposals WHERE held = ${row.held}`;
+        }>`SELECT state FROM wiki_proposals WHERE held = ${heldId}`;
 
         if (
           siblings.every(
             (each) => each.state === "rejected" || each.state === "landed",
           )
         ) {
-          const id = HeldId.make(row.held);
+          const id = HeldId.make(heldId);
           const item = yield* held.get({ held: id }).pipe(Effect.option);
 
           if (Option.isSome(item) && item.value.state === "open")
@@ -1179,18 +1217,22 @@ export const layerSql = Layer.effect(
     });
 
     yield* reindexNow().pipe(orDieSql, quietly("The first wiki index failed"));
-    yield* catchUp().pipe(
-      orDieSql,
-      quietly("Catching up on wiki decisions failed"),
-    );
-    yield* batchAll().pipe(orDieSql, quietly("Batching wiki decisions failed"));
 
+    /** Subscribe before the catch-up, so an answer arriving while it runs is settled by one or the other. */
     yield* held.changes().pipe(
       Stream.runForEach((item) =>
         settle(item).pipe(orDieSql, quietly("Settling a wiki decision failed")),
       ),
       Effect.forkScoped,
     );
+
+    yield* Effect.yieldNow;
+
+    yield* catchUp().pipe(
+      orDieSql,
+      quietly("Catching up on wiki decisions failed"),
+    );
+    yield* batchAll().pipe(orDieSql, quietly("Batching wiki decisions failed"));
 
     yield* Effect.sleep("1 hour").pipe(
       Effect.andThen(
