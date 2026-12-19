@@ -196,7 +196,7 @@ export const act = Effect.fn("machine-stages.act")(function* (
   // A swapped build gives way to a package that contains it, even when this stage installed nothing
   const handed =
     input.stage === firstPartyStage
-      ? yield* catchUp(commands).pipe(
+      ? yield* catchUp(commands, context.machine).pipe(
           Effect.mapError((error) =>
             failed(
               `The package is installed, but handing the machine back to it failed: ${Predicate.hasProperty(error, "message") ? String(error.message) : String(error)}`,

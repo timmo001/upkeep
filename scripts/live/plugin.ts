@@ -1,10 +1,12 @@
 /**
  * Puts the OpenCode plugin live with a swap: OpenCode loads it from the
  * machine's live checkout (`packages/opencode`), so that checkout is
- * fast-forwarded to the swapped commit, only when it is clean and on `main`,
- * and the plugin part is rebuilt. Nothing is ever discarded, and the OpenCode
- * service isn't restarted: sessions pick the plugin up on their next reload or
- * restart, which is Machines' call.
+ * fast-forwarded to the swapped commit, only when it is clean and on `main`
+ * and the commit is on `origin/main`, and the plugin part is rebuilt. A branch
+ * build's commit isn't, so the checkout stays at its commit and says so.
+ * Nothing is ever discarded, and the OpenCode service isn't restarted:
+ * sessions pick the plugin up on their next reload or restart, which is
+ * Machines' call.
  */
 import {
   checkoutOf,
@@ -23,6 +25,9 @@ export const syncPlugin = async (gitDir: string, commit: string) => {
   const git = async (...args: ReadonlyArray<string>) =>
     run(["git", "-C", checkout, ...args]);
 
+  // A branch's commit is never on origin/main, and a merged one may not be here yet
+  await git("fetch", "--quiet", "origin");
+
   const head = (await git("rev-parse", "HEAD")).stdout.trim();
 
   const sync = pluginSyncOf(
@@ -33,6 +38,7 @@ export const syncPlugin = async (gitDir: string, commit: string) => {
     },
     commit,
     (await git("merge-base", "--is-ancestor", head, commit)).code,
+    (await git("merge-base", "--is-ancestor", commit, "origin/main")).code,
   );
 
   if (PluginSync.guards.Leave(sync)) return pluginNote(checkout, sync, "");

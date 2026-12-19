@@ -4,26 +4,34 @@
  * its units at it), and the package the stage just left installed contains
  * the swapped commit, the drop-ins go and the units restart on the package.
  * A package older than the swap, or one git can't place, leaves the swap alone.
+ * The swap is evaluated first (a fetch and a merge-base), then handed back
+ * under the swap lock `live:swap` and `live:rollback` share, taken without
+ * waiting and only if the state is still the swap that was evaluated, and
+ * only that swap's binaries are removed.
  * The server restarts first and the worker is drained (a SIGHUP) after, so the
  * run that is doing this finishes and reports before the worker restarts.
  *
  * Every first-party run also brings the live checkout OpenCode loads the
  * plugin from to the installed package's commit (a fast-forward, only when it
- * is clean and on `main`) and rebuilds the plugin part, swapped build or not.
+ * is clean, on `main` and the commit is on `origin/main`) and rebuilds the
+ * plugin part, swapped build or not.
  */
 import {
   buildOf,
   catchUpOf,
   CatchUp,
   decodeState,
+  keepFolders,
   pluginNote,
   PluginSync,
   pluginSyncOf,
+  sameSwap,
   swapPaths,
   unitNames,
   units,
   type SwapState,
 } from "@upkeep/api/swap";
+import { takeSwapLock } from "@upkeep/api/swap-lock";
 import { Effect, FileSystem, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -112,22 +120,22 @@ const removeDropIns = Effect.fnUntraced(function* (commands: Commands) {
     yield* fs.remove(paths.dropIn(unit), { force: true });
 });
 
-/** The state and the swapped binaries, once nothing runs from them. */
-const removeSwap = Effect.fnUntraced(function* (commands: Commands) {
+/** The evaluated swap's binaries, and its state, once nothing runs from them. */
+const removeSwap = Effect.fnUntraced(function* (
+  commands: Commands,
+  state: SwapState,
+) {
   const fs = yield* FileSystem.FileSystem;
   const paths = swapPaths(commands.home);
 
   yield* fs.remove(paths.state, { force: true });
 
-  for (const entry of yield* fs.readDirectory(paths.dir)) {
-    const info = yield* fs.stat(`${paths.dir}/${entry}`);
-
-    if (info.type === "Directory")
-      yield* fs.remove(`${paths.dir}/${entry}`, {
+  for (const folder of keepFolders(state))
+    if (folder !== "" && !folder.includes("/") && folder !== "..")
+      yield* fs.remove(`${paths.dir}/${folder}`, {
         recursive: true,
         force: true,
       });
-  }
 });
 
 /** What a first-party run did about the plugin: a `note` to log, `notable` when the checkout moved. */
@@ -139,8 +147,8 @@ export interface PluginOutcome {
 /**
  * Brings the live checkout, which OpenCode loads the plugin from, to the
  * installed package's commit and rebuilds the plugin part when it moved. A
- * checkout that isn't there, is already current, is dirty, is off `main` or
- * isn't behind the package is left as it is; only a move or a failure is
+ * checkout that isn't there, is already current, is dirty, is off `main`, isn't
+ * behind the package or whose commit isn't on `origin/main` is left as it is; only a move or a failure is
  * worth a note. It never fails the stage. Sessions load the plugin on their
  * next reload or service restart, which this doesn't do.
  */
@@ -179,6 +187,8 @@ export const keepPluginCurrent = Effect.fn("machine-stages.keepPluginCurrent")(
       },
       installed,
       (yield* git("merge-base", "--is-ancestor", head, installed)).code,
+      (yield* git("merge-base", "--is-ancestor", installed, "origin/main"))
+        .code,
     );
 
     if (PluginSync.guards.Current(sync))
@@ -226,6 +236,8 @@ export const keepPluginCurrent = Effect.fn("machine-stages.keepPluginCurrent")(
  */
 export const catchUp = Effect.fn("machine-stages.catchUp")(function* (
   commands: Commands,
+  /** The machine this runs on, as its worker is named, for the note. */
+  machine: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const paths = swapPaths(commands.home);
@@ -261,35 +273,66 @@ export const catchUp = Effect.fn("machine-stages.catchUp")(function* (
 
   if (!CatchUp.guards.TakeOver(verdict)) return { verdict } satisfies Handed;
 
-  yield* removeDropIns(commands);
+  // Evaluating took a fetch, and a swap or rollback may have replaced the
+  // state since: the lock is taken without waiting (a holder is mid-change,
+  // and a swap restarts this worker, which would wait on us), and the state is
+  // read again inside it, so only the swap that was evaluated is handed back
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const release = yield* Effect.acquireRelease(
+        Effect.tryPromise({
+          try: () => takeSwapLock(paths.lock, 0),
+          catch: (error) =>
+            error instanceof Error ? error : new Error(String(error)),
+        }),
+        (held) => (held === undefined ? Effect.void : Effect.promise(held)),
+      );
 
-  const [head, ...rest] = commands.systemctl;
+      if (release === undefined)
+        return {
+          verdict: CatchUp.cases.Keep.make({
+            why: `a swap, rollback or hand-back holds the swap lock, so ${state.version} stays for now`,
+          }),
+        } satisfies Handed;
 
-  const systemctl = (...args: ReadonlyArray<string>) =>
-    exec([head, ...rest, ...args]).pipe(
-      Effect.flatMap((ran) =>
-        ran.code === 0
-          ? Effect.void
-          : Effect.fail(`systemctl ${args.join(" ")} exited ${ran.code}`),
-      ),
-    );
+      if (!sameSwap(yield* readState(paths.state), state))
+        return {
+          verdict: CatchUp.cases.Keep.make({
+            why: `the swap changed while ${state.version} was being checked, so the next run decides again`,
+          }),
+        } satisfies Handed;
 
-  yield* systemctl("daemon-reload");
-  yield* systemctl("restart", units.server.name);
-  yield* systemctl("reload", units.worker.name);
+      yield* removeDropIns(commands);
 
-  // Only now, so a failure above leaves the state for the retry to finish from
-  yield* removeSwap(commands);
+      const [head, ...rest] = commands.systemctl;
 
-  const note = `Station's swapped build ${state.version} was replaced by the package ${version.stdout.trim().replace(/^upkeep v?/, "")}, which contains commit ${state.commit.slice(0, 7)}`;
+      const systemctl = (...args: ReadonlyArray<string>) =>
+        exec([head, ...rest, ...args]).pipe(
+          Effect.flatMap((ran) =>
+            ran.code === 0
+              ? Effect.void
+              : Effect.fail(`systemctl ${args.join(" ")} exited ${ran.code}`),
+          ),
+        );
 
-  yield* fs
-    .writeFileString(
-      paths.log,
-      `${JSON.stringify({ at: new Date().toISOString(), event: "catch-up", from: state.version, to: installed })}\n`,
-      { flag: "a" },
-    )
-    .pipe(Effect.ignore);
+      yield* systemctl("daemon-reload");
+      yield* systemctl("restart", units.server.name);
+      yield* systemctl("reload", units.worker.name);
 
-  return { verdict, note } satisfies Handed;
+      // Only now, so a failure above leaves the state for the retry to finish from
+      yield* removeSwap(commands, state);
+
+      const note = `${machine}'s swapped build ${state.version} was replaced by the package ${version.stdout.trim().replace(/^upkeep v?/, "")}, which contains commit ${state.commit.slice(0, 7)}`;
+
+      yield* fs
+        .writeFileString(
+          paths.log,
+          `${JSON.stringify({ at: new Date().toISOString(), event: "catch-up", from: state.version, to: installed })}\n`,
+          { flag: "a" },
+        )
+        .pipe(Effect.ignore);
+
+      return { verdict, note } satisfies Handed;
+    }),
+  );
 });

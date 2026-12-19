@@ -27,14 +27,17 @@ tested build live before pushing:
    you'll push, so the commit's SHA is the one the package is built from).
 2. `mise run live:swap` from your worktree (`--check` runs and records the
    check). It refuses on a dirty tree, a check that hasn't passed for exactly
-   that tree, runs mid-step (`upkeep live snapshot`), or a `protocol` change
-   (`--allow-protocol` accepts it and says which workers get refused). Then it
-   builds, copies the binary to `~/.local/lib/upkeep/<version>/`, points the
-   server and worker units at it with a systemd drop-in, restarts the server,
-   drains the worker and waits for `/api/health` and the worker to report the
-   new version. Pacman's files aren't touched, and a swap that doesn't come up
-   rolls itself back. It also fast-forwards the live checkout OpenCode loads
-   the plugin from (only if clean and on `main`) and rebuilds the plugin part;
+   that tree, runs mid-step (`upkeep live snapshot`, checked again under the
+   swap lock after the build), or a `protocol` change or a server that isn't
+   answering (`--allow-protocol` accepts it and says which workers get
+   refused). Then it builds, copies the binary to
+   `~/.local/lib/upkeep/<version>/`, points the server and worker units at it
+   with a systemd drop-in, restarts the server, brings the worker up on it and
+   waits for `/api/health` and the worker to report the new version. Pacman's
+   files aren't touched, and a swap that doesn't come up rolls itself back. It
+   also fast-forwards the live checkout OpenCode loads the plugin from (only if
+   clean, on `main` and the commit is on `origin/main`, so a branch build
+   leaves it where it is) and rebuilds the plugin part;
    sessions pick it up on their next reload or service restart, which is
    Machines' call, not the swap's. Every first-party run does the same for the
    installed package's commit, so the plugin can't fall behind it.

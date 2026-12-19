@@ -154,22 +154,37 @@ mise run live:rollback   # --package returns to /usr/bin/upkeep
 ```
 
 `live:swap` needs a clean, committed worktree whose `mise run check` passed (it
-asks Checks, or runs and records it with `--check`), the live protocol (a
-change needs `--allow-protocol`, and says which workers it would refuse) and
-no run mid-step. It builds, copies the binary to
-`~/.local/lib/upkeep/<version>/`, points the server and worker units at it with
-a systemd drop-in, restarts the server, drains the worker and waits for both to
-report the new version. Pacman's files are never touched. The previous swapped
-build stays for `live:rollback`, and `~/.local/lib/upkeep/swap.log` records each
-swap, rollback and hand-back. A swapped build reports a version ending in
-`-swap`, which `upkeep status` and the machines list show.
+asks Checks for that exact check, or runs and records it with `--check`), the
+live protocol (a change needs `--allow-protocol`, and says which workers it
+would refuse; a server that doesn't answer can't be checked, so it needs the
+flag too) and no run mid-step. It builds, then under the swap lock checks for
+runs again, copies the binary to `~/.local/lib/upkeep/<version>/`, points the
+server and worker units at it with a systemd drop-in, restarts the server,
+brings the worker up on it (drained when it is running, restarted at once when
+it is waiting, stopped or failed) and waits for both to report the new
+version. Pacman's files are never touched. The previous swapped build stays
+for `live:rollback`, and `~/.local/lib/upkeep/swap.log` records each swap,
+rollback and hand-back. A swapped build reports a version ending in `-swap`,
+which `upkeep status` and the machines list show.
+
+`live:swap`, `live:rollback` and the first-party stage's hand-back each take
+one lock (`~/.local/lib/upkeep/swap.lock`) while they read and change the swap,
+so none acts on a swap another has replaced: the hand-back gives way to a swap
+in progress, and only removes the swap it evaluated. A rollback checks the
+target's protocol against the live server's as a swap does (`--allow-protocol`
+accepts a difference), and a swap that doesn't come up is rolled back to the
+build before it without keeping the failed one to return to.
 
 OpenCode loads the Upkeep plugin from the machine's live checkout
 (`packages/opencode`), so a swap also fast-forwards that checkout to the
-swapped commit, only when it is clean and on `main` (it never discards
-anything), and rebuilds the plugin part with `mise run build:opencode`. OpenCode
-sessions pick the plugin up on their next reload or service restart, which a
-swap doesn't do. A rollback doesn't rewind the checkout.
+swapped commit, only when it is clean, on `main` and the commit is on
+`origin/main` (it fetches first, and never discards anything or moves `main`
+to a commit that isn't published), and rebuilds the plugin part with
+`mise run build:opencode`. A branch build isn't on `origin/main`, so for it the
+checkout stays where it is and the swap says the plugin stays at the
+checkout's commit. OpenCode sessions pick the plugin up on their next reload
+or service restart, which a swap doesn't do. A rollback doesn't rewind the
+checkout.
 
 When the `first-party` stage leaves a package installed whose commit contains
 the swapped commit (`git merge-base --is-ancestor`), it removes the drop-ins,
@@ -180,7 +195,8 @@ the package is built from. `live:swap --dry-run` checks everything, and with
 
 Every `first-party` run, swapped or not, also brings the live checkout
 (`~/repos/upkeep`) to the installed package's commit the same way (a
-fast-forward, only when it is clean and on `main`), rebuilds the plugin part
+fast-forward, only when it is clean, on `main` and the commit is on
+`origin/main`), rebuilds the plugin part
 and logs it, so the plugin can't fall behind the package. A checkout that is
 dirty or off `main` is left alone, with a line in the run's log.
 

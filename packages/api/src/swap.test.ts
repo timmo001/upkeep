@@ -14,14 +14,20 @@ import {
   decodeState,
   dropIn,
   encodeState,
+  isNamedFresh,
   keepFolders,
   PluginSync,
   pluginSyncOf,
+  ProtocolCheck,
+  protocolCheckOf,
+  protocolOf,
   refusedMachines,
+  sameSwap,
   swapPaths,
   swapVersion,
   unitNames,
   units,
+  workerStepsOf,
   type SwapState,
 } from "./swap.ts";
 
@@ -29,14 +35,18 @@ const hex = gen
   .array(gen.int({ min: 0, max: 15 }), { minLength: 40, maxLength: 40 })
   .map((digits) => digits.map((digit) => digit.toString(16)).join(""));
 
-const state = (commit: string, previous?: string): SwapState => {
+const state = (
+  commit: string,
+  previous?: string,
+  swappedAt = "2026-12-19T22:00:00.000Z",
+): SwapState => {
   const current = {
     commit,
     version: swapVersion("0.0.0", 1, commit),
     folder: `a-${commit.slice(0, 7)}`,
     protocol: 16,
     gitDir: "/repo/.git",
-    swappedAt: "2026-12-19T22:00:00.000Z",
+    swappedAt,
   };
 
   if (previous === undefined) return current;
@@ -177,7 +187,7 @@ propTest(
 );
 
 propTest(
-  "the live checkout is fast-forwarded only when it is clean, on main and behind the commit",
+  "the live checkout is fast-forwarded only when it is clean, on main, behind the commit and the commit is on origin/main",
   { maxRuns: 100 },
   property(
     gen.constantFrom("main", "feature", ""),
@@ -185,24 +195,154 @@ propTest(
     hex,
     hex,
     gen.constantFrom(0, 1, 128, undefined),
-    (branch, dirty, head, commit, ancestor) => {
-      const verdict = pluginSyncOf({ branch, dirty, head }, commit, ancestor);
+    gen.constantFrom(0, 1, 128, undefined),
+    (branch, dirty, head, commit, ancestor, published) => {
+      const verdict = pluginSyncOf(
+        { branch, dirty, head },
+        commit,
+        ancestor,
+        published,
+      );
+
       const movable = branch === "main" && !dirty && head !== commit;
 
       expect(PluginSync.guards.FastForward(verdict)).toBe(
-        movable && ancestor === 0,
+        movable && ancestor === 0 && published === 0,
       );
 
       if (branch !== "main" || dirty)
         expect(PluginSync.guards.Leave(verdict)).toBe(true);
 
+      if (movable && published !== 0)
+        expect(PluginSync.guards.Leave(verdict)).toBe(true);
+
       expect(
         PluginSync.guards.Current(
-          pluginSyncOf({ branch: "main", dirty: false, head }, head, ancestor),
+          pluginSyncOf(
+            { branch: "main", dirty: false, head },
+            head,
+            ancestor,
+            published,
+          ),
         ),
       ).toBe(true);
     },
   ),
+);
+
+propTest(
+  "a checkout is never moved to a commit that isn't on origin/main, and says so",
+  { maxRuns: 50 },
+  property(
+    hex,
+    hex,
+    gen.constantFrom(1, 128, undefined),
+    (head, commit, published) => {
+      const verdict = pluginSyncOf(
+        { branch: "main", dirty: false, head },
+        commit,
+        0,
+        published,
+      );
+
+      expect(PluginSync.guards.Leave(verdict)).toBe(head !== commit);
+
+      if (PluginSync.guards.Leave(verdict))
+        expect(verdict.why).toContain("origin/main");
+    },
+  ),
+);
+
+propTest(
+  "a worker that is active is drained, and any other state is restarted, a failed one reset first",
+  { maxRuns: 50 },
+  property(
+    gen.constantFrom(
+      "active",
+      "activating",
+      "inactive",
+      "failed",
+      "deactivating",
+      "reloading",
+      "",
+    ),
+    (active) => {
+      const steps = workerStepsOf(active);
+
+      expect(steps.at(-1)?.[0]).toBe(
+        active === "active" ? "reload" : "restart",
+      );
+      expect(steps.some((step) => step[0] === "reset-failed")).toBe(
+        active !== "active",
+      );
+      expect(steps.every((step) => step.at(-1) === units.worker.name)).toBe(
+        true,
+      );
+    },
+  ),
+);
+
+propTest(
+  "the protocol check passes only when both sides are known and equal; an unknown side is never a pass",
+  { maxRuns: 100 },
+  property(
+    gen.constantFrom(14, 15, 16, undefined),
+    gen.constantFrom(14, 15, 16, undefined),
+    (next, live) => {
+      const check = protocolCheckOf(next, live, "a", [
+        { id: "a", protocol: 15 },
+        { id: "b", protocol: 15 },
+      ]);
+
+      expect(ProtocolCheck.guards.Match(check)).toBe(
+        next !== undefined && next === live,
+      );
+      expect(ProtocolCheck.guards.Unknown(check)).toBe(
+        next === undefined || live === undefined,
+      );
+
+      if (ProtocolCheck.guards.Change(check))
+        expect(check.refused).toEqual(next === 15 ? [] : ["b"]);
+    },
+  ),
+);
+
+propTest(
+  "only the check that was asked for, passed, makes a build fresh",
+  { maxRuns: 50 },
+  property(
+    gen.constantFrom("Fresh", "Stale"),
+    gen.constantFrom("mise run check", "ci:Deploy docs", "ci:CI"),
+    gen.constantFrom("passed", "failed", "running"),
+    (tag, name, state) => {
+      expect(
+        isNamedFresh({ _tag: tag, check: { name, state } }, "mise run check"),
+      ).toBe(
+        tag === "Fresh" && name === "mise run check" && state === "passed",
+      );
+    },
+  ),
+);
+
+propTest(
+  "a swap is the same swap only with its commit, folder and time",
+  { maxRuns: 50 },
+  property(hex, hex, (a, b) => {
+    expect(sameSwap(state(a), state(a))).toBe(true);
+    expect(sameSwap(state(a), state(b))).toBe(a === b);
+    expect(sameSwap(state(a), state(a, undefined, "later"))).toBe(false);
+    expect(sameSwap(state(a), undefined)).toBe(false);
+    expect(sameSwap(undefined, undefined)).toBe(false);
+  }),
+);
+
+propTest(
+  "a protocol is read from the source that declares it",
+  { maxRuns: 20 },
+  property(gen.int({ min: 1, max: 999 }), (n) => {
+    expect(protocolOf(`export const protocol = ${n};\n`)).toBe(n);
+    expect(protocolOf("export const other = 1;")).toBeUndefined();
+  }),
 );
 
 propTest(

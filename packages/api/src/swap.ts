@@ -7,7 +7,7 @@
  * pure: the names, the paths, the drop-in text, the version a swapped build
  * reports and the decisions that follow from them.
  */
-import { Schema } from "effect";
+import { Predicate, Schema } from "effect";
 
 /** What a swapped build's version ends with, so `upkeep status` can tell it from a package's. */
 export const swapMark = "-swap";
@@ -77,6 +77,8 @@ export const swapPaths = (home: string) => {
     dir,
     state: `${dir}/swap.json`,
     log: `${dir}/swap.log`,
+    /** Held by `live:swap`, `live:rollback` and the first-party stage's catch-up while they change the swap. */
+    lock: `${dir}/swap.lock`,
     binary: (folder: string) => `${dir}/${folder}/upkeep`,
     dropIn: (unit: Unit) => `${unitDir}/${units[unit].name}.d/swap.conf`,
   } as const;
@@ -101,6 +103,86 @@ export const keepFolders = (state: SwapState | undefined) =>
         state.folder,
         ...(state.previous === undefined ? [] : [state.previous.folder]),
       ];
+
+/** The protocol a `protocol.ts` source declares. */
+export const protocolOf = (source: string) => {
+  const found = /export const protocol = (\d+);/.exec(source)?.[1];
+
+  return found === undefined ? undefined : Number(found);
+};
+
+/** Whether one swap is the other: the same build put live at the same time. */
+export const sameSwap = (a: SwapState | undefined, b: SwapState | undefined) =>
+  a !== undefined &&
+  b !== undefined &&
+  a.commit === b.commit &&
+  a.folder === b.folder &&
+  a.swappedAt === b.swappedAt;
+
+/** What `checks.fresh` answers that matters here: whether it is fresh, and the check that made it so. */
+export const FreshAnswer = Schema.Struct({
+  _tag: Schema.String,
+  check: Schema.optionalKey(
+    Schema.Struct({ name: Schema.String, state: Schema.String }),
+  ),
+});
+
+export type FreshAnswer = typeof FreshAnswer.Type;
+
+export const decodeFreshAnswer = Schema.decodeUnknownSync(FreshAnswer);
+
+/** Whether `checks.fresh` answered with a pass of the check that was asked for, not another check that happened to pass. */
+export const isNamedFresh = (answer: FreshAnswer, name: string) =>
+  answer.check?.name === name &&
+  answer.check.state === "passed" &&
+  Predicate.isTagged(answer, "Fresh");
+
+/** The units' active states a worker can be in, and what brings it up on a new binary in each. */
+export const workerStepsOf = (
+  active: string,
+): ReadonlyArray<ReadonlyArray<string>> =>
+  active === "active"
+    ? [["reload", units.worker.name]]
+    : [
+        ["reset-failed", units.worker.name],
+        ["restart", units.worker.name],
+      ];
+
+/**
+ * Whether a build and the live server speak the same protocol. Not knowing
+ * either side is a result of its own, never a pass.
+ */
+export const ProtocolCheck = Schema.TaggedUnion({
+  Match: {},
+  Change: { live: Schema.Int, refused: Schema.Array(Schema.String) },
+  Unknown: { why: Schema.String },
+});
+
+export type ProtocolCheck = typeof ProtocolCheck.Type;
+
+export const protocolCheckOf = (
+  next: number | undefined,
+  live: number | undefined,
+  here: string,
+  machines: ReadonlyArray<{ readonly id: string; readonly protocol: number }>,
+): ProtocolCheck => {
+  if (next === undefined)
+    return ProtocolCheck.cases.Unknown.make({
+      why: "the build's protocol can't be read",
+    });
+
+  if (live === undefined)
+    return ProtocolCheck.cases.Unknown.make({
+      why: "the live server isn't answering, so its protocol is unknown",
+    });
+
+  return live === next
+    ? ProtocolCheck.cases.Match.make({})
+    : ProtocolCheck.cases.Change.make({
+        live,
+        refused: refusedMachines(next, here, machines),
+      });
+};
 
 /** The machines a build on `next` would have refused: on another protocol, and not the one being swapped. */
 export const refusedMachines = (
@@ -151,8 +233,9 @@ export const catchUpOf = (
 /**
  * The OpenCode plugin is loaded from the machine's live checkout, so a swap
  * and the hand-back to a package bring that checkout to the same commit: a
- * fast-forward of `main`, only when the checkout is clean and on `main`, so
- * nothing is ever discarded.
+ * fast-forward of `main`, only when the checkout is clean and on `main` and
+ * the commit is on `origin/main`, so nothing is ever discarded and `main`
+ * never moves to a commit that isn't published.
  */
 export const PluginSync = Schema.TaggedUnion({
   /** Already at the commit. */
@@ -176,6 +259,8 @@ export const pluginSyncOf = (
   commit: string,
   /** The exit code of `git merge-base --is-ancestor <head> <commit>`. */
   ancestor: number | undefined,
+  /** The exit code of `git merge-base --is-ancestor <commit> origin/main`, after a fetch. */
+  published: number | undefined,
 ): PluginSync => {
   if (checkout.branch !== "main")
     return PluginSync.cases.Leave.make({
@@ -187,6 +272,14 @@ export const pluginSyncOf = (
 
   if (checkout.head.startsWith(commit) || commit.startsWith(checkout.head))
     return PluginSync.cases.Current.make({});
+
+  if (published !== 0)
+    return PluginSync.cases.Leave.make({
+      why:
+        published === 1
+          ? `${commit.slice(0, 7)} isn't on origin/main (a branch build), and main never moves to an unpublished commit`
+          : `couldn't tell whether ${commit.slice(0, 7)} is on origin/main, and main never moves to an unpublished commit`,
+    });
 
   return ancestor === 0
     ? PluginSync.cases.FastForward.make({})
@@ -207,5 +300,5 @@ export const pluginNote = (checkout: string, sync: PluginSync, built: string) =>
     FastForward: () =>
       `Live checkout ${checkout} fast-forwarded; ${built}. OpenCode sessions load the plugin on their next reload or service restart, which isn't done here`,
     Leave: ({ why }) =>
-      `Live checkout ${checkout} left as it is: ${why}, so the plugin isn't updated`,
+      `Live checkout ${checkout} left as it is: ${why}, so the plugin stays at the checkout's commit`,
   });

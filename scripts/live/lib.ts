@@ -20,11 +20,14 @@ import {
   dropIn,
   encodeState,
   keepFolders,
+  ProtocolCheck,
   swapPaths,
   units,
+  workerStepsOf,
   type SwapState,
   type Unit,
 } from "../../packages/api/src/swap.ts";
+import { takeSwapLock } from "../../packages/api/src/swap-lock.ts";
 
 export const home = process.env["HOME"] ?? "";
 
@@ -155,6 +158,53 @@ export const apply = (state: SwapState | undefined) => {
 export const systemctl = (...args: ReadonlyArray<string>) =>
   must(["systemctl", "--user", ...args]);
 
+/**
+ * Runs `work` holding the swap lock, which a swap, a rollback and the
+ * first-party stage's catch-up each take while they change the swap, so a
+ * state read inside is still the state when it's replaced.
+ */
+export const underLock = async <A>(
+  what: string,
+  work: () => Promise<A>,
+): Promise<A> => {
+  const release = await takeSwapLock(paths.lock, 180);
+
+  if (release === undefined)
+    return fail(
+      `Another swap, rollback or hand-back to the package held the swap lock for 3 minutes, so ${what} didn't start. Try again once \`mise run live:status\` shows it settled`,
+    );
+
+  try {
+    return await work();
+  } finally {
+    await release();
+  }
+};
+
+/**
+ * Says what a protocol check found, and fails unless the build matches or
+ * `allow` accepts the difference. An unknown side is never a pass.
+ */
+export const guardProtocol = (
+  check: ProtocolCheck,
+  next: number | undefined,
+  allow: boolean,
+  action: "swap" | "roll back",
+) => {
+  if (ProtocolCheck.guards.Match(check)) return;
+
+  const breaks = ProtocolCheck.guards.Change(check)
+    ? `This build speaks protocol ${next}; the live server speaks ${check.live}.\n  The server would refuse the workers on another protocol: ${check.refused.join(", ") || "none connected"} would take no runs until they get a package or release on ${next}.\n  The OpenCode plugin and CLI on other machines speak ${check.live}, so calls whose RPC shape changed fail there.`
+    : `Can't check the protocol to ${action}: ${check.why}.`;
+
+  if (!allow)
+    fail(
+      `${breaks}\n${ProtocolCheck.guards.Change(check) ? "Release as the upkeep-release skill says, or rerun" : "Wait for it, or rerun"} with --allow-protocol to accept that.`,
+    );
+
+  say(`accepting a protocol difference:\n  ${breaks}`);
+};
+
 /** The server this machine talks to: the environment, else the pairing's. */
 export const serverUrl = () => {
   const fromEnv = process.env["UPKEEP_SERVER"];
@@ -202,6 +252,17 @@ export const health = async (): Promise<
       : undefined;
   } catch {
     return undefined;
+  }
+};
+
+/** `health`, tried again for about a minute while the server is restarting. */
+export const healthRetrying = async () => {
+  for (let attempt = 1; ; attempt++) {
+    const found = await health();
+
+    if (found !== undefined || attempt >= 12) return found;
+
+    await sleep(5000);
   }
 };
 
@@ -321,10 +382,37 @@ export const waitFor = async <A>(
 };
 
 /**
+ * Brings the worker up on the ExecStart systemd now has, whatever state it is
+ * in: an active one is drained (a reload is a SIGHUP, which finishes its runs
+ * and exits for its service to restart it), and one that is waiting to
+ * restart, stopped or failed is restarted at once, a failed one reset first.
+ */
+export const restartWorker = async () => {
+  const active = (
+    await run(["systemctl", "--user", "is-active", units.worker.name])
+  ).stdout.trim();
+
+  say(
+    active === "active"
+      ? "draining the worker (it finishes its runs, then restarts)"
+      : `the worker is ${active || "not running"}: restarting it`,
+  );
+
+  for (const [verb, ...args] of workerStepsOf(active)) {
+    const ran = await run(["systemctl", "--user", verb ?? "", ...args]);
+
+    // Resetting a unit that isn't failed is nothing to stop for
+    if (ran.code !== 0 && verb !== "reset-failed")
+      fail(
+        `systemctl --user ${verb} ${args.join(" ")} exited ${ran.code}: ${(ran.stderr || ran.stdout).trim()}`,
+      );
+  }
+};
+
+/**
  * Puts the units on what `apply` wrote: reloads systemd, restarts the server,
- * waits for its health on `version`, then drains the worker (a reload is a
- * SIGHUP, which finishes its runs) so it restarts on the new ExecStart, and
- * waits for it to reconnect on `version`.
+ * waits for its health on `version`, then brings the worker up on the new
+ * ExecStart (`restartWorker`) and waits for it to reconnect on `version`.
  */
 export const restart = async (
   version: string,
@@ -351,8 +439,7 @@ export const restart = async (
 
   say(`server healthy: version ${ok.version}, protocol ${ok.protocol}`);
 
-  say("draining the worker (it finishes its runs, then restarts)");
-  await systemctl("reload", units.worker.name);
+  await restartWorker();
 
   const worker = await waitFor(
     `the worker to reconnect on ${version}`,
