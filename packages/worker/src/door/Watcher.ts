@@ -2,7 +2,9 @@
  * The door's watcher: every 30 seconds (Effect `Clock`) it reads, from this
  * machine's Plannotator Inbox, the threads the server says Upkeep sent into
  * through this door, and passes each message from him to `inbox.ingest` as an
- * `IncomingReply` with its question answers. The server de-duplicates by
+ * `IncomingReply` with its question answers. The Inbox keeps an answer on
+ * the message that asked, so a reply's answers are those of the message it
+ * replies to. The server de-duplicates by
  * message id, so a reply passed twice is routed once; the marks of what was
  * last seen are in memory only, so on start each thread is read once from its
  * last 24 hours, then from its newest message on. A mark moves only after
@@ -47,20 +49,22 @@ const Message = Schema.Struct({
   ),
   reply_to: Schema.optionalKey(Schema.NullOr(Schema.String)),
   body: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  questions: Schema.optionalKey(
-    Schema.Array(
-      Schema.Struct({
-        key: Schema.String,
-        answer: Schema.optionalKey(Schema.NullOr(Answer)),
-      }),
-    ),
-  ),
 });
 
 type Message = typeof Message.Type;
 
+/** A question of the thread: its answer sits on the message that asked it, not on his reply. */
+const Question = Schema.Struct({
+  message_id: Schema.String,
+  key: Schema.String,
+  answer: Schema.optionalKey(Schema.NullOr(Answer)),
+});
+
 const Read = Schema.Struct({
-  thread: Schema.Struct({ messages: Schema.Array(Message) }),
+  thread: Schema.Struct({
+    messages: Schema.Array(Message),
+    questions: Schema.optionalKey(Schema.Array(Question)),
+  }),
 });
 
 /** An answer as the text the server reads: the choices picked, else what he wrote instead. */
@@ -102,7 +106,7 @@ export const make = Effect.gen(function* () {
       "read_thread",
       {
         thread_id: thread,
-        format: "full",
+        limit: 100,
         include_resolved: true,
         ...(mark !== undefined && { after: mark }),
       },
@@ -112,6 +116,7 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(read)) return;
 
     const messages = read.value.thread.messages;
+    const questions = read.value.thread.questions ?? [];
 
     for (const message of messages) {
       if (message.author.kind !== "person") continue;
@@ -131,8 +136,8 @@ export const make = Effect.gen(function* () {
         ...(message.reply_to != null && { inReplyTo: message.reply_to }),
         text: message.body ?? "",
         answers: Object.fromEntries(
-          (message.questions ?? []).flatMap((question) =>
-            question.answer == null
+          questions.flatMap((question) =>
+            question.message_id !== message.reply_to || question.answer == null
               ? []
               : [[question.key, answerText(question.answer)] as const],
           ),

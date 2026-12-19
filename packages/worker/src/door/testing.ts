@@ -187,11 +187,18 @@ export class FakeInbox {
             created_at: new Date(message.at).toISOString(),
             reply_to: message.replyTo ?? null,
             body: message.body,
-            questions: Object.entries(message.answers).map(([key, text]) => ({
-              key,
-              answer: { selected: null, note: null, other: text },
-            })),
           })),
+          // As the live Inbox does: every question of the thread, whatever
+          // `after` says, its answer on the message that asked it.
+          questions: thread.flatMap(({ replyTo, answers }) =>
+            replyTo === undefined
+              ? []
+              : Object.entries(answers).map(([key, text]) => ({
+                  message_id: replyTo,
+                  key,
+                  answer: { selected: [text], note: null },
+                })),
+          ),
         },
       });
     }
