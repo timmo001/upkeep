@@ -39,11 +39,12 @@ import "@timmo001/groundwork-ui/define/gw-badge.ts";
 import "@timmo001/groundwork-ui/define/gw-command-button.ts";
 import "@timmo001/groundwork-ui/define/gw-command-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-toast.ts";
+import { sheetQuery } from "@timmo001/groundwork-ui";
+import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import { Effect, Fiber, Option, Predicate, Schema } from "effect";
-import { css, html } from "lit";
+import { css, html, unsafeCSS } from "lit";
 import { decisionWords } from "../automations/trial.ts";
 import type { Remote } from "../shell/remote.ts";
-import type { OptionItem } from "@timmo001/groundwork-ui/gw-option-list.ts";
 import { areas, isSheet, sheet as sheetOf } from "../shell/registry.ts";
 import { isMode, page, themeList } from "../shell/theme.ts";
 import {
@@ -60,6 +61,9 @@ import { type Services, Sheet } from "./sheet.ts";
 const sheets = areas.flatMap((area) =>
   area.launcher ? [{ id: area.id, title: area.title }] : [],
 );
+
+/** Where Groundwork's popups become sheets: a phone, upright or on its side. */
+const phone = unsafeCSS(sheetQuery());
 
 /** The part of the index the server's lists fill. */
 type Loaded = Pick<
@@ -100,7 +104,7 @@ export class SearchMenu extends Sheet {
     }
 
     /* A phone's app bar keeps its room for the page name over the hint */
-    @media (max-width: 36rem) {
+    @media ${phone} {
       gw-command-button::part(key) {
         display: none;
       }

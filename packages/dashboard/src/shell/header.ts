@@ -12,13 +12,14 @@
  * again), `unreachable`, or `unpaired` when the page has no token.
  */
 import { ContextConsumer } from "@lit/context";
+import { sheetQuery } from "@timmo001/groundwork-ui";
 import "@timmo001/groundwork-ui/define/gw-app-bar.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
 import "@timmo001/groundwork-ui/define/gw-theme-picker.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
-import { css, html, LitElement, nothing } from "lit";
+import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { ref } from "lit/directives/ref.js";
 import {
   phClockCounterClockwise,
@@ -32,6 +33,9 @@ import { columnKeys, openContext } from "./contexts.ts";
 import { heldContext } from "./held.ts";
 import { tokenKey } from "./remote.ts";
 import { bindTheme } from "./theme.ts";
+
+/** Where Groundwork's popups become sheets: a phone, upright or on its side. */
+const phone = unsafeCSS(sheetQuery());
 
 export class Header extends LitElement {
   static override readonly styles = css`
@@ -63,7 +67,7 @@ export class Header extends LitElement {
     /* A phone's app bar has no room for the reconnecting note or the name:
        the logo stays the link, named for assistive tech, and the jump button
        keeps the room for its page name */
-    @media (max-width: 36rem) {
+    @media ${phone} {
       .brand .muted {
         display: none;
       }

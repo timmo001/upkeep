@@ -90,6 +90,9 @@ const limits = {
 
 const chatMinRem = 36;
 
+/** Where `gw-side-layout` turns its own column into a sheet, `side-below`'s default; Groundwork exports no constant for it. */
+const sideBelow = "60rem";
+
 const storage = getStorage();
 
 const widthKey = (side: Drawer) => `upkeep.dock.${side}.width`;
@@ -294,7 +297,7 @@ export class App extends LitElement {
 
   private readonly columns = {
     left: window.matchMedia(sheetQuery()),
-    right: window.matchMedia(`${sheetQuery()}, (width < 60rem)`),
+    right: window.matchMedia(`${sheetQuery()}, (width < ${sideBelow})`),
   };
 
   private readonly size = new ResizeObserver((entries) => {
