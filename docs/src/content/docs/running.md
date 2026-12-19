@@ -26,17 +26,17 @@ The server needs two folders, and refuses to start without them:
 
 Everything else is optional:
 
-| Variable                        | Does                                                                                                |
-| ------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `UPKEEP_ZONE`                   | The time zone work time and schedules are read in. Defaults to the host's                           |
-| `UPKEEP_HOLD`                   | When true, every run holds its outputs for you, as Try it does. Defaults to false                   |
-| `UPKEEP_WORK_TIME_COMMAND`      | A command that prints `{"work": true}` or `{"work": false}`, so leave counts as time off. See below |
-| `UPKEEP_GITHUB_APP_ID`          | The GitHub App's ID, with its private key, so workers get installation tokens                       |
-| `UPKEEP_GITHUB_APP_PRIVATE_KEY` | The App's private key                                                                               |
-| `UPKEEP_GITHUB_USER_TOKEN`      | Your own token, for the searches an App token can't make, such as what's assigned to you            |
-| `UPKEEP_EVENTS_QUEUE_ACCOUNT`   | The Cloudflare account, queue and token the server pulls GitHub events from. Set all three or none  |
-| `UPKEEP_EVENTS_QUEUE_ID`        |                                                                                                     |
-| `UPKEEP_EVENTS_QUEUE_TOKEN`     |                                                                                                     |
+| Variable                        | Does                                                                                                                                                                                               |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UPKEEP_ZONE`                   | The time zone work time and schedules are read in. Defaults to the host's                                                                                                                          |
+| `UPKEEP_HOLD`                   | When true, every run holds its outputs for you, as Try it does. Defaults to false                                                                                                                  |
+| `UPKEEP_WORK_TIME_COMMAND`      | A command that prints `{"work": true}` or `{"work": false}`, so leave counts as time off. See below                                                                                                |
+| `UPKEEP_GITHUB_APP_ID`          | The GitHub App's ID, with its private key, so workers get installation tokens                                                                                                                      |
+| `UPKEEP_GITHUB_APP_PRIVATE_KEY` | The App's private key: the `.pem` as it is, with its newlines escaped as `\n`, or the file in base64. At start the server signs a test token with it and, if it can't, holds a failure on Machines |
+| `UPKEEP_GITHUB_USER_TOKEN`      | Your own token, for the searches an App token can't make, such as what's assigned to you                                                                                                           |
+| `UPKEEP_EVENTS_QUEUE_ACCOUNT`   | The Cloudflare account, queue and token the server pulls GitHub events from. Set all three or none                                                                                                 |
+| `UPKEEP_EVENTS_QUEUE_ID`        |                                                                                                                                                                                                    |
+| `UPKEEP_EVENTS_QUEUE_TOKEN`     |                                                                                                                                                                                                    |
 
 Whatever is left unset stays off, and the rest runs without it. The queue is
 covered in [GitHub events](/events).

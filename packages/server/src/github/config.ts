@@ -4,7 +4,8 @@
  * key (installation tokens), his own token (Attention searches, since an App
  * token can't see what's assigned to him), and the events queue's account,
  * queue and API token. Every one is optional; the parts that need an absent
- * one stay off, which is how the trial and the tests run.
+ * one stay off, which is how the trial and the tests run. The App's key is
+ * read as PEM or base64 PEM once, here, so signing always gets PEM.
  */
 import { Config, Context, Effect, Layer, Option, Redacted } from "effect";
 
@@ -28,11 +29,41 @@ export class GitHubConfig extends Context.Service<
   }
 >()("@upkeep/server/github/GitHubConfig") {}
 
+/**
+ * The key as PEM, whether it was given as the `.pem` as it is, on one line
+ * with its newlines escaped or flattened to spaces (as an env file or a
+ * password field keeps it), or as that file in base64. Text that is none of
+ * these comes back as it is, for signing to refuse.
+ */
+export const pem = (value: string): string => {
+  const text = value.trim().startsWith("-----BEGIN")
+    ? value
+    : Buffer.from(value.trim(), "base64").toString("utf8");
+
+  const parts = /-----BEGIN ([A-Z ]+)-----(.+?)-----END \1-----/s.exec(text);
+
+  if (parts === null) return text;
+
+  const [, label = "", body = ""] = parts;
+
+  const lines = body
+    .replaceAll("\\n", "")
+    .replace(/\s+/g, "")
+    .match(/.{1,64}/g);
+
+  return [
+    `-----BEGIN ${label}-----`,
+    ...(lines ?? []),
+    `-----END ${label}-----`,
+  ].join("\n");
+};
+
 const configured = Effect.gen(function* () {
   const appId = yield* Config.option(Config.String("UPKEEP_GITHUB_APP_ID"));
 
-  const appKey = yield* Config.option(
-    Config.Redacted("UPKEEP_GITHUB_APP_PRIVATE_KEY"),
+  const appKey = Option.map(
+    yield* Config.option(Config.Redacted("UPKEEP_GITHUB_APP_PRIVATE_KEY")),
+    (key) => Redacted.make(pem(Redacted.value(key))),
   );
 
   const userToken = yield* Config.option(

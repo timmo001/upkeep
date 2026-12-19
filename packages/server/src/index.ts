@@ -1,7 +1,8 @@
 /**
  * The Upkeep server, as the CLI's `upkeep serve` runs it: the host on Bun's
- * HTTP server, with the dashboard built into the binary, and the events
- * queue's poller, which starts only when the environment names the queue.
+ * HTTP server, with the dashboard built into the binary, the events
+ * queue's poller, which starts only when the environment names the queue, and
+ * the GitHub App key's start check, which holds a failure when it can't sign.
  * Other packages, such as the system tests, import its modules by path
  * (`@upkeep/server/host/Host`) so they never build the dashboard.
  */
@@ -10,6 +11,7 @@ import { Duration, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import * as GitHubConfig from "./github/config.ts";
 import * as EventsQueue from "./github/Queue.ts";
+import * as GitHubTokens from "./github/Tokens.ts";
 import * as Bundled from "./host/bundled.ts";
 import * as Host from "./host/Host.ts";
 import * as Services from "./host/services.ts";
@@ -29,6 +31,7 @@ export const serve = (options: ServeOptions) =>
   Layer.mergeAll(
     Host.layer.pipe(Layer.provide(Bundled.layer)),
     EventsQueue.layer.pipe(Layer.provide(FetchHttpClient.layer)),
+    GitHubTokens.layerStartCheck,
   ).pipe(
     Layer.provideMerge(Services.layer),
     Layer.provideMerge(GitHubConfig.layer),

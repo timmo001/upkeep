@@ -8,6 +8,8 @@
  * `Clock`, so a test can move it.
  */
 import { createSign } from "node:crypto";
+import { CoordinatorId } from "@upkeep/api/ids";
+import { Service as Held } from "@upkeep/api/held/Service";
 import {
   GitHubUnavailable,
   NoInstallation,
@@ -26,7 +28,7 @@ import {
   Schema,
 } from "effect";
 import { type ClientFactory, clientFactory, unavailable } from "./Api.ts";
-import { GitHubConfig } from "./config.ts";
+import { type AppConfig, GitHubConfig } from "./config.ts";
 
 type Use = TokenRequest["use"];
 
@@ -60,6 +62,80 @@ interface Cached {
   readonly expiresAt: DateTime.Utc;
 }
 
+/** Why the App's key couldn't sign: an OpenSSL code, never any of the key. */
+export class AppKeyError extends Schema.TaggedError<AppKeyError>()(
+  "AppKeyError",
+  { reason: Schema.String },
+) {}
+
+const decodeCode = Schema.decodeUnknownOption(
+  Schema.Struct({ code: Schema.String }),
+);
+
+/** The App's own JWT, signed with its key (PEM, as `config.ts` leaves it). */
+export const signAppJwt = (app: AppConfig) =>
+  Effect.gen(function* () {
+    const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
+
+    const signing = `${base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${base64url(
+      JSON.stringify({ iat: now - 60, exp: now + 9 * 60, iss: app.id }),
+    )}`;
+
+    const signature = yield* Effect.try({
+      try: () =>
+        createSign("RSA-SHA256")
+          .update(signing)
+          .sign(Redacted.value(app.privateKey)),
+      catch: (error) =>
+        new AppKeyError({
+          reason: Option.match(decodeCode(error), {
+            onNone: () => "not a usable RSA private key",
+            onSome: ({ code }) => `not a usable RSA private key: ${code}`,
+          }),
+        }),
+    });
+
+    return Redacted.make(`${signing}.${base64url(signature)}`);
+  });
+
+/**
+ * Signs a test JWT when the server starts, so a key that can't sign is said
+ * so then, in the log and as one failure held on Machines, not at the first
+ * token a worker asks for. Does nothing without an App.
+ */
+export const layerStartCheck = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const config = yield* GitHubConfig;
+    const held = yield* Held;
+
+    if (Option.isNone(config.app)) return;
+
+    yield* signAppJwt(config.app.value).pipe(
+      Effect.flatMap(() =>
+        Effect.logInfo("The GitHub App's key signs, so App tokens are on"),
+      ),
+      Effect.catchTag("AppKeyError", (error) =>
+        Effect.gen(function* () {
+          const title = `GitHub App key can't sign: ${error.reason}`;
+
+          yield* Effect.logError(title);
+
+          yield* held.hold({
+            key: "github-app-key",
+            kind: "failure",
+            coordinator: CoordinatorId.make("machines"),
+            title,
+            summary:
+              "UPKEEP_GITHUB_APP_PRIVATE_KEY on the server isn't a PEM private key, or the PEM in base64. Until it's fixed, no installation token can be made, so workers use their machines' logins.",
+            choices: [],
+            about: {},
+          });
+        }),
+      ),
+    );
+  }),
+);
+
 export class AppTokens extends Context.Service<
   AppTokens,
   {
@@ -81,30 +157,15 @@ export const layer = Layer.effect(
 
     const tokens = yield* Ref.make<ReadonlyMap<string, Cached>>(new Map());
 
-    const jwt = (app: {
-      readonly id: string;
-      readonly privateKey: Redacted.Redacted;
-    }) =>
-      Effect.gen(function* () {
-        const now = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-
-        const signing = `${base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${base64url(
-          JSON.stringify({ iat: now - 60, exp: now + 9 * 60, iss: app.id }),
-        )}`;
-
-        const signature = yield* Effect.try({
-          try: () =>
-            createSign("RSA-SHA256")
-              .update(signing)
-              .sign(Redacted.value(app.privateKey).replaceAll("\\n", "\n")),
-          catch: () =>
+    const jwt = (app: AppConfig) =>
+      signAppJwt(app).pipe(
+        Effect.mapError(
+          (error) =>
             new GitHubUnavailable({
-              message: "The GitHub App's private key couldn't sign",
+              message: `The GitHub App's private key couldn't sign (${error.reason})`,
             }),
-        });
-
-        return Redacted.make(`${signing}.${base64url(signature)}`);
-      });
+        ),
+      );
 
     const token = Effect.fn("AppTokens.token")(function* (
       input: TokenRequest,
