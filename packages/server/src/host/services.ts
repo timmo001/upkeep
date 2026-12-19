@@ -6,7 +6,8 @@
  * S10, fills in saving when it lands), Machines and its worker channel, Runs
  * over the channel and the work-time calendar, Sessions over Runs and the
  * channel (filling in the coordinator hooks' wake and fresh session), Live
- * over Sessions, Runs and Checks, and GitHub and the Notifier
+ * over Sessions, Runs and Checks, the Inbox over Sessions, Held and the
+ * channel's doors, and GitHub and the Notifier
  * over all of them, reaching GitHub over its own `fetch` client (kept inside,
  * so a caller's `HttpClient` is never replaced). The
  * handlers both ways in serve (`rpc.ts`) are built here too: the RPC route
@@ -30,6 +31,7 @@ import * as GitHubSearch from "../github/Search.ts";
 import * as GitHub from "../github/Sql.ts";
 import * as GitHubTokens from "../github/Tokens.ts";
 import * as Held from "../held/Sql.ts";
+import * as Inbox from "../inbox/Sql.ts";
 import * as Live from "../live/Live.ts";
 import * as Log from "../log/Sql.ts";
 import * as Machines from "../machines/Sql.ts";
@@ -47,7 +49,7 @@ const services = Layer.mergeAll(GitHub.layerSql, Notifier.layerSql).pipe(
     Layer.mergeAll(GitHubTokens.layer, GitHubSearch.layer, Push.layerWebPush),
   ),
   Layer.provide(FetchHttpClient.layer),
-  Layer.provideMerge(Live.layer),
+  Layer.provideMerge(Layer.mergeAll(Live.layer, Inbox.layerSql)),
   Layer.provideMerge(Sessions.layerSql),
   Layer.provideMerge(Runs.layerSql),
   Layer.provideMerge(

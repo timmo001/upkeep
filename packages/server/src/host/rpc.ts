@@ -12,6 +12,7 @@ import { Rpcs as ChecksRpcs } from "@upkeep/api/checks/Rpc";
 import { Rpcs as CoordinatorsRpcs } from "@upkeep/api/coordinators/Rpc";
 import { Rpcs as GitHubRpcs } from "@upkeep/api/github/Rpc";
 import { Rpcs as HeldRpcs } from "@upkeep/api/held/Rpc";
+import { Rpcs as InboxRpcs } from "@upkeep/api/inbox/Rpc";
 import { Rpcs as InfraRpcs } from "@upkeep/api/infra/Rpc";
 import { Rpcs as LiveRpcs } from "@upkeep/api/live/Rpc";
 import { Rpcs as LogRpcs } from "@upkeep/api/log/Rpc";
@@ -27,6 +28,7 @@ import * as ChecksHandlers from "../checks/Handlers.ts";
 import * as CoordinatorsHandlers from "../coordinators/Handlers.ts";
 import * as GitHubHandlers from "../github/Handlers.ts";
 import * as HeldHandlers from "../held/Handlers.ts";
+import * as InboxHandlers from "../inbox/Handlers.ts";
 import * as LiveHandlers from "../live/Handlers.ts";
 import * as LogHandlers from "../log/Handlers.ts";
 import * as MachinesHandlers from "../machines/Handlers.ts";
@@ -52,6 +54,7 @@ export const group = InfraRpcs.merge(
   NotifierRpcs,
   SessionsRpcs,
   LiveRpcs,
+  InboxRpcs,
 ).middleware(Authenticated);
 
 export const handlers = Layer.mergeAll(
@@ -71,5 +74,6 @@ export const handlers = Layer.mergeAll(
   NotifierHandlers.layer,
   SessionsHandlers.layer,
   LiveHandlers.layer,
+  InboxHandlers.layer,
   Authenticate.layer,
 );

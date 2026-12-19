@@ -7,7 +7,9 @@
  * refuse the scopes that may not call them. Runs is built here as the binary
  * builds it, over the worker channel and the work-time calendar, and a
  * worker dialling the channel with a real WebSocket calls the host's group
- * through the handlers its connection is served with.
+ * through the handlers its connection is served with. An Inbox reply a
+ * worker reads reaches a coordinator's session through the real Sessions,
+ * which stores the wake while that session's machine is away.
  */
 import { expect, test } from "bun:test";
 import { BunHttpServer, BunServices } from "@effect/platform-bun";
@@ -24,6 +26,9 @@ import { Service as GitHubService } from "@upkeep/api/github/Service";
 import * as Held from "@upkeep/api/held/Rpc";
 import { MarkSent } from "@upkeep/api/held/Schema";
 import { Service as HeldService } from "@upkeep/api/held/Service";
+import * as Inbox from "@upkeep/api/inbox/Rpc";
+import { IncomingReply, Routed } from "@upkeep/api/inbox/Schema";
+import { Service as InboxService } from "@upkeep/api/inbox/Service";
 import {
   AutomationId,
   CoordinatorId,
@@ -80,6 +85,7 @@ import {
 } from "effect/http";
 import { RpcClient, type RpcClientError, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
+import { SqlClient } from "effect/sql";
 import { backupsPath } from "../backups/Http.ts";
 import * as GitHubConfig from "../github/config.ts";
 import * as Config from "../store/Config.ts";
@@ -115,6 +121,7 @@ const remote = (server: string, token: string | undefined) =>
     Coordinators.layerRemote,
     GitHub.layerRemote,
     Held.layerRemote,
+    Inbox.layerRemote,
     Infra.layerRemote,
     Live.layerRemote,
     Log.layerRemote,
@@ -254,6 +261,20 @@ const observe = Effect.flatMap(SessionsService, (sessions) =>
 );
 
 const snapshot = Effect.flatMap(LiveService, (live) => live.snapshot({}));
+
+/** A reply read on `door`, into a thread the server hasn't seen. */
+const replyOn = (door: string) =>
+  Schema.decodeUnknownSync(IncomingReply)({
+    door,
+    thread: "thr_host",
+    message: `msg_host_${door}`,
+    text: "From the host test",
+    answers: {},
+    at: "2026-12-19T12:00:00.000Z",
+  });
+
+const ingest = (door: string) =>
+  Effect.flatMap(InboxService, (inbox) => inbox.ingest(replyOn(door)));
 
 const run = <A, E>(
   body: Effect.Effect<A, E, Layer.Success<ReturnType<typeof server>>>,
@@ -456,6 +477,60 @@ test("a worker's channel serves the host's group with its own login: hello, then
     claimed: [],
     forOther: "Unauthorized: This token is for another machine than other",
     emitted: [],
+  });
+});
+
+test("an Inbox reply on a worker's door is routed through the real Sessions, and a repeat is a duplicate", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { worker } = yield* tokens;
+      const general = CoordinatorId.make("general");
+      const session = SessionId.make("ses_general_host");
+
+      // `box` is known but away, so a wake for its session is stored for it
+      yield* viaChannel(worker, (client) => client["machines.hello"](hello));
+
+      yield* Effect.flatMap(SessionsService, (sessions) =>
+        sessions.link({
+          session,
+          coordinator: general,
+          role: "coordinator",
+          machine: MachineId.make("box"),
+          runner: "headless",
+          directory: "/work",
+        }),
+      );
+
+      yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.attachSession({ coordinator: general, session }),
+      );
+
+      const routed = HttpServer.addressFormattedWith((server) =>
+        ingest("box").pipe(Effect.provide(remote(server, worker))),
+      );
+
+      const first = yield* routed;
+      const again = yield* routed;
+
+      const stored = yield* Effect.flatMap(
+        SqlClient.SqlClient,
+        (sql) =>
+          sql<{
+            readonly reason: string;
+            readonly message: string;
+          }>`SELECT reason, message FROM session_wakes WHERE session = ${session}`,
+      );
+
+      return { first, again: again._tag, stored };
+    }),
+  );
+
+  expect(result).toEqual({
+    first: Routed.cases.Coordinator.make({
+      coordinator: CoordinatorId.make("general"),
+    }),
+    again: "Duplicate",
+    stored: [{ reason: "reply", message: "From the host test" }],
   });
 });
 
@@ -767,6 +842,31 @@ test("each service's handlers refuse the scopes that may not call them", async (
         sessionsObserveAnotherMachine: yield* outcome(observe, scoped.worker),
         liveSnapshot: yield* outcome(snapshot, scoped.worker),
         liveSnapshotAsPlugin: yield* outcome(snapshot, scoped.plugin),
+        inboxDoors: yield* outcome(
+          Effect.flatMap(InboxService, (inbox) => inbox.doors()),
+          scoped.worker,
+        ),
+        inboxThreads: yield* outcome(
+          Effect.flatMap(InboxService, (inbox) => inbox.threads({})),
+          scoped.plugin,
+        ),
+        inboxSetPrimary: yield* outcome(
+          Effect.flatMap(InboxService, (inbox) =>
+            inbox.setPrimary({ machine: MachineId.make("box") }),
+          ),
+          scoped.plugin,
+        ),
+        inboxSend: yield* outcome(
+          Effect.flatMap(InboxService, (inbox) =>
+            inbox.send({ subject: "From a worker", body: "Hello" }),
+          ),
+          scoped.worker,
+        ),
+        inboxIngestAsDashboard: yield* outcome(ingest("box"), scoped.dashboard),
+        inboxIngestAnotherDoor: yield* outcome(ingest("other"), scoped.worker),
+        // Routed for real: an unknown thread with no session or work wakes
+        // General through Sessions, which has no session for it
+        inboxIngest: yield* outcome(ingest("box"), scoped.worker),
       };
     }),
   );
@@ -822,5 +922,13 @@ test("each service's handlers refuse the scopes that may not call them", async (
       "Unauthorized: This token is for another machine than other",
     liveSnapshot: "ok",
     liveSnapshotAsPlugin: "ok",
+    inboxDoors: "ok",
+    inboxThreads: "ok",
+    inboxSetPrimary: "Unauthorized: A plugin token can't do this",
+    inboxSend: "Unauthorized: A worker token can't do this",
+    inboxIngestAsDashboard: "Unauthorized: A dashboard token can't do this",
+    inboxIngestAnotherDoor:
+      "Unauthorized: This token is for another machine than other",
+    inboxIngest: "ok",
   });
 });

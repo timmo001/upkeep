@@ -1,10 +1,12 @@
 /**
  * What the Inbox tests and Tear model share: its real `layerSql` over S1's
  * `:memory:` store with the real Log, Work, Held, Coordinators, Machines
- * and Channel beside it, a stand-in for Sessions (S9 is a later part) that
- * records the wakes it's asked for and can fail them, and a door: the real
- * mux and a worker end that answers `worker.inboxSend` and
- * `worker.inboxWithdraw` in process (W2 builds the real one).
+ * and Channel beside it, a stand-in for Sessions that records the wakes it's
+ * asked for and can fail them, and a door: the real mux and a worker end
+ * that answers `worker.inboxSend` and `worker.inboxWithdraw` in process (W2
+ * builds the real one). Sessions stays a stand-in so a wake can die, which
+ * the real one never does, to show a reply whose delivery dies is delivered
+ * on its retry; the host's tests route a reply through the real Sessions.
  */
 import { Described, InboxSent, WorkerRpcs } from "@upkeep/api/channel";
 import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
