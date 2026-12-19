@@ -347,11 +347,17 @@ export class Sessions extends LitElement {
 
   /** Applies a live change; the id of a session the tree didn't know, which the server's own record completes. */
   private readonly onLive = (change: LiveChange): SessionId | undefined => {
+    const row =
+      Predicate.isTagged(change, "Upsert") &&
+      Predicate.isTagged(change.item, "Session")
+        ? this.tree.rows.get(change.item.session)
+        : undefined;
+
     const unknown =
       Predicate.isTagged(change, "Upsert") &&
       Predicate.isTagged(change.item, "Session") &&
       change.item.state !== "ended" &&
-      !this.tree.rows.has(change.item.session)
+      (row === undefined || row.unowned)
         ? change.item.session
         : undefined;
 
@@ -464,7 +470,7 @@ export class Sessions extends LitElement {
             .changes()
             .pipe(Stream.runForEach((item) => deliver({ kind: "work", item }))),
         ],
-        (stream) => Effect.forkChild(stream, { startImmediately: true }),
+        (stream) => Effect.forkScoped(stream, { startImmediately: true }),
       );
 
       const [list, open, running] = yield* Effect.all(
@@ -503,7 +509,7 @@ export class Sessions extends LitElement {
       });
 
       yield* Effect.raceAllFirst(following.map((fiber) => Fiber.join(fiber)));
-    });
+    }).pipe(Effect.scoped);
 
     this.watching = remote.runFork(reconnecting(follow, failed));
   }

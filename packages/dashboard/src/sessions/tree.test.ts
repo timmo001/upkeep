@@ -166,7 +166,7 @@ const apply = (sessions: ReadonlyMap<string, Session>, op: Op): Applied => {
   const session = sessionOf(
     op.id,
     index,
-    known?.owner.flagged === "unowned",
+    known?.owner.flagged === "unowned" && op.value.coordinator === "general",
     op.value,
   );
 
@@ -307,4 +307,45 @@ propTest(
     for (const row of tree.rows.values())
       if (row.unowned) expect(shown.has(row.id)).toBe(true);
   }),
+);
+
+propTest(
+  "a session reassigned from General by a live change is no longer marked unowned",
+  property(
+    gen.tuple(
+      fields,
+      gen.constantFrom("ha", "upkeep", "old"),
+      gen.constantFrom("running", "waiting", "idle"),
+    ),
+    ([value, owner, state]) => {
+      const base = {
+        ...value,
+        coordinator: "general",
+        work: null,
+        parent: null,
+        state,
+      };
+
+      const sessions: ReadonlyMap<string, Session> = new Map([
+        ["s0", sessionOf("s0", 0, true, base)],
+      ]);
+
+      const tree = buildTree(coordinators, works, [...sessions.values()]);
+
+      expect([...tree.rows.values()].map((row) => row.unowned)).toEqual([true]);
+
+      const moved = applyLive(
+        tree,
+        apply(sessions, {
+          kind: "upsert",
+          id: "s0",
+          value: { ...base, coordinator: owner },
+        }).change,
+      );
+
+      expect([...moved.rows.values()].map((row) => row.unowned)).toEqual([
+        false,
+      ]);
+    },
+  ),
 );

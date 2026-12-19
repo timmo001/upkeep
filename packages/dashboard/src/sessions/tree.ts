@@ -284,7 +284,7 @@ export const applyLive = (tree: Tree, change: LiveChange): Tree => {
     coordinator: item.coordinator,
     work: item.work,
     parent: item.parent,
-    unowned: known?.unowned ?? false,
+    unowned: item.coordinator === general ? (known?.unowned ?? false) : false,
     since: known?.since ?? DateTime.toEpochMillis(item.since),
   };
 
