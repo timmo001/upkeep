@@ -61,32 +61,49 @@ export const tailnetLinks = (
   );
 };
 
-/** This machine's tailnet host name: the one `tailscale` reports, else the host the options give its machine name. */
-export const tailnetHost = (settings: ReviewLinks, machine: string) =>
-  Effect.promise(async () => {
-    const child = Bun.spawn(["tailscale", "status", "--self", "--json"], {
-      stdout: "pipe",
-      stderr: "ignore",
-      stdin: "ignore",
-    });
-
-    const asked = await new Response(child.stdout)
-      .text()
-      .then((out: string) => Option.getOrUndefined(decodeStatus(out)))
-      .catch(() => undefined);
-
-    const name = asked?.Self.DNSName.replace(/\.$/, "");
-
-    return name === undefined || name === ""
-      ? Object.entries(settings.hosts).find(([, mine]) => mine === machine)?.[0]
-      : name;
-  });
-
 const decodeStatus = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({ Self: Schema.Struct({ DNSName: Schema.String }) }),
   ),
 );
+
+/** The host name `tailscale` reports for this machine: nothing when it isn't installed, fails, doesn't answer within a few seconds or has no name. */
+export const tailscaleHost = Effect.promise(async () => {
+  try {
+    const child = Bun.spawn(["tailscale", "status", "--self", "--json"], {
+      stdout: "pipe",
+      stderr: "ignore",
+      stdin: "ignore",
+      timeout: 5000,
+    });
+
+    const name = Option.getOrUndefined(
+      decodeStatus(await new Response(child.stdout).text()),
+    )?.Self.DNSName.replace(/\.$/, "");
+
+    return name === undefined || name === "" ? undefined : name;
+  } catch {
+    return undefined;
+  }
+});
+
+/**
+ * This machine's tailnet host from the plugin's options when `tailscale` can't
+ * say: the one whose public name is one of this machine's names (its short
+ * name, such as `station`), or whose own name is that host name or starts with
+ * it (`arch-station` for `arch-station.<tailnet>.ts.net`).
+ */
+export const optionsHost = (
+  settings: ReviewLinks,
+  names: ReadonlyArray<string>,
+) =>
+  Object.entries(settings.hosts).find(([host, mine]) =>
+    names.some(
+      (name) =>
+        name !== "" &&
+        (mine === name || host === name || host.startsWith(`${name}.`)),
+    ),
+  )?.[0];
 
 /** A review link's public twin, or nothing when it isn't a known review. */
 export const publicTwin = (link: string, settings: ReviewLinks) => {

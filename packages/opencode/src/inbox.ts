@@ -43,29 +43,30 @@ export const projectFolder = (
     ? sessionFolder
     : resolve(sessionFolder, input.project_path);
 
-const Project = Schema.fromJsonString(
-  Schema.Struct({ project: Schema.Struct({ id: Schema.String }) }),
-);
-
 const Threads = Schema.fromJsonString(
   Schema.Struct({
     threads: Schema.Array(
-      Schema.Struct({ name: Schema.NullOr(Schema.String) }),
+      Schema.Struct({
+        /** Only the name the thread was given, never its subject. */
+        thread_name: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        /** Set on a thread that was archived. */
+        resolved_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
     ),
   }),
 );
 
-/** The id of the Inbox project that `folder` is filed under, from what `read_thread` prints for it. */
-export const projectId = (listing: string) =>
-  Option.map(
-    Schema.decodeUnknownOption(Project)(listing),
-    ({ project }) => project.id,
-  );
+/** How many of a project's threads, newest activity first, the lookup reads. */
+const listed = 100;
 
-/** Whether a listing of a project's open threads has one called `name`. */
+/** Whether `read_thread`'s listing of a project's threads has an open one whose `thread_name` is `name`. A thread with only a subject has no name. */
 export const hasThreadNamed = (listing: string, name: string) =>
   Option.exists(Schema.decodeUnknownOption(Threads)(listing), ({ threads }) =>
-    threads.some((thread) => thread.name?.trim() === name.trim()),
+    threads.some(
+      (thread) =>
+        thread.resolved_at == null &&
+        thread.thread_name?.trim() === name.trim(),
+    ),
   );
 
 /** Runs `plannotator inbox` with these arguments and gives what it printed. */
@@ -73,35 +74,22 @@ export type Run = (args: ReadonlyArray<string>) => Promise<string>;
 
 /**
  * Whether an open thread called `name` is already in the project of `folder`,
- * as the Inbox's own `read_thread` (which names the project of a folder) and
- * `threads list` say. A lookup that fails says no, so the thread gets its
- * footer.
+ * as the Inbox's own `read_thread` listing of that project (the threads of
+ * anyone, with their `thread_name`) says. A lookup that fails says no, so the
+ * thread gets its footer.
  */
 export const namedThreadExists = (run: Run, folder: string, name: string) =>
-  (async () => {
-    const id = projectId(
-      await run([
-        "call",
-        "read_thread",
-        JSON.stringify({ project_path: folder }),
-      ]),
-    );
-
-    return (
-      Option.isSome(id) &&
-      hasThreadNamed(
-        await run([
-          "threads",
-          "list",
-          "--project",
-          id.value,
-          "--all",
-          "--json",
-        ]),
-        name,
-      )
-    );
-  })().catch(() => false);
+  run([
+    "call",
+    "read_thread",
+    JSON.stringify({
+      project_path: folder,
+      asked_by: "anyone",
+      limit: listed,
+    }),
+  ])
+    .then((listing) => hasThreadNamed(listing, name))
+    .catch(() => false);
 
 /* oxlint-disable timmo-effect/prefer-platform-services -- the plugin imports nothing from Upkeep, so it asks `plannotator` with plain Bun */
 /** `plannotator inbox <args>` on this machine, giving up after a few seconds. */

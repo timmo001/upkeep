@@ -121,20 +121,23 @@ export default Plugin.define({
 
       const machine = process.env.UPKEEP_MACHINE ?? hostname();
 
-      // This machine's tailnet host, asked once and only when a loopback
-      // review link needs it
-      let host: Promise<string | undefined> | undefined;
+      // This machine's tailnet host, asked when a loopback review link needs
+      // it, and kept once `tailscale` has given it: a lookup that failed is
+      // not kept, and the options' hosts stand in for that one link
+      let host: string | undefined;
 
       const localised = (text: string) =>
         Effect.gen(function* () {
           if (Option.isNone(reviewLinks) || !Reviews.mentionsLoopback(text))
             return text;
 
-          const asking = (host ??= Effect.runPromise(
-            Reviews.tailnetHost(reviewLinks.value, machine),
-          ));
+          const reported = host ?? (yield* Reviews.tailscaleHost);
 
-          const name = yield* Effect.promise(() => asking);
+          if (reported !== undefined) host = reported;
+
+          const name =
+            reported ??
+            Reviews.optionsHost(reviewLinks.value, [machine, hostname()]);
 
           return name === undefined
             ? text

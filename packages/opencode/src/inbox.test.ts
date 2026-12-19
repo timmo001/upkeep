@@ -35,14 +35,25 @@ test("only a send or a guide with a body and no reply_to starts a thread", () =>
   ).toBe(true);
 });
 
-const readThread = (folder: string) =>
-  `call read_thread ${JSON.stringify({ project_path: folder })}`;
+const listing = (folder: string) =>
+  `call read_thread ${JSON.stringify({ project_path: folder, asked_by: "anyone", limit: 100 })}`;
 
-const projectOf = (id: string) =>
-  JSON.stringify({ project: { id, name: id, root: "/x" }, threads: [] });
-
-const threadsOf = (...names: Array<string | null>) =>
-  JSON.stringify({ threads: names.map((name) => ({ name })) });
+const threadsOf = (
+  ...threads: Array<{
+    name?: string | null;
+    subject?: string;
+    resolved?: boolean;
+  }>
+) =>
+  JSON.stringify({
+    project: { id: "prj_a", name: "a", root: "/x" },
+    threads: threads.map((thread, at) => ({
+      thread_id: `msg_${at}`,
+      subject: thread.subject ?? "A subject",
+      thread_name: thread.name ?? null,
+      ...(thread.resolved === true && { resolved_at: "2026-12-01T00:00:00Z" }),
+    })),
+  });
 
 /** A `plannotator inbox` that answers from these listings, recording what it was asked. */
 const inboxWith = (listings: Record<string, string>) => {
@@ -61,13 +72,13 @@ const inboxWith = (listings: Record<string, string>) => {
   return { run, asked };
 };
 
-test("a named thread that is already in the project skips the footer, and a new name or a failed lookup keeps it", async () => {
-  const { run, asked } = inboxWith({
-    [readThread("/repo/a")]: projectOf("prj_a"),
-    "threads list --project prj_a --all --json": threadsOf(
-      "Upkeep work",
-      null,
-      "Other",
+test("a named thread that is already in the project skips the footer, and a new name, a subject, an archived thread or a failed lookup keeps it", async () => {
+  const { run } = inboxWith({
+    [listing("/repo/a")]: threadsOf(
+      { name: "Upkeep work" },
+      { subject: "Only a subject" },
+      { name: "Archived", resolved: true },
+      { name: "Other" },
     ),
   });
 
@@ -76,15 +87,18 @@ test("a named thread that is already in the project skips the footer, and a new 
     true,
   );
 
-  // A new name in that project, and a folder the Inbox can't place
+  // A new name, a thread that has only that as its subject, an archived one,
+  // and a folder the Inbox can't place
   expect(await Inbox.namedThreadExists(run, "/repo/a", "Brand new")).toBe(
     false,
   );
+  expect(await Inbox.namedThreadExists(run, "/repo/a", "Only a subject")).toBe(
+    false,
+  );
+  expect(await Inbox.namedThreadExists(run, "/repo/a", "Archived")).toBe(false);
   expect(await Inbox.namedThreadExists(run, "/repo/z", "Upkeep work")).toBe(
     false,
   );
-
-  expect(asked).toContain("threads list --project prj_a --all --json");
 
   // The Inbox not answering: no thread is known, so the footer is added
   expect(
@@ -161,6 +175,28 @@ test("a tailnet review link gets its public twin, once, and other links none", (
   expect(Reviews.publicLine(["https://a/", "https://b/"])).toBe(
     "Public: https://a/ · https://b/",
   );
+});
+
+test("without tailscale's answer, this machine's tailnet host comes from the options by its short name or its host name", () => {
+  const station: Reviews.ReviewLinks = {
+    domain: settings.domain,
+    ports: settings.ports,
+    hosts: {
+      "desktop.tailnet.ts.net": "desktop",
+      "arch-station.tailnet.ts.net": "station",
+    },
+  };
+
+  expect(Reviews.optionsHost(station, ["station"])).toBe(
+    "arch-station.tailnet.ts.net",
+  );
+  expect(Reviews.optionsHost(station, ["laptop", "arch-station"])).toBe(
+    "arch-station.tailnet.ts.net",
+  );
+  expect(Reviews.optionsHost(station, ["desktop"])).toBe(
+    "desktop.tailnet.ts.net",
+  );
+  expect(Reviews.optionsHost(station, ["laptop", ""])).toBeUndefined();
 });
 
 test("review link options that don't decode leave links alone", () => {
