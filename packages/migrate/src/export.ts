@@ -136,10 +136,14 @@ export const openSink = Effect.fn("Export.openSink")(function* (
       lines.length = 0;
     }).pipe(Effect.orDie);
 
-  const flush = Effect.forEach(
-    [...buffers.entries()],
-    ([name, lines]) => flushOne(name, lines),
-    { discard: true },
+  // Suspended, so each flush reads the buffers as they are then: built
+  // eagerly, it would see the empty map the sink opened with and write nothing
+  const flush = Effect.suspend(() =>
+    Effect.forEach(
+      [...buffers.entries()],
+      ([name, lines]) => flushOne(name, lines),
+      { discard: true },
+    ),
   );
 
   const write = Effect.fn("Export.write")(function* (

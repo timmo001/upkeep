@@ -1,13 +1,14 @@
 /**
- * The export's leak check over real files: it streams each file, so a
- * secret that straddles two of the stream's 64 KiB chunks is still found; a
- * file without one isn't named; and a folder inside the export is skipped
- * rather than read.
+ * The export over real files. Its leak check streams each file, so a secret
+ * that straddles two of the stream's 64 KiB chunks is still found; a file
+ * without one isn't named; and a folder inside the export is skipped rather
+ * than read. Its sink's flush writes what's left of every buffer, so a
+ * table smaller than a batch, or the tail of a larger one, isn't lost.
  */
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
-import { grepExport } from "./export.ts";
+import { grepExport, openSink } from "./export.ts";
 
 const chunk = 64 * 1024;
 const secret = "upk_0123456789abcdef";
@@ -36,4 +37,39 @@ test("a secret split across two chunks is found, a clean file isn't, and a folde
   );
 
   expect(found).toEqual(["split.jsonl"]);
+});
+
+test("a flush writes every buffered line: a table smaller than a batch, and a batch and a half", async () => {
+  const counts = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const sink = yield* openSink(dir, ["small", "big"], []);
+
+        for (let index = 0; index < 3; index += 1)
+          yield* sink.write("small", { index });
+
+        for (let index = 0; index < 1500; index += 1)
+          yield* sink.write("big", { index });
+
+        yield* sink.flush;
+
+        const lines = (name: string) =>
+          fs
+            .readFileString(`${dir}/${name}.jsonl`)
+            .pipe(Effect.map((text) => text.trimEnd().split("\n")));
+
+        const big = yield* lines("big");
+
+        return {
+          small: (yield* lines("small")).length,
+          big: big.length,
+          last: big.at(-1),
+        };
+      }),
+    ).pipe(Effect.provide(BunServices.layer)),
+  );
+
+  expect(counts).toEqual({ small: 3, big: 1500, last: '{"index":1499}' });
 });
