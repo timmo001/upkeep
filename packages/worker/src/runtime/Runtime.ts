@@ -1,13 +1,46 @@
 /**
  * The worker's runtime: the one WebSocket it dials out to the server at
  * `channelPath`, sending its token in `authHeader` on the upgrade, then the
- * hello with its machine and protocol, assignments onto its lanes, retry and
- * log streaming, over the multiplexer in `@upkeep/api/mux`. W1 builds it in
- * wave 2. Until then this is the entry the CLI's `upkeep worker` and the
- * system harness start, and it does nothing.
+ * hello with its machine and protocol, claims onto its lanes, leases, retry,
+ * and the log of each run, with Effect RPC both ways over the multiplexer in
+ * `@upkeep/api/mux`. The CLI's `upkeep worker` and the system harness start
+ * it. It's built from the files beside it:
+ *
+ * - `Link`, `Server`: the socket, and `ServerRpcs` called over it.
+ * - `Hello`, `Lanes`, `Executor`: the hello, the claim loop, one run's steps.
+ * - `Handlers`: what the server asks of this machine (`WorkerRpcs`).
+ * - `Ports`: the session runner and Inbox door, W2's, absent until it merges.
+ * - `layerWith` takes the step registry, which the integrator's
+ *   `steps/registry.ts` builds with `registerSteps`; `layer` uses none.
+ *
+ * It needs only an `HttpClient` (for GitHub); the platform's files, processes
+ * and WebSocket are provided here.
  */
 import type { MachineId } from "@upkeep/api/ids";
-import { Layer, type Redacted } from "effect";
+import { WorkerRpcs } from "@upkeep/api/channel";
+import { BunServices } from "@effect/platform-bun";
+import { Effect, Layer, type Redacted } from "effect";
+import { RpcServer } from "effect/rpc";
+import { Socket } from "effect/socket";
+import { WorkerConfig, layer as configLayer } from "./Config.ts";
+import { layer as executorLayer } from "./Executor.ts";
+import * as GitHub from "./GitHub.ts";
+import { layer as handlersLayer } from "./Handlers.ts";
+import { Identity, layer as helloLayer } from "./Hello.ts";
+import { layer as lanesLayer } from "./Lanes.ts";
+import * as Link from "./Link.ts";
+import { Door, SessionRunner } from "./Ports.ts";
+import { layer as runLogLayer, RunLog } from "./RunLog.ts";
+import {
+  layerClient,
+  layerServerServices,
+  type ServerServices,
+} from "./Server.ts";
+import { layer as stepStateLayer, StepState } from "./StepState.ts";
+import { StepRegistry } from "./Steps.ts";
+import { layer as trackedLayer, Tracked } from "./Tracked.ts";
+import { version } from "./version.ts";
+import { Worker, layer as workerLayer } from "./Worker.ts";
 
 export interface Options {
   /** The server's base URL, such as `https://upkeep.example`. */
@@ -16,6 +49,92 @@ export interface Options {
   readonly machine: MachineId;
   /** The worker token this machine was paired with. */
   readonly token: Redacted.Redacted;
+  /** A config file path, instead of `upkeep/worker.json` under the XDG config directory. */
+  readonly config?: string;
+  /** What the hello says this worker runs, instead of the build's version. */
+  readonly version?: string;
 }
 
-export const layer = (_options: Options): Layer.Layer<never> => Layer.empty;
+/** What a registered step can use beyond its own run: the server, GitHub, its cursors and the repositories. */
+export type StepServices =
+  | ServerServices
+  | RunLog
+  | WorkerConfig
+  | StepState
+  | Tracked
+  | GitHub.GitHubAccess
+  | SessionRunner
+  | Door;
+
+/** The runtime over any link: the real WebSocket's, or a test's in-memory one. */
+export const layerOn = <E, EL>(
+  options: Omit<Options, "server">,
+  link: Layer.Layer<Link.Link, EL>,
+  steps: Layer.Layer<StepRegistry, E, StepServices>,
+) => {
+  const identity = Layer.succeed(
+    Identity,
+    Identity.of({
+      machine: options.machine,
+      version: options.version ?? version,
+    }),
+  );
+
+  const config = configLayer({
+    token: options.token,
+    config: options.config,
+  });
+
+  const wire = Link.layerProtocol.pipe(Layer.provideMerge(link));
+
+  const server = Layer.mergeAll(layerClient, layerServerServices).pipe(
+    Layer.provideMerge(wire),
+  );
+
+  const parts = Layer.mergeAll(
+    identity,
+    config,
+    runLogLayer,
+    SessionRunner.layerNone,
+    Door.layerNone,
+    workerLayer,
+  );
+
+  const services = Layer.mergeAll(
+    stepStateLayer,
+    trackedLayer,
+    GitHub.layer.pipe(Layer.provide(GitHub.layerGh)),
+  ).pipe(Layer.provideMerge(Layer.merge(server, parts)));
+
+  const everything = RpcServer.layer(WorkerRpcs).pipe(
+    Layer.provide(Link.layerServe),
+    Layer.provideMerge(handlersLayer),
+    Layer.provideMerge(lanesLayer),
+    Layer.provideMerge(executorLayer),
+    Layer.provideMerge(helloLayer),
+    Layer.provideMerge(steps),
+    Layer.provideMerge(services),
+  );
+
+  return Layer.effect(
+    Worker,
+    Effect.gen(function* () {
+      return yield* Worker;
+    }),
+  ).pipe(Layer.provide(everything), Layer.provide(BunServices.layer));
+};
+
+export const layerWith = <E>(
+  options: Options,
+  steps: Layer.Layer<StepRegistry, E, StepServices>,
+) =>
+  layerOn(
+    options,
+    Link.layer({ server: options.server, token: options.token }).pipe(
+      Layer.provide(Socket.layerWebSocketConstructorGlobal),
+    ),
+    steps,
+  );
+
+export const layer = (options: Options) =>
+  layerWith(options, StepRegistry.layerEmpty);
