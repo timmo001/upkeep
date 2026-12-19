@@ -145,6 +145,12 @@ export class FakeOpenCode {
   promptGate: Promise<void> | undefined;
   private readonly faults = new Map<string, number>();
 
+  /**
+   * `name`, when given, goes into every session id this service makes, so
+   * two services never hand out the same id, as two real ones don't.
+   */
+  constructor(private readonly name = "") {}
+
   readonly client: HttpClient.HttpClient = HttpClient.make((request, url) =>
     this.handle(request, url),
   );
@@ -227,7 +233,7 @@ export class FakeOpenCode {
     readonly directory: string;
     readonly metadata: Schema.Json;
   }): FakeSession {
-    const id = `ses_${this.next()}`;
+    const id = `ses_${this.name}${this.next()}`;
 
     const session: FakeSession = {
       id,
