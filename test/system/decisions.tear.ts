@@ -22,7 +22,8 @@
  *   session was woken once.
  * - `reach`: a decision, a permission, a review, a failure, a landing report
  *   and an output held without urgency stay out of the Inbox until Send to
- *   Inbox, which sends each once; an urgent one goes by itself.
+ *   Inbox, which sends each once, except the permission, which blocks a
+ *   session and goes by itself; an urgent one goes by itself.
  * - `busyDay`: after he answered a decision, the same run finds something,
  *   so the quiet day wasn't quiet by accident. The server's clock starts a
  *   day behind the workers' so that the rows the workers make connecting
@@ -446,7 +447,7 @@ const reach = async (app: Decisions): Promise<Reply> => {
     ),
   );
 
-  // Nothing here is urgent, so nothing should go on its own
+  // Only the permission blocks a session, so only it goes on its own
   await Bun.sleep(1500);
 
   const early = sentToInbox(app).length - before;
@@ -640,8 +641,8 @@ const judge = (reply: Reply) => {
       return;
     case "reach":
       expect(reply.kinds, "every-kind-held").toEqual(heldKinds);
-      expect(reply.early, "nothing-goes-unasked").toEqual(0);
-      expect(reply.sentEarly, "nothing-marked-sent").toEqual(0);
+      expect(reply.early, "only-the-permission-goes-unasked").toEqual(1);
+      expect(reply.sentEarly, "only-the-permission-marked-sent").toEqual(1);
       expect(reply.pressed, "send-to-inbox-sends-each-once").toEqual(
         heldKinds.length,
       );
