@@ -14,10 +14,15 @@
  *   owner chain when it has ended.
  * - `markHandled` claims the replies the replaced Upkeep had handled, at the
  *   switch, with `imported` as where they went, so each is a `Duplicate` too.
- * - Held's changes are reacted to: an urgent item is sent by itself, and a
- *   sent item that was answered elsewhere, superseded or withdrawn has its
- *   Inbox question withdrawn once. Both are caught up on start, and a send or
- *   withdraw that found the door away is tried once more when it's back.
+ * - Held's changes are reacted to: an urgent item, and any permission that
+ *   blocks a session, is sent by itself (a permission into its coordinator's
+ *   one thread of permissions), and a sent item that was answered elsewhere,
+ *   superseded or withdrawn has its Inbox question withdrawn once. Both are
+ *   caught up on start, and a send or withdraw that found the door away is
+ *   tried once more when it's back.
+ * - A reply can answer several held questions at once: its answers are keyed
+ *   `<asking message>/<question key>`, and each goes to the item that message
+ *   asked. A permission's "Allow for" is one Inbox choice per scope.
  *
  * Log rows (`talk`, none of them notable but `He replied`): sends, replies,
  * and the door change. Rows are written after the write they describe.
@@ -70,6 +75,7 @@ import {
 import type { RpcClientError } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
+import { scopeOfLabel } from "../held/permission.ts";
 import { newId } from "../store/ids.ts";
 import { plan, type RouteState, type SentRef, Target } from "./route.ts";
 
@@ -374,6 +380,8 @@ export const layerSql = Layer.effect(
 
           const payload = yield* held.inboxPayload({ held: input.held });
 
+          const permission = item.kind === "permission";
+
           const links: Mutable<
             Pick<Send, "body" | "held" | "coordinator" | "work" | "session">
           > = {
@@ -382,17 +390,35 @@ export const layerSql = Layer.effect(
             coordinator: item.coordinator,
           };
 
-          if (item.about.work !== undefined) links.work = item.about.work;
+          // A permission goes in its coordinator's one thread of permissions,
+          // linked to the coordinator alone: a reply there that answers none
+          // of them is the coordinator's, not the first session's that asked
+          if (!permission) {
+            if (item.about.work !== undefined) links.work = item.about.work;
 
-          if (item.about.session !== undefined)
-            links.session = item.about.session;
+            if (item.about.session !== undefined)
+              links.session = item.about.session;
+          }
+
+          const subject = permission
+            ? `Permissions: ${item.coordinator}`
+            : payload.subject;
+
+          const existing = permission
+            ? (yield* sql<{
+                readonly id: string;
+              }>`SELECT id FROM inbox_threads WHERE subject = ${subject}
+                AND coordinator = ${item.coordinator} ORDER BY id DESC LIMIT 1`.pipe(
+                Effect.orDie,
+              ))[0]?.id
+            : payload.thread;
 
           const sent = yield* (
-            payload.thread === undefined
-              ? send({ subject: payload.subject, ...links })
-              : send({ thread: payload.thread, ...links }).pipe(
+            existing === undefined
+              ? send({ subject, ...links })
+              : send({ thread: InboxThreadId.make(existing), ...links }).pipe(
                   Effect.catchTag("ThreadNotFound", () =>
-                    send({ subject: payload.subject, ...links }),
+                    send({ subject, ...links }),
                   ),
                 )
           ).pipe(
@@ -472,26 +498,44 @@ export const layerSql = Layer.effect(
           );
       });
 
-    /** Hands an answer from the Inbox to Decisions, or says why it wasn't taken. */
+    /** Hands an answer from the Inbox to Decisions, or says why it wasn't taken. `asked` is the message that asked it: its own entry of a reply that answers several. */
     const answerHeld = (
       id: HeldId,
       reply: IncomingReply,
+      asked?: InboxMessageId,
     ): Effect.Effect<Taken> =>
       Effect.gen(function* () {
         const item = yield* held.get({ held: id });
 
-        const answers = Object.values(reply.answers);
-        const value = answers.length === 1 ? (answers[0] ?? "") : reply.text;
+        const entries = Object.entries(reply.answers);
+
+        const own =
+          asked === undefined
+            ? undefined
+            : entries.find(([key]) => key.startsWith(`${asked}/`));
+
+        const value =
+          own !== undefined
+            ? own[1]
+            : entries.length === 1
+              ? (entries[0]?.[1] ?? "")
+              : reply.text;
+
         const trimmed = value.trim();
 
         const picked = item.choices.find(
           (choice) => choice.id === trimmed || choice.label === trimmed,
         );
 
+        const scope =
+          item.kind === "permission" ? scopeOfLabel(trimmed) : undefined;
+
         yield* held.answer(
-          picked === undefined
-            ? { held: id, from: "inbox", text: value }
-            : { held: id, from: "inbox", choice: picked.id },
+          scope !== undefined
+            ? { held: id, from: "inbox", choice: "allow-for", scope }
+            : picked === undefined
+              ? { held: id, from: "inbox", text: value }
+              : { held: id, from: "inbox", choice: picked.id },
         );
 
         return { taken: true } as const;
@@ -519,6 +563,38 @@ export const layerSql = Layer.effect(
       Effect.gen(function* () {
         const notes: Array<string> = [];
 
+        const messageOf = (id: HeldId) =>
+          [state.answered, ...state.open].find((sent) => sent?.held === id)
+            ?.message;
+
+        // A reply can answer several held questions of the thread at once,
+        // each entry keyed by the message that asked it
+        const keyed = new Map<string, SentRef>();
+
+        for (const sent of [state.answered, ...state.open])
+          if (sent?.held !== undefined) keyed.set(sent.message, sent);
+
+        const taken: Array<HeldId> = [];
+
+        for (const sent of keyed.values()) {
+          if (
+            sent.held === undefined ||
+            !Object.keys(reply.answers).some((key) =>
+              key.startsWith(`${sent.message}/`),
+            )
+          )
+            continue;
+
+          const result = yield* answerHeld(sent.held, reply, sent.message);
+
+          if ("taken" in result) taken.push(sent.held);
+          else if (!notes.includes(result.note)) notes.push(result.note);
+        }
+
+        const first = taken[0];
+
+        if (first !== undefined) return Routed.cases.Held.make({ held: first });
+
         const toRouted = (coordinator: CoordinatorId | undefined) =>
           coordinator === undefined
             ? undefined
@@ -527,12 +603,12 @@ export const layerSql = Layer.effect(
         const attempt = (target: Target): Effect.Effect<Routed | undefined> =>
           Target.match(target, {
             Held: ({ held: id }) =>
-              answerHeld(id, reply).pipe(
+              answerHeld(id, reply, messageOf(id)).pipe(
                 Effect.map((taken) => {
                   if ("taken" in taken)
                     return Routed.cases.Held.make({ held: id });
 
-                  notes.push(taken.note);
+                  if (!notes.includes(taken.note)) notes.push(taken.note);
 
                   return undefined;
                 }),
@@ -626,6 +702,15 @@ export const layerSql = Layer.effect(
                 .ownerOf({ session: SessionId.make(thread.session) })
                 .pipe(Effect.option)
             : Option.none();
+
+        // ...and is kept on the thread, so it's listed under that work and
+        // coordinator like a thread Upkeep sent
+        if (Option.isSome(owner))
+          yield* sql`UPDATE inbox_threads SET coordinator = ${owner.value.coordinator},
+            work = ${owner.value.work ?? null}
+            WHERE id = ${reply.thread} AND coordinator IS NULL AND work IS NULL`.pipe(
+            Effect.orDie,
+          );
 
         const sent = yield* sql<SentRow>`SELECT * FROM inbox_sent
           WHERE thread = ${reply.thread} AND withdrawn = 0 ORDER BY at, key`.pipe(
@@ -827,7 +912,8 @@ export const layerSql = Layer.effect(
 
     const react = (item: Held): Effect.Effect<void> => {
       if (item.state === "open")
-        return item.urgent && item.sent === undefined
+        return (item.urgent || item.kind === "permission") &&
+          item.sent === undefined
           ? sendHeld({ held: item.id }).pipe(
               Effect.asVoid,
               Effect.catchTags({

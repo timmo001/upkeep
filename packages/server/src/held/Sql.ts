@@ -34,6 +34,7 @@ import { Service } from "@upkeep/api/held/Service";
 import { HeldId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import * as Work from "@upkeep/api/work/Service";
+import { inboxChoices } from "./permission.ts";
 import {
   DateTime,
   Effect,
@@ -159,13 +160,16 @@ const inboxBody = (held: Held) => {
   const labelOf = (id: string) =>
     held.choices.find((choice) => choice.id === id)?.label ?? id;
 
+  const choices =
+    held.kind === "permission" ? inboxChoices(held.choices) : held.choices;
+
   const lines = [
     held.summary,
     "",
     held.choices.length === 0 ? ":::question-text" : ":::question",
     held.title,
     "",
-    ...held.choices.map(
+    ...choices.map(
       (choice) =>
         `- [ ] ${choice.label}${choice.detail === undefined || choice.detail === "" ? "" : separator + choice.detail}`,
     ),

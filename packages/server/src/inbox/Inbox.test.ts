@@ -714,10 +714,14 @@ test("a reply in a thread posted outside Upkeep goes to the session that posted,
     ["ses_live", "r3"],
   ]);
   expect(
-    result.threads.map(({ id, session }) => [String(id), session]),
+    result.threads.map(({ id, session, coordinator }) => [
+      String(id),
+      session,
+      coordinator,
+    ]),
   ).toEqual([
-    ["thr_live", "ses_live"],
-    ["thr_old", "ses_old"],
+    ["thr_live", "ses_live", undefined],
+    ["thr_old", "ses_old", homeAssistant],
   ]);
 });
 
@@ -1261,4 +1265,143 @@ test("a reply to a retired coordinator's thread goes to its successor, and to Ge
   );
   expect(result.wakes).toEqual([["ses_ha", "to the successor"]]);
   expect(result.general).toEqual(["to General"]);
+});
+
+const permission = (
+  title: string,
+  coordinator: CoordinatorId,
+  session: string,
+) =>
+  decision(title, {
+    kind: "permission",
+    coordinator,
+    choices: [
+      { id: "allow-once", label: "Allow once" },
+      { id: "allow-always", label: "Allow always" },
+      { id: "allow-for", label: "Allow for\u2026" },
+      { id: "deny", label: "Deny" },
+    ],
+    recommendation: "allow-once",
+    about: { session: SessionId.make(session) },
+  });
+
+test("permissions that block sessions are sent by themselves, one thread for each coordinator, and withdrawn when answered elsewhere", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Held.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      const one = yield* held.hold(
+        permission("Build asks: rm -rf dist", homeAssistant, "ses_one"),
+      );
+
+      const two = yield* held.hold(
+        permission("Build asks: git push", homeAssistant, "ses_two"),
+      );
+
+      const other = yield* held.hold(
+        permission("Review asks: gh pr merge", general, "ses_three"),
+      );
+
+      yield* until(
+        Effect.sync(() => door.state.sends.length),
+        (count) => count >= 3,
+      );
+      yield* settle;
+
+      const sentOne = (yield* held.get({ held: one.id })).sent;
+      const sentTwo = (yield* held.get({ held: two.id })).sent;
+      const sentOther = (yield* held.get({ held: other.id })).sent;
+
+      yield* held.answer({ held: one.id, from: "dashboard", choice: "deny" });
+      yield* settle;
+
+      return {
+        sends: door.state.sends.map((sent) => sent.send),
+        sentOne,
+        sentTwo,
+        sentOther,
+        withdrawals: door.state.withdrawals.map((each) => each.message),
+      };
+    }),
+  );
+
+  expect(result.sends).toHaveLength(3);
+  expect(result.sends[0]).toMatchObject({
+    subject: "Permissions: home-assistant",
+  });
+  expect(result.sends[0]).not.toHaveProperty("session");
+  expect(result.sends[1]).toMatchObject({ thread: result.sentOne?.thread });
+  expect(result.sends[2]).toMatchObject({ subject: "Permissions: general" });
+  expect(result.sentTwo?.thread).toBe(result.sentOne?.thread);
+  expect(result.sentOther?.thread).not.toBe(result.sentOne?.thread);
+  expect(result.withdrawals.map(String)).toEqual([
+    String(result.sentOne?.message),
+  ]);
+});
+
+test("one reply in a permissions thread answers each permission it has an answer for, with a scope for Allow for", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const sessions = yield* SessionLog;
+      const door = yield* attachDoor(machineId("a"));
+
+      const one = yield* held.hold(
+        permission("Build asks: rm -rf dist", homeAssistant, "ses_one"),
+      );
+
+      const two = yield* held.hold(
+        permission("Build asks: git push", homeAssistant, "ses_two"),
+      );
+
+      const three = yield* held.hold(
+        permission("Build asks: gh pr merge", homeAssistant, "ses_three"),
+      );
+
+      yield* until(
+        Effect.sync(() => door.state.sends.length),
+        (count) => count >= 3,
+      );
+      yield* settle;
+
+      const sentOne = (yield* held.get({ held: one.id })).sent;
+      const sentTwo = (yield* held.get({ held: two.id })).sent;
+      const sentThree = (yield* held.get({ held: three.id })).sent;
+
+      // His one send answers two of the three, as a reply to the newest
+      const routed = yield* inbox.ingest(
+        incoming("a", sentOne?.thread ?? "", "r1", {
+          ...(sentThree !== undefined && { inReplyTo: sentThree.message }),
+          answers: {
+            [`${sentOne?.message}/q-a`]: "Allow for globally",
+            [`${sentTwo?.message}/q-b`]: "Deny",
+          },
+        }),
+      );
+
+      return {
+        routed,
+        one: (yield* held.get({ held: one.id })).answer,
+        two: (yield* held.get({ held: two.id })).answer,
+        three: (yield* held.get({ held: three.id })).state,
+        body: door.state.sends[0]?.send.body,
+        wakes: sessions.wakes.length,
+      };
+    }),
+  );
+
+  expect(result.routed._tag).toBe("Held");
+  expect(result.one).toMatchObject({
+    from: "inbox",
+    choice: "allow-for",
+    scope: "globally",
+  });
+  expect(result.two).toMatchObject({ from: "inbox", choice: "deny" });
+  expect(result.three).toBe("open");
+  expect(result.body).toContain("- [ ] Allow for these repos");
+  expect(result.body).toContain("- [ ] Allow for globally");
+  expect(result.body).not.toContain("Allow for\u2026");
+  expect(result.wakes).toBe(0);
 });
