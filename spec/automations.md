@@ -53,7 +53,7 @@ Instantiated per connected machine by X1 from the private dotfiles overlay for t
 
 | Stage         | Coordinator | Enabled | When        | Coalesce | Triggers                                                                                                                                            | Step                                          |
 | ------------- | ----------- | ------- | ----------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `first-party` | `machines`  | `true`  | `work-time` | `repo`   | `github` (`workflow_run` `completed` `success` of `<publish-workflow>` on `<packages-repo>`'s default branch), `schedule` (`35 8 * * *`), `by-hand` | `machine-stages` (`first-party`, `<machine>`) |
+| `first-party` | `machines`  | `true`  | `any-time`  | `repo`   | `github` (`workflow_run` `completed` `success` of `<publish-workflow>` on `<packages-repo>`'s default branch), `schedule` (`35 8 * * *`), `by-hand` | `machine-stages` (`first-party`, `<machine>`) |
 | `repos`       | `machines`  | `true`  | `any-time`  | `none`   | `schedule` (`20 3,7,10,13,16,19 * * *`), `by-hand`                                                                                                  | `machine-stages` (`repos`, `<machine>`)       |
 | `dotfiles`    | `machines`  | `true`  | `any-time`  | `none`   | `schedule` (`5 3,7,10,13,16,19 * * *`), `by-hand`                                                                                                   | `machine-stages` (`dotfiles`, `<machine>`)    |
 | `skills`      | `machines`  | `true`  | `any-time`  | `none`   | `schedule` (`50 3,7,10,13,16,19 * * *`), `by-hand`                                                                                                  | `machine-stages` (`skills`, `<machine>`)      |
@@ -881,7 +881,7 @@ If a `tag: "dabble"` finding is present (activity in an unfollowed area), includ
 
 ## Built-in machine stage definitions
 
-X1 instantiates one file per `(machine, stage)` pair configured for that machine in the private dotfiles overlay, replacing `<machine>` with the machine's `MachineId` and `<packages-repo>` with the packages repository slug and `<publish-workflow>` with the name of its workflow that publishes them. Run-volume cuts 7 and 8 reduce `repos`, `dotfiles` and `skills` to every 3 hours by day plus once at night, move `first-party` to publish events debounced in work time with a daily safety net, and keep the remaining 7 stages daily overnight.
+X1 instantiates one file per `(machine, stage)` pair configured for that machine in the private dotfiles overlay, replacing `<machine>` with the machine's `MachineId` and `<packages-repo>` with the packages repository slug and `<publish-workflow>` with the name of its workflow that publishes them. Run-volume cuts 7 and 8 reduce `repos`, `dotfiles` and `skills` to every 3 hours by day plus once at night, move `first-party` to publish events (coalesced while a run waits, with a daily safety net, and any time, so a push-first fix goes live overnight and at weekends), and keep the remaining 7 stages daily overnight.
 
 ### 25. `automations/machine-<machine>-first-party.md`
 
@@ -889,10 +889,10 @@ X1 instantiates one file per `(machine, stage)` pair configured for that machine
 ---
 id: machine-<machine>-first-party
 title: "Machine <machine>: first-party"
-description: Upgrade first-party packages on <machine> after publishes, debounced in work time with a daily safety net
+description: Upgrade first-party packages on <machine> after publishes, any time, with a daily safety net
 coordinator: machines
 enabled: true
-when: work-time
+when: any-time
 coalesce: repo
 machine: <machine>
 triggers:
@@ -915,7 +915,7 @@ steps:
       machine: <machine>
 ---
 
-Run-volume cuts 7 and 8. Instantiated only for machines that run the `first-party` stage. Fires only when `<packages-repo>`'s publish workflow succeeds on its default branch, coalesced per repository in work time, with a daily safety net.
+Run-volume cuts 7 and 8, changed: `any-time`, not `work-time`, because Upkeep is push-first and a pushed fix is only live once this stage has upgraded the machine, so a publish on an evening or weekend mustn't wait for Monday. Every other stage keeps its own `when`. Instantiated only for machines that run the `first-party` stage. Fires when `<packages-repo>`'s publish workflow succeeds on its default branch, coalesced per repository while a run waits, with a daily safety net. The stage upgrades the package its own worker runs from, and the package's install script (and `systemctl reload`) sends that worker a SIGHUP, which drains it (`w1.md`): the run finishes and reports `succeeded` first, then the worker restarts on the new binary. A run that's deferred (backoff, or a definition still on `work-time`) leaves one note on `machines` saying when, and a held `failure` when it waits more than 2 hours (`s7.md`). A builder on the machine can start it by hand (`runs.queue` with its worker token, `s7.md`).
 ```
 
 ### 26. `automations/machine-<machine>-repos.md`

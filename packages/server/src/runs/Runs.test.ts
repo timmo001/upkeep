@@ -9,6 +9,7 @@
 import { expect, test } from "bun:test";
 import * as Automations from "@upkeep/api/automations/Service";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
+import * as Held from "@upkeep/api/held/Service";
 import {
   AutomationId,
   CoordinatorId,
@@ -29,7 +30,12 @@ const run = <A, E>(
   body: Effect.Effect<
     A,
     E,
-    Service | Fixture | Log.Service | Coordinators.Service | Automations.Service
+    | Service
+    | Fixture
+    | Log.Service
+    | Coordinators.Service
+    | Automations.Service
+    | Held.Service
   >,
   options?: Options,
 ) => Effect.runPromise(body.pipe(Effect.provide(layer(options))));
@@ -344,6 +350,101 @@ test("a firing the gate defers waits until its time, then is queued and nudged",
   expect(result.early).toEqual([]);
   expect(result.waiting).toHaveLength(1);
   expect(result.late).toHaveLength(1);
+});
+
+const firstParty = (when: "overnight" | "work-time" = "overnight") =>
+  definitionOf({
+    id: "machine-alpha-first-party",
+    title: "Machine alpha: first-party",
+    coordinator: "machines",
+    machine: "alpha",
+    when,
+    coalesce: "repo",
+    steps: [{ _tag: "machine-stages", stage: "first-party", machine: "alpha" }],
+  });
+
+const deferredNotes = Effect.map(runLog, (log) =>
+  log.entries.filter((row) => row.text.includes("a pushed fix isn't live")),
+);
+
+const openFailures = Effect.flatMap(Held.Service, (held) =>
+  held.list({ kinds: ["failure"], states: ["open"] }),
+);
+
+test("a deferred first-party update leaves one note on its coordinator, and a held failure when it waits over two hours, withdrawn once it's released", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(firstParty());
+      yield* fixture.put(definitionOf({ when: "overnight" }));
+      yield* fixture.connect("alpha");
+
+      const queued = yield* runs.queue({
+        automation: AutomationId.make("machine-alpha-first-party"),
+        fired: github({ event: "workflow_run" }),
+      });
+
+      // Another firing merges into it: no second note
+      yield* runs.queue({
+        automation: AutomationId.make("machine-alpha-first-party"),
+        fired: github({ event: "workflow_run" }),
+      });
+
+      // Any other deferred run says nothing of a fix
+      yield* runs.queue({ automation: noop, fired: github({ event: "push" }) });
+
+      const notes = yield* deferredNotes;
+      const failures = yield* openFailures;
+
+      // 22:00 on the same day
+      yield* TestClock.adjust(minutes(10 * 60 + 1));
+
+      const released = yield* openFailures;
+
+      return { queued, notes, failures, released };
+    }),
+  );
+
+  expect(result.queued.decision._tag).toBe("Deferred");
+  expect(result.queued.run?.deferredUntil).toBeDefined();
+  expect(result.notes).toHaveLength(1);
+  expect(result.notes[0]?.coordinator).toBe(CoordinatorId.make("machines"));
+  expect(result.notes[0]?.notable).toBe(true);
+  expect(result.notes[0]?.text).toContain("22:00");
+  expect(result.failures).toHaveLength(1);
+  expect(result.failures[0]?.about.run).toBe(result.queued.run?.id);
+  expect(result.failures[0]?.coordinator).toBe(CoordinatorId.make("machines"));
+  expect(result.released).toEqual([]);
+});
+
+test("a first-party update deferred for under two hours is noted but not held", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(firstParty());
+
+      const queued = yield* runs.queue({
+        automation: AutomationId.make("machine-alpha-first-party"),
+        fired: github({ event: "workflow_run" }),
+      });
+
+      return {
+        queued,
+        notes: yield* deferredNotes,
+        failures: yield* openFailures,
+      };
+    }),
+    // 21:00, an hour before overnight starts
+    { now: Date.parse("2026-12-14T21:00:00.000Z") },
+  );
+
+  expect(result.queued.decision._tag).toBe("Deferred");
+  expect(result.notes).toHaveLength(1);
+  expect(result.failures).toEqual([]);
 });
 
 test("a by-repo run belongs to the coordinator Coordinators routes its repository to, and General with none", async () => {

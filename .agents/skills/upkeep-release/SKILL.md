@@ -26,8 +26,9 @@ That run succeeding is what fires each machine's `first-party` automation
 (`machine-<machine>-first-party`): it runs the machine's `first-party` stage,
 which upgrades the package, and the package's
 install script restarts the server service and drains the worker onto the new
-binary. The automation is debounced, so a day of pushes upgrades a worker at most
-once an hour in work time, and a daily run is the safety net.
+binary. The automation runs at any hour and coalesces while a run waits, and a
+daily run is the safety net. The worker finishes its run, this one among them,
+before it restarts, so the run ends `succeeded`.
 
 Check it landed for every change the server or dashboard serves:
 
@@ -41,7 +42,9 @@ Check it landed for every change the server or dashboard serves:
    later one, in it.
 3. If it hasn't run since the build, or failed, queue it by hand with
    `upkeep runs queue --json '{"automation":"<id>","fired":{"_tag":"ByHand","by":"cli"}}'`,
-   which goes through the gate, then read the log again.
+   which goes through the gate (a worker token, such as a builder's shell on
+   that machine has, may queue only its own machine's `first-party` this way),
+   then read the log again.
 4. `curl` the server's `/api/health`, and read Now in the dashboard: the server
    should be healthy with its workers live.
 

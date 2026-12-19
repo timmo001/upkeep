@@ -72,7 +72,8 @@ export const restricted: Readonly<
   "runs.heartbeat": ["worker"],
   "runs.progress": ["worker"],
   "runs.finish": ["worker"],
-  "runs.queue": people,
+  // A worker only for its own machine's `first-party` update
+  "runs.queue": all,
   "runs.cancel": people,
   "runs.park": people,
   "runs.unpark": people,

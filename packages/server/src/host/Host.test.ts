@@ -241,6 +241,12 @@ const byHand: Queue = {
   fired: Fired.cases.ByHand.make({ by: "cli" }),
 };
 
+/** A by-hand run of a machine's `first-party` stage. */
+const firstParty = (machine: string, by: "cli" | "session"): Queue => ({
+  automation: AutomationId.make(`machine-${machine}-first-party`),
+  fired: Fired.cases.ByHand.make({ by }),
+});
+
 const park = Schema.decodeUnknownSync(NewPark)({
   repo: "timmo001/upkeep",
   reason: "host test",
@@ -887,6 +893,30 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(RunsService, (runs) => runs.queue(byHand)),
           scoped.worker,
         ),
+        // Past the scope check, so the store's own answer: no such automation
+        runsQueueItsFirstPartyAsWorker: yield* outcome(
+          Effect.flatMap(RunsService, (runs) =>
+            runs
+              .queue(firstParty("box", "session"))
+              .pipe(Effect.catchTag("AutomationNotFound", () => Effect.void)),
+          ),
+          scoped.worker,
+        ),
+        runsQueueAnotherFirstPartyAsWorker: yield* outcome(
+          Effect.flatMap(RunsService, (runs) =>
+            runs.queue(firstParty("other", "cli")),
+          ),
+          scoped.worker,
+        ),
+        runsQueueItsFirstPartyFromAnEventAsWorker: yield* outcome(
+          Effect.flatMap(RunsService, (runs) =>
+            runs.queue({
+              automation: AutomationId.make("machine-box-first-party"),
+              fired: Fired.cases.Upkeep.make({ event: "release.found" }),
+            }),
+          ),
+          scoped.worker,
+        ),
         runsQueueAsAnotherSurface: yield* outcome(
           Effect.flatMap(RunsService, (runs) => runs.queue(byHand)),
           scoped.plugin,
@@ -1112,7 +1142,13 @@ test("each service's handlers refuse the scopes that may not call them", async (
     automationsList: "ok",
     machinesForget: "Unauthorized: A plugin token can't do this",
     machinesList: "ok",
-    runsQueueAsWorker: "Unauthorized: A worker token can't do this",
+    runsQueueAsWorker:
+      "Unauthorized: A worker token can only queue a by-hand first-party update of its own machine",
+    runsQueueItsFirstPartyAsWorker: "ok",
+    runsQueueAnotherFirstPartyAsWorker:
+      "Unauthorized: A worker token can only queue a by-hand first-party update of its own machine",
+    runsQueueItsFirstPartyFromAnEventAsWorker:
+      "Unauthorized: A worker token can only queue a by-hand first-party update of its own machine",
     runsQueueAsAnotherSurface:
       "Unauthorized: A plugin token can only queue a by-hand run of its own",
     runsCancel: "Unauthorized: A worker token can't do this",

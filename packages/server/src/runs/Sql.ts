@@ -10,7 +10,8 @@
 import type { Automation } from "@upkeep/api/automations/Schema";
 import * as Automations from "@upkeep/api/automations/Service";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import { CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
+import * as Held from "@upkeep/api/held/Service";
+import { AutomationId, CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Service";
 import { bind, bindingsOf } from "@upkeep/api/runs/bind";
@@ -164,6 +165,9 @@ const canRun = (
 
 const leaseFor = Duration.minutes(10);
 const keptFor = Duration.days(7);
+
+/** How long a deferred first-party update may wait before it's held as a failure. */
+const fixWaitsTooLong = Duration.hours(2);
 const sweepEvery = Duration.seconds(30);
 const scheduleEvery = Duration.seconds(60);
 
@@ -204,6 +208,7 @@ export const layerSql = Layer.effect(
     const log = yield* Log.Service;
     const automations = yield* Automations.Service;
     const coordinators = yield* Coordinators.Service;
+    const held = yield* Held.Service;
     const machines = yield* Machines.Service;
     const channel = yield* Channel;
     const calendar = yield* WorkTimeCalendar;
@@ -263,6 +268,42 @@ export const layerSql = Layer.effect(
           { concurrency: "unbounded", discard: true },
         );
       }).pipe(Effect.ignoreCause, Effect.forkIn(scope), Effect.asVoid);
+
+    /** A deferred first-party update is a pushed fix that isn't live yet: one note on its coordinator, and a held failure when it waits more than two hours. */
+    const noteDeferredFix = Effect.fnUntraced(function* (input: {
+      readonly run: RunId;
+      readonly automation: AutomationId;
+      readonly title: string;
+      readonly coordinator: CoordinatorId;
+      readonly at: DateTime.Utc;
+      readonly until: DateTime.Utc;
+    }) {
+      const when = iso(input.until);
+
+      yield* log.append({
+        kind: "run",
+        text: `${input.title} is deferred until ${when}, so a pushed fix isn't live until then`,
+        notable: true,
+        level: "info",
+        automation: input.automation,
+        coordinator: input.coordinator,
+      });
+
+      const waits =
+        DateTime.toEpochMillis(input.until) - DateTime.toEpochMillis(input.at);
+
+      if (waits <= Duration.toMillis(fixWaitsTooLong)) return;
+
+      yield* held.hold({
+        key: `deferred-fix:${input.run}`,
+        kind: "failure",
+        coordinator: input.coordinator,
+        title: `A pushed fix waits until ${when}`,
+        summary: `${input.title} is deferred until ${when}, so what was pushed stays off this machine until then. Start it by hand to put it live sooner.`,
+        choices: [],
+        about: { run: input.run },
+      });
+    });
 
     const queue = Effect.fn("Runs.queue")(function* (input: Queue) {
       const automation = yield* getAutomation(input.automation);
@@ -413,6 +454,24 @@ export const layerSql = Layer.effect(
       }
 
       yield* publishChanged(outcome.id);
+
+      if (
+        Predicate.isTagged(decision, "Deferred") &&
+        definition.steps.some(
+          (step) =>
+            Predicate.isTagged(step, "machine-stages") &&
+            step.stage === "first-party",
+        )
+      ) {
+        yield* noteDeferredFix({
+          run: outcome.id,
+          title: definition.title,
+          automation: definition.id,
+          coordinator,
+          at: now,
+          until: decision.until,
+        });
+      }
 
       if (Predicate.isTagged(decision, "Queued")) {
         yield* nudge(input.machine ?? definition.machine);
@@ -1029,7 +1088,22 @@ export const layerSql = Layer.effect(
 
       for (const row of released) yield* publishChanged(row.id);
 
-      if (released.length > 0) yield* nudge();
+      if (released.length > 0) {
+        // A deferred fix that has started to wait no longer needs saying
+        const waiting = yield* held.list({
+          kinds: ["failure"],
+          states: ["open"],
+        });
+
+        for (const item of waiting)
+          if (
+            item.about.run !== undefined &&
+            released.some((row) => row.id === item.about.run)
+          )
+            yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
+
+        yield* nudge();
+      }
     });
 
     const schedulePass = Effect.gen(function* () {

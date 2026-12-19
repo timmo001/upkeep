@@ -2,10 +2,12 @@
  * The Runs tags' handlers on the server's one RPC group. Reads and `changes`
  * are open to any authenticated caller; a worker claims and reports only for
  * its own machine; `queue` over RPC is for by-hand runs from the dashboard,
- * CLI and plugin, each as itself.
+ * CLI and plugin, each as itself, and from a worker only its own machine's
+ * `first-party` update.
  */
 import { Unauthorized, type TokenScope } from "@upkeep/api/infra/Schema";
-import type { Fired } from "@upkeep/api/runs/Schema";
+import type { MachineId } from "@upkeep/api/ids";
+import type { Fired, Queue } from "@upkeep/api/runs/Schema";
 import { Service } from "@upkeep/api/runs/Service";
 import { ServerRpcs } from "@upkeep/api/server";
 import { Effect, Layer, Predicate } from "effect";
@@ -22,6 +24,19 @@ const byHandFrom: Readonly<
   plugin: "session",
   worker: undefined,
 };
+
+/**
+ * Whether a worker may queue this: a by-hand run, from its shell or a session
+ * on it, of its own machine's `first-party` stage and nothing else, placed
+ * nowhere but there. It's how a builder that has pushed a fix starts the
+ * upgrade that puts it live.
+ */
+const queuesItsFirstParty = (input: Queue, machine: MachineId | undefined) =>
+  machine !== undefined &&
+  input.automation === `machine-${machine}-first-party` &&
+  (input.machine === undefined || input.machine === machine) &&
+  Predicate.isTagged(input.fired, "ByHand") &&
+  (input.fired.by === "cli" || input.fired.by === "session");
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
@@ -51,7 +66,17 @@ export const layer = Layer.unwrap(
       ),
       ServerRpcs.toLayerHandler("runs.queue", (input) =>
         Effect.gen(function* () {
-          const caller = yield* requireScope(...editors);
+          const caller = yield* requireScope(...editors, "worker");
+
+          if (caller.scope === "worker") {
+            if (!queuesItsFirstParty(input, caller.machine))
+              return yield* new Unauthorized({
+                message:
+                  "A worker token can only queue a by-hand first-party update of its own machine",
+              });
+
+            return yield* runs.queue(input);
+          }
 
           if (
             !Predicate.isTagged(input.fired, "ByHand") ||
