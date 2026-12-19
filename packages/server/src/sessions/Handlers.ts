@@ -59,6 +59,8 @@ export const layer = Layer.unwrap(
       ),
       ServerRpcs.toLayerHandler("sessions.observe", (input) =>
         Effect.gen(function* () {
+          yield* requireScope("worker");
+
           const session = yield* sessions.get({ session: input.session });
 
           yield* requireMachine(session.machine);

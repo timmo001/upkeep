@@ -13,10 +13,12 @@ import { Rpcs as CoordinatorsRpcs } from "@upkeep/api/coordinators/Rpc";
 import { Rpcs as GitHubRpcs } from "@upkeep/api/github/Rpc";
 import { Rpcs as HeldRpcs } from "@upkeep/api/held/Rpc";
 import { Rpcs as InfraRpcs } from "@upkeep/api/infra/Rpc";
+import { Rpcs as LiveRpcs } from "@upkeep/api/live/Rpc";
 import { Rpcs as LogRpcs } from "@upkeep/api/log/Rpc";
 import { Rpcs as MachinesRpcs } from "@upkeep/api/machines/Rpc";
 import { Rpcs as NotifierRpcs } from "@upkeep/api/notifier/Rpc";
 import { Rpcs as RunsRpcs } from "@upkeep/api/runs/Rpc";
+import { Rpcs as SessionsRpcs } from "@upkeep/api/sessions/Rpc";
 import { Rpcs as WorkRpcs } from "@upkeep/api/work/Rpc";
 import { Layer } from "effect";
 import * as AutomationsHandlers from "../automations/Handlers.ts";
@@ -25,11 +27,13 @@ import * as ChecksHandlers from "../checks/Handlers.ts";
 import * as CoordinatorsHandlers from "../coordinators/Handlers.ts";
 import * as GitHubHandlers from "../github/Handlers.ts";
 import * as HeldHandlers from "../held/Handlers.ts";
+import * as LiveHandlers from "../live/Handlers.ts";
 import * as LogHandlers from "../log/Handlers.ts";
 import * as MachinesHandlers from "../machines/Handlers.ts";
 import * as NotifierHandlers from "../notifier/Handlers.ts";
 import * as PairingHandlers from "../pairing/Handlers.ts";
 import * as RunsHandlers from "../runs/Handlers.ts";
+import * as SessionsHandlers from "../sessions/Handlers.ts";
 import * as SettingsHandlers from "../settings/Handlers.ts";
 import * as Authenticate from "../tokens/Authenticated.ts";
 import * as TokensHandlers from "../tokens/Handlers.ts";
@@ -46,6 +50,8 @@ export const group = InfraRpcs.merge(
   RunsRpcs,
   GitHubRpcs,
   NotifierRpcs,
+  SessionsRpcs,
+  LiveRpcs,
 ).middleware(Authenticated);
 
 export const handlers = Layer.mergeAll(
@@ -63,5 +69,7 @@ export const handlers = Layer.mergeAll(
   RunsHandlers.layer,
   GitHubHandlers.layer,
   NotifierHandlers.layer,
+  SessionsHandlers.layer,
+  LiveHandlers.layer,
   Authenticate.layer,
 );

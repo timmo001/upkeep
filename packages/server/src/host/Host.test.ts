@@ -30,9 +30,12 @@ import {
   MachineId,
   RepoSlug,
   RunId,
+  SessionId,
 } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Rpc";
 import { Service as InfraService } from "@upkeep/api/infra/Service";
+import * as Live from "@upkeep/api/live/Rpc";
+import { Service as LiveService } from "@upkeep/api/live/Service";
 import * as Log from "@upkeep/api/log/Rpc";
 import { Service as LogService } from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Rpc";
@@ -53,6 +56,8 @@ import { unauthorized } from "@upkeep/api/remote";
 import * as Runs from "@upkeep/api/runs/Rpc";
 import { Fired, NewPark, type Queue } from "@upkeep/api/runs/Schema";
 import { Service as RunsService } from "@upkeep/api/runs/Service";
+import * as Sessions from "@upkeep/api/sessions/Rpc";
+import { Service as SessionsService } from "@upkeep/api/sessions/Service";
 import * as Work from "@upkeep/api/work/Rpc";
 import { ClaimForRun } from "@upkeep/api/work/Schema";
 import { Service as WorkService } from "@upkeep/api/work/Service";
@@ -111,10 +116,12 @@ const remote = (server: string, token: string | undefined) =>
     GitHub.layerRemote,
     Held.layerRemote,
     Infra.layerRemote,
+    Live.layerRemote,
     Log.layerRemote,
     Machines.layerRemote,
     Notifier.layerRemote,
     Runs.layerRemote,
+    Sessions.layerRemote,
     Work.layerRemote,
   ).pipe(
     Layer.provide(
@@ -227,6 +234,26 @@ const subscription = Schema.decodeUnknownSync(Subscription)({
   keys: { p256dh: "key", auth: "auth" },
   label: "Host test",
 });
+
+/** A coordinator's session on another machine than the worker token's `box`. */
+const linked = SessionId.make("ses_host_test");
+
+const link = Effect.flatMap(SessionsService, (sessions) =>
+  sessions.link({
+    session: linked,
+    coordinator: CoordinatorId.make("general"),
+    role: "coordinator",
+    machine: MachineId.make("other"),
+    runner: "headless",
+    directory: "/work",
+  }),
+);
+
+const observe = Effect.flatMap(SessionsService, (sessions) =>
+  sessions.observe({ session: linked, state: "idle" }),
+);
+
+const snapshot = Effect.flatMap(LiveService, (live) => live.snapshot({}));
 
 const run = <A, E>(
   body: Effect.Effect<A, E, Layer.Success<ReturnType<typeof server>>>,
@@ -712,6 +739,34 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(NotifierService, (notifier) => notifier.publicKey()),
           scoped.worker,
         ),
+        sessionsLinkAsWorker: yield* outcome(link, scoped.worker),
+        sessionsLink: yield* outcome(link, scoped.plugin),
+        sessionsList: yield* outcome(
+          Effect.flatMap(SessionsService, (sessions) => sessions.list({})),
+          scoped.worker,
+        ),
+        sessionsStart: yield* outcome(
+          Effect.flatMap(SessionsService, (sessions) =>
+            sessions.start({
+              title: "From a worker",
+              role: "coordinator",
+              why: "Host test",
+              prompt: "Hello",
+              coordinator: CoordinatorId.make("general"),
+            }),
+          ),
+          scoped.worker,
+        ),
+        sessionsSay: yield* outcome(
+          Effect.flatMap(SessionsService, (sessions) =>
+            sessions.say({ key: "host-test", session: linked, text: "Hi" }),
+          ),
+          scoped.plugin,
+        ),
+        sessionsObserve: yield* outcome(observe, scoped.dashboard),
+        sessionsObserveAnotherMachine: yield* outcome(observe, scoped.worker),
+        liveSnapshot: yield* outcome(snapshot, scoped.worker),
+        liveSnapshotAsPlugin: yield* outcome(snapshot, scoped.plugin),
       };
     }),
   );
@@ -757,5 +812,15 @@ test("each service's handlers refuse the scopes that may not call them", async (
     notifierSubscribe: "Unauthorized: A cli token can't do this",
     notifierSubscribeAsDashboard: "ok",
     notifierPublicKey: "ok",
+    sessionsLinkAsWorker: "Unauthorized: A worker token can't do this",
+    sessionsLink: "ok",
+    sessionsList: "ok",
+    sessionsStart: "Unauthorized: A worker token can't do this",
+    sessionsSay: "Unauthorized: A plugin token can't do this",
+    sessionsObserve: "Unauthorized: A dashboard token can't do this",
+    sessionsObserveAnotherMachine:
+      "Unauthorized: This token is for another machine than other",
+    liveSnapshot: "ok",
+    liveSnapshotAsPlugin: "ok",
   });
 });
