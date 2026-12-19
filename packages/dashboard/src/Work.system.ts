@@ -203,6 +203,9 @@ const ViewSchema = Schema.Struct({
       open: Schema.Boolean,
       error: Schema.NullOr(Schema.String),
       claims: Schema.Number,
+      titleField: Schema.NullOr(Schema.String),
+      bodyField: Schema.NullOr(Schema.String),
+      canSave: Schema.Boolean,
     }),
   ),
 });
@@ -218,6 +221,7 @@ type DriveAct =
   | { readonly kind: "advance"; readonly work: string }
   | { readonly kind: "stage"; readonly work: string; readonly stage: Stage }
   | { readonly kind: "refuse"; readonly work: string }
+  | { readonly kind: "retitle"; readonly work: string }
   | { readonly kind: "state"; readonly work: string; readonly state: State };
 
 const allStages: ReadonlyArray<Stage> = ["research", "spec", "build", "review"];
@@ -260,6 +264,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
       const count = text(root?.querySelector("[data-count]"));
 
+      const fieldValue = (element: Element | null | undefined) =>
+        element instanceof HTMLElement && "value" in element
+          ? String(element.value)
+          : null;
+
       return {
         present: root != null,
         mode: valueOf("[data-view]"),
@@ -287,6 +296,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             open: li.querySelector("[data-detail]") !== null,
             error: text(li.querySelector("[data-error]")),
             claims: li.querySelectorAll("[data-claim]").length,
+            titleField: fieldValue(li.querySelector('[data-field="title"]')),
+            bodyField: fieldValue(li.querySelector('[data-field="body"]')),
+            canSave:
+              li.querySelector("[data-save]") !== null &&
+              !li.querySelector("[data-save]")?.hasAttribute("disabled"),
           }),
         ),
       };
@@ -393,6 +407,45 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         return;
       }
 
+      case "retitle": {
+        await open(action.work);
+
+        return page.evaluate(async (work) => {
+          const element = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-work");
+
+          const card = () =>
+            element?.shadowRoot?.querySelector(`li.work[data-work="${work}"]`);
+
+          const field: unknown = card()?.querySelector('[data-field="title"]');
+
+          if (!(field instanceof HTMLElement) || !("value" in field)) return;
+
+          const original = String(field.value);
+
+          const type = (value: string) => {
+            Object.assign(field, { value });
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+          };
+
+          type(`${original.trim()} again  `);
+
+          if (
+            element !== null &&
+            element !== undefined &&
+            "updateComplete" in element
+          )
+            await element.updateComplete;
+
+          const save = card()?.querySelector("[data-save]");
+
+          if (save instanceof HTMLElement && !save.hasAttribute("disabled"))
+            save.click();
+          else type(original);
+        }, action.work);
+      }
+
       case "state":
         await open(action.work);
 
@@ -439,6 +492,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         step(drive<DriveAct, Act>({ kind: "toggle", work: row.id })),
         step(drive<DriveAct, Act>({ kind: "advance", work: row.id })),
         step(drive<DriveAct, Act>({ kind: "refuse", work: row.id })),
+        step(drive<DriveAct, Act>({ kind: "retitle", work: row.id })),
         ...allStages.map((stage) =>
           step(drive<DriveAct, Act>({ kind: "stage", work: row.id, stage })),
         ),
@@ -476,6 +530,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           "refusal-names-the-stages-the-work-has",
         ).toEqual(true);
       }
+
+      const held = stored.get(row.id);
+
+      if (row.canSave && held !== undefined)
+        expect(
+          row.titleField?.trim() !== held.title || row.bodyField !== held.body,
+          "a-saved-title-leaves-nothing-to-save",
+        ).toEqual(true);
     }
 
     if (snap.inputs > 0) return;

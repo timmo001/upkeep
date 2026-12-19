@@ -82,6 +82,7 @@ export class SearchSheet extends Sheet {
 
   private searching: Fiber.Fiber<unknown> | undefined;
   private asked: string | undefined;
+  private searchedFor: CoordinatorId | undefined;
 
   constructor() {
     super();
@@ -117,14 +118,16 @@ export class SearchSheet extends Sheet {
     const remote = this.remote.value;
     const text = this.text.trim();
 
+    const coordinator = this.selected.value?.coordinator;
+
+    this.searchedFor = coordinator;
+
     this.searching?.interruptUnsafe();
     this.searching = undefined;
 
     this.results = {};
 
     if (remote === undefined || text === "") return;
-
-    const coordinator = this.selected.value?.coordinator;
 
     const query =
       this.only && coordinator !== undefined
@@ -181,6 +184,9 @@ export class SearchSheet extends Sheet {
   }
 
   protected override updated() {
+    if (this.only && this.selected.value?.coordinator !== this.searchedFor)
+      this.search();
+
     const target = this.open.value?.target;
     const wanted = target?.area === "search" ? target.params.query : undefined;
 

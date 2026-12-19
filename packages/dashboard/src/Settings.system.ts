@@ -25,6 +25,8 @@ import {
   Settings,
 } from "@upkeep/api/infra/Schema";
 import { roles } from "./settings/form.ts";
+import { patched } from "./search/patched.ts";
+import { parseRemit } from "./settings/remit.ts";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { Effect, Option, Schema } from "effect";
 import { drive, sheetTest, step } from "./search/suite.ts";
@@ -90,6 +92,7 @@ const ViewSchema = Schema.Struct({
       id: Schema.String,
       fields: Fields,
       saveDisabled: Schema.Boolean,
+      remitError: Schema.NullOr(Schema.String),
       warnings: Schema.Array(
         Schema.Struct({ other: Schema.String, text: Schema.String }),
       ),
@@ -174,6 +177,7 @@ const remitEdits: ReadonlyArray<
       "timmo001/kestrel",
       "timmo001/kestrel\ntimmo001/kestrel-android",
       "timmo001/upkeep",
+      "not a repo",
     ],
   ],
   [
@@ -335,6 +339,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               block
                 .querySelector('[data-save="coordinator"]')
                 ?.hasAttribute("disabled") ?? true,
+            remitError: text(block.querySelector("[data-remit-error]")),
             warnings: [...block.querySelectorAll("[data-clash]")].map(
               (each) => ({
                 other: each.getAttribute("data-other") ?? "",
@@ -608,6 +613,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
       if (
         block.saveDisabled &&
+        block.remitError === null &&
         block.warnings.length === 0 &&
         block.preview === null
       )
@@ -615,6 +621,19 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           block.fields,
           "saved-coordinator-shows-what-the-server-holds",
         ).toEqual(coordinatorFields(found));
+
+      const parsedRemit = parseRemit({
+        repos: block.fields["remit-repos"] ?? "",
+        ownerGlobs: block.fields["remit-ownerGlobs"] ?? "",
+        paths: block.fields["remit-paths"] ?? "",
+        machines: block.fields["remit-machines"] ?? "",
+        topics: block.fields["remit-topics"] ?? "",
+      });
+
+      expect(
+        block.remitError,
+        "an-invalid-remit-says-why-save-is-blocked",
+      ).toEqual(parsedRemit.error ?? null);
 
       const typed = (block.fields["remit-repos"] ?? "")
         .split("\n")
@@ -626,10 +645,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       );
 
       const wanted = others
-        .filter((other) =>
-          typed.some((entry) =>
-            lowered(other.remit.repos).includes(entry.toLowerCase()),
-          ),
+        .filter(
+          (other) =>
+            parsedRemit.error === undefined &&
+            typed.some((entry) =>
+              lowered(other.remit.repos).includes(entry.toLowerCase()),
+            ),
         )
         .map((other) => other.id)
         .toSorted();
@@ -688,6 +709,29 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               }).coordinator,
           )?.name ?? "",
         );
+
+        if (parsedRemit.remit !== undefined) {
+          const typedRemit = parsedRemit.remit;
+
+          expect(
+            row.after,
+            "preview-after-is-the-routing-of-the-remit-now-typed",
+          ).toEqual(
+            server.coordinators.find(
+              (each) =>
+                each.id ===
+                route({
+                  subject: { repo },
+                  coordinators: server.coordinators.map((each) =>
+                    each.id === found.id
+                      ? patched(each, { remit: typedRemit })
+                      : each,
+                  ),
+                  openWork: [],
+                }).coordinator,
+            )?.name ?? "",
+          );
+        }
 
         if (typed.includes(row.subject) && !wanted.length)
           expect(row.after, "preview-after-is-the-edited-coordinator").toEqual(

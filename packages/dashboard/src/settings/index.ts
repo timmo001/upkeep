@@ -232,6 +232,8 @@ export class SettingsSheet extends Sheet {
 
   private profiles: Profiles | undefined;
 
+  /** Which preview of a coordinator's remit is the latest; an older reply is dropped. */
+  private previewing = new Map<CoordinatorId, number>();
   constructor() {
     super();
     this.loaded = false;
@@ -336,12 +338,13 @@ export class SettingsSheet extends Sheet {
     this.notes = next;
   }
 
-  /** One call: what it answers becomes a note under `key`, what the server refuses another. */
+  /** One call: what it answers becomes a note under `key`, what the server refuses another; a reply that is no longer wanted (`live` false) is dropped. */
   private call<A, E>(
     key: string,
     effect: Effect.Effect<A, E, Services>,
     ok: (value: A) => string | undefined,
     bad: (error: E) => string,
+    live: () => boolean = () => true,
   ) {
     const remote = this.remote.value;
 
@@ -352,6 +355,8 @@ export class SettingsSheet extends Sheet {
       effect.pipe(
         Effect.match({
           onSuccess: (value) => {
+            if (!live()) return;
+
             const text = ok(value);
 
             this.say(
@@ -359,13 +364,15 @@ export class SettingsSheet extends Sheet {
               text === undefined ? undefined : { tone: "ok", text },
             );
           },
-          onFailure: (error) =>
-            this.say(key, { tone: "bad", text: bad(error) }),
+          onFailure: (error) => {
+            if (live()) this.say(key, { tone: "bad", text: bad(error) });
+          },
         }),
         Effect.catchCause(() =>
-          Effect.sync(() =>
-            this.say(key, { tone: "bad", text: "The server didn't answer." }),
-          ),
+          Effect.sync(() => {
+            if (live())
+              this.say(key, { tone: "bad", text: "The server didn't answer." });
+          }),
         ),
       ),
     );
@@ -636,7 +643,17 @@ export class SettingsSheet extends Sheet {
 
     previews.delete(found.id);
     this.previews = previews;
+    this.supersede(found.id);
     this.say(found.id, undefined);
+  }
+
+  /** Counts a new latest preview, so an in-flight one for an older remit can't land. */
+  private supersede(id: CoordinatorId) {
+    const generation = (this.previewing.get(id) ?? 0) + 1;
+
+    this.previewing.set(id, generation);
+
+    return generation;
   }
 
   private saveCoordinator(found: Coordinator) {
@@ -707,6 +724,8 @@ export class SettingsSheet extends Sheet {
 
     this.previews = new Map(this.previews).set(found.id, { step: "loading" });
 
+    const generation = this.supersede(found.id);
+
     this.call(
       found.id,
       Effect.flatMap(Coordinators.Service, (service) =>
@@ -738,6 +757,7 @@ export class SettingsSheet extends Sheet {
         return undefined;
       },
       () => "Couldn't check the routing.",
+      () => this.previewing.get(found.id) === generation,
     );
   }
 
@@ -776,6 +796,11 @@ export class SettingsSheet extends Sheet {
           ),
         )}
       </div>
+      ${
+        parsed.error === undefined
+          ? nothing
+          : html`<p class="warn" data-remit-error>${parsed.error}</p>`
+      }
       ${warnings.map(
         (clash) =>
           html`<p class="warn" data-clash data-other=${clash.other}>

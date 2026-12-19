@@ -282,7 +282,7 @@ export class WorkSheet extends Sheet {
         Stream.runForEach((item) =>
           Effect.sync(() => (listed ? this.take(item) : early.push(item))),
         ),
-        Effect.forkChild({ startImmediately: true }),
+        Effect.forkScoped({ startImmediately: true }),
       );
 
       const [projects, goals, list, claims] = yield* Effect.all(
@@ -302,6 +302,7 @@ export class WorkSheet extends Sheet {
 
       yield* Fiber.join(following);
     }).pipe(
+      Effect.scoped,
       Effect.tapCause((cause) =>
         Effect.sync(() => {
           this.problem = Option.isSome(unauthorized(cause))
@@ -319,11 +320,17 @@ export class WorkSheet extends Sheet {
     );
   }
 
-  /** One change, placed in the tree; goals are read again only when it names one the tree doesn't hold. */
+  /** One change, placed in the tree; goals are read again only when it names one the tree doesn't hold, and claims when it touches work that shows or holds them (reaching done frees them). */
   private take(item: Work) {
     const unknown = needsGoals(this.tree, item);
 
     this.tree = applyWork(this.tree, item);
+
+    if (
+      this.expanded === item.id ||
+      this.claims.some((claim) => claim.work === item.id)
+    )
+      this.refreshClaims();
 
     const remote = this.remote.value;
 
@@ -341,6 +348,24 @@ export class WorkSheet extends Sheet {
           ]);
         }).pipe(Effect.ignore),
       );
+  }
+
+  private refreshClaims() {
+    const remote = this.remote.value;
+
+    if (remote === undefined) return;
+
+    this.calls.run(
+      remote,
+      Effect.flatMap(WorkService.Service, (work) => work.claims({})).pipe(
+        Effect.tap((claims) =>
+          Effect.sync(() => {
+            this.claims = claims;
+          }),
+        ),
+        Effect.ignore,
+      ),
+    );
   }
 
   private loadCoordinators() {
@@ -471,6 +496,22 @@ export class WorkSheet extends Sheet {
     this.change(work, (service) => service.update({ work: work.id, patch }));
   }
 
+  /** Saves the title and body, then drops the draft so the saved work shows, and later remote changes aren't masked. */
+  private save(work: Work, patch: WorkPatch) {
+    this.change(work, (service) =>
+      service.update({ work: work.id, patch }).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            const next = new Map(this.drafts);
+
+            next.delete(work.id);
+            this.drafts = next;
+          }),
+        ),
+      ),
+    );
+  }
+
   private advance(work: Work, to: Stage | undefined) {
     this.change(work, (service) =>
       service.advance(
@@ -546,6 +587,8 @@ export class WorkSheet extends Sheet {
 
   private toggle(id: WorkId) {
     this.expanded = this.expanded === id ? undefined : id;
+
+    if (this.expanded === id) this.refreshClaims();
   }
 
   private draftOf(work: Work): Draft {
@@ -645,7 +688,7 @@ export class WorkSheet extends Sheet {
           data-save
           ?disabled=${busy || !dirty || draft.title.trim() === ""}
           @click=${() =>
-            this.patch(work, { title: draft.title.trim(), body: draft.body })}
+            this.save(work, { title: draft.title.trim(), body: draft.body })}
           >Save</gw-button
         >
         <gw-select
@@ -941,8 +984,8 @@ export class WorkSheet extends Sheet {
     if (wanted === undefined || this.scrolled === wanted) return;
 
     if (this.tree.byId.has(wanted) && this.expanded !== wanted) {
-      this.scrolled = wanted;
       this.expanded = wanted;
+      this.refreshClaims();
 
       return;
     }

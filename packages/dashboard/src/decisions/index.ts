@@ -242,7 +242,7 @@ export class Decisions extends Sheet {
         Stream.runForEach((item) =>
           Effect.sync(() => (listed ? take(item) : early.push(item))),
         ),
-        Effect.forkChild({ startImmediately: true }),
+        Effect.forkScoped({ startImmediately: true }),
       );
 
       const open = yield* held.list({ states: ["open"] });
@@ -257,6 +257,7 @@ export class Decisions extends Sheet {
 
       yield* Fiber.join(following);
     }).pipe(
+      Effect.scoped,
       Effect.tapCause((cause) =>
         Effect.sync(() => {
           this.problem = Option.isSome(unauthorized(cause))
@@ -484,7 +485,11 @@ export class Decisions extends Sheet {
         Effect.match({
           onSuccess: (sent) => {
             this.setSending(item.id, undefined);
-            this.items = applyHeld(this.items, patched(item, { sent }));
+
+            const current = this.items.find((each) => each.id === item.id);
+
+            if (current !== undefined)
+              this.items = applyHeld(this.items, patched(current, { sent }));
           },
           onFailure: (error) =>
             this.setSending(item.id, {
