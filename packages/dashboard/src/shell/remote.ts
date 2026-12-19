@@ -67,11 +67,32 @@ export const socketUrl = (server: string) => {
   return url.href;
 };
 
+/** The token the page keeps, trimmed of anything pasted around it; none when blank. */
+export const storedToken = (stored: string | null) => {
+  const token = stored?.trim() ?? "";
+
+  return token === "" ? undefined : token;
+};
+
+/** A WebSocket subprotocol is an RFC 6455 token: these characters, at least one. */
+const subprotocol = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/**
+ * What the page offers the socket: `rpcSocketProtocol` first, as the server
+ * insists, then its token. A token that can't be a subprotocol isn't
+ * offered, since `new WebSocket` would throw on it: the server then refuses
+ * every call as missing a token, and the page shows it must pair again.
+ */
+export const offeredProtocols = (token: string) =>
+  subprotocol.test(bearerProtocol(token))
+    ? [rpcSocketProtocol, bearerProtocol(token)]
+    : [rpcSocketProtocol];
+
 const overSocket = (server: string, token: string) =>
   RpcClient.layerProtocolSocket().pipe(
     Layer.provide(
       Socket.layerWebSocket(socketUrl(server), {
-        protocols: [rpcSocketProtocol, bearerProtocol(token)],
+        protocols: offeredProtocols(token),
       }),
     ),
     Layer.provide(Socket.layerWebSocketConstructorGlobal),

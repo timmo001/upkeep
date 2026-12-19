@@ -14,6 +14,7 @@ import { css, html, LitElement, nothing } from "lit";
 import { html as staticHtml, unsafeStatic } from "lit/static-html.js";
 import {
   type Bare,
+  type Drawer,
   openContext,
   remoteContext,
   type Selected,
@@ -33,7 +34,7 @@ import {
   sheet,
   type SheetId,
 } from "./registry.ts";
-import { remote, tokenKey } from "./remote.ts";
+import { type Remote, remote, storedToken, tokenKey } from "./remote.ts";
 
 const element = (area: Area) =>
   staticHtml`<${unsafeStatic(area.tag)}></${unsafeStatic(area.tag)}>`;
@@ -61,8 +62,6 @@ const focused = () => {
 /** A jump by id carries nothing. */
 const targetOf = (to: Bare | Target): Target =>
   Predicate.isString(to) ? { area: to, params: {} } : to;
-
-type Drawer = "left" | "right";
 
 export class App extends LitElement {
   static override readonly properties = {
@@ -168,6 +167,11 @@ export class App extends LitElement {
   /** Where focus was when the open sheet opened, to give it back on close. */
   private returnFocus: HTMLElement | undefined;
 
+  /** The runtime every area calls the server through, while the page is on screen. */
+  private remote: Remote | undefined;
+  private readonly connectTo: () => Remote | undefined;
+  private readonly remoteProvider: ContextProvider<typeof remoteContext>;
+
   private readonly openProvider = new ContextProvider(this, {
     context: openContext,
   });
@@ -186,18 +190,21 @@ export class App extends LitElement {
     this.coordinator = coordinatorIn(url);
 
     const server = serverUrl(location);
-    const token = localStorage.getItem(tokenKey);
+    const token = storedToken(localStorage.getItem(tokenKey));
+
+    this.connectTo = () =>
+      token === undefined
+        ? undefined
+        : remote(server, token, transportOf(location));
+    this.remote = this.connectTo();
 
     new ContextProvider(this, {
       context: serverContext,
       initialValue: server,
     });
-    new ContextProvider(this, {
+    this.remoteProvider = new ContextProvider(this, {
       context: remoteContext,
-      initialValue:
-        token === null
-          ? undefined
-          : remote(server, token, transportOf(location)),
+      initialValue: this.remote,
     });
     this.provideOpen();
     this.provideSelected();
@@ -217,6 +224,13 @@ export class App extends LitElement {
     super.connectedCallback();
     document.addEventListener("keydown", this.onKey);
 
+    // Put back after being taken off the page: a fresh runtime, since the
+    // last one was disposed with its socket
+    if (this.remote === undefined) {
+      this.remote = this.connectTo();
+      this.remoteProvider.setValue(this.remote);
+    }
+
     for (const place of ["left", "main", "right"] as const) {
       for (const area of areasIn(place)) void area.load();
     }
@@ -227,6 +241,10 @@ export class App extends LitElement {
   override disconnectedCallback() {
     super.disconnectedCallback();
     document.removeEventListener("keydown", this.onKey);
+
+    // The runtime holds the socket and its reconnecting fibers
+    void this.remote?.dispose();
+    this.remote = undefined;
   }
 
   private readonly go = (to: Bare | Target) => {
@@ -294,6 +312,7 @@ export class App extends LitElement {
   private provideOpen() {
     this.openProvider.setValue({
       sheet: this.sheetId,
+      drawer: this.drawer,
       target: this.target,
       open: this.go,
       close: this.close,
@@ -319,7 +338,10 @@ export class App extends LitElement {
 
   /** Picking from the coordinators' drawer shows the chat it picked. */
   private leaveLeftDrawer() {
-    if (this.drawer === "left") this.drawer = undefined;
+    if (this.drawer !== "left") return;
+
+    this.drawer = undefined;
+    this.provideOpen();
   }
 
   private provideSelected() {

@@ -2,7 +2,7 @@
  * The page's header, `<upkeep-header>`: a button for each sheet the
  * registry marks as a launcher, Decisions carrying how many held items are
  * open, Search among them, and on narrow and phone screens the buttons that
- * open the coordinators' and the coordinator panel's drawers.
+ * open and close the coordinators' and the coordinator panel's drawers.
  *
  * The held count subscribes to `held.changes`, then loads `held.list` of
  * open items and applies any change that landed first over it, so nothing
@@ -245,12 +245,17 @@ export class Header extends LitElement {
 
   override render() {
     const open = this.openConsumer.value;
+    // A drawer is showing when it's open and no sheet covers it; its button
+    // then closes it, since a phone has no Escape key to
+    const showing = open?.sheet === undefined ? open?.drawer : undefined;
 
     return html`
       <button
         class="drawer left"
         type="button"
-        @click=${() => open?.open("sessions")}
+        aria-expanded=${showing === "left"}
+        @click=${() =>
+          showing === "left" ? open?.close() : open?.open("sessions")}
       >
         Coordinators
       </button>
@@ -275,7 +280,9 @@ export class Header extends LitElement {
       <button
         class="drawer right"
         type="button"
-        @click=${() => open?.open("rail")}
+        aria-expanded=${showing === "right"}
+        @click=${() =>
+          showing === "right" ? open?.close() : open?.open("rail")}
       >
         Panel
       </button>

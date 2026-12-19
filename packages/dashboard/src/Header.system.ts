@@ -4,12 +4,14 @@
  * dashboard, over a store holding a wiki page, a piece of work, a session and
  * a log row that Search should find, and some held items for the Decisions
  * count. Its actions load each shortcut the page's manifest lists, press a
- * header launcher, type a query, open a result, resize, and (on the server)
- * hold and answer items. It checks that every shortcut opens its sheet over a
- * chat that stays mounted, that the manifest lists exactly the five shortcuts,
- * that `/jobs` and `/attention` are a 404, that Search finds each seeded item
- * in its own group and opens it where it lives, and that the header's held
- * count is the server's and Decisions'.
+ * header launcher, tap a drawer button, type a query, open a result, resize,
+ * and (on the server) hold and answer items. It checks that every shortcut
+ * opens its sheet over a chat that stays mounted, that the manifest lists
+ * exactly the five shortcuts, that `/jobs` and `/attention` are a 404, that
+ * Search finds each seeded item in its own group and opens it where it
+ * lives, that a drawer button closes its open drawer and opens a closed one
+ * and says which is showing, and that the header's held count is the
+ * server's and Decisions'.
  *
  * Loading a shortcut starts a fresh document, which brings the page's streams
  * back, so the count checks hold again after it; they hold while `inputs` is 0.
@@ -158,13 +160,24 @@ const ViewSchema = Schema.Struct({
     jobs: Schema.Number,
     attention: Schema.Number,
   }),
+  drawer: Schema.NullOr(Schema.String),
+  expanded: Schema.Struct({ left: Schema.String, right: Schema.String }),
+  tap: Schema.NullOr(
+    Schema.Struct({
+      side: Schema.String,
+      taps: Schema.Array(
+        Schema.Struct({ was: Schema.String, after: Schema.String }),
+      ),
+    }),
+  ),
 });
 
 type DriveAct =
   | { readonly kind: "probe" }
   | { readonly kind: "goto"; readonly shortcut: string }
   | { readonly kind: "query"; readonly text: string }
-  | { readonly kind: "hit"; readonly group: string; readonly id: string };
+  | { readonly kind: "hit"; readonly group: string; readonly id: string }
+  | { readonly kind: "drawer"; readonly side: "left" | "right" };
 
 const queries = [zebra, "kestrel", "nothing-matches-this"];
 
@@ -200,6 +213,14 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
       const query: unknown = search?.querySelector("[data-query]");
       const count = text(decisions?.querySelector("[data-count]"));
+      const header = app?.querySelector("upkeep-header")?.shadowRoot;
+
+      const expanded = (side: string) =>
+        header
+          ?.querySelector(`button.drawer.${side}`)
+          ?.getAttribute("aria-expanded") ?? "";
+
+      const tap = document.documentElement.dataset["tearDrawer"];
 
       return {
         present: app != null,
@@ -240,6 +261,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             document.documentElement.dataset["tearAttention"] ?? 0,
           ),
         },
+        drawer:
+          app?.host instanceof HTMLElement
+            ? (app.host.dataset["drawer"] ?? null)
+            : null,
+        expanded: { left: expanded("left"), right: expanded("right") },
+        tap: tap === undefined ? null : JSON.parse(tap),
       };
     }),
   drive: async (page, action) => {
@@ -317,6 +344,42 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           },
           { group: action.group, id: action.id },
         );
+
+      case "drawer":
+        return page.evaluate(async (side) => {
+          const app = document.querySelector("upkeep-app");
+
+          const button = app?.shadowRoot
+            ?.querySelector("upkeep-header")
+            ?.shadowRoot?.querySelector(`button.drawer.${side}`);
+
+          // Wide screens hide the drawer buttons; there's nothing to tap
+          if (
+            !(app instanceof HTMLElement) ||
+            !(button instanceof HTMLElement) ||
+            button.getClientRects().length === 0
+          )
+            return;
+
+          // Tapped twice, so each tap both opens and closes the drawer
+          const taps: Array<{ was: string; after: string }> = [];
+
+          for (const _ of [1, 2]) {
+            const was = button.getAttribute("aria-expanded") ?? "";
+
+            button.click();
+
+            // Lit renders in a microtask, so a frame later the page has
+            await new Promise((painted) => requestAnimationFrame(painted));
+
+            taps.push({ was, after: app.dataset["drawer"] ?? "" });
+          }
+
+          document.documentElement.dataset["tearDrawer"] = JSON.stringify({
+            side,
+            taps,
+          });
+        }, action.side);
     }
   },
   choices: (w, _snap, view) => {
@@ -341,6 +404,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ),
       ...view.shortcuts.map((shortcut) =>
         step(drive<DriveAct, Act>({ kind: "goto", shortcut })),
+      ),
+      ...(["left", "right"] as const).map((side) =>
+        step(drive<DriveAct, Act>({ kind: "drawer", side })),
       ),
     ];
 
@@ -415,6 +481,25 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (view.hit === "coordinator")
       expect(view.sheet, "a-coordinator-result-leaves-the-sheet").toEqual(null);
+
+    const showing = view.sheet === null ? view.drawer : null;
+
+    expect(
+      view.expanded,
+      "each-drawer-button-says-whether-its-drawer-is-showing",
+    ).toEqual({
+      left: String(showing === "left"),
+      right: String(showing === "right"),
+    });
+
+    if (view.tap !== null) {
+      const { side, taps } = view.tap;
+
+      expect(
+        taps.map((tap) => tap.after),
+        "a-drawer-button-closes-its-open-drawer-and-opens-a-closed-one",
+      ).toEqual(taps.map((tap) => (tap.was === "true" ? "" : side)));
+    }
 
     const query = view.query ?? "";
 

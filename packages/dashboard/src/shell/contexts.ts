@@ -105,10 +105,15 @@ export type Bare = {
  * area reads when it's the one named (`target?.area === "log"`): the Log
  * opened at an automation filters to it, Now at a piece of work to that
  * work. `close` closes the sheet and any drawer, and gives focus back to
- * where it was before the sheet opened.
+ * where it was before the sheet opened. `drawer` is the side whose drawer
+ * is showing on a narrow or phone screen, so the header's drawer buttons can
+ * close what they opened.
  */
+export type Drawer = "left" | "right";
+
 export interface Open {
   readonly sheet: SheetId | undefined;
+  readonly drawer: Drawer | undefined;
   readonly target: Target | undefined;
   readonly open: (to: Bare | Target) => void;
   readonly close: () => void;
