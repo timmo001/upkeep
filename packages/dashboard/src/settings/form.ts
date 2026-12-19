@@ -69,14 +69,17 @@ export const toForm = (settings: Settings): SettingsForm => ({
   interests: settings.interests.join("\n"),
 });
 
+/** A field's number: blank is `NaN`, not `0`, so clearing it fails validation. */
+const int = (text: string) => (text.trim() === "" ? Number.NaN : Number(text));
+
 /** What to decode as `Settings`: numbers that aren't numbers come out as `NaN`, which fails. */
 export const candidate = (form: SettingsForm) => {
   const base = {
     dailySummary: { enabled: form.summaryOn, at: form.summaryAt.trim() },
     decisionCheck: { enabled: form.checkOn, cron: form.checkCron.trim() },
     wikiBatch: {
-      entries: Number(form.batchEntries),
-      hours: Number(form.batchHours),
+      entries: int(form.batchEntries),
+      hours: int(form.batchHours),
     },
     quietFollowsWorkTime: form.follows,
     workTime: {
@@ -89,8 +92,8 @@ export const candidate = (form: SettingsForm) => {
         .map(([id, space]) => [id, space.trim()] as const)
         .filter(([, space]) => space !== ""),
     ),
-    freshSessionDays: Number(form.fresh),
-    backupsKept: Number(form.kept),
+    freshSessionDays: int(form.fresh),
+    backupsKept: int(form.kept),
     repos: lines(form.repos),
     pushFirst: lines(form.pushFirst),
     interests: lines(form.interests),

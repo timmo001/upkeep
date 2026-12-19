@@ -156,3 +156,34 @@ propTest(
     },
   ),
 );
+
+const fixed = decodeSettings({
+  dailySummary: { enabled: true, at: "07:00" },
+  decisionCheck: { enabled: true, cron: "0 8 * * 1" },
+  wikiBatch: { entries: 5, hours: 4 },
+  quietFollowsWorkTime: false,
+  workTime: { days: ["mon"], start: "09:00", end: "17:00" },
+  herdrSpaces: {},
+  freshSessionDays: 7,
+  backupsKept: 7,
+  repos: [],
+  pushFirst: [],
+  interests: [],
+});
+
+propTest(
+  "a cleared number field fails to decode instead of saving 0",
+  property(
+    gen.constantFrom("batchEntries", "batchHours", "fresh", "kept"),
+    gen.constantFrom("", " ", "  "),
+    (field, blank) => {
+      expect(Option.isSome(fixed)).toBe(true);
+
+      if (Option.isNone(fixed)) return;
+
+      const cleared = { ...toForm(fixed.value), [field]: blank };
+
+      expect(Option.isNone(decodeSettings(candidate(cleared)))).toBe(true);
+    },
+  ),
+);

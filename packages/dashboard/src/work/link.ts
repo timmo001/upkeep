@@ -39,10 +39,14 @@ export const parseLink = (kind: LinkKind, text: string): Link | undefined => {
 
   if (value === "") return undefined;
 
-  if (kind === "url")
-    return URL.canParse(value)
+  if (kind === "url") {
+    const parsed = URL.parse(value);
+
+    return parsed !== null &&
+      (parsed.protocol === "http:" || parsed.protocol === "https:")
       ? Link.cases.Url.make({ url: value })
       : undefined;
+  }
 
   const [at, rest] = value.split(kind === "branch" ? "@" : "#");
   const repo = Option.getOrUndefined(slug(at));
