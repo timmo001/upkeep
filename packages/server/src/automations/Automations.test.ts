@@ -502,6 +502,42 @@ test("a save asks Runs to decide the automation's deferred runs again, once it h
   expect(calls.after).toEqual([id("labels")]);
 });
 
+test("a reload asks Runs to decide again the automations whose file is new or changed, and no others", async () => {
+  const calls = await run(
+    Effect.gen(function* () {
+      const automations = yield* Service;
+      const hooks = yield* AutomationHooks;
+      const asked = yield* Ref.make<ReadonlyArray<string>>([]);
+
+      yield* hooks.registerRuns({
+        tryIt: () => Effect.die("not used"),
+        times: () => Effect.succeed({}),
+        reevaluate: (automation) =>
+          Ref.update(asked, (all) => [...all, automation]),
+      });
+
+      yield* put("labels", definitionText({ id: "labels" }));
+      yield* put("deps", definitionText({ id: "deps" }));
+      yield* automations.reload();
+
+      const first = yield* Ref.getAndSet(asked, []);
+
+      yield* automations.reload();
+
+      const unchanged = yield* Ref.getAndSet(asked, []);
+
+      yield* put("labels", definitionText({ id: "labels", title: "Labels" }));
+      yield* automations.reload();
+
+      return { first, unchanged, changed: yield* Ref.get(asked) };
+    }),
+  );
+
+  expect([...calls.first].sort()).toEqual([id("deps"), id("labels")]);
+  expect(calls.unchanged).toEqual([]);
+  expect(calls.changed).toEqual([id("labels")]);
+});
+
 test("step state round-trips by key and prefix, and two automations' keys never collide", async () => {
   await run(
     Effect.gen(function* () {

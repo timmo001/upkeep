@@ -268,7 +268,10 @@ export const layerSql = Layer.effect(
     });
 
     const reloadNow = Effect.fn("Automations.reload")(
-      function* (): Effect.fn.Return<Reloaded> {
+      function* (): Effect.fn.Return<{
+        readonly reloaded: Reloaded;
+        readonly changed: ReadonlyArray<AutomationId>;
+      }> {
         const files = yield* listFiles;
 
         if (Option.isNone(files)) {
@@ -276,7 +279,13 @@ export const layerSql = Layer.effect(
             readonly total: number;
           }>`SELECT count(*) AS total FROM automations`.pipe(Effect.orDie);
 
-          return { loaded: cached[0]?.total ?? 0, invalid: yield* broken() };
+          return {
+            reloaded: {
+              loaded: cached[0]?.total ?? 0,
+              invalid: yield* broken(),
+            },
+            changed: [],
+          };
         }
 
         const examined: Array<Examined> = [];
@@ -289,6 +298,7 @@ export const layerSql = Layer.effect(
         const now = DateTime.formatIso(yield* DateTime.now);
         const listed = new Set(files.value.map((file) => file.path));
         const notes: Array<NewEntry> = [];
+        const changed: Array<AutomationId> = [];
 
         yield* sql
           .withTransaction(
@@ -299,9 +309,24 @@ export const layerSql = Layer.effect(
                 }>`SELECT path FROM automation_issues`).map((row) => row.path),
               );
 
+              const knownSpecs = new Map(
+                (yield* sql<{
+                  readonly id: string;
+                  readonly spec: string;
+                }>`SELECT id, spec FROM automations`).map((row) => [
+                  row.id,
+                  row.spec,
+                ]),
+              );
+
+              changed.length = 0;
+
               for (const each of examined) {
                 if (Result.isSuccess(each.result)) {
                   const definition = each.result.success;
+
+                  if (knownSpecs.get(definition.id) !== each.spec)
+                    changed.push(definition.id);
 
                   yield* sql`INSERT INTO automations (id, path, spec, definition, coordinator)
                   VALUES (${definition.id}, ${each.path}, ${each.spec}, ${encodeDefinition(definition)}, ${definition.coordinator})
@@ -369,15 +394,23 @@ export const layerSql = Layer.effect(
         for (const note of notes) yield* log.append(note);
 
         return {
-          loaded: examined.filter((each) => Result.isSuccess(each.result))
-            .length,
-          invalid: yield* broken(),
+          reloaded: {
+            loaded: examined.filter((each) => Result.isSuccess(each.result))
+              .length,
+            invalid: yield* broken(),
+          },
+          changed,
         };
       },
     );
 
     const reload = Effect.fn("Automations.reloadLocked")(function* () {
-      return yield* lock.withPermit(reloadNow());
+      const { reloaded, changed } = yield* lock.withPermit(reloadNow());
+
+      // A loosened `when` lets the runs it deferred go, as a save does
+      for (const automation of changed) yield* hooks.reevaluate(automation);
+
+      return reloaded;
     });
 
     const validate = Effect.fn("Automations.validate")(function* (
@@ -416,8 +449,6 @@ export const layerSql = Layer.effect(
         level: "info",
         automation: definition.id,
       });
-
-      yield* hooks.reevaluate(definition.id);
 
       return yield* toAutomation(saved);
     });
