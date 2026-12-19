@@ -10,6 +10,8 @@
 import { expect, test } from "bun:test";
 import { Ran } from "@upkeep/api/checks/Schema";
 import * as Checks from "@upkeep/api/checks/Service";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import * as Held from "@upkeep/api/held/Service";
 import {
   CheckId,
   AutomationId,
@@ -354,4 +356,118 @@ test("explain walks a three-deep chain, parents first and then the run, and a ke
     key: "session:nope",
   });
   expect(result.checkGone).toMatchObject({ _tag: "LiveItemGone" });
+});
+
+test("a session assigned to another coordinator leaves the old one's stream and joins the new one's", async () => {
+  const kestrel = CoordinatorId.make("kestrel");
+  const general = CoordinatorId.make("general");
+
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+      const held = yield* Held.Service;
+      const sessions = yield* Sessions;
+
+      yield* fixture.connect("alpha");
+
+      const nobody = yield* sessions.start(spec({ title: "Nobody's" }));
+
+      const fromGeneral = yield* watch({ coordinator: general });
+      const toKestrel = yield* watch({ coordinator: kestrel });
+
+      const [unowned] = yield* held.list({
+        kinds: ["unowned-session"],
+        states: ["open"],
+        area: "all",
+      });
+
+      if (unowned === undefined) return yield* Effect.die("no unowned item");
+
+      yield* held.answer({
+        held: unowned.id,
+        choice: "kestrel",
+        from: "dashboard",
+      });
+      yield* settle;
+
+      return {
+        nobody,
+        fromGeneral: yield* Ref.get(fromGeneral),
+        toKestrel: yield* Ref.get(toKestrel),
+      };
+    }),
+  );
+
+  expect(result.fromGeneral).toEqual([
+    { _tag: "Remove", key: `session:${result.nobody.id}` },
+  ]);
+  expect(result.toKestrel).toHaveLength(1);
+  expect(result.toKestrel[0]).toMatchObject({
+    _tag: "Upsert",
+    item: {
+      _tag: "Session",
+      session: result.nobody.id,
+      coordinator: kestrel,
+    },
+  });
+});
+
+test("a remit update re-routes a running check in the view, and a finished one isn't brought back", async () => {
+  const kestrel = CoordinatorId.make("kestrel");
+
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+      const live = yield* Live.Service;
+      const sessions = yield* Sessions;
+      const checks = yield* Checks.Service;
+      const coordinators = yield* Coordinators.Service;
+
+      yield* fixture.connect("alpha");
+
+      const worker = yield* sessions.start(spec());
+      const staying = yield* startCheck("check-stay", worker.id);
+      const finished = yield* startCheck("check-done", worker.id);
+
+      yield* settle;
+
+      const before = yield* live.snapshot({});
+
+      yield* checks.finish({ check: finished.id, passed: true, summary: "ok" });
+      yield* settle;
+
+      const owner = yield* coordinators.get({ coordinator: upkeep });
+
+      yield* coordinators.update({
+        coordinator: upkeep,
+        remit: {
+          ...owner.remit,
+          repos: owner.remit.repos.filter((slug) => slug !== repo),
+        },
+      });
+
+      const kestrelRemit = (yield* coordinators.get({ coordinator: kestrel }))
+        .remit;
+
+      yield* coordinators.update({
+        coordinator: kestrel,
+        remit: { ...kestrelRemit, repos: [...kestrelRemit.repos, repo] },
+      });
+      yield* settle;
+
+      return {
+        staying,
+        finished,
+        before,
+        after: yield* live.snapshot({}),
+      };
+    }),
+  );
+
+  expect(result.before.map(keyOf)).toContain(`check:${result.finished.id}`);
+
+  expect(result.after.map(keyOf)).not.toContain(`check:${result.finished.id}`);
+  expect(
+    result.after.find((item) => keyOf(item) === `check:${result.staying.id}`),
+  ).toMatchObject({ _tag: "Check", coordinator: kestrel });
 });

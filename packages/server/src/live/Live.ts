@@ -182,11 +182,6 @@ export const layer = Layer.effect(
     const locked = <A, E>(effect: Effect.Effect<A, E>) =>
       lock.withPermits(1)(effect);
 
-    const checkItemOf = (check: Check) =>
-      coordinators
-        .route({ repo: check.repo })
-        .pipe(Effect.map((routed) => checkItem(check, routed.coordinator)));
-
     const onSession = (session: Session) =>
       locked(
         put(
@@ -202,19 +197,40 @@ export const layer = Layer.effect(
           locked(put(`run:${changed.run.id}`, runItem(changed.run))),
       });
 
+    const route = (repo: Check["repo"]) =>
+      coordinators
+        .route({ repo })
+        .pipe(Effect.map((routed) => routed.coordinator));
+
     const onCheck = (check: Check) =>
-      check.state === "running"
-        ? checkItemOf(check).pipe(
-            Effect.flatMap((item) => locked(put(`check:${check.id}`, item))),
-          )
-        : locked(put(`check:${check.id}`, undefined));
+      locked(
+        check.state === "running"
+          ? route(check.repo).pipe(
+              Effect.flatMap((coordinator) =>
+                put(`check:${check.id}`, checkItem(check, coordinator)),
+              ),
+            )
+          : put(`check:${check.id}`, undefined),
+      );
 
-    /** A remit changed: every running check goes to whoever routes its repository now. */
-    const rerouteChecks = Effect.gen(function* () {
-      const running = yield* checks.list({ states: ["running"], limit: 200 });
+    /**
+     * A remit changed: every check in the view goes to whoever routes its
+     * repository now. It reads the view under the lock, never the checks
+     * table, so a check that finished meanwhile isn't brought back.
+     */
+    const rerouteChecks = locked(
+      Effect.gen(function* () {
+        const items = [...(yield* Ref.get(view)).entries()];
 
-      yield* Effect.forEach(running, onCheck, { discard: true });
-    });
+        for (const [key, item] of items) {
+          if (!LiveItem.guards.Check(item)) continue;
+
+          const coordinator = yield* route(item.repo);
+
+          yield* put(key, Object.assign({}, item, { coordinator }));
+        }
+      }),
+    );
 
     const listen = <A>(
       stream: Stream.Stream<A>,
@@ -254,7 +270,10 @@ export const layer = Layer.effect(
           states: ["running"],
           limit: 200,
         }))
-          yield* put(`check:${check.id}`, yield* checkItemOf(check));
+          yield* put(
+            `check:${check.id}`,
+            checkItem(check, yield* route(check.repo)),
+          );
       }),
     );
 

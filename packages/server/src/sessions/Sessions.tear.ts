@@ -121,6 +121,7 @@ interface Snap {
   readonly items: ReadonlyArray<ItemView>;
   readonly deliveries: ReadonlyArray<DeliveryView>;
   readonly pending: ReadonlyArray<string>;
+  readonly stranded: ReadonlyArray<string>;
   readonly replies: ReadonlyArray<{
     readonly marker: string;
     readonly coordinator: string;
@@ -176,8 +177,27 @@ const wakeRows = Effect.gen(function* () {
   return yield* sql<{
     readonly session: string;
     readonly message: string;
-  }>`SELECT session, message FROM session_wakes ORDER BY rowid`;
+    readonly reason: string;
+    readonly role: string;
+    readonly state: string;
+  }>`SELECT w.session AS session, w.message AS message, w.reason AS reason, s.role AS role, s.state AS state
+    FROM session_wakes w JOIN sessions s ON s.id = w.session ORDER BY w.rowid`;
 });
+
+const liveSuccessor = (
+  all: ReadonlyArray<{
+    readonly id: string;
+    readonly state: string;
+    readonly replaces?: string | undefined;
+  }>,
+  id: string,
+): boolean => {
+  const next = all.find((session) => session.replaces === id);
+
+  if (next === undefined) return false;
+
+  return next.state !== "ended" || liveSuccessor(all, next.id);
+};
 
 const sessionsHost = host<App, Act, Reply, Snap>({
   open: async (ctx) => {
@@ -297,6 +317,14 @@ const sessionsHost = host<App, Act, Reply, Snap>({
         message: delivery.message,
       })),
       pending: pending.map((row) => row.message),
+      stranded: pending
+        .filter(
+          (row) =>
+            row.reason === "reply" &&
+            row.state === "ended" &&
+            (row.role !== "coordinator" || liveSuccessor(all, row.session)),
+        )
+        .map((row) => `${row.reason} on ${number(app, row.session)}`),
       replies: app.replies.map((reply) => ({ ...reply })),
     };
   },
@@ -628,7 +656,15 @@ export default test<
     }
   },
   check(w) {
-    const { items, deliveries, pending, replies } = w.snapshots.sessions;
+    const { items, deliveries, pending, stranded, replies } =
+      w.snapshots.sessions;
+
+    for (const row of stranded)
+      assert(
+        false,
+        "no-reply-waits-on-an-ended-session-that-has-somewhere-to-go",
+        `${row} is still pending on an ended session`,
+      );
 
     for (const item of items) {
       assert(

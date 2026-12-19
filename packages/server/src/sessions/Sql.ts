@@ -166,6 +166,7 @@ const retries = 3;
 const retryEvery = Duration.seconds(1);
 const keptFor = Duration.days(7);
 const compactEvery = Duration.minutes(10);
+const midConversation = Duration.hours(1);
 
 const wordsOf = (text: string) =>
   text
@@ -504,46 +505,46 @@ export const layerSql = Layer.effect(
       );
     });
 
-    /** Sends a session's stored wakes, oldest first, while its machine is connected and it's neither ended nor compacting. */
+    /** Sends a session's stored wakes, oldest first, while its machine is connected and it's neither ended nor compacting. The caller holds `delivery`. */
+    const deliverUnlocked = Effect.fnUntraced(function* (id: string) {
+      const row = yield* rowOf(id);
+
+      if (
+        row === undefined ||
+        row.state === "ended" ||
+        row.state === "compacting"
+      )
+        return "nothing" as const;
+
+      const client = yield* channel.worker(MachineId.make(row.machine));
+
+      if (Option.isNone(client)) return "nothing" as const;
+
+      for (const wake of yield* wakesOf(id)) {
+        const sent = yield* client.value["worker.message"]({
+          key: wake.id,
+          session: decodeSessionId(id),
+          message: wake.message,
+        }).pipe(Effect.result);
+
+        if (Result.isFailure(sent)) {
+          return Predicate.isTagged(sent.failure, "NotRunningHere")
+            ? ("ended" as const)
+            : ("nothing" as const);
+        }
+
+        yield* sql`DELETE FROM session_wakes WHERE id = ${wake.id}`.pipe(
+          Effect.orDie,
+        );
+      }
+
+      return "nothing" as const;
+    });
+
     const deliverStored = Effect.fnUntraced(function* (
       id: string,
     ): Effect.fn.Return<void> {
-      const outcome = yield* delivery.withPermits(1)(
-        Effect.gen(function* () {
-          const row = yield* rowOf(id);
-
-          if (
-            row === undefined ||
-            row.state === "ended" ||
-            row.state === "compacting"
-          )
-            return "nothing" as const;
-
-          const client = yield* channel.worker(MachineId.make(row.machine));
-
-          if (Option.isNone(client)) return "nothing" as const;
-
-          for (const wake of yield* wakesOf(id)) {
-            const sent = yield* client.value["worker.message"]({
-              key: wake.id,
-              session: decodeSessionId(id),
-              message: wake.message,
-            }).pipe(Effect.result);
-
-            if (Result.isFailure(sent)) {
-              return Predicate.isTagged(sent.failure, "NotRunningHere")
-                ? ("ended" as const)
-                : ("nothing" as const);
-            }
-
-            yield* sql`DELETE FROM session_wakes WHERE id = ${wake.id}`.pipe(
-              Effect.orDie,
-            );
-          }
-
-          return "nothing" as const;
-        }),
-      );
+      const outcome = yield* delivery.withPermits(1)(deliverUnlocked(id));
 
       if (outcome === "ended") {
         const row = yield* rowOf(id);
@@ -556,42 +557,56 @@ export const layerSql = Layer.effect(
      * His replies are never archived away: when a session ends, the replies
      * still waiting on it go to its coordinator's current session, said to
      * come from it. Other wakes die with the session. With nowhere to go the
-     * replies stay stored, for a fresh session to inherit.
+     * replies stay stored, for a fresh session to inherit. Moving them holds
+     * `delivery`, so a wake being stored for the session can't slip in after.
      */
     const moveEndedWakes = Effect.fnUntraced(function* (
       row: Row,
     ): Effect.fn.Return<void> {
-      const coordinator = decodeCoordinatorId(row.owner_coordinator);
-      const current = yield* currentSessionOf(coordinator);
+      const target = yield* delivery.withPermits(1)(
+        Effect.gen(function* () {
+          const coordinator = decodeCoordinatorId(row.owner_coordinator);
+          const current = yield* currentSessionOf(coordinator);
 
-      const currentRow =
-        current === undefined ? undefined : yield* rowOf(current);
+          const currentRow =
+            current === undefined ? undefined : yield* rowOf(current);
 
-      const target =
-        currentRow === undefined || currentRow.id === row.id
-          ? undefined
-          : currentRow.state === "ended"
-            ? yield* liveSuccessor(currentRow)
-            : currentRow;
+          const found =
+            currentRow === undefined || currentRow.id === row.id
+              ? undefined
+              : currentRow.state === "ended"
+                ? yield* liveSuccessor(currentRow)
+                : currentRow;
 
-      yield* sql`DELETE FROM session_wakes WHERE session = ${row.id} AND reason != 'reply'`.pipe(
-        Effect.orDie,
+          yield* sql`DELETE FROM session_wakes WHERE session = ${row.id} AND reason != 'reply'`.pipe(
+            Effect.orDie,
+          );
+
+          if (found === undefined) return undefined;
+
+          for (const wake of yield* wakesOf(row.id)) {
+            yield* sql`UPDATE session_wakes SET session = ${found.id},
+              message = ${`From ${row.title}, which ended: ${wake.message}`} WHERE id = ${wake.id}`.pipe(
+              Effect.orDie,
+            );
+          }
+
+          return found;
+        }),
       );
 
-      if (target === undefined) return;
-
-      for (const wake of yield* wakesOf(row.id)) {
-        yield* sql`UPDATE session_wakes SET session = ${target.id},
-          message = ${`From ${row.title}, which ended: ${wake.message}`} WHERE id = ${wake.id}`.pipe(
-          Effect.orDie,
-        );
-      }
-
-      yield* deliverStored(target.id);
+      if (target !== undefined) yield* deliverStored(target.id);
     });
 
     // ---- wake -----------------------------------------------------------
 
+    /**
+     * Sends or stores a wake for a session that was live when asked. Under
+     * `delivery` it reads the session again: an ended one sends the wake on
+     * to its successor instead of storing it, and a live one with wakes
+     * already stored stores this one behind them, so no wake overtakes an
+     * older one.
+     */
     const wakeLive = Effect.fnUntraced(function* (
       row: Row,
       input: Wake,
@@ -607,31 +622,63 @@ export const layerSql = Layer.effect(
 
       if (!known) return yield* noRunner(row);
 
-      const store = storeWake(key, row.id, input.reason, input.message);
+      const outcome = yield* delivery.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* rowOf(row.id);
 
-      if (row.state === "compacting") return yield* store;
+          if (current === undefined || current.state === "ended")
+            return "ended" as const;
 
-      const client = yield* channel.worker(MachineId.make(row.machine));
+          const store = storeWake(key, row.id, input.reason, input.message);
 
-      if (Option.isNone(client)) return yield* store;
+          if (current.state === "compacting") {
+            yield* store;
 
-      const sent = yield* viaWorker(row.machine, (worker) =>
-        worker["worker.message"]({
-          key,
-          session: decodeSessionId(row.id),
-          message: input.message,
+            return "stored" as const;
+          }
+
+          const client = yield* channel.worker(MachineId.make(row.machine));
+
+          if (Option.isNone(client)) {
+            yield* store;
+
+            return "stored" as const;
+          }
+
+          if ((yield* wakesOf(row.id)).length > 0) {
+            yield* store;
+
+            return "queued" as const;
+          }
+
+          const sent = yield* viaWorker(row.machine, (worker) =>
+            worker["worker.message"]({
+              key,
+              session: decodeSessionId(row.id),
+              message: input.message,
+            }),
+          ).pipe(Effect.result);
+
+          if (Result.isSuccess(sent)) return "sent" as const;
+
+          if (Predicate.isTagged(sent.failure, "NotRunningHere"))
+            return "gone" as const;
+
+          yield* store;
+
+          return "stored" as const;
         }),
-      ).pipe(Effect.result);
+      );
 
-      if (Result.isSuccess(sent)) return;
+      if (outcome === "queued") return yield* deliverStored(row.id);
 
-      if (Predicate.isTagged(sent.failure, "NotRunningHere")) {
-        yield* markEnded(row);
+      if (outcome === "ended" || outcome === "gone") {
+        const latest = (yield* rowOf(row.id)) ?? row;
 
-        return yield* wakeEnded(row, input);
+        if (outcome === "gone") yield* markEnded(latest);
+
+        return yield* wakeEnded(latest, input);
       }
-
-      return yield* store;
     });
 
     /** An ended session's wake goes to its newest successor, or fails `SessionEnded`. */
@@ -905,14 +952,19 @@ export const layerSql = Layer.effect(
 
       yield* insertSession(successor);
 
-      const at = yield* nowIso;
+      yield* delivery.withPermits(1)(
+        Effect.gen(function* () {
+          const at = yield* nowIso;
 
-      yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at} WHERE id = ${old.id} AND state != 'ended'`.pipe(
-        Effect.orDie,
+          yield* sql`UPDATE sessions SET state = 'ended', ended_at = ${at} WHERE id = ${old.id} AND state != 'ended'`.pipe(
+            Effect.orDie,
+          );
+          yield* sql`UPDATE session_wakes SET session = ${successor.id} WHERE session = ${old.id}`.pipe(
+            Effect.orDie,
+          );
+        }),
       );
-      yield* sql`UPDATE session_wakes SET session = ${successor.id} WHERE session = ${old.id}`.pipe(
-        Effect.orDie,
-      );
+
       yield* publish(old.id);
 
       const row = yield* requireRow(successor.id).pipe(Effect.orDie);
@@ -1066,6 +1118,11 @@ export const layerSql = Layer.effect(
         states: ["done"],
       });
 
+      const inProgress = yield* works.list({
+        coordinator,
+        states: ["in-progress"],
+      });
+
       const newlyDone = finished.some(
         (item) =>
           compactedAt === undefined ||
@@ -1076,7 +1133,7 @@ export const layerSql = Layer.effect(
         compactedAt !== undefined &&
         nowMillis - compactedAt < Duration.toMillis(compactEvery);
 
-      if (newlyDone && !recently) {
+      if (newlyDone && !recently && inProgress.length === 0) {
         yield* compact({ session: decodeSessionId(row.id) });
 
         return;
@@ -1090,6 +1147,25 @@ export const layerSql = Layer.effect(
         nowMillis - DateTime.toEpochMillis(DateTime.makeUnsafe(row.started_at));
 
       if (age < Duration.toMillis(Duration.days(days))) return;
+
+      const asking = (yield* held.list({ states: ["open"], area: "all" })).some(
+        (item) => item.about.session === row.id,
+      );
+
+      if (asking) return;
+
+      const since = DateTime.formatIso(
+        DateTime.subtractDuration(now, midConversation),
+      );
+
+      const talking = yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM session_says WHERE session = ${row.id} AND at > ${since}
+        AND key NOT LIKE 'held:%' AND key NOT LIKE 'fresh-check:%' LIMIT 1`.pipe(
+        Effect.orDie,
+      );
+
+      if (talking.length > 0) return;
 
       const day = DateTime.formatIso(now).slice(0, 10);
 

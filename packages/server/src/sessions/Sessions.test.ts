@@ -1029,6 +1029,131 @@ test("a coordinator observed idle compacts once its work is done, at most once i
   expect(result.asked[0]).toContain("coordinators.freshSession");
 });
 
+test("a coordinator doesn't compact while work of its own is in progress", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const work = yield* Work.Service;
+      const own = yield* coordinatorOf(upkeep);
+
+      const done = yield* newWork(upkeep);
+      const going = yield* newWork(upkeep);
+
+      yield* work.update({ work: going.id, patch: { state: "in-progress" } });
+      yield* work.update({ work: done.id, patch: { state: "done" } });
+      yield* TestClock.adjust("1 second");
+      yield* sessions.observe({ session: own.id, state: "idle" });
+
+      const during = (yield* fixture.compacts).length;
+
+      yield* work.update({ work: going.id, patch: { state: "review" } });
+      yield* TestClock.adjust("1 second");
+      yield* sessions.observe({ session: own.id, state: "running" });
+      yield* sessions.observe({ session: own.id, state: "idle" });
+
+      return { during, after: (yield* fixture.compacts).length };
+    }),
+  );
+
+  expect(result.during).toBe(0);
+  expect(result.after).toBe(1);
+});
+
+test("an old coordinator isn't asked for a handover mid-conversation, while a question about it is open or within an hour of something said to it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const sql = yield* SqlClient.SqlClient;
+      const own = yield* coordinatorOf(upkeep);
+
+      const longAgo = DateTime.formatIso(
+        DateTime.subtractDuration(yield* DateTime.now, Duration.days(8)),
+      );
+
+      yield* sql`UPDATE sessions SET started_at = ${longAgo} WHERE id = ${own.id}`;
+
+      const asked = Effect.map(fixture.delivered, (all) =>
+        toSession(all, own.id).filter((delivery) =>
+          delivery.message.includes("coordinators.freshSession"),
+        ),
+      );
+
+      const idle = sessions
+        .observe({ session: own.id, state: "running" })
+        .pipe(
+          Effect.andThen(sessions.observe({ session: own.id, state: "idle" })),
+        );
+
+      const question = yield* permission(own.id, "Push now");
+
+      yield* idle;
+
+      const whileAsking = (yield* asked).length;
+
+      yield* held.answer({
+        held: question.id,
+        choice: "allow-once",
+        from: "dashboard",
+      });
+      yield* sessions.say({ key: "say-1", session: own.id, text: "Go on" });
+      yield* TestClock.adjust("30 minutes");
+      yield* idle;
+
+      const whileTalking = (yield* asked).length;
+
+      yield* TestClock.adjust("31 minutes");
+      yield* idle;
+
+      return { whileAsking, whileTalking, quiet: (yield* asked).length };
+    }),
+  );
+
+  expect(result.whileAsking).toBe(0);
+  expect(result.whileTalking).toBe(0);
+  expect(result.quiet).toBe(1);
+});
+
+test("a wake never overtakes an older one still stored for the session", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const worker = yield* begin();
+
+      const ask = (message: string) =>
+        sessions.wake({ session: worker.id, reason: "ask", message });
+
+      yield* Ref.set(fixture.drop, 10);
+
+      const stored = yield* Effect.forkChild(ask("older"));
+
+      yield* TestClock.adjust("10 seconds");
+      yield* Fiber.join(stored);
+
+      yield* Ref.set(fixture.drop, 0);
+
+      const waiting = yield* wakeRows;
+
+      yield* ask("newer");
+
+      return {
+        waiting,
+        delivered: (yield* fixture.delivered).map(
+          (delivery) => delivery.message,
+        ),
+        left: yield* wakeRows,
+      };
+    }),
+  );
+
+  expect(result.waiting).toHaveLength(1);
+  expect(result.delivered).toEqual(["older", "newer"]);
+  expect(result.left).toEqual([]);
+});
+
 const permission = (session: SessionId, title: string) =>
   Held.Service.use((held) =>
     held.hold({
