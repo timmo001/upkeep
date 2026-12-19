@@ -3,7 +3,7 @@
  * runner (W2's runners, behind `worker.startSession` and its kin) and the
  * Inbox door (W2's `plannotator inbox` client, behind `worker.inboxSend`).
  * Each has a default that says it's absent, so a worker without them still
- * runs scripts; the integrator swaps in W2's layers when W2 merges.
+ * runs scripts; the runtime uses W2's layers on machines that have the tools.
  */
 import {
   type InboxSent,

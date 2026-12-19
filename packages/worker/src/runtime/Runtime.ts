@@ -9,7 +9,10 @@
  * - `Link`, `Server`: the socket, and `ServerRpcs` called over it.
  * - `Hello`, `Lanes`, `Executor`: the hello, the claim loop, one run's steps.
  * - `Handlers`: what the server asks of this machine (`WorkerRpcs`).
- * - `Ports`: the session runner and Inbox door, W2's, absent until it merges.
+ * - `Ports`: the session runner and Inbox door. Where `opencode` is among the
+ *   machine's tools, W2's runners over its OpenCode and their relay; where
+ *   `plannotator` is, W2's door and its reply watcher. Elsewhere each port's
+ *   default says it's absent.
  * - W4's `Checkouts`, from the config's `checkouts` section, with git
  *   signed by `GitHubAccess`'s tokens.
  * - `layerWith` takes a step registry; `layer` uses the worker's own, the
@@ -20,18 +23,23 @@
  */
 import type { MachineId } from "@upkeep/api/ids";
 import { WorkerRpcs } from "@upkeep/api/channel";
+import { OpenCode } from "@upkeep/opencode-client/Client";
 import { BunServices, BunSocket } from "@effect/platform-bun";
 import { Effect, Layer, type Redacted } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { RpcServer } from "effect/rpc";
+import * as Runners from "../agents/runners/Runners.ts";
+import * as RunnersWatcher from "../agents/runners/Watcher.ts";
 import * as Checkouts from "../checkouts/Checkouts.ts";
 import { CheckoutsConfig } from "../checkouts/Config.ts";
+import * as InboxDoor from "../door/Door.ts";
+import * as DoorWatcher from "../door/Watcher.ts";
 import * as Registry from "../steps/registry.ts";
 import { WorkerConfig, layer as configLayer } from "./Config.ts";
 import { layer as executorLayer } from "./Executor.ts";
 import * as GitHub from "./GitHub.ts";
 import { layer as handlersLayer } from "./Handlers.ts";
-import { Identity, layer as helloLayer } from "./Hello.ts";
+import { Identity, layer as helloLayer, toolsOf } from "./Hello.ts";
 import { layer as lanesLayer } from "./Lanes.ts";
 import * as Link from "./Link.ts";
 import { Door, SessionRunner } from "./Ports.ts";
@@ -98,20 +106,35 @@ export const layerOn = <E, EL>(
     Layer.provideMerge(wire),
   );
 
-  const parts = Layer.mergeAll(
-    identity,
-    config,
-    runLogLayer,
-    SessionRunner.layerNone,
-    Door.layerNone,
-    workerLayer,
-  );
+  const parts = Layer.mergeAll(identity, config, runLogLayer, workerLayer);
+
+  const base = Layer.merge(server, parts);
+
+  // The runners need this machine's OpenCode and the door its Plannotator
+  // Inbox: each runs, with its watcher, only where the tool is.
+  const ports = Layer.unwrap(
+    Effect.gen(function* () {
+      const tools = yield* toolsOf(yield* WorkerConfig);
+
+      const runner = tools.includes("opencode")
+        ? Layer.merge(Runners.layer, RunnersWatcher.layer).pipe(
+            Layer.provide(OpenCode.layer),
+          )
+        : SessionRunner.layerNone;
+
+      const door = tools.includes("plannotator")
+        ? Layer.merge(InboxDoor.layer, DoorWatcher.layer)
+        : Door.layerNone;
+
+      return Layer.merge(runner, door);
+    }),
+  ).pipe(Layer.provideMerge(base));
 
   const services = Layer.mergeAll(
     stepStateLayer,
     trackedLayer,
     GitHub.layer.pipe(Layer.provide(GitHub.layerGh)),
-  ).pipe(Layer.provideMerge(Layer.merge(server, parts)));
+  ).pipe(Layer.provideMerge(ports));
 
   const checkouts = Layer.unwrap(
     Effect.gen(function* () {

@@ -161,7 +161,10 @@ export const workerHost = (machine: Machine) =>
 
           yield* fs.writeFileString(
             config,
+            // No tools: a worker here never reaches the machine's own
+            // OpenCode or Inbox, only the stand-ins.
             JSON.stringify({
+              tools: [],
               checkouts: {
                 mirrors: `${tear.dataDir}/git`,
                 worktrees: `${tear.dataDir}/worktrees`,

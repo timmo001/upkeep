@@ -302,6 +302,8 @@ const configIn = (scope: Scope.Scope) =>
     yield* fs.writeFileString(
       path,
       JSON.stringify({
+        // No tools, so the worker never reaches this machine's OpenCode or Inbox.
+        tools: [],
         checkouts: {
           mirrors: `${folder}/git`,
           worktrees: `${folder}/worktrees`,

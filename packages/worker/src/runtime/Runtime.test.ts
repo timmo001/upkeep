@@ -48,9 +48,11 @@ const configIn = (folder: string, steps?: ReadonlyArray<string>) =>
 
     yield* fs.writeFileString(
       path,
-      // An undefined `steps` is left out, as if the config never set it
+      // An undefined `steps` is left out, as if the config never set it. No
+      // tools, so the worker never reaches this machine's OpenCode or Inbox.
       JSON.stringify({
         steps,
+        tools: [],
         checkouts: {
           mirrors: `${folder}/git`,
           worktrees: `${folder}/worktrees`,

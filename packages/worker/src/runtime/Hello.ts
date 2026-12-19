@@ -96,6 +96,16 @@ const findTools = Effect.gen(function* () {
   );
 });
 
+/** The tools this machine has: the config's `tools`, else those on `PATH`. */
+export const toolsOf = (
+  config: WorkerConfig["Service"],
+): Effect.Effect<
+  ReadonlyArray<string>,
+  Config.ConfigError,
+  FileSystem.FileSystem | Path.Path
+> =>
+  Option.isSome(config.tools) ? Effect.succeed(config.tools.value) : findTools;
+
 export const layer = Layer.effect(
   Hello,
   Effect.gen(function* () {
@@ -122,9 +132,7 @@ export const layer = Layer.effect(
       onSome: Effect.succeed,
     });
 
-    const tools = Option.isSome(config.tools)
-      ? config.tools.value
-      : yield* findTools;
+    const tools = yield* toolsOf(config);
 
     // An empty list tells the server every step, so a worker with none to
     // offer still says none but never claims (`Lanes`).
