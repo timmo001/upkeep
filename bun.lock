@@ -189,6 +189,7 @@
         "effect": "4.1.0",
       },
       "devDependencies": {
+        "@anomaly/tear": "0.4.0",
         "@effect/tsgo": "0.78.0",
         "@opentui/core": "0.9.18",
         "@opentui/solid": "0.9.18",

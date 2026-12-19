@@ -7,6 +7,8 @@
  * `agents` system suite's.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction -- the tests spell the plugin's plain-data events as the host sends them */
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
 import { expect, test } from "bun:test";
 import { Option } from "effect";
 import {
@@ -14,6 +16,7 @@ import {
   coordinatorSession,
   failureMessage,
   linkInput,
+  startedByUpkeep,
 } from "./link";
 
 const where = { machine: "station", runner: "headless" } as const;
@@ -50,19 +53,36 @@ test("a session Upkeep started links with its work, coordinator and role from th
   });
 });
 
-test("OpenCode's parent session wins over the one Upkeep named", () => {
+test("OpenCode's parent session is the link's parent, and a child takes nothing else from the metadata it inherited", () => {
   const link = linkInput(
     {
       sessionID: "ses_2",
       parentID: "ses_parent",
       directory: "/work",
-      metadata: { upkeep: { parent: "ses_named", coordinator: "upkeep" } },
+      title: "Look at the gate",
+      metadata: {
+        upkeep: {
+          key: "k1",
+          role: "coordinator",
+          title: "The parent's title",
+          parent: "ses_named",
+          coordinator: "upkeep",
+          work: "wrk_1",
+          runner: "herdr",
+        },
+      },
     },
     where,
   );
 
-  expect(link.parent).toBe("ses_parent");
-  expect(link.coordinator).toBe("upkeep");
+  expect(link).toEqual({
+    session: "ses_2",
+    parent: "ses_parent",
+    machine: "station",
+    runner: "headless",
+    directory: "/work",
+    title: "Look at the gate",
+  });
 });
 
 test("the parent Upkeep named is used when OpenCode has none", () => {
@@ -176,3 +196,75 @@ test("the brief becomes text with its prompt, the others and the open work", () 
 test("a brief of another shape is kept whole rather than lost", () => {
   expect(briefMessage({ surprise: true })).toContain('"surprise": true');
 });
+
+interface Marked {
+  readonly key: boolean;
+  readonly run: boolean;
+  readonly ask: boolean;
+  readonly role: "coordinator" | "builder" | "none";
+  readonly named: boolean;
+  readonly parent: boolean;
+}
+
+const marked = gen.record({
+  key: gen.bool(),
+  run: gen.bool(),
+  ask: gen.bool(),
+  role: gen.constantFrom("coordinator", "builder", "none"),
+  named: gen.bool(),
+  parent: gen.bool(),
+});
+
+const metadataOf = (given: Marked) => ({
+  upkeep: {
+    ...(given.key && { key: "k1" }),
+    ...(given.run && { run: "run_1" }),
+    ...(given.ask && { ask: "ask_1" }),
+    ...(given.role !== "none" && { role: given.role }),
+    ...(given.parent && { parent: "ses_named" }),
+    ...(given.named && {
+      work: "wrk_1",
+      coordinator: "upkeep",
+      why: "The parent's reason",
+      title: "The parent's title",
+    }),
+  },
+});
+
+propTest(
+  "a session with a parent is never one Upkeep started, whatever metadata it inherited, and links as a child with its own title",
+  property(marked, (given) => {
+    const created = {
+      sessionID: "ses_child",
+      parentID: "ses_parent",
+      directory: "/work",
+      title: "The child's own title",
+      metadata: metadataOf(given),
+    };
+
+    expect(startedByUpkeep(created)).toBe(false);
+    expect(coordinatorSession(created)._tag).toBe("None");
+
+    expect(linkInput(created, where)).toEqual({
+      session: "ses_child",
+      parent: "ses_parent",
+      machine: "station",
+      runner: "headless",
+      directory: "/work",
+      title: "The child's own title",
+    });
+  }),
+);
+
+propTest(
+  "a session without a parent is Upkeep's own exactly when it carries a run, a key or an ask",
+  property(marked, (given) => {
+    expect(
+      startedByUpkeep({
+        sessionID: "ses_1",
+        directory: "/work",
+        metadata: metadataOf(given),
+      }),
+    ).toBe(given.key || given.run || given.ask);
+  }),
+);

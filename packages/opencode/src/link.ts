@@ -65,16 +65,24 @@ export interface LinkInput {
   readonly title?: string;
 }
 
+/**
+ * What Upkeep set on a session. A session with a parent is a child OpenCode
+ * made (a subagent), and OpenCode copies its parent's metadata onto it, key
+ * and run included, so none of it says anything about the child.
+ */
 const upkeepOf = (created: Created) =>
-  Option.flatMap(decodeMetadata(created.metadata ?? {}), (meta) =>
-    Option.fromNullishOr(meta.upkeep),
-  );
+  Option.isSome(Option.fromNullishOr(created.parentID))
+    ? Option.none()
+    : Option.flatMap(decodeMetadata(created.metadata ?? {}), (meta) =>
+        Option.fromNullishOr(meta.upkeep),
+      );
 
 /**
  * The parent is OpenCode's own when the session has one, else the one Upkeep
- * named; the work, coordinator and role come only from what Upkeep set. A
- * session Upkeep didn't start links with none of them, and the server owns
- * it by its parent or gives it to General.
+ * named; the work, coordinator and role come only from what Upkeep set on a
+ * session without a parent. A session Upkeep didn't start, and a child of
+ * another, links with none of them, and the server owns it by its parent or
+ * gives it to General.
  */
 export const linkInput = (created: Created, where: Where): LinkInput => {
   const upkeep = Option.getOrUndefined(upkeepOf(created));
