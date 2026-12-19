@@ -4,9 +4,9 @@
  * folder, and `Runtime.layer` dialling its channel over a real WebSocket with
  * a worker token the server issued, and with the worker's own step registry
  * (`labels`). The worker says hello, so the server knows the machine, holds
- * it connected and has what it said. The hello's `steps` are the config's,
- * and none, as here, means every step, as the contract says, so `labels`
- * isn't named in it. The `boot` system suite can't carry this yet, as Tear's
+ * it connected and has what it said. The hello's `steps` are the registry's,
+ * narrowed by the config's `steps` when it sets them, so a step the worker
+ * lacks is never offered. The `boot` system suite can't carry this, as Tear's
  * Effect hosts have no WebSockets.
  */
 import { expect, test } from "bun:test";
@@ -40,15 +40,17 @@ const server = (stateDir: string) =>
     Layer.provideMerge(BunHttpServer.layerTest),
   );
 
-/** A worker config whose checkouts stay in `folder`. */
-const configIn = (folder: string) =>
+/** A worker config whose checkouts stay in `folder`, taking `steps` when given. */
+const configIn = (folder: string, steps?: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = `${folder}/worker.json`;
 
     yield* fs.writeFileString(
       path,
+      // An undefined `steps` is left out, as if the config never set it
       JSON.stringify({
+        steps,
         checkouts: {
           mirrors: `${folder}/git`,
           worktrees: `${folder}/worktrees`,
@@ -59,68 +61,74 @@ const configIn = (folder: string) =>
     return path;
   });
 
-test("a worker dials the server's channel with its token and says hello", async () => {
-  const seen = await Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const folder = yield* fs.makeTempDirectoryScoped();
+test.each([
+  { config: undefined, offered: ["labels"] },
+  { config: ["deps", "labels"], offered: ["labels"] },
+])(
+  "a worker dials the server's channel with its token and says hello, offering $offered for $config",
+  async ({ config: steps, offered }) => {
+    const seen = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const folder = yield* fs.makeTempDirectoryScoped();
 
-        return yield* Effect.gen(function* () {
-          const infra = yield* Infra;
-          const machines = yield* Machines;
+          return yield* Effect.gen(function* () {
+            const infra = yield* Infra;
+            const machines = yield* Machines;
 
-          const issued = yield* infra.issueToken({
-            name: "worker",
-            scope: "worker",
-            machine,
-          });
+            const issued = yield* infra.issueToken({
+              name: "worker",
+              scope: "worker",
+              machine,
+            });
 
-          const base = yield* HttpServer.addressFormattedWith(Effect.succeed);
-          const config = yield* configIn(folder);
+            const base = yield* HttpServer.addressFormattedWith(Effect.succeed);
+            const config = yield* configIn(folder, steps);
 
-          // The worker gets a scope of its own, so it hangs up before the server stops
-          const connected = yield* Effect.scoped(
-            Effect.gen(function* () {
-              yield* Layer.build(
-                Runtime.layer({
-                  server: base,
-                  machine,
-                  token: issued.secret,
-                  config,
-                  version: "0.0.0-test",
-                }).pipe(Layer.provide(FetchHttpClient.layer)),
-              );
+            // The worker gets a scope of its own, so it hangs up before the server stops
+            const connected = yield* Effect.scoped(
+              Effect.gen(function* () {
+                yield* Layer.build(
+                  Runtime.layer({
+                    server: base,
+                    machine,
+                    token: issued.secret,
+                    config,
+                    version: "0.0.0-test",
+                  }).pipe(Layer.provide(FetchHttpClient.layer)),
+                );
 
-              return yield* machines.list().pipe(
-                Effect.repeat({
-                  schedule: Schedule.spaced("50 millis"),
-                  until: (known) => known.some((each) => each.connected),
-                }),
-                Effect.timeout("10 seconds"),
-              );
-            }),
-          );
+                return yield* machines.list().pipe(
+                  Effect.repeat({
+                    schedule: Schedule.spaced("50 millis"),
+                    until: (known) => known.some((each) => each.connected),
+                  }),
+                  Effect.timeout("10 seconds"),
+                );
+              }),
+            );
 
-          return connected.map((each) => ({
-            id: each.id,
-            connected: each.connected,
-            protocol: each.protocol,
-            version: each.version,
-            steps: each.capabilities.steps,
-          }));
-        }).pipe(Effect.provide(server(folder)));
-      }),
-    ).pipe(Effect.provide(BunServices.layer)),
-  );
+            return connected.map((each) => ({
+              id: each.id,
+              connected: each.connected,
+              protocol: each.protocol,
+              version: each.version,
+              steps: each.capabilities.steps,
+            }));
+          }).pipe(Effect.provide(server(folder)));
+        }),
+      ).pipe(Effect.provide(BunServices.layer)),
+    );
 
-  expect(seen).toEqual([
-    {
-      id: machine,
-      connected: true,
-      protocol,
-      version: "0.0.0-test",
-      steps: [],
-    },
-  ]);
-});
+    expect(seen).toEqual([
+      {
+        id: machine,
+        connected: true,
+        protocol,
+        version: "0.0.0-test",
+        steps: offered,
+      },
+    ]);
+  },
+);

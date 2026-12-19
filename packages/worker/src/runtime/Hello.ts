@@ -8,6 +8,7 @@
  * still ask it to describe itself or update.
  */
 import type { MachineId } from "@upkeep/api/ids";
+import type { StepId } from "@upkeep/api/steps";
 import { Capabilities } from "@upkeep/api/machines/Schema";
 import type { Placement } from "@upkeep/api/machines/Schema";
 import { protocol } from "@upkeep/api/protocol";
@@ -30,6 +31,7 @@ import { Link } from "./Link.ts";
 import { WorkerConfig } from "./Config.ts";
 import { SessionRunner } from "./Ports.ts";
 import { ServerClient } from "./Server.ts";
+import { StepRegistry } from "./Steps.ts";
 
 /** Who this worker is: the machine its token names, and the version it runs. */
 export class Identity extends Context.Service<
@@ -55,6 +57,8 @@ export class Hello extends Context.Service<
   Hello,
   {
     readonly state: SubscriptionRef.SubscriptionRef<State>;
+    /** The steps it offers: the registry's, narrowed by the config's `steps`. */
+    readonly steps: ReadonlyArray<StepId>;
     /** The placement the server last gave, refreshed on a nudge. */
     readonly setPlacement: (placement: Placement) => Effect.Effect<void>;
   }
@@ -100,6 +104,7 @@ export const layer = Layer.effect(
     const client = yield* ServerClient;
     const runner = yield* SessionRunner;
     const config = yield* WorkerConfig;
+    const registry = yield* StepRegistry;
 
     const os = yield* Option.match(osOf(process.platform), {
       onNone: () =>
@@ -121,6 +126,22 @@ export const layer = Layer.effect(
       ? config.tools.value
       : yield* findTools;
 
+    // An empty list tells the server every step, so a worker with none to
+    // offer still says none but never claims (`Lanes`).
+    const steps =
+      config.steps.length === 0
+        ? registry.ids
+        : registry.ids.filter((id) => config.steps.includes(id));
+
+    const missing = config.steps.filter(
+      (id) => !registry.ids.some((each) => each === id),
+    );
+
+    if (missing.length > 0)
+      yield* Effect.logWarning(
+        `The config names steps this worker doesn't have, so it won't offer them: ${missing.join(", ")}`,
+      );
+
     const state = yield* SubscriptionRef.make<State>(State.Down());
 
     const capabilities = Effect.fnUntraced(function* () {
@@ -129,7 +150,7 @@ export const layer = Layer.effect(
         arch,
         runners: yield* runner.runners(),
         tools,
-        steps: config.steps,
+        steps,
       } satisfies Capabilities;
     });
 
@@ -191,6 +212,7 @@ export const layer = Layer.effect(
 
     return Hello.of({
       state,
+      steps,
       setPlacement: (placement) =>
         SubscriptionRef.update(state, (now): State =>
           State.$is("Connected")(now) ? State.Connected({ placement }) : now,
