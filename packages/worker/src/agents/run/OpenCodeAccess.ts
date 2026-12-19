@@ -1,14 +1,21 @@
 /**
  * What AgentRun and Ask use of the machine's OpenCode service: make a session,
  * prompt it, wait until it's idle, read its last answer, interrupt it,
- * archive it, and say whether the service answers at all. It's the same
- * operations as `@upkeep/opencode-client`'s `OpenCode` (W2), narrowed to what
- * an agent run needs, so the integrator bridges the two with one small layer;
- * until W2 merges this is where the agent code's tests meet OpenCode.
+ * archive it, and say whether the service answers at all. It's
+ * `@upkeep/opencode-client`'s `OpenCode` (W2) narrowed to what an agent run
+ * needs, with its three failures as one `OpenCodeProblem`; `layer` is that
+ * narrowing over the real client, and the agent code's tests script it.
  */
 import type { SessionId } from "@upkeep/api/ids";
 import type { Json } from "@upkeep/api/ids";
-import { Context, type Effect, Schema } from "effect";
+import { SessionId as SessionIdSchema } from "@upkeep/api/ids";
+import { OpenCode } from "@upkeep/opencode-client/Client";
+import type {
+  OpenCodeRejected,
+  OpenCodeUnavailable,
+  SessionGone,
+} from "@upkeep/opencode-client/Errors";
+import { Context, Effect, Layer, Match, Schema } from "effect";
 
 /** `unavailable`: no service or no answer. `gone`: the session isn't there. `rejected`: the service refused. */
 export class OpenCodeProblem extends Schema.TaggedError<OpenCodeProblem>()(
@@ -16,6 +23,7 @@ export class OpenCodeProblem extends Schema.TaggedError<OpenCodeProblem>()(
   {
     kind: Schema.Literals(["unavailable", "gone", "rejected"]),
     message: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
   },
 ) {}
 
@@ -57,3 +65,73 @@ export class OpenCodeAccess extends Context.Service<
   OpenCodeAccess,
   Interface
 >()("@upkeep/worker/agents/run/OpenCodeAccess") {}
+
+const decodeSession = Schema.decodeUnknownEffect(SessionIdSchema);
+
+const problemOf = (
+  error: OpenCodeUnavailable | OpenCodeRejected | SessionGone,
+): OpenCodeProblem =>
+  Match.value(error).pipe(
+    Match.tagsExhaustive({
+      OpenCodeUnavailable: (cause) =>
+        new OpenCodeProblem({
+          kind: "unavailable",
+          message: cause.message,
+          cause,
+        }),
+      OpenCodeRejected: (cause) =>
+        new OpenCodeProblem({
+          kind: "rejected",
+          message: cause.message,
+          cause,
+        }),
+      SessionGone: (cause) =>
+        new OpenCodeProblem({
+          kind: "gone",
+          message: `OpenCode has no session ${cause.session}`,
+          cause,
+        }),
+    }),
+  );
+
+/** The port over this machine's real OpenCode client. */
+export const layer = Layer.effect(
+  OpenCodeAccess,
+  Effect.gen(function* () {
+    const oc = yield* OpenCode;
+
+    return OpenCodeAccess.of({
+      create: (input) =>
+        oc.create(input).pipe(
+          Effect.mapError(problemOf),
+          Effect.flatMap((info) =>
+            decodeSession(info.id).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OpenCodeProblem({
+                    kind: "rejected",
+                    message: `OpenCode made a session with an id Upkeep can't use: ${info.id}`,
+                    cause,
+                  }),
+              ),
+            ),
+          ),
+          Effect.map((id) => ({ id })),
+        ),
+      prompt: (session, text) =>
+        oc.prompt(session, text).pipe(Effect.mapError(problemOf)),
+      wait: (session) => oc.wait(session).pipe(Effect.mapError(problemOf)),
+      lastAssistantText: (session) =>
+        oc.lastAssistantText(session).pipe(Effect.mapError(problemOf)),
+      interrupt: (session) =>
+        oc.interrupt(session).pipe(Effect.mapError(problemOf)),
+      archive: (session) =>
+        oc.update(session, { archived: true }).pipe(Effect.mapError(problemOf)),
+      available: () =>
+        oc.active().pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        ),
+    });
+  }),
+);

@@ -2,10 +2,13 @@
  * A Tear model of AgentRun: its real service, Held, Coordinators and Infra on
  * their `layerSql` over `:memory:`, Checkouts over real `git` with two bare
  * origins on `file://`, and the real Outages and RunLog, on a test clock set
- * before they build. What isn't merged in Wave 3 stands in locally: Sessions
- * and Wiki (S9, S10) record what they're asked, and OpenCode (W2) is a
- * scripted agent that answers prompts, commits in its worktree, never
- * finishes, or goes away and comes back.
+ * before they build. Three stand in locally: Sessions, whose `start` is
+ * where the scripted agent begins (the real one would need a machine and its
+ * channel to place a session), and Wiki, which records proposals (the real one
+ * needs a git checkout per app); OpenCode is that scripted agent behind the
+ * `OpenCodeAccess` port, answering prompts, committing in its worktree, never
+ * finishing, or going away and coming back. The port's bridge to W2's real
+ * client is tested in `OpenCodeAccess.test.ts`.
  *
  * Each action is one `AgentRun.run`, seeded in its contract, what the agent
  * does (a valid block, a broken one, a repaired one, a question, nothing, or
