@@ -24,7 +24,11 @@ import {
 import { Effect, FileSystem, Option, Path, Predicate, Schema } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import type { CheckRunner } from "../../agents/run/Checks.ts";
-import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
+import {
+  Checkouts,
+  PushRejected,
+  type Worktree,
+} from "../../checkouts/Checkouts.ts";
 import type { CurrentRun } from "../../runtime/Steps.ts";
 import { Host } from "../deps/Host.ts";
 import {
@@ -32,12 +36,16 @@ import {
   exec,
   failureOf,
   git,
+  headOf,
   holdPush,
   pushingOnce,
   readRepository,
+  resetTo,
   runChecks,
   sameRepo,
   stepFailed,
+  unparked,
+  withReason,
 } from "../deps/shared.ts";
 import { SyncConfig, sectionKey } from "./config.ts";
 import { Change, subject } from "./subject.ts";
@@ -127,15 +135,16 @@ const appsOf = Effect.fnUntraced(function* (source: RepoSlug) {
     .toSorted();
 });
 
-/** The apps a call is for, leaving archived and forked ones with a line in the log. */
+/** The apps a call is for, leaving archived, forked and parked ones with a line in the log. */
 const targetsOf = Effect.fnUntraced(function* (
   input: StepInput<"sync">,
   source: RepoSlug,
+  context: StepContext,
 ) {
   const host = yield* Host;
   const tracked = yield* host.tracked;
 
-  const named = sameRepo(input.repo, source)
+  const found = sameRepo(input.repo, source)
     ? yield* appsOf(source)
     : tracked.some((each) => sameRepo(each, input.repo))
       ? (yield* hasSyncFile(input.repo))
@@ -143,10 +152,12 @@ const targetsOf = Effect.fnUntraced(function* (
         : []
       : [];
 
-  if (named.length === 0)
+  if (found.length === 0)
     yield* host.log.info(
       `${input.repo}: no tracked app takes anything from groundwork`,
     );
+
+  const named = yield* unparked(found, context.automation);
 
   const apps: Array<RepoSlug> = [];
 
@@ -202,7 +213,7 @@ const runSync = Effect.fnUntraced(function* (
     ),
   );
 
-  if (Number(out.exitCode) > 1)
+  if (out.exitCode !== 0 && out.exitCode !== 1)
     return yield* stepFailed(
       id,
       `groundwork's sync exited with ${out.exitCode}: ${out.stderr.trim().split("\n").slice(-20).join("\n")}`,
@@ -271,6 +282,7 @@ const appOf = (
 
 export const check = Effect.fn("sync.check")(function* (
   input: StepInput<"sync">,
+  context: StepContext,
 ) {
   const host = yield* Host;
   const paths = yield* Path.Path;
@@ -279,7 +291,7 @@ export const check = Effect.fn("sync.check")(function* (
   if (Option.isNone(source))
     return yield* stepFailed(id, `${input.repo} has no groundwork beside it`);
 
-  const apps = yield* targetsOf(input, source.value);
+  const apps = yield* targetsOf(input, source.value, context);
 
   if (apps.length === 0) return [];
 
@@ -327,9 +339,17 @@ export const check = Effect.fn("sync.check")(function* (
 
 type Landed =
   | { readonly kind: "Pushed"; readonly output: Output }
+  | { readonly kind: "Current" }
   | { readonly kind: "Kept"; readonly reason: string };
 
-/** Check, commit and push a worktree's changes. */
+const kept = (reason: string) => ({ kind: "Kept", reason }) satisfies Landed;
+
+/**
+ * Install, commit and push a worktree's changes. The checks run at the
+ * commit, so they key to what is pushed and not to the base; a worktree that
+ * can't install, fails them or has nothing to commit is put back to where it
+ * was and returned as kept.
+ */
 const land = Effect.fnUntraced(function* (
   worktree: Worktree,
   message: string,
@@ -339,6 +359,20 @@ const land = Effect.fnUntraced(function* (
   const checkouts = yield* Checkouts;
   const { repo } = worktree;
   const config = yield* host.section(sectionKey, SyncConfig);
+  const mark = yield* headOf(worktree.path);
+
+  const leave = (reason: string) =>
+    resetTo(worktree.path, mark).pipe(Effect.as(kept(reason)));
+
+  const installed = yield* checkouts.install(worktree).pipe(
+    Effect.as(Option.none<string>()),
+    Effect.catchTag("InstallFailed", (error) =>
+      Effect.succeed(Option.some(`${error.command} failed: ${error.message}`)),
+    ),
+  );
+
+  if (Option.isSome(installed)) return yield* leave(installed.value);
+
   const commands = yield* commandsFor(config.checks[repo], worktree.path);
 
   if (commands.length === 0)
@@ -346,23 +380,16 @@ const land = Effect.fnUntraced(function* (
       `${repo}: has no check or build task, so nothing ran before the push`,
     );
 
-  const checked = yield* runChecks(worktree, commands);
-
-  if (!checked.passed)
-    return {
-      kind: "Kept",
-      reason: `checks failed: ${checked.why}`,
-    } satisfies Landed;
-
-  yield* git(worktree.path, ["add", "--all"]);
-
   const sha = yield* checkouts.commit(worktree, {
     message,
     run: context.run,
   });
 
-  if (Option.isNone(sha))
-    return { kind: "Kept", reason: "nothing to commit" } satisfies Landed;
+  if (Option.isNone(sha)) return kept("nothing to commit");
+
+  const checked = yield* runChecks(worktree, commands);
+
+  if (!checked.passed) return yield* leave(`checks failed: ${checked.why}`);
 
   const result = yield* checkouts.push(worktree, {
     branch: worktree.branch ?? "main",
@@ -396,11 +423,76 @@ interface Result {
     readonly repo: RepoSlug;
     readonly reason: string;
     readonly failure: boolean;
+    /** The flagged copies, for a kept one that isn't a failure. */
+    readonly paths?: ReadonlyArray<string>;
   }>;
 }
 
 const dirty = Effect.fnUntraced(function* (worktree: Worktree) {
   return (yield* git(worktree.path, ["status", "--porcelain"])).trim() !== "";
+});
+
+const rejected = (error: PushRejected) =>
+  kept(
+    `the push to ${error.branch} was rejected (${error.reason}): ${error.message}`,
+  );
+
+/**
+ * Lands one app. A push that finds the branch moved opens the app again on
+ * the new tip, runs the sync for it once more and lands that; a second
+ * rejection, or one for another reason, leaves the app for an agent without
+ * touching what the others pushed.
+ */
+const landApp = Effect.fnUntraced(function* (
+  groundwork: Worktree,
+  worktree: Worktree,
+  message: (changes: ReadonlyArray<Change>) => string,
+  changes: ReadonlyArray<Change>,
+  context: StepContext,
+) {
+  const checkouts = yield* Checkouts;
+  const { repo } = worktree;
+
+  const settle = (target: Worktree, own: ReadonlyArray<Change>) =>
+    land(target, message(own), context).pipe(
+      Effect.catchTag("GitFailed", (error) =>
+        Effect.succeed(kept(`${error.command} failed: ${error.message}`)),
+      ),
+    );
+
+  const again = Effect.scoped(
+    Effect.gen(function* () {
+      const fresh = yield* checkouts.worktree({
+        repo,
+        name: "sync",
+        run: context.run,
+      });
+
+      const own = yield* runSync(groundwork, [fresh], false);
+
+      if (yield* dirty(groundwork)) {
+        yield* resetTo(groundwork.path, yield* headOf(groundwork.path));
+
+        return kept("groundwork's sync changed groundwork again");
+      }
+
+      if (!(yield* dirty(fresh))) return { kind: "Current" } satisfies Landed;
+
+      return yield* settle(fresh, own);
+    }),
+  );
+
+  return yield* settle(worktree, changes).pipe(
+    Effect.catchTag("PushRejected", (error) =>
+      error.reason === "moved"
+        ? again.pipe(
+            Effect.catchTag("PushRejected", (second) =>
+              Effect.succeed(rejected(second)),
+            ),
+          )
+        : Effect.succeed(rejected(error)),
+    ),
+  );
 });
 
 export const act = Effect.fn("sync.act")(function* (
@@ -419,7 +511,8 @@ export const act = Effect.fn("sync.act")(function* (
     ...new Set(findings.flatMap((finding) => finding.repo ?? [])),
   ].toSorted();
 
-  const attempt = Effect.scoped(
+  // Groundwork lands first, so a push it loses is the only one built again from the start
+  const session = Effect.scoped(
     Effect.gen(function* () {
       const opened = yield* open(source.value, apps, context);
 
@@ -430,7 +523,7 @@ export const act = Effect.fn("sync.act")(function* (
       );
 
       const outputs: Array<Output> = [];
-      const kept: Array<Result["kept"][number]> = [];
+      const left: Array<Result["kept"][number]> = [];
 
       const carried = changes.some(
         (change) => change.change === "carried back",
@@ -445,16 +538,16 @@ export const act = Effect.fn("sync.act")(function* (
         );
 
         if (landed.kind === "Kept") {
-          kept.push({
+          left.push({
             repo: source.value,
             reason: landed.reason,
             failure: true,
           });
 
-          return { outputs, kept } satisfies Result;
+          return { outputs, kept: left } satisfies Result;
         }
 
-        outputs.push(landed.output);
+        if (landed.kind === "Pushed") outputs.push(landed.output);
       } else if (yield* dirty(opened.groundwork)) {
         return yield* stepFailed(
           id,
@@ -468,47 +561,54 @@ export const act = Effect.fn("sync.act")(function* (
         );
 
         if (yield* dirty(worktree)) {
-          const landed = yield* land(
+          const landed = yield* landApp(
+            opened.groundwork,
             worktree,
-            own.some((change) => change.change === "copied")
-              ? subject(own, "copied")
-              : "Update the groundwork sync lock",
+            (each) =>
+              each.some((change) => change.change === "copied")
+                ? subject(each, "copied")
+                : "Update the groundwork sync lock",
+            own,
             context,
-          ).pipe(
-            Effect.catchTag("GitFailed", (error) =>
-              Effect.succeed({
-                kind: "Kept",
-                reason: `${error.command} failed: ${error.message}`,
-              } satisfies Landed),
-            ),
           );
 
           if (landed.kind === "Pushed") outputs.push(landed.output);
-          else kept.push({ repo, reason: landed.reason, failure: true });
+          else if (landed.kind === "Kept")
+            left.push({ repo, reason: landed.reason, failure: true });
         }
 
         const flagged = own.filter((change) => change.change === "flagged");
 
         if (flagged.length > 0)
-          kept.push({
+          left.push({
             repo,
             reason: `${flagged.map((change) => change.path).join(", ")} changed in both the app and groundwork: move the app's edit into groundwork or a wrapper, then run groundwork's sync`,
             failure: false,
+            paths: flagged.map((change) => change.path),
           });
       }
 
-      return { outputs, kept } satisfies Result;
+      return { outputs, kept: left } satisfies Result;
     }),
   );
 
-  const { outputs, kept } = yield* pushingOnce(attempt).pipe(
+  const { outputs, kept: left } = yield* pushingOnce(session).pipe(
+    // Groundwork lost its push twice, so nothing was pushed and no app was touched
+    Effect.catchTag("PushRejected", (error) =>
+      Effect.succeed({
+        outputs: [],
+        kept: [
+          { repo: source.value, reason: rejected(error).reason, failure: true },
+        ],
+      } satisfies Result),
+    ),
     Effect.mapError(failureOf(id, input.repo)),
   );
 
-  for (const item of kept)
+  for (const item of left)
     yield* host.log.warn(`${item.repo}: left for an agent: ${item.reason}`);
 
-  return summarise(findings, outputs, kept);
+  return summarise(findings, outputs, left);
 });
 
 const summarise = (
@@ -516,13 +616,29 @@ const summarise = (
   outputs: ReadonlyArray<Output>,
   kept: Result["kept"],
 ): StepOutcome => {
-  const left = kept.flatMap(({ repo, reason }): Array<Finding> => {
-    const found = findings.find((finding) => finding.repo === repo);
+  const left = kept.flatMap((item): Array<Finding> => {
+    const { repo, reason } = item;
+
+    // A copy flagged in both places keeps the key it was found under
+    if (!item.failure)
+      return (item.paths ?? []).map((path) => ({
+        key: `sync:${repo}:${path}`,
+        kind: "sync-flagged",
+        summary: `${repo}: ${path}: ${reason}`,
+        repo,
+        data: { path, reason },
+      }));
+
+    const own = findings.filter(
+      (finding) => finding.repo === repo && finding.kind !== "sync-flagged",
+    );
+
+    if (own.length > 0) return own.map((one) => withReason(one, reason));
 
     return [
       {
-        key: found?.key ?? `sync:${repo}`,
-        kind: "sync-flagged",
+        key: `sync:${repo}:failed`,
+        kind: "sync-change",
         summary: `${repo}: ${reason}`,
         repo,
         data: { reason },
