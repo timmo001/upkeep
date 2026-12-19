@@ -258,7 +258,7 @@ const issueCommand = Command.make(
           ),
         ),
       ),
-      Effect.catchTag("ScopeRefused", refuse),
+      Effect.catchTags({ ScopeRefused: refuse, NameRefused: refuse }),
       Effect.provide(Secrets.layer),
       Effect.provide(ServerConfig.layer),
     ),
@@ -336,6 +336,8 @@ const opCommand = (op: Operation) =>
           InputInvalid: (error) =>
             refuse({ _tag: error._tag, message: error.message }),
           NotPaired: refuse,
+          ConnectionInvalid: (error) =>
+            refuse({ _tag: error._tag, message: error.message }),
         }),
       ),
   ).pipe(

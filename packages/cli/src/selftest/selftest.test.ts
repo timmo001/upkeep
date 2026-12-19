@@ -6,7 +6,8 @@
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
 import { Effect, Exit, FileSystem, Option, Redacted } from "effect";
-import { SelftestFailed, selftest } from "./selftest.ts";
+import { tmpdir } from "node:os";
+import { endedWithNothing, SelftestFailed, selftest } from "./selftest.ts";
 
 const run = <A, E>(effect: Effect.Effect<A, E, BunServices.BunServices>) =>
   Effect.runPromise(
@@ -15,9 +16,23 @@ const run = <A, E>(effect: Effect.Effect<A, E, BunServices.BunServices>) =>
 
 const folders = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const names = yield* fs.readDirectory("/tmp");
+  const names = yield* fs.readDirectory(tmpdir());
 
   return names.filter((name) => name.startsWith("upkeep-selftest-"));
+});
+
+test("a run that ends in anything but nothing fails the step, so it is never reported as passed", async () => {
+  const ok = await run(endedWithNothing("nothing"));
+  const bad = await run(endedWithNothing("failed"));
+
+  const failure = Exit.isFailure(bad)
+    ? Option.getOrUndefined(Exit.findErrorOption(bad))
+    : undefined;
+
+  expect(Exit.isSuccess(ok)).toBe(true);
+  expect(failure).toBeInstanceOf(SelftestFailed);
+  expect(failure?.step).toBe("the run ends");
+  expect(failure?.message).toContain("failed");
 });
 
 test("selftest passes, step by step, and leaves no folder behind", async () => {

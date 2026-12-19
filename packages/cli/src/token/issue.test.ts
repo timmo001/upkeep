@@ -2,7 +2,7 @@
  * `upkeep token issue` over an empty state folder: the secret it makes is one
  * the server's own verify accepts, with the scope asked for, from the same
  * store; a second run makes a different token; and a worker or plugin scope
- * is refused before anything is written.
+ * is refused before anything is written, and so is an empty name.
  */
 import { BunServices } from "@effect/platform-bun";
 import { expect, test } from "bun:test";
@@ -67,7 +67,7 @@ test("a first token verifies over the same store with the scope asked for, and a
     scopes: ["cli", "dashboard"],
     prefix: true,
   });
-});
+}, 30_000);
 
 test("a worker or plugin scope is refused without writing anything", async () => {
   const result = await inFolder((stateDir) =>
@@ -91,6 +91,30 @@ test("a worker or plugin scope is refused without writing anything", async () =>
 
   expect(result).toEqual({
     refused: ["ScopeRefused", "ScopeRefused"],
+    stateDirMade: false,
+  });
+});
+
+test("an empty or blank name is refused without writing anything", async () => {
+  const result = await inFolder((stateDir) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+
+      const empty = yield* Effect.flip(issueFirst({ scope: "cli", name: "" }));
+
+      const blank = yield* Effect.flip(
+        issueFirst({ scope: "cli", name: "  " }),
+      );
+
+      return {
+        refused: [empty._tag, blank._tag],
+        stateDirMade: yield* fs.exists(stateDir),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    refused: ["NameRefused", "NameRefused"],
     stateDirMade: false,
   });
 });

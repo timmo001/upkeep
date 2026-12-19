@@ -1,0 +1,96 @@
+/**
+ * Where the CLI finds its server and token: the environment wins outright
+ * when it gives both (no file read, no HOME needed), an empty
+ * `XDG_CONFIG_HOME` counts as unset, and the pairing file is mode 0600 even
+ * when an older file was there with a looser one.
+ */
+import { BunServices } from "@effect/platform-bun";
+import { expect, test } from "bun:test";
+import { ConfigProvider, Effect, Exit, FileSystem, Redacted } from "effect";
+import { clientPath, load, saveFile } from "./connection.ts";
+
+const withEnv = <A, E, R>(
+  env: Record<string, string>,
+  effect: Effect.Effect<A, E, R>,
+) =>
+  effect.pipe(
+    Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+    Effect.provide(BunServices.layer),
+  );
+
+test("the environment's server and token are used with no HOME and no file", async () => {
+  const connection = await Effect.runPromise(
+    withEnv(
+      { UPKEEP_SERVER: "https://upkeep.example", UPKEEP_TOKEN: "upk_env" },
+      load,
+    ),
+  );
+
+  expect(connection.server).toBe("https://upkeep.example");
+  expect(Redacted.value(connection.token)).toBe("upk_env");
+});
+
+test("an empty server or token in the environment counts as unset", async () => {
+  const exit = await Effect.runPromise(
+    withEnv(
+      {
+        UPKEEP_SERVER: "",
+        UPKEEP_TOKEN: "",
+        XDG_CONFIG_HOME: "/tmp/upkeep-no-such-config",
+      },
+      load,
+    ).pipe(Effect.exit),
+  );
+
+  expect(Exit.isFailure(exit)).toBe(true);
+});
+
+test("an empty XDG_CONFIG_HOME falls back to HOME's .config", async () => {
+  const where = await Effect.runPromise(
+    withEnv({ XDG_CONFIG_HOME: "", HOME: "/home/someone" }, clientPath),
+  );
+
+  expect(where).toBe("/home/someone/.config/upkeep/client.json");
+});
+
+test("a set XDG_CONFIG_HOME is used without reading HOME", async () => {
+  const where = await Effect.runPromise(
+    withEnv({ XDG_CONFIG_HOME: "/etc/xdg" }, clientPath),
+  );
+
+  expect(where).toBe("/etc/xdg/upkeep/client.json");
+});
+
+test("saving over an older, looser file leaves it mode 0600", async () => {
+  const mode = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+
+        const folder = yield* fs.makeTempDirectoryScoped({
+          prefix: "upkeep-connection-",
+        });
+
+        yield* fs.makeDirectory(`${folder}/upkeep`, { recursive: true });
+        yield* fs.writeFileString(`${folder}/upkeep/client.json`, "{}");
+        yield* fs.chmod(`${folder}/upkeep/client.json`, 0o644);
+
+        const saved = yield* saveFile({
+          server: "https://upkeep.example",
+          token: Redacted.make("upk_saved"),
+          scope: "cli",
+        }).pipe(
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({ env: { XDG_CONFIG_HOME: folder } }),
+            ),
+          ),
+        );
+
+        return (yield* fs.stat(saved)).mode & 0o777;
+      }).pipe(Effect.provide(BunServices.layer)),
+    ),
+  );
+
+  expect(mode).toBe(0o600);
+});

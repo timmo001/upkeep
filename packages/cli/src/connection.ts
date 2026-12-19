@@ -6,7 +6,15 @@
  */
 import { MachineId } from "@upkeep/api/ids";
 import { TokenScope } from "@upkeep/api/infra/Schema";
-import { Config, Effect, FileSystem, Option, Path, Schema } from "effect";
+import {
+  Config,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Redacted,
+  Schema,
+} from "effect";
 import type { Connection } from "./client.ts";
 
 export class NotPaired extends Schema.TaggedError<NotPaired>()("NotPaired", {
@@ -28,15 +36,23 @@ const decodeFile = Schema.decodeUnknownEffect(
 
 const encodeFile = Schema.encodeEffect(Schema.fromJsonString(ClientFile));
 
-/** `upkeep/client.json`, under `XDG_CONFIG_HOME` or `~/.config`. */
+/** `upkeep/client.json`, under `XDG_CONFIG_HOME` (when set and not empty) or `~/.config`. */
 export const clientPath = Effect.gen(function* () {
   const path = yield* Path.Path;
-  const xdg = yield* Config.option(Config.String("XDG_CONFIG_HOME"));
-  const home = yield* Config.String("HOME");
 
-  return Option.isSome(xdg)
-    ? path.join(xdg.value, "upkeep", "client.json")
-    : path.join(home, ".config", "upkeep", "client.json");
+  const xdg = Option.filter(
+    yield* Config.option(Config.String("XDG_CONFIG_HOME")),
+    (value) => value !== "",
+  );
+
+  if (Option.isSome(xdg)) return path.join(xdg.value, "upkeep", "client.json");
+
+  return path.join(
+    yield* Config.String("HOME"),
+    ".config",
+    "upkeep",
+    "client.json",
+  );
 }).pipe(Effect.orDie);
 
 /** The saved pairing, or none when there's no file. */
@@ -71,13 +87,28 @@ export const saveFile = Effect.fn("connection.saveFile")(function* (
   yield* fs.makeDirectory(path.dirname(where), { recursive: true });
   yield* fs.writeFileString(where, yield* encodeFile(file), { mode: 0o600 });
 
+  // The mode above applies only to a file it creates; an older one keeps its own
+  yield* fs.chmod(where, 0o600);
+
   return where;
 }, Effect.orDie);
 
 /** The server and token to call with: the environment, else the saved pairing. */
 export const load = Effect.gen(function* () {
-  const server = yield* Config.option(Config.String("UPKEEP_SERVER"));
-  const token = yield* Config.option(Config.Redacted("UPKEEP_TOKEN"));
+  const server = Option.filter(
+    yield* Config.option(Config.String("UPKEEP_SERVER")),
+    (value) => value !== "",
+  );
+
+  const token = Option.filter(
+    yield* Config.option(Config.Redacted("UPKEEP_TOKEN")),
+    (value) => Redacted.value(value) !== "",
+  );
+
+  // Both given: there's no file to read, and no HOME needed to find it
+  if (Option.isSome(server) && Option.isSome(token))
+    return { server: server.value, token: token.value } satisfies Connection;
+
   const saved = yield* loadFile;
 
   const chosenServer = Option.isSome(server)

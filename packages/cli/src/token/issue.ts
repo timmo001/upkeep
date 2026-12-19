@@ -19,6 +19,13 @@ export class ScopeRefused extends Schema.TaggedError<ScopeRefused>()(
   { scope: Schema.String, message: Schema.String },
 ) {}
 
+export class NameRefused extends Schema.TaggedError<NameRefused>()(
+  "NameRefused",
+  { message: Schema.String },
+) {}
+
+const isName = Schema.is(Schema.NonEmptyString);
+
 export const issueFirst = Effect.fn("token.issueFirst")(function* (input: {
   readonly scope: string;
   readonly name: string;
@@ -32,11 +39,18 @@ export const issueFirst = Effect.fn("token.issueFirst")(function* (input: {
       message: `A ${input.scope} token can't be issued here: this makes only ${firstScopes.join(" or ")} tokens, and a worker or plugin token comes from pairing`,
     });
 
+  if (!isName(input.name.trim()))
+    return yield* new NameRefused({
+      message: "A token needs a name: pass --name with something to call it",
+    });
+
+  const name = input.name.trim();
+
   return yield* Effect.gen(function* () {
     const tokens = yield* Tokens.make;
 
     return (yield* tokens.issueToken({
-      name: input.name,
+      name,
       scope,
     })) satisfies IssuedToken;
   }).pipe(Effect.provide(Store.layer));

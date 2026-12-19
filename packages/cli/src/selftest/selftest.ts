@@ -134,6 +134,17 @@ const waitFor = Effect.fnUntraced(function* <A, E, R>(
   }
 });
 
+/** The no-op run ends with nothing done; any other result fails the step, so it isn't reported as passed. */
+export const endedWithNothing = (result: string) =>
+  result === "nothing"
+    ? Effect.void
+    : Effect.fail(
+        new SelftestFailed({
+          step: "the run ends",
+          message: `The run ended ${result}, not nothing`,
+        }),
+      );
+
 export const selftest = (options: Options = {}) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -291,7 +302,7 @@ export const selftest = (options: Options = {}) =>
         ),
       );
 
-      const result = yield* passed(
+      yield* passed(
         "the run ends",
         Deferred.await(ended).pipe(
           Effect.timeoutOrElse({
@@ -304,14 +315,9 @@ export const selftest = (options: Options = {}) =>
                 }),
               ),
           }),
+          Effect.flatMap(endedWithNothing),
         ),
       );
-
-      if (result !== "nothing")
-        return yield* new SelftestFailed({
-          step: "the run ends",
-          message: `The run ended ${result}, not nothing`,
-        });
 
       yield* passed(
         "the log has the run",

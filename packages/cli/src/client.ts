@@ -18,6 +18,7 @@ import {
   Random,
   Redacted,
   Schedule,
+  Schema,
   Stream,
 } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
@@ -58,7 +59,12 @@ type Caller<Out> = (payload: unknown) => Out;
 const isCaller = <Out>(found: unknown): found is Caller<Out> =>
   Predicate.isFunction(found);
 
-export const layer = (connection: Connection) =>
+export class ConnectionInvalid extends Schema.TaggedError<ConnectionInvalid>()(
+  "ConnectionInvalid",
+  { message: Schema.String },
+) {}
+
+const build = (connection: Connection, url: string) =>
   Layer.effect(
     Api,
     Effect.gen(function* () {
@@ -87,7 +93,7 @@ export const layer = (connection: Connection) =>
   ).pipe(
     Layer.provide(
       RpcClient.layerProtocolHttp({
-        url: new URL(rpcPath, connection.server).href,
+        url,
         transformClient: (http) =>
           HttpClient.mapRequest(
             http,
@@ -97,6 +103,18 @@ export const layer = (connection: Connection) =>
     ),
     Layer.provide(RpcSerialization.layerNdjson),
     Layer.provide(connection.http ?? FetchHttpClient.layer),
+  );
+
+/** The CLI's client for a server and token; an address that isn't a URL is a `ConnectionInvalid`, not a throw. */
+export const layer = (connection: Connection) =>
+  Layer.unwrap(
+    Effect.try({
+      try: () => new URL(rpcPath, connection.server).href,
+      catch: () =>
+        new ConnectionInvalid({
+          message: `${connection.server} isn't a server address`,
+        }),
+    }).pipe(Effect.map((url) => build(connection, url))),
   );
 
 /** A key for one call, from the Clock and Random so a replay draws the same. */
