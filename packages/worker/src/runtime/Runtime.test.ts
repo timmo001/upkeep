@@ -3,7 +3,7 @@
  * a spare port, with every landed service over a store in a temporary
  * folder, and `Runtime.layer` dialling its channel over a real WebSocket with
  * a worker token the server issued, and with the worker's own step registry
- * (`noop`, `labels`, `agent`, `review` and W6's and W7's steps, but for `model-check`, which needs OpenCode). The worker says hello, so the server knows the machine, holds
+ * (`noop`, `labels`, `agent`, `review` and W5's, W6's and W7's steps, but for `model-check`, which needs OpenCode). The worker says hello, so the server knows the machine, holds
  * it connected and has what it said. The hello's `steps` are the registry's,
  * narrowed by the config's `steps` when it sets them, so a step the worker
  * lacks is never offered. The `boot` system suite can't carry this, as Tear's
@@ -81,12 +81,16 @@ test.each([
       "projects-candidates",
       "drift",
       "skills",
+      "deps",
+      "bump",
+      "sync",
+      "stalled-updates",
     ],
   },
   // Without OpenCode among its tools, it doesn't offer model-check either
   {
-    config: ["deps", "labels", "ci", "model-check"],
-    offered: ["labels", "ci"],
+    config: ["labels", "ci", "deps", "model-check"],
+    offered: ["labels", "ci", "deps"],
   },
 ])(
   "a worker dials the server's channel with its token and says hello, offering $offered for $config",

@@ -4,15 +4,20 @@
  * Steps join as their parts merge; so far `noop`, which `upkeep selftest`
  * runs, `labels`, whose `Host` is built
  * here from W1's run log, GitHub access and config and W4's checkouts,
- * W3's `agent` and `review`, which take the runtime's `AgentRun`, and W6's
- * and W7's steps, which take the runtime's services as they are. Every
+ * W3's `agent` and `review`, which take the runtime's `AgentRun`, W6's
+ * and W7's steps, which take the runtime's services as they are, and W5's
+ * `deps`, `bump`, `sync` and `stalled-updates`, which share one `Host` built
+ * here from the run log, GitHub access, config, `Tracked` and the server's
+ * parks. Every
  * worker offers the agent steps; the server gives them only to a machine
  * with a session runner. Nothing tells the server that `model-check` reads
  * the models this machine's OpenCode serves, so only a worker with
  * `opencode` among its tools offers it. A step's folder is its id but for
  * `daily-summary` (`summary/`), `commits-since` (`commits/`),
- * `projects-candidates` (`projects/`) and `model-check` (`models/`).
+ * `projects-candidates` (`projects/`), `model-check` (`models/`) and
+ * `stalled-updates` (`stalled/`).
  */
+import { Service as Runs } from "@upkeep/api/runs/Service";
 import { StepFailed } from "@upkeep/api/steps";
 import { Effect, Layer, Option, Predicate } from "effect";
 import { Checkouts } from "../checkouts/Checkouts.ts";
@@ -21,11 +26,15 @@ import { GitHubAccess, githubFailure } from "../runtime/GitHub.ts";
 import { toolsOf } from "../runtime/Hello.ts";
 import { type Level, RunLog } from "../runtime/RunLog.ts";
 import { CurrentRun, registerSteps } from "../runtime/Steps.ts";
+import { Tracked } from "../runtime/Tracked.ts";
 import * as Activity from "./activity/index.ts";
 import * as Agent from "./agent/index.ts";
+import * as Bump from "./bump/index.ts";
 import * as CatchUp from "./catch-up/index.ts";
 import * as Ci from "./ci/index.ts";
 import * as CommitsSince from "./commits/index.ts";
+import { Host as DepsHost } from "./deps/Host.ts";
+import * as Deps from "./deps/index.ts";
 import * as Drift from "./drift/index.ts";
 import { LabelsConfig, sectionKey } from "./labels/config.ts";
 import { Host as LabelsHost } from "./labels/Host.ts";
@@ -37,7 +46,9 @@ import * as ProjectsCandidates from "./projects/index.ts";
 import * as Releases from "./releases/index.ts";
 import * as Review from "./review/index.ts";
 import * as Skills from "./skills/index.ts";
+import * as StalledUpdates from "./stalled/index.ts";
 import * as DailySummary from "./summary/index.ts";
+import * as Sync from "./sync/index.ts";
 
 /**
  * A line into the run the step is in. The host is built once, but
@@ -89,6 +100,52 @@ const labelsHost = Layer.effect(
   }),
 );
 
+/** W5's one host for `deps`, `bump`, `sync` and `stalled-updates`. */
+const depsHost = Layer.effect(
+  DepsHost,
+  Effect.gen(function* () {
+    const runLog = yield* RunLog;
+    const access = yield* GitHubAccess;
+    const worker = yield* WorkerConfig;
+    const tracked = yield* Tracked;
+    const runs = yield* Runs;
+
+    return DepsHost.of({
+      log: {
+        info: lineTo(runLog, "info"),
+        warn: lineTo(runLog, "warn"),
+        error: lineTo(runLog, "error"),
+      },
+      github: (input) => access.client(input),
+      user: Effect.suspend(() => access.asUser()),
+      failure: githubFailure,
+      // A bad section fails the step reading it, which isn't always the key
+      // (`stalled-updates` reads `stalled`)
+      section: (key, schema) =>
+        worker.section(key, schema).pipe(
+          Effect.catchTag("ConfigInvalid", (error) =>
+            Effect.serviceOption(CurrentRun).pipe(
+              Effect.flatMap((current) =>
+                Effect.fail(
+                  new StepFailed({
+                    step: Option.match(current, {
+                      onNone: () => key,
+                      onSome: (run) => run.step,
+                    }),
+                    message: error.message,
+                    transient: false,
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      tracked: Effect.suspend(() => tracked.repos()),
+      parks: Effect.suspend(() => runs.parks()),
+    });
+  }),
+);
+
 const steps = [
   Noop.step,
   Labels.step,
@@ -104,6 +161,10 @@ const steps = [
   ProjectsCandidates.step,
   Drift.step,
   Skills.step,
+  Deps.step,
+  Bump.step,
+  Sync.step,
+  StalledUpdates.step,
 ] as const;
 
 const withOpenCode = [...steps, ModelCheck.step] as const;
@@ -116,4 +177,4 @@ export const layer = Layer.unwrap(
       Effect.Services<ReturnType<(typeof withOpenCode)[number]["act"]>>
     >(tools.includes("opencode") ? withOpenCode : steps);
   }),
-).pipe(Layer.provide(labelsHost));
+).pipe(Layer.provide(Layer.merge(labelsHost, depsHost)));
