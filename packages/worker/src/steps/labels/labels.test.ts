@@ -155,6 +155,52 @@ test("check, act and check again: renames, a create, a delete, and the used labe
   }
 });
 
+test("a change GitHub refuses for good fails the step, and the other changes are still applied", async () => {
+  const world = setup({});
+
+  try {
+    const findings = await world.runtime.runPromise(
+      check(input(), context(false)),
+    );
+
+    world.fake.labels.set("bug", {
+      name: "Bug",
+      color: "ededed",
+      description: "",
+    });
+
+    const outcome = await world.runtime.runPromise(
+      act(findings, input(), context(false)),
+    );
+
+    expect(outcome.outcome).toBe("failed");
+    expect(outcome.summary).toContain("Rename bugfix to Bug");
+    expect(outcome.summary).toContain("422");
+    expect(outcome.summary).not.toContain("Rename enhancement to Feature");
+
+    expect(outcome.outputs).toEqual([
+      Output.cases.Labels.make({
+        repo,
+        changed: ["Docs", "Feature", "Web UI", "wontfix"],
+      }),
+    ]);
+
+    expect(
+      [...world.fake.labels.values()].map((label) => label.name).toSorted(),
+    ).toEqual([
+      "Bug",
+      "Docs",
+      "Feature",
+      "Hacktoberfest",
+      "Web UI",
+      "bugfix",
+      "stale",
+    ]);
+  } finally {
+    await world.runtime.dispose();
+  }
+});
+
 test("hold changes nothing on GitHub and holds one item for the run, once", async () => {
   const world = setup({});
 

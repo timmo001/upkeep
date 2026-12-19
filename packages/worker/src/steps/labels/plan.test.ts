@@ -278,6 +278,26 @@ propTest(
   }),
 );
 
+test("a wanted label's name outranks an earlier wanted label's alias for the same current label", () => {
+  const base = { color: "d73a4a", description: "" };
+
+  const changes = plan(
+    [
+      { ...base, name: "Bug", aliases: ["legacy"] },
+      { ...base, color: "0075ca", name: "legacy" },
+    ],
+    [{ ...base, name: "legacy" }],
+  );
+
+  expect(changes).toEqual([
+    Change.cases.Create.make({ label: { ...base, name: "Bug" } }),
+    Change.cases.Update.make({
+      from: "legacy",
+      label: { ...base, color: "0075ca", name: "legacy" },
+    }),
+  ]);
+});
+
 const bug = { name: "Bug", color: "d73a4a", description: "Something broke" };
 
 test("an alias renames the label in place rather than creating a new one", () => {
