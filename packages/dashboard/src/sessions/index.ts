@@ -1,24 +1,27 @@
 /**
  * The left column, `<upkeep-sessions>`: the seven active coordinators, General
- * first, each with its description, its unread messages and its open work,
- * and under them the workers, nested by the session that started them.
- * Sessions nothing owned show under General with a mark. Picking a
- * coordinator or a worker sets the page's selection, which the chat shows.
+ * first, on Groundwork's nav list, each with its own session's state and
+ * how long it has run, its unread messages as a count, and its agents nested
+ * under it, and the agents they started nested under those, so OpenCode's
+ * own child sessions show under the agent that started them, folding like
+ * any row. An agent waiting on a permission says so on its row. Sessions
+ * nothing owned show under General, marked. No descriptions: those are in the
+ * chat header's About. Picking a coordinator or an agent sets the page's
+ * selection, which the chat shows.
  *
  * The first paint loads the coordinators, the open work, the running
  * sessions and each coordinator's unread messages once; after that each
  * stream change touches one row (`live.changes`, `coordinators.changes`,
  * `work.changes`), and a stream the server ends is followed again by loading
  * the snapshot, never on a timer. Changes that arrive while the snapshot
- * loads are applied over it, in the order they came. The text beside a
- * session (why it's waiting) is the server's own.
+ * loads are applied over it, in the order they came. The permissions asked
+ * come from the page's one held feed.
  */
-import "@timmo001/groundwork-ui/define/gw-chip.ts";
-import "@timmo001/groundwork-ui/define/gw-dot.ts";
+import "@timmo001/groundwork-ui/define/gw-nav-list.ts";
 import { ContextConsumer } from "@lit/context";
 import type { CoordinatorChange } from "@upkeep/api/coordinators/Schema";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
-import type { CoordinatorId, MessageId, SessionId } from "@upkeep/api/ids";
+import { CoordinatorId, type MessageId, type SessionId } from "@upkeep/api/ids";
 import type { LiveChange } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
 import { unauthorized } from "@upkeep/api/remote";
@@ -35,17 +38,17 @@ import {
   Predicate,
   Stream,
 } from "effect";
-import { css, html, LitElement, nothing, type TemplateResult } from "lit";
-import { repeat } from "lit/directives/repeat.js";
+import { css, html, LitElement, nothing } from "lit";
+import { Clock, memoised } from "../live/support.ts";
+import { heldContext, type OpenHeld } from "../shell/held.ts";
 import { remoteContext, selectedContext } from "../shell/contexts.ts";
 import type { Remote } from "../shell/remote.ts";
+import { coordinatorKey, navOf, parseKey, sessionKey } from "./nav.ts";
 import {
   applyLive,
   applySession,
-  type Branch,
   buildTree,
   emptyTree,
-  type Node,
   type Tree,
   withCoordinators,
   withWork,
@@ -90,13 +93,6 @@ const unreadOf = (
     ),
   );
 
-const stateTone = (state: string) =>
-  Match.value(state).pipe(
-    Match.whenOr("running", "starting", () => "success" as const),
-    Match.when("waiting", () => "warning" as const),
-    Match.orElse(() => "neutral" as const),
-  );
-
 const noteFor = (connection: Connection) =>
   Match.value(connection).pipe(
     Match.when("unpaired", () => "This page isn't paired with a server."),
@@ -110,6 +106,7 @@ export class Sessions extends LitElement {
     tree: { state: true },
     unread: { state: true },
     connection: { state: true },
+    held: { state: true },
   };
 
   static override readonly styles = css`
@@ -122,98 +119,9 @@ export class Sessions extends LitElement {
       font-size: var(--gw-font-size-s, 0.875rem);
     }
 
-    nav {
-      display: flex;
-      flex-direction: column;
-      gap: var(--gw-space-3, 0.75rem);
-    }
-
-    ul {
-      list-style: none;
-      margin: 0;
-      padding: 0;
-    }
-
-    ul ul {
-      margin-inline-start: var(--gw-space-3, 0.75rem);
-      border-inline-start: 1px solid var(--gw-color-border-quiet, GrayText);
-    }
-
-    button {
-      all: unset;
-      box-sizing: border-box;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: var(--gw-space-1, 0.25rem) var(--gw-space-2, 0.5rem);
-      width: 100%;
-      min-height: var(--gw-target-min, 2.75rem);
-      padding: var(--gw-space-1, 0.25rem) var(--gw-space-2, 0.5rem);
-      border-radius: var(--gw-radius-control, 0.375rem);
-      cursor: pointer;
-    }
-
-    button:hover {
-      background: var(--gw-color-fill-neutral-hovered, rgb(128 128 128 / 0.15));
-    }
-
-    button:focus-visible {
-      outline: 2px solid var(--gw-color-focus, Highlight);
-      outline-offset: -2px;
-    }
-
-    [aria-current="true"] > button,
-    button[aria-current="true"] {
-      background: var(--gw-color-fill-accent-quiet, rgb(128 128 255 / 0.2));
-    }
-
-    .coordinator {
-      font-weight: var(--gw-font-weight-strong, 600);
-    }
-
-    .description {
-      flex-basis: 100%;
-      font-weight: normal;
-      color: var(--gw-color-text-secondary, GrayText);
-    }
-
-    .count {
-      margin-inline-start: auto;
-      display: inline-flex;
-      gap: var(--gw-space-2, 0.5rem);
-      color: var(--gw-color-text-secondary, GrayText);
-      font-weight: normal;
-    }
-
-    .unread {
-      min-width: 1.25rem;
-      padding: 0 var(--gw-space-1, 0.25rem);
-      border-radius: var(--gw-radius-pill, 999px);
-      background: var(--gw-color-fill-accent-resting, Highlight);
-      color: var(--gw-color-on-accent, HighlightText);
-      text-align: center;
-    }
-
-    .work-title {
-      display: block;
-      padding: var(--gw-space-1, 0.25rem) var(--gw-space-2, 0.5rem);
-      color: var(--gw-color-text-secondary, GrayText);
-      font-weight: var(--gw-font-weight-strong, 600);
-    }
-
-    .title {
-      flex: 1 1 8rem;
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
-
-    .until {
-      flex-basis: 100%;
-      color: var(--gw-color-text-secondary, GrayText);
-    }
-
-    .mark {
-      color: var(--gw-color-warning, GrayText);
+    /* The chips carry the state and the time: give them room to read */
+    gw-nav-list {
+      --gw-nav-list-chip-scale: 0.7;
     }
 
     .note {
@@ -225,6 +133,7 @@ export class Sessions extends LitElement {
   declare private tree: Tree;
   declare private unread: Unread;
   declare private connection: Connection;
+  declare private held: OpenHeld;
 
   private loaded = false;
   private remote: Remote | undefined;
@@ -244,6 +153,16 @@ export class Sessions extends LitElement {
     this.tree = emptyTree;
     this.unread = new Map();
     this.connection = "unpaired";
+    this.held = { items: [], connection: "unpaired" };
+    new Clock(this);
+
+    new ContextConsumer(this, {
+      context: heldContext,
+      subscribe: true,
+      callback: (held) => {
+        this.held = held;
+      },
+    });
 
     new ContextConsumer(this, {
       context: remoteContext,
@@ -514,126 +433,81 @@ export class Sessions extends LitElement {
     this.watching = remote.runFork(reconnecting(follow, failed));
   }
 
-  private select(branch: Branch, session?: SessionId) {
+  private readonly onPick = (event: CustomEvent<{ value: string }>) => {
     const selected = this.selectedConsumer.value;
+    const picked = parseKey(event.detail.value);
 
-    if (selected === undefined) return;
+    if (selected === undefined || picked === undefined) return;
 
-    selected.select(branch.coordinator.id);
+    if ("coordinator" in picked) {
+      selected.select(picked.coordinator);
 
-    if (session !== undefined) selected.selectSession(session);
-  }
+      return;
+    }
 
-  private node(branch: Branch, node: Node): TemplateResult {
-    const { row } = node;
-    const selected = this.selectedConsumer.value;
-    const current = selected?.session === row.id;
+    const row = this.tree.rows.get(picked.session);
 
-    return html`<li
-      data-session=${row.id}
-      data-state=${row.state}
-      data-role=${row.role}
-      data-parent=${row.parent ?? nothing}
-      data-unowned=${row.unowned ? "" : nothing}
-    >
-      <button
-        type="button"
-        aria-current=${current}
-        @click=${() => this.select(branch, row.id)}
-      >
-        <gw-dot tone=${stateTone(row.state)} label=${row.state}></gw-dot>
-        <span class="title">${row.title}</span>
-        <gw-chip size="xs">${row.role}</gw-chip>
-        <span class="state">${row.state}</span>
-        ${row.unowned ? html`<span class="mark" data-mark>Unowned</span>` : nothing}
-        ${row.until === undefined ? nothing : html`<span class="until">${row.until}</span>`}
-      </button>
-      ${
-        node.children.length === 0
-          ? nothing
-          : html`<ul>
-              ${repeat(
-                node.children,
-                (child) => child.row.id,
-                (child) => this.node(branch, child),
-              )}
-            </ul>`
+    if (row === undefined) return;
+
+    // Another coordinator's agent opens that coordinator first, then the agent
+    if (row.coordinator !== selected.coordinator)
+      selected.select(row.coordinator);
+
+    selected.selectSession(picked.session);
+  };
+
+  /** The permissions each session has asked and not had answered, one slot memoised on the held list. */
+  private readonly askingOf = memoised(
+    (held: OpenHeld): ReadonlyMap<SessionId, number> => {
+      const asking = new Map<SessionId, number>();
+
+      for (const item of held.items) {
+        const session = item.about.session;
+
+        if (item.kind === "permission" && session !== undefined)
+          asking.set(session, (asking.get(session) ?? 0) + 1);
       }
-    </li>`;
-  }
 
-  private branch(branch: Branch) {
-    const { coordinator } = branch;
-    const selected = this.selectedConsumer.value;
-    const current = selected?.coordinator === coordinator.id;
-    const unread = this.unread.get(coordinator.id)?.size ?? 0;
+      return asking;
+    },
+  );
 
-    return html`<section data-coordinator=${coordinator.id}>
-      <button
-        type="button"
-        class="coordinator"
-        aria-current=${current && selected?.session === undefined}
-        @click=${() => this.select(branch)}
-      >
-        <span>${coordinator.name}</span>
-        <span class="count">
-          ${
-            unread === 0
-              ? nothing
-              : html`<span class="unread" data-unread=${unread}
-                  >${unread}</span
-                >`
-          }
-          <span data-open-work=${branch.work.length}
-            >${branch.work.length} open</span
-          >
-        </span>
-        <span class="description">${coordinator.description}</span>
-      </button>
-      <ul>
-        ${repeat(
-          branch.work,
-          (group) => group.work.id,
-          (group) =>
-            html`<li data-work=${group.work.id}>
-              <span class="work-title">${group.work.title}</span>
-              ${
-                group.sessions.length === 0
-                  ? nothing
-                  : html`<ul>
-                      ${repeat(
-                        group.sessions,
-                        (each) => each.row.id,
-                        (each) => this.node(branch, each),
-                      )}
-                    </ul>`
-              }
-            </li>`,
-        )}
-        ${repeat(
-          branch.sessions,
-          (each) => each.row.id,
-          (each) => this.node(branch, each),
-        )}
-      </ul>
-    </section>`;
-  }
+  /** The rows, drawn again only when what they show changes, and once a minute for the times on them. */
+  private readonly nav = memoised(
+    (
+      branches: Tree["branches"],
+      unread: Unread,
+      asking: ReadonlyMap<SessionId, number>,
+      minute: number,
+    ) => navOf({ branches, unread, asking, now: minute * 60_000 }),
+  );
 
   override render() {
     const note = noteFor(this.connection);
+    const selected = this.selectedConsumer.value;
+
+    const current =
+      selected?.session === undefined
+        ? coordinatorKey(selected?.coordinator ?? CoordinatorId.make("general"))
+        : sessionKey(selected.session);
 
     return html`${
         note === undefined
           ? nothing
           : html`<p class="note" role="status">${note}</p>`
       }
-      <nav aria-label="Coordinators">
-        ${repeat(
+      <gw-nav-list
+        label="Coordinators"
+        storage-key="upkeep.nav.coordinators"
+        current=${current}
+        .items=${this.nav(
           this.tree.branches,
-          (branch) => branch.coordinator.id,
-          (branch) => this.branch(branch),
+          this.unread,
+          this.askingOf(this.held),
+          Math.floor(Date.now() / 60_000),
         )}
-      </nav>`;
+        @pick=${this.onPick}
+      ></gw-nav-list>`;
   }
 
   override updated() {
