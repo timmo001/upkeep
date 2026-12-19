@@ -6,11 +6,10 @@
  */
 import { StepCall } from "@upkeep/api/steps";
 import { expect, test } from "bun:test";
-import { startHarness, queueRun } from "./harness.ts";
-import { registerSteps } from "./Steps.ts";
+import { offering, startHarness, queueRun } from "./harness.ts";
 
 const failedStepReports = async (call: StepCall) => {
-  const harness = await startHarness(registerSteps([]));
+  const harness = await startHarness(offering);
 
   try {
     queueRun(harness.sim, "run_1", [call]);

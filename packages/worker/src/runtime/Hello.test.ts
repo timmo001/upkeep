@@ -7,12 +7,11 @@
 import { StepCall } from "@upkeep/api/steps";
 import { expect, test } from "bun:test";
 import { Exit } from "effect";
-import { queueRun, startHarness } from "./harness.ts";
+import { offering, queueRun, startHarness } from "./harness.ts";
 import type { Sim } from "./simserver.ts";
-import { registerSteps } from "./Steps.ts";
 
 const refusedBy = async (refuse: Sim["refuse"]) => {
-  const harness = await startHarness(registerSteps([]), (sim) => {
+  const harness = await startHarness(offering, (sim) => {
     sim.refuse = refuse;
     queueRun(sim, "run_1", [StepCall.cases.noop.make({})]);
   });
@@ -56,7 +55,7 @@ test("a token that names another machine leaves the worker linked and claiming n
 });
 
 test("a server that accepts the hello gets its claims", async () => {
-  const harness = await startHarness(registerSteps([]), (sim) => {
+  const harness = await startHarness(offering, (sim) => {
     queueRun(sim, "run_1", [StepCall.cases.noop.make({})]);
   });
 

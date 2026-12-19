@@ -9,7 +9,7 @@
 import { BunServices } from "@effect/platform-bun";
 import { WorkerRpcs } from "@upkeep/api/channel";
 import { makeLinkServer, openLink } from "@upkeep/api/mux";
-import type { StepCall } from "@upkeep/api/steps";
+import { defineStep, type StepCall } from "@upkeep/api/steps";
 import {
   Context,
   Effect,
@@ -31,7 +31,7 @@ import { claimedRun, machineId } from "./fixtures.ts";
 import * as Link from "./Link.ts";
 import { layerOn, type StepServices } from "./Runtime.ts";
 import { handlers, newSim, type Sim, SimRpcs } from "./simserver.ts";
-import type { StepRegistry } from "./Steps.ts";
+import { registerSteps, type StepRegistry } from "./Steps.ts";
 import { clockFrom, newNet, type Net, type Pair } from "./testing.ts";
 import type { Worker } from "./Worker.ts";
 
@@ -162,6 +162,26 @@ const configIn = (scope: Scope.Scope) =>
 
     return path;
   }).pipe(Scope.provide(scope), Effect.provide(BunServices.layer));
+
+/**
+ * A registry with one stand-in step the tests never call, so the worker
+ * offers a step and claims (with none it claims nothing), while `noop` and
+ * every other step stay unregistered.
+ */
+export const offering = registerSteps([
+  defineStep({
+    id: "notifications",
+    check: () => Effect.succeed([]),
+    act: () =>
+      Effect.succeed({
+        outcome: "done",
+        summary: "unused",
+        findings: [],
+        outputs: [],
+        agent: false,
+      }),
+  }),
+]);
 
 /** The runtime over steps, dialling a server that holds the stand-in's state. */
 export const startHarness = async <E>(
