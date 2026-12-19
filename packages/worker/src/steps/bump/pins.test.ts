@@ -132,3 +132,104 @@ propTest(
     );
   }),
 );
+
+test("a compound range, an x-range or a comparator names more than one version, so it is never rewritten", () => {
+  const specs = [
+    "^1.2.3 || ^2.0.0",
+    ">=1.2.3 <3",
+    "2.x",
+    "1.*",
+    "1.2.x",
+    "~1.2",
+    "^1",
+    "1.2.3 - 1.9.0",
+    ">=1.0.0",
+    "latest",
+  ];
+
+  for (const spec of specs) {
+    const text = `{ "dependencies": { "mine": "${spec}" } }`;
+    const edit = Edit.Dependency({ name: "mine", version: "1.5.0" });
+
+    expect(rewrite(edit, text)).toBe(text);
+    expect(currentVersions("mine", text)).toEqual([]);
+  }
+});
+
+test("a prerelease or build version is a single version and moves", () => {
+  const edit = Edit.Dependency({ name: "mine", version: "1.5.0" });
+
+  expect(rewrite(edit, `{ "mine": "^1.2.3-beta.1" }`)).toBe(
+    `{ "mine": "^1.5.0" }`,
+  );
+  expect(rewrite(edit, `{ "mine": "1.2.3+build.5" }`)).toBe(
+    `{ "mine": "1.5.0" }`,
+  );
+});
+
+test("a target that isn't a version is never moved to, whatever the pin", () => {
+  expect(behind("1.2.3", "latest")).toBe(false);
+  expect(behind("v1", "not-a-version")).toBe(false);
+
+  const text = `{ "mine": "1.2.3" }`;
+
+  expect(
+    rewrite(Edit.Dependency({ name: "mine", version: "latest" }), text),
+  ).toBe(text);
+
+  const pinned = `uses: acme/shared/.github/workflows/ci.yml@${old} # v1.0.0\n`;
+
+  expect(
+    rewrite(Edit.Pins({ repo: "acme/shared", sha, tag: "next" }), pinned),
+  ).toBe(pinned);
+});
+
+propTest(
+  "a range is only ever rewritten when the file names one exact version",
+  property(
+    prefix,
+    version,
+    version,
+    version,
+    (range, first, second, target) => {
+      const text = `{ "mine": "${range}${first} || ${range}${second}" }`;
+
+      expect(
+        rewrite(Edit.Dependency({ name: "mine", version: target }), text),
+      ).toBe(text);
+    },
+  ),
+);
+
+test("a root GitHub Action is pinned by `owner/action@sha`, and moves like a workflow does", () => {
+  const edit = Edit.Pins({ repo: "acme/action", sha, tag: "v1.1.0" });
+
+  const text = [
+    `uses: acme/action@${old} # v1.0.0`,
+    `uses: acme/action/.github/workflows/ci.yml@${old} # v1.0.0`,
+    `uses: acme/action-extra@${old} # v1.0.0`,
+    `uses: xacme/action@${old} # v1.0.0`,
+    `uses: acme/action@v1`,
+    "",
+  ].join("\n");
+
+  expect(rewrite(edit, text)).toBe(
+    [
+      `uses: acme/action@${sha} # v1.1.0`,
+      `uses: acme/action/.github/workflows/ci.yml@${sha} # v1.1.0`,
+      `uses: acme/action-extra@${old} # v1.0.0`,
+      `uses: xacme/action@${old} # v1.0.0`,
+      `uses: acme/action@v1`,
+      "",
+    ].join("\n"),
+  );
+  expect(pinnedTags("acme/action", text)).toEqual(["v1.0.0", "v1.0.0"]);
+});
+
+test("a root action pinned at a newer release is left where it is", () => {
+  const text = `uses: acme/action@${old} # v2.0.0\n`;
+
+  expect(
+    rewrite(Edit.Pins({ repo: "acme/action", sha, tag: "v1.1.0" }), text),
+  ).toBe(text);
+});
