@@ -239,14 +239,6 @@ export class Header extends LitElement {
         <gw-button
           slot="actions"
           size="small"
-          appearance="plain"
-          variant="neutral"
-          value="cancel"
-          >Cancel</gw-button
-        >
-        <gw-button
-          slot="actions"
-          size="small"
           variant="danger"
           value="sign-out"
           icon=${phSignOut}
