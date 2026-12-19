@@ -14,7 +14,8 @@ import {
   setDefaultTimeout,
   test,
 } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { RunId, Sha } from "@upkeep/api/ids";
 import { DateTime, Effect, Exit, Option, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
@@ -111,6 +112,69 @@ test("a leftover partial clone is cleared before the next one", async () => {
     tipOn(root, repo, "main") ?? "",
   );
   expect(existsSync(`${root}/mirrors/acme/site.git.partial`)).toBe(false);
+});
+
+test("stale lock files an interrupted git left in a mirror are cleared before the next fetch", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.mirror(repo);
+
+      const locks = [
+        `${made}/packed-refs.lock`,
+        `${made}/shallow.lock`,
+        `${made}/refs/remotes/origin/main.lock`,
+        `${made}/refs/heads/main.lock`,
+      ];
+
+      for (const lock of locks) {
+        mkdirSync(dirname(lock), { recursive: true });
+        writeFileSync(lock, "");
+      }
+
+      outsidePush(root, repo, "main", "a.txt", "a");
+
+      const again = yield* checkouts.mirror(repo);
+
+      return {
+        tip: sh(again, ["rev-parse", "refs/remotes/origin/main"]),
+        left: locks.filter((lock) => existsSync(lock)),
+      };
+    }),
+  );
+
+  expect(seen.tip).toBe(tipOn(root, repo, "main") ?? "");
+  expect(seen.left).toEqual([]);
+});
+
+test("a mirror git can no longer read is rebuilt, and a worktree opens on it", async () => {
+  const repo = seedOrigin(root, "acme/site");
+
+  const seen = await program(
+    Effect.gen(function* () {
+      const checkouts = yield* Checkouts;
+      const made = yield* checkouts.mirror(repo);
+
+      rmSync(`${made}/HEAD`);
+
+      const opened = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const target = yield* checkouts.worktree({ repo, name: "after" });
+
+          return sh(target.path, ["rev-parse", "HEAD"]);
+        }),
+      );
+
+      return { opened, repaired: existsSync(`${made}/HEAD`) };
+    }),
+  );
+
+  expect(seen).toEqual({
+    opened: tipOn(root, repo, "main") ?? "",
+    repaired: true,
+  });
 });
 
 test("a worktree starts detached at the default branch, and is gone when its scope closes", async () => {
@@ -544,6 +608,109 @@ test("pushMany keeps a restacked stack a stack, with its own commits stamped and
   expect(sh(bare, ["merge-base", "--is-ancestor", "s1", "s2"])).toBe("");
   expect(tipOn(root, repo, "s1")).not.toBe(seen);
   expect(messagesOn(root, repo, "s2").slice(0, 4)).toEqual([
+    "Layer two\n\nUpkeep-Run: run-one",
+    "Layer one\n\nUpkeep-Run: run-one",
+    "Trunk moves",
+    "Seed",
+  ]);
+});
+
+test("pushMany keeps a three-branch stack a stack when every layer's commits are rewritten at different times", async () => {
+  const repo = seedOrigin(root, "acme/site");
+  const bottom0 = outsidePush(root, repo, "s1", "one.txt", "1", "Layer one");
+
+  const middle0 = outsidePush(
+    root,
+    repo,
+    "s2",
+    "two.txt",
+    "2",
+    "Layer two",
+    "s1",
+  );
+
+  const top0 = outsidePush(
+    root,
+    repo,
+    "s3",
+    "three.txt",
+    "3",
+    "Layer three",
+    "s2",
+  );
+
+  outsidePush(root, repo, "main", "trunk.txt", "t", "Trunk moves");
+
+  const pinned = process.env.GIT_COMMITTER_DATE;
+  let tick = Date.parse("2026-12-18T13:00:00Z");
+
+  const clock = setInterval(() => {
+    tick += 1000;
+    process.env.GIT_COMMITTER_DATE = new Date(tick).toISOString();
+  }, 1);
+
+  try {
+    await program(
+      Effect.gen(function* () {
+        const checkouts = yield* Checkouts;
+
+        const a = yield* checkouts.worktree({
+          repo,
+          ref: "s1",
+          name: "a",
+          run: one,
+        });
+
+        const b = yield* checkouts.worktree({
+          repo,
+          ref: "s2",
+          name: "b",
+          run: one,
+        });
+
+        const c = yield* checkouts.worktree({
+          repo,
+          ref: "s3",
+          name: "c",
+          run: one,
+        });
+
+        sh(a.path, ["rebase", "--quiet", "refs/remotes/origin/main"]);
+        sh(b.path, [
+          "rebase",
+          "--quiet",
+          "--onto",
+          sh(a.path, ["rev-parse", "HEAD"]),
+          bottom0,
+        ]);
+        sh(c.path, [
+          "rebase",
+          "--quiet",
+          "--onto",
+          sh(b.path, ["rev-parse", "HEAD"]),
+          middle0,
+        ]);
+
+        yield* checkouts.pushMany(one, [
+          { worktree: c, branch: "s3", expected: sha(top0) },
+          { worktree: a, branch: "s1", expected: sha(bottom0) },
+          { worktree: b, branch: "s2", expected: sha(middle0) },
+        ]);
+      }),
+    );
+  } finally {
+    clearInterval(clock);
+
+    if (pinned === undefined) delete process.env.GIT_COMMITTER_DATE;
+    else process.env.GIT_COMMITTER_DATE = pinned;
+  }
+
+  const bare = remote(repo);
+
+  expect(sh(bare, ["merge-base", "--is-ancestor", "s1", "s2"])).toBe("");
+  expect(sh(bare, ["merge-base", "--is-ancestor", "s2", "s3"])).toBe("");
+  expect(messagesOn(root, repo, "s3").slice(0, 5)).toEqual([
+    "Layer three\n\nUpkeep-Run: run-one",
     "Layer two\n\nUpkeep-Run: run-one",
     "Layer one\n\nUpkeep-Run: run-one",
     "Trunk moves",

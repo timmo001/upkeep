@@ -7,7 +7,8 @@
  * interrupted clones and fetches.
  *
  * In a concurrent round, outside pushes land first, then each worktree's own
- * actions run in order beside the others', then sweeps run alone: a worktree
+ * actions run in order beside the others', then pushes of two branches run
+ * one at a time (they touch two worktrees), then sweeps run alone: a worktree
  * has one owner, and a sweep races nothing, so a replay sees the same thing.
  * Each call runs under a `Random` seeded by the trial and the call's turn, on
  * a test clock set before the service builds.
@@ -580,7 +581,12 @@ const checkoutsHost = host<App, Act, Reply, Snap>({
     const owners = new Map<string, Array<number>>();
 
     for (const [index, action] of actions.entries()) {
-      if (action.op === "outside" || action.op === "sweep") continue;
+      if (
+        action.op === "outside" ||
+        action.op === "sweep" ||
+        action.op === "pushMany"
+      )
+        continue;
 
       const key = "n" in action ? `n${action.n}` : `x${index}`;
 
@@ -592,6 +598,9 @@ const checkoutsHost = host<App, Act, Reply, Snap>({
         for (const index of indexes) await run(index);
       }),
     );
+
+    for (const [index, action] of actions.entries())
+      if (action.op === "pushMany") await run(index);
 
     for (const [index, action] of actions.entries())
       if (action.op === "sweep") await run(index);

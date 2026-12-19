@@ -84,6 +84,8 @@ export const make = Effect.gen(function* () {
           ChildProcess.make(command, [...args], {
             ...(options.cwd !== undefined && { cwd: options.cwd }),
             stdin: "ignore",
+            detached: true,
+            forceKillAfter: "2 seconds",
             extendEnv: true,
             env: {
               ...options.env,

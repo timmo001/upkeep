@@ -285,12 +285,73 @@ export const make = (config: CheckoutsConfig) =>
 
     const exists = (target: string) => fs.exists(target).pipe(Effect.orDie);
 
+    /**
+     * An interrupted git leaves `*.lock` files that make every later fetch
+     * fail. Called under the repository's lock, so none can be in use: a
+     * worktree's own locks live under `worktrees/` and are left alone.
+     */
+    const clearLocks = Effect.fnUntraced(function* (directory: string) {
+      const found = (names: ReadonlyArray<string>, under: string) =>
+        names.flatMap((name) =>
+          name.endsWith(".lock") ? [`${under}/${name}`] : [],
+        );
+
+      const top = yield* fs.readDirectory(directory).pipe(
+        Effect.map((names) => found(names, directory)),
+        Effect.orElseSucceed(() => []),
+      );
+
+      const nested = yield* fs
+        .readDirectory(`${directory}/refs`, { recursive: true })
+        .pipe(
+          Effect.map((names) => found(names, `${directory}/refs`)),
+          Effect.orElseSucceed(() => []),
+        );
+
+      yield* Effect.forEach(
+        [...top, ...nested],
+        (lock) =>
+          fs.remove(lock, { force: true }).pipe(Effect.orElseSucceed(() => {})),
+        { discard: true },
+      );
+    });
+
+    /**
+     * Whether `directory` is a mirror to fetch into. One that git no longer
+     * reads as a repository, with no worktree on it, is removed so the clone
+     * path rebuilds it.
+     */
+    const usable = Effect.fnUntraced(function* (directory: string) {
+      if (!(yield* exists(directory))) return false;
+
+      const checked = yield* git.attempt(
+        ["--git-dir", directory, "rev-parse", "--git-dir"],
+        options(undefined),
+      );
+
+      if (checked.exitCode === 0) return true;
+
+      const attached = yield* fs
+        .readDirectory(`${directory}/worktrees`)
+        .pipe(Effect.orElseSucceed(() => []));
+
+      if (attached.length > 0) return true;
+
+      yield* Effect.logWarning(`Removing the broken mirror ${directory}`);
+      yield* fs
+        .remove(directory, { recursive: true, force: true })
+        .pipe(Effect.orDie);
+
+      return false;
+    });
+
     const ensure = Effect.fnUntraced(function* (repo: RepoSlug) {
       const directory = Paths.mirror(cfg.mirrors, repo);
       const token = yield* tokenFor(repo, "read");
       const remote = cfg.remote.replaceAll("{repo}", repo);
 
-      if (yield* exists(directory)) {
+      if (yield* usable(directory)) {
+        yield* clearLocks(directory);
         yield* git.run(
           ["fetch", "--prune", "--quiet", "origin"],
           options(directory, token),
@@ -862,35 +923,55 @@ export const make = (config: CheckoutsConfig) =>
         .toSorted((a, b) => a.count - b.count)
         .map((each) => each.move);
 
-      for (const [index, move] of order.entries()) {
-        const before = yield* headOf(move.worktree);
+      const [first] = order;
 
+      if (first === undefined) return;
+
+      const originals = yield* Effect.forEach(order, (move) =>
+        headOf(move.worktree),
+      );
+
+      const below = yield* Effect.forEach(originals, (low) =>
+        Effect.forEach(originals, (high) =>
+          low === high
+            ? Effect.succeed(false)
+            : git
+                .attempt(
+                  ["merge-base", "--is-ancestor", low, high],
+                  options(first.worktree.path),
+                )
+                .pipe(Effect.map((out) => out.exitCode === 0)),
+        ),
+      );
+
+      /** Whether `high` sits directly on `low`, with no other worktree between them. */
+      const immediate = (low: number, high: number) =>
+        below[low]?.[high] === true &&
+        !originals.some(
+          (_, mid) => below[low]?.[mid] === true && below[mid]?.[high] === true,
+        );
+
+      for (const [index, move] of order.entries()) {
         yield* stampAll(move.worktree, run);
 
+        const original = originals[index];
         const after = yield* headOf(move.worktree);
 
-        if (after === before) continue;
+        if (original === undefined || after === original) continue;
 
-        for (const later of order.slice(index + 1)) {
-          if (later.worktree.path === move.worktree.path) continue;
-
-          const stacked = yield* git.attempt(
-            ["merge-base", "--is-ancestor", before, "HEAD"],
-            options(later.worktree.path),
-          );
-
-          if (stacked.exitCode !== 0) continue;
+        for (const [later, target] of order.entries()) {
+          if (!immediate(index, later)) continue;
 
           yield* git
             .run(
-              ["rebase", "--quiet", "--onto", after, before],
-              options(later.worktree.path, undefined, authorEnv),
+              ["rebase", "--quiet", "--onto", after, original],
+              options(target.worktree.path, undefined, authorEnv),
             )
             .pipe(
               Effect.tapError(() =>
                 git.attempt(
                   ["rebase", "--abort"],
-                  options(later.worktree.path),
+                  options(target.worktree.path),
                 ),
               ),
             );
