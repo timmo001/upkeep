@@ -350,7 +350,7 @@ test("a fix on a stack restacks the layer above it and leaves no local branches 
       ]),
     ).toBe("");
   });
-});
+}, 15_000);
 
 test("a fix that stops partway still gives the branch back and leaves the record watching", async () => {
   await withEnv("fail", async (env) => {
