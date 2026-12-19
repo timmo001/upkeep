@@ -18,7 +18,11 @@
  * - W3's `AgentRun` for the agent steps, over the same OpenCode client as the
  *   runners where `opencode` is a tool; elsewhere one that says it can't.
  * - W3's `CheckRunner` on every worker, for steps that run a repository's
- *   checks (`ci`): it needs only the server's Checks, git and the shell.
+ *   checks (`ci`, `drift`): it needs only the server's Checks, git and the
+ *   shell.
+ * - The OpenCode client for steps that read this machine's OpenCode
+ *   (`model-check`), where `opencode` is a tool; elsewhere one that fails
+ *   every call, so a worker without it never reaches this machine's.
  * - `layerWith` takes a step registry; `layer` uses the worker's own, the
  *   integrator's `steps/registry.ts`, built with `registerSteps`.
  *
@@ -36,6 +40,7 @@ import {
   type Path,
   type Redacted,
 } from "effect";
+import type { HttpClient } from "effect/http";
 import type { ChildProcessSpawner } from "effect/process";
 import { RpcServer } from "effect/rpc";
 import * as AgentRun from "../agents/run/AgentRun.ts";
@@ -82,7 +87,7 @@ export interface Options {
   readonly version?: string;
 }
 
-/** What a registered step can use beyond its own run: the server, GitHub, its cursors, the repositories and their checkouts, agent runs and checks, and the machine's files and processes. */
+/** What a registered step can use beyond its own run: the server, GitHub, its cursors, the repositories and their checkouts, agent runs and checks, this machine's OpenCode, HTTP, and the machine's files and processes. */
 export type StepServices =
   | ServerServices
   | RunLog
@@ -93,6 +98,8 @@ export type StepServices =
   | Checkouts.Checkouts
   | AgentRun.AgentRun
   | CheckRunner.CheckRunner
+  | OpenCode
+  | HttpClient.HttpClient
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
   | Path.Path
@@ -148,10 +155,21 @@ export const layerOn = <E, EL>(
     }),
   ).pipe(Layer.provideMerge(base));
 
+  // Steps that read this machine's OpenCode (`model-check`) get its client
+  // only where it's a tool; elsewhere every call says there's none.
+  const openCode = Layer.unwrap(
+    Effect.gen(function* () {
+      const tools = yield* toolsOf(yield* WorkerConfig);
+
+      return tools.includes("opencode") ? OpenCode.layer : OpenCode.layerNone;
+    }),
+  );
+
   const services = Layer.mergeAll(
     stepStateLayer,
     trackedLayer,
     CheckRunner.layer,
+    openCode,
     GitHub.layer.pipe(Layer.provide(GitHub.layerGh)),
   ).pipe(Layer.provideMerge(ports));
 

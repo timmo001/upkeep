@@ -515,6 +515,37 @@ export class OpenCode extends Context.Service<
       });
     }),
   );
+
+  /**
+   * A machine without OpenCode: every call fails with `OpenCodeUnavailable`,
+   * and nothing reads a registration or opens a connection.
+   */
+  static readonly layerNone = Layer.sync(OpenCode, () => {
+    const none = Effect.fail(
+      new OpenCodeUnavailable({
+        message: "There's no OpenCode on this machine",
+      }),
+    );
+
+    return OpenCode.of({
+      create: () => none,
+      get: () => none,
+      list: () => none,
+      active: () => none,
+      prompt: () => none,
+      wait: () => none,
+      messages: () => none,
+      lastAssistantText: () => none,
+      permissions: () => none,
+      forms: () => none,
+      replyPermission: () => none,
+      interrupt: () => none,
+      update: () => none,
+      compact: () => none,
+      models: () => none,
+      events: () => Stream.fromEffect(none),
+    });
+  });
 }
 
 const decodeSession = Schema.decodeUnknownSync(SessionId);

@@ -5,17 +5,20 @@
  * runs, `labels`, whose `Host` is built
  * here from W1's run log, GitHub access and config and W4's checkouts,
  * W3's `agent` and `review`, which take the runtime's `AgentRun`, and W6's
- * reading steps, which take the runtime's services as they are. Every
+ * and W7's steps, which take the runtime's services as they are. Every
  * worker offers the agent steps; the server gives them only to a machine
- * with a session runner. A step's folder is its id but for `daily-summary`
- * (`summary/`), `commits-since` (`commits/`) and `projects-candidates`
- * (`projects/`).
+ * with a session runner. Nothing tells the server that `model-check` reads
+ * the models this machine's OpenCode serves, so only a worker with
+ * `opencode` among its tools offers it. A step's folder is its id but for
+ * `daily-summary` (`summary/`), `commits-since` (`commits/`),
+ * `projects-candidates` (`projects/`) and `model-check` (`models/`).
  */
 import { StepFailed } from "@upkeep/api/steps";
 import { Effect, Layer, Option, Predicate } from "effect";
 import { Checkouts } from "../checkouts/Checkouts.ts";
 import { WorkerConfig } from "../runtime/Config.ts";
 import { GitHubAccess, githubFailure } from "../runtime/GitHub.ts";
+import { toolsOf } from "../runtime/Hello.ts";
 import { type Level, RunLog } from "../runtime/RunLog.ts";
 import { CurrentRun, registerSteps } from "../runtime/Steps.ts";
 import * as Activity from "./activity/index.ts";
@@ -23,14 +26,17 @@ import * as Agent from "./agent/index.ts";
 import * as CatchUp from "./catch-up/index.ts";
 import * as Ci from "./ci/index.ts";
 import * as CommitsSince from "./commits/index.ts";
+import * as Drift from "./drift/index.ts";
 import { LabelsConfig, sectionKey } from "./labels/config.ts";
 import { Host as LabelsHost } from "./labels/Host.ts";
 import * as Labels from "./labels/index.ts";
+import * as ModelCheck from "./models/index.ts";
 import * as Noop from "./noop/index.ts";
 import * as Notifications from "./notifications/index.ts";
 import * as ProjectsCandidates from "./projects/index.ts";
 import * as Releases from "./releases/index.ts";
 import * as Review from "./review/index.ts";
+import * as Skills from "./skills/index.ts";
 import * as DailySummary from "./summary/index.ts";
 
 /**
@@ -96,8 +102,18 @@ const steps = [
   CatchUp.step,
   CommitsSince.step,
   ProjectsCandidates.step,
+  Drift.step,
+  Skills.step,
 ] as const;
 
-export const layer = registerSteps<
-  Effect.Services<ReturnType<(typeof steps)[number]["act"]>>
->(steps).pipe(Layer.provide(labelsHost));
+const withOpenCode = [...steps, ModelCheck.step] as const;
+
+export const layer = Layer.unwrap(
+  Effect.gen(function* () {
+    const tools = yield* toolsOf(yield* WorkerConfig);
+
+    return registerSteps<
+      Effect.Services<ReturnType<(typeof withOpenCode)[number]["act"]>>
+    >(tools.includes("opencode") ? withOpenCode : steps);
+  }),
+).pipe(Layer.provide(labelsHost));
