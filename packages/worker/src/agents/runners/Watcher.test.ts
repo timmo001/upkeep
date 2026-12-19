@@ -96,6 +96,10 @@ test("a permission whose withdraw failed stays held and is withdrawn on a later 
     "open",
   ]);
 
+  expect((await base.runPromise(held)).map((item) => item.urgent)).toEqual([
+    true,
+  ]);
+
   fake.dismiss(session.id);
 
   await base.runPromise(pass);

@@ -396,7 +396,7 @@ export const make = Effect.gen(function* () {
               summary: `${permission.title}\nPermission ${permission.id}`,
               choices: [],
               about: { session: decodeSession(session) },
-              urgent: false,
+              urgent: true,
             })
             .pipe(Effect.map(Option.some));
 
