@@ -1,0 +1,373 @@
+/**
+ * The Upkeep CLI's command tree. Every command lives here so help and
+ * completions come from one place: the commands that are the CLI's own
+ * (`serve`, `worker`, `selftest`, `self-update`, `pair`, `token issue`,
+ * `ops`), and one group per service, generated from the ops table so an
+ * operation added to a contract is a command with no further work.
+ */
+/* oxlint-disable anti-slop/no-unknown-parameters, anti-slop-effect/no-manual-tagged-construction, anti-slop/no-conditional-empty-object-spread -- the commands are generated from the ops table, so inputs and failures are generic, and the exit codes are plain data */
+import { MachineId } from "@upkeep/api/ids";
+import { protocol } from "@upkeep/api/protocol";
+import { serve, version } from "@upkeep/server";
+import * as ServerConfig from "@upkeep/server/store/Config";
+import * as Secrets from "@upkeep/server/tokens/Secrets";
+import { work } from "@upkeep/worker";
+import {
+  WorkerConfig,
+  layer as workerConfig,
+} from "@upkeep/worker/runtime/Config";
+import { Config, Console, Effect, Option, Redacted, Stream } from "effect";
+import { Argument, Command, Flag } from "effect/cli";
+import { FetchHttpClient } from "effect/http";
+import { ChildProcess } from "effect/process";
+import { hostname } from "node:os";
+import { layer as apiLayer } from "./client.ts";
+import { load, loadFile } from "./connection.ts";
+import { parseJson } from "./ops/codec.ts";
+import { follow, run } from "./ops/run.ts";
+import { type Operation, operations, services } from "./ops/table.ts";
+import { pair } from "./pair.ts";
+import { selftest } from "./selftest/selftest.ts";
+import { issueFirst } from "./token/issue.ts";
+import { manifest } from "./tools/manifest.ts";
+
+/** Sets the process's exit code once the command's output is written. */
+const exitWith = (code: number) =>
+  Effect.sync(() => {
+    process.exitCode = code;
+  });
+
+/** A failure as the JSON the caller reads on stderr, then a non-zero exit. */
+const refuse = (failure: unknown) =>
+  Console.error(JSON.stringify({ error: failure })).pipe(
+    Effect.andThen(exitWith(1)),
+  );
+
+const serverFlag = Flag.String("server").pipe(
+  Flag.withDescription("The server's address, such as https://upkeep.example"),
+);
+
+const configFlag = Flag.String("config").pipe(
+  Flag.withDescription(
+    "The worker's config file, instead of upkeep/worker.json",
+  ),
+  Flag.optional,
+);
+
+const serveCommand = Command.make(
+  "serve",
+  {
+    hostname: Flag.String("hostname").pipe(
+      Flag.withDescription("The address to listen on"),
+      Flag.withFallbackConfig(Config.String("UPKEEP_HOSTNAME")),
+      Flag.withDefault("127.0.0.1"),
+    ),
+    port: Flag.Int("port").pipe(
+      Flag.withAlias("p"),
+      Flag.withDescription("The port to listen on"),
+      Flag.withFallbackConfig(Config.Int("UPKEEP_PORT")),
+      Flag.withDefault(7272),
+    ),
+  },
+  (options) => serve(options),
+).pipe(Command.withDescription("Run the server: the dashboard and its API"));
+
+const workerCommand = Command.make(
+  "worker",
+  {
+    server: serverFlag.pipe(Flag.optional),
+    machine: Flag.String("machine").pipe(
+      Flag.withDescription("This machine's name, as its token names it"),
+      Flag.optional,
+    ),
+    config: configFlag,
+  },
+  (options) =>
+    Effect.gen(function* () {
+      const file = Option.filter(
+        yield* loadFile,
+        (each) => each.scope === "worker",
+      );
+
+      const config = Option.getOrUndefined(options.config);
+      const fromEnv = yield* Config.option(Config.Redacted("UPKEEP_TOKEN"));
+
+      const server = Option.orElse(options.server, () =>
+        Option.map(file, (each) => each.server),
+      );
+
+      const machine = Option.orElse(options.machine, () =>
+        Option.flatMap(file, (each) => Option.fromNullishOr(each.machine)),
+      );
+
+      const stored = Option.orElse(fromEnv, () =>
+        Option.map(file, (each) => each.token),
+      );
+
+      // The worker's own file may hold the token, as W1's config says
+      const token = Option.isSome(stored)
+        ? stored
+        : yield* Effect.map(WorkerConfig, (each) => each.token).pipe(
+            Effect.provide(workerConfig({ config })),
+          );
+
+      if (
+        Option.isNone(server) ||
+        Option.isNone(machine) ||
+        Option.isNone(token)
+      )
+        return yield* refuse({
+          _tag: "NotPaired",
+          message:
+            "A worker needs its server, machine and token: pair this machine with a worker pairing, or pass --server and --machine with UPKEEP_TOKEN",
+        });
+
+      yield* work({
+        server: server.value,
+        // The token names the machine; the server refuses a mismatch at hello
+        machine: MachineId.make(machine.value),
+        token: token.value,
+        ...(config === undefined ? {} : { config }),
+      });
+    }).pipe(Effect.catchTag("NotPaired", refuse)),
+).pipe(
+  Command.withDescription(
+    "Run this machine's worker until it's stopped or a self-update drains it",
+  ),
+);
+
+const selftestCommand = Command.make("selftest", {}, () =>
+  selftest().pipe(
+    Effect.andThen(Console.log("selftest passed")),
+    Effect.catchTag("SelftestFailed", (error) =>
+      Console.error(
+        `selftest failed at "${error.step}": ${error.message}`,
+      ).pipe(Effect.andThen(exitWith(1))),
+    ),
+    // The server's listener can outlive its scope, which keeps a one-shot
+    // command's process alive after it has said what happened
+    Effect.andThen(
+      Effect.sync(() => {
+        process.exit();
+      }),
+    ),
+  ),
+).pipe(
+  Command.withDescription(
+    "Boot a server and a worker on a temporary folder and run a no-op automation",
+  ),
+);
+
+const selfUpdateCommand = Command.make(
+  "self-update",
+  {
+    version: Flag.String("version").pipe(
+      Flag.withDescription(
+        "The version to update to, for {version} in the command",
+      ),
+      Flag.withDefault("latest"),
+    ),
+    config: configFlag,
+  },
+  (options) =>
+    Effect.gen(function* () {
+      const command = (yield* WorkerConfig).selfUpdate;
+
+      if (Option.isNone(command))
+        return yield* refuse({
+          _tag: "UpdateFailed",
+          message: "No self-update command is set in the worker's config",
+        });
+
+      const [program, ...args] = command.value.map((part) =>
+        part.replaceAll("{version}", options.version),
+      );
+
+      if (program === undefined)
+        return yield* refuse({
+          _tag: "UpdateFailed",
+          message: "The self-update command is empty",
+        });
+
+      const code = yield* Effect.scoped(
+        Effect.flatMap(
+          ChildProcess.make(program, args, {
+            stdin: "inherit",
+            stdout: "inherit",
+            stderr: "inherit",
+          }),
+          (handle) => handle.exitCode,
+        ),
+      );
+
+      if (code !== 0)
+        return yield* refuse({
+          _tag: "UpdateFailed",
+          message: `${program} exited ${code}`,
+        });
+    }).pipe(
+      Effect.provide(
+        workerConfig({ config: Option.getOrUndefined(options.config) }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "Run the worker's self-update command by hand, as the server's worker.selfUpdate does",
+  ),
+);
+
+const pairCommand = Command.make(
+  "pair",
+  {
+    code: Argument.String("code").pipe(
+      Argument.withDescription("The pairing code the dashboard gave"),
+    ),
+    server: serverFlag.pipe(
+      Flag.withFallbackConfig(Config.String("UPKEEP_SERVER")),
+    ),
+    name: Flag.String("name").pipe(
+      Flag.withDescription("What to call this machine's token"),
+      Flag.withDefault(hostname()),
+    ),
+  },
+  (options) =>
+    pair(options).pipe(
+      Effect.flatMap(({ issued, saved }) =>
+        Console.log(
+          `Paired as a ${issued.token.scope} token named ${issued.token.name}; saved to ${saved}`,
+        ),
+      ),
+      Effect.catchTag("PairingRefused", refuse),
+      Effect.provide(FetchHttpClient.layer),
+    ),
+).pipe(
+  Command.withDescription("Complete a pairing and save this machine's token"),
+);
+
+const issueCommand = Command.make(
+  "issue",
+  {
+    scope: Flag.String("scope").pipe(
+      Flag.withDescription("dashboard or cli; a worker pairs"),
+    ),
+    name: Flag.String("name").pipe(
+      Flag.withDescription("What to call the token"),
+    ),
+  },
+  (options) =>
+    issueFirst(options).pipe(
+      Effect.flatMap((issued) =>
+        Console.log(Redacted.value(issued.secret)).pipe(
+          Effect.andThen(
+            Console.error(
+              `Issued a ${issued.token.scope} token named ${issued.token.name}; this is the only time its secret is shown`,
+            ),
+          ),
+        ),
+      ),
+      Effect.catchTag("ScopeRefused", refuse),
+      Effect.provide(Secrets.layer),
+      Effect.provide(ServerConfig.layer),
+    ),
+).pipe(
+  Command.withDescription(
+    "Mint the first token on the server's own host, with no running server",
+  ),
+);
+
+const tokenCommand = Command.make("token").pipe(
+  Command.withDescription("Tokens, offline"),
+  Command.withSubcommands([issueCommand]),
+);
+
+const opsCommand = Command.make(
+  "ops",
+  {
+    json: Flag.Boolean("json").pipe(
+      Flag.withDescription("Print the agent tools manifest as JSON"),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ json }) =>
+    json
+      ? Console.log(JSON.stringify(manifest(version)))
+      : Console.log(
+          [
+            `upkeep ${version}, protocol ${protocol}`,
+            ...operations.map(
+              (op) =>
+                `${op.tag}${op.stream ? " (stream)" : ""}  ${op.scopes.join(",")}`,
+            ),
+          ].join("\n"),
+        ),
+).pipe(
+  Command.withDescription(
+    "List the operations; with --json, the agent tools manifest the plugin reads",
+  ),
+);
+
+const opCommand = (op: Operation) =>
+  Command.make(
+    op.op,
+    {
+      json: Flag.String("json").pipe(
+        Flag.withDescription(
+          "The input as JSON; none for an operation that takes none",
+        ),
+        Flag.withDefault(""),
+      ),
+      retry: Flag.Int("retry").pipe(
+        Flag.withDescription(
+          "Retry this many times when the server can't be reached; the call's key makes that safe",
+        ),
+        Flag.withDefault(0),
+      ),
+    },
+    (options) =>
+      Effect.gen(function* () {
+        const input = yield* parseJson(op, options.json);
+        const api = apiLayer(yield* load);
+
+        yield* (
+          op.stream
+            ? follow(op, input).pipe(
+                Stream.runForEach((item) => Console.log(JSON.stringify(item))),
+              )
+            : run(op, input, { retries: options.retry }).pipe(
+                Effect.flatMap((output) => Console.log(JSON.stringify(output))),
+              )
+        ).pipe(Effect.provide(api));
+      }).pipe(
+        Effect.catchTags({
+          OpFailed: (error) => refuse(error.failure),
+          InputInvalid: (error) =>
+            refuse({ _tag: error._tag, message: error.message }),
+          NotPaired: refuse,
+        }),
+      ),
+  ).pipe(
+    Command.withDescription(
+      `${op.description} (scopes: ${op.scopes.join(", ")})${op.keyed ? "; takes a key" : ""}`,
+    ),
+  );
+
+const serviceCommands = services.map(([service, ops]) =>
+  Command.make(service).pipe(
+    Command.withDescription(`The ${service} service's operations`),
+    Command.withSubcommands(ops.map(opCommand)),
+  ),
+);
+
+export const upkeep = Command.make("upkeep").pipe(
+  Command.withDescription("Keep repositories and their consumers up to date"),
+  Command.withSubcommands([
+    serveCommand,
+    workerCommand,
+    selftestCommand,
+    selfUpdateCommand,
+    pairCommand,
+    tokenCommand,
+    opsCommand,
+    ...serviceCommands,
+  ]),
+);

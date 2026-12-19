@@ -1,0 +1,160 @@
+/**
+ * The ops table and the agent tools as properties: every tag of `ServerRpcs`
+ * is in the table exactly once, every tool and every scope row names a tag
+ * that exists, and the CLI's `--json` path decodes any text exactly as the
+ * contract's own schema decodes the value (and a filled `key` changes
+ * nothing else).
+ */
+/* oxlint-disable anti-slop-effect/no-manual-tagged-construction, anti-slop/no-unknown-parameters -- the tests drive the generic table with plain-data payloads and failures */
+import { type Gen, gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
+import { ServerRpcs } from "@upkeep/api/server";
+import { expect, test } from "bun:test";
+import { Effect, Exit, Predicate, Schema } from "effect";
+import { toolTags, tools } from "../tools/manifest.ts";
+import { codecOf, decodeInput, parseJson } from "./codec.ts";
+import { withKey } from "./run.ts";
+import { restricted } from "./scopes.ts";
+import { find, operations } from "./table.ts";
+
+const tags = [...ServerRpcs.requests.keys()];
+
+test("every ServerRpcs tag is in the ops table exactly once", () => {
+  expect(operations.map((op) => op.tag)).toEqual(tags);
+  expect(new Set(operations.map((op) => op.tag)).size).toBe(tags.length);
+
+  expect(operations.every((op) => `${op.service}.${op.op}` === op.tag)).toBe(
+    true,
+  );
+});
+
+test("every agent tool, and every scope row, names a tag that exists", () => {
+  expect(toolTags.filter((tag) => !tags.includes(tag))).toEqual([]);
+
+  expect(Object.keys(restricted).filter((tag) => !tags.includes(tag))).toEqual(
+    [],
+  );
+
+  expect(new Set(toolTags).size).toBe(toolTags.length);
+  expect(tools.map((tool) => tool.tag)).toEqual([...toolTags]);
+});
+
+test("a held.answer tool always answers as the session", () => {
+  const tool = tools.find((each) => each.tag === "held.answer");
+
+  expect(tool?.fixed).toEqual({ from: "session" });
+});
+
+const codec = (tag: string) => {
+  const op = find(tag);
+
+  if (op === undefined) throw new Error(`No ${tag}`);
+
+  return { op, schema: codecOf(op.payload) };
+};
+
+type Json =
+  | null
+  | boolean
+  | number
+  | string
+  | ReadonlyArray<Json>
+  | { readonly [key: string]: Json };
+
+const scalar: Gen<Json> = gen.oneOf<Json>([
+  gen.constant(null),
+  gen.bool(),
+  gen.int({ min: -5, max: 100 }),
+  gen.string({ maxLength: 8 }),
+]);
+
+const json = gen.recursive<Json>(
+  scalar,
+  (self) =>
+    gen.oneOf(
+      gen.array(self, { maxLength: 3 }),
+      gen.dictionary(gen.string({ maxLength: 6 }), self, { maxLength: 3 }),
+    ),
+  { maxDepth: 3 },
+);
+
+/** Inputs that are valid, so the generated ones aren't only refusals. */
+const valid = [
+  ["coordinators.list", null],
+  ["work.projects", null],
+  ["log.read", { limit: 5 }],
+  [
+    "runs.queue",
+    { automation: "selftest", fired: { _tag: "ByHand", by: "cli" } },
+  ],
+] as const;
+
+const objects = valid.filter(([, input]) => input !== null);
+
+const decodeText = (tag: string, text: string) => {
+  const { op } = codec(tag);
+
+  return Effect.runSyncExit(
+    Effect.flatMap(parseJson(op, text), (input) => decodeInput(op, input)),
+  );
+};
+
+const direct = (tag: string, value: unknown) =>
+  Schema.decodeUnknownExit(codec(tag).schema)(value);
+
+test("the valid inputs decode", () => {
+  for (const [tag, input] of valid)
+    expect(Exit.isSuccess(decodeText(tag, JSON.stringify(input)))).toBe(true);
+});
+
+propTest(
+  "the CLI's --json decode equals the schema's decode, for any value",
+  { maxRuns: 300 },
+  property(gen.constantFrom(...tags), json, (tag, value) => {
+    const viaCli = decodeText(tag, JSON.stringify(value));
+    const viaSchema = direct(tag, value);
+
+    expect(Exit.isSuccess(viaCli)).toBe(Exit.isSuccess(viaSchema));
+
+    if (Exit.isSuccess(viaCli) && Exit.isSuccess(viaSchema))
+      expect(viaCli.value).toEqual(viaSchema.value);
+  }),
+);
+
+propTest(
+  "a valid input decodes the same through the CLI as through the schema, with extra fields",
+  { maxRuns: 100 },
+  property(
+    gen.constantFrom(...objects),
+    gen.dictionary(gen.string({ maxLength: 5 }), json, { maxLength: 2 }),
+    ([tag, input], extra) => {
+      const value = { ...extra, ...input };
+      const viaCli = decodeText(tag, JSON.stringify(value));
+      const viaSchema = direct(tag, value);
+
+      expect(Exit.isSuccess(viaCli)).toBe(true);
+      expect(Exit.isSuccess(viaSchema)).toBe(true);
+
+      if (Exit.isSuccess(viaCli) && Exit.isSuccess(viaSchema))
+        expect(viaCli.value).toEqual(viaSchema.value);
+    },
+  ),
+);
+
+propTest(
+  "a key is filled only where the contract takes one and none was given",
+  { maxRuns: 200 },
+  property(
+    gen.constantFrom(...tags),
+    gen.string({ minLength: 1, maxLength: 6 }),
+    (tag, key) => {
+      const { op } = codec(tag);
+
+      const filled = Effect.runSync(withKey(op, {}));
+      const given = Effect.runSync(withKey(op, { key }));
+
+      expect(given).toEqual({ key });
+      expect(Predicate.hasProperty(filled, "key")).toBe(op.keyed);
+    },
+  ),
+);

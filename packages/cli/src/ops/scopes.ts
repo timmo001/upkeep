@@ -1,0 +1,95 @@
+/**
+ * Which tokens may call which operations, as a hint for help and for the
+ * agent tools manifest. It mirrors what each service's handlers ask of
+ * `CurrentCaller` (`server/src/<domain>/Handlers.ts`); the server is the guard
+ * and refuses any other call as `Unauthorized`, so a row here that falls out of
+ * step only changes what the CLI lists, never what is allowed. A tag with no
+ * row is open to every scope, as reads are; Sessions, Live, Wiki and Inbox
+ * have no row until their handlers land.
+ */
+/* oxlint-disable anti-slop/no-known-value-widening -- the hints are looked up by operation tag, so the map is an open dictionary */
+import type { TokenScope } from "@upkeep/api/infra/Schema";
+
+const all = ["dashboard", "cli", "plugin", "worker"] as const;
+const people = ["dashboard", "cli", "plugin"] as const;
+const operators = ["dashboard", "cli"] as const;
+const writers = ["worker", "plugin", "cli"] as const;
+const recorders = ["worker", "dashboard", "cli"] as const;
+
+export const restricted: Readonly<
+  Record<string, ReadonlyArray<TokenScope> | undefined>
+> = {
+  "infra.setSettings": operators,
+  "infra.setProfiles": operators,
+  "infra.tokens": operators,
+  "infra.issueToken": operators,
+  "infra.revokeToken": operators,
+  "infra.startPairing": operators,
+  "infra.backups": operators,
+  "infra.backup": operators,
+  "infra.checkRestore": operators,
+  "coordinators.send": people,
+  "coordinators.reply": people,
+  "coordinators.accept": people,
+  "coordinators.decline": people,
+  "coordinators.markRead": people,
+  "coordinators.attachSession": people,
+  "coordinators.freshSession": people,
+  "coordinators.create": operators,
+  "coordinators.update": operators,
+  "coordinators.retire": operators,
+  "work.createProject": people,
+  "work.createGoal": people,
+  "work.create": people,
+  "work.update": people,
+  "work.advance": people,
+  "work.link": people,
+  "work.unlink": people,
+  "work.fanOut": people,
+  "work.workOn": people,
+  "work.release": all,
+  "work.claimForRun": ["worker"],
+  "log.append": writers,
+  "log.keepRaw": writers,
+  "log.rollUp": operators,
+  "log.prune": operators,
+  "held.hold": writers,
+  "held.withdraw": writers,
+  "held.markSent": writers,
+  "held.answer": people,
+  "automations.reload": people,
+  "automations.setEnabled": people,
+  "automations.tryIt": people,
+  "automations.save": operators,
+  "automations.setState": ["worker", "cli"],
+  "automations.clearState": ["worker", "cli"],
+  "checks.start": writers,
+  "checks.finish": writers,
+  "machines.hello": ["worker"],
+  "machines.setPlacement": operators,
+  "machines.place": people,
+  "machines.forget": operators,
+  "runs.claim": ["worker"],
+  "runs.heartbeat": ["worker"],
+  "runs.progress": ["worker"],
+  "runs.finish": ["worker"],
+  "runs.queue": people,
+  "runs.cancel": people,
+  "runs.park": people,
+  "runs.unpark": people,
+  "runs.emit": writers,
+  "github.ingest": ["cli"],
+  "github.token": ["worker", "cli"],
+  "github.refreshAttention": people,
+  "github.shepherdAdd": people,
+  "github.shepherdUpdate": recorders,
+  "github.shepherdStop": people,
+  "github.shepherdRecord": recorders,
+  "notifier.notify": people,
+  "notifier.subscribe": ["dashboard"],
+  "notifier.unsubscribe": ["dashboard"],
+};
+
+/** The scopes that may call this tag. */
+export const scopesOf = (tag: string): ReadonlyArray<TokenScope> =>
+  restricted[tag] ?? all;
