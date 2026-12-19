@@ -602,3 +602,120 @@ test("a reply the Inbox's own wake never delivered is passed on after three minu
 
   await runtime.dispose();
 });
+
+test("a reply another session read first, in a thread sharing the owner, is still passed on to the owner, and one the owner read itself is not", async () => {
+  server.sessions = [coordinator(), builder()];
+
+  const runtime = open();
+  const taken = inbox.postAs("ses_coord", "/repo/a", "Taken by a worker");
+  const own = inbox.postAs("ses_coord", "/repo/a", "Read by the owner");
+
+  const reply = inbox.person(taken, "yes")?.id ?? "";
+
+  inbox.person(own, "yes");
+
+  // The Inbox lists a thread as read once any agent has read it
+  inbox.call("read_thread", { thread_id: taken, format: "full" }, "ses_build");
+  inbox.call("read_thread", { thread_id: own, format: "full" }, "ses_coord");
+
+  await passes(runtime);
+
+  expect(heard()).toEqual([[reply, "ses_coord", "Coordinator"]]);
+
+  await passes(runtime);
+
+  expect(heard()).toHaveLength(1);
+
+  await runtime.dispose();
+});
+
+test("a session that answered his reply in the thread with the Inbox's own tool is not woken by the hand-off", async () => {
+  server.sessions = [coordinator()];
+  inbox.live.add("ses_coord");
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+
+  inbox.person(thread, "yes");
+
+  // It answers without reading the thread, so the Inbox still lists it unread
+  inbox.postIn(thread, "ses_coord", "Done");
+
+  for (const _ of [1, 2, 3, 4, 5, 6, 7]) await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  const next = inbox.person(thread, "and another")?.id ?? "";
+
+  for (const _ of [1, 2, 3, 4, 5, 6, 7]) await passes(runtime);
+
+  expect(heard()).toEqual([[next, "ses_coord", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
+test("a withdraw of a card he has picked on but not sent replaces it with the id the Inbox's refusal gives", async () => {
+  const runtime = open();
+  const sent = await runtime.runPromise(sendNew("a"));
+  const thread = String(sent.thread);
+
+  inbox.ask(thread, "q1");
+  inbox.person(
+    thread,
+    "thinking",
+    {},
+    { drafts: { q1: "Allow for all repos" } },
+  );
+
+  await runtime.runPromise(
+    Effect.flatMap(Door, (door) =>
+      door.withdraw(
+        decodeWithdraw({
+          thread: sent.thread,
+          message: sent.message,
+          reason: "Answered in cli: Allow once",
+        }),
+      ),
+    ),
+  );
+
+  expect(
+    inbox.threads.get(thread)?.[0]?.questions.map((question) => question.state),
+  ).toEqual(["replaced"]);
+  expect(inbox.posts.some((post) => post.key?.endsWith(":plain"))).toBe(false);
+
+  await runtime.dispose();
+});
+
+test("a thread for a coordinator whose session is on another machine is not filed under that session's folder", async () => {
+  server.sessions = [
+    sessionOf("ses_coord", {
+      role: "coordinator",
+      state: "running",
+      directory: "/cache/upkeep/scratch/abc",
+      machine: "elsewhere",
+    }),
+  ];
+  server.current.set("general", "ses_coord");
+
+  const runtime = open();
+
+  const filed = await runtime.runPromise(
+    Effect.flatMap(Door, (door) =>
+      door.send(
+        decodeSend({
+          key: "a",
+          send: {
+            subject: "Permissions: general",
+            body: "asking",
+            coordinator: "general",
+          },
+        }),
+      ),
+    ),
+  );
+
+  expect(inbox.filed.has(String(filed.thread))).toBe(false);
+
+  await runtime.dispose();
+});

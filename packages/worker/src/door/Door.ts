@@ -5,11 +5,13 @@
  * once, and a reply into a thread goes under the thread's first message (its
  * id), the same on every retry, which the Inbox needs to accept a repeated key. A
  * new thread for a coordinator, not about one session, is filed under the
- * folder of the coordinator's current session (its scratch project), else the
- * worker's own. A
+ * folder of the coordinator's current session (its scratch project) when that
+ * session is on this machine, else the worker's own. A
  * withdraw is a one-line reply with the reason that supersedes the message's
- * open questions; a thread or message the Inbox no longer has is success. The
- * command missing, failing or the Inbox not running is `InboxUnreachable`.
+ * open questions, including one he has picked on but not sent (the refusal's
+ * `<message id>/<key>@<n>` id is what replaces it); a thread or message the
+ * Inbox no longer has is success. The command missing, failing or the Inbox
+ * not running is `InboxUnreachable`.
  */
 import type {
   InboxSent,
@@ -45,6 +47,13 @@ const decodeSent = Schema.decodeUnknownEffect(InboxSentSchema);
 const missing =
   /not[ _]?found|no such|unknown (thread|message)|does(n't| not) exist|invalid_supersedes/i;
 
+/** The `<message id>/<key>@<n>` id that Plannotator's refusal of a card he has picked on gives for replacing it on purpose. */
+const revisionId = (text: string) =>
+  /\["([^"\]]+\/[^"\]]+@\d+)"\]/.exec(text)?.[1];
+
+/** How many picked questions of one card a withdrawal follows refusals for. */
+const maxPicked = 6;
+
 export const layer = Layer.effect(
   Door,
   Effect.gen(function* () {
@@ -58,7 +67,7 @@ export const layer = Layer.effect(
     const unreachable = (error: PlannotatorFailed) =>
       new InboxUnreachable({ door: identity.machine, message: error.message });
 
-    /** Where the coordinator is working now: the folder its threads are filed under. Nothing when it has no session or the server can't say. */
+    /** Where the coordinator is working now: the folder its threads are filed under. Nothing when it has no session, the session is on another machine (its folder isn't one here) or the server can't say. */
     const homeOf = (coordinator: CoordinatorId) =>
       coordinators.get({ coordinator }).pipe(
         Effect.flatMap(({ session }) =>
@@ -66,7 +75,13 @@ export const layer = Layer.effect(
             ? Effect.succeed(undefined)
             : sessions
                 .get({ session })
-                .pipe(Effect.map((found) => found.directory)),
+                .pipe(
+                  Effect.map((found) =>
+                    found.machine === identity.machine
+                      ? found.directory
+                      : undefined,
+                  ),
+                ),
         ),
         Effect.orElseSucceed(() => undefined),
       );
@@ -133,10 +148,39 @@ export const layer = Layer.effect(
         supersedes?: Array<string>;
       }) => call("send_message", { ...note, ...extra }, Done);
 
+      // A card he has picked on but not sent is refused with the
+      // `<message>/<key>@<n>` ids that replace it on purpose, which is what
+      // a withdrawal is: his pick is then never sent, and the line says why.
+      // Each refusal names one picked question, so a card with several is
+      // tried again with each as it's named.
+      const replacing = (
+        picked: ReadonlyArray<string>,
+      ): Effect.Effect<unknown, PlannotatorFailed> =>
+        attempt({
+          idempotency_key: `withdraw:${input.message}:${picked.join(",")}`,
+          supersedes: [...picked],
+        }).pipe(
+          Effect.catchIf(
+            (error) =>
+              error.code === "invalid_supersedes" &&
+              picked.length < maxPicked &&
+              revisionId(error.message) !== undefined,
+            (error) => replacing([...picked, revisionId(error.message) ?? ""]),
+          ),
+        );
+
       return attempt({
         idempotency_key: `withdraw:${input.message}`,
         supersedes: [input.message],
       }).pipe(
+        Effect.catchIf(
+          (error) =>
+            error.code === "invalid_supersedes" &&
+            revisionId(error.message) !== undefined,
+          (error) => replacing([revisionId(error.message) ?? ""]),
+        ),
+        // Nothing more can be superseded: say what happened in a line of its
+        // own, as the card is left for him to answer
         Effect.catchIf(
           (error) => error.code === "invalid_supersedes",
           () => attempt({ idempotency_key: `withdraw:${input.message}:plain` }),

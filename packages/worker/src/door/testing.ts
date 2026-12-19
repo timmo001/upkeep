@@ -64,6 +64,7 @@ const CallInput = Schema.Struct({
   project_path: Schema.optionalKey(Schema.String),
   after: Schema.optionalKey(Schema.String),
   limit: Schema.optionalKey(Schema.Number),
+  format: Schema.optionalKey(Schema.String),
 });
 
 type CallInput = typeof CallInput.Type;
@@ -87,6 +88,8 @@ export interface FakeMessage {
   /** The questions this message asks, with the state of each. */
   readonly questions: Array<FakeQuestion>;
   readonly key: string | undefined;
+  /** The session an agent message was written as, with the Inbox's own tool. */
+  readonly session?: string;
 }
 
 const padding =
@@ -116,6 +119,8 @@ export class FakeInbox {
   readonly filed = new Map<string, string>();
   /** The threads a session has read since he last wrote in them. */
   readonly readBySession = new Set<string>();
+  /** For each message of his, the first session that read it (an empty one for a read with no session). */
+  readonly readers = new Map<string, string>();
   /** The sessions the Inbox itself wakes (its live agents). */
   readonly live = new Set<string>();
   private counter = 0;
@@ -136,6 +141,7 @@ export class FakeInbox {
       at: this.now,
       questions: [],
       key: undefined,
+      session,
     };
 
     this.threads.set(message.id, [message]);
@@ -144,6 +150,24 @@ export class FakeInbox {
     if (!this.roots.includes(root)) this.roots.push(root);
 
     return message.id;
+  }
+
+  /** A session writes in a thread with the Inbox's own tool, as an answer or not. */
+  postIn(thread: string, session: string, body: string) {
+    const message: FakeMessage = {
+      id: this.id("msg"),
+      author: "agent",
+      body,
+      replyTo: this.threads.get(thread)?.at(-1)?.id,
+      at: this.now,
+      questions: [],
+      key: undefined,
+      session,
+    };
+
+    this.threads.get(thread)?.push(message);
+
+    return message;
   }
 
   private find(message: string) {
@@ -280,7 +304,7 @@ export class FakeInbox {
               "idempotency_conflict: that idempotency_key was used with a different body, reply_to, subject or supersedes; send it with the same parameters, or use a new key",
             );
 
-      let replaced: Array<FakeQuestion> = [];
+      const replaced: Array<FakeQuestion> = [];
 
       if (input.supersedes !== undefined) {
         if (
@@ -291,13 +315,45 @@ export class FakeInbox {
             "validation_error: supersedes must be a list of message ids",
           );
 
-        replaced = input.supersedes.flatMap(
-          (id) =>
-            this.messageOf(id)?.questions.filter(
+        // As the live Inbox: a plain message id refuses a card he has picked
+        // on (his pick may still be sent), giving the `<message>/<key>@<n>`
+        // id that replaces it on purpose, which takes it
+        for (const id of input.supersedes) {
+          const [messageId = "", rest] = id.split("/");
+          const message = this.messageOf(messageId);
+
+          if (message === undefined) continue;
+
+          if (rest === undefined) {
+            const picked = message.questions.find(
+              (question) => question.state === "picked",
+            );
+
+            if (picked !== undefined)
+              return refuse(
+                `invalid_supersedes: ${id}: the person has picked ${picked.answer ?? "an answer"} on ${message.id}/${picked.key} and it may still be sent, so it was not replaced. Send what you meant to add as a reply in this thread instead: reply_to ${message.id}, without supersedes. Only if your work changed the question so that pick no longer fits, replace it on purpose with supersedes ["${message.id}/${picked.key}@1"].`,
+              );
+
+            replaced.push(
+              ...message.questions.filter(
+                (question) => question.state === "open",
+              ),
+            );
+
+            continue;
+          }
+
+          const [key, revision] = rest.split("@");
+
+          replaced.push(
+            ...message.questions.filter(
               (question) =>
-                question.state === "open" || question.state === "picked",
-            ) ?? [],
-        );
+                question.key === key &&
+                (question.state === "open" ||
+                  (question.state === "picked" && revision === "1")),
+            ),
+          );
+        }
 
         if (replaced.length === 0)
           return refuse(
@@ -323,6 +379,7 @@ export class FakeInbox {
         at: this.now,
         questions: [],
         key,
+        ...(session !== undefined && { session }),
       };
 
       thread ??= message.id;
@@ -419,15 +476,27 @@ export class FakeInbox {
         }),
       });
 
-      return ok({
+      const full = input.format === "full";
+
+      const result = ok({
         thread: {
           thread_id: thread[0]?.id ?? "",
           messages: shown.map((message) => ({
             id: message.id,
-            author: { kind: message.author },
+            author: {
+              kind: message.author,
+              ...(full && { session: message.session ?? null }),
+            },
             created_at: new Date(message.at).toISOString(),
             reply_to: message.replyTo ?? null,
             body: message.body,
+            ...(full &&
+              message.author === "person" &&
+              this.readers.has(message.id) && {
+                read_by_agent: {
+                  session: this.readers.get(message.id) || null,
+                },
+              }),
             ...(message.questions.length > 0 && {
               questions: message.questions.map(wire),
             }),
@@ -446,6 +515,12 @@ export class FakeInbox {
           }),
         },
       });
+
+      for (const message of shown)
+        if (message.author === "person" && !this.readers.has(message.id))
+          this.readers.set(message.id, session ?? "");
+
+      return result;
     }
 
     return refuse(`unknown_action: ${action}`);
@@ -525,6 +600,7 @@ export const sessionOf = (
     readonly state: Session["state"];
     readonly directory: string;
     readonly endedAt?: number;
+    readonly machine?: string;
   },
 ): Session => ({
   id: decodeSession(id),
@@ -533,7 +609,8 @@ export const sessionOf = (
   owner: { coordinator: general },
   why: "a test",
   profile: decodeProfile("test/model"),
-  machine,
+  machine:
+    options.machine === undefined ? machine : MachineId.make(options.machine),
   runner: "headless",
   directory: options.directory,
   state: options.state,

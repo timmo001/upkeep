@@ -18,11 +18,16 @@ afterAll(() => {
   for (const child of children) child.kill();
 });
 
-const idle = (env: Record<string, string>, command = ["sleep", "30"]) => {
+const idle = (
+  env: Record<string, string>,
+  command = ["sleep", "30"],
+  argv0?: string,
+) => {
   const child = Bun.spawn(command, {
     env: { ...process.env, ...env },
     stdout: "ignore",
     stderr: "ignore",
+    ...(argv0 !== undefined && { argv0 }),
   });
 
   children.push(child);
@@ -32,20 +37,35 @@ test("a session Plannotator's Resume, its shared server's watch list or a termin
   const dir = mkdtempSync(join(tmpdir(), "upkeep-elsewhere-"));
   const list = join(dir, "watch.json");
 
-  writeFileSync(list, JSON.stringify({ sessions: ["ses_shared"] }));
+  writeFileSync(
+    list,
+    JSON.stringify({
+      sessions: ["ses_shared"],
+      launches: {
+        ses_launched: { launch: "lch_live" },
+        ses_ended_launch: { launch: "lch_ended" },
+      },
+    }),
+  );
 
   idle({ PLANNOTATOR_INBOX_LAUNCHED_SESSION: "ses_resumed" });
   idle({ PLANNOTATOR_INBOX_LAUNCHED_WATCH: list });
 
-  // `sh` stands in for `opencode`: it is found by its arguments, so they carry
-  // the name and the session
+  // `sh` stands in for `opencode`, named as it by its argv[0]
+  idle(
+    {},
+    ["sh", "-c", "sleep 30; true", "_", "--session", "ses_terminal"],
+    "opencode",
+  );
+
+  // Not opencode, only mentioning it: its name sits in an argument
   idle({}, [
     "sh",
     "-c",
     "sleep 30; true",
-    "opencode",
+    "/tmp/opencode/run",
     "--session",
-    "ses_terminal",
+    "ses_mentions",
   ]);
   idle({}, [
     "sh",
@@ -64,14 +84,19 @@ test("a session Plannotator's Resume, its shared server's watch list or a termin
       new Set([
         "ses_resumed",
         "ses_shared",
+        "ses_launched",
+        "ses_ended_launch",
         "ses_other_tool",
+        "ses_mentions",
         "ses_idle",
         "ses_terminal",
       ]),
+      new Set(["lch_live"]),
     ).pipe(Effect.provide(BunServices.layer)),
   );
 
   expect([...found].toSorted()).toEqual([
+    "ses_launched",
     "ses_resumed",
     "ses_shared",
     "ses_terminal",
