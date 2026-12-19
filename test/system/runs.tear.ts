@@ -33,7 +33,7 @@ import { Service as Machines } from "@upkeep/api/machines/Service";
 import { protocol } from "@upkeep/api/protocol";
 import { Fired, type Queued, type RunChange } from "@upkeep/api/runs/Schema";
 import { Service as Runs } from "@upkeep/api/runs/Service";
-import { seedWorker } from "@upkeep/server/tokens/testing";
+import { seedToken } from "@upkeep/server/tokens/testing";
 import * as Link from "@upkeep/worker/runtime/Link";
 import { layerClient, ServerClient } from "@upkeep/worker/runtime/Server";
 import {
@@ -361,7 +361,7 @@ const open = async (): Promise<App> => {
   await on(
     app,
     Effect.forEach([...workers, stranger], (machine) =>
-      seedWorker({ machine, secret: secretOf(machine) }),
+      seedToken({ scope: "worker", machine, secret: secretOf(machine) }),
     ),
   );
 

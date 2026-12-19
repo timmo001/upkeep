@@ -22,6 +22,7 @@ import { BunServices } from "@effect/platform-bun";
 import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { effect, effectHost } from "@anomaly/tear/host/effect";
 import { MachineId } from "@upkeep/api/ids";
+import { rpcPath } from "@upkeep/api/protocol";
 import * as Host from "@upkeep/server/host/Host";
 import * as GitHubConfig from "@upkeep/server/github/config";
 import { DashboardFiles } from "@upkeep/server/host/DashboardFiles";
@@ -29,13 +30,23 @@ import * as Services from "@upkeep/server/host/services";
 import { baseline, generation } from "@upkeep/server/store/baseline";
 import * as Config from "@upkeep/server/store/Config";
 import * as Secrets from "@upkeep/server/tokens/Secrets";
-import { seedWorker } from "@upkeep/server/tokens/testing";
+import { seedToken } from "@upkeep/server/tokens/testing";
 import * as Link from "@upkeep/worker/runtime/Link";
 import * as Runtime from "@upkeep/worker/runtime/Runtime";
 import * as Registry from "@upkeep/worker/steps/registry";
-import { Effect, FileSystem, Layer, Redacted, Schema } from "effect";
+import {
+  Effect,
+  FileSystem,
+  Layer,
+  Predicate,
+  Redacted,
+  Schema,
+  type Scope,
+  Stream,
+} from "effect";
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
-import type { SqlClient, SqlError } from "effect/sql";
+import type { SqlClient } from "effect/sql";
 
 /** The stand-ins every suite declares. */
 export const services = ["opencode", "github", "events", "inbox", "shell"];
@@ -52,6 +63,9 @@ export const machineId = (machine: Machine): MachineId =>
 /** The secret of each worker's token, which the server is seeded with. */
 const secretOf = (machine: Machine) => `upk_${machineId(machine)}-secret`;
 
+/** The secret of the dashboard's token, which the server is seeded with and the browser suites' page holds. */
+export const dashboardSecret = "upk_dashboard-secret";
+
 /** Who may call whom: the server reaches GitHub and the events queue; workers reach everything else. */
 export const links = {
   server: ["github", "events"],
@@ -62,6 +76,8 @@ export const links = {
 export const ServerSnapshot = Schema.Struct({
   /** The store's generation marker, set by the baseline. */
   generation: Schema.NullOr(Schema.String),
+  /** What the suite's own `observe` read from the services, if it has one. */
+  view: Schema.optionalKey(Schema.Unknown),
 });
 
 export type ServerSnapshot = typeof ServerSnapshot.Type;
@@ -69,9 +85,26 @@ export type ServerSnapshot = typeof ServerSnapshot.Type;
 /** A suite's view of the server's snapshot, which Tear hands back untyped. */
 export const decodeServer = Schema.decodeUnknownSync(ServerSnapshot);
 
-export interface ServerOptions {
-  /** Rows a suite starts from, written after the baseline and the services' own seeds, such as the seven coordinators. */
-  readonly seed?: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>;
+/** The services a seed, action or view runs on, with the store under them. */
+export type ServerServices =
+  SqlClient.SqlClient | Layer.Success<typeof Services.layer>;
+
+export interface ServerOptions<S = never> {
+  /**
+   * Rows a suite starts from, written after the baseline and the services'
+   * own seeds, such as the seven coordinators: through the real services'
+   * `layerSql` (`Held.hold`, `Work.create`, `Sessions.start`), or straight
+   * into the store where no service writes what the suite needs.
+   */
+  readonly seed?: Effect.Effect<void, unknown, ServerServices>;
+  /**
+   * The suite's server actions (`{ server: action }`), run on the same
+   * services mid-trial, such as an answer from the session side or a run
+   * finishing, so a suite sees the change reach it the way it would live.
+   */
+  readonly act?: (action: S) => Effect.Effect<unknown, unknown, ServerServices>;
+  /** What the suite reads from the services at each step, as the snapshot's `view`. */
+  readonly observe?: Effect.Effect<unknown, unknown, ServerServices>;
   /** A built dashboard's folder to serve; none by default, as only the browser suites load the page. */
   readonly dashboard?: string;
 }
@@ -79,10 +112,10 @@ export interface ServerOptions {
 /**
  * The server: the host's routes on Tear's HTTP server, with the services
  * behind them, over a store in the trial's data folder that the baseline set
- * up and the suite seeded. Token secrets and pairing codes come from Tear's
- * `Random`, so a trial replays.
+ * up and the suite seeded, with a token for each worker and one for the
+ * dashboard. Pairing codes come from Tear's `Random`, so a trial replays.
  */
-export const serverHost = (options: ServerOptions = {}) =>
+export const serverHost = <S = never>(options: ServerOptions<S> = {}) =>
   effectHost({
     name: "server",
     runtime: effect({ patchBuiltins: true }),
@@ -100,11 +133,18 @@ export const serverHost = (options: ServerOptions = {}) =>
 
       const seeded = Layer.effectDiscard(
         Effect.forEach(machines, (machine) =>
-          seedWorker({
+          seedToken({
+            scope: "worker",
             machine: machineId(machine),
             secret: secretOf(machine),
           }),
-        ).pipe(Effect.andThen(options.seed ?? Effect.void)),
+        ).pipe(
+          Effect.andThen(
+            seedToken({ scope: "dashboard", secret: dashboardSecret }),
+          ),
+          Effect.andThen(options.seed ?? Effect.void),
+          Effect.orDie,
+        ),
       );
 
       const dashboard =
@@ -116,7 +156,7 @@ export const serverHost = (options: ServerOptions = {}) =>
         Host.layer.pipe(Layer.provide(dashboard)),
         seeded,
       ).pipe(
-        Layer.provide(tear.httpServer),
+        Layer.provide(streamingServer(tear.httpServer)),
         Layer.provideMerge(Services.layer),
         Layer.provide(GitHubConfig.layerTest()),
         Layer.provide(Secrets.layerRandom),
@@ -126,11 +166,80 @@ export const serverHost = (options: ServerOptions = {}) =>
         Layer.provideMerge(tear.runtime),
       );
     },
+    act: (action: S) => (options.act ?? noAction)(action),
     observe: () =>
-      Effect.map(generation, (marker): ServerSnapshot => ({
-        generation: marker ?? null,
-      })),
+      Effect.gen(function* () {
+        const marker = yield* generation;
+
+        const view =
+          options.observe === undefined ? undefined : yield* options.observe;
+
+        return {
+          generation: marker ?? null,
+          ...(view !== undefined && { view }),
+        } satisfies ServerSnapshot;
+      }),
   });
+
+const noAction = () => Effect.void;
+
+/**
+ * Tear 0.4.0 carries an HTTP response as a stream only when it's labelled
+ * `text/event-stream`; anything else it reads whole before the server can go
+ * quiet, so an RPC stream such as `held.changes` (Effect RPC labels it
+ * `application/x-ndjson`, and answers only once its first item exists) hung
+ * the server host the first time a change was published. Here, and only
+ * here, every RPC call is answered at once with an event stream whose body
+ * is the real answer's bytes as they come: the same bytes, and the RPC
+ * client reads a framed answer as a stream either way, never the label.
+ */
+const bytesOf = (response: HttpServerResponse.HttpServerResponse) =>
+  Predicate.isTagged(response.body, "Stream")
+    ? response.body.stream
+    : Predicate.isTagged(response.body, "Uint8Array")
+      ? Stream.make(response.body.body)
+      : Stream.empty;
+
+const answeredAtOnce = <E>(
+  app: Effect.Effect<
+    HttpServerResponse.HttpServerResponse,
+    E,
+    HttpServerRequest.HttpServerRequest | Scope.Scope
+  >,
+) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+
+    if (request.method !== "POST" || !request.url.startsWith(rpcPath))
+      return yield* app;
+
+    const context = yield* Effect.context<
+      HttpServerRequest.HttpServerRequest | Scope.Scope
+    >();
+
+    return HttpServerResponse.stream(
+      Stream.unwrap(Effect.map(Effect.provideContext(app, context), bytesOf)),
+      { contentType: "text/event-stream" },
+    );
+  });
+
+/** Tear's HTTP server, answering every RPC call at once as an event stream. */
+const streamingServer = (tearServer: Layer.Layer<HttpServer.HttpServer>) =>
+  Layer.merge(
+    Layer.effect(
+      HttpServer.HttpServer,
+      Effect.map(HttpServer.HttpServer, (inner) =>
+        HttpServer.make({
+          address: inner.address,
+          serve: (app, middleware) =>
+            middleware === undefined
+              ? inner.serve(answeredAtOnce(app))
+              : inner.serve(answeredAtOnce(app), middleware),
+        }),
+      ),
+    ).pipe(Layer.provide(tearServer)),
+    HttpServer.layerServices,
+  );
 
 export interface WorkerSnapshot {
   readonly machine: Machine;

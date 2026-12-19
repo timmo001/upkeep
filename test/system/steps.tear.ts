@@ -32,7 +32,8 @@
  *   through C5's slimmer into `github.ingest`; each released repository gets
  *   one deferred `bump` run, the second wave's release merging into it; once
  *   the burst's half hour has passed each runs, and each consumer gets one
- *   push per released repository it uses, pinned to its run's release.
+ *   push per released repository it uses, pinned to the burst's newest
+ *   release of it.
  *   The push that comes back from GitHub with Upkeep's own `Upkeep-Run`
  *   trailer is refused by the gate as its own echo and queues nothing, while
  *   someone else's push to the same repository queues.
@@ -62,7 +63,7 @@ import { StepCall } from "@upkeep/api/steps";
 import { pushWithTrailer, releasePublished } from "@upkeep/events/fixtures";
 import { type Delivery, slim } from "@upkeep/events/slim";
 import { FakeOpenCode, register } from "@upkeep/opencode-client/testing";
-import { seedWorker } from "@upkeep/server/tokens/testing";
+import { seedToken } from "@upkeep/server/tokens/testing";
 import { exec } from "@upkeep/worker/steps/deps/shared";
 import {
   Clock,
@@ -164,6 +165,10 @@ const waveGap = 10 * minute;
 
 const burst = waves.flat();
 
+/** A released repository's newest release in the burst, which its consumers must land. */
+const newestOf = (repo: Released) =>
+  burst.filter((each) => each.repo === repo).at(-1)?.tag ?? "";
+
 /** Who pins which released repository, each at its old release. */
 const consumers = {
   "acme/app-one": ["acme/workflows"],
@@ -264,13 +269,14 @@ type Reply =
         readonly state: string;
         /** How many later firings merged into it. */
         readonly merged: number;
-        /** Whether it bumps its repository to one of the burst's releases. */
-        readonly inBurst: boolean;
+        /** The release it bumps its repository to. */
+        readonly package: string;
+        readonly version: string;
       }>;
       readonly results: ReadonlyArray<string | undefined>;
       /** Each consumer's new commits, by the run each names. */
       readonly pushes: Readonly<Record<string, ReadonlyArray<string>>>;
-      /** Whether each consumer's pins moved to the release its bump runs carried. */
+      /** Whether each consumer's pins moved to the burst's newest releases. */
       readonly pinned: Readonly<Record<string, boolean>>;
       readonly bumpRuns: Readonly<Record<string, string>>;
       readonly echoMadeBy: string | undefined;
@@ -820,7 +826,11 @@ const open = async (): Promise<App> => {
   const reloaded = await run(
     Effect.gen(function* () {
       for (const machine of workers)
-        yield* seedWorker({ machine, secret: secretOf(machine) });
+        yield* seedToken({
+          scope: "worker",
+          machine,
+          secret: secretOf(machine),
+        });
 
       const infra = yield* Infra;
       const settings = yield* infra.settings();
@@ -1174,12 +1184,8 @@ const stormScenario = async (app: App): Promise<Reply> => {
         repo: run.bindings.repo ?? "",
         state: run.state,
         merged: run.merged,
-        inBurst: burst.some(
-          ({ repo, tag }) =>
-            repo === run.bindings.repo &&
-            tag === run.bindings.version &&
-            repo === run.bindings.package,
-        ),
+        package: run.bindings.package ?? "",
+        version: run.bindings.version ?? "",
       }))
       .toSorted((a, b) => a.repo.localeCompare(b.repo)),
   } as const;
@@ -1197,6 +1203,7 @@ const stormScenario = async (app: App): Promise<Reply> => {
       echoRefusals: 0,
       otherQueued: [],
     };
+
   // Past the half hour the first wave's bumps gather for
   app.clock.advance(31 * minute - waveGap * (waves.length - 1));
 
@@ -1208,9 +1215,6 @@ const stormScenario = async (app: App): Promise<Reply> => {
         await ended(app, run.id, `bump of ${run.bindings.repo ?? ""} to end`),
       ),
     );
-
-  const versionOf = (repo: Released) =>
-    deferred.find((run) => run.bindings.repo === repo)?.bindings.version ?? "";
 
   const pushes: Record<string, ReadonlyArray<string>> = {};
   const pinned: Record<string, boolean> = {};
@@ -1237,7 +1241,7 @@ const stormScenario = async (app: App): Promise<Reply> => {
 
     pinned[repo] = await Promise.all(
       uses.map(async (each) => {
-        const tag = versionOf(each);
+        const tag = newestOf(each);
 
         const sha = await must(originOf(app.hub, each), [
           "rev-parse",
@@ -1405,14 +1409,32 @@ const judge = (reply: Reply) => {
       );
       // A later release of a repository merges into its gathering bump
       expect(
-        reply.deferred,
+        reply.deferred.map(({ repo, state, merged }) => ({
+          repo,
+          state,
+          merged,
+        })),
         "storm-one-deferred-bump-per-released-repo",
       ).toEqual(
         releasedRepos.map((repo) => ({
           repo,
           state: "deferred",
           merged: burst.filter((each) => each.repo === repo).length - 1,
-          inBurst: true,
+        })),
+      );
+      // ...and the bump carries the burst's newest release, not its first
+      expect(
+        reply.deferred.map(({ repo, package: of, version }) => ({
+          repo,
+          package: of,
+          version,
+        })),
+        "storm-bump-carries-newest-release",
+      ).toEqual(
+        releasedRepos.map((repo) => ({
+          repo,
+          package: repo,
+          version: newestOf(repo),
         })),
       );
       expect(reply.results, "storm-bumps-done").toEqual(
@@ -1426,8 +1448,8 @@ const judge = (reply: Reply) => {
         ).toEqual(uses.map((each) => reply.bumpRuns[each] ?? "?").toSorted());
         assert(
           reply.pinned[repo] === true,
-          "consumer-pinned-to-its-bumps-release",
-          `${repo} isn't pinned to the releases its bumps carried`,
+          "consumer-pinned-to-newest-release",
+          `${repo} isn't pinned to the burst's newest releases`,
         );
       }
 

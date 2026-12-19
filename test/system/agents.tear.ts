@@ -50,7 +50,7 @@ import type { Owner, StartSpec } from "@upkeep/api/sessions/Schema";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
 import { Service as Work } from "@upkeep/api/work/Service";
 import { FakeOpenCode, register } from "@upkeep/opencode-client/testing";
-import { seedWorker } from "@upkeep/server/tokens/testing";
+import { seedToken } from "@upkeep/server/tokens/testing";
 import { FakeInbox } from "@upkeep/worker/door/testing";
 import {
   Effect,
@@ -434,7 +434,11 @@ const open = async (ctx: { readonly seed: bigint }) => {
   const issued = await server.runPromise(
     Effect.gen(function* () {
       for (const machine of workers)
-        yield* seedWorker({ machine, secret: secretOf(machine) });
+        yield* seedToken({
+          scope: "worker",
+          machine,
+          secret: secretOf(machine),
+        });
 
       const infra = yield* Infra;
 
