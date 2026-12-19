@@ -68,6 +68,7 @@ const names = [
   "lightbulb",
   "link",
   "link-break",
+  "list-bullets",
   "magnifying-glass",
   "minus-circle",
   "newspaper",
