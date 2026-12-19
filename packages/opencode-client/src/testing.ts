@@ -1,0 +1,557 @@
+/**
+ * An OpenCode service in memory, for the client's and the runners' tests and
+ * Tear models: the subset of its HTTP API the client calls, answered from
+ * plain state, as an `HttpClient` so nothing listens on a port. It can go
+ * down (every call fails to connect and open event streams drop) and come
+ * back, and its sessions are changed from outside the way an agent and the
+ * person would change them. Ids and times come from counters, never a clock.
+ */
+/* oxlint-disable timmo-effect/prefer-platform-services, anti-slop/no-unknown-returns, anti-slop/no-known-value-widening, anti-slop/no-unknown-parameters, anti-slop/no-shape-in-symbol-names, anti-slop-effect/no-manual-tag-comparison, anti-slop/no-array-filter-map -- the in-memory service stands in for a wire API: it reads request bodies as untyped JSON and its fixtures need synchronous real files, outside the client under test */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { BunServices } from "@effect/platform-bun";
+import { ConfigProvider, Effect, Layer, Predicate, Schema } from "effect";
+import {
+  HttpClient,
+  HttpClientError,
+  type HttpClientRequest,
+  HttpClientResponse,
+} from "effect/http";
+import { OpenCode } from "./Client.ts";
+
+/** Writes the registration the service would, under `<root>/state`. */
+export const register = (root: string, url = "http://127.0.0.1:4096") => {
+  mkdirSync(`${root}/state/opencode`, { recursive: true });
+  writeFileSync(
+    `${root}/state/opencode/service.json`,
+    JSON.stringify({ url, password: "secret", id: "one", pid: 1 }),
+  );
+};
+
+/** Where the registration, the cache and "home" are, for the test, instead of the real ones. */
+export const layerConfig = (root: string) =>
+  ConfigProvider.layer(
+    ConfigProvider.fromUnknown({
+      XDG_STATE_HOME: `${root}/state`,
+      XDG_CACHE_HOME: `${root}/cache`,
+      HOME: root,
+      PATH: "",
+    }),
+  );
+
+/** The real client over a fake service, finding it through the registration under `root`. */
+export const layerClient = (fake: FakeOpenCode) =>
+  OpenCode.layer.pipe(Layer.provide(fake.layer));
+
+/** Everything the client needs beside the fake: files and paths, and the test's own config. */
+export const layerPlatform = (root: string) =>
+  BunServices.layer.pipe(Layer.provideMerge(layerConfig(root)));
+
+export interface FakePermission {
+  readonly id: string;
+  readonly action: string;
+  readonly resources: ReadonlyArray<string>;
+  readonly message?: string;
+}
+
+export interface FakeMessage {
+  readonly id: string;
+  readonly type: "user" | "assistant" | "system";
+  readonly created: number;
+  completed: number | undefined;
+  readonly text?: string;
+  readonly content?: ReadonlyArray<Schema.Json>;
+}
+
+export interface FakeSession {
+  readonly id: string;
+  title: string;
+  readonly directory: string;
+  metadata: Schema.Json;
+  readonly model: Schema.Json;
+  archived: boolean;
+  busy: boolean;
+  readonly created: number;
+  messages: Array<FakeMessage>;
+  permissions: Array<FakePermission>;
+  forms: Array<{ readonly id: string; readonly title: string }>;
+}
+
+export interface FakeReply {
+  readonly session: string;
+  readonly permission: string;
+  readonly decision: string;
+}
+
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+
+const bodyOf = (request: HttpClientRequest.HttpClientRequest): unknown => {
+  if (!Predicate.isTagged(request.body, "Uint8Array")) return {};
+
+  try {
+    return JSON.parse(decoder.decode(request.body.body));
+  } catch {
+    return {};
+  }
+};
+
+const Created = Schema.Struct({
+  title: Schema.optionalKey(Schema.String),
+  location: Schema.Struct({ directory: Schema.String }),
+  metadata: Schema.optionalKey(Schema.Json),
+  model: Schema.Json,
+});
+
+const decodeCreated = Schema.decodeUnknownOption(Created);
+
+const Updated = Schema.Struct({
+  title: Schema.optionalKey(Schema.String),
+  archived: Schema.optionalKey(Schema.Boolean),
+  metadata: Schema.optionalKey(Schema.Json),
+});
+
+const decodeUpdated = Schema.decodeUnknownOption(Updated);
+
+const Prompted = Schema.Struct({ text: Schema.String });
+
+const decodePrompted = Schema.decodeUnknownOption(Prompted);
+
+const Replied = Schema.Struct({ decision: Schema.String });
+
+const decodeReplied = Schema.decodeUnknownOption(Replied);
+
+export class FakeOpenCode {
+  /** While false every call fails to connect. */
+  up = true;
+  readonly sessions = new Map<string, FakeSession>();
+  /** Every prompt received, in order. */
+  readonly prompts: Array<{ session: string; text: string }> = [];
+  readonly replies: Array<FakeReply> = [];
+  /** Counts of calls by `METHOD path-shape`. */
+  readonly calls = new Map<string, number>();
+  private counter = 0;
+  private readonly streams = new Set<{
+    readonly session: string | undefined;
+    readonly push: (chunk: string) => void;
+    readonly close: () => void;
+  }>();
+
+  readonly client: HttpClient.HttpClient = HttpClient.make((request, url) =>
+    this.handle(request, url),
+  );
+
+  readonly layer = Layer.succeed(HttpClient.HttpClient, this.client);
+
+  private next() {
+    this.counter += 1;
+
+    return this.counter;
+  }
+
+  private json(
+    request: HttpClientRequest.HttpClientRequest,
+    status: number,
+    body?: unknown,
+  ) {
+    return Effect.succeed(
+      HttpClientResponse.fromWeb(
+        request,
+        new Response(body === undefined ? null : JSON.stringify(body), {
+          status,
+          headers: { "content-type": "application/json" },
+        }),
+      ),
+    );
+  }
+
+  private info(session: FakeSession) {
+    return {
+      id: session.id,
+      title: session.title,
+      model: session.model,
+      location: { directory: session.directory },
+      time: {
+        created: session.created,
+        updated: session.created + session.messages.length,
+        ...(session.busy && { busy: session.created }),
+        ...(session.archived && { archived: session.created }),
+      },
+      metadata: session.metadata,
+    };
+  }
+
+  /** Announces something that happened on a session to the event streams. */
+  emit(session: string, type: string) {
+    const chunk = `event: ${type}\ndata: ${JSON.stringify({
+      id: `evt_${this.next()}`,
+      type,
+      data: { sessionID: session },
+    })}\n\n`;
+
+    for (const stream of this.streams)
+      if (stream.session === undefined) stream.push(chunk);
+  }
+
+  /** The service goes down: calls fail and open streams drop. */
+  down() {
+    this.up = false;
+
+    for (const stream of this.streams) stream.close();
+
+    this.streams.clear();
+  }
+
+  /** The service comes back with every session it had. */
+  back() {
+    this.up = true;
+  }
+
+  /** A session made outside Upkeep, or by it. */
+  seed(input: {
+    readonly title: string;
+    readonly directory: string;
+    readonly metadata: Schema.Json;
+  }): FakeSession {
+    const id = `ses_${this.next()}`;
+
+    const session: FakeSession = {
+      id,
+      title: input.title,
+      directory: input.directory,
+      metadata: input.metadata,
+      model: { id: "m", providerID: "p" },
+      archived: false,
+      busy: false,
+      created: this.next(),
+      messages: [],
+      permissions: [],
+      forms: [],
+    };
+
+    this.sessions.set(id, session);
+
+    return session;
+  }
+
+  /** A finished assistant message, or a user's. Returns its id. */
+  write(
+    session: string,
+    type: FakeMessage["type"],
+    text: string,
+    options: { readonly open?: boolean } = {},
+  ) {
+    const found = this.sessions.get(session);
+
+    if (found === undefined) return undefined;
+
+    const n = this.next();
+    const id = `msg_${String(n).padStart(8, "0")}`;
+
+    found.messages.push({
+      id,
+      type,
+      created: n,
+      completed: type === "assistant" && options.open !== true ? n : undefined,
+      ...(type === "assistant"
+        ? { content: [{ type: "text", text }] }
+        : { text }),
+    });
+
+    this.emit(session, "session.text.ended");
+
+    if (type === "assistant" && options.open !== true) found.busy = false;
+
+    return id;
+  }
+
+  /** Completes an assistant message left open. */
+  complete(session: string, message: string) {
+    const found = this.sessions
+      .get(session)
+      ?.messages.find((each) => each.id === message);
+
+    if (found !== undefined && found.completed === undefined)
+      found.completed = this.next();
+
+    this.emit(session, "session.execution.succeeded");
+  }
+
+  ask(session: string, message?: string) {
+    const found = this.sessions.get(session);
+
+    if (found === undefined) return undefined;
+
+    const id = `per_${this.next()}`;
+
+    found.permissions.push({
+      id,
+      action: "bash",
+      resources: ["ls"],
+      ...(message !== undefined && { message }),
+    });
+
+    this.emit(session, "permission.asked");
+
+    return id;
+  }
+
+  count(key: string) {
+    return this.calls.get(key) ?? 0;
+  }
+
+  /** How many event streams are open. */
+  subscribers() {
+    return this.streams.size;
+  }
+
+  /** The person answers a permission somewhere else, in OpenCode's own screen. */
+  dismiss(session: string) {
+    const found = this.sessions.get(session);
+
+    if (found === undefined || found.permissions.length === 0) return false;
+
+    found.permissions.shift();
+    this.emit(session, "permission.replied");
+
+    return true;
+  }
+
+  /** OpenCode's titler renames a session. */
+  rename(session: string, title: string) {
+    const found = this.sessions.get(session);
+
+    if (found === undefined) return;
+
+    found.title = title;
+    this.emit(session, "session.renamed");
+  }
+
+  private page<T>(
+    all: ReadonlyArray<T>,
+    url: URL,
+  ): { data: ReadonlyArray<T>; cursor: { next: string | null } } {
+    const limit = Number(url.searchParams.get("limit") ?? "50");
+    const start = Number(url.searchParams.get("cursor") ?? "0");
+    const end = start + limit;
+
+    return {
+      data: all.slice(start, end),
+      cursor: { next: end < all.length ? String(end) : null },
+    };
+  }
+
+  private handle(request: HttpClientRequest.HttpClientRequest, url: URL) {
+    if (!this.up)
+      return Effect.fail(
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({
+            request,
+            description: "Connection refused",
+          }),
+        }),
+      );
+
+    const parts = url.pathname
+      .split("/")
+      .filter((part) => part !== "")
+      .map((part) => decodeURIComponent(part));
+
+    const [api, root, id, sub, third, fourth] = parts;
+    const shape = `${request.method} ${parts.map((part, index) => (index === 2 || index === 4 ? ":id" : part)).join("/")}`;
+
+    this.calls.set(shape, (this.calls.get(shape) ?? 0) + 1);
+
+    if (api !== "api") return this.json(request, 404, { message: "no" });
+
+    if (root === "model" && request.method === "GET")
+      return this.json(request, 200, {
+        data: [
+          { providerID: "p", modelID: "m", enabled: true },
+          { providerID: "p", modelID: "off", enabled: false },
+        ],
+      });
+
+    if (root === "event")
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start: (controller) => {
+                const stream = {
+                  session: undefined,
+                  push: (chunk: string) => {
+                    try {
+                      controller.enqueue(encoder.encode(chunk));
+                    } catch {
+                      this.streams.delete(stream);
+                    }
+                  },
+                  close: () => {
+                    try {
+                      controller.close();
+                    } catch {
+                      this.streams.delete(stream);
+                    }
+                  },
+                };
+
+                this.streams.add(stream);
+              },
+            }),
+            { status: 200, headers: { "content-type": "text/event-stream" } },
+          ),
+        ),
+      );
+
+    if (root === "experimental" && id === "session" && third === "wait")
+      return this.json(request, 204);
+
+    if (root !== "session") return this.json(request, 404, { message: "no" });
+
+    if (id === undefined) {
+      if (request.method === "POST") {
+        const input = decodeCreated(bodyOf(request));
+
+        if (input._tag === "None")
+          return this.json(request, 400, { message: "bad body" });
+
+        const made = this.seed({
+          title: input.value.title ?? "",
+          directory: input.value.location.directory,
+          metadata: input.value.metadata ?? {},
+        });
+
+        return this.json(request, 200, { data: this.info(made) });
+      }
+
+      const archived = url.searchParams.get("archived");
+
+      const all = [...this.sessions.values()]
+        .filter((each) => each.archived === (archived === "true"))
+        .map((each) => this.info(each));
+
+      return this.json(request, 200, this.page(all, url));
+    }
+
+    if (id === "active")
+      return this.json(request, 200, {
+        data: Object.fromEntries(
+          [...this.sessions.values()]
+            .filter((each) => each.busy && !each.archived)
+            .map((each) => [each.id, { type: "running" }]),
+        ),
+      });
+
+    const session = this.sessions.get(id);
+
+    if (session === undefined)
+      return this.json(request, 404, { message: `No session ${id}` });
+
+    if (sub === undefined) {
+      if (request.method === "PATCH") {
+        const input = decodeUpdated(bodyOf(request));
+
+        if (input._tag === "None")
+          return this.json(request, 400, { message: "bad body" });
+
+        if (input.value.title !== undefined) session.title = input.value.title;
+
+        if (input.value.archived !== undefined)
+          session.archived = input.value.archived;
+
+        if (input.value.metadata !== undefined)
+          session.metadata = input.value.metadata;
+
+        this.emit(session.id, "session.renamed");
+
+        return this.json(request, 204);
+      }
+
+      return this.json(request, 200, { data: this.info(session) });
+    }
+
+    if (sub === "prompt") {
+      const input = decodePrompted(bodyOf(request));
+
+      if (input._tag === "None")
+        return this.json(request, 400, { message: "bad body" });
+
+      this.prompts.push({ session: session.id, text: input.value.text });
+      this.write(session.id, "user", input.value.text);
+      session.busy = true;
+
+      return this.json(request, 200, { data: {} });
+    }
+
+    if (sub === "message") {
+      const order = url.searchParams.get("order") ?? "desc";
+
+      const ordered = [...session.messages].sort((a, b) =>
+        order === "asc" ? a.created - b.created : b.created - a.created,
+      );
+
+      const paged = this.page(ordered, url);
+
+      return this.json(request, 200, {
+        data: paged.data.map((message) => ({
+          id: message.id,
+          type: message.type,
+          time: {
+            created: message.created,
+            ...(message.completed !== undefined && {
+              completed: message.completed,
+            }),
+          },
+          ...(message.text !== undefined && { text: message.text }),
+          ...(message.content !== undefined && { content: message.content }),
+        })),
+        cursor: paged.cursor,
+      });
+    }
+
+    if (sub === "permission" && third === undefined)
+      return this.json(request, 200, {
+        data: session.permissions.map((each) => ({
+          ...each,
+          sessionID: session.id,
+        })),
+      });
+
+    if (sub === "permission" && fourth === "reply") {
+      const found = session.permissions.find((each) => each.id === third);
+      const input = decodeReplied(bodyOf(request));
+
+      if (found === undefined || input._tag === "None")
+        return this.json(request, 404, { message: "No such permission" });
+
+      session.permissions = session.permissions.filter(
+        (each) => each.id !== third,
+      );
+
+      this.replies.push({
+        session: session.id,
+        permission: found.id,
+        decision: input.value.decision,
+      });
+      this.emit(session.id, "permission.replied");
+
+      return this.json(request, 204);
+    }
+
+    if (sub === "form")
+      return this.json(request, 200, {
+        data: session.forms.map((each) => ({ ...each, sessionID: session.id })),
+      });
+
+    if (sub === "interrupt") {
+      session.busy = false;
+
+      return this.json(request, 200);
+    }
+
+    if (sub === "compact") return this.json(request, 200);
+
+    return this.json(request, 404, { message: "no" });
+  }
+}

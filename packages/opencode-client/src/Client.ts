@@ -1,0 +1,542 @@
+/**
+ * The one client for a machine's OpenCode service, over Effect's `HttpClient`
+ * (so Tear's HTTP stand-in answers it): basic auth from the registration's
+ * password, which is read again whenever a call can't reach the service so a
+ * restarted one is found. Ids in paths are URI-encoded. Failures are typed:
+ * `OpenCodeUnavailable` (no registration, refused connection), `SessionGone`
+ * (a 404 on a session's path) and `OpenCodeRejected` (any other 4xx or 5xx,
+ * or a body missing a required field). Unknown fields are ignored.
+ */
+import { SessionId } from "@upkeep/api/ids";
+import {
+  Context,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Ref,
+  Schema,
+  Stream,
+} from "effect";
+import { Sse } from "effect/encoding";
+import {
+  HttpClient,
+  HttpClientRequest,
+  type HttpClientResponse,
+} from "effect/http";
+import {
+  OpenCodeRejected,
+  OpenCodeUnavailable,
+  SessionGone,
+} from "./Errors.ts";
+import * as Registration from "./Registration.ts";
+import * as Wire from "./Schema.ts";
+
+export type CallError = OpenCodeUnavailable | OpenCodeRejected;
+
+export type SessionError = CallError | SessionGone;
+
+export interface CreateInput {
+  readonly title: string;
+  readonly directory: string;
+  readonly model: { readonly providerID: string; readonly modelID: string };
+  readonly variant?: string | undefined;
+  readonly metadata: Schema.Json;
+  readonly permission?: Schema.Json | undefined;
+}
+
+export interface UpdateInput {
+  readonly title?: string | undefined;
+  readonly archived?: boolean | undefined;
+  readonly metadata?: Schema.Json | undefined;
+}
+
+export interface ListInput {
+  /** Archived sessions instead of the live ones; live ones by default. */
+  readonly archived?: boolean | undefined;
+}
+
+export interface MessagesInput {
+  readonly limit?: number | undefined;
+  readonly order?: "asc" | "desc" | undefined;
+  readonly cursor?: string | undefined;
+}
+
+export interface MessagePage {
+  readonly messages: ReadonlyArray<Wire.MessageInfo>;
+  /** The cursor for the next page, when there is one. */
+  readonly next?: string | undefined;
+}
+
+export type PermissionReply = "once" | "always" | "reject";
+
+/** A session's path, with its id escaped, and any further segments escaped too. */
+export const sessionPath = (session: string, ...tail: ReadonlyArray<string>) =>
+  ["/api/session", session, ...tail]
+    .map((part, index) => (index === 0 ? part : encodeURIComponent(part)))
+    .join("/");
+
+const firstChars = 300;
+
+const toUnavailable = (error: { readonly message: string }) =>
+  new OpenCodeUnavailable({ message: error.message });
+
+export class OpenCode extends Context.Service<
+  OpenCode,
+  {
+    readonly create: (
+      input: CreateInput,
+    ) => Effect.Effect<Wire.SessionInfo, CallError>;
+    readonly get: (
+      session: string,
+    ) => Effect.Effect<Wire.SessionInfo, SessionError>;
+    /** Every session that isn't archived, or with `archived`, the archived ones. */
+    readonly list: (
+      options?: ListInput,
+    ) => Effect.Effect<ReadonlyArray<Wire.SessionInfo>, CallError>;
+    /** The ids of the sessions running a turn now. */
+    readonly active: () => Effect.Effect<ReadonlyArray<string>, CallError>;
+    /** Returns when queued, not when the turn ends. */
+    readonly prompt: (
+      session: string,
+      text: string,
+    ) => Effect.Effect<void, SessionError>;
+    /** Returns once the session is idle. */
+    readonly wait: (session: string) => Effect.Effect<void, SessionError>;
+    readonly messages: (
+      session: string,
+      input?: MessagesInput,
+    ) => Effect.Effect<MessagePage, SessionError>;
+    /** The text parts of the newest assistant message, joined with newlines, or "". */
+    readonly lastAssistantText: (
+      session: string,
+    ) => Effect.Effect<string, SessionError>;
+    readonly permissions: (
+      session: string,
+    ) => Effect.Effect<ReadonlyArray<Wire.PermissionRequest>, SessionError>;
+    readonly forms: (
+      session: string,
+    ) => Effect.Effect<ReadonlyArray<Wire.FormInfo>, SessionError>;
+    readonly replyPermission: (
+      session: string,
+      permission: string,
+      reply: PermissionReply,
+    ) => Effect.Effect<void, SessionError>;
+    readonly interrupt: (session: string) => Effect.Effect<void, SessionError>;
+    readonly update: (
+      session: string,
+      input: UpdateInput,
+    ) => Effect.Effect<void, SessionError>;
+    readonly compact: (session: string) => Effect.Effect<void, SessionError>;
+    /** The chat models the service serves, as `provider/model`. */
+    readonly models: () => Effect.Effect<ReadonlyArray<string>, CallError>;
+    /**
+     * The service's event stream for one session. The first element, `connected`,
+     * says the stream is open, so a caller can read what it missed before it.
+     * It ends when the connection does.
+     */
+    readonly events: (session: string) => Stream.Stream<Wire.Event, CallError>;
+  }
+>()("@upkeep/opencode-client/Client/OpenCode") {
+  static readonly layer = Layer.effect(
+    OpenCode,
+    Effect.gen(function* () {
+      const http = yield* HttpClient.HttpClient;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cached = yield* Ref.make(Option.none<Registration.Registration>());
+
+      const read = Registration.read.pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+      );
+
+      const registration: Effect.Effect<
+        Registration.Registration,
+        OpenCodeUnavailable
+      > = Effect.gen(function* () {
+        const found = yield* Ref.get(cached);
+
+        if (Option.isSome(found)) return found.value;
+
+        const fresh = yield* read;
+
+        yield* Ref.set(cached, Option.some(fresh));
+
+        return fresh;
+      });
+
+      const forget = Ref.set(cached, Option.none());
+
+      type Method = "GET" | "POST" | "PATCH";
+
+      const open = (
+        method: Method,
+        target: string,
+        body: Schema.Json | undefined,
+      ): Effect.Effect<
+        HttpClientResponse.HttpClientResponse,
+        OpenCodeUnavailable
+      > =>
+        Effect.gen(function* () {
+          const current = yield* registration;
+          const base = yield* Registration.baseOf(current);
+
+          const request = HttpClientRequest.make(method)(
+            `${base}${target}`,
+          ).pipe(
+            HttpClientRequest.basicAuth("opencode", current.password),
+            HttpClientRequest.acceptJson,
+          );
+
+          return yield* http
+            .execute(
+              body === undefined
+                ? request
+                : HttpClientRequest.bodyJsonUnsafe(request, body),
+            )
+            .pipe(Effect.mapError(toUnavailable));
+        });
+
+      /** The response, read again from the registration once when the service couldn't be reached. */
+      const connect = (
+        method: Method,
+        target: string,
+        body: Schema.Json | undefined,
+      ): Effect.Effect<
+        HttpClientResponse.HttpClientResponse,
+        OpenCodeUnavailable
+      > =>
+        open(method, target, body).pipe(
+          Effect.catchTag("OpenCodeUnavailable", () =>
+            forget.pipe(Effect.andThen(open(method, target, body))),
+          ),
+        );
+
+      const refused = (
+        response: HttpClientResponse.HttpClientResponse,
+        session: string | undefined,
+      ): Effect.Effect<never, SessionError> =>
+        response.text.pipe(
+          Effect.orElseSucceed(() => ""),
+          Effect.flatMap((text): Effect.Effect<never, SessionError> =>
+            response.status === 404 && session !== undefined
+              ? Effect.fail(new SessionGone({ session: toSession(session) }))
+              : Effect.fail(
+                  new OpenCodeRejected({
+                    status: response.status,
+                    message: text.slice(0, firstChars),
+                  }),
+                ),
+          ),
+        );
+
+      interface Options {
+        readonly body?: Schema.Json | undefined;
+        readonly session?: string | undefined;
+      }
+
+      const send = (
+        method: Method,
+        target: string,
+        options: Options = {},
+      ): Effect.Effect<HttpClientResponse.HttpClientResponse, SessionError> =>
+        Effect.flatMap(connect(method, target, options.body), (response) =>
+          response.status >= 200 && response.status < 300
+            ? Effect.succeed(response)
+            : refused(response, options.session),
+        );
+
+      const decoded = <T>(
+        schema: Schema.Decoder<T>,
+        method: Method,
+        target: string,
+        options: Options = {},
+      ): Effect.Effect<T, SessionError> =>
+        send(method, target, options).pipe(
+          Effect.flatMap((response) =>
+            response.json.pipe(
+              Effect.mapError(toUnavailable),
+              Effect.flatMap((json) =>
+                Schema.decodeUnknownEffect(schema)(json).pipe(
+                  Effect.mapError(
+                    (error) =>
+                      new OpenCodeRejected({
+                        status: response.status,
+                        message:
+                          `The answer to ${target} can't be read: ${error.message.split("\n")[0] ?? ""}`.slice(
+                            0,
+                            firstChars,
+                          ),
+                      }),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+      const done = (
+        effect: Effect.Effect<unknown, SessionError>,
+      ): Effect.Effect<void, SessionError> => Effect.asVoid(effect);
+
+      /** A call with no session in its path never finds one gone. */
+      const plain = <A>(
+        effect: Effect.Effect<A, SessionError>,
+      ): Effect.Effect<A, CallError> =>
+        Effect.catchTag(effect, "SessionGone", (gone) =>
+          Effect.fail(
+            new OpenCodeRejected({
+              status: 404,
+              message: `No session ${gone.session}`,
+            }),
+          ),
+        );
+
+      const list = Effect.fn("OpenCode.list")(function* (
+        options: ListInput = {},
+      ): Effect.fn.Return<ReadonlyArray<Wire.SessionInfo>, SessionError> {
+        const found: Array<Wire.SessionInfo> = [];
+        let cursor: string | undefined;
+
+        for (let pages = 0; pages < 100; pages++) {
+          const query = new URLSearchParams({
+            archived: String(options.archived ?? false),
+            order: "desc",
+            limit: "100",
+          });
+
+          if (cursor !== undefined) query.set("cursor", cursor);
+
+          const page = yield* decoded(
+            Wire.Page,
+            "GET",
+            `/api/session?${query.toString()}`,
+          );
+
+          found.push(...page.data);
+
+          cursor = page.cursor?.next ?? undefined;
+
+          if (cursor === undefined || page.data.length === 0) break;
+        }
+
+        return found;
+      });
+
+      const messages = (session: string, input: MessagesInput = {}) => {
+        const query = new URLSearchParams({
+          order: input.order ?? "desc",
+          limit: String(input.limit ?? 50),
+        });
+
+        if (input.cursor !== undefined) query.set("cursor", input.cursor);
+
+        return decoded(
+          Wire.Messages,
+          "GET",
+          `${sessionPath(session, "message")}?${query.toString()}`,
+          { session },
+        ).pipe(
+          Effect.map((page): MessagePage => ({
+            messages: page.data,
+            next: page.cursor?.next ?? undefined,
+          })),
+        );
+      };
+
+      const events = (session: string): Stream.Stream<Wire.Event, CallError> =>
+        Stream.unwrap(
+          connect("GET", "/api/event", undefined).pipe(
+            Effect.flatMap((response) =>
+              response.status >= 200 && response.status < 300
+                ? Effect.succeed(response)
+                : plain(refused(response, undefined)),
+            ),
+            Effect.map((response): Stream.Stream<Wire.Event, CallError> =>
+              Stream.concat(
+                Stream.succeed(connected),
+                response.stream.pipe(
+                  Stream.mapError(toUnavailable),
+                  Stream.decodeText(),
+                  Stream.pipeThroughChannel(Sse.decode()),
+                  Stream.mapError((error): CallError =>
+                    error instanceof OpenCodeUnavailable
+                      ? error
+                      : new OpenCodeUnavailable({
+                          message: `The event stream broke: ${error._tag}`,
+                        }),
+                  ),
+                  Stream.flatMap((event) =>
+                    Option.match(eventOf(event.data, session), {
+                      onNone: () => Stream.empty,
+                      onSome: Stream.succeed,
+                    }),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+      return OpenCode.of({
+        create: (input) =>
+          plain(
+            decoded(Wire.One, "POST", "/api/session", {
+              body: {
+                title: input.title,
+                model: {
+                  id: input.model.modelID,
+                  providerID: input.model.providerID,
+                  ...(input.variant !== undefined && {
+                    variant: input.variant,
+                  }),
+                },
+                location: { directory: input.directory },
+                metadata: input.metadata,
+                ...(input.permission !== undefined && {
+                  permissions: input.permission,
+                }),
+              },
+            }),
+          ).pipe(Effect.map((one) => one.data)),
+        get: (session) =>
+          decoded(Wire.One, "GET", sessionPath(session), { session }).pipe(
+            Effect.map((one) => one.data),
+          ),
+        list: (options) => plain(list(options)),
+        active: () =>
+          plain(decoded(Wire.Active, "GET", "/api/session/active")).pipe(
+            Effect.map((active) => Object.keys(active.data)),
+          ),
+        prompt: (session, text) =>
+          done(
+            send("POST", sessionPath(session, "prompt"), {
+              session,
+              body: { text },
+            }),
+          ),
+        wait: (session) =>
+          done(
+            send(
+              "POST",
+              `/api/experimental/session/${encodeURIComponent(session)}/wait`,
+              {
+                session,
+              },
+            ),
+          ),
+        messages,
+        lastAssistantText: (session) =>
+          messages(session, { order: "desc", limit: 20 }).pipe(
+            Effect.map((page) => {
+              const newest = page.messages.find(
+                (message) => message.type === "assistant",
+              );
+
+              return newest === undefined ? "" : textOfParts(newest.content);
+            }),
+          ),
+        permissions: (session) =>
+          decoded(Wire.Permissions, "GET", sessionPath(session, "permission"), {
+            session,
+          }).pipe(Effect.map((found) => found.data)),
+        forms: (session) =>
+          decoded(Wire.Forms, "GET", sessionPath(session, "form"), {
+            session,
+          }).pipe(Effect.map((found) => found.data)),
+        replyPermission: (session, permission, reply) =>
+          done(
+            send(
+              "POST",
+              sessionPath(session, "permission", permission, "reply"),
+              { session, body: { decision: reply } },
+            ),
+          ),
+        interrupt: (session) =>
+          done(send("POST", sessionPath(session, "interrupt"), { session })),
+        update: (session, input) =>
+          done(
+            send("PATCH", sessionPath(session), {
+              session,
+              body: {
+                ...(input.title !== undefined && { title: input.title }),
+                ...(input.archived !== undefined && {
+                  archived: input.archived,
+                }),
+                ...(input.metadata !== undefined && {
+                  metadata: input.metadata,
+                }),
+              },
+            }),
+          ),
+        compact: (session) =>
+          done(
+            send("POST", sessionPath(session, "compact"), {
+              session,
+              body: {},
+            }),
+          ),
+        models: () =>
+          plain(decoded(Wire.Models, "GET", "/api/model")).pipe(
+            Effect.map((found) =>
+              found.data
+                .filter((model) => model.enabled !== false)
+                .map((model) => `${model.providerID}/${model.modelID}`),
+            ),
+          ),
+        events,
+      });
+    }),
+  );
+}
+
+const decodeSession = Schema.decodeUnknownSync(SessionId);
+
+const connected: Wire.Event = { type: "connected" };
+
+const toSession = (session: string) => decodeSession(session);
+
+const Body = Schema.Struct({
+  type: Schema.String,
+  data: Schema.optionalKey(Schema.Json),
+});
+
+const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Body));
+
+const Inner = Schema.Struct({ sessionID: Schema.String });
+
+const decodeInner = Schema.decodeUnknownOption(Inner);
+
+/** An event off the stream, when it's for this session. */
+export const eventOf = (
+  text: string,
+  session: string,
+): Option.Option<Wire.Event> =>
+  decodeBody(text).pipe(
+    Option.filter((body) =>
+      decodeInner(body.data).pipe(
+        Option.exists((inner) => inner.sessionID === session),
+      ),
+    ),
+  );
+
+/** The text parts of an assistant message, joined with newlines. */
+export const textOfParts = (
+  content: ReadonlyArray<Schema.Json> | undefined,
+): string =>
+  (content ?? [])
+    .flatMap((part) => {
+      const decoded = decodeTextPart(part);
+
+      return Option.isSome(decoded) ? [decoded.value.text] : [];
+    })
+    .join("\n");
+
+const TextPart = Schema.Struct({
+  type: Schema.Literal("text"),
+  text: Schema.String,
+});
+
+const decodeTextPart = Schema.decodeUnknownOption(TextPart);

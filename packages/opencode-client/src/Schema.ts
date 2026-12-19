@@ -1,0 +1,119 @@
+/**
+ * The wire shapes of the subset of OpenCode's API the client uses. Decoding
+ * is lenient: fields the client doesn't read are ignored, and a missing
+ * required one is a refusal (`OpenCodeRejected`). Every answer is wrapped in
+ * `{ data }`.
+ */
+import { Schema } from "effect";
+
+export const ModelRef = Schema.Struct({
+  id: Schema.String,
+  providerID: Schema.String,
+  variant: Schema.optionalKey(Schema.String),
+});
+
+export interface ModelRef extends Schema.Schema.Type<typeof ModelRef> {}
+
+/** A session as OpenCode keeps it. */
+export const SessionInfo = Schema.Struct({
+  id: Schema.String,
+  title: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  parentID: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  agent: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  model: Schema.optionalKey(Schema.NullOr(ModelRef)),
+  location: Schema.Struct({ directory: Schema.String }),
+  time: Schema.Struct({
+    created: Schema.Finite,
+    updated: Schema.optionalKey(Schema.Finite),
+    busy: Schema.optionalKey(Schema.Finite),
+    archived: Schema.optionalKey(Schema.Finite),
+  }),
+  metadata: Schema.optionalKey(Schema.NullOr(Schema.Json)),
+});
+
+export interface SessionInfo extends Schema.Schema.Type<typeof SessionInfo> {}
+
+export const One = Schema.Struct({ data: SessionInfo });
+
+/** One page of sessions, with the cursor for the next. */
+export const Page = Schema.Struct({
+  data: Schema.Array(SessionInfo),
+  cursor: Schema.optionalKey(
+    Schema.Struct({
+      next: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    }),
+  ),
+});
+
+export const Active = Schema.Struct({
+  data: Schema.Record(Schema.String, Schema.Json),
+});
+
+/** One message of a session's transcript, of any type OpenCode keeps. */
+export const MessageInfo = Schema.Struct({
+  id: Schema.String,
+  type: Schema.String,
+  time: Schema.Struct({
+    created: Schema.Finite,
+    completed: Schema.optionalKey(Schema.Finite),
+  }),
+  /** A user's, synthetic or system message's own text. */
+  text: Schema.optionalKey(Schema.String),
+  /** An assistant message's text, reasoning and tool parts. */
+  content: Schema.optionalKey(Schema.Array(Schema.Json)),
+});
+
+export interface MessageInfo extends Schema.Schema.Type<typeof MessageInfo> {}
+
+export const Messages = Schema.Struct({
+  data: Schema.Array(MessageInfo),
+  cursor: Schema.optionalKey(
+    Schema.Struct({
+      next: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    }),
+  ),
+});
+
+export const PermissionRequest = Schema.Struct({
+  id: Schema.String,
+  sessionID: Schema.String,
+  action: Schema.String,
+  resources: Schema.Array(Schema.String),
+  message: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+export interface PermissionRequest extends Schema.Schema.Type<
+  typeof PermissionRequest
+> {}
+
+export const Permissions = Schema.Struct({
+  data: Schema.Array(PermissionRequest),
+});
+
+/** An open question an agent asked: only that it waits, and what it's titled. */
+export const FormInfo = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+});
+
+export interface FormInfo extends Schema.Schema.Type<typeof FormInfo> {}
+
+export const Forms = Schema.Struct({ data: Schema.Array(FormInfo) });
+
+export const Models = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      providerID: Schema.String,
+      modelID: Schema.String,
+      enabled: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+});
+
+/** One event off the service's stream. */
+export const Event = Schema.Struct({
+  type: Schema.String,
+  data: Schema.optionalKey(Schema.Json),
+});
+
+export interface Event extends Schema.Schema.Type<typeof Event> {}
