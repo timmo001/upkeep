@@ -210,7 +210,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       const wiki = app?.querySelector("upkeep-wiki")?.shadowRoot;
       const url = new URL(location.href);
 
-      const text = (element: Element | null | undefined) =>
+      const text = (element: Node | null | undefined) =>
         element?.textContent?.trim() ?? null;
 
       const shortcuts: Array<string> = JSON.parse(
@@ -221,10 +221,25 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       const header = app?.querySelector("upkeep-header")?.shadowRoot;
       const sheet = app?.querySelector("gw-sheet[data-name=sheet]");
 
-      const expanded = (side: string) =>
-        header
-          ?.querySelector(`gw-button[data-drawer=${side}]`)
-          ?.getAttribute("aria-expanded") ?? "";
+      // A docked column's header button says whether it's open; a column that is a drawer has its button on the phone bar, pressed while it shows
+      const phoneBar = app
+        ?.querySelector("upkeep-chat")
+        ?.shadowRoot?.querySelector("upkeep-phone-bar")?.shadowRoot;
+
+      const expanded = (side: string) => {
+        const docked = header?.querySelector(`gw-button[data-drawer=${side}]`);
+
+        const bar = phoneBar?.querySelector(
+          `gw-button[data-phone=${side === "left" ? "agents" : "needs"}]`,
+        );
+
+        return (
+          docked?.getAttribute("aria-expanded") ??
+          (bar === null || bar === undefined
+            ? ""
+            : String(bar.hasAttribute("pressed")))
+        );
+      };
 
       const tap = document.documentElement.dataset["tearDrawer"];
       const host = app?.host;
@@ -262,7 +277,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               ?.querySelector("[data-split][pressed]")
               ?.getAttribute("data-split") ?? null,
         },
-        wikiText: text(wiki?.host),
+        wikiText: text(wiki),
         badge: search?.querySelector("[data-held-count]")?.localName ?? null,
         activity: {
           present:
@@ -378,9 +393,18 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         return page.evaluate(async (side) => {
           const app = document.querySelector("upkeep-app");
 
-          const button = app?.shadowRoot
+          const docked = app?.shadowRoot
             ?.querySelector("upkeep-header")
             ?.shadowRoot?.querySelector(`gw-button[data-drawer=${side}]`);
+
+          const bar = app?.shadowRoot
+            ?.querySelector("upkeep-chat")
+            ?.shadowRoot?.querySelector("upkeep-phone-bar")
+            ?.shadowRoot?.querySelector(
+              `gw-button[data-phone=${side === "left" ? "agents" : "needs"}]`,
+            );
+
+          const button = docked ?? bar;
 
           if (!(app instanceof HTMLElement) || !(button instanceof HTMLElement))
             return;
@@ -398,11 +422,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
                 await element.updateComplete;
           };
 
+          const state = () =>
+            button.getAttribute("aria-expanded") ??
+            String(button.hasAttribute("pressed"));
+
           // Tapped twice, so each tap both closes and opens its column
           const taps: Array<{ was: string; after: string }> = [];
 
           for (const _ of [1, 2]) {
-            const was = button.getAttribute("aria-expanded") ?? "";
+            const was = state();
 
             button.click();
 
@@ -410,7 +438,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
             taps.push({
               was,
-              after: button.getAttribute("aria-expanded") ?? "",
+              after: state(),
             });
           }
 

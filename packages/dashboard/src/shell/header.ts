@@ -2,9 +2,9 @@
  * The page's header, `<upkeep-header>`, on Groundwork's app bar (which keeps
  * clear of a phone's status bar and cutout): the brand, then the command
  * menu's jump button, which is the way to every sheet (`<upkeep-search>`),
- * the buttons that open and close the coordinators' and the panel's drawers
- * on the screens where those are drawers, the theme picker, and Sign out,
- * which asks first.
+ * the buttons that collapse and expand the docked coordinators' and panel's
+ * columns (as drawers they're on the phone bar), the theme picker (which a
+ * phone leaves to the command menu), and Sign out, which asks first.
  *
  * The held count and `data-remote` come from the page's one held feed
  * (`heldContext`, `shell/held.ts`): `data-remote` says whether the server
@@ -95,9 +95,17 @@ export class Header extends LitElement {
     }
 
     /* The picker takes the room it would need for every control, so keep
-       what it shows at its end, beside Sign out */
+       what it shows at its end, beside Sign out. On a phone it's left to the
+       command menu, which offers every theme, so the jump button keeps the
+       room for its page name */
     gw-theme-picker {
       justify-content: flex-end;
+    }
+
+    @media ${phone} {
+      gw-theme-picker {
+        display: none;
+      }
     }
   `;
 
@@ -134,18 +142,13 @@ export class Header extends LitElement {
     location.reload();
   };
 
-  /** A column's button: it collapses and expands the docked column, or opens and closes its drawer on a narrow screen. */
+  /** A docked column's button, which collapses and expands it; a column that is a drawer has its button on the phone bar above the composer instead. */
   private drawerButton(side: "left" | "right", label: string, icon: string) {
     const open = this.openConsumer.value;
 
-    if (open === undefined) return nothing;
+    if (open === undefined || open.drawers.includes(side)) return nothing;
 
-    const docked = !open.drawers.includes(side);
-
-    const showing = docked
-      ? !open.collapsed.includes(side)
-      : // A drawer is showing when it's open and no sheet covers it
-        open.sheet === undefined && open.drawer === side;
+    const showing = !open.collapsed.includes(side);
 
     const key = columnKeys[side];
 
