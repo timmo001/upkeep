@@ -155,9 +155,12 @@ dir = "packages/opencode"
 run = "bun run build"
 
 [tasks.test]
-description = "Run every package's unit and property tests"
+description = "Run every package's unit and property tests, and the trial kit's and the cut runbook's"
 depends = ["install"]
-run = "bun run --filter './packages/*' test"
+run = [
+  "bun run --filter './packages/*' test",
+  "bun test scripts/trial scripts/switch",
+]
 
 [tasks."test:tear"]
 description = "Run the Tear models across the packages, the system suites and the dashboard's browser suites, or one model by name; slower than test, so not in CI"
