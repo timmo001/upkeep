@@ -35,10 +35,10 @@ says so.
 A phone has its own token, from a pairing code:
 
 1. In the dashboard, open **Settings**, then **Tokens and pairing**, choose the
-   `dashboard` scope and press **Start pairing**. A code lasts 10 minutes and
-   works once.
-2. In the app, type the address and the code. The app can also scan a pairing
-   QR code, which carries both.
+   `dashboard` scope and press **Start pairing**. Settings shows the code as
+   text, with a button to copy it. A code lasts 10 minutes and works once.
+2. In the app, type the address and enter the code. The app has a button to
+   scan a pairing QR code, but the dashboard doesn't show one yet.
 
 The app redeems the code at the server's `api/pairing/complete`, relative to the
 address, so a server under a path works. The server answers the new token's

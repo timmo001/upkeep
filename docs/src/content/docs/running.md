@@ -94,8 +94,8 @@ upkeep pair <code> --server https://upkeep.example.com --name workstation
 
 `pair` saves the server and the token to `upkeep/client.json` under
 `XDG_CONFIG_HOME` (or `~/.config`), readable only by you. `UPKEEP_SERVER` and
-`UPKEEP_TOKEN` override it. A phone pairs by typing the address and code, or
-by scanning the pairing QR code. See [The Android app](/android).
+`UPKEEP_TOKEN` override it. A phone pairs by typing the address and entering
+the pairing code that **Settings** shows. See [The Android app](/android).
 
 ## Workers
 
