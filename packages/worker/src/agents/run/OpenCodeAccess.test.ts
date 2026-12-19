@@ -16,7 +16,12 @@ import { expect, test } from "bun:test";
 import { Effect, FileSystem, Layer } from "effect";
 import { layer, OpenCodeAccess } from "./OpenCodeAccess.ts";
 
-/** Runs `use` with the port over the real client and a fresh in-memory OpenCode, registered in a temporary folder. */
+/**
+ * Runs `use` with the port over the real client and a fresh in-memory
+ * OpenCode, registered in a temporary folder. The client reads its
+ * registration on each call, so the test's config is merged into the
+ * context the calls run in, not only into the client's construction.
+ */
 const withAccess = <A, E>(
   use: (fake: FakeOpenCode) => Effect.Effect<A, E, OpenCodeAccess>,
 ) =>
@@ -37,7 +42,7 @@ const withAccess = <A, E>(
           Effect.provide(
             layer.pipe(
               Layer.provide(layerClient(fake)),
-              Layer.provide(layerPlatform(root)),
+              Layer.provideMerge(layerPlatform(root)),
             ),
           ),
         );
