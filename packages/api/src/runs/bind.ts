@@ -11,9 +11,11 @@
  * payload; by hand and Try it, what he gave. A schedule binds nothing.
  *
  * `bind` fills only the `bindable` fields a step leaves out, never one the
- * definition set, and fails naming the first step and field still unset.
+ * definition set, and fails naming the first step and field still unset. A
+ * review's target is the firing's pull request, else a `payload.range`
+ * (`from..to`, or `{ from, to }`), else its branch.
  */
-import { Match, Result } from "effect";
+import { Match, Option, Predicate, Result, Schema } from "effect";
 import type { RepoSlug } from "../ids.ts";
 import type { Bindings, BoundCall, StepCall } from "../steps.ts";
 import type { Fired } from "./Schema.ts";
@@ -73,6 +75,60 @@ const withRepo = <C extends { readonly repo?: RepoSlug }>(
     : Result.succeed({ ...call, repo });
 };
 
+/** A range a firing's payload carries: `from..to` as typed, or its two ends. */
+const RangePayload = Schema.Struct({
+  range: Schema.Union([
+    Schema.Struct({ from: Schema.NonEmptyString, to: Schema.NonEmptyString }),
+    Schema.NonEmptyString,
+  ]),
+});
+
+const decodeRange = Schema.decodeUnknownOption(RangePayload);
+
+/**
+ * The two ends of a payload's range. Git refs can't hold `..`, so typed
+ * text splits there once; a three-dot range, or one with an end missing,
+ * isn't one.
+ */
+const rangeOf = (
+  payload: Bindings["payload"],
+): { readonly from: string; readonly to: string } | undefined => {
+  const found = Option.getOrUndefined(decodeRange(payload));
+
+  if (found === undefined) return undefined;
+
+  if (!Predicate.isString(found.range)) return found.range;
+
+  if (found.range.includes("...")) return undefined;
+
+  const [from, to, ...rest] = found.range.split("..");
+
+  return from === undefined ||
+    to === undefined ||
+    from === "" ||
+    to === "" ||
+    rest.length > 0
+    ? undefined
+    : { from, to };
+};
+
+/**
+ * What a firing gives a review to look at: its pull request, else a range
+ * in its payload, else its branch. A pull request's event carries its head
+ * branch too, and the pull request is the closer target.
+ */
+const targetOf = (bindings: Bindings) => {
+  if (bindings.pr !== undefined) return { pr: bindings.pr };
+
+  const range = rangeOf(bindings.payload);
+
+  if (range !== undefined) return range;
+
+  return bindings.branch === undefined
+    ? undefined
+    : { branch: bindings.branch };
+};
+
 /** Takes a field from the call when the definition set it, else from the firing. */
 const bindOne = (
   call: StepCall,
@@ -107,10 +163,7 @@ const bindOne = (
       },
       review: (review) => {
         const repo = review.repo ?? bindings.repo;
-
-        const target =
-          review.target ??
-          (bindings.pr === undefined ? undefined : { pr: bindings.pr });
+        const target = review.target ?? targetOf(bindings);
 
         if (repo === undefined) return Result.fail("repo");
 

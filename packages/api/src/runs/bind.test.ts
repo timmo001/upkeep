@@ -2,8 +2,9 @@
  * Property tests of binding: a field the definition set is never replaced,
  * each missing bindable field comes from the firing, and the first one
  * missing from both fails `Unbound` naming its step and field; a schedule
- * binds nothing, so a step that needs a bound field is refused on one; and
- * whatever `bind` returns passes `isBound`.
+ * binds nothing, so a step that needs a bound field is refused on one; a
+ * review's target is the firing's pull request, else its payload's range,
+ * else its branch; and whatever `bind` returns passes `isBound`.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction -- the tests spell steps and firings as plain data and decode them through the real schema */
 import { expect, test } from "bun:test";
@@ -197,5 +198,136 @@ test("an unneeded firing field changes nothing about a step the definition fille
 
   expect(bind([step], decodeBindings({ repo: "bound/repo" }))).toMatchObject(
     Result.succeed([step]),
+  );
+});
+
+/** A ref name as git allows it: segments with no dots, joined by `/`, `-` or a single `.`, so never `..`. */
+const ref = gen.tuple(
+  gen.array(
+    gen.stringOf(gen.constantFrom("a", "b", "z", "1", "_"), {
+      minLength: 1,
+      maxLength: 4,
+    }),
+    { minLength: 1, maxLength: 3 },
+  ),
+  gen.constantFrom("/", "-", "."),
+);
+
+const nameOf = ([segments, joiner]: readonly [ReadonlyArray<string>, string]) =>
+  segments.join(joiner);
+
+const reviewAt = (bindings: Bindings) =>
+  bind([decodeStep({ _tag: "review", repo: "set/repo" })], bindings);
+
+propTest(
+  "a review binds the firing's pull request, else its payload's range, else its branch, and a target the definition set is never replaced",
+  property(
+    gen.option(gen.int({ min: 1, max: 9999 }), { nil: undefined }),
+    gen.option(gen.tuple(ref, ref, gen.bool()), { nil: undefined }),
+    gen.option(ref, { nil: undefined }),
+    gen.bool(),
+    (pr, range, branch, setInDefinition) => {
+      const ends =
+        range === undefined
+          ? undefined
+          : { from: nameOf(range[0]), to: nameOf(range[1]) };
+
+      const bindings = decodeBindings({
+        ...(pr !== undefined && { pr }),
+        ...(branch !== undefined && { branch: nameOf(branch) }),
+        ...(ends !== undefined && {
+          // Typed as the dashboard sends it, or given as its two ends
+          payload: { range: range?.[2] ? `${ends.from}..${ends.to}` : ends },
+        }),
+      });
+
+      const expected =
+        pr !== undefined
+          ? { pr }
+          : ends !== undefined
+            ? ends
+            : branch !== undefined
+              ? { branch: nameOf(branch) }
+              : undefined;
+
+      if (setInDefinition) {
+        const step = decodeStep({
+          _tag: "review",
+          repo: "set/repo",
+          target: set.target,
+        });
+
+        expect(bind([step], bindings)).toMatchObject(
+          Result.succeed([{ target: set.target }]),
+        );
+
+        return;
+      }
+
+      const result = reviewAt(bindings);
+
+      if (expected === undefined) {
+        expect(result).toEqual(Result.fail({ step: 0, field: "target" }));
+
+        return;
+      }
+
+      if (Result.isFailure(result)) throw new Error("bind failed");
+
+      expect(result.success[0]).toMatchObject({ target: expected });
+      expect(result.success.every(isBound)).toBe(true);
+    },
+  ),
+);
+
+test("a range splits once at its `..`, keeping dots inside each end, and isn't a range when an end is missing or it has three dots", () => {
+  const target = (range: string) => {
+    const result = reviewAt(decodeBindings({ payload: { range } }));
+
+    return Result.isSuccess(result) ? result.success[0] : result.failure;
+  };
+
+  expect(target("v1.2.0..v1.3.0")).toMatchObject({
+    target: { from: "v1.2.0", to: "v1.3.0" },
+  });
+  expect(target("main..feature/a.b")).toMatchObject({
+    target: { from: "main", to: "feature/a.b" },
+  });
+
+  for (const broken of ["main...feature", "..feature", "main..", "a..b..c"])
+    expect(target(broken)).toEqual({ step: 0, field: "target" });
+
+  // A broken range falls back to the branch, when the firing has one
+  expect(
+    reviewAt(decodeBindings({ branch: "fix", payload: { range: "main..." } })),
+  ).toMatchObject(Result.succeed([{ target: { branch: "fix" } }]));
+});
+
+test("a by-hand review over a branch or a range, as the dashboard queues one, is bound rather than refused", () => {
+  const byHand = (bindings: typeof Bindings.Encoded) =>
+    bind(
+      [decodeStep({ _tag: "review" })],
+      bindingsOf(
+        decodeFired({
+          _tag: "ByHand",
+          by: "dashboard",
+          repo: "timmo001/upkeep",
+          bindings,
+        }),
+      ),
+    );
+
+  expect(byHand({ branch: "feature" })).toMatchObject(
+    Result.succeed([
+      { repo: "timmo001/upkeep", target: { branch: "feature" } },
+    ]),
+  );
+  expect(byHand({ payload: { range: "main..feature" } })).toMatchObject(
+    Result.succeed([
+      { repo: "timmo001/upkeep", target: { from: "main", to: "feature" } },
+    ]),
+  );
+  expect(byHand({ pr: 12 })).toMatchObject(
+    Result.succeed([{ repo: "timmo001/upkeep", target: { pr: 12 } }]),
   );
 });

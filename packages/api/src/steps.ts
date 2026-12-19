@@ -165,8 +165,9 @@ export interface Bindings extends Schema.Schema.Type<typeof Bindings> {}
 /**
  * The fields a firing fills when a definition leaves them out, by step id,
  * each named after the `Bindings` field it comes from (`review.target` takes
- * `{ pr }`). After binding, every one of these must be set or the run is
- * refused as `unbound`, so a step never runs on a half-filled input.
+ * `{ pr }`, else a `payload.range`, else `{ branch }`). After binding, every
+ * one of these must be set or the run is refused as `unbound`, so a step
+ * never runs on a half-filled input.
  */
 export const bindable = {
   labels: ["repo"],
