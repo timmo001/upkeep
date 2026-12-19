@@ -34,7 +34,7 @@ import { SessionRunner } from "../../runtime/Ports.ts";
 import { onService, onSession, streamOnSession } from "./errors.ts";
 import * as Headless from "./Headless.ts";
 import * as Herdr from "./Herdr.ts";
-import { markingOf, markingOfSession } from "./meta.ts";
+import { markingOfSession } from "./meta.ts";
 import * as Transcript from "./Transcript.ts";
 
 /** The most message keys remembered. */
@@ -224,7 +224,7 @@ export const layer = Layer.effect(
 
           if (
             Option.exists(
-              markingOf(info.metadata),
+              markingOfSession(info),
               (marking) => marking.runner === "herdr",
             )
           )
