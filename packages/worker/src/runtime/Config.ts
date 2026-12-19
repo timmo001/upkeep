@@ -25,8 +25,8 @@ export class ConfigInvalid extends Schema.TaggedError<ConfigInvalid>()(
 ) {}
 
 const File = Schema.Struct({
-  /** The token the CLI's `upkeep worker` passes as `Options.token`. */
-  token: Schema.optionalKey(Schema.Redacted(Schema.NonEmptyString)),
+  /** The token the CLI's `upkeep worker` passes as `Options.token`, as a plain string in the file. */
+  token: Schema.optionalKey(Schema.RedactedFromValue(Schema.NonEmptyString)),
   /** The command `worker.selfUpdate` runs, with `{version}` replaced in each part. */
   selfUpdate: Schema.optionalKey(Schema.NonEmptyArray(Schema.String)),
   /** Overrides the probe for the tools on `PATH`. */
