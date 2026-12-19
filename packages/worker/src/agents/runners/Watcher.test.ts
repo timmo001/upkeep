@@ -3,24 +3,35 @@
  * permission whose withdraw failed stays held, and is withdrawn on a later
  * pass instead of being forgotten with an open item left behind; and an
  * answer seen by two passes at once is replied to OpenCode once. A session
- * the server doesn't know yet is looked at again, never given up on, whether
- * or not it's marked, and a child keeps its own title.
+ * the server doesn't know yet is looked at again while its own time says it's
+ * live, whether or not it's marked, and cost the server one look and OpenCode
+ * nothing: many old ones are left alone, restart or not, until one is updated
+ * or runs again. A child keeps its own title.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real files, outside the service under test */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Service as HeldService } from "@upkeep/api/held/Service";
-import { FakeOpenCode } from "@upkeep/opencode-client/testing";
-import { Effect, ManagedRuntime } from "effect";
+import {
+  FakeOpenCode,
+  type FakeSession,
+} from "@upkeep/opencode-client/testing";
+import { Duration, Effect, ManagedRuntime } from "effect";
 import { TestClock } from "effect/testing";
-import { layer, newRecording } from "./testing.ts";
-import { make } from "./Watcher.ts";
+import { layer, newRecording, start } from "./testing.ts";
+import { learnWithin, lookAgainEvery, make } from "./Watcher.ts";
 
 const replyRoute = "POST api/session/:id/permission/:id/reply";
+const permissionRoute = "GET api/session/:id/permission";
+const formRoute = "GET api/session/:id/form";
 
 let root = "";
 let fake = new FakeOpenCode();
+
+/** The fake's session times are counters, so a test says when a session was last updated, in ms of the test clock. */
+const updatedAt = <S extends FakeSession>(session: S, ms: number): S =>
+  Object.assign(session, { created: ms });
 
 beforeEach(() => {
   root = mkdtempSync(`${tmpdir()}/relay-test-`);
@@ -105,13 +116,19 @@ test("a session the server learns of after the first pass is observed on a later
   const base = ManagedRuntime.make(layer(fake, root, recording));
   const { pass } = await base.runPromise(make);
 
-  const started = fake.seed({
-    title: "Started",
-    directory: "/d",
-    metadata: { upkeep: { key: "k", title: "Started" } },
-  });
+  const started = updatedAt(
+    fake.seed({
+      title: "Started",
+      directory: "/d",
+      metadata: { upkeep: { key: "k", title: "Started" } },
+    }),
+    start,
+  );
 
-  const linked = fake.seed({ title: "Linked", directory: "/d", metadata: {} });
+  const linked = updatedAt(
+    fake.seed({ title: "Linked", directory: "/d", metadata: {} }),
+    start,
+  );
 
   await base.runPromise(pass);
 
@@ -136,7 +153,11 @@ test("a session the server still doesn't know after two minutes is looked at aga
   const recording = newRecording();
   const base = ManagedRuntime.make(layer(fake, root, recording));
   const { pass } = await base.runPromise(make);
-  const lost = fake.seed({ title: "Lost", directory: "/d", metadata: {} });
+
+  const lost = updatedAt(
+    fake.seed({ title: "Lost", directory: "/d", metadata: {} }),
+    start,
+  );
 
   await base.runPromise(pass);
   await base.runPromise(TestClock.adjust("3 minutes"));
@@ -154,6 +175,165 @@ test("a session the server still doesn't know after two minutes is looked at aga
 
   expect(recording.observed).toHaveLength(1);
   expect(`${recording.observed[0]?.session}`).toBe(lost.id);
+
+  await base.dispose();
+});
+
+test("many old sessions the server doesn't know cost OpenCode nothing and the server one look each, restart or not", async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const first = await base.runPromise(make);
+
+  for (let n = 0; n < 30; n++)
+    updatedAt(
+      fake.seed({
+        title: `Old ${n}`,
+        directory: "/d",
+        metadata: n % 2 === 0 ? { upkeep: { key: `k${n}` } } : {},
+      }),
+      start - Duration.toMillis(Duration.hours(3)),
+    );
+
+  await base.runPromise(first.pass);
+
+  expect(recording.asked).toHaveLength(30);
+
+  for (let n = 0; n < 4; n++) {
+    await base.runPromise(TestClock.adjust("15 seconds"));
+    await base.runPromise(first.pass);
+  }
+
+  await base.runPromise(TestClock.adjust("20 minutes"));
+  await base.runPromise(first.pass);
+
+  expect(recording.asked).toHaveLength(30);
+
+  // A restarted worker looks once more, then leaves them alone again
+  const second = await base.runPromise(make);
+
+  for (let n = 0; n < 3; n++) {
+    await base.runPromise(second.pass);
+    await base.runPromise(TestClock.adjust("15 seconds"));
+  }
+
+  expect(recording.asked).toHaveLength(60);
+  expect(fake.count(permissionRoute)).toBe(0);
+  expect(fake.count(formRoute)).toBe(0);
+  expect(recording.observed).toHaveLength(0);
+
+  await base.dispose();
+});
+
+test("a fresh session is learnt among many old ones, and OpenCode is only asked about it", async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+
+  for (let n = 0; n < 30; n++)
+    updatedAt(
+      fake.seed({ title: `Old ${n}`, directory: "/d", metadata: {} }),
+      start - Duration.toMillis(Duration.days(2)),
+    );
+
+  const fresh = updatedAt(
+    fake.seed({ title: "Fresh", directory: "/d", metadata: {} }),
+    start,
+  );
+
+  await base.runPromise(pass);
+
+  recording.known.add(fresh.id);
+
+  await base.runPromise(TestClock.adjust("15 seconds"));
+  await base.runPromise(pass);
+
+  expect(recording.observed.map((each) => `${each.session}`)).toEqual([
+    fresh.id,
+  ]);
+  expect(fake.count(permissionRoute)).toBe(1);
+  expect(fake.count(formRoute)).toBe(1);
+
+  await base.dispose();
+});
+
+test("an old session the server learned of is picked up once it is updated or runs again, not before", async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+  const old = Duration.toMillis(Duration.hours(3));
+
+  const idle = updatedAt(
+    fake.seed({ title: "Idle", directory: "/d", metadata: {} }),
+    start - old,
+  );
+
+  const busy = updatedAt(
+    fake.seed({ title: "Busy", directory: "/d", metadata: {} }),
+    start - old,
+  );
+
+  await base.runPromise(pass);
+
+  recording.known.add(idle.id);
+  recording.known.add(busy.id);
+
+  await base.runPromise(TestClock.adjust("10 minutes"));
+  await base.runPromise(pass);
+
+  expect(recording.observed).toHaveLength(0);
+
+  updatedAt(idle, start + Duration.toMillis(Duration.minutes(10)));
+  await base.runPromise(TestClock.adjust("15 seconds"));
+  await base.runPromise(pass);
+
+  expect(
+    recording.observed.map((each) => [`${each.session}`, each.state]),
+  ).toEqual([[idle.id, "idle"]]);
+
+  busy.busy = true;
+  await base.runPromise(TestClock.adjust("15 seconds"));
+  await base.runPromise(pass);
+
+  expect(
+    recording.observed.map((each) => [`${each.session}`, each.state]),
+  ).toEqual([
+    [idle.id, "idle"],
+    [busy.id, "running"],
+  ]);
+
+  await base.dispose();
+});
+
+test("a session's own time sets how long it's looked at every pass, not when the worker first saw it", async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+  const late = Duration.toMillis(lookAgainEvery) + 1;
+
+  const session = updatedAt(
+    fake.seed({ title: "Late", directory: "/d", metadata: {} }),
+    start - Duration.toMillis(learnWithin) + 20_000,
+  );
+
+  await base.runPromise(pass);
+  await base.runPromise(TestClock.adjust("15 seconds"));
+  await base.runPromise(pass);
+
+  expect(recording.asked).toHaveLength(2);
+
+  await base.runPromise(TestClock.adjust("15 seconds"));
+  await base.runPromise(pass);
+  await base.runPromise(TestClock.adjust("15 seconds"));
+  await base.runPromise(pass);
+
+  expect(recording.asked).toHaveLength(3);
+
+  recording.known.add(session.id);
+
+  await base.runPromise(TestClock.adjust(late));
+  await base.runPromise(pass);
+
+  expect(recording.observed).toHaveLength(1);
 
   await base.dispose();
 });

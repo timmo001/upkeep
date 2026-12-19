@@ -41,11 +41,14 @@ export interface Recording {
   /** The sessions it knows, by id. */
   readonly known: Set<string>;
   readonly observed: Array<Observed>;
+  /** Every session it was asked the owner of, in order. */
+  readonly asked: Array<string>;
 }
 
 export const newRecording = (): Recording => ({
   known: new Set(),
   observed: [],
+  asked: [],
 });
 
 const decodeSession = Schema.decodeUnknownSync(Session);
@@ -59,14 +62,17 @@ export const sessionsLayer = (recording: Recording) =>
       start: unused,
       get: unused,
       list: unused,
-      ownerOf: ({ session }) =>
-        recording.known.has(session)
+      ownerOf: ({ session }) => {
+        recording.asked.push(session);
+
+        return recording.known.has(session)
           ? Effect.succeed({
               coordinator: Schema.decodeUnknownSync(
                 Session.fields.owner.fields.coordinator,
               )("general"),
             })
-          : Effect.fail(new SessionNotFound({ session })),
+          : Effect.fail(new SessionNotFound({ session }));
+      },
       link: unused,
       wake: unused,
       compact: unused,

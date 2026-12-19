@@ -9,8 +9,11 @@
  * session and the permission, with its last summary line `Permission <id>`
  * so a restarted worker finds what it already held), and withdraws one whose
  * prompt is gone. A session the server doesn't know yet, such as one just
- * made whose start hasn't returned, is looked at again every pass for two
- * minutes and every five after, never given up on. His answers arrive through `held.changes`: allow once
+ * made whose start hasn't returned, costs one call to the server (never one
+ * to OpenCode) and is looked at again every pass while it was updated in the
+ * last two minutes, every five while it's still live (running, or updated in
+ * the last half hour), and not at all once it's idle and old, until it's
+ * updated or runs again. His answers arrive through `held.changes`: allow once
  * replies `once`, allow always and allow for reply `always` (the coordinator
  * makes the scope's change when Sessions wakes it), deny replies `reject`;
  * a reply to a prompt that's gone is ignored, and one that couldn't reach
@@ -35,11 +38,26 @@ import {
 
 export const every = Duration.seconds(15);
 
-/** How long after first missing a session the server may still be about to learn of it. */
+/**
+ * How long after a session's own last update (its `updated` time, or
+ * `created` when it has none) the server may still be about to learn of it, so
+ * it's looked at again every pass. The clock is the session's, not the
+ * worker's, so a restarted worker doesn't treat every old session as new.
+ */
 export const learnWithin = Duration.minutes(2);
 
-/** How often a session the server still doesn't know is looked at again after that. */
+/** How often a session the server still doesn't know is looked at again after that, while it's still live. */
 export const lookAgainEvery = Duration.minutes(5);
+
+/**
+ * How long after its last update an idle session the server doesn't know is
+ * still worth looking at. Half an hour covers a person pausing over a prompt
+ * or a long build between turns; a session left alone longer isn't being
+ * worked, and costs nothing per pass. A running session is always live, and
+ * anything that wakes an old one moves its updated time back inside, so it's
+ * picked up on the next pass.
+ */
+export const liveWithin = Duration.minutes(30);
 
 const decodeSession = Schema.decodeUnknownSync(SessionId);
 
@@ -78,8 +96,9 @@ export const make = Effect.gen(function* () {
   const sessions = yield* SessionsService;
   const held = yield* HeldService;
   const memories = new Map<string, Memory>();
-  // Sessions the server doesn't know: when each was first missed, and when to look again
-  const unknown = new Map<string, { since: number; next: number }>();
+  // Sessions the server doesn't know: the session's time when last missed,
+  // and when to look again (never, until its time moves or it runs)
+  const unknown = new Map<string, { stamp: number; next: number }>();
   const holds = new Map<HeldId, Hold>();
   let rebuilt = false;
 
@@ -178,6 +197,27 @@ export const make = Effect.gen(function* () {
     } satisfies Seen;
   });
 
+  /**
+   * The server doesn't know this session. Just after one is made that's usual,
+   * so a recently updated session is looked at again every pass, a live one
+   * now and then, and an idle old one not at all until its time moves.
+   */
+  const miss = (session: string, stamp: number, active: boolean, now: number) =>
+    Effect.sync(() => {
+      const age = now - stamp;
+
+      unknown.set(session, {
+        stamp,
+        next:
+          age < Duration.toMillis(learnWithin)
+            ? now
+            : active || age < Duration.toMillis(liveWithin)
+              ? now + Duration.toMillis(lookAgainEvery)
+              : Number.POSITIVE_INFINITY,
+      });
+      memories.delete(session);
+    });
+
   const watchOne = Effect.fnUntraced(function* (
     session: string,
     listed: Wire.SessionInfo | undefined,
@@ -186,9 +226,36 @@ export const make = Effect.gen(function* () {
   ) {
     const missed = unknown.get(session);
 
-    if (missed !== undefined && missed.next > now) return;
+    const stamp =
+      listed === undefined ? now : (listed.time.updated ?? listed.time.created);
+
+    if (
+      missed !== undefined &&
+      missed.stamp === stamp &&
+      missed.next > now &&
+      !(active && missed.next === Number.POSITIVE_INFINITY)
+    )
+      return;
 
     const before = memoryOf(session);
+
+    // One server call tells whether it's worth asking OpenCode anything
+    // about a session not seen yet
+    if (before.observed === undefined) {
+      const known = yield* sessions
+        .ownerOf({ session: decodeSession(session) })
+        .pipe(
+          Effect.as(true),
+          Effect.catchTag("SessionNotFound", () => Effect.succeed(false)),
+        );
+
+      if (!known) {
+        yield* miss(session, stamp, active, now);
+
+        return;
+      }
+    }
+
     const seen = yield* seenOf(session, listed, active);
     const decision = decide(before, seen, now);
     let next = decision.memory;
@@ -206,24 +273,7 @@ export const make = Effect.gen(function* () {
         .pipe(
           Effect.as(true),
           Effect.catchTag("SessionNotFound", () =>
-            Effect.sync(() => {
-              // Not known yet is usual just after a session is made, before
-              // its start has returned, so it's looked at again every pass
-              // for a while, and after that now and then
-              const since = missed?.since ?? now;
-
-              unknown.set(session, {
-                since,
-                next:
-                  now +
-                  (now - since < Duration.toMillis(learnWithin)
-                    ? 0
-                    : Duration.toMillis(lookAgainEvery)),
-              });
-              memories.delete(session);
-
-              return undefined;
-            }),
+            miss(session, stamp, active, now).pipe(Effect.as(undefined)),
           ),
         );
 

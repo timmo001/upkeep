@@ -10,8 +10,8 @@
  * clock moved. Concurrent calls run together; restarts, outages, follows
  * and passes run alone afterwards, in order. Sessions OpenCode has that the
  * server learns of later (made by another tool, or children of a started one
- * that inherit its marking) appear and are learned of at any point, so a
- * pass can miss them first.
+ * that inherit its marking), new or hours old, appear, wake and are learned
+ * of at any point, so a pass can miss them first.
  *
  * It checks that there is one OpenCode session per key across restarts; that
  * a repeated message key prompts once; that a follower sees every message
@@ -20,8 +20,11 @@
  * down fails `RunnerFailed`, never a defect; that a permission has at most
  * one open held item; that after a pass no held item waits on a prompt that
  * is gone; that every reply sent to OpenCode is the one his answer maps
- * to; that a session the server learns of is observed by the next pass (or,
- * if it was missed for two minutes first, within five); and that no session
+ * to; that a session the server learns of is observed by a pass while its own
+ * time says it's live (updated in the last two minutes, or within five of
+ * the server learning of it while updated in the last half hour); that
+ * OpenCode is only asked for permissions and questions about sessions the
+ * server knows; and that no session
  * is retitled, a child least of all to its parent's title.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the model's fixtures need synchronous real files, outside the service under test */
@@ -38,7 +41,10 @@ import {
 import { RunSession } from "@upkeep/api/channel";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { HeldId, SessionId } from "@upkeep/api/ids";
-import { FakeOpenCode } from "@upkeep/opencode-client/testing";
+import {
+  type FakeSession,
+  FakeOpenCode,
+} from "@upkeep/opencode-client/testing";
 import {
   Context,
   Duration,
@@ -56,7 +62,12 @@ import { TestClock } from "effect/testing";
 import { SessionRunner } from "../../runtime/Ports.ts";
 import { layer as runnersLayer } from "./Runners.ts";
 import { type Recording, layer, newRecording } from "./testing.ts";
-import { learnWithin, lookAgainEvery, make as makeRelay } from "./Watcher.ts";
+import {
+  learnWithin,
+  liveWithin,
+  lookAgainEvery,
+  make as makeRelay,
+} from "./Watcher.ts";
 import { markingOf } from "./meta.ts";
 
 const keys = ["k0", "k1", "k2"] as const;
@@ -73,13 +84,14 @@ type Act =
   | { op: "dismiss"; n: number }
   | { op: "answer"; n: number; choice: (typeof choices)[number] }
   | { op: "follow"; n: number }
-  | { op: "adopt" }
+  | { op: "adopt"; old: boolean }
   | { op: "child"; n: number }
   | { op: "learn"; n: number }
+  | { op: "wake"; n: number }
   | { op: "restart" }
   | { op: "down" }
   | { op: "back" }
-  | { op: "tick"; seconds: 15 | 30 | 70 };
+  | { op: "tick"; seconds: 15 | 30 | 70 | 600 | 2400 };
 
 const Reply = Schema.Struct({
   op: Schema.String,
@@ -164,8 +176,8 @@ interface Extra {
   readonly child: boolean;
   /** When the server learned of it, in ms of the model's clock. */
   knownAt: number | undefined;
-  /** When a pass first looked at it and the server didn't know it. */
-  firstMissAt: number | undefined;
+  /** When it was last updated, in ms of the model's clock: what the relay judges it by. */
+  updatedAt: number;
 }
 
 const Relay = Context.Service<Relay, Relay>("RunnersModel/Relay");
@@ -205,6 +217,16 @@ interface App {
 }
 
 const unknownSession = "ses_unknown";
+
+/** Three hours: well past `liveWithin`. */
+const oldAge = Duration.toMillis(Duration.hours(3));
+
+/** The fake's session times are counters; the model says when a session was last updated, in ms of its clock. */
+const setUpdated = (session: FakeSession, ms: number) =>
+  Object.assign(session, { created: ms });
+
+const permissionRoute = "GET api/session/:id/permission";
+const formRoute = "GET api/session/:id/form";
 
 const on = <A, E>(
   app: App,
@@ -480,18 +502,22 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
     }
 
     case "adopt": {
+      const updatedAt = a.old ? app.clock - oldAge : app.clock;
+
       const made = app.fake.seed({
         title: `Adopted ${app.extras.length}`,
         directory: "/d",
         metadata: {},
       });
 
+      setUpdated(made, updatedAt);
+
       app.extras.push({
         id: made.id,
         title: made.title,
         child: false,
         knownAt: undefined,
-        firstMissAt: undefined,
+        updatedAt,
       });
 
       return { ...base, result: "ok" };
@@ -511,13 +537,28 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
         parentID: parent.id,
       });
 
+      setUpdated(made, app.clock);
+
       app.extras.push({
         id: made.id,
         title: made.title,
         child: true,
         knownAt: undefined,
-        firstMissAt: undefined,
+        updatedAt: app.clock,
       });
+
+      return { ...base, result: "ok" };
+    }
+
+    case "wake": {
+      const extra = app.extras[a.n];
+      const found = extra && app.fake.sessions.get(extra.id);
+
+      if (extra === undefined || found === undefined)
+        return { ...base, result: "none" };
+
+      setUpdated(found, app.clock);
+      extra.updatedAt = app.clock;
 
       return { ...base, result: "ok" };
     }
@@ -560,6 +601,11 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
     case "tick": {
       await advance(app, a.seconds);
 
+      const asked = () =>
+        app.fake.count(permissionRoute) + app.fake.count(formRoute);
+
+      const askedBefore = asked();
+
       const exit = await on(
         app,
         Effect.flatMap(Relay, (relay) => relay.pass),
@@ -569,27 +615,31 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
 
       if (!Exit.isSuccess(exit) || !up) return { ...base, result: tagOf(exit) };
 
-      // What a pass owes: a session the server learned of while the relay was
-      // still within its grace window is observed by the next pass; one it
-      // learned of later, by a pass five minutes on
+      // What a pass owes, by the session's own time: one updated within the
+      // grace window is observed by the first pass after the server learns
+      // of it; one still live, within five minutes of that; an old idle one
+      // not until it's updated again (or runs)
       const owed = app.extras.filter((extra) => {
-        if (extra.knownAt === undefined) return false;
+        if (
+          extra.knownAt === undefined ||
+          app.recording.observed.some((each) => each.session === extra.id)
+        )
+          return false;
 
-        const wait =
-          extra.firstMissAt === undefined ||
-          extra.knownAt - extra.firstMissAt < Duration.toMillis(learnWithin)
-            ? 0
-            : Duration.toMillis(lookAgainEvery);
+        const age = app.clock - extra.updatedAt;
+
+        if (age < Duration.toMillis(learnWithin))
+          return app.clock > extra.knownAt;
 
         return (
-          app.clock > extra.knownAt + wait &&
-          !app.recording.observed.some((each) => each.session === extra.id)
+          age < Duration.toMillis(liveWithin) &&
+          app.clock > extra.knownAt + Duration.toMillis(lookAgainEvery)
         );
       });
 
-      for (const extra of app.extras)
-        if (extra.knownAt === undefined && extra.firstMissAt === undefined)
-          extra.firstMissAt = app.clock;
+      // OpenCode is asked for permissions and questions, twice at most, only
+      // about sessions the server knows, however many it doesn't
+      const wasted = asked() - askedBefore > 2 * app.recording.known.size;
 
       const stale = viewHeld(await heldItems(app)).filter(
         (item) =>
@@ -604,7 +654,13 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       return {
         ...base,
         result:
-          owed.length > 0 ? "stranded" : stale.length > 0 ? "stale" : "ok",
+          owed.length > 0
+            ? "stranded"
+            : wasted
+              ? "wasted"
+              : stale.length > 0
+                ? "stale"
+                : "ok",
       };
     }
   }
@@ -786,7 +842,10 @@ export default test<Act, State, { runners: typeof modelHost }>({
       choice<Act>({ op: "back" }),
       choice<Act>({ op: "tick", seconds: 15 }, 2),
       choice<Act>({ op: "tick", seconds: 70 }, 2),
-      choice<Act>({ op: "adopt" }),
+      choice<Act>({ op: "tick", seconds: 600 }),
+      choice<Act>({ op: "tick", seconds: 2400 }),
+      choice<Act>({ op: "adopt", old: false }),
+      choice<Act>({ op: "adopt", old: true }, 2),
       choice<Act>({ op: "message", n: -1, key: "m0" }),
       choice<Act>({ op: "message", n: -1, key: "m3" }),
       choice<Act>({ op: "compact", n: -1 }),
@@ -808,9 +867,10 @@ export default test<Act, State, { runners: typeof modelHost }>({
       choice<Act>({ op: "child", n: each.n }),
     ]);
 
-    const learning = (snap?.extras ?? []).flatMap((each) =>
-      each.learned ? [] : [choice<Act>({ op: "learn", n: each.n }, 3)],
-    );
+    const learning = (snap?.extras ?? []).flatMap((each) => [
+      ...(each.learned ? [] : [choice<Act>({ op: "learn", n: each.n }, 3)]),
+      choice<Act>({ op: "wake", n: each.n }),
+    ]);
 
     const answers = open.flatMap((each) =>
       choices.map((pick) =>
@@ -829,7 +889,12 @@ export default test<Act, State, { runners: typeof modelHost }>({
     assert(raw.result !== "defect", "no-call-fails-as-a-defect", raw.op);
     assert(
       raw.result !== "stranded",
-      "a-session-the-server-learns-of-is-observed-by-the-next-pass-or-within-five-minutes",
+      "a-session-the-server-learns-of-is-observed-by-a-pass-while-its-own-time-says-it-is-live",
+      raw.op,
+    );
+    assert(
+      raw.result !== "wasted",
+      "opencode-is-asked-about-permissions-only-for-sessions-the-server-knows",
       raw.op,
     );
     assert(
