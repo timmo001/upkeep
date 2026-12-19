@@ -19,6 +19,7 @@ import {
   HeldId,
   InboxMessageId,
   InboxThreadId,
+  RepoSlug,
   WorkId,
 } from "@upkeep/api/ids";
 import type { NewEntry } from "@upkeep/api/log/Schema";
@@ -27,6 +28,7 @@ import { TestClock } from "effect/testing";
 import { harness, Pieces, workThread } from "./testing.ts";
 
 const coordinator = Schema.decodeUnknownSync(CoordinatorId);
+const repoSlug = Schema.decodeUnknownSync(RepoSlug);
 const heldId = Schema.decodeUnknownSync(HeldId);
 const workId = Schema.decodeUnknownSync(WorkId);
 const thread = Schema.decodeUnknownSync(InboxThreadId);
@@ -425,6 +427,55 @@ test("a new item with the same kind and subject supersedes the older open one, a
   expect([first.id, other.id, otherKind.id, answered.id]).not.toContain(
     third.id,
   );
+});
+
+test("a subject only supersedes within the same coordinator and repository", async () => {
+  const states = await run(() =>
+    Effect.gen(function* () {
+      const service = yield* Service;
+
+      const output = (owner: string, repo: string | undefined): NewHeld => ({
+        kind: "output",
+        coordinator: coordinator(owner),
+        title: `${owner} ${repo ?? "none"}`,
+        summary: "",
+        choices: [],
+        about: {
+          subject: "wiki-check",
+          ...(repo !== undefined && { repo: repoSlug(repo) }),
+        },
+      });
+
+      const upkeep = yield* service.hold(output("upkeep", undefined));
+      const kestrel = yield* service.hold(output("kestrel", undefined));
+      const here = yield* service.hold(output("upkeep", "timmo001/upkeep"));
+      const there = yield* service.hold(output("upkeep", "timmo001/skills"));
+
+      const afterOthers = yield* Effect.forEach(
+        [upkeep, kestrel, here, there],
+        (item) => service.get({ held: item.id }),
+      );
+
+      const again = yield* service.hold(output("upkeep", "timmo001/upkeep"));
+      const same = yield* service.get({ held: here.id });
+
+      const untouched = yield* Effect.forEach(
+        [upkeep, kestrel, there],
+        (item) => service.get({ held: item.id }),
+      );
+
+      return {
+        afterOthers: afterOthers.map((item) => item.state),
+        same: { state: same.state, by: same.supersededBy, again: again.id },
+        untouched: untouched.map((item) => item.state),
+      };
+    }),
+  );
+
+  expect(states.afterOthers).toEqual(["open", "open", "open", "open"]);
+  expect(states.same.state).toBe("superseded");
+  expect(states.same.by).toBe(states.same.again);
+  expect(states.untouched).toEqual(["open", "open", "open"]);
 });
 
 test("list: open by default, in held order, with closed ones after when asked for", async () => {

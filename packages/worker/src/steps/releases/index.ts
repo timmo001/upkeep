@@ -868,6 +868,12 @@ const heldOf = Effect.fnUntraced(function* (
   const held = yield* Held;
   const summary = findings.map((finding) => finding.summary).join("\n");
 
+  const repos = [
+    ...new Set(findings.flatMap((finding) => finding.repo ?? [])),
+  ].toSorted();
+
+  const [only] = repos;
+
   const item = yield* held.hold({
     key: `${context.run}:releases:${title}`,
     kind: "output",
@@ -875,7 +881,11 @@ const heldOf = Effect.fnUntraced(function* (
     title,
     summary,
     choices: [],
-    about: { run: context.run, subject: `releases:${title}` },
+    about: {
+      run: context.run,
+      ...(repos.length === 1 && only !== undefined && { repo: only }),
+      subject: `releases:${title}:${repos.join(",")}`,
+    },
   });
 
   return {
