@@ -1,21 +1,22 @@
 /**
  * The services behind the host's routes, put together once for the binary
- * and the system harness: each landed service's `layerSql` over the store,
- * so far Infra, the Log, Work, Held, Checks, Coordinators with its hooks,
- * Automations with its hooks (Runs fills in Try it and run times; the Wiki,
- * S10, fills in saving when it lands), Machines and its worker channel, Runs
- * over the channel and the work-time calendar, Sessions over Runs and the
- * channel (filling in the coordinator hooks' wake and fresh session), Live
- * over Sessions, Runs and Checks, the Inbox over Sessions, Held and the
- * channel's doors, and GitHub and the Notifier
+ * and the system harness: each service's `layerSql` over the store: Infra,
+ * the Log, Work, Held, Checks, Coordinators with its hooks, Automations with
+ * its hooks, Machines and its worker channel, Runs over the channel and the
+ * work-time calendar (filling in Try it and run times), Sessions over Runs
+ * and the channel (filling in the coordinator hooks' wake and fresh
+ * session), Live over Sessions, Runs and Checks, the Inbox over Sessions,
+ * Held and the channel's doors, the Wiki over its checkout (filling in the
+ * coordinator hooks' brief pages and Automations' saving, and reloading
+ * Automations when a landing changes them), and GitHub and the Notifier
  * over all of them, reaching GitHub over its own `fetch` client (kept inside,
  * so a caller's `HttpClient` is never replaced). The
  * handlers both ways in serve (`rpc.ts`) are built here too: the RPC route
  * and each worker's channel take them from this layer.
  *
- * The caller provides `Secrets`, the `FileSystem` Automations reads the
- * wiki's definitions with, the `ChildProcessSpawner` the work-time command
- * runs on, and `GitHubConfig`: real random bytes and the environment's
+ * The caller provides `Secrets`, the `FileSystem` Automations and the Wiki
+ * read the wiki checkout with, the `ChildProcessSpawner` the work-time
+ * command and the Wiki's git run on, and `GitHubConfig`: real random bytes and the environment's
  * GitHub App, token and events queue in the binary; Effect's `Random` and no
  * GitHub at all under Tear and the tests. The events queue's poller isn't
  * here: the binary starts it (`github/Queue.ts`), so nothing else polls.
@@ -41,6 +42,7 @@ import * as Runs from "../runs/Sql.ts";
 import * as WorkTimeCalendar from "../runs/WorkTimeCalendar.ts";
 import * as Sessions from "../sessions/Sql.ts";
 import { layerSql as infra } from "../settings/Sql.ts";
+import * as Wiki from "../wiki/Sql.ts";
 import * as Work from "../work/Sql.ts";
 import * as Rpc from "./rpc.ts";
 
@@ -49,7 +51,7 @@ const services = Layer.mergeAll(GitHub.layerSql, Notifier.layerSql).pipe(
     Layer.mergeAll(GitHubTokens.layer, GitHubSearch.layer, Push.layerWebPush),
   ),
   Layer.provide(FetchHttpClient.layer),
-  Layer.provideMerge(Layer.mergeAll(Live.layer, Inbox.layerSql)),
+  Layer.provideMerge(Layer.mergeAll(Live.layer, Inbox.layerSql, Wiki.layerSql)),
   Layer.provideMerge(Sessions.layerSql),
   Layer.provideMerge(Runs.layerSql),
   Layer.provideMerge(

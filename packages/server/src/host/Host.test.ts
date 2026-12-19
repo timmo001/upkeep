@@ -36,6 +36,7 @@ import {
   RepoSlug,
   RunId,
   SessionId,
+  WikiPath,
 } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Rpc";
 import { Service as InfraService } from "@upkeep/api/infra/Service";
@@ -63,6 +64,8 @@ import { Fired, NewPark, type Queue } from "@upkeep/api/runs/Schema";
 import { Service as RunsService } from "@upkeep/api/runs/Service";
 import * as Sessions from "@upkeep/api/sessions/Rpc";
 import { Service as SessionsService } from "@upkeep/api/sessions/Service";
+import * as Wiki from "@upkeep/api/wiki/Rpc";
+import { Service as WikiService } from "@upkeep/api/wiki/Service";
 import * as Work from "@upkeep/api/work/Rpc";
 import { ClaimForRun } from "@upkeep/api/work/Schema";
 import { Service as WorkService } from "@upkeep/api/work/Service";
@@ -93,7 +96,7 @@ import * as Store from "../store/Store.ts";
 import * as Secrets from "../tokens/Secrets.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
 import * as Host from "./Host.ts";
-import { group } from "./rpc.ts";
+import { ServerRpcs } from "@upkeep/api/server";
 import * as Services from "./services.ts";
 
 const files = Layer.succeed(
@@ -109,7 +112,9 @@ const server = (stateDir: string) =>
     Layer.provide(GitHubConfig.layerTest()),
     Layer.provide(Secrets.layerRandom),
     Layer.provideMerge(Store.layer),
-    Layer.provideMerge(Config.layerTest({ stateDir })),
+    Layer.provideMerge(
+      Config.layerTest({ stateDir, wikiDir: `${stateDir}/wiki` }),
+    ),
     Layer.provideMerge(BunHttpServer.layerTest),
   );
 
@@ -129,6 +134,7 @@ const remote = (server: string, token: string | undefined) =>
     Notifier.layerRemote,
     Runs.layerRemote,
     Sessions.layerRemote,
+    Wiki.layerRemote,
     Work.layerRemote,
   ).pipe(
     Layer.provide(
@@ -276,14 +282,57 @@ const replyOn = (door: string) =>
 const ingest = (door: string) =>
   Effect.flatMap(InboxService, (inbox) => inbox.ingest(replyOn(door)));
 
+const wikiPath = WikiPath.make("coordinators/upkeep");
+
+/** Upkeep's own coordinator page, which its brief always carries. */
+const upkeepPage = [
+  "---",
+  "title: Upkeep",
+  "---",
+  "# Upkeep",
+  "",
+  "The Upkeep coordinator.",
+  "",
+  "## Decisions",
+  "",
+  "### Rebuild from scratch",
+  "",
+  "Kind: design decision, set by him on 2026-12-18",
+  "Says: Rebuild it as one system.",
+  "",
+].join("\n");
+
+const wikiCall = <A, E>(
+  use: (wiki: WikiService["Service"]) => Effect.Effect<A, E>,
+) => Effect.flatMap(WikiService, use);
+
+const proposal = {
+  path: wikiPath,
+  kind: "fix",
+  text: "Says: Rebuild it as one system.",
+  why: "From the host test",
+  by: { coordinator: CoordinatorId.make("upkeep") },
+} as const;
+
+/** Runs `body` against a server over a fresh state folder, with `wiki`'s pages in its wiki folder. */
 const run = <A, E>(
   body: Effect.Effect<A, E, Layer.Success<ReturnType<typeof server>>>,
+  wiki: Record<string, string> = {},
 ) =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const stateDir = yield* fs.makeTempDirectoryScoped();
+
+        for (const [path, text] of Object.entries(wiki)) {
+          const file = `${stateDir}/wiki/${path}.md`;
+
+          yield* fs.makeDirectory(file.slice(0, file.lastIndexOf("/")), {
+            recursive: true,
+          });
+          yield* fs.writeFileString(file, text);
+        }
 
         return yield* body.pipe(Effect.provide(server(stateDir)));
       }),
@@ -396,7 +445,10 @@ const webSocketConstructor = Layer.succeed(
 const viaChannel = <A, E>(
   token: string,
   use: (
-    client: RpcClient.FromGroup<typeof group, RpcClientError.RpcClientError>,
+    client: RpcClient.FromGroup<
+      typeof ServerRpcs,
+      RpcClientError.RpcClientError
+    >,
   ) => Effect.Effect<A, E>,
 ) =>
   HttpServer.addressFormattedWith((base) =>
@@ -426,7 +478,7 @@ const viaChannel = <A, E>(
           ),
         );
 
-        const client = yield* RpcClient.make(group).pipe(
+        const client = yield* RpcClient.make(ServerRpcs).pipe(
           Effect.provideContext(context),
         );
 
@@ -867,6 +919,49 @@ test("each service's handlers refuse the scopes that may not call them", async (
         // Routed for real: an unknown thread with no session or work wakes
         // General through Sessions, which has no session for it
         inboxIngest: yield* outcome(ingest("box"), scoped.worker),
+        wikiIndex: yield* outcome(
+          wikiCall((wiki) => wiki.index()),
+          scoped.worker,
+        ),
+        wikiBrief: yield* outcome(
+          wikiCall((wiki) =>
+            wiki.brief({ coordinator: CoordinatorId.make("upkeep") }),
+          ),
+          scoped.plugin,
+        ),
+        wikiPropose: yield* outcome(
+          wikiCall((wiki) => wiki.propose(proposal)),
+          scoped.dashboard,
+        ),
+        wikiStamp: yield* outcome(
+          wikiCall((wiki) =>
+            wiki.stamp({
+              path: wikiPath,
+              by: CoordinatorId.make("upkeep"),
+            }),
+          ),
+          scoped.dashboard,
+        ),
+        wikiLand: yield* outcome(
+          wikiCall((wiki) => wiki.land({ batch: 1 })),
+          scoped.plugin,
+        ),
+        wikiReindex: yield* outcome(
+          wikiCall((wiki) => wiki.reindex()),
+          scoped.plugin,
+        ),
+        wikiReindexAsCli: yield* outcome(
+          wikiCall((wiki) => wiki.reindex()),
+          scoped.cli,
+        ),
+        wikiApprove: yield* outcome(
+          wikiCall((wiki) => wiki.approve({ proposal: "wpr_none" })),
+          scoped.worker,
+        ),
+        wikiReject: yield* outcome(
+          wikiCall((wiki) => wiki.reject({ proposal: "wpr_none" })),
+          scoped.plugin,
+        ),
       };
     }),
   );
@@ -930,5 +1025,46 @@ test("each service's handlers refuse the scopes that may not call them", async (
     inboxIngestAnotherDoor:
       "Unauthorized: This token is for another machine than other",
     inboxIngest: "ok",
+    wikiIndex: "ok",
+    wikiBrief: "ok",
+    wikiPropose: "Unauthorized: A dashboard token can't do this",
+    wikiStamp: "Unauthorized: A dashboard token can't do this",
+    wikiLand: "Unauthorized: A plugin token can't do this",
+    wikiReindex: "Unauthorized: A plugin token can't do this",
+    wikiReindexAsCli: "ok",
+    wikiApprove: "Unauthorized: A worker token can't do this",
+    wikiReject: "Unauthorized: A plugin token can't do this",
+  });
+});
+
+test("a coordinator's brief carries the wiki's pages for it, through the real Wiki", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { worker } = yield* tokens;
+      const upkeep = CoordinatorId.make("upkeep");
+
+      const brief = yield* Effect.flatMap(CoordinatorsService, (coordinators) =>
+        coordinators.brief({ coordinator: upkeep }),
+      );
+
+      const page = yield* HttpServer.addressFormattedWith((server) =>
+        wikiCall((wiki) => wiki.page({ path: wikiPath })).pipe(
+          Effect.provide(remote(server, worker)),
+        ),
+      );
+
+      return {
+        wiki: brief.wiki,
+        title: page.entry.title,
+        his: page.decisions.map((each) => [each.heading, each.his]),
+      };
+    }),
+    { "coordinators/upkeep": upkeepPage },
+  );
+
+  expect(result).toEqual({
+    wiki: [wikiPath],
+    title: "Upkeep",
+    his: [["Rebuild from scratch", true]],
   });
 });

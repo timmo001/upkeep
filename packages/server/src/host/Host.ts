@@ -3,9 +3,9 @@
  * and pairing, and RPC for everything else: `ServerRpcs` at `rpcPath` and
  * each worker's channel at `channelPath`. Every route but health, the
  * pairing completion and the dashboard's files needs the bearer token in
- * `authHeader`. The RPC route answers the group in `rpc.ts`, each part's
- * as it merges, until it's the whole of `ServerRpcs`; a worker's channel
- * answers the same group over its WebSocket. The services and handlers the
+ * `authHeader`. The RPC route answers all of `ServerRpcs` with the handlers
+ * in `rpc.ts`; a worker's channel answers the same group over its
+ * WebSocket. The services and handlers the
  * routes call come from the caller, through `services.ts`.
  *
  * The dashboard is one page at `/`. Its panels and sheets open from the
@@ -13,6 +13,7 @@
  * 404, old routes included.
  */
 import { protocol, rpcPath } from "@upkeep/api/protocol";
+import { ServerRpcs } from "@upkeep/api/server";
 import { fileResponse } from "@timmo001/groundwork-pwa/server";
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -22,7 +23,6 @@ import * as ChannelHttp from "../machines/Http.ts";
 import * as PairingHttp from "../pairing/Http.ts";
 import { version } from "../version.ts";
 import { DashboardFiles } from "./DashboardFiles.ts";
-import { group } from "./rpc.ts";
 
 const health = HttpRouter.add(
   "GET",
@@ -31,7 +31,7 @@ const health = HttpRouter.add(
 );
 
 const rpc = RpcServer.layerHttp({
-  group,
+  group: ServerRpcs,
   path: rpcPath,
   protocol: "http",
 }).pipe(Layer.provide(RpcSerialization.layerNdjson));
@@ -63,7 +63,7 @@ export const layer = HttpRouter.serve(
     rpc,
     PairingHttp.routes,
     BackupsHttp.route,
-    ChannelHttp.route(group),
+    ChannelHttp.route(ServerRpcs),
     dashboard,
   ),
   { disableListenLog: true },
