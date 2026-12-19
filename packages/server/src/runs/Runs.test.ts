@@ -147,11 +147,25 @@ test("a run is queued, claimed, progressed and finished, leaves the table, and i
 
   const ended = result.rows.find((row) => row.run === result.claim.id);
 
+  // The outputs ride on the end row, so daily-summary can read them from log.day
   expect(ended).toMatchObject({
     notable: true,
     level: "info",
     automation: "noop",
-    data: { result: "done", merged: 0, agent: false, steps: 0 },
+    data: {
+      result: "done",
+      merged: 0,
+      agent: false,
+      steps: 0,
+      outputs: [
+        {
+          _tag: "Push",
+          repo: "timmo001/upkeep",
+          branch: "main",
+          sha: "d".repeat(40),
+        },
+      ],
+    },
   });
 });
 

@@ -545,6 +545,7 @@ export const layerSql = Layer.effect(
           merged: run.merged,
           agent: closing.agent,
           steps: closing.steps,
+          outputs: closing.outputs,
         },
       });
 
