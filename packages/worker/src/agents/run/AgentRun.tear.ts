@@ -1,0 +1,933 @@
+/**
+ * A Tear model of AgentRun: its real service, Held, Coordinators and Infra on
+ * their `layerSql` over `:memory:`, Checkouts over real `git` with two bare
+ * origins on `file://`, and the real Outages and RunLog, on a test clock set
+ * before they build. What isn't merged in Wave 3 stands in locally: Sessions
+ * and Wiki (S9, S10) record what they're asked, and OpenCode (W2) is a
+ * scripted agent that answers prompts, commits in its worktree, never
+ * finishes, or goes away and comes back.
+ *
+ * Each action is one `AgentRun.run`, seeded in its contract, what the agent
+ * does (a valid block, a broken one, a repaired one, a question, nothing, or
+ * the time-box expiring), what the reviewer says (pass, points, or points
+ * once), whether the repository pushes first, whether the run holds, and
+ * whether OpenCode is down at the start and for how long. While something
+ * waits on the test clock the driver advances it a minute at a time.
+ *
+ * It checks that a step key makes one builder session; that a broken block
+ * always fails and never guesses; that nothing is pushed under hold or in a
+ * review-first repository, and a push-first one pushes exactly when its change
+ * passed through to a Push output; that a held outcome leaves its workspace
+ * and session and every other outcome removes the workspace and ends every
+ * session; that a session stays open only while Held has something open; and
+ * that waiting out an outage is transient when it never ends.
+ */
+/* oxlint-disable timmo-effect/prefer-platform-services -- the model's fixtures need synchronous real git and files, outside the service under test */
+import { existsSync, writeFileSync } from "node:fs";
+import { BunServices } from "@effect/platform-bun";
+import {
+  assert,
+  choice,
+  expect,
+  host,
+  test,
+  type Choice,
+} from "@anomaly/tear/mbt";
+import { Service as Held } from "@upkeep/api/held/Service";
+import { CoordinatorId, SessionId } from "@upkeep/api/ids";
+import { Service as Infra } from "@upkeep/api/infra/Service";
+import {
+  NoRunner,
+  Profile,
+  type Role,
+  type Session,
+} from "@upkeep/api/sessions/Schema";
+import type { Interface as SessionsInterface } from "@upkeep/api/sessions/Service";
+import { Service as Sessions } from "@upkeep/api/sessions/Service";
+import { Output, type OutputContract } from "@upkeep/api/steps";
+import type { Proposal } from "@upkeep/api/wiki/Schema";
+import type { Interface as WikiInterface } from "@upkeep/api/wiki/Service";
+import { Service as Wiki } from "@upkeep/api/wiki/Service";
+import { testLayer as coordinatorsLayer } from "@upkeep/server/coordinators/testing";
+import { layerMemory as infraLayer } from "@upkeep/server/settings/testing";
+import {
+  DateTime,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Random,
+  Schema,
+  Stream,
+} from "effect";
+import { TestClock } from "effect/testing";
+import {
+  layer as checkoutsLayer,
+  removeRoot,
+  repoSlug,
+  seedOrigin,
+  sh,
+  tempRoot,
+  tipOn,
+} from "../../checkouts/testing.ts";
+import * as Fixtures from "../../runtime/fixtures.ts";
+import { layer as runLogLayer } from "../../runtime/RunLog.ts";
+import { CurrentRun } from "../../runtime/Steps.ts";
+import { AgentRun, layer as agentRunLayer } from "./AgentRun.ts";
+import {
+  OpenCodeAccess,
+  type Interface as OpenCodeInterface,
+} from "./OpenCodeAccess.ts";
+import { layerOf as outagesLayer } from "./Outages.ts";
+
+const widgets = "acme/widgets";
+const gadgets = "acme/gadgets";
+
+type Agent = "valid" | "broken" | "repaired" | "question" | "stuck" | "nothing";
+
+type Reviewer = "pass" | "points" | "points-then-pass";
+
+type Outage = "none" | "short" | "never";
+
+type Contract = Exclude<OutputContract, "review">;
+
+interface RunAct {
+  readonly op: "run";
+  readonly contract: Contract;
+  readonly agent: Agent;
+  readonly reviewer: Reviewer;
+  readonly repo: typeof widgets | typeof gadgets;
+  readonly hold: boolean;
+  readonly outage: Outage;
+}
+
+type Act = RunAct;
+
+const Reply = Schema.Struct({
+  op: Schema.Literal("run"),
+  result: Schema.Literals(["ok", "failed"]),
+  outcome: Schema.String,
+  failure: Schema.NullOr(
+    Schema.Struct({ transient: Schema.Boolean, message: Schema.String }),
+  ),
+  outputs: Schema.Array(Schema.String),
+  builders: Schema.Number,
+  reviewers: Schema.Number,
+  builderEnded: Schema.Number,
+  reviewerEnded: Schema.Number,
+  workspaceExists: Schema.NullOr(Schema.Boolean),
+  tipMoved: Schema.Boolean,
+  proposals: Schema.Number,
+  heldOpened: Schema.Number,
+  feedback: Schema.Number,
+  reportId: Schema.NullOr(Schema.String),
+});
+
+const decodeReply = Schema.decodeUnknownSync(Reply);
+
+type Reply = typeof Reply.Type;
+
+interface Seen {
+  held: number;
+  pushed: number;
+  repaired: number;
+  timedOut: number;
+  outageBack: number;
+  feedback: number;
+}
+
+interface Snap {
+  readonly openSessions: number;
+  readonly heldOpen: number;
+}
+
+interface FakeSession {
+  readonly id: SessionId;
+  readonly role: Role;
+  readonly directory: string;
+  text: string;
+  stuck: boolean;
+  ended: boolean;
+}
+
+interface App {
+  readonly runtime: ReturnType<typeof newRuntime>;
+  readonly root: string;
+  readonly seed: string;
+  readonly calls: { n: number };
+  readonly sessions: Array<FakeSession>;
+  readonly proposals: Array<string>;
+  turn: number;
+  commits: number;
+  contract: Contract;
+  agent: Agent;
+  reviewer: Reviewer;
+  reviewCount: number;
+  feedback: number;
+  up: boolean;
+  recoverAfter: number | null;
+  downProbes: number;
+  stalled: boolean;
+}
+
+const block = (value: typeof Schema.Json.Type) =>
+  `Here is my work.\n\n\`\`\`outcome\n${JSON.stringify(value)}\n\`\`\`\n`;
+
+const question = {
+  title: "Which way?",
+  summary: "Two options",
+  choices: [
+    { id: "a", label: "A" },
+    { id: "b", label: "B" },
+  ],
+  recommendation: "a",
+};
+
+const agentText = (contract: Contract, agent: Agent) => {
+  const asked = agent === "question";
+  const empty = agent === "nothing";
+
+  switch (contract) {
+    case "findings":
+      return block({
+        summary: "Looked",
+        findings: empty
+          ? []
+          : [{ key: "stale:a", summary: "a is stale", repo: widgets }],
+        ...(asked && { question }),
+      });
+    case "change":
+      return block({
+        summary: "Did it",
+        result: asked ? "needs-you" : empty ? "nothing" : "changed",
+        ...(asked && { question }),
+      });
+    case "answer":
+      return block({ answer: "Yes" });
+    case "report":
+      return block({ title: "Weekly summary", markdown: "# Weekly" });
+    case "wiki-proposals":
+      return block({
+        summary: "Checked",
+        proposals: empty
+          ? []
+          : [
+              {
+                path: "repos/acme/widgets",
+                kind: "fix",
+                text: "Widgets builds with Bun.",
+                why: "The lockfile says so",
+              },
+            ],
+      });
+  }
+};
+
+const reviewText = (passes: boolean) =>
+  block(
+    passes
+      ? { summary: "Fine", verdict: "pass", findings: [] }
+      : {
+          summary: "One point",
+          verdict: "changes",
+          findings: [{ key: "p1", summary: "Handle the empty list" }],
+        },
+  );
+
+const commitIn = (app: App, directory: string) => {
+  writeFileSync(
+    `${directory}/agent-${app.commits++}.txt`,
+    `change ${app.commits}\n`,
+  );
+  sh(directory, ["add", "-A"]);
+  sh(directory, ["commit", "--quiet", "-m", "Agent change"]);
+};
+
+const needsCommit = (app: App) =>
+  app.contract === "change" &&
+  (app.agent === "valid" || app.agent === "repaired");
+
+const sessionIdOf = (value: string) => SessionId.make(value);
+
+const newRuntime = (app: () => App, root: string) => {
+  const opencode: OpenCodeInterface = {
+    create: () => Effect.die("Sessions stands in for the start"),
+    prompt: (id, text) =>
+      Effect.sync(() => {
+        const found = app().sessions.find((each) => each.id === id);
+
+        if (found === undefined) return;
+
+        const state = app();
+
+        if (text.startsWith("Your last message didn't end")) {
+          if (state.agent === "repaired") {
+            if (needsCommit(state)) commitIn(state, found.directory);
+
+            found.text = agentText(state.contract, "valid");
+          }
+        } else if (text.startsWith("A reviewer raised")) {
+          state.feedback += 1;
+          commitIn(state, found.directory);
+          found.text = agentText("change", "valid");
+        }
+      }),
+    wait: (id) =>
+      Effect.suspend(() => {
+        const found = app().sessions.find((each) => each.id === id);
+
+        if (found?.stuck !== true) return Effect.void;
+
+        app().stalled = true;
+
+        return Effect.never.pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              app().stalled = false;
+            }),
+          ),
+        );
+      }),
+    lastAssistantText: (id) =>
+      Effect.sync(
+        () => app().sessions.find((each) => each.id === id)?.text ?? "",
+      ),
+    interrupt: (id) =>
+      Effect.sync(() => {
+        const found = app().sessions.find((each) => each.id === id);
+
+        if (found !== undefined) found.stuck = false;
+      }),
+    archive: () => Effect.void,
+    available: () => Effect.succeed(true),
+  };
+
+  const nope = () => Effect.die("not used by AgentRun");
+
+  const sessions: SessionsInterface = {
+    start: (spec) =>
+      Effect.gen(function* () {
+        const state = app();
+
+        if (!state.up) return yield* new NoRunner({});
+
+        const id = sessionIdOf(`ses_${state.sessions.length + 1}`);
+
+        const created: FakeSession = {
+          id,
+          role: spec.role,
+          directory: spec.directory ?? "/tmp",
+          text: "",
+          stuck: false,
+          ended: false,
+        };
+
+        if (spec.role === "reviewer") {
+          state.reviewCount += 1;
+
+          created.text = reviewText(
+            state.reviewer === "pass" ||
+              (state.reviewer === "points-then-pass" && state.reviewCount > 1),
+          );
+        } else if (state.agent === "stuck") {
+          created.stuck = true;
+          created.text = "Working on it";
+        } else if (state.agent === "broken" || state.agent === "repaired") {
+          created.text = "I did the work, but I forgot the block.";
+        } else {
+          if (needsCommit(state)) commitIn(state, created.directory);
+
+          created.text = agentText(state.contract, state.agent);
+        }
+
+        state.sessions.push(created);
+
+        return {
+          id,
+          title: spec.title,
+          role: spec.role,
+          owner: { coordinator: CoordinatorId.make("general") },
+          why: spec.why,
+          profile: Profile.make("github-copilot/claude-sonnet-5.5"),
+          machine: Fixtures.machineId("worker-a"),
+          runner: "headless",
+          directory: created.directory,
+          state: "running",
+          startedAt: DateTime.makeUnsafe(0),
+        } satisfies Session;
+      }),
+    end: ({ session }) =>
+      Effect.sync(() => {
+        const found = app().sessions.find((each) => each.id === session);
+
+        if (found !== undefined) found.ended = true;
+      }),
+    wake: () => Effect.void,
+    get: nope,
+    list: nope,
+    ownerOf: nope,
+    link: nope,
+    compact: nope,
+    fresh: nope,
+    observe: nope,
+    transcript: nope,
+    follow: () => Stream.die("not used by AgentRun"),
+    say: nope,
+    search: nope,
+    changes: () => Stream.die("not used by AgentRun"),
+  };
+
+  const wiki: WikiInterface = {
+    propose: (input) =>
+      Effect.sync(() => {
+        const key = input.key ?? `${input.path}#${input.heading ?? ""}`;
+
+        if (!app().proposals.includes(key)) app().proposals.push(key);
+
+        return {
+          id: key,
+          path: input.path,
+          kind: input.kind,
+          text: input.text,
+          why: input.why,
+          by: input.by,
+          state: "queued",
+          at: DateTime.makeUnsafe(0),
+        } satisfies Proposal;
+      }),
+    index: nope,
+    page: nope,
+    search: nope,
+    brief: nope,
+    proposals: nope,
+    land: nope,
+    reject: nope,
+    approve: nope,
+    rely: nope,
+    notices: nope,
+    stamp: nope,
+    reindex: nope,
+  };
+
+  const probes = {
+    github: () => Effect.succeed(true),
+    opencode: Effect.sync(() => {
+      const state = app();
+
+      if (state.up) {
+        state.stalled = false;
+
+        return true;
+      }
+
+      state.downProbes += 1;
+
+      if (
+        state.recoverAfter !== null &&
+        state.downProbes >= state.recoverAfter
+      ) {
+        state.up = true;
+        state.stalled = false;
+
+        return true;
+      }
+
+      state.stalled = true;
+
+      return false;
+    }),
+  };
+
+  const standIns = Layer.mergeAll(
+    Layer.succeed(OpenCodeAccess, opencode),
+    Layer.succeed(Sessions, sessions),
+    Layer.succeed(Wiki, wiki),
+  );
+
+  const dependencies = Layer.mergeAll(
+    standIns,
+    coordinatorsLayer,
+    infraLayer,
+    runLogLayer,
+    BunServices.layer,
+  );
+
+  return ManagedRuntime.make(
+    agentRunLayer.pipe(
+      Layer.provideMerge(outagesLayer(probes)),
+      Layer.provideMerge(dependencies),
+      Layer.provideMerge(checkoutsLayer(root)),
+    ),
+  );
+};
+
+/** Runs the effect while advancing the test clock a minute at a time whenever something waits on it. */
+const drive = async <A, E>(
+  app: App,
+  effect: Effect.Effect<
+    A,
+    E,
+    ManagedRuntime.ManagedRuntime.Services<App["runtime"]>
+  >,
+) => {
+  const finished = app.runtime.runPromiseExit(effect);
+  let done = false;
+
+  void finished.then(() => {
+    done = true;
+  });
+
+  while (!done) {
+    if (app.stalled) await app.runtime.runPromise(TestClock.adjust("1 minute"));
+    else await Bun.sleep(1);
+  }
+
+  return finished;
+};
+
+const agentHost = host<App, Act, Reply, Snap>({
+  open: (ctx) => {
+    const root = tempRoot();
+
+    seedOrigin(root, widgets);
+    seedOrigin(root, gadgets);
+    Object.assign(process.env, { XDG_CACHE_HOME: `${root}/cache` });
+
+    let current: App | undefined;
+
+    const get = () => {
+      if (current === undefined) throw new Error("The app isn't open yet");
+
+      return current;
+    };
+
+    const app: App = {
+      runtime: newRuntime(get, root),
+      root,
+      seed: ctx.seed.toString(),
+      calls: { n: 0 },
+      sessions: [],
+      proposals: [],
+      turn: 0,
+      commits: 0,
+      contract: "findings",
+      agent: "valid",
+      reviewer: "pass",
+      reviewCount: 0,
+      feedback: 0,
+      up: true,
+      recoverAfter: null,
+      downProbes: 0,
+      stalled: false,
+    };
+
+    current = app;
+
+    return app;
+  },
+  act: async (app, a): Promise<Reply> => {
+    app.turn += 1;
+    app.contract = a.contract;
+    app.agent = a.agent;
+    app.reviewer = a.reviewer;
+    app.reviewCount = 0;
+    app.feedback = 0;
+    app.up = a.outage === "none";
+    app.recoverAfter = a.outage === "short" ? 2 : null;
+    app.downProbes = 0;
+    app.stalled = false;
+
+    const run = `run_${app.turn}`;
+    const first = app.sessions.length;
+    const proposals = app.proposals.length;
+    const tipBefore = tipOn(app.root, a.repo, "main");
+    const change = a.contract === "change";
+
+    await app.runtime.runPromise(
+      Effect.gen(function* () {
+        const infra = yield* Infra;
+        const current = yield* infra.settings();
+
+        yield* infra.setSettings(
+          Object.assign({}, current, { pushFirst: [repoSlug(widgets)] }),
+        );
+      }),
+    );
+
+    const heldBefore = await app.runtime.runPromise(
+      Effect.flatMap(Held, (held) =>
+        held.list({ states: ["open"], area: "all" }),
+      ),
+    );
+
+    const current = Fixtures.makeCurrent(
+      Fixtures.claimedRun({ id: run, leaseUntil: 0, hold: a.hold }),
+      "agent",
+    );
+
+    const exit = await drive(
+      app,
+      Effect.gen(function* () {
+        const agentRun = yield* AgentRun;
+
+        return yield* Effect.scoped(
+          agentRun.run({
+            key: `${run}:0:${change ? a.repo : ""}@`,
+            role: change ? "builder" : "researcher",
+            prompt: "Do the work",
+            output: a.contract,
+            title: `Work ${app.turn}`,
+            why: "The model",
+            ...(change && { repo: repoSlug(a.repo) }),
+            findings: [],
+            workspace: change ? "checkout" : "scratch",
+            edits: change,
+          }),
+        );
+      }).pipe(
+        Effect.provideService(CurrentRun, current),
+        Random.withSeed(`${app.seed}:${app.calls.n++}`),
+      ),
+    );
+
+    const mine = app.sessions.slice(first);
+    const builders = mine.filter((each) => each.role !== "reviewer");
+    const reviewers = mine.filter((each) => each.role === "reviewer");
+    const directory = builders[0]?.directory;
+
+    const heldAfter = await app.runtime.runPromise(
+      Effect.flatMap(Held, (held) =>
+        held.list({ states: ["open"], area: "all" }),
+      ),
+    );
+
+    const base = {
+      op: "run" as const,
+      builders: builders.length,
+      reviewers: reviewers.length,
+      builderEnded: builders.filter((each) => each.ended).length,
+      reviewerEnded: reviewers.filter((each) => each.ended).length,
+      workspaceExists: directory === undefined ? null : existsSync(directory),
+      tipMoved: tipOn(app.root, a.repo, "main") !== tipBefore,
+      proposals: app.proposals.length - proposals,
+      heldOpened: heldAfter.length - heldBefore.length,
+      feedback: app.feedback,
+    };
+
+    if (Exit.isSuccess(exit))
+      return {
+        ...base,
+        result: "ok",
+        outcome: exit.value.outcome.outcome,
+        failure: null,
+        outputs: exit.value.outcome.outputs.map((each) => each._tag),
+        reportId:
+          exit.value.outcome.outputs.find(Output.guards.Report)?.id ?? null,
+      };
+
+    const failure = Option.getOrUndefined(Exit.findErrorOption(exit));
+
+    if (failure === undefined) throw new Error("AgentRun died");
+
+    return {
+      ...base,
+      result: "failed",
+      outcome: "failed",
+      failure: { transient: failure.transient, message: failure.message },
+      outputs: [],
+      reportId: null,
+    };
+  },
+  observe: async (app): Promise<Snap> => {
+    const held = await app.runtime.runPromise(
+      Effect.flatMap(Held, (service) =>
+        service.list({ states: ["open"], area: "all" }),
+      ),
+    );
+
+    return {
+      openSessions: app.sessions.filter((each) => !each.ended).length,
+      heldOpen: held.length,
+    };
+  },
+  close: async (app) => {
+    await app.runtime.dispose();
+    removeRoot(app.root);
+  },
+});
+
+const agents: ReadonlyArray<Agent> = [
+  "valid",
+  "broken",
+  "repaired",
+  "question",
+  "stuck",
+  "nothing",
+];
+
+const reviewers: ReadonlyArray<Reviewer> = [
+  "pass",
+  "points",
+  "points-then-pass",
+];
+
+const plain = (contract: Contract, agent: Agent, hold: boolean): RunAct => ({
+  op: "run",
+  contract,
+  agent,
+  reviewer: "pass",
+  repo: widgets,
+  hold,
+  outage: "none",
+});
+
+const runs: ReadonlyArray<RunAct> = [
+  ...(["findings", "answer", "report", "wiki-proposals"] as const).flatMap(
+    (contract) =>
+      agents.flatMap((agent) => [
+        plain(contract, agent, false),
+        plain(contract, agent, true),
+      ]),
+  ),
+  ...agents.flatMap((agent) =>
+    reviewers.flatMap((reviewer) =>
+      ([widgets, gadgets] as const).flatMap((repo) =>
+        [false, true].map((hold): RunAct => ({
+          op: "run",
+          contract: "change",
+          agent,
+          reviewer,
+          repo,
+          hold,
+          outage: "none",
+        })),
+      ),
+    ),
+  ),
+  ...(["findings", "change"] as const).flatMap((contract) =>
+    (["short", "never"] as const).map((outage): RunAct => ({
+      ...plain(contract, "valid", false),
+      outage,
+    })),
+  ),
+];
+
+export default test<Act, Seen, { agent: typeof agentHost }>({
+  id: "agent-run",
+  maxSteps: 6,
+  hosts: { agent: agentHost },
+  state: () => ({
+    held: 0,
+    pushed: 0,
+    repaired: 0,
+    timedOut: 0,
+    outageBack: 0,
+    feedback: 0,
+  }),
+  choices(): Array<Choice<Act>> {
+    return runs.map((each) => choice<Act>(each));
+  },
+  act(w, a) {
+    w.hosts.agent.send(a);
+  },
+  reply(w, sent, rawReply) {
+    const reply = decodeReply(rawReply);
+    const a = sent.action;
+    const change = a.contract === "change";
+
+    const policy =
+      change && a.repo === widgets && !a.hold ? "push-first" : "review-first";
+
+    assert(
+      reply.builders <= 1,
+      "one-session-per-step-key",
+      String(reply.builders),
+    );
+
+    if (a.outage === "never") {
+      assert(reply.failure !== null, "a-lasting-outage-fails", reply.outcome);
+      expect(reply.failure?.transient, "a-lasting-outage-is-transient").toEqual(
+        true,
+      );
+      expect(reply.builders, "no-session-while-down").toEqual(0);
+    }
+
+    if (a.outage === "short") {
+      expect(reply.failure, "a-short-outage-is-waited-out").toEqual(null);
+      w.state.outageBack += 1;
+    }
+
+    if (a.outage === "none" && a.agent === "broken") {
+      assert(reply.failure !== null, "a-broken-block-fails", reply.outcome);
+      expect(
+        reply.failure?.transient,
+        "a-broken-block-is-not-transient",
+      ).toEqual(false);
+      assert(
+        reply.failure?.message.startsWith("Broken output") === true,
+        "a-broken-block-says-so",
+        reply.failure?.message ?? "",
+      );
+      expect(reply.outputs, "a-broken-block-makes-no-output").toEqual([]);
+      expect(reply.tipMoved, "a-broken-block-pushes-nothing").toEqual(false);
+      expect(reply.proposals, "a-broken-block-proposes-nothing").toEqual(0);
+      expect(reply.heldOpened, "a-broken-block-holds-nothing").toEqual(0);
+    }
+
+    if (a.outage === "none" && a.agent === "stuck") {
+      assert(reply.failure !== null, "a-stuck-agent-times-out", reply.outcome);
+      assert(
+        reply.failure?.message.startsWith("Timed out after") === true,
+        "a-timeout-says-so",
+        reply.failure?.message ?? "",
+      );
+      expect(reply.failure?.transient, "a-timeout-is-not-transient").toEqual(
+        false,
+      );
+      w.state.timedOut += 1;
+    }
+
+    if (
+      a.outage === "none" &&
+      (a.agent === "valid" ||
+        a.agent === "repaired" ||
+        a.agent === "nothing" ||
+        a.agent === "question")
+    )
+      expect(reply.failure, "a-good-run-succeeds").toEqual(null);
+
+    if (a.agent === "repaired" && a.outage === "none") w.state.repaired += 1;
+
+    assert(
+      reply.outputs.includes("Push") === reply.tipMoved,
+      "a-push-output-is-a-push",
+      `${reply.outputs.join(",")} ${String(reply.tipMoved)}`,
+    );
+
+    if (reply.tipMoved) {
+      w.state.pushed += 1;
+      expect(policy, "only-a-push-first-repo-pushes").toEqual("push-first");
+      expect(change, "only-a-change-pushes").toEqual(true);
+    }
+
+    if (a.hold) expect(reply.tipMoved, "hold-pushes-nothing").toEqual(false);
+
+    if (a.hold && a.contract === "wiki-proposals")
+      expect(reply.proposals, "hold-proposes-nothing").toEqual(0);
+
+    if (
+      !a.hold &&
+      a.contract === "wiki-proposals" &&
+      reply.failure === null &&
+      a.agent !== "nothing" &&
+      a.agent !== "question"
+    )
+      expect(reply.proposals, "a-proposal-is-sent").toEqual(1);
+
+    if (reply.failure === null && reply.outcome === "held") {
+      w.state.held += 1;
+      assert(
+        reply.outputs.includes("Held"),
+        "held-has-an-output",
+        reply.outputs.join(","),
+      );
+      expect(reply.workspaceExists, "held-keeps-its-workspace").toEqual(true);
+      expect(reply.builderEnded, "held-keeps-its-session").toEqual(0);
+      expect(reply.reviewerEnded, "held-ends-its-reviewers").toEqual(
+        reply.reviewers,
+      );
+      assert(
+        reply.heldOpened >= 1,
+        "held-opens-an-item",
+        String(reply.heldOpened),
+      );
+    } else {
+      if (reply.workspaceExists !== null)
+        expect(reply.workspaceExists, "else-removes-its-workspace").toEqual(
+          false,
+        );
+
+      expect(reply.builderEnded, "else-ends-its-session").toEqual(
+        reply.builders,
+      );
+      expect(reply.reviewerEnded, "else-ends-its-reviewers").toEqual(
+        reply.reviewers,
+      );
+    }
+
+    if (reply.failure === null && a.contract === "report")
+      assert(
+        reply.reportId?.startsWith("noop-automation:weekly-summary:") === true,
+        "a-report-has-a-stable-id",
+        reply.reportId ?? "",
+      );
+
+    if (
+      change &&
+      a.outage === "none" &&
+      reply.failure === null &&
+      (a.agent === "valid" || a.agent === "repaired")
+    ) {
+      if (policy === "review-first") {
+        assert(
+          reply.outcome === "held",
+          "review-first-holds-the-change",
+          reply.outcome,
+        );
+        expect(
+          reply.outputs.includes("Push"),
+          "review-first-never-pushes",
+        ).toEqual(false);
+      } else if (a.reviewer === "pass") {
+        expect(reply.outcome, "a-passed-push-first-change-is-done").toEqual(
+          "done",
+        );
+        expect(reply.outputs, "a-passed-push-first-change-is-pushed").toEqual([
+          "Push",
+        ]);
+      } else {
+        expect(reply.outcome, "push-first-points-are-held").toEqual("held");
+        expect(reply.outputs, "push-first-keeps-the-push").toEqual([
+          "Push",
+          "Held",
+        ]);
+      }
+
+      if (policy === "review-first" && a.reviewer !== "pass") {
+        expect(reply.feedback, "points-go-back-to-the-builder-once").toEqual(1);
+        w.state.feedback += 1;
+      }
+    }
+
+    if (
+      a.outage === "none" &&
+      reply.failure === null &&
+      a.agent === "question" &&
+      (a.contract === "findings" || change)
+    )
+      expect(reply.outcome, "a-question-is-held").toEqual("held");
+  },
+  check(w) {
+    const snap = w.snapshots.agent;
+
+    assert(
+      snap.openSessions <= snap.heldOpen,
+      "a-session-stays-open-only-while-something-is-held",
+      `${snap.openSessions} open, ${snap.heldOpen} held`,
+    );
+
+    if (w.state.held > 0) w.collect("held");
+
+    if (w.state.pushed > 0) w.collect("pushed");
+
+    if (w.state.repaired > 0) w.collect("repaired");
+
+    if (w.state.timedOut > 0) w.collect("timed-out");
+
+    if (w.state.outageBack > 0) w.collect("outage-waited-out");
+
+    if (w.state.feedback > 0) w.collect("points-sent-back");
+  },
+  cover: { held: 1, pushed: 1, "timed-out": 1, "outage-waited-out": 1 },
+});

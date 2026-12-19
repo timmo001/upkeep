@@ -1,0 +1,99 @@
+/**
+ * The prompt an agent starts from, a pure module: the same input always makes
+ * the same text. In order: the role in one line, whose run it works for, the
+ * step's own prompt, the findings as one JSON block (cut at 40 KB, with how
+ * many were left out), where the workspace is and what it may do there, and
+ * the output contract's instructions with an example block.
+ */
+import type { Finding, OutputContract } from "@upkeep/api/steps";
+import type { Role } from "@upkeep/api/sessions/Schema";
+import { guide } from "./Output.ts";
+
+export const findingsLimit = 40 * 1024;
+
+const roleLine: Readonly<Record<Role, string>> = {
+  coordinator: "You are a coordinator's session, working for Upkeep.",
+  researcher: "You are a researcher, working for Upkeep.",
+  investigator:
+    "You are an investigator of bugs and failures, working for Upkeep.",
+  builder: "You are a builder, working for Upkeep from a full brief.",
+  reviewer:
+    "You are a reviewer, working for Upkeep. You check changes and never make them.",
+  quick:
+    "You are a quick worker for Upkeep, doing mechanical work with no decisions.",
+};
+
+export interface PromptInput {
+  readonly role: Role;
+  readonly run: string;
+  readonly automation: string;
+  /** The coordinator's name. */
+  readonly coordinator: string;
+  readonly prompt: string;
+  readonly findings: ReadonlyArray<Finding>;
+  readonly workspace: {
+    readonly kind: "checkout" | "scratch";
+    readonly path: string;
+  };
+  readonly edits: boolean;
+  readonly contract: OutputContract;
+  /** Try it and the trial: nothing is pushed or posted. */
+  readonly hold: boolean;
+}
+
+const encoder = new TextEncoder();
+
+/** The findings that fit in 40 KB, in order, and how many didn't. */
+export const fit = (findings: ReadonlyArray<Finding>) => {
+  let size = 0;
+  const kept: Array<Finding> = [];
+
+  for (const finding of findings) {
+    size += encoder.encode(JSON.stringify(finding)).length + 2;
+
+    if (size > findingsLimit) break;
+
+    kept.push(finding);
+  }
+
+  return { kept, left: findings.length - kept.length };
+};
+
+const findingsBlock = (findings: ReadonlyArray<Finding>) => {
+  if (findings.length === 0) return "There are no findings.";
+
+  const { kept, left } = fit(findings);
+
+  return [
+    "Findings:",
+    "```json",
+    JSON.stringify(kept, null, 2),
+    "```",
+    ...(left > 0
+      ? [`${left} more findings were left out because they didn't fit.`]
+      : []),
+  ].join("\n");
+};
+
+const workspaceLine = (input: PromptInput) =>
+  [
+    `Your workspace is ${input.workspace.path}, ${input.workspace.kind === "checkout" ? "a checkout of the repository" : "an empty scratch folder"}.`,
+    input.edits
+      ? "You may edit files and commit there. Never push: Upkeep pushes."
+      : "Don't edit files or commit there.",
+    ...(input.hold ? ["Nothing will be pushed or posted."] : []),
+  ].join(" ");
+
+export const compose = (input: PromptInput) => {
+  const contract = guide[input.contract];
+
+  return [
+    roleLine[input.role],
+    `You are working for Upkeep run ${input.run} of automation ${input.automation}, under Coordinator: ${input.coordinator}.`,
+    input.prompt,
+    findingsBlock(input.findings),
+    workspaceLine(input),
+    contract.instructions,
+    `Example:\n${contract.example}`,
+  ].join("\n\n");
+};

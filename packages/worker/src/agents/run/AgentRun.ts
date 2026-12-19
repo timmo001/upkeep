@@ -1,0 +1,764 @@
+/**
+ * Everything that runs an agent for a run: a workspace, the prompt, a session
+ * started through Sessions with its time-box, waiting out outages, reading the
+ * agent's last message against its output contract (one repair turn, never a
+ * guess), and what each contract does with it. A `change` is read off the
+ * worktree's commits, reviewed by a separate reviewer session, and pushed or
+ * held for him by the repository's push policy; a question from the agent is
+ * held for him with the session left open for his answer.
+ *
+ * A step that holds calls `held.hold` itself, keyed `<key>:<what>`, and
+ * records `Output.Held` with the returned id and the same title and summary.
+ */
+import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
+import { Service as Held } from "@upkeep/api/held/Service";
+import type { Choice } from "@upkeep/api/held/Schema";
+import type { HeldKind } from "@upkeep/api/held/Schema";
+import type { RepoSlug, SessionId } from "@upkeep/api/ids";
+import { Service as Infra } from "@upkeep/api/infra/Service";
+import { Service as Sessions } from "@upkeep/api/sessions/Service";
+import type { Role } from "@upkeep/api/sessions/Schema";
+import {
+  type Finding,
+  Output,
+  type OutputContract,
+  StepFailed,
+  type StepOutcome,
+} from "@upkeep/api/steps";
+import { Service as Wiki } from "@upkeep/api/wiki/Service";
+import {
+  Clock,
+  Context,
+  DateTime,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Result,
+  Schema,
+  type Scope,
+} from "effect";
+import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
+import { RunLog } from "../../runtime/RunLog.ts";
+import { CurrentRun } from "../../runtime/Steps.ts";
+import { OpenCodeAccess, type OpenCodeProblem } from "./OpenCodeAccess.ts";
+import { Outages } from "./Outages.ts";
+import { type Parsed, type Question, readOutput, slug } from "./Output.ts";
+import { compose } from "./Prompt.ts";
+import { pushPolicy } from "./pushPolicy.ts";
+import { expiry, graceMinutes, minutesFor, Phase } from "./timebox.ts";
+import * as Workspaces from "./Workspace.ts";
+import type { Workspace } from "./Workspace.ts";
+
+export interface AgentRequest {
+  /** Keys what this run holds and proposes, so a repeat after a dropped link makes one item. */
+  readonly key: string;
+  readonly role: Role;
+  readonly prompt: string;
+  readonly output: OutputContract;
+  readonly title: string;
+  readonly why: string;
+  readonly repo?: RepoSlug;
+  readonly findings: ReadonlyArray<Finding>;
+  readonly workspace: "checkout" | "scratch";
+  /** A branch, `refs/pull/<n>/head` or a SHA; the default branch's tip when absent. */
+  readonly ref?: string;
+  readonly edits: boolean;
+  /** The step's time-box in minutes; the role's default when absent. */
+  readonly minutes?: number;
+  /**
+   * `policy` (the default) pushes or holds a change by the repository's push
+   * policy. `caller` leaves its commits on the worktree, which then lives
+   * until the caller's scope closes, for the caller to push or hold.
+   */
+  readonly push?: "policy" | "caller";
+  /** Push a rebase over the branch's tip as read when the checkout was made. */
+  readonly force?: boolean;
+  /** A `report`'s stable id, instead of `<automation>:<title slug>:<date>`. */
+  readonly reportId?: string;
+}
+
+export interface AgentResult {
+  readonly outcome: StepOutcome;
+  /** The agent's last message, for callers that read more than the outcome block. */
+  readonly text: string;
+  readonly session: SessionId;
+  readonly worktree?: Worktree;
+}
+
+export interface Interface {
+  readonly run: (
+    request: AgentRequest,
+  ) => Effect.Effect<AgentResult, StepFailed, CurrentRun | Scope.Scope>;
+}
+
+export class AgentRun extends Context.Service<AgentRun, Interface>()(
+  "@upkeep/worker/agents/run/AgentRun",
+) {}
+
+/** The session didn't answer, which Outages decides is an outage or not. */
+class Unavailable extends Schema.TaggedError<Unavailable>()("Unavailable", {
+  message: Schema.String,
+  transient: Schema.Boolean,
+}) {}
+
+const failed = (message: string, transient = false) =>
+  new StepFailed({ step: "agent", message, transient });
+
+const problem = (error: OpenCodeProblem) =>
+  error.kind === "gone"
+    ? failed(`The session vanished: ${error.message}`)
+    : new Unavailable({
+        message: error.message,
+        transient: error.kind === "unavailable",
+      });
+
+const points = (findings: ReadonlyArray<Finding>) =>
+  findings.map((finding) => `- ${finding.summary}`).join("\n");
+
+/** What a session needs to start: the request's own, or a reviewer's. */
+interface Spec {
+  readonly key: string;
+  readonly role: Role;
+  readonly prompt: string;
+  readonly contract: OutputContract;
+  readonly title: string;
+  readonly why: string;
+  readonly findings: ReadonlyArray<Finding>;
+  readonly edits: boolean;
+  readonly minutes: number;
+}
+
+interface Conversation {
+  readonly session: SessionId;
+  readonly text: string;
+  readonly parsed: Parsed;
+}
+
+const reviewFindings = (parsed: Parsed) => parsed.outcome.findings;
+
+const restated = (
+  base: StepOutcome,
+  outcome: StepOutcome["outcome"],
+  outputs: StepOutcome["outputs"] = base.outputs,
+): StepOutcome => ({
+  outcome,
+  summary: base.summary,
+  findings: base.findings,
+  outputs,
+  agent: base.agent,
+});
+
+export const make = Effect.gen(function* () {
+  const sessions = yield* Sessions;
+  const held = yield* Held;
+  const wiki = yield* Wiki;
+  const infra = yield* Infra;
+  const coordinators = yield* Coordinators;
+  const checkouts = yield* Checkouts;
+  const runLog = yield* RunLog;
+  const opencode = yield* OpenCodeAccess;
+  const outages = yield* Outages;
+  const workspaces = yield* Workspaces.make;
+
+  const end = (session: SessionId) =>
+    sessions.end({ session }).pipe(Effect.ignore);
+
+  /** Waits for the session to be idle; at the time-box it gets one warning turn and two more minutes, then is interrupted. */
+  const awaitIdle = Effect.fnUntraced(function* (
+    session: SessionId,
+    minutes: number,
+  ) {
+    for (const phase of expiry(minutes)) {
+      if (Phase.guards.Wait(phase)) {
+        const done = yield* opencode
+          .wait(session)
+          .pipe(
+            Effect.timeoutOption(Duration.minutes(phase.minutes)),
+            Effect.mapError(problem),
+          );
+
+        if (Option.isSome(done)) return;
+      } else if (Phase.guards.Warn(phase)) {
+        yield* runLog.warn(
+          `Timed out after ${minutes} minutes, asking it to stop`,
+        );
+        yield* opencode
+          .prompt(session, phase.text)
+          .pipe(Effect.mapError(problem));
+      } else {
+        yield* opencode.interrupt(session).pipe(Effect.ignore);
+
+        return yield* failed(`Timed out after ${minutes} minutes`);
+      }
+    }
+  });
+
+  /** Reads the last message against the contract; an issue gets one repair turn, then fails. */
+  const readConversation = Effect.fnUntraced(function* (
+    session: SessionId,
+    contract: OutputContract,
+  ) {
+    const read = () =>
+      opencode.lastAssistantText(session).pipe(
+        Effect.mapError(problem),
+        Effect.map((text) => ({
+          text,
+          result: readOutput({ contract, text }),
+        })),
+      );
+
+    const first = yield* read();
+
+    if (Result.isSuccess(first.result)) {
+      yield* runLog.info("Parsed the outcome block");
+
+      return { text: first.text, parsed: first.result.success };
+    }
+
+    const issue = first.result.failure.message;
+
+    yield* runLog.warn(`Broken output: ${issue}, asking once for a repair`);
+    yield* opencode
+      .prompt(
+        session,
+        `Your last message didn't end with a valid outcome block: ${issue}. Reply with only the block.`,
+      )
+      .pipe(Effect.mapError(problem));
+
+    const repaired = yield* opencode
+      .wait(session)
+      .pipe(
+        Effect.timeoutOption(Duration.minutes(graceMinutes)),
+        Effect.mapError(problem),
+      );
+
+    if (Option.isNone(repaired)) {
+      yield* opencode.interrupt(session).pipe(Effect.ignore);
+
+      return yield* failed(`Broken output: ${issue}`);
+    }
+
+    const second = yield* read();
+
+    if (Result.isFailure(second.result))
+      return yield* failed(`Broken output: ${second.result.failure.message}`);
+
+    yield* runLog.info("Parsed the outcome block after a repair");
+
+    return { text: second.text, parsed: second.result.success };
+  });
+
+  /** One session, start to outcome. A failure ends its session; a success leaves it to the caller. */
+  const converse = (spec: Spec, workspace: Workspace) =>
+    Effect.gen(function* () {
+      const current = yield* CurrentRun;
+
+      const coordinator = yield* coordinators
+        .get({ coordinator: current.coordinator })
+        .pipe(
+          Effect.mapError((error) =>
+            failed(`Coordinator ${error.coordinator} isn't there`),
+          ),
+        );
+
+      const prompt = compose({
+        role: spec.role,
+        run: current.run.id,
+        automation: current.automation,
+        coordinator: coordinator.name,
+        prompt: spec.prompt,
+        findings: spec.findings,
+        workspace: { kind: workspace.kind, path: workspace.path },
+        edits: spec.edits,
+        contract: spec.contract,
+        hold: current.hold,
+      });
+
+      const attempt = Effect.gen(function* () {
+        yield* runLog.info(`Starting ${spec.role} session: ${spec.title}`);
+
+        const session = yield* sessions
+          .start({
+            title: spec.title,
+            role: spec.role,
+            why: spec.why,
+            prompt,
+            run: current.run.id,
+            machine: current.machine,
+            runner: "headless",
+            directory: workspace.path,
+          })
+          .pipe(
+            Effect.catchTags({
+              NoRunner: () =>
+                Effect.fail(
+                  new Unavailable({
+                    message: "No machine can run the agent",
+                    transient: true,
+                  }),
+                ),
+              LinkFailed: (error) =>
+                Effect.fail(
+                  failed(`Couldn't place the session: ${error.message}`),
+                ),
+              WorkNotFound: (error) =>
+                Effect.fail(failed(`Work ${error.work} isn't there`)),
+              CoordinatorNotFound: (error) =>
+                Effect.fail(
+                  failed(`Coordinator ${error.coordinator} isn't there`),
+                ),
+            }),
+          );
+
+        yield* runLog.info(`Waiting on session ${session.id}`);
+
+        const read = yield* awaitIdle(session.id, spec.minutes).pipe(
+          Effect.andThen(readConversation(session.id, spec.contract)),
+          Effect.onError(() => end(session.id)),
+        );
+
+        return { session: session.id, ...read } satisfies Conversation;
+      });
+
+      const again = (first: Unavailable) =>
+        Effect.gen(function* () {
+          const status = yield* outages.waitOut(spec.title);
+
+          if (status === "up")
+            return yield* failed(first.message, first.transient);
+
+          if (status === "down")
+            return yield* failed(`${first.message}, and it's still down`, true);
+
+          return yield* attempt.pipe(
+            Effect.catchTag("Unavailable", (error) =>
+              Effect.fail(failed(error.message, true)),
+            ),
+          );
+        });
+
+      return yield* attempt.pipe(Effect.catchTag("Unavailable", again));
+    });
+
+  /** Holds an item and records it as an output. */
+  const hold = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    what: string,
+    session: SessionId,
+    item: {
+      readonly kind: HeldKind;
+      readonly title: string;
+      readonly summary: string;
+      readonly choices: ReadonlyArray<Choice>;
+      readonly recommendation?: string;
+    },
+  ) {
+    const current = yield* CurrentRun;
+
+    const made = yield* held.hold({
+      key: `${request.key}:${what}`,
+      kind: item.kind,
+      coordinator: current.coordinator,
+      title: item.title,
+      summary: item.summary,
+      choices: item.choices,
+      ...(item.recommendation !== undefined && {
+        recommendation: item.recommendation,
+      }),
+      about: {
+        run: current.run.id,
+        session,
+        ...(request.repo !== undefined && { repo: request.repo }),
+      },
+    });
+
+    yield* runLog.info(`Held ${what}: ${item.title}`);
+
+    return Output.cases.Held.make({
+      held: made.id,
+      title: item.title,
+      summary: item.summary,
+    });
+  });
+
+  const asQuestion = (question: Question) => ({
+    kind: "decision" as const,
+    title: question.title,
+    summary: question.summary,
+    choices: question.choices,
+    recommendation: question.recommendation,
+  });
+
+  const checkoutFailed = (error: { readonly message: string }) =>
+    failed(error.message);
+
+  /** The reviewer's points on the worktree's commits, in a session of its own that always ends. */
+  const review = (
+    request: AgentRequest,
+    workspace: Workspace,
+    worktree: Worktree,
+    built: string,
+    label: string,
+  ) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const reviewed = yield* converse(
+          {
+            key: `${request.key}:${label}`,
+            role: "reviewer",
+            prompt: [
+              `Review the change in this checkout: the commits ${worktree.base}..HEAD (see git log and git diff). The builder says: ${built}`,
+              "Look for defects, unmet requirements and breaks in the repository's own conventions. Raise only points that matter.",
+            ].join("\n\n"),
+            contract: "review",
+            title: `Review: ${request.title}`,
+            why: `Reviewing ${request.title}`,
+            findings: [],
+            edits: false,
+            minutes: minutesFor("reviewer"),
+          },
+          workspace,
+        );
+
+        yield* Effect.addFinalizer(() => end(reviewed.session));
+
+        if (reviewed.parsed.question !== undefined)
+          yield* runLog.warn(
+            "The reviewer asked a question; it counts as no points",
+          );
+
+        return reviewFindings(reviewed.parsed);
+      }),
+    );
+
+  const change = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    workspace: Workspace,
+    conversation: Conversation,
+    keepOpen: Effect.Effect<void>,
+  ) {
+    const current = yield* CurrentRun;
+    const { worktree } = workspace;
+
+    if (worktree === undefined)
+      return yield* failed("A change needs a checkout of its repository");
+
+    const summary = conversation.parsed.outcome.summary;
+
+    const commits = yield* checkouts
+      .commits(worktree)
+      .pipe(Effect.mapError(checkoutFailed));
+
+    if (commits.length === 0)
+      return restated(conversation.parsed.outcome, "nothing");
+
+    const done = (outputs: StepOutcome["outputs"]) =>
+      restated(conversation.parsed.outcome, "done", outputs);
+
+    if (request.push === "caller") return done([]);
+
+    const settings = yield* infra.settings();
+
+    const policy = pushPolicy({
+      repo: request.repo ?? worktree.repo,
+      pushFirst: settings.pushFirst,
+      hold: current.hold,
+    });
+
+    const heldOutcome = (outputs: StepOutcome["outputs"]) =>
+      Effect.as(
+        keepOpen,
+        restated(conversation.parsed.outcome, "held", outputs),
+      );
+
+    if (policy === "push-first") {
+      const branch = worktree.branch;
+
+      if (branch === undefined)
+        return yield* failed(
+          `No branch to push: the checkout was made from ${worktree.ref}`,
+        );
+
+      const pushed = yield* checkouts
+        .push(worktree, {
+          branch,
+          run: current.run.id,
+          hold: false,
+          ...(request.force === true && { force: true }),
+        })
+        .pipe(Effect.mapError(checkoutFailed));
+
+      if (!("sha" in pushed))
+        return yield* failed("The push was held when it should have gone");
+
+      const pushOutput = Output.cases.Push.make(pushed);
+
+      yield* runLog.info(
+        `Pushed ${pushed.repo} ${pushed.branch} at ${pushed.sha}`,
+      );
+
+      const found = yield* review(
+        request,
+        workspace,
+        worktree,
+        summary,
+        "review",
+      );
+
+      if (found.length === 0) return done([pushOutput]);
+
+      const heldOutput = yield* hold(request, "review", conversation.session, {
+        kind: "review",
+        title: `Review points: ${request.title}`,
+        summary: `Pushed to ${pushed.branch}, and the reviewer raised:\n${points(found)}`,
+        choices: [
+          { id: "rework", label: "Send back to the builder" },
+          { id: "accept", label: "Accept as it is" },
+        ],
+        recommendation: "rework",
+      });
+
+      return yield* heldOutcome([pushOutput, heldOutput]);
+    }
+
+    // Review-first, or under hold: nothing is pushed before he says
+    let found = yield* review(request, workspace, worktree, summary, "review");
+
+    if (found.length > 0) {
+      yield* runLog.info(
+        `The reviewer raised ${found.length} points, sending them back once`,
+      );
+
+      yield* opencode
+        .prompt(
+          conversation.session,
+          `A reviewer raised these points on your change:\n${points(found)}\n\nFix what's right, commit, and end with your outcome block.`,
+        )
+        .pipe(Effect.mapError((error) => failed(error.message, true)));
+
+      yield* awaitIdle(
+        conversation.session,
+        minutesFor(request.role, request.minutes),
+      ).pipe(
+        Effect.catchTag("Unavailable", (error) =>
+          Effect.fail(failed(error.message, error.transient)),
+        ),
+      );
+
+      found = yield* review(request, workspace, worktree, summary, "re-review");
+    }
+
+    if (found.length > 0) {
+      const heldOutput = yield* hold(request, "review", conversation.session, {
+        kind: "review",
+        title: `Review points: ${request.title}`,
+        summary: `Not pushed. The reviewer still raised:\n${points(found)}`,
+        choices: [
+          { id: "rework", label: "Send back to the builder" },
+          { id: "approve", label: "Approve as it is" },
+          { id: "drop", label: "Drop" },
+        ],
+        recommendation: "rework",
+      });
+
+      return yield* heldOutcome([heldOutput]);
+    }
+
+    const heldOutput = yield* hold(request, "change", conversation.session, {
+      kind: "review",
+      title: `Review: ${request.title}`,
+      summary: `${summary}\n\nNot pushed. Commits:\n${commits.map((each) => `- ${each.subject}`).join("\n")}`,
+      choices: [
+        { id: "approve", label: "Approve" },
+        { id: "drop", label: "Drop" },
+      ],
+      recommendation: "approve",
+    });
+
+    return yield* heldOutcome([heldOutput]);
+  });
+
+  const settle = Effect.fnUntraced(function* (
+    request: AgentRequest,
+    workspace: Workspace,
+    conversation: Conversation,
+    keepOpen: Effect.Effect<void>,
+  ) {
+    const current = yield* CurrentRun;
+    const { parsed } = conversation;
+
+    if (parsed.question !== undefined) {
+      const output = yield* hold(
+        request,
+        "question",
+        conversation.session,
+        asQuestion(parsed.question),
+      );
+
+      yield* keepOpen;
+
+      return restated(parsed.outcome, "held", [
+        ...parsed.outcome.outputs,
+        output,
+      ]);
+    }
+
+    switch (request.output) {
+      case "findings":
+      case "answer":
+      case "review":
+        return parsed.outcome;
+
+      case "report": {
+        const date = DateTime.formatIso(
+          DateTime.makeUnsafe(yield* Clock.currentTimeMillis),
+        ).slice(0, 10);
+
+        return restated(
+          parsed.outcome,
+          parsed.outcome.outcome,
+          parsed.outcome.outputs.map((output) =>
+            Output.guards.Report(output)
+              ? Output.cases.Report.make({
+                  ...output,
+                  id:
+                    request.reportId ??
+                    `${current.automation}:${slug(output.title) || "report"}:${date}`,
+                })
+              : output,
+          ),
+        );
+      }
+
+      case "wiki-proposals": {
+        const proposals = parsed.proposals ?? [];
+
+        if (proposals.length === 0) return parsed.outcome;
+
+        if (current.hold) {
+          const output = yield* hold(request, "wiki", conversation.session, {
+            kind: "output",
+            title: `Wiki proposals from ${request.title}`,
+            summary: parsed.outcome.findings
+              .map((finding) => finding.summary)
+              .join("\n"),
+            choices: [],
+          });
+
+          yield* keepOpen;
+
+          return restated(parsed.outcome, "held", [output]);
+        }
+
+        yield* Effect.forEach(proposals, (proposal) =>
+          wiki
+            .propose({
+              key: `${request.key}:wiki:${proposal.path}#${proposal.heading ?? ""}`,
+              path: proposal.path,
+              kind: proposal.kind,
+              text: proposal.text,
+              ...(proposal.heading !== undefined && {
+                heading: proposal.heading,
+              }),
+              why: proposal.why,
+              ...(proposal.urgent !== undefined && { urgent: proposal.urgent }),
+              by: {
+                coordinator: current.coordinator,
+                session: conversation.session,
+              },
+            })
+            .pipe(Effect.tap(() => runLog.info(`Proposed ${proposal.path}`))),
+        );
+
+        return parsed.outcome;
+      }
+
+      case "change": {
+        const outcome = yield* change(
+          request,
+          workspace,
+          conversation,
+          keepOpen,
+        );
+
+        return outcome;
+      }
+    }
+  });
+
+  const run = Effect.fn("AgentRun.run")(function* (request: AgentRequest) {
+    const current = yield* CurrentRun;
+
+    const execute = Effect.gen(function* () {
+      const workspace = yield* workspaces.open({
+        kind: request.workspace,
+        ...(request.repo !== undefined && { repo: request.repo }),
+        ...(request.ref !== undefined && { ref: request.ref }),
+        name: request.key,
+        run: current.run.id,
+      });
+
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          let leaveOpen = false;
+
+          const keepOpen = Effect.suspend(() => {
+            leaveOpen = true;
+
+            return workspace.keep;
+          });
+
+          const conversation = yield* converse(
+            {
+              key: request.key,
+              role: request.role,
+              prompt: request.prompt,
+              contract: request.output,
+              title: request.title,
+              why: request.why,
+              findings: request.findings,
+              edits: request.edits,
+              minutes: minutesFor(request.role, request.minutes),
+            },
+            workspace,
+          );
+
+          yield* Effect.addFinalizer(() =>
+            Effect.suspend(() =>
+              leaveOpen ? Effect.void : end(conversation.session),
+            ),
+          );
+
+          const outcome = yield* settle(
+            request,
+            workspace,
+            conversation,
+            keepOpen,
+          );
+
+          yield* runLog.info(`Done: ${outcome.outcome}`);
+
+          return {
+            outcome,
+            text: conversation.text,
+            session: conversation.session,
+            ...(workspace.worktree !== undefined && {
+              worktree: workspace.worktree,
+            }),
+          } satisfies AgentResult;
+        }),
+      );
+    });
+
+    const result = yield* request.push === "caller"
+      ? execute
+      : Effect.scoped(execute);
+
+    return result;
+  });
+
+  return AgentRun.of({ run });
+});
+
+export const layer = Layer.effect(AgentRun, make);

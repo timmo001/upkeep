@@ -1,0 +1,142 @@
+/**
+ * Where an agent works: a worktree of the repository from W4's Checkouts, or
+ * an empty scratch folder under the XDG cache directory. It lives until the
+ * scope closes and is then removed, unless the run ended held (his say is
+ * needed and the session stays open on it), when `keep` lets it outlive the
+ * scope for a week.
+ */
+import type { RepoSlug, RunId } from "@upkeep/api/ids";
+import { StepFailed } from "@upkeep/api/steps";
+import {
+  Clock,
+  Config,
+  DateTime,
+  Duration,
+  Effect,
+  FileSystem,
+  Path,
+  Predicate,
+  Random,
+  Ref,
+  type Scope,
+} from "effect";
+import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
+import { clean } from "../../checkouts/paths.ts";
+
+export const keepFor = Duration.days(7);
+
+export interface Workspace {
+  readonly kind: "checkout" | "scratch";
+  readonly path: string;
+  readonly worktree?: Worktree;
+  /** Lets the workspace outlive its scope, for a run that ended held. */
+  readonly keep: Effect.Effect<void>;
+}
+
+export interface OpenInput {
+  readonly kind: "checkout" | "scratch";
+  /** Needed for a checkout. */
+  readonly repo?: RepoSlug;
+  /** A branch, `refs/pull/<n>/head` or a SHA; the default branch's tip when absent. */
+  readonly ref?: string;
+  readonly name: string;
+  readonly run: RunId;
+}
+
+const cacheDirectory = Config.String("XDG_CACHE_HOME").pipe(
+  Config.orElse(() =>
+    Config.String("HOME").pipe(Config.map((home) => `${home}/.cache`)),
+  ),
+);
+
+const failed = (message: string, transient: boolean) =>
+  new StepFailed({ step: "agent", message, transient });
+
+export const make = Effect.gen(function* () {
+  const checkouts = yield* Checkouts;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  const checkout = Effect.fnUntraced(function* (input: OpenInput) {
+    if (input.repo === undefined)
+      return yield* failed("A checkout workspace needs a repository", false);
+
+    const worktree = yield* checkouts
+      .worktree({
+        repo: input.repo,
+        ...(input.ref !== undefined && { ref: input.ref }),
+        name: input.name,
+        run: input.run,
+      })
+      .pipe(
+        Effect.mapError((error) =>
+          failed(
+            `Couldn't check out ${input.repo}: ${error.message}`,
+            Predicate.isTagged(error, "GitFailed"),
+          ),
+        ),
+      );
+
+    return {
+      kind: "checkout",
+      path: worktree.path,
+      worktree,
+      keep: Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+
+        yield* checkouts.keep(
+          worktree,
+          DateTime.makeUnsafe(now + Duration.toMillis(keepFor)),
+        );
+      }),
+    } satisfies Workspace;
+  });
+
+  const scratch = Effect.fnUntraced(function* (input: OpenInput) {
+    const kept = yield* Ref.make(false);
+
+    const cache = yield* cacheDirectory.pipe(
+      Effect.mapError((error) => failed(error.message, false)),
+    );
+
+    const id = (yield* Random.nextIntBetween(0, 0xfffffffe))
+      .toString(16)
+      .padStart(8, "0");
+
+    const directory = path.join(
+      cache,
+      "upkeep",
+      "scratch",
+      `${clean(input.name)}-${id}`,
+    );
+
+    yield* Effect.acquireRelease(
+      fs
+        .makeDirectory(directory, { recursive: true })
+        .pipe(
+          Effect.mapError((error) =>
+            failed(`Couldn't make ${directory}: ${error.message}`, false),
+          ),
+        ),
+      () =>
+        Effect.gen(function* () {
+          if (yield* Ref.get(kept)) return;
+
+          yield* fs.remove(directory, { recursive: true, force: true });
+        }).pipe(Effect.ignore),
+    );
+
+    return {
+      kind: "scratch",
+      path: directory,
+      keep: Ref.set(kept, true),
+    } satisfies Workspace;
+  });
+
+  const open = (
+    input: OpenInput,
+  ): Effect.Effect<Workspace, StepFailed, Scope.Scope> =>
+    input.kind === "checkout" ? checkout(input) : scratch(input);
+
+  return { open };
+});
