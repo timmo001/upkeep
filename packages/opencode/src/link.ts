@@ -27,6 +27,9 @@ const Metadata = Schema.Struct({
       coordinator: Schema.optional(Schema.String),
       runner: Schema.optional(Schema.Literals(["headless", "herdr"])),
       why: Schema.optional(Schema.String),
+      key: Schema.optional(Schema.Unknown),
+      run: Schema.optional(Schema.Unknown),
+      ask: Schema.optional(Schema.Unknown),
     }),
   ),
 });
@@ -92,6 +95,20 @@ export const linkInput = (created: Created, where: Where): LinkInput => {
     ...(created.title === undefined ? {} : { title: created.title }),
   };
 };
+
+/**
+ * A session Upkeep's worker started and registered itself: it marks it with a
+ * `run`, a `key` or an `ask`. Linking it again, without that run, would
+ * conflict with the worker's own link or leave a spurious one unowned.
+ */
+export const startedByUpkeep = (created: Created) =>
+  Option.exists(
+    upkeepOf(created),
+    (upkeep) =>
+      upkeep.run !== undefined ||
+      upkeep.key !== undefined ||
+      upkeep.ask !== undefined,
+  );
 
 /** The coordinator a session belongs to, when Upkeep named one and the role is the coordinator's. */
 export const coordinatorSession = (created: Created) => {

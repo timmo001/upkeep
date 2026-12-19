@@ -8,7 +8,7 @@
  */
 /* oxlint-disable timmo-effect/prefer-platform-services, anti-slop/no-conditional-empty-object-spread, anti-slop/no-object-parameters -- the plugin imports nothing from Upkeep, so it spawns the binary with plain Bun and hands tool input over as JSON */
 import { Tool } from "@opencode/schema/tool";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 import { failureMessage } from "./link";
 import { protocol } from "./protocol";
 
@@ -101,6 +101,26 @@ export const mismatch = (manifest: Manifest) =>
     : Option.some(
         `The upkeep binary (${manifest.version}) speaks protocol ${manifest.protocol} and this plugin was built for ${protocol}: update the binary and the plugin together`,
       );
+
+/**
+ * The manifest when this plugin can use it, else the notice every session
+ * gets: no binary, or one on another protocol. Both leave the plugin with no
+ * tools and no session calls.
+ */
+export const usable = (
+  loaded: Result.Result<Manifest, { readonly message: string }>,
+): Result.Result<Manifest, string> => {
+  if (Result.isFailure(loaded))
+    return Result.fail(
+      `Upkeep's tools aren't available in this session: ${loaded.failure.message}`,
+    );
+
+  const wrong = mismatch(loaded.success);
+
+  return Option.isSome(wrong)
+    ? Result.fail(`Upkeep's tools are off: ${wrong.value}`)
+    : Result.succeed(loaded.success);
+};
 
 /** The tools manifest from `upkeep ops --json`. */
 export const loadManifest = Effect.flatMap(execute(["ops", "--json"]), (run) =>
