@@ -2,13 +2,28 @@
  * Properties of the trial's start: it refuses each live setting on its own,
  * naming it and starting nothing, and whatever its environment says, what it
  * gives the server always holds every output. Run through the real script, so
- * a refusal is the script's own exit and output.
+ * a refusal is the script's own exit and output. The last tests run against a
+ * real server from the CLI's source: the outputs-held check fails when
+ * `UPKEEP_HOLD` is false and passes when it's true (Try it holds either way, so
+ * it can't be the check), and every push subscription the backup brought is
+ * removed.
  */
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { liveKeys, parseConfig, plan, refusals, serverEnv } from "./kit.ts";
+import {
+  alive,
+  caller,
+  field,
+  healthy,
+  liveKeys,
+  parseConfig,
+  plan,
+  refusals,
+  serverEnv,
+} from "./kit.ts";
+import { clearSubscriptions, issueToken, outputsHeld } from "./start.ts";
 
 const folder = mkdtempSync(join(tmpdir(), "upkeep-trial-test-"));
 
@@ -130,3 +145,153 @@ test("a plan with a live key is refused whatever else is set", () => {
     expect(planned).toEqual({ ok: false, refused: [key] });
   }
 });
+
+const cliEntry = new URL("../../packages/cli/src/index.ts", import.meta.url)
+  .pathname;
+
+const automation = [
+  "---",
+  "id: selftest",
+  "title: Selftest",
+  "description: Proves the trial's start",
+  "coordinator: upkeep",
+  "enabled: true",
+  "when: any-time",
+  "coalesce: none",
+  "triggers:",
+  "  - by-hand: {}",
+  "steps:",
+  "  - noop: {}",
+  "---",
+  "",
+  "A test's.",
+  "",
+].join("\n");
+
+/** A free local port, found by asking for one. */
+const freePort = () => {
+  const server = Bun.serve({ port: 0, fetch: () => new Response("") });
+  const port = server.port;
+
+  void server.stop();
+
+  return port;
+};
+
+/** The real server, from the CLI's source, with `UPKEEP_HOLD` as given, on its own folders. */
+const serverWith = async (hold: boolean) => {
+  const root = mkdtempSync(join(tmpdir(), "upkeep-trial-server-"));
+
+  mkdirSync(join(root, "state"), { recursive: true });
+  mkdirSync(join(root, "wiki", "automations"), { recursive: true });
+  writeFileSync(join(root, "wiki", "automations", "selftest.md"), automation);
+
+  const trial = parseConfig({
+    port: freePort(),
+    stateDir: join(root, "state"),
+    wikiDir: join(root, "wiki"),
+    machine: "trial-machine",
+    upkeep: ["bun", cliEntry],
+    liveEventCount: ["true"],
+    import: ["true"],
+    backup: join(root, "backup"),
+    events: join(root, "events.jsonl"),
+    tryIt: "selftest",
+  });
+
+  const env = { ...serverEnv(trial, process.env), UPKEEP_HOLD: String(hold) };
+
+  const child = Bun.spawn(["bun", cliEntry, "serve"], {
+    env,
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+
+  for (let tries = 0; tries < 100 && !(await healthy(trial)); tries++) {
+    if (!alive(child.pid)) throw new Error("The test server stopped");
+
+    await Bun.sleep(300);
+  }
+
+  for (const scope of ["cli", "dashboard"] as const)
+    expect(await issueToken(trial, env, scope)).toBeUndefined();
+
+  return {
+    trial,
+    cli: caller(trial),
+    dashboard: caller(trial, "dashboard"),
+    stop: async () => {
+      child.kill();
+      await child.exited;
+    },
+  };
+};
+
+test("a run queued by hand is held under UPKEEP_HOLD=true, and not queued for good", async () => {
+  const server = await serverWith(true);
+
+  try {
+    expect(await outputsHeld(server.cli, "selftest")).toBe(true);
+
+    // It was cancelled, so the trial starts with nothing queued
+    expect(await server.cli("runs", "list", {})).toEqual([]);
+  } finally {
+    await server.stop();
+  }
+}, 90_000);
+
+test("the outputs-held check fails under UPKEEP_HOLD=false, where Try it alone would still say held", async () => {
+  const server = await serverWith(false);
+
+  try {
+    expect(await outputsHeld(server.cli, "selftest")).toBe(false);
+    expect(await server.cli("runs", "list", {})).toEqual([]);
+
+    const tryIt = await server.cli("automations", "tryIt", {
+      automation: "selftest",
+    });
+
+    expect(field(field(tryIt, "run"), "hold")).toBe(true);
+  } finally {
+    await server.stop();
+  }
+}, 90_000);
+
+test("every push subscription the backup brought is removed, and none are left", async () => {
+  const server = await serverWith(true);
+
+  try {
+    for (const label of ["phone", "tablet", "laptop"])
+      await server.dashboard("notifier", "subscribe", {
+        endpoint: `https://push.example.com/${label}`,
+        keys: { p256dh: "BNcR", auth: "c2VjcmV0" },
+        label,
+      });
+
+    expect(await server.cli("notifier", "subscriptions")).toHaveLength(3);
+    expect(await clearSubscriptions(server.cli, server.dashboard)).toBe(0);
+    expect(await server.cli("notifier", "subscriptions")).toEqual([]);
+
+    // With none to remove it's still 0
+    expect(await clearSubscriptions(server.cli, server.dashboard)).toBe(0);
+  } finally {
+    await server.stop();
+  }
+}, 90_000);
+
+test("the cli token can't remove a subscription, so the dashboard's is what clears them", async () => {
+  const server = await serverWith(true);
+
+  try {
+    await server.dashboard("notifier", "subscribe", {
+      endpoint: "https://push.example.com/phone",
+      keys: { p256dh: "BNcR", auth: "c2VjcmV0" },
+      label: "phone",
+    });
+
+    await expect(clearSubscriptions(server.cli, server.cli)).rejects.toThrow();
+    expect(await server.cli("notifier", "subscriptions")).toHaveLength(1);
+  } finally {
+    await server.stop();
+  }
+}, 90_000);

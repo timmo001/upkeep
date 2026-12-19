@@ -4,7 +4,9 @@
  * every automation's outputs held. It refuses to start when its environment
  * carries any live setting (an events queue, a GitHub App or bot key, a
  * Triage token or a push key), naming which, and refuses to keep a server
- * whose first Try it doesn't come back held. It reads the live events queue's
+ * whose outputs aren't held (a run queued by hand must come back held) or
+ * that still has push subscriptions from the backup, which it removes first.
+ * It reads the live events queue's
  * count once, here, and `stop.ts` reads it again to show nothing was taken.
  * On a trial that's already running it reports that and does nothing.
  *
@@ -14,7 +16,8 @@ import { existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   alive,
-  call,
+  type Caller,
+  caller,
   field,
   healthy,
   liveEventCount,
@@ -29,6 +32,7 @@ import {
   statePath,
   tokenPath,
   type TrialConfig,
+  type TrialScope,
   writeState,
 } from "./kit.ts";
 
@@ -52,13 +56,77 @@ const waitForHealth = async (config: TrialConfig, pid: number) => {
   return false;
 };
 
-/** Whether the first Try it came back with every output held, as the server's `hold` switch makes it. */
-const outputsHeld = async (config: TrialConfig) => {
-  const queued = await call(config, "automations", "tryIt", {
-    automation: config.tryIt,
+/**
+ * Whether a run queued by hand comes back with its outputs held, which only
+ * the server's `hold` switch (`UPKEEP_HOLD`) does: Try it always holds, so it
+ * can't tell. The run is cancelled straight away, and when the gate refuses
+ * to queue one there is nothing to show, so that counts as not held.
+ */
+export const outputsHeld = async (cli: Caller, automation: string) => {
+  const queued = await cli("runs", "queue", {
+    automation,
+    fired: { _tag: "ByHand", by: "cli" },
   });
 
-  return field(field(queued, "run"), "hold") === true;
+  const run = field(queued, "run");
+  const id = field(run, "id");
+
+  if (typeof id === "string") await cli("runs", "cancel", { run: id });
+
+  return field(run, "hold") === true;
+};
+
+const subscriptionIds = async (cli: Caller) => {
+  const listed = await cli("notifier", "subscriptions");
+
+  return (Array.isArray(listed) ? listed : []).flatMap((each) => {
+    const id = field(each, "id");
+
+    return typeof id === "string" ? [id] : [];
+  });
+};
+
+/**
+ * Removes every push subscription the import brought from the live backup,
+ * and returns how many are left (0 when it worked). The Notifier makes its own
+ * VAPID keys and sends pushes whatever `UPKEEP_HOLD` says, so a subscription
+ * of a live device would be sent the trial's notifications. Removing one is
+ * the dashboard's call, so it takes the dashboard's token.
+ */
+export const clearSubscriptions = async (cli: Caller, dashboard: Caller) => {
+  for (const id of await subscriptionIds(cli))
+    await dashboard("notifier", "unsubscribe", { id });
+
+  return (await subscriptionIds(cli)).length;
+};
+
+export const issueToken = async (
+  config: TrialConfig,
+  env: Readonly<Record<string, string>>,
+  scope: TrialScope,
+) => {
+  const path = tokenPath(config, scope);
+
+  if (existsSync(path)) return undefined;
+
+  const issued = await run(
+    [
+      ...config.upkeep,
+      "token",
+      "issue",
+      "--scope",
+      scope,
+      "--name",
+      `trial ${scope}`,
+    ],
+    env,
+  );
+
+  if (issued.code !== 0) return issued.stderr.trim();
+
+  writeFileSync(path, `${issued.stdout.trim()}\n`, { mode: 0o600 });
+
+  return undefined;
 };
 
 /** The run's outcome as the exit code: 0 started or already running, 1 refused. */
@@ -134,26 +202,40 @@ export const start = async (
     return 1;
   }
 
-  if (!existsSync(tokenPath(config))) {
-    const issued = await run(
-      [...config.upkeep, "token", "issue", "--scope", "cli", "--name", "trial"],
-      planned.env,
-    );
+  for (const scope of ["cli", "dashboard"] as const) {
+    const failed = await issueToken(config, planned.env, scope);
 
-    if (issued.code !== 0) {
+    if (failed !== undefined) {
       child.kill();
-      say(`Couldn't issue the trial's token: ${issued.stderr.trim()}`);
+      say(`Couldn't issue the trial's ${scope} token: ${failed}`);
 
       return 1;
     }
-
-    writeFileSync(tokenPath(config), `${issued.stdout.trim()}\n`, {
-      mode: 0o600,
-    });
   }
 
-  const held = await outputsHeld(config).catch((error: unknown) => {
-    say(`The first Try it didn't answer: ${String(error)}`);
+  const cli = caller(config);
+
+  const left = await clearSubscriptions(cli, caller(config, "dashboard")).catch(
+    (error: unknown) => {
+      say(`Couldn't clear the push subscriptions: ${String(error)}`);
+
+      return -1;
+    },
+  );
+
+  if (left !== 0) {
+    child.kill();
+    say(
+      `Refusing to keep the trial: ${left < 0 ? "its push subscriptions couldn't be cleared" : `${left} push subscriptions from the backup are still there`}, so it could push to live devices.`,
+    );
+
+    return 1;
+  }
+
+  say("Cleared the push subscriptions the backup brought.");
+
+  const held = await outputsHeld(cli, config.tryIt).catch((error: unknown) => {
+    say(`The outputs-held check didn't answer: ${String(error)}`);
 
     return false;
   });
@@ -161,7 +243,7 @@ export const start = async (
   if (!held) {
     child.kill();
     say(
-      `Refusing to keep the trial: its first Try it of ${config.tryIt} didn't show the outputs held. Check UPKEEP_HOLD reaches the server.`,
+      `Refusing to keep the trial: a run queued by hand of ${config.tryIt} didn't come back held. Check UPKEEP_HOLD reaches the server.`,
     );
 
     return 1;

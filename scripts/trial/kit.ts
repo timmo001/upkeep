@@ -207,8 +207,14 @@ export interface TrialState {
 export const statePath = (config: TrialConfig) =>
   join(config.stateDir, "trial.json");
 
-export const tokenPath = (config: TrialConfig) =>
-  join(config.stateDir, "trial.token");
+/** The token the scripts call as: `cli` for most, `dashboard` for what only the dashboard may do. */
+export type TrialScope = "cli" | "dashboard";
+
+export const tokenPath = (config: TrialConfig, scope: TrialScope = "cli") =>
+  join(
+    config.stateDir,
+    scope === "cli" ? "trial.token" : "trial.dashboard.token",
+  );
 
 export const readState = (config: TrialConfig): TrialState | undefined => {
   const path = statePath(config);
@@ -300,16 +306,18 @@ export const liveEventCount = async (config: TrialConfig) => {
 };
 
 /**
- * One call to the trial server's CLI, with the trial's cli token, and what it
- * printed as JSON. It is only ever pointed at the trial server's own address.
+ * One call to the trial server's CLI, with the trial's token for `scope`, and
+ * what it printed as JSON. It is only ever pointed at the trial server's own
+ * address.
  */
 export const call = async (
   config: TrialConfig,
   service: string,
   op: string,
   input?: unknown,
+  scope: TrialScope = "cli",
 ): Promise<unknown> => {
-  const token = readFileSync(tokenPath(config), "utf8").trim();
+  const token = readFileSync(tokenPath(config, scope), "utf8").trim();
 
   const ran = await run(
     [
@@ -330,3 +338,15 @@ export const call = async (
 
   return ran.stdout.trim() === "" ? undefined : JSON.parse(ran.stdout);
 };
+
+/** A call to the trial server, already bound to a token. */
+export type Caller = (
+  service: string,
+  op: string,
+  input?: unknown,
+) => Promise<unknown>;
+
+export const caller =
+  (config: TrialConfig, scope: TrialScope = "cli"): Caller =>
+  (service, op, input) =>
+    call(config, service, op, input, scope);
