@@ -12,10 +12,16 @@
  * replaces the one it carries (`supersedes`); a time the definition's `when` doesn't allow is
  * deferred to the next one it does (fixes may run overnight, reads wait); a
  * release burst waits to gather; then backoff defers an automation that
- * keeps failing or firing; anything else is queued. By hand and Try it are
- * never merged, deferred or backed off: he's there.
+ * keeps failing or firing (a machine's `first-party` update is never held
+ * back for firing too often, only for failing: a pushed fix must go live);
+ * anything else is queued. By hand and Try it are never merged, deferred or
+ * backed off: he's there.
  */
-import type { Automation, Coalesce } from "@upkeep/api/automations/Schema";
+import type {
+  Automation,
+  Coalesce,
+  Definition,
+} from "@upkeep/api/automations/Schema";
 import type { RunId } from "@upkeep/api/ids";
 import { bindingsOf } from "@upkeep/api/runs/bind";
 import {
@@ -108,6 +114,14 @@ export const supersedes = (current: Bindings, incoming: Bindings) => {
     : incoming.version !== current.version;
 };
 
+/** Whether a definition installs Upkeep's own published packages on a machine: a pushed fix is live only once it has run. */
+export const isFirstParty = (definition: Definition) =>
+  definition.steps.some(
+    (step) =>
+      Predicate.isTagged(step, "machine-stages") &&
+      step.stage === "first-party",
+  );
+
 const later = (a: DateTime.Utc, b: DateTime.Utc) => DateTime.max(a, b);
 
 export const gate: Gate = (input) => {
@@ -187,7 +201,7 @@ export const gate: Gate = (input) => {
     backoffs.push(DateTime.addDuration(newestFailure, wait));
   }
 
-  if (input.queuedLastHour.length >= hourlyCap) {
+  if (!isFirstParty(definition) && input.queuedLastHour.length >= hourlyCap) {
     const oldest = input.queuedLastHour.reduce((a, b) =>
       DateTime.isLessThan(b, a) ? b : a,
     );

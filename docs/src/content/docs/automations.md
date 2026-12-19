@@ -113,7 +113,8 @@ means off on every path. The gate decides, in order:
    package never replaces it.
 8. **Backoff**: an automation that keeps failing waits longer after each
    failure, from minutes up to an hour, and one that keeps firing is capped at a
-   dozen queued runs an hour.
+   dozen queued runs an hour, except a machine's `first-party` update, which a
+   pushed fix waits on, so it's never held back for firing often.
 9. Otherwise the run is **queued**.
 
 Whatever asked sees the gate's own answer: refused with its reason, deferred

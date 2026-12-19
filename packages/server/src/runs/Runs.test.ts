@@ -363,6 +363,8 @@ test("a firing the gate defers waits until its time, then is queued and nudged",
   expect(result.late).toHaveLength(1);
 });
 
+const packages = "timmo001/packages";
+
 const firstParty = (
   when: "overnight" | "work-time" | "any-time" = "overnight",
 ) =>
@@ -373,6 +375,10 @@ const firstParty = (
     machine: "alpha",
     when,
     coalesce: "repo",
+    triggers: [
+      { _tag: "GitHub", event: "workflow_run", repos: [packages] },
+      { _tag: "ByHand" },
+    ],
     steps: [{ _tag: "machine-stages", stage: "first-party", machine: "alpha" }],
   });
 
@@ -534,6 +540,138 @@ test("a first-party update deferred for under two hours is noted but not held", 
   expect(result.queued.decision._tag).toBe("Deferred");
   expect(result.notes).toHaveLength(1);
   expect(result.failures).toEqual([]);
+});
+
+const machineFirstParty = AutomationId.make("machine-alpha-first-party");
+
+test("a by-hand first-party update binds the packages repository, so a publish arriving while it waits merges into it, and one arriving once it runs queues its own", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(firstParty("any-time"));
+      yield* fixture.connect("alpha");
+
+      const asked = yield* runs.queue({
+        automation: machineFirstParty,
+        fired: Fired.cases.ByHand.make({ by: "cli" }),
+      });
+
+      const publish = github({ event: "workflow_run", repo: packages });
+
+      const while_waiting = yield* runs.queue({
+        automation: machineFirstParty,
+        fired: publish,
+      });
+
+      yield* runs.claim({ machine: alpha, lanes: 1 });
+
+      const while_running = yield* runs.queue({
+        automation: machineFirstParty,
+        fired: publish,
+      });
+
+      return { asked, while_waiting, while_running };
+    }),
+  );
+
+  expect(result.asked.run?.bindings.repo).toBe(RepoSlug.make(packages));
+
+  expect(result.while_waiting.decision._tag).toBe("Merged");
+
+  expect(
+    result.while_waiting.decision._tag === "Merged"
+      ? result.while_waiting.decision.into
+      : undefined,
+  ).toBe(result.asked.run?.id);
+
+  expect(result.while_running.decision._tag).toBe("Queued");
+});
+
+test("a machine's first-party update is queued however many runs it had in the hour, where any other automation is deferred", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(firstParty("any-time"));
+      yield* fixture.put(definitionOf());
+      yield* fixture.connect("alpha");
+
+      for (const index of Array.from({ length: 13 }, (_, each) => each)) {
+        for (const automation of [machineFirstParty, noop]) {
+          const queued = yield* runs.queue({
+            automation,
+            fired: github({
+              event: automation === noop ? "push" : "workflow_run",
+              repo: packages,
+              sha: String(index % 10).repeat(40),
+            }),
+          });
+
+          if (queued.run !== undefined && queued.decision._tag === "Queued") {
+            yield* runs.claim({ machine: alpha, lanes: 2 });
+
+            yield* runs.finish(
+              finished(`end-${automation}-${index}`, queued.run.id, alpha),
+            );
+          }
+        }
+      }
+
+      return {
+        first: yield* runs.queue({
+          automation: machineFirstParty,
+          fired: github({ event: "workflow_run", repo: packages }),
+        }),
+        other: yield* runs.queue({
+          automation: noop,
+          fired: github({ event: "push", repo: packages }),
+        }),
+      };
+    }),
+  );
+
+  expect(result.first.decision._tag).toBe("Queued");
+  expect(result.other.decision._tag).toBe("Deferred");
+});
+
+test("withdrawing a run's deferred-fix note leaves a failure a step held for the same run", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+      const held = yield* Held.Service;
+
+      yield* fixture.put(firstParty());
+
+      const queued = yield* runs.queue({
+        automation: machineFirstParty,
+        fired: github({ event: "workflow_run" }),
+      });
+
+      if (queued.run === undefined) throw new Error("nothing was queued");
+
+      const own = yield* held.hold({
+        kind: "failure",
+        coordinator: CoordinatorId.make("machines"),
+        title: "The step failed",
+        summary: "",
+        choices: [],
+        about: { run: queued.run.id, subject: "machine-stages:first-party" },
+      });
+
+      const before = yield* openFailures;
+
+      yield* runs.cancel({ run: queued.run.id });
+
+      return { own, before, after: yield* openFailures };
+    }),
+  );
+
+  expect(result.before).toHaveLength(2);
+  expect(result.after.map((item) => item.id)).toEqual([result.own.id]);
 });
 
 test("a by-repo run belongs to the coordinator Coordinators routes its repository to, and General with none", async () => {

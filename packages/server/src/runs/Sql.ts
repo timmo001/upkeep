@@ -61,7 +61,7 @@ import { AutomationHooks } from "../automations/Hooks.ts";
 import { Channel } from "../machines/Channel.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
-import { coalesceKey, gate, supersedes } from "./gate.ts";
+import { coalesceKey, gate, isFirstParty, supersedes } from "./gate.ts";
 import { due } from "./schedule.ts";
 import { WorkTimeCalendar } from "./WorkTimeCalendar.ts";
 
@@ -184,6 +184,15 @@ const InTimes = Context.Reference<boolean>("@upkeep/server/runs/InTimes", {
 
 const iso = DateTime.formatIso;
 
+/** What a deferred first-party update's held failure is about, so it's withdrawn by its run and never by a step's own failure for it. */
+const deferredFixSubject = (run: string) => `deferred-fix:${run}`;
+
+/** The repository a definition's GitHub triggers name, which a by-hand run of it stands in for. */
+const triggerRepo = (definition: Definition) =>
+  definition.triggers.flatMap((trigger) =>
+    Predicate.isTagged(trigger, "GitHub") ? (trigger.repos ?? []) : [],
+  )[0];
+
 const wasWanted = (fired: Fired) =>
   Predicate.isTagged(fired, "ByHand") || Predicate.isTagged(fired, "TryIt");
 
@@ -301,13 +310,13 @@ export const layerSql = Layer.effect(
       if (waits <= Duration.toMillis(fixWaitsTooLong)) return;
 
       yield* held.hold({
-        key: `deferred-fix:${input.run}`,
+        key: deferredFixSubject(input.run),
         kind: "failure",
         coordinator: input.coordinator,
         title: `A pushed fix waits until ${when}`,
         summary: `${input.title} is deferred until ${when}, so what was pushed stays off this machine until then. Start it by hand to put it live sooner.`,
         choices: [],
-        about: { run: input.run },
+        about: { run: input.run, subject: deferredFixSubject(input.run) },
       });
     });
 
@@ -376,7 +385,10 @@ export const layerSql = Layer.effect(
       });
 
       for (const item of waiting)
-        if (item.about.run !== undefined && runs.includes(item.about.run))
+        if (
+          item.about.subject !== undefined &&
+          runs.some((run) => item.about.subject === deferredFixSubject(run))
+        )
           yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
     });
 
@@ -394,7 +406,22 @@ export const layerSql = Layer.effect(
       const automation = yield* getAutomation(input.automation);
       const { definition } = automation;
       const wanted = wasWanted(input.fired);
-      const bindings = bindingsOf(input.fired);
+      const asked = bindingsOf(input.fired);
+
+      // A by-hand first-party update stands in for the publish it follows, so
+      // the publish's own firing, arriving while it waits, merges into it
+      const standsFor =
+        Predicate.isTagged(input.fired, "ByHand") &&
+        asked.repo === undefined &&
+        isFirstParty(definition)
+          ? triggerRepo(definition)
+          : undefined;
+
+      const bindings: Bindings =
+        standsFor === undefined
+          ? asked
+          : Object.assign({}, asked, { repo: standsFor });
+
       const bound = bind(definition.steps, bindings);
 
       const subject = routeSubjectOf(bindings);
@@ -521,11 +548,7 @@ export const layerSql = Layer.effect(
 
       if (
         Predicate.isTagged(decision, "Deferred") &&
-        definition.steps.some(
-          (step) =>
-            Predicate.isTagged(step, "machine-stages") &&
-            step.stage === "first-party",
-        )
+        isFirstParty(definition)
       ) {
         yield* noteDeferredFix({
           run: outcome.id,

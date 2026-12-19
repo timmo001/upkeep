@@ -7,7 +7,8 @@
  * its highest stable release; by-hand and Try it firings are never
  * merged, deferred or backed off; backoff grows with consecutive failures and
  * never reaches past an hour after the newest; and firings alone queue no
- * more than 12 runs in any hour.
+ * more than 12 runs in any hour, except a machine's first-party update, which
+ * is never held back for firing often.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction, anti-slop-effect/no-manual-tag-comparison -- the tests spell firings, steps and decisions as plain data and read replies by tag */
 import { expect, test } from "bun:test";
@@ -547,4 +548,38 @@ test("twelve runs queued in the last hour defer the next to an hour after the ol
   expect(gate(input({ queuedLastHour: recent.slice(1) }))).toEqual({
     _tag: "Queued",
   });
+});
+
+const firstParty = automationOf({
+  id: "machine-alpha-first-party",
+  coordinator: "machines",
+  machine: "alpha",
+  coalesce: "repo",
+  steps: [{ _tag: "machine-stages", stage: "first-party", machine: "alpha" }],
+});
+
+test("a machine's first-party update is never deferred for queueing often, however many were queued in the hour", () => {
+  const recent = Array.from({ length: 40 }, (_, index) => at(-50 + index));
+
+  expect(
+    gate(
+      input({
+        automation: firstParty,
+        fired: github({ event: "workflow_run", sha: shaOf(1) }),
+        queuedLastHour: recent,
+      }),
+    ),
+  ).toEqual({ _tag: "Queued" });
+});
+
+test("a machine's first-party update still backs off after it fails", () => {
+  expect(
+    gate(
+      input({
+        automation: firstParty,
+        fired: github({ event: "workflow_run", sha: shaOf(1) }),
+        failures: [at(-1)],
+      }),
+    ),
+  ).toEqual({ _tag: "Deferred", until: at(4) });
 });
