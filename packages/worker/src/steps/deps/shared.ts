@@ -11,7 +11,12 @@ import { Service as Held } from "@upkeep/api/held/Service";
 import type { AutomationId, Json, RepoSlug } from "@upkeep/api/ids";
 import { Sha } from "@upkeep/api/ids";
 import type { Fired } from "@upkeep/api/runs/Schema";
-import { Output, StepFailed, type Finding, type StepContext } from "@upkeep/api/steps";
+import {
+  Output,
+  StepFailed,
+  type Finding,
+  type StepContext,
+} from "@upkeep/api/steps";
 import {
   Clock,
   DateTime,
