@@ -32,7 +32,7 @@ import * as Secrets from "@upkeep/server/tokens/Secrets";
 import { seedWorker } from "@upkeep/server/tokens/testing";
 import * as Link from "@upkeep/worker/runtime/Link";
 import * as Runtime from "@upkeep/worker/runtime/Runtime";
-import { StepRegistry } from "@upkeep/worker/runtime/Steps";
+import * as Registry from "@upkeep/worker/steps/registry";
 import { Effect, FileSystem, Layer, Redacted, Schema } from "effect";
 import { Socket } from "effect/socket";
 import type { SqlClient, SqlError } from "effect/sql";
@@ -179,7 +179,7 @@ export const workerHost = (machine: Machine) =>
               server: tear.urls["server"] ?? "",
               token: Redacted.make(secretOf(machine)),
             }).pipe(Layer.provide(noWebSockets)),
-            StepRegistry.layerEmpty,
+            Registry.layer,
           );
         }),
       ).pipe(

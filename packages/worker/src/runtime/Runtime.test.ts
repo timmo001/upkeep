@@ -2,10 +2,12 @@
  * W1's real runtime against the real server: the host on `BunHttpServer` at
  * a spare port, with every landed service over a store in a temporary
  * folder, and `Runtime.layer` dialling its channel over a real WebSocket with
- * a worker token the server issued. The worker says hello, so the server
- * knows the machine, holds it connected and has what it said. The `boot`
- * system suite can't carry this yet, as Tear's Effect hosts have no
- * WebSockets.
+ * a worker token the server issued, and with the worker's own step registry
+ * (`labels`). The worker says hello, so the server knows the machine, holds
+ * it connected and has what it said. The hello's `steps` are the config's,
+ * and none, as here, means every step, as the contract says, so `labels`
+ * isn't named in it. The `boot` system suite can't carry this yet, as Tear's
+ * Effect hosts have no WebSockets.
  */
 import { expect, test } from "bun:test";
 import { BunHttpServer, BunServices } from "@effect/platform-bun";

@@ -12,8 +12,8 @@
  * - `Ports`: the session runner and Inbox door, W2's, absent until it merges.
  * - W4's `Checkouts`, from the config's `checkouts` section, with git
  *   signed by `GitHubAccess`'s tokens.
- * - `layerWith` takes the step registry, which the integrator's
- *   `steps/registry.ts` builds with `registerSteps`; `layer` uses none.
+ * - `layerWith` takes a step registry; `layer` uses the worker's own, the
+ *   integrator's `steps/registry.ts`, built with `registerSteps`.
  *
  * It needs only an `HttpClient` (for GitHub); the platform's files, processes
  * and WebSocket are provided here.
@@ -22,9 +22,11 @@ import type { MachineId } from "@upkeep/api/ids";
 import { WorkerRpcs } from "@upkeep/api/channel";
 import { BunServices, BunSocket } from "@effect/platform-bun";
 import { Effect, Layer, type Redacted } from "effect";
+import type { ChildProcessSpawner } from "effect/process";
 import { RpcServer } from "effect/rpc";
 import * as Checkouts from "../checkouts/Checkouts.ts";
 import { CheckoutsConfig } from "../checkouts/Config.ts";
+import * as Registry from "../steps/registry.ts";
 import { WorkerConfig, layer as configLayer } from "./Config.ts";
 import { layer as executorLayer } from "./Executor.ts";
 import * as GitHub from "./GitHub.ts";
@@ -58,7 +60,7 @@ export interface Options {
   readonly version?: string;
 }
 
-/** What a registered step can use beyond its own run: the server, GitHub, its cursors, the repositories and their checkouts. */
+/** What a registered step can use beyond its own run: the server, GitHub, its cursors, the repositories and their checkouts, and the machine's processes. */
 export type StepServices =
   | ServerServices
   | RunLog
@@ -67,6 +69,7 @@ export type StepServices =
   | Tracked
   | GitHub.GitHubAccess
   | Checkouts.Checkouts
+  | ChildProcessSpawner.ChildProcessSpawner
   | SessionRunner
   | Door;
 
@@ -150,5 +153,4 @@ export const layerWith = <E>(
     steps,
   );
 
-export const layer = (options: Options) =>
-  layerWith(options, StepRegistry.layerEmpty);
+export const layer = (options: Options) => layerWith(options, Registry.layer);
