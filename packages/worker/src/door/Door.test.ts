@@ -83,6 +83,54 @@ test("a send into a thread whose answer was lost is repeated under the same mess
   await runtime.dispose();
 });
 
+test("a new thread for a coordinator is filed under its session's folder, and nothing else is", async () => {
+  server.sessions = [
+    sessionOf("ses_coord", {
+      role: "coordinator",
+      state: "running",
+      directory: "/cache/upkeep/scratch/abc",
+    }),
+  ];
+  server.current.set("general", "ses_coord");
+
+  const runtime = open();
+
+  const send = (key: string, send: Record<string, string>) =>
+    Effect.flatMap(Door, (door) =>
+      door.send(decodeSend({ key, send: { body: "asking", ...send } })),
+    );
+
+  const filed = await runtime.runPromise(
+    send("a", { subject: "Permissions: general", coordinator: "general" }),
+  );
+
+  const unknown = await runtime.runPromise(
+    send("b", { subject: "Permissions: other", coordinator: "other" }),
+  );
+
+  const linked = await runtime.runPromise(
+    send("c", {
+      subject: "About a session",
+      coordinator: "general",
+      session: "ses_coord",
+    }),
+  );
+
+  const reply = await runtime.runPromise(
+    send("d", { thread: String(filed.thread), coordinator: "general" }),
+  );
+
+  expect(inbox.filed.get(String(filed.thread))).toBe(
+    "/cache/upkeep/scratch/abc",
+  );
+  expect(inbox.filed.has(String(unknown.thread))).toBe(false);
+  expect(inbox.filed.has(String(linked.thread))).toBe(false);
+  expect(inbox.filed.size).toBe(1);
+  expect(String(reply.thread)).toBe(String(filed.thread));
+
+  await runtime.dispose();
+});
+
 test("a withdraw of a message with no open question still succeeds, however long the refusal", async () => {
   const runtime = open();
   const sent = await runtime.runPromise(sendNew("a"));

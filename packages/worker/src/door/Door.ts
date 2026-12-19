@@ -4,6 +4,9 @@
  * its key as the `idempotency_key`, so one repeated after a dropped link posts
  * once, and a reply into a thread goes under the thread's first message (its
  * id), the same on every retry, which the Inbox needs to accept a repeated key. A
+ * new thread for a coordinator, not about one session, is filed under the
+ * folder of the coordinator's current session (its scratch project), else the
+ * worker's own. A
  * withdraw is a one-line reply with the reason that supersedes the message's
  * open questions; a thread or message the Inbox no longer has is success. The
  * command missing, failing or the Inbox not running is `InboxUnreachable`.
@@ -15,6 +18,9 @@ import type {
 } from "@upkeep/api/channel";
 import { InboxSent as InboxSentSchema } from "@upkeep/api/channel";
 import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
+import type { CoordinatorId } from "@upkeep/api/ids";
+import * as Coordinators from "@upkeep/api/coordinators/Service";
+import * as Sessions from "@upkeep/api/sessions/Service";
 import { Effect, Layer, Schema } from "effect";
 import { WorkerConfig } from "../runtime/Config.ts";
 import { Identity } from "../runtime/Hello.ts";
@@ -44,11 +50,26 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const identity = yield* Identity;
     const config = yield* WorkerConfig;
+    const coordinators = yield* Coordinators.Service;
+    const sessions = yield* Sessions.Service;
     const { project } = yield* config.section("door", DoorConfig);
     const { call } = yield* makePlannotator(project);
 
     const unreachable = (error: PlannotatorFailed) =>
       new InboxUnreachable({ door: identity.machine, message: error.message });
+
+    /** Where the coordinator is working now: the folder its threads are filed under. Nothing when it has no session or the server can't say. */
+    const homeOf = (coordinator: CoordinatorId) =>
+      coordinators.get({ coordinator }).pipe(
+        Effect.flatMap(({ session }) =>
+          session === undefined
+            ? Effect.succeed(undefined)
+            : sessions
+                .get({ session })
+                .pipe(Effect.map((found) => found.directory)),
+        ),
+        Effect.orElseSucceed(() => undefined),
+      );
 
     const base = (input: KeyedInboxSend) => ({
       body: input.send.body,
@@ -61,6 +82,15 @@ export const layer = Layer.effect(
       Effect.gen(function* () {
         const target = input.send;
 
+        // A new thread for a coordinator that isn't about one session is
+        // filed under the coordinator's own folder, not this worker's
+        const home =
+          "subject" in target &&
+          target.coordinator !== undefined &&
+          target.session === undefined
+            ? yield* homeOf(target.coordinator)
+            : undefined;
+
         // The thread's id is its first message's, and the Inbox refuses a
         // key reused with another `reply_to`, so a reply into a thread goes
         // under that message: the same on every retry, whatever has been
@@ -72,6 +102,7 @@ export const layer = Layer.effect(
                 ...(target.replyTo !== undefined && {
                   reply_to: target.replyTo,
                 }),
+                ...(home !== undefined && { project_path: home }),
               }
             : { reply_to: target.replyTo ?? target.thread };
 

@@ -17,6 +17,9 @@
  * Its refusals are long, as the live ones are.
  */
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
+import type { Interface as CoordinatorsInterface } from "@upkeep/api/coordinators/Service";
+import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
 import type { IncomingReply } from "@upkeep/api/inbox/Schema";
 import { Routed } from "@upkeep/api/inbox/Schema";
 import type { Interface as InboxInterface } from "@upkeep/api/inbox/Service";
@@ -27,7 +30,11 @@ import {
   MachineId,
   SessionId,
 } from "@upkeep/api/ids";
-import { Profile, type Session } from "@upkeep/api/sessions/Schema";
+import {
+  Profile,
+  SessionNotFound,
+  type Session,
+} from "@upkeep/api/sessions/Schema";
 import type { Interface as SessionsInterface } from "@upkeep/api/sessions/Service";
 import { Service as SessionsService } from "@upkeep/api/sessions/Service";
 import {
@@ -105,6 +112,8 @@ export class FakeInbox {
   readonly roots: Array<string> = [];
   /** A thread by the session that posted it with the Inbox's own tool, and the folder it filed it under. */
   readonly posters = new Map<string, { session: string; root: string }>();
+  /** The folder a thread the door started was filed under, when it named one. */
+  readonly filed = new Map<string, string>();
   /** The threads a session has read since he last wrote in them. */
   readonly readBySession = new Set<string>();
   /** The sessions the Inbox itself wakes (its live agents). */
@@ -317,6 +326,9 @@ export class FakeInbox {
       };
 
       thread ??= message.id;
+
+      if (input.project_path !== undefined && !this.threads.has(thread))
+        this.filed.set(thread, input.project_path);
 
       const list = this.threads.get(thread) ?? [];
 
@@ -540,6 +552,8 @@ export class Server {
   readonly adopted = new Set<string>();
   /** The sessions on this machine. */
   sessions: Array<Session> = [];
+  /** The session each coordinator is now, by coordinator. */
+  readonly current = new Map<string, string>();
   readonly ingested: Array<Ingested> = [];
   /** How many of the next ingests of a reply found under a session die before recording anything. */
   failIngest = 0;
@@ -599,7 +613,14 @@ export class Server {
       SessionsService,
       SessionsService.of({
         start: unused,
-        get: unused,
+        get: ({ session }) =>
+          Effect.suspend(() => {
+            const found = this.sessions.find((each) => each.id === session);
+
+            return found === undefined
+              ? Effect.fail(new SessionNotFound({ session }))
+              : Effect.succeed(found);
+          }),
         list: () => Effect.sync(() => this.sessions),
         ownerOf: unused,
         link: unused,
@@ -614,6 +635,47 @@ export class Server {
         search: unused,
         changes: () => Stream.die("not used"),
       } satisfies SessionsInterface),
+    ),
+    Layer.succeed(
+      CoordinatorsService,
+      CoordinatorsService.of({
+        list: unused,
+        get: ({ coordinator }) =>
+          Effect.suspend(() => {
+            const session = this.current.get(coordinator);
+
+            return session === undefined
+              ? Effect.fail(new CoordinatorNotFound({ coordinator }))
+              : Effect.succeed({
+                  id: coordinator,
+                  name: coordinator,
+                  description: "",
+                  remit: {
+                    repos: [],
+                    ownerGlobs: [],
+                    paths: [],
+                    machines: [],
+                    topics: [],
+                  },
+                  session: decodeSession(session),
+                  state: "active" as const,
+                });
+          }),
+        create: unused,
+        update: unused,
+        route: unused,
+        send: unused,
+        reply: unused,
+        accept: unused,
+        decline: unused,
+        markRead: unused,
+        messages: unused,
+        brief: unused,
+        attachSession: unused,
+        freshSession: unused,
+        retire: unused,
+        changes: () => Stream.die("not used"),
+      } satisfies CoordinatorsInterface),
     ),
   );
 }

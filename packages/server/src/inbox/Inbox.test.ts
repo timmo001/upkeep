@@ -1405,3 +1405,81 @@ test("one reply in a permissions thread answers each permission it has an answer
   expect(result.body).not.toContain("Allow for\u2026");
   expect(result.wakes).toBe(0);
 });
+
+test("a permission answered in the Inbox gets a closing line naming the choice, one answered elsewhere says where and what, and the next permission starts a new thread", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      const one = yield* held.hold(
+        permission("Build asks: rm -rf dist", homeAssistant, "ses_one"),
+      );
+
+      const two = yield* held.hold(
+        permission("Build asks: git push", homeAssistant, "ses_two"),
+      );
+
+      yield* until(
+        Effect.sync(() => door.state.sends.length),
+        (count) => count >= 2,
+      );
+      yield* settle;
+
+      const sentOne = (yield* held.get({ held: one.id })).sent;
+      const sentTwo = (yield* held.get({ held: two.id })).sent;
+
+      yield* inbox.ingest(
+        incoming("a", sentOne?.thread ?? "", "r1", {
+          ...(sentOne !== undefined && { inReplyTo: sentOne.message }),
+          answers: { [`${sentOne?.message}/q-a`]: "Allow always" },
+        }),
+      );
+      yield* settle;
+
+      const afterInbox = door.state.withdrawals.map((each) => each.reason);
+
+      yield* held.answer({
+        held: two.id,
+        from: "dashboard",
+        choice: "allow-for",
+        scope: "globally",
+      });
+      yield* settle;
+
+      const three = yield* held.hold(
+        permission("Build asks: gh pr merge", homeAssistant, "ses_three"),
+      );
+
+      yield* until(
+        Effect.sync(() => door.state.sends.length),
+        (count) => count >= 3,
+      );
+      yield* settle;
+
+      return {
+        sentOne,
+        sentTwo,
+        sentThree: (yield* held.get({ held: three.id })).sent,
+        afterInbox,
+        withdrawals: door.state.withdrawals.map((each) => ({
+          message: String(each.message),
+          reason: each.reason,
+        })),
+        last: door.state.sends[2]?.send,
+      };
+    }),
+  );
+
+  expect(result.afterInbox).toEqual(["Done: Allow always"]);
+  expect(result.withdrawals).toEqual([
+    { message: String(result.sentOne?.message), reason: "Done: Allow always" },
+    {
+      message: String(result.sentTwo?.message),
+      reason: "Answered in dashboard: Allow for globally",
+    },
+  ]);
+  expect(result.last).toHaveProperty("subject", "Permissions: home-assistant");
+  expect(result.sentThree?.thread).not.toBe(result.sentOne?.thread);
+});

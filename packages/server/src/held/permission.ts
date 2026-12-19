@@ -4,12 +4,32 @@
  * is offered as one choice per scope, and a reply that picks one becomes the
  * `allow-for` answer with that scope.
  */
-import { PermissionScope, type Choice } from "@upkeep/api/held/Schema";
+import {
+  PermissionScope,
+  type Choice,
+  type Held,
+} from "@upkeep/api/held/Schema";
 
 export const scopeLabels: Readonly<Record<PermissionScope, string>> = {
   "these-repos": "Allow for these repos",
   "all-repos": "Allow for all repos",
   globally: "Allow for globally",
+};
+
+/** What an answered permission was answered with, in the words of its Inbox card. */
+export const answerLabel = (item: Held) => {
+  const answer = item.answer;
+
+  if (answer === undefined) return undefined;
+
+  if (answer.choice === "allow-for" && answer.scope !== undefined)
+    return scopeLabels[answer.scope];
+
+  return (
+    item.choices.find((choice) => choice.id === answer.choice)?.label ??
+    answer.text ??
+    answer.choice
+  );
 };
 
 /** The scope whose Inbox choice the text is, if it is one. */

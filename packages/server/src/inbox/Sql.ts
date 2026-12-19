@@ -75,7 +75,7 @@ import {
 import type { RpcClientError } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
-import { scopeOfLabel } from "../held/permission.ts";
+import { answerLabel, scopeOfLabel } from "../held/permission.ts";
 import { newId } from "../store/ids.ts";
 import { plan, type RouteState, type SentRef, Target } from "./route.ts";
 
@@ -404,13 +404,17 @@ export const layerSql = Layer.effect(
             ? `Permissions: ${item.coordinator}`
             : payload.subject;
 
+          // ...and while it has a card open: once every card in it is
+          // answered or withdrawn, the next permission starts a new thread
           const existing = permission
             ? (yield* sql<{
                 readonly id: string;
               }>`SELECT id FROM inbox_threads WHERE subject = ${subject}
-                AND coordinator = ${item.coordinator} ORDER BY id DESC LIMIT 1`.pipe(
-                Effect.orDie,
-              ))[0]?.id
+                AND coordinator = ${item.coordinator}
+                AND EXISTS (SELECT 1 FROM inbox_sent
+                  WHERE inbox_sent.thread = inbox_threads.id
+                  AND inbox_sent.held IS NOT NULL AND inbox_sent.withdrawn = 0)
+                ORDER BY id DESC LIMIT 1`.pipe(Effect.orDie))[0]?.id
             : payload.thread;
 
           const sent = yield* (
@@ -928,13 +932,27 @@ export const layerSql = Layer.effect(
             )
           : Effect.void;
 
-      if (item.state === "answered")
-        return item.answer?.from === "inbox"
-          ? Effect.void
-          : withdrawQuestion(
-              item,
-              `Answered in ${item.answer?.from ?? "Decisions"}`,
-            );
+      if (item.state === "answered") {
+        const from = item.answer?.from ?? "Decisions";
+
+        const label =
+          item.kind === "permission" ? answerLabel(item) : undefined;
+
+        // A permission's card gets a closing line either way, naming what it
+        // was answered with. Another kind answered in the Inbox needs none:
+        // the Inbox shows it as answered already
+        if (item.answer?.from === "inbox")
+          return item.kind === "permission"
+            ? withdrawQuestion(item, `Done: ${label ?? "answered"}`)
+            : Effect.void;
+
+        return withdrawQuestion(
+          item,
+          label === undefined
+            ? `Answered in ${from}`
+            : `Answered in ${from}: ${label}`,
+        );
+      }
 
       return withdrawQuestion(item, "No longer needed");
     };

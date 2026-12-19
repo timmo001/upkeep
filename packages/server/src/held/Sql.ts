@@ -163,8 +163,15 @@ const inboxBody = (held: Held) => {
   const choices =
     held.kind === "permission" ? inboxChoices(held.choices) : held.choices;
 
+  // A permission's summary ends in the line that ties it to its prompt, which
+  // is Upkeep's to read, not his
+  const summary =
+    held.kind === "permission"
+      ? held.summary.replace(/(?:^|\n)Permission \S+\s*$/, "").trimEnd()
+      : held.summary;
+
   const lines = [
-    held.summary,
+    summary,
     "",
     held.choices.length === 0 ? ":::question-text" : ":::question",
     held.title,
