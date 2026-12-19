@@ -1,0 +1,100 @@
+/**
+ * GitHub's rows on the page, as property tests: any run of `AttentionChange`s
+ * applied one at a time gives the list of the last write of each `url` that
+ * wasn't removed since, asking-you rows first then the most recent; and
+ * removing a `url` the list doesn't have hands back the same list.
+ */
+import { expect } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
+import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
+import { AttentionChange, type AttentionItem } from "@upkeep/api/github/Schema";
+import { DateTime } from "effect";
+import { applyChange, before } from "./apply.ts";
+
+const coordinator = CoordinatorId.make("upkeep");
+
+const itemOf = (
+  n: number,
+  asksYou: boolean,
+  minutes: number,
+  title: string,
+) => ({
+  repo: RepoSlug.make("timmo001/upkeep"),
+  kind: "pull-request" as const,
+  number: n,
+  title,
+  url: `https://github.com/timmo001/upkeep/pull/${n}`,
+  state: "open",
+  asksYou,
+  coordinator,
+  updatedAt: DateTime.makeUnsafe(minutes * 60_000),
+});
+
+// A few urls and times, so one url is written and removed again and two rows
+// share a time
+const changeGen = gen
+  .tuple(
+    gen.bool(),
+    gen.int({ min: 0, max: 3 }),
+    gen.bool(),
+    gen.int({ min: 0, max: 3 }),
+  )
+  .map(([removes, n, asksYou, minutes]) =>
+    removes
+      ? AttentionChange.cases.Remove.make({
+          coordinator,
+          url: itemOf(n, false, 0, "").url,
+        })
+      : AttentionChange.cases.Upsert.make({
+          item: itemOf(n, asksYou, minutes, ""),
+        }),
+  );
+
+const numbered = (changes: ReadonlyArray<AttentionChange>) =>
+  changes.map((change, index) =>
+    AttentionChange.guards.Upsert(change)
+      ? AttentionChange.cases.Upsert.make({
+          item: { ...change.item, title: `change ${index}` },
+        })
+      : change,
+  );
+
+propTest(
+  "changes applied one by one are the list after them",
+  property(gen.array(changeGen, { maxLength: 24 }), (changes) => {
+    const all = numbered(changes);
+    const expected = new Map<string, AttentionItem>();
+
+    for (const change of all) {
+      if (AttentionChange.guards.Upsert(change))
+        expected.set(change.item.url, change.item);
+      else expected.delete(change.url);
+    }
+
+    const applied = all.reduce<ReadonlyArray<AttentionItem>>(applyChange, []);
+
+    expect(applied.map((item) => [item.url, item.title])).toEqual(
+      [...expected.values()]
+        .toSorted(before)
+        .map((item) => [item.url, item.title]),
+    );
+  }),
+);
+
+propTest(
+  "removing a url the list doesn't have changes nothing",
+  property(gen.array(changeGen, { maxLength: 12 }), (changes) => {
+    const applied = numbered(changes).reduce<ReadonlyArray<AttentionItem>>(
+      applyChange,
+      [],
+    );
+
+    const unknown = AttentionChange.cases.Remove.make({
+      coordinator,
+      url: "https://github.com/nobody/nothing/pull/9",
+    });
+
+    expect(applyChange(applied, unknown)).toBe(applied);
+  }),
+);
