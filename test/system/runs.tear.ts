@@ -1,11 +1,8 @@
 /**
  * Wave 2's milestone: runs end to end over the real server and two real
- * workers talking over real WebSockets. Tear 0.4.0 carries a WebSocket's URL
- * and subprotocols between its hosts but not its headers, and a worker's
- * token rides in the upgrade's `authorization` header, so this suite is one
- * local host rather than the harness's process hosts: the server's
- * production services on `BunHttpServer` at a spare port, over a store and
- * wiki in a temporary folder, and each worker a Bun process of its own
+ * workers talking over real WebSockets, as a local-host suite (`local.ts`
+ * says why): the server's production services at a spare port, over a store
+ * and wiki in a temporary folder, and each worker a Bun process of its own
  * (`runs-worker.ts`), so one can be killed outright.
  *
  * The server's clock is one the suite moves forward, so a ten-minute lease
@@ -29,20 +26,13 @@
  *   lapses, and the other worker runs it again once and finishes it.
  */
 import { assert, choice, expect, host, test } from "@anomaly/tear/mbt";
-import { BunHttpServer, BunServices, BunSocket } from "@effect/platform-bun";
+import { BunSocket } from "@effect/platform-bun";
 import { AutomationId, MachineId, RunId } from "@upkeep/api/ids";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as Machines } from "@upkeep/api/machines/Service";
 import { protocol } from "@upkeep/api/protocol";
 import { Fired, type Queued, type RunChange } from "@upkeep/api/runs/Schema";
 import { Service as Runs } from "@upkeep/api/runs/Service";
-import * as GitHubConfig from "@upkeep/server/github/config";
-import { DashboardFiles } from "@upkeep/server/host/DashboardFiles";
-import * as Host from "@upkeep/server/host/Host";
-import * as Services from "@upkeep/server/host/services";
-import * as Config from "@upkeep/server/store/Config";
-import * as Store from "@upkeep/server/store/Store";
-import * as Secrets from "@upkeep/server/tokens/Secrets";
 import { seedWorker } from "@upkeep/server/tokens/testing";
 import * as Link from "@upkeep/worker/runtime/Link";
 import { layerClient, ServerClient } from "@upkeep/worker/runtime/Server";
@@ -63,9 +53,16 @@ import {
   Stream,
 } from "effect";
 import { HttpServer } from "effect/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import type { ChildProcessSpawner } from "effect/process";
 import { SqlClient } from "effect/sql";
 import { fileURLToPath } from "node:url";
+import {
+  io,
+  type ServerLayer,
+  serverLayer,
+  spawnBun,
+  waitFor,
+} from "./local.ts";
 
 const scenarios = [
   "byHand",
@@ -198,27 +195,6 @@ const movableClock = (start: number) => {
   };
 };
 
-/** The server as the binary assembles it, over a store and wiki in `folder`, on `clock`. */
-const serverLayer = (folder: string, clock: Clock.Clock) =>
-  Host.layer.pipe(
-    Layer.provide(DashboardFiles.fromBundle({})),
-    Layer.provideMerge(Services.layer),
-    Layer.provide(GitHubConfig.layerTest()),
-    Layer.provide(Secrets.layerRandom),
-    Layer.provideMerge(Store.layer),
-    Layer.provideMerge(
-      Config.layerTest({
-        stateDir: `${folder}/state`,
-        wikiDir: `${folder}/wiki`,
-      }),
-    ),
-    Layer.provideMerge(BunHttpServer.layerTest),
-    Layer.provide(BunServices.layer),
-    Layer.provide(Layer.succeed(Clock.Clock, clock)),
-  );
-
-type ServerLayer = ReturnType<typeof serverLayer>;
-
 /** One attempt at a run, as `runs-worker.ts` records it. */
 const Attempt = Schema.Struct({
   run: Schema.String,
@@ -297,14 +273,6 @@ interface Snap {
   readonly burstMachines: ReadonlyArray<string>;
 }
 
-const io = <A, E>(
-  effect: Effect.Effect<
-    A,
-    E,
-    FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner
-  >,
-) => Effect.runPromise(effect.pipe(Effect.provide(BunServices.layer)));
-
 /** Runs `effect` against the server, on the server's clock. */
 const on = <A, E>(
   app: App,
@@ -313,28 +281,6 @@ const on = <A, E>(
   app.server.runPromise(
     effect.pipe(Effect.provideService(Clock.Clock, app.clock.clock)),
   );
-
-const pause = (millis: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, millis));
-
-/** Polls `look` until it gives something, or fails after `within` milliseconds. */
-const waitFor = async <A>(
-  what: string,
-  look: () => A | undefined | Promise<A | undefined>,
-  within = 20_000,
-) => {
-  const end = Date.now() + within;
-
-  for (;;) {
-    const found = await look();
-
-    if (found !== undefined) return found;
-
-    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
-
-    await pause(50);
-  }
-};
 
 const changed = (app: App) =>
   app.changes.flatMap((change) =>
@@ -394,32 +340,32 @@ const startWorker = async (app: App, machine: MachineId) => {
   const ran = `${dir}/ran.jsonl`;
   const script = fileURLToPath(new URL("./runs-worker.ts", import.meta.url));
 
-  const handle = await io(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-
-      yield* fs.makeDirectory(dir, { recursive: true });
-
-      yield* fs.writeFileString(
-        config,
-        JSON.stringify({
-          tools: [],
-          checkouts: { mirrors: `${dir}/git`, worktrees: `${dir}/worktrees` },
-        }),
-      );
-
-      return yield* spawner
-        .spawn(
-          ChildProcess.make(
-            process.execPath,
-            ["run", script, app.base, machine, secretOf(machine), config, ran],
-            { stdout: "ignore", stderr: "ignore" },
+  await io(
+    Effect.flatMap(FileSystem.FileSystem, (fs) =>
+      fs.makeDirectory(dir, { recursive: true }).pipe(
+        Effect.andThen(
+          fs.writeFileString(
+            config,
+            JSON.stringify({
+              tools: [],
+              checkouts: {
+                mirrors: `${dir}/git`,
+                worktrees: `${dir}/worktrees`,
+              },
+            }),
           ),
-        )
-        .pipe(Scope.provide(app.processes));
-    }),
+        ),
+      ),
+    ),
   );
+
+  const handle = await spawnBun(app.processes, script, [
+    app.base,
+    machine,
+    secretOf(machine),
+    config,
+    ran,
+  ]);
 
   app.workers.set(machine, { handle, ran });
 };
