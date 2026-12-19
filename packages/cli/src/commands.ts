@@ -2,12 +2,14 @@
  * The Upkeep CLI's command tree. Every command lives here so help and
  * completions come from one place: the commands that are the CLI's own
  * (`serve`, `worker`, `selftest`, `self-update`, `pair`, `token issue`,
- * `ops`), and one group per service, generated from the ops table so an
- * operation added to a contract is a command with no further work.
+ * `ops`, and `import`, the switch's one-off from `@upkeep/migrate`), and one
+ * group per service, generated from the ops table so an operation added to a
+ * contract is a command with no further work.
  */
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop-effect/no-manual-tagged-construction, anti-slop/no-conditional-empty-object-spread -- the commands are generated from the ops table, so inputs and failures are generic, and the exit codes are plain data */
 import { MachineId } from "@upkeep/api/ids";
 import { protocol } from "@upkeep/api/protocol";
+import { importCommand } from "@upkeep/migrate/main";
 import { serve, version } from "@upkeep/server";
 import { work } from "@upkeep/worker";
 import {
@@ -360,6 +362,7 @@ export const upkeep = Command.make("upkeep").pipe(
     pairCommand,
     tokenCommand,
     opsCommand,
+    importCommand,
     ...serviceCommands,
   ]),
 );

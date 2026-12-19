@@ -11,6 +11,8 @@
  * would refuse. Pure: the import writes the files and a later step commits
  * them as one commit.
  */
+// oxlint-disable-next-line typescript/triple-slash-reference -- the cli compiles this file too, and needs its `*.md` declaration
+/// <reference path="./types/text.d.ts" />
 import { parseDefinition } from "@upkeep/api/automations/definition";
 import { WikiPath } from "@upkeep/api/ids";
 import { seeds } from "@upkeep/server/coordinators/seed";
