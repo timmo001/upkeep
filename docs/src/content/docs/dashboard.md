@@ -23,10 +23,16 @@ The [Android app](/android) signs in with the token it paired with.
 | Right column | Needs you    | Everything waiting on you: permission prompts at the top with their answers on them, then held items and handovers                                                              |
 | Sheet        | Activity     | Runs and checks, GitHub and the Log, as tabs                                                                                                                                    |
 
-On a narrow screen the columns are drawers: the left on a phone, the right below
-72rem (about 1150px), so the chat keeps its room. The bar above the composer then
-has **Needs you**, **Agents** and **Activity** buttons, and the header's own
-column buttons collapse and expand the columns that are docked.
+Both columns stay docked beside the chat down to 60rem (about 960px), narrower at
+the low end (the left about 15rem, the right about 20rem) with names and rows
+wrapping, and each can be collapsed and resized. Below 60rem they are drawers.
+The bar above the composer then has **Needs you** (with how many are asking a
+permission), **Agents** and **Activity** buttons, and the header's own column
+buttons collapse and expand the columns that are docked.
+
+Open permissions are never out of sight: when the Needs you column is collapsed,
+or is a drawer, every one is pinned at the top of the chat with its command and
+**Allow once**, **Allow always**, **Allow for…** and **Deny** on the row.
 
 The header also has an **Activity** button where the columns are docked, and
 the command menu's jump button, which carries a count of what's waiting and
