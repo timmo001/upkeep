@@ -1,7 +1,9 @@
 /**
  * The upkeep OpenCode plugin: Upkeep's agent tools (`upkeep_<service>_<op>`,
  * read from `upkeep ops --json` at load), the session link when OpenCode
- * starts a session, and the coordinator's brief rebuilt after a compaction.
+ * starts a session, the coordinator's brief rebuilt after a compaction, and
+ * for the Inbox: where a session is at the end of each thread it starts
+ * (`inbox.ts`), and a review link's public twin beside it (`reviews.ts`).
  * It calls the `upkeep` binary for everything, so it imports nothing of
  * Upkeep's and stays on the `effect` OpenCode pins.
  *
@@ -12,10 +14,27 @@
  */
 /* oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-conditional-empty-object-spread, anti-slop/no-runtime-typeof -- the manifest and the host's events are JSON the plugin reads at its edge, with no shared types */
 import { Plugin } from "@opencode/plugin/effect";
-import { Effect, Result, Schema, Stream } from "effect";
+import type { Session } from "@opencode/schema/session";
+import type { Tool } from "@opencode/schema/tool";
+import { Effect, Option, Result, Schema, Stream } from "effect";
 import { hostname } from "node:os";
+import * as Inbox from "./inbox";
+import * as Reviews from "./reviews";
 import { make } from "./sessions";
 import { call, loadManifest, usable } from "./upkeep";
+
+/** Tool input as JSON, read for the Inbox calls it adds to. */
+const decodeInput = Schema.decodeUnknownOption(
+  Schema.Record(Schema.String, Schema.Json),
+);
+
+/** A tool result's content with a note for the agent added at the end. */
+const withNote = (content: Tool.Result["content"], note: string) =>
+  Array.isArray(content)
+    ? [...content, { type: "text" as const, text: note }]
+    : Schema.is(Schema.String)(content)
+      ? `${content}\n\n${note}`
+      : note;
 
 export default Plugin.define({
   id: "upkeep",
@@ -94,6 +113,90 @@ export default Plugin.define({
 
           for (const text of notices)
             step.messages.push({ text, description: "Upkeep" });
+        }),
+      );
+
+      // Without valid review link options, review links stay tailnet-only
+      const reviewLinks = Reviews.fromOptions(context.options);
+
+      // The footer that says where a session is, unless its thread's first
+      // message already links the session itself
+      const signature = (sessionID: Session.ID, body: string) =>
+        Effect.gen(function* () {
+          if (body.includes(sessionID)) return Option.none<string>();
+
+          const session = yield* context.session
+            .get({ sessionID })
+            .pipe(Effect.option);
+
+          return Option.map(session, (found) =>
+            Inbox.footer({
+              session: sessionID,
+              directory: found.location.directory,
+              machine: process.env.UPKEEP_MACHINE ?? hostname(),
+            }),
+          );
+        });
+
+      // A message to the Inbox gets its review links' public twins, and a
+      // thread's first message where its session is
+      yield* context.tool.hook("execute.before", (event) =>
+        Effect.gen(function* () {
+          if (event.tool !== "plannotator_inbox") return;
+
+          const send = Inbox.decodeSendInput(event.input);
+          const input = decodeInput(event.input);
+
+          if (
+            Option.isNone(send) ||
+            Option.isNone(input) ||
+            !Inbox.carriesBody(send.value)
+          )
+            return;
+
+          const body = send.value.body ?? "";
+
+          const twins = Option.match(reviewLinks, {
+            onNone: () => [],
+            onSome: (settings) => Reviews.missingTwins(body, settings),
+          });
+
+          const footer = Inbox.startsThread(send.value)
+            ? yield* signature(event.sessionID, body)
+            : Option.none<string>();
+
+          const added = [
+            ...(twins.length > 0 ? [Reviews.publicLine(twins)] : []),
+            ...Option.toArray(footer),
+          ];
+
+          if (added.length === 0) return;
+
+          event.input = { ...input.value, body: [body, ...added].join("\n\n") };
+        }),
+      );
+
+      // A Plannotator review's tailnet link comes with its public one
+      yield* context.tool.hook("execute.after", (event) =>
+        Effect.sync(() => {
+          if (event.status !== "completed" || event.tool !== "plannotator")
+            return;
+
+          if (Option.isNone(reviewLinks)) return;
+
+          const twins = Reviews.missingTwins(
+            Reviews.contentText(event.result.content),
+            reviewLinks.value,
+          );
+
+          if (twins.length > 0)
+            event.result = {
+              ...event.result,
+              content: withNote(
+                event.result.content,
+                `${Reviews.publicLine(twins)}\nThis is the same review for anyone off the tailnet, behind a sign-in. Give it alongside the tailnet link wherever you share the review.`,
+              ),
+            };
         }),
       );
     }),
