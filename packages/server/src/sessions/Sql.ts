@@ -340,6 +340,21 @@ export const layerSql = Layer.effect(
       return claimed.length > 0;
     });
 
+    /** When the session entered its state (and `until`), in ms: kept in the store so a restart doesn't start the clock again. */
+    const sinceOf = Effect.fnUntraced(function* (row: Row) {
+      const key = `since:${row.id}:${row.state}:${row.until ?? ""}`;
+
+      yield* claimKey(key, row.id);
+
+      const found = yield* sql<{
+        readonly at: string;
+      }>`SELECT at FROM session_says WHERE key = ${key}`.pipe(Effect.orDie);
+
+      return DateTime.toEpochMillis(
+        DateTime.makeUnsafe(found[0]?.at ?? row.started_at),
+      );
+    });
+
     /** Calls the session's machine, retrying a dropped link with the same key; fails `MachineGone` when it isn't connected. */
     const viaWorker = <A, E extends { readonly _tag: string }>(
       machine: string,
@@ -1192,7 +1207,7 @@ export const layerSql = Layer.effect(
       const talking = yield* sql<{
         readonly key: string;
       }>`SELECT key FROM session_says WHERE session = ${row.id} AND at > ${since}
-        AND key NOT LIKE 'held:%' AND key NOT LIKE 'fresh-check:%' AND key NOT LIKE 'stuck:%' LIMIT 1`.pipe(
+        AND key NOT LIKE 'held:%' AND key NOT LIKE 'fresh-check:%' AND key NOT LIKE 'stuck:%' AND key NOT LIKE 'since:%' LIMIT 1`.pipe(
         Effect.orDie,
       );
 
@@ -1334,9 +1349,12 @@ export const layerSql = Layer.effect(
 
       if (before.state !== after.state || before.until !== after.until) {
         watching.delete(after.id);
-        yield* sql`DELETE FROM session_says WHERE session = ${after.id} AND key LIKE 'stuck:%'`.pipe(
+        yield* sql`DELETE FROM session_says WHERE session = ${after.id} AND (key LIKE 'stuck:%' OR key LIKE 'since:%')`.pipe(
           Effect.orDie,
         );
+
+        if (after.state === "running" || after.state === "waiting")
+          yield* sinceOf(after);
       }
 
       if (input.state === "ended" && before.state !== "ended")
@@ -1695,7 +1713,7 @@ export const layerSql = Layer.effect(
               since:
                 row.state === "starting"
                   ? DateTime.toEpochMillis(DateTime.makeUnsafe(row.started_at))
-                  : now,
+                  : yield* sinceOf(row),
               activity: undefined,
             };
 

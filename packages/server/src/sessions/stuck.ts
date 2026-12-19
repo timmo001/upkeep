@@ -156,15 +156,27 @@ export const stuckText = (input: {
     : `${who} ${what}. It was last doing ${lastDoing(input.last)}. sessions.transcript reads its output.`;
 };
 
+/** Wording of a message that says its turn is waiting on something rather than finished. */
+const waitingWords =
+  /\b(waiting|awaiting|stand(?:ing)? by|will (?:wait|check back)|checking back|still running)\b/i;
+
+const tailLength = 300;
+
+/** Whether a message's closing words say it is waiting on something, so it isn't an outcome. */
+export const saysWaiting = (text: string): boolean =>
+  waitingWords.test(text.trim().slice(-tailLength));
+
 /**
  * Whether a turn ended with a report: its newest message is the agent's, has
- * text, and has no tool call left unfinished. One that ends on a tool call,
- * with no text, or on a message of the person's stopped partway.
+ * text, has no tool call left unfinished, and doesn't close by saying it is
+ * waiting (on checks, a build, a reply). One that ends on a tool call, with no
+ * text, on a message of the person's, or on a wait stopped partway.
  */
 export const reported = (message: TranscriptMessage | undefined): boolean =>
   message !== undefined &&
   message.role === "assistant" &&
   message.text.trim() !== "" &&
+  !saysWaiting(message.text) &&
   partsOf(message).every(
     (part) =>
       part.type !== "tool" ||
@@ -187,7 +199,9 @@ export const idleText = (input: {
 
   const ended = reported(input.last)
     ? "Its turn ended with a report"
-    : `Its turn stopped partway, last doing ${lastDoing(input.last)}`;
+    : input.last.role === "assistant" && saysWaiting(input.last.text)
+      ? "Its turn stopped while waiting on something, with no report"
+      : `Its turn stopped partway, last doing ${lastDoing(input.last)}`;
 
   const said =
     input.last.text.trim() === ""

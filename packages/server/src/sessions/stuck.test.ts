@@ -13,6 +13,7 @@ import { DateTime, Duration } from "effect";
 import {
   activityOf,
   lastDoing,
+  reported,
   runningStuckAfter,
   stallOf,
   startingStuckAfter,
@@ -107,4 +108,34 @@ propTest(
       expect(lastDoing(message)).not.toContain("\n");
     },
   ),
+);
+
+const closing = gen.constantFrom(
+  "Waiting on background checks.",
+  "Still running the suite, will check back.",
+  "Standing by for CI.",
+  "Awaiting your reply.",
+);
+
+const finished = gen.constantFrom(
+  "All done: tests pass and it is pushed.",
+  "Fixed, committed and pushed as abc123.",
+  "Nothing to change.",
+);
+
+const said = (text: string) => ({
+  id: "m",
+  role: "assistant" as const,
+  text,
+  parts: [],
+  at: DateTime.makeUnsafe(start),
+});
+
+propTest(
+  "a turn that closes by saying it is waiting is never a report, however much comes before, and a finished one is",
+  property(finished, closing, (done, waiting) => {
+    expect(reported(said(done))).toBe(true);
+    expect(reported(said(`${done} ${waiting}`))).toBe(false);
+    expect(reported(said(`${waiting} ${"x".repeat(400)} ${done}`))).toBe(true);
+  }),
 );

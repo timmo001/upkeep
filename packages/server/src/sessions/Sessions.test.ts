@@ -1080,6 +1080,9 @@ test("a worker going idle tells its coordinator its last message and whether it 
 
       const afterThree = yield* failures;
 
+      yield* say("Pushed and CI started. Waiting on background checks.");
+      yield* idle;
+
       const heard = Effect.map(fixture.delivered, (all) =>
         toSession(all, own.id).map((delivery) => delivery.message),
       );
@@ -1103,6 +1106,13 @@ test("a worker going idle tells its coordinator its last message and whether it 
   expect(result.afterOne).toEqual([]);
   expect(result.afterTwo).toEqual(["Worker keeps stopping without a report"]);
   expect(result.afterThree).toEqual(result.afterTwo);
+  expect(
+    result.heard.some((message) =>
+      message.includes(
+        "Its turn stopped while waiting on something, with no report. Its last message: Pushed and CI started. Waiting on background checks.",
+      ),
+    ),
+  ).toBe(true);
 });
 
 test("a session running with no activity for 30 minutes wakes its coordinator once, with what it was doing, and again only after new activity", async () => {
@@ -1167,7 +1177,7 @@ test("a session waiting on a permission for 10 minutes wakes its coordinator onc
 
       const early = yield* stuckHeard(own.id);
 
-      yield* minutes(2);
+      yield* minutes(1);
 
       const first = yield* stuckHeard(own.id);
 
