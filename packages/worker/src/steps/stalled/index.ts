@@ -197,6 +197,12 @@ type Taken =
   | { readonly kind: "Closed"; readonly number: number }
   | { readonly kind: "Kept"; readonly number: number; readonly reason: string };
 
+/** A pull request whose update landed but which couldn't be commented on and closed. */
+interface Unclosed {
+  readonly number: number;
+  readonly reason: string;
+}
+
 const Subject = Schema.Struct({
   number: Schema.Int,
   title: Schema.String,
@@ -328,8 +334,6 @@ const takeOverIn = Effect.fnUntraced(function* (
           continue;
         }
 
-        yield* git(worktree.path, ["add", "--update"]);
-
         const commands = yield* commandsFor(config.checks[repo], worktree.path);
 
         // Its checks already failed, so without a check here a push is a guess
@@ -339,19 +343,12 @@ const takeOverIn = Effect.fnUntraced(function* (
           continue;
         }
 
-        const checked = yield* runChecks(worktree, commands);
-
-        if (!checked.passed) {
-          yield* keep(`checks failed: ${checked.why}`);
-
-          continue;
-        }
-
         const title = Option.match(decodeSubject(finding.data), {
           onNone: () => finding.summary,
           onSome: (subject) => subject.title,
         });
 
+        // Committed before it's checked, so the checks key to the commit that would be pushed and not to the base
         const committed = yield* checkouts.commit(worktree, {
           message: title,
           run: context.run,
@@ -359,6 +356,14 @@ const takeOverIn = Effect.fnUntraced(function* (
 
         if (Option.isNone(committed)) {
           yield* keep("nothing was left to commit");
+
+          continue;
+        }
+
+        const checked = yield* runChecks(worktree, commands);
+
+        if (!checked.passed) {
+          yield* keep(`checks failed: ${checked.why}`);
 
           continue;
         }
@@ -381,6 +386,7 @@ const takeOverIn = Effect.fnUntraced(function* (
 
   const landed = yield* pushingOnce(attempt);
   const outputs: Array<Output> = [];
+  const unclosed: Array<Unclosed> = [];
 
   if (landed.result !== undefined) {
     if (Predicate.isTagged(landed.result, "WouldPush")) {
@@ -388,7 +394,7 @@ const takeOverIn = Effect.fnUntraced(function* (
         yield* holdPush({ step: id, context, repo, would: landed.result }),
       );
 
-      return { repo, outputs, taken: landed.taken, held: true };
+      return { repo, outputs, taken: landed.taken, unclosed, held: true };
     }
 
     outputs.push(Output.cases.Push.make(landed.result));
@@ -399,18 +405,36 @@ const takeOverIn = Effect.fnUntraced(function* (
 
     if (context.hold) continue;
 
-    outputs.push(
-      yield* close(
-        repo,
-        one.number,
-        one.kind === "Landed"
-          ? `Upkeep took this update over after its checks failed here, and pushed it to \`${landed.branch}\` in https://github.com/${repo}/commit/${one.sha}.`
-          : `Upkeep closed this: \`${landed.branch}\` already has this update.`,
+    // The push has landed, so a pull request that can't be closed is reported and the rest go on
+    const closed = yield* close(
+      repo,
+      one.number,
+      one.kind === "Landed"
+        ? `Upkeep took this update over after its checks failed here, and pushed it to \`${landed.branch}\` in https://github.com/${repo}/commit/${one.sha}.`
+        : `Upkeep closed this: \`${landed.branch}\` already has this update.`,
+    ).pipe(
+      Effect.map(Option.some),
+      Effect.catch((error) =>
+        host.log
+          .error(
+            `${repo}#${one.number}: couldn't comment on and close it: ${error.message}`,
+          )
+          .pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                unclosed.push({ number: one.number, reason: error.message });
+
+                return Option.none<Output>();
+              }),
+            ),
+          ),
       ),
     );
+
+    if (Option.isSome(closed)) outputs.push(closed.value);
   }
 
-  return { repo, outputs, taken: landed.taken, held: false };
+  return { repo, outputs, taken: landed.taken, unclosed, held: false };
 });
 
 export const act = Effect.fn("stalled.act")(function* (
@@ -441,6 +465,7 @@ const summarise = (
     readonly repo: RepoSlug;
     readonly outputs: ReadonlyArray<Output>;
     readonly taken: ReadonlyArray<Taken>;
+    readonly unclosed: ReadonlyArray<Unclosed>;
     readonly held: boolean;
   }>,
   failed: ReadonlyArray<{
@@ -451,11 +476,15 @@ const summarise = (
   const outputs = done.flatMap((each) => each.outputs);
 
   const reasons = new Map(
-    done.flatMap((each) =>
-      each.taken.flatMap((one): Array<readonly [string, string]> =>
+    done.flatMap((each) => [
+      ...each.taken.flatMap((one): Array<readonly [string, string]> =>
         one.kind === "Kept" ? [[`${each.repo}#${one.number}`, one.reason]] : [],
       ),
-    ),
+      ...each.unclosed.map((one): readonly [string, string] => [
+        `${each.repo}#${one.number}`,
+        `its update landed, but it couldn't be closed: ${one.reason}`,
+      ]),
+    ]),
   );
 
   const failures = new Map(
