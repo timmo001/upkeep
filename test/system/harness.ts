@@ -66,6 +66,16 @@ const secretOf = (machine: Machine) => `upk_${machineId(machine)}-secret`;
 /** The secret of the dashboard's token, which the server is seeded with and the browser suites' page holds. */
 export const dashboardSecret = "upk_dashboard-secret";
 
+/**
+ * The server's machine connections, for a suite that registers a stand-in
+ * worker on it in process, as a worker's hello would. The dashboard's
+ * suites reach it here: the dashboard can't depend on the server, which
+ * serves it.
+ */
+export { Connections } from "@upkeep/server/machines/Connections";
+
+export type { WorkerClient } from "@upkeep/server/machines/Channel";
+
 /** Who may call whom: the server reaches GitHub and the events queue; workers reach everything else. */
 export const links = {
   server: ["github", "events"],

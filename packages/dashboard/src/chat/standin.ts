@@ -13,16 +13,16 @@
  * output, put in the transcript under that id and followed live, so the same
  * id written again is a rewrite, as OpenCode streams one.
  *
- * It reaches the server's `Connections` by a relative import: the dashboard
- * package doesn't depend on the server (the server serves the dashboard).
+ * It reaches the server's `Connections` through the system harness: the
+ * dashboard package doesn't depend on the server (the server serves the
+ * dashboard).
  */
 import { NotRunningHere, WorkerRpcs } from "@upkeep/api/channel";
 import { MachineId, type SessionId } from "@upkeep/api/ids";
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
+import { Connections, type WorkerClient } from "@upkeep/system-test/harness";
 import { DateTime, Effect, Option, PubSub, Ref, Scope, Stream } from "effect";
 import { RpcTest } from "effect/rpc";
-import type { WorkerClient } from "../../../server/src/machines/Channel.ts";
-import { Connections } from "../../../server/src/machines/Connections.ts";
 
 export const machine = MachineId.make("stand-in");
 
