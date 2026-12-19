@@ -1,0 +1,318 @@
+/**
+ * The right column's Log browser suite. The server starts with enough rows
+ * for a few coordinators to page, some that aren't notable, talk between
+ * coordinators and failed runs whose raw logs are kept or gone; mid-trial it
+ * appends rows, which the page's tail brings in. The page can switch between
+ * the notable rows and every row, this coordinator and all of them, scroll to
+ * older rows and open a raw log, and resize or open at another coordinator.
+ *
+ * Invariants: the rows drawn are the server's newest first for the page's
+ * filter, in place at the index they hold, none twice and none out of order
+ * (so a tailed row appears once, at the top, and a page of older rows follows
+ * the last without a gap); an older page is read only for each scroll to the
+ * end, a tailed row costs no read; a failed run's raw log shows its words
+ * while kept and says it's gone once it isn't.
+ */
+import { CoordinatorId, RunId } from "@upkeep/api/ids";
+import * as Log from "@upkeep/api/log/Service";
+import { DateTime, Effect, Schema } from "effect";
+import {
+  type Action,
+  choice,
+  expect,
+  rightTest,
+  rowsOf,
+} from "./live/suite.ts";
+import { serverView } from "./system-harness.ts";
+
+const coordinators = ["general", "upkeep", "kestrel"];
+
+type Act = { kind: "append"; coordinator: string; notable: boolean; n: number };
+
+const View = Schema.Struct({
+  /** Newest first, by the page's filter: `<coordinator or *>:<notable only>`. */
+  lists: Schema.Record(
+    Schema.String,
+    Schema.Array(Schema.Struct({ id: Schema.String, text: Schema.String })),
+  ),
+  /** Whether each seeded run's raw log is still kept. */
+  raws: Schema.Record(Schema.String, Schema.Boolean),
+});
+
+const seed = Effect.gen(function* () {
+  const log = yield* Log.Service;
+  const now = yield* DateTime.now;
+  const id = (value: string) => CoordinatorId.make(value);
+
+  // Enough general rows to page
+  for (let n = 0; n < 58; n++)
+    yield* log.append({
+      kind: "system",
+      text: `General note ${n}`,
+      notable: true,
+      level: "info",
+      coordinator: id("general"),
+    });
+
+  for (let n = 0; n < 8; n++)
+    yield* log.append({
+      kind: "check",
+      text: `Quiet check ${n}`,
+      notable: false,
+      level: "info",
+      coordinator: id("general"),
+    });
+
+  for (let n = 0; n < 7; n++)
+    yield* log.append({
+      kind: "work",
+      text: `Upkeep work ${n}`,
+      notable: n % 2 === 0,
+      level: "info",
+      coordinator: id("upkeep"),
+    });
+
+  yield* log.append({
+    kind: "talk",
+    text: "Upkeep asked Kestrel: is the camera list stable?",
+    notable: true,
+    level: "info",
+    coordinator: id("upkeep"),
+  });
+
+  for (let n = 0; n < 3; n++)
+    yield* log.append({
+      kind: "session",
+      text: `Kestrel session ${n}`,
+      notable: true,
+      level: "info",
+      coordinator: id("kestrel"),
+    });
+
+  // Failed runs: two with their raw log kept, two whose raw log has been let go
+  const failed: ReadonlyArray<{
+    run: string;
+    coordinator: string;
+    kept: boolean;
+  }> = [
+    { run: "r1", coordinator: "upkeep", kept: true },
+    { run: "r2", coordinator: "upkeep", kept: false },
+    { run: "r3", coordinator: "general", kept: true },
+    { run: "r4", coordinator: "general", kept: false },
+  ];
+
+  for (const { run, coordinator, kept } of failed) {
+    yield* log.append({
+      kind: "run",
+      text: `Run ${run} failed`,
+      notable: true,
+      level: "error",
+      coordinator: id(coordinator),
+      run: RunId.make(run),
+      data: { result: "failed" },
+    });
+
+    yield* log.keepRaw({
+      run: RunId.make(run),
+      text: `RAW-${run} the agent said no`,
+      until: kept
+        ? DateTime.add(now, { days: 7 })
+        : DateTime.subtract(now, { days: 1 }),
+    });
+  }
+}).pipe(Effect.orDie);
+
+const act = (action: Act) =>
+  Log.Service.use((log) =>
+    log.append({
+      kind: "system",
+      text: `Appended ${action.n}`,
+      notable: action.notable,
+      level: "info",
+      coordinator: CoordinatorId.make(action.coordinator),
+      key: `append-${action.n}`,
+    }),
+  ).pipe(Effect.ignore);
+
+const observe = Effect.gen(function* () {
+  const log = yield* Log.Service;
+  const lists: Record<string, ReadonlyArray<{ id: string; text: string }>> = {};
+
+  for (const name of [...coordinators, "*"])
+    for (const notableOnly of [true, false]) {
+      const page = yield* log.read({
+        ...(name !== "*" && { coordinator: CoordinatorId.make(name) }),
+        notableOnly,
+        limit: 500,
+      });
+
+      lists[`${name}:${notableOnly}`] = page.entries.map((entry) => ({
+        id: entry.id,
+        text: entry.text,
+      }));
+    }
+
+  const raws: Record<string, boolean> = {};
+
+  for (const run of ["r1", "r2", "r3", "r4"])
+    raws[run] = yield* log
+      .raw({ run: RunId.make(run) })
+      .pipe(Effect.match({ onSuccess: () => true, onFailure: () => false }));
+
+  return { lists, raws };
+}).pipe(Effect.orDie);
+
+export default rightTest<never, Act>({
+  id: "log",
+  maxSteps: 14,
+  seed,
+  act,
+  observe,
+  choices: (w, snap) => {
+    const host = snap.hosts["upkeep-log"] ?? {};
+    const rows = rowsOf(snap, "upkeep-log");
+
+    return [
+      choice<Action<never, Act>>({ page: { kind: "resize", to: "wide" } }),
+      choice<Action<never, Act>>({ page: { kind: "resize", to: "narrow" } }),
+      choice<Action<never, Act>>({ page: { kind: "resize", to: "phone" } }),
+      choice<Action<never, Act>>({
+        page: { kind: "press", selector: 'upkeep-log [data-action="notable"]' },
+      }),
+      choice<Action<never, Act>>({
+        page: {
+          kind: "press",
+          selector: 'upkeep-log [data-action="everyone"]',
+        },
+      }),
+      choice<Action<never, Act>>({
+        page: { kind: "scroll", selector: "upkeep-log .list", to: "end" },
+      }),
+      choice<Action<never, Act>>({
+        page: { kind: "scroll", selector: "upkeep-log .list", to: "top" },
+      }),
+      ...(host["next"] === "true"
+        ? [
+            choice<Action<never, Act>>({
+              page: {
+                kind: "press",
+                selector: 'upkeep-log [data-action="older"]',
+              },
+            }),
+          ]
+        : []),
+      ...coordinators.flatMap((name) =>
+        name === snap.coordinator
+          ? []
+          : [
+              choice<Action<never, Act>>({
+                page: { kind: "coordinator", coordinator: name },
+              }),
+            ],
+      ),
+      ...rows.flatMap((row) =>
+        row.text.includes("Raw log") && row.row !== "raw"
+          ? [
+              choice<Action<never, Act>>({
+                page: {
+                  kind: "press",
+                  selector: `upkeep-log [data-row="${row.row}"] [data-action="raw"]`,
+                },
+              }),
+            ]
+          : [],
+      ),
+      ...(snap.inputs === 0
+        ? coordinators.flatMap((coordinator) =>
+            [true, false].map((notable) =>
+              choice<Action<never, Act>>({
+                server: { kind: "append", coordinator, notable, n: w.step },
+              }),
+            ),
+          )
+        : []),
+    ];
+  },
+  check: (w, snap) => {
+    const view = serverView(w, View);
+    const host = snap.hosts["upkeep-log"] ?? {};
+
+    expect(snap.replaced["upkeep-log"] ?? 0, "a-row-lands-in-place").toEqual(0);
+
+    const raw = rowsOf(snap, "upkeep-log").find((row) => row.row === "raw");
+
+    if (raw?.data["raw"] === "shown") {
+      const runs = Object.keys(view.raws).filter((run) =>
+        raw.text.includes(`RAW-${run} `),
+      );
+
+      expect(runs.length, "a-shown-raw-log-is-one-run's").toEqual(1);
+      expect(view.raws[runs[0] ?? ""], "a-shown-raw-log-is-kept").toEqual(true);
+    }
+
+    if (raw?.data["raw"] === "gone") {
+      const runs = Object.keys(view.raws).filter((run) =>
+        raw.text.includes(`for ${run} is gone`),
+      );
+
+      expect(runs.length, "a-gone-raw-log-names-its-run").toEqual(1);
+      expect(view.raws[runs[0] ?? ""], "a-gone-raw-log-is-not-kept").toEqual(
+        false,
+      );
+    }
+
+    if (host["load"] !== "ready") return;
+
+    expect(
+      snap.rpcCalls["log.tail"] ?? 0,
+      "one-tail-for-each-filter-opened",
+    ).toEqual(Number(host["epoch"] ?? "0"));
+
+    expect(
+      snap.rpcCalls["log.read"] ?? 0,
+      "a-read-for-each-filter-opened-and-each-older-page",
+    ).toEqual(Number(host["epoch"] ?? "0") + Number(host["pages"] ?? "0"));
+
+    const key = `${host["everyone"] === "true" ? "*" : snap.coordinator}:${host["notableOnly"] ?? "true"}`;
+    const expected = view.lists[key] ?? [];
+
+    const shown = rowsOf(snap, "upkeep-log").filter(
+      (row) => row.data["index"] !== undefined,
+    );
+
+    for (const row of shown) {
+      const at = Number(row.data["index"]);
+
+      expect(row.row, "a-row-is-where-the-server-has-it").toEqual(
+        expected[at]?.id ?? "none",
+      );
+      expect(
+        row.text.includes(expected[at]?.text ?? ""),
+        "a-row-says-what-the-server-logged",
+      ).toEqual(true);
+    }
+
+    expect(
+      new Set(shown.map((row) => row.row)).size,
+      "no-row-is-drawn-twice",
+    ).toEqual(shown.length);
+
+    const count = Number(host["count"] ?? "0");
+
+    expect(
+      count <= expected.length,
+      "never-more-rows-than-the-server-has",
+    ).toEqual(true);
+
+    if (count < expected.length)
+      expect(
+        host["next"],
+        "older-rows-are-offered-while-there-are-some",
+      ).toEqual("true");
+
+    expect(
+      count >= Math.min(expected.length, 50),
+      "a-page-is-loaded-first",
+    ).toEqual(true);
+  },
+});
