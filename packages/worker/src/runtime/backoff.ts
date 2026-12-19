@@ -20,10 +20,6 @@ export const reconnectBackoff = (attempt: number) =>
 export const reconnectDelay = (attempt: number, jitter: number) =>
   Math.round(reconnectBackoff(attempt) * (0.8 + 0.4 * jitter));
 
-/** The attempt number after a link that stayed up `upMillis`. */
-export const nextAttempt = (attempt: number, upMillis: number) =>
-  upMillis >= stableLink ? 0 : attempt + 1;
-
 const transientDelays = [30_000, 120_000] as const;
 
 /** The wait before retry number `retry` (from 0) of a transient step failure; none once both are spent. */

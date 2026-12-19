@@ -100,7 +100,11 @@ export const githubFailure = (step: string, error: GitHubError) =>
       ? isRateLimited(error) || error.status >= 500
       : Predicate.isTagged(error, "GitHubTimeoutError") ||
           Predicate.isTagged(error, "GitHubNetworkError")
-        ? Option.isNone(tokenFailure(error))
+        ? Option.match(tokenFailure(error), {
+            onNone: () => true,
+            onSome: (token) =>
+              Predicate.isTagged(token.cause, "GitHubUnavailable"),
+          })
         : false,
   });
 

@@ -2,7 +2,8 @@
  * The run log as properties: following from the start yields exactly the
  * lines written, in order, whether they were written before or after the
  * follower started; the dropped-lines marker appears only once more than the
- * cap were written, and counts what went; a run nobody opened is unknown.
+ * cap were written, and counts what went; a run nobody opened is unknown; a
+ * run that opens again inside the keep window starts a fresh log.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
@@ -132,6 +133,47 @@ test("a run that was never opened has no log to follow", async () => {
   expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
     NotRunningHere,
   );
+});
+
+test("a run that opens again inside the keep window gets a fresh log, which the first attempt's cleanup leaves alone", async () => {
+  const seen = await withLog(1_000, (log) =>
+    Effect.gen(function* () {
+      yield* log.open(run);
+      yield* log.write(run, "info", "first attempt");
+      yield* log.close(run);
+
+      yield* TestClock.adjust("1 minute");
+      yield* log.open(run);
+
+      const follower = yield* Effect.forkChild(
+        Stream.runCollect(log.follow(run)),
+      );
+
+      for (let turn = 0; turn < 5; turn++) yield* Effect.yieldNow;
+
+      yield* log.write(run, "info", "second attempt");
+
+      // The first close's five minutes end here
+      yield* TestClock.adjust("270 seconds");
+
+      for (let turn = 0; turn < 5; turn++) yield* Effect.yieldNow;
+
+      yield* log.write(run, "info", "still second attempt");
+      yield* log.close(run);
+
+      const streamed = yield* Fiber.join(follower);
+
+      return {
+        streamed: Array.from(streamed).map(textOf),
+        kept: (yield* log.text(run)).split("\n").map(textOf),
+      };
+    }),
+  );
+
+  const expected = ["second attempt", "still second attempt"];
+
+  expect(seen.streamed).toEqual(expected);
+  expect(seen.kept).toEqual(expected);
 });
 
 test("the default cap is 20,000 lines, with the marker only past it", async () => {

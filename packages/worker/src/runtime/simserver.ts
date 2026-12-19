@@ -16,14 +16,18 @@
  */
 import type { MachineId } from "@upkeep/api/ids";
 import type { Placement, Capabilities } from "@upkeep/api/machines/Schema";
-import { MachineNotFound, ProtocolMismatch } from "@upkeep/api/machines/Schema";
+import {
+  MachineNotFound,
+  ProtocolMismatch,
+  WrongMachine,
+} from "@upkeep/api/machines/Schema";
 import { Rpcs as MachineRpcs } from "@upkeep/api/machines/Rpc";
 import { protocol } from "@upkeep/api/protocol";
 import { Rpcs as RunRpcs } from "@upkeep/api/runs/Rpc";
 import type { Run } from "@upkeep/api/runs/Schema";
 import { LeaseLost, RunNotFound } from "@upkeep/api/runs/Schema";
 import { Clock, Effect } from "effect";
-import { at } from "./fixtures.ts";
+import { at, machineId } from "./fixtures.ts";
 
 export const leaseMs = 30_000;
 
@@ -95,6 +99,8 @@ export interface Sim {
   given: Placement;
   peakLanes: number;
   sloppy: boolean;
+  /** Answers every hello with this refusal. */
+  refuse: "protocol" | "machine" | undefined;
   caps: Capabilities | undefined;
   readonly runs: Array<SimRun>;
   readonly claims: Array<ClaimCall>;
@@ -111,6 +117,7 @@ export const newSim = (placement: Placement): Sim => ({
   given: placement,
   peakLanes: placement.lanes,
   sloppy: false,
+  refuse: undefined,
   caps: undefined,
   runs: [],
   claims: [],
@@ -250,10 +257,16 @@ export const handlers = (
 
     "machines.hello": ({ machine, protocol: spoken, capabilities }) =>
       Effect.gen(function* () {
-        if (spoken !== protocol)
+        if (spoken !== protocol || sim.refuse === "protocol")
           return yield* new ProtocolMismatch({
             server: protocol,
             worker: spoken,
+          });
+
+        if (sim.refuse === "machine")
+          return yield* new WrongMachine({
+            login: machineId("someone-else"),
+            hello: machine,
           });
 
         sim.caps = capabilities;

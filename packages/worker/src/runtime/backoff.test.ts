@@ -1,7 +1,7 @@
 /**
  * The runtime's waits as properties: a reconnect delay stays within ±20% of
- * 200 ms doubling to a 30 s cap, the sequence never shrinks before the cap, a
- * stable link starts it over, transient retries stop after two, and a
+ * 200 ms doubling to a 30 s cap, the sequence never shrinks before the cap,
+ * transient retries stop after two, and a
  * heartbeat stays between 5 and 30 seconds.
  */
 import { gen, property } from "@anomaly/tear/pbt";
@@ -9,11 +9,9 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import { expect } from "bun:test";
 import {
   heartbeatDelay,
-  nextAttempt,
   reconnectBackoff,
   reconnectCap,
   reconnectDelay,
-  stableLink,
   transientDelay,
 } from "./backoff.ts";
 
@@ -42,17 +40,6 @@ propTest(
         Math.min(reconnectCap, now * 2),
       );
   }),
-);
-
-propTest(
-  "a link up for a minute restarts the reconnect delay, a shorter one doesn't",
-  property(
-    gen.int({ min: 0, max: 20 }),
-    gen.int({ min: 0, max: 120_000 }),
-    (attempt, up) => {
-      expect(nextAttempt(attempt, up)).toBe(up >= stableLink ? 0 : attempt + 1);
-    },
-  ),
 );
 
 propTest(

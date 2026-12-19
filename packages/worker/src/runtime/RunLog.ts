@@ -74,11 +74,7 @@ export const layerWith = (options: Options = {}) =>
       const scope = yield* Effect.scope;
       const buffers = new Map<RunId, Buffer>();
 
-      const open = Effect.fnUntraced(function* (run: RunId) {
-        const existing = buffers.get(run);
-
-        if (existing !== undefined) return existing;
-
+      const startBuffer = Effect.fnUntraced(function* (run: RunId) {
         const signal = yield* PubSub.sliding<void>(1);
 
         const buffer: Buffer = { lines: [], dropped: 0, ended: false, signal };
@@ -88,12 +84,21 @@ export const layerWith = (options: Options = {}) =>
         return buffer;
       });
 
+      /** A run's log starts over when it opens again after an earlier attempt closed it. */
+      const open = Effect.fnUntraced(function* (run: RunId) {
+        const existing = buffers.get(run);
+
+        if (existing !== undefined && !existing.ended) return existing;
+
+        return yield* startBuffer(run);
+      });
+
       const write = Effect.fnUntraced(function* (
         run: RunId,
         level: Level,
         text: string,
       ) {
-        const buffer = yield* open(run);
+        const buffer = buffers.get(run) ?? (yield* startBuffer(run));
         const now = yield* Clock.currentTimeMillis;
         const line = `${new Date(now).toISOString()} ${level} ${text}`;
 
@@ -129,7 +134,7 @@ export const layerWith = (options: Options = {}) =>
         yield* Effect.sleep(keep).pipe(
           Effect.andThen(
             Effect.gen(function* () {
-              buffers.delete(run);
+              if (buffers.get(run) === buffer) buffers.delete(run);
 
               yield* PubSub.shutdown(buffer.signal);
             }),

@@ -29,7 +29,7 @@ import {
 } from "effect";
 import { RpcClient, RpcSerialization, RpcServer } from "effect/rpc";
 import { Socket, SocketServer } from "effect/socket";
-import { nextAttempt, reconnectDelay } from "./backoff.ts";
+import { reconnectDelay, stableLink } from "./backoff.ts";
 
 /** A link that has just come up. */
 export interface Up {
@@ -125,11 +125,12 @@ const make = Effect.fnUntraced(function* (dial: Dial) {
     ),
     Effect.flatMap((upMillis) =>
       Effect.gen(function* () {
-        const attempt = yield* Ref.get(attempts);
+        const attempt = upMillis >= stableLink ? 0 : yield* Ref.get(attempts);
+
         const jitter = yield* Random.next;
 
         yield* Effect.sleep(Duration.millis(reconnectDelay(attempt, jitter)));
-        yield* Ref.set(attempts, nextAttempt(attempt, upMillis));
+        yield* Ref.set(attempts, attempt + 1);
       }),
     ),
     Effect.forever,

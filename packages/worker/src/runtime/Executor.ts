@@ -267,12 +267,17 @@ export const layer = Layer.effect(
             .write(run.id, "error", `${id}: ${message}`)
             .pipe(Effect.as(failed(message)));
 
-        if (!isBound(call)) return yield* fail(`${id} came unbound`);
+        const failEarly = (message: string) =>
+          fail(message).pipe(
+            Effect.tap((outcome) => progress("end", index, outcome)),
+          );
+
+        if (!isBound(call)) return yield* failEarly(`${id} came unbound`);
 
         const registered = registry.find(id);
 
         if (Option.isNone(registered))
-          return yield* fail(`This worker has no ${id} step`);
+          return yield* failEarly(`This worker has no ${id} step`);
 
         const context: StepContext = {
           run: run.id,
@@ -361,7 +366,7 @@ export const layer = Layer.effect(
         }),
       );
 
-      if (how === "lost") {
+      if (how === "lost" || (yield* Deferred.isDone(lost))) {
         yield* log.write(
           run.id,
           "warn",
