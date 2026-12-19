@@ -518,8 +518,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         .map((found) => found.id)
         .toSorted(),
     );
+    // The sessions column also loads `work.list` with its own `work.changes`:
+    // each area lists once for each stream it opens, so a change that
+    // refetches puts the lists ahead of the streams
     expect(snap.rpcCalls["work.list"], "work-changes-refetch-nothing").toEqual(
-      1,
+      snap.rpcCalls["work.changes"],
     );
 
     for (const row of view.items) {
