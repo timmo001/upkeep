@@ -15,6 +15,8 @@
  *   default says it's absent.
  * - W4's `Checkouts`, from the config's `checkouts` section, with git
  *   signed by `GitHubAccess`'s tokens.
+ * - W3's `AgentRun` for the agent steps, over the same OpenCode client as the
+ *   runners where `opencode` is a tool; elsewhere one that says it can't.
  * - `layerWith` takes a step registry; `layer` uses the worker's own, the
  *   integrator's `steps/registry.ts`, built with `registerSteps`.
  *
@@ -28,6 +30,9 @@ import { BunServices, BunSocket } from "@effect/platform-bun";
 import { Effect, Layer, type Redacted } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { RpcServer } from "effect/rpc";
+import * as AgentRun from "../agents/run/AgentRun.ts";
+import * as OpenCodeAccess from "../agents/run/OpenCodeAccess.ts";
+import * as Outages from "../agents/run/Outages.ts";
 import * as Runners from "../agents/runners/Runners.ts";
 import * as RunnersWatcher from "../agents/runners/Watcher.ts";
 import * as Checkouts from "../checkouts/Checkouts.ts";
@@ -68,7 +73,7 @@ export interface Options {
   readonly version?: string;
 }
 
-/** What a registered step can use beyond its own run: the server, GitHub, its cursors, the repositories and their checkouts, and the machine's processes. */
+/** What a registered step can use beyond its own run: the server, GitHub, its cursors, the repositories and their checkouts, agent runs, and the machine's processes. */
 export type StepServices =
   | ServerServices
   | RunLog
@@ -77,6 +82,7 @@ export type StepServices =
   | Tracked
   | GitHub.GitHubAccess
   | Checkouts.Checkouts
+  | AgentRun.AgentRun
   | ChildProcessSpawner.ChildProcessSpawner
   | SessionRunner
   | Door;
@@ -146,6 +152,22 @@ export const layerOn = <E, EL>(
     }),
   ).pipe(Layer.provide(GitHub.layerGitAuth), Layer.provideMerge(services));
 
+  // Agent runs need this machine's OpenCode, the same client the runners
+  // use; elsewhere the server never places an agent step here.
+  const agents = Layer.unwrap(
+    Effect.gen(function* () {
+      const tools = yield* toolsOf(yield* WorkerConfig);
+
+      return tools.includes("opencode")
+        ? AgentRun.layer.pipe(
+            Layer.provide(Outages.layer),
+            Layer.provide(OpenCodeAccess.layer),
+            Layer.provide(OpenCode.layer),
+          )
+        : AgentRun.layerNone;
+    }),
+  ).pipe(Layer.provideMerge(checkouts));
+
   const everything = RpcServer.layer(WorkerRpcs).pipe(
     Layer.provide(Link.layerServe),
     Layer.provideMerge(handlersLayer),
@@ -153,7 +175,7 @@ export const layerOn = <E, EL>(
     Layer.provideMerge(executorLayer),
     Layer.provideMerge(helloLayer),
     Layer.provideMerge(steps),
-    Layer.provideMerge(checkouts),
+    Layer.provideMerge(agents),
   );
 
   return Layer.effect(

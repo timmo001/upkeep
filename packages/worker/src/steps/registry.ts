@@ -2,7 +2,10 @@
  * The worker's step registry: every step this worker can run, each given
  * what it needs from the runtime around it, once, when the worker starts.
  * Steps join as their parts merge; so far `labels`, whose `Host` is built
- * here from W1's run log, GitHub access and config and W4's checkouts.
+ * here from W1's run log, GitHub access and config and W4's checkouts, and
+ * W3's `agent` and `review`, which take the runtime's `AgentRun`. Every
+ * worker offers those two; the server gives agent steps only to a machine
+ * with a session runner.
  */
 import { StepFailed } from "@upkeep/api/steps";
 import { Effect, Layer, Option, Predicate } from "effect";
@@ -11,9 +14,11 @@ import { WorkerConfig } from "../runtime/Config.ts";
 import { GitHubAccess, githubFailure } from "../runtime/GitHub.ts";
 import { type Level, RunLog } from "../runtime/RunLog.ts";
 import { CurrentRun, registerSteps } from "../runtime/Steps.ts";
+import * as Agent from "./agent/index.ts";
 import { LabelsConfig, sectionKey } from "./labels/config.ts";
 import { Host as LabelsHost } from "./labels/Host.ts";
 import * as Labels from "./labels/index.ts";
+import * as Review from "./review/index.ts";
 
 /**
  * A line into the run the step is in. The host is built once, but
@@ -65,6 +70,8 @@ const labelsHost = Layer.effect(
   }),
 );
 
-export const layer = registerSteps([Labels.step]).pipe(
-  Layer.provide(labelsHost),
-);
+const steps = [Labels.step, Agent.step, Review.step] as const;
+
+export const layer = registerSteps<
+  Effect.Services<ReturnType<(typeof steps)[number]["act"]>>
+>(steps).pipe(Layer.provide(labelsHost));

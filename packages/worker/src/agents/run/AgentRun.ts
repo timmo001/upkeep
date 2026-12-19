@@ -762,3 +762,15 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(AgentRun, make);
+
+/**
+ * A worker without OpenCode: no agent runs here. The server places agent
+ * steps only on machines with a session runner, so this is never reached in
+ * practice.
+ */
+export const layerNone = Layer.succeed(
+  AgentRun,
+  AgentRun.of({
+    run: () => Effect.fail(failed("There's no OpenCode on this worker")),
+  }),
+);

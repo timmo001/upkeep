@@ -3,7 +3,7 @@
  * a spare port, with every landed service over a store in a temporary
  * folder, and `Runtime.layer` dialling its channel over a real WebSocket with
  * a worker token the server issued, and with the worker's own step registry
- * (`labels`). The worker says hello, so the server knows the machine, holds
+ * (`labels`, `agent`, `review`). The worker says hello, so the server knows the machine, holds
  * it connected and has what it said. The hello's `steps` are the registry's,
  * narrowed by the config's `steps` when it sets them, so a step the worker
  * lacks is never offered. The `boot` system suite can't carry this, as Tear's
@@ -64,7 +64,7 @@ const configIn = (folder: string, steps?: ReadonlyArray<string>) =>
   });
 
 test.each([
-  { config: undefined, offered: ["labels"] },
+  { config: undefined, offered: ["labels", "agent", "review"] },
   { config: ["deps", "labels"], offered: ["labels"] },
 ])(
   "a worker dials the server's channel with its token and says hello, offering $offered for $config",
@@ -117,12 +117,14 @@ test.each([
               protocol: each.protocol,
               version: each.version,
               steps: each.capabilities.steps,
+              runners: each.capabilities.runners,
             }));
           }).pipe(Effect.provide(server(folder)));
         }),
       ).pipe(Effect.provide(BunServices.layer)),
     );
 
+    // With no OpenCode it has no runner, so the server gives it no agent step
     expect(seen).toEqual([
       {
         id: machine,
@@ -130,6 +132,7 @@ test.each([
         protocol,
         version: "0.0.0-test",
         steps: offered,
+        runners: [],
       },
     ]);
   },
