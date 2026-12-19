@@ -1,10 +1,11 @@
 /**
  * The address page's script. The page asks for Upkeep's address, typed in or
  * read from a pairing code, and hands it to the app's Kotlin, which keeps it
- * and opens Upkeep there. A pairing code is redeemed first, so the phone
- * opens Upkeep already holding its own admin token. Whatever signs in before
- * Upkeep, such as Authelia with a passkey, shows in the app as in a browser.
- * When the address can't be reached, the app comes back here and says so.
+ * and opens Upkeep there. A pairing code is redeemed first, at Infra's
+ * pairing over HTTP, so the phone opens Upkeep already holding its own token.
+ * Whatever signs in before Upkeep, such as Authelia with a passkey, shows in
+ * the app as in a browser. When the address can't be reached, the app comes
+ * back here and says so.
  */
 import "@fontsource-variable/mona-sans";
 import "@timmo001/groundwork-tokens/themes.css";
@@ -15,13 +16,14 @@ import { parsePairingLink } from "@timmo001/groundwork-pwa/pairing";
 import { GwCard, GwInput } from "@timmo001/groundwork-ui";
 import { Schema } from "effect";
 import mobileConfig from "../mobile.config.ts";
+import { completePairingPath, readAddress } from "./address.ts";
 
 /** The address the app keeps, empty before there's one. */
 const Address = Schema.Struct({ url: Schema.String });
 
 const Phone = Schema.Struct({ name: Schema.String });
 
-/** A redeemed pairing code: the phone's own admin token and its name. */
+/** A redeemed pairing code: the phone's own token and its name. */
 const Redeemed = Schema.Struct({ token: Schema.String, name: Schema.String });
 
 const mobile = await connectMobile(mobileConfig, {});
@@ -45,33 +47,6 @@ const unreachable = find("gw-card#unreachable", GwCard);
 
 const say = (where: Element | null, message: string) => {
   if (where !== null) where.textContent = message;
-};
-
-/**
- * An address as typed: `https://` added where there's no scheme, and the
- * path kept, as Upkeep can be served under one, such as Home Assistant's.
- */
-const readAddress = (typed: string): URL | undefined => {
-  const trimmed = typed.trim();
-
-  if (trimmed === "") return undefined;
-
-  const withScheme = /^[a-z][a-z\d+.-]*:\/\//iu.test(trimmed)
-    ? trimmed
-    : `https://${trimmed}`;
-
-  if (!URL.canParse(withScheme)) return undefined;
-
-  const url = new URL(withScheme);
-
-  if (url.protocol !== "https:" && url.protocol !== "http:") return undefined;
-
-  if (!url.pathname.endsWith("/")) url.pathname = `${url.pathname}/`;
-
-  url.search = "";
-  url.hash = "";
-
-  return url;
 };
 
 /** Whether an address is on the home network, which Android 17 asks about first. */
@@ -115,9 +90,9 @@ const open = async (
 };
 
 /**
- * Redeems a pairing code for this phone's own admin token, then opens Upkeep
- * with it. The app's Kotlin makes the request, as the server doesn't allow
- * calls from the app's own page.
+ * Redeems a pairing code for this phone's own token, then opens Upkeep with
+ * it. The app's Kotlin makes the request, as the server doesn't allow calls
+ * from the app's own page.
  */
 const pair = async (address: URL, code: string, where: Element | null) => {
   if (!(await reachable(address, where))) return;
@@ -126,7 +101,7 @@ const pair = async (address: URL, code: string, where: Element | null) => {
     .then(() => mobile.call("phone", Phone))
     .then((phone) =>
       mobile.call("redeem", Redeemed, {
-        url: new URL("api/pairing/redeem", address).href,
+        url: new URL(completePairingPath, address).href,
         code,
         name: phone.name,
       }),

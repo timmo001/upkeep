@@ -1,14 +1,13 @@
 /**
  * Upkeep's address, as the person typed it or scanned it, kept on the phone:
- * the root the app opens, such as `https://upkeep.example.com/`, the admin
- * token this phone was paired with, and what the app's push needs to re-send
- * its subscription each time it opens.
+ * the root the app opens, such as `https://upkeep.example.com/`, the token
+ * this phone was paired with, and whether it keeps a push subscription (and
+ * the server's id for it), which the app sends again each time it opens.
  */
 package dev.timmo.upkeep
 
 import android.content.Context
 import android.net.Uri
-import org.json.JSONObject
 
 object Address {
   private const val PREFS = "upkeep.address"
@@ -16,13 +15,14 @@ object Address {
   private const val TOKEN = "token"
   private const val TOKEN_NAME = "tokenName"
   private const val PUSH = "push"
+  private const val SUBSCRIPTION = "subscription"
 
   /** The address the app opens, or null before one is given. */
   fun get(context: Context): String? = prefs(context).getString(URL, null)
 
   fun set(context: Context, url: String) = prefs(context).edit().putString(URL, url).apply()
 
-  /** The admin token this phone was paired with, or null when it wasn't. */
+  /** The token this phone was paired with, or null when it wasn't. */
   fun token(context: Context): String? = prefs(context).getString(TOKEN, null)?.ifEmpty { null }
 
   fun tokenName(context: Context): String? = prefs(context).getString(TOKEN_NAME, null)?.ifEmpty { null }
@@ -32,11 +32,16 @@ object Address {
 
   fun clearToken(context: Context) = prefs(context).edit().remove(TOKEN).remove(TOKEN_NAME).apply()
 
-  /** The page's last push subscription, `MobilePushOptions` as the bridge sends it, while it lasts. */
-  fun push(context: Context): JSONObject? = prefs(context).getString(PUSH, null)?.let(::JSONObject)
+  /** Whether the person wants pushes, so the subscription is sent again when the app opens. */
+  fun pushWanted(context: Context): Boolean = prefs(context).getBoolean(PUSH, false)
 
-  fun setPush(context: Context, params: JSONObject?) =
-    prefs(context).edit().apply { if (params == null) remove(PUSH) else putString(PUSH, params.toString()) }.apply()
+  fun setPushWanted(context: Context, wanted: Boolean) = prefs(context).edit().putBoolean(PUSH, wanted).apply()
+
+  /** The server's id for this phone's push subscription, or null while it has none. */
+  fun subscription(context: Context): String? = prefs(context).getString(SUBSCRIPTION, null)
+
+  fun setSubscription(context: Context, id: String?) =
+    prefs(context).edit().apply { if (id == null) remove(SUBSCRIPTION) else putString(SUBSCRIPTION, id) }.apply()
 
   /** An address's origin, its scheme, host and port, as the shell compares them. */
   fun originOf(url: String): String =
@@ -45,7 +50,7 @@ object Address {
       "${uri.scheme}://${uri.host}$port"
     }
 
-  /** A link the server sent, such as `./?task=abc`, at the address. */
+  /** A link the server sent, such as `./?sheet=abc`, at the address. */
   fun resolve(context: Context, link: String?): String? {
     val root = get(context) ?: return null
 

@@ -3,9 +3,10 @@
  * the person gave, or the bundled address page until there's one. Whatever
  * signs in before Upkeep, such as Authelia with a password manager, one-time
  * codes or a passkey, stays in the app as in a browser, and its passkeys work
- * where the site lists the app in its assetlinks.json. The page's push
- * requests carry the phone's paired token, so they get past the server's own
- * sign-in too, and are sent again each time the app opens, in case Android
+ * where the site lists the app in its assetlinks.json. A phone paired with a
+ * code keeps its own token, which the app's calls to the server carry,
+ * pushes included: it subscribes through the Notifier after pairing, and
+ * sends the subscription again each time the app opens, in case Android
  * renewed the push address while the app was closed.
  */
 package dev.timmo.upkeep
@@ -13,14 +14,12 @@ package dev.timmo.upkeep
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
-import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import androidx.webkit.WebResourceErrorCompat
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import dev.timmo.groundwork.shell.Bridge
-import dev.timmo.groundwork.shell.Push
 import dev.timmo.groundwork.shell.ShellActivity
 import java.net.HttpURLConnection
 import java.net.URL
@@ -130,16 +129,20 @@ class MainActivity : ShellActivity() {
       val url = params.getString("url")
       val token = params.optString("token").ifEmpty { null }
 
-      // A token belongs to the server it was issued by
+      // A token, and the pushes it signed, belong to the server they came from
       if (token != null) {
+        UpkeepPush.forget(this)
         Address.setToken(this, token, params.optString("tokenName").ifEmpty { null })
       } else if (Address.get(this)?.let(Address::originOf) != Address.originOf(url)) {
+        UpkeepPush.forget(this)
         Address.clearToken(this)
       }
 
       Address.set(this, url)
       reply.ok(true)
       refreshOrigins(params.optString("page").ifEmpty { url })
+
+      if (token != null) subscribeAfterPairing()
     }
 
     bridge.handle("changeAddress") { _, reply ->
@@ -147,26 +150,19 @@ class MainActivity : ShellActivity() {
       webView.loadUrl(addressPage)
     }
 
-    // The shell's push requests, signed in as the page is, and kept so they
-    // can be sent again
-    bridge.handle("subscribePush") { request, reply ->
+    // The shell's push requests, answered through the Notifier
+    bridge.handle("pushState") { _, reply -> reply.ok(UpkeepPush.state(this)) }
+
+    bridge.handle("subscribePush") { _, reply ->
       withNotificationPermission { granted ->
-        if (!granted) return@withNotificationPermission reply.ok("denied")
-
-        val params = request.paramsObject
-
-        Address.setPush(this, params)
-        Push.subscribe(this, signedIn(params)) { reply.ok(it) }
+        if (granted) UpkeepPush.subscribe(this) { reply.ok(it) } else reply.ok("denied")
       }
     }
 
-    bridge.handle("unsubscribePush") { request, reply ->
-      Address.setPush(this, null)
-      Push.unsubscribe(this, signedIn(request.paramsObject)) { reply.ok(true) }
-    }
+    bridge.handle("unsubscribePush") { _, reply -> UpkeepPush.unsubscribe(this) { reply.ok(true) } }
   }
 
-  /** Redeems a pairing code at the server's address, giving this phone's own admin token and its name. */
+  /** Redeems a pairing code at the server, giving this phone's own token and its name. */
   private fun redeem(url: String, code: String, name: String): JSONObject {
     val connection = URL(url).openConnection() as HttpURLConnection
 
@@ -177,57 +173,42 @@ class MainActivity : ShellActivity() {
       connection.doOutput = true
       connection.setRequestProperty("content-type", "application/json")
       connection.outputStream.use {
-        it.write(JSONObject().put("code", code).apply { if (name.isNotEmpty()) put("name", name) }.toString().toByteArray())
+        it.write(JSONObject().put("code", code).put("name", name.ifEmpty { Build.MODEL }).toString().toByteArray())
       }
 
       val status = connection.responseCode
       val text =
         (if (status < 400) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
 
-      if (status !in 200..299) error(if (status == 403) "refused" else "status $status")
+      if (status !in 200..299) error(if (status == 410) "expired" else "status $status")
 
-      val redeemed = JSONObject(text)
+      // The server answers the new token's record and its secret, once
+      val issued = JSONObject(text)
 
-      return JSONObject().put("token", redeemed.getString("token")).put("name", redeemed.getString("name"))
+      return JSONObject().put("token", issued.getString("secret")).put("name", issued.getJSONObject("token").getString("name"))
     } finally {
       connection.disconnect()
     }
   }
 
-  /**
-   * Push options signed in as the page is: the paired token as a Bearer
-   * header when the page sent none, and the WebView's cookies for the
-   * server, so the requests get past whatever signs in before Upkeep.
-   */
-  private fun signedIn(params: JSONObject): JSONObject {
-    val service = params.getString("service")
-    val headers = JSONObject(params.optJSONObject("headers")?.toString() ?: "{}")
-
-    if (!headers.keys().asSequence().any { it.equals("Authorization", ignoreCase = true) }) {
-      Address.token(this)?.let { headers.put("Authorization", "Bearer $it") }
+  /** Subscribes to pushes once a pairing opens Upkeep, asking for notifications first. */
+  private fun subscribeAfterPairing() {
+    withNotificationPermission { granted ->
+      if (granted) UpkeepPush.subscribe(this) {}
     }
-
-    CookieManager.getInstance().getCookie(service)?.let { headers.put("Cookie", it) }
-
-    return JSONObject(params.toString()).put("headers", headers)
   }
 
   /**
-   * Sends the push subscription again once a page of Upkeep's has loaded, so
-   * it's signed in: Android can renew the push address while the app is
-   * closed, and the sign-in in front of Upkeep may have turned it away then.
+   * Sends the push subscription again once a page of Upkeep's has loaded:
+   * Android can renew the push address while the app is closed, and the
+   * sign-in in front of Upkeep may have turned it away then.
    */
   private fun refreshPush() {
-    if (pushRefreshed) return
-
-    val params = Address.push(this) ?: return
+    if (pushRefreshed || !Address.pushWanted(this)) return
 
     if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
 
-    // Only for the address the app opens now
-    if (Address.originOf(params.getString("service")) != Address.get(this)?.let(Address::originOf)) return
-
     pushRefreshed = true
-    Push.subscribe(this, signedIn(params)) {}
+    UpkeepPush.subscribe(this) {}
   }
 }
