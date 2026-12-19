@@ -9,11 +9,17 @@
  */
 import { BunServices } from "@effect/platform-bun";
 import type { MachineId, SessionId } from "@upkeep/api/ids";
-import { MachineId as MachineIdSchema } from "@upkeep/api/ids";
+import {
+  CoordinatorId,
+  MachineId as MachineIdSchema,
+  SessionId as SessionIdSchema,
+} from "@upkeep/api/ids";
+import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
 import {
   type Observed,
   Session,
   SessionNotFound,
+  type Wake,
 } from "@upkeep/api/sessions/Schema";
 import {
   type Interface,
@@ -43,24 +49,91 @@ export interface Recording {
   readonly observed: Array<Observed>;
   /** Every session it was asked the owner of, in order. */
   readonly asked: Array<string>;
+  /** The sessions whose role is `coordinator`; any other known session is a builder. */
+  readonly coordinators: Set<string>;
+  /** Every wake sent, in order. */
+  readonly woken: Array<Wake>;
 }
 
 export const newRecording = (): Recording => ({
   known: new Set(),
   observed: [],
   asked: [],
+  coordinators: new Set(),
+  woken: [],
 });
 
 const decodeSession = Schema.decodeUnknownSync(Session);
 
 const unused = () => Effect.die("The stand-in for Sessions doesn't do that");
 
+const ownedBy = CoordinatorId.make("upkeep");
+
+/** The coordinator's own session the stand-in wakes. */
+export const coordinatorSession = SessionIdSchema.make("ses_coordinator");
+
+/** A stand-in for Coordinators that knows the one coordinator and its session. */
+export const coordinatorsLayer = Layer.succeed(
+  CoordinatorsService,
+  CoordinatorsService.of({
+    list: unused,
+    get: ({ coordinator }) =>
+      Effect.succeed({
+        id: coordinator,
+        name: coordinator,
+        description: "",
+        remit: {
+          repos: [],
+          ownerGlobs: [],
+          paths: [],
+          machines: [],
+          topics: [],
+        },
+        session: coordinatorSession,
+        state: "active" as const,
+      }),
+    create: unused,
+    update: unused,
+    route: unused,
+    send: unused,
+    reply: unused,
+    accept: unused,
+    decline: unused,
+    markRead: unused,
+    messages: unused,
+    brief: unused,
+    attachSession: unused,
+    freshSession: unused,
+    retire: unused,
+    changes: () => Stream.empty,
+  }),
+);
+
 export const sessionsLayer = (recording: Recording) =>
   Layer.succeed(
     SessionsService,
     SessionsService.of({
       start: unused,
-      get: unused,
+      get: ({ session }) =>
+        recording.known.has(session)
+          ? Effect.succeed(
+              decodeSession({
+                id: session,
+                title: "t",
+                role: recording.coordinators.has(session)
+                  ? "coordinator"
+                  : "builder",
+                owner: { coordinator: ownedBy },
+                why: "w",
+                profile: "p/m",
+                machine,
+                runner: "headless",
+                directory: "/",
+                state: "running",
+                startedAt: new Date(start).toISOString(),
+              }),
+            )
+          : Effect.fail(new SessionNotFound({ session })),
       list: unused,
       ownerOf: ({ session }) => {
         recording.asked.push(session);
@@ -74,7 +147,7 @@ export const sessionsLayer = (recording: Recording) =>
           : Effect.fail(new SessionNotFound({ session }));
       },
       link: unused,
-      wake: unused,
+      wake: (input) => Effect.sync(() => void recording.woken.push(input)),
       compact: unused,
       fresh: unused,
       end: unused,
@@ -121,6 +194,7 @@ export const layer = (
     layerClient(fake),
     heldLayer(),
     sessionsLayer(recording),
+    coordinatorsLayer,
     Layer.succeed(Identity, Identity.of({ machine, version: "0" })),
     layerOf(options.file ?? {}),
   ).pipe(

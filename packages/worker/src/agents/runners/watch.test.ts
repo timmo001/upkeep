@@ -3,8 +3,8 @@
  * sequences of snapshots: an observe is emitted exactly when the state, what
  * it waits on or the title changed, `ended` never reverts, a permission is
  * held once after a minute of waiting and not before, one whose prompt goes
- * (or whose session ends) is withdrawn once, and a renamed title is put back
- * once per rename.
+ * (or whose session ends) is withdrawn once, a renamed title is put back
+ * once per rename, and a turn a restart cut off is nudged and no other.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
@@ -27,6 +27,7 @@ const step = gen.record({
   active: gen.constantFrom(true, false),
   title: gen.constantFrom("A", "B", "C"),
   end: gen.int({ min: 0, max: 14 }),
+  restart: gen.int({ min: 0, max: 5 }),
 });
 
 const steps = gen.array(step, { minLength: 1, maxLength: 24 });
@@ -34,6 +35,8 @@ const steps = gen.array(step, { minLength: 1, maxLength: 24 });
 interface Frame {
   readonly at: number;
   readonly seen: Seen;
+  readonly restarted: boolean;
+  readonly before: Memory;
   readonly decision: Decision;
 }
 
@@ -45,6 +48,7 @@ const play = (
     active: boolean;
     title: string;
     end: number;
+    restart: number;
   }>,
 ): ReadonlyArray<Frame> => {
   let memory: Memory = empty;
@@ -68,14 +72,37 @@ const play = (
       forms: each.form ? [{ id: "f", title: "a question" }] : [],
     };
 
-    const decision = decide(memory, seen, at);
+    const restarted = each.restart === 0;
+    const decision = decide(memory, seen, at, restarted);
+    const before = memory;
 
     memory = decision.memory;
-    frames.push({ at, seen, decision });
+    frames.push({ at, seen, restarted, before, decision });
   }
 
   return frames;
 };
+
+propTest(
+  "a nudge comes only with a restart, to a session last seen running that isn't running or ended now",
+  property(steps, (list, cx) => {
+    let nudges = 0;
+
+    for (const frame of play(list)) {
+      const expected =
+        frame.restarted &&
+        frame.before.observed?.state === "running" &&
+        !frame.seen.active &&
+        frame.decision.memory.observed?.state !== "ended";
+
+      expect(frame.decision.nudge).toBe(expected);
+
+      if (frame.decision.nudge) nudges += 1;
+    }
+
+    cx.collect(nudges > 0 ? "nudged" : "never-nudged");
+  }),
+);
 
 propTest(
   "an observe is emitted exactly when the state, what it waits on or the title changed",

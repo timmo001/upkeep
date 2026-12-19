@@ -19,12 +19,7 @@ import {
   Path,
   Schema,
 } from "effect";
-import {
-  markingFor,
-  markingOf,
-  markingOfSession,
-  type Marking,
-} from "./meta.ts";
+import { markingFor, markingOfSession, type Marking } from "./meta.ts";
 import { join, split } from "./profile.ts";
 
 /** The brief, a blank line and `---`, then the prompt; the prompt alone with no brief. */
@@ -114,7 +109,7 @@ export const existing = (
 ) =>
   Effect.gen(function* () {
     const marking: Marking = Option.getOrElse(
-      markingOf(info.metadata),
+      markingOfSession(info),
       (): Marking => ({}),
     );
 

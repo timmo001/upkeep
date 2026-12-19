@@ -6,6 +6,8 @@
  * or of title is observed once; a title OpenCode's titler changed is put
  * back once per rename; a permission pending for a minute is held once; and
  * one that is no longer pending, or whose session ended, is withdrawn once.
+ * A session last seen running that isn't now, when OpenCode restarted since,
+ * is to be nudged once.
  */
 import type { SessionState } from "@upkeep/api/sessions/Schema";
 
@@ -59,6 +61,8 @@ export interface Decision {
   readonly retitle: string | undefined;
   readonly hold: ReadonlyArray<Pending>;
   readonly withdraw: ReadonlyArray<string>;
+  /** The turn that was running when OpenCode restarted is nudged to carry on, once. */
+  readonly nudge: boolean;
 }
 
 export const stateOf = (memory: Memory, seen: Seen): Observation => {
@@ -89,7 +93,17 @@ const same = (one: Observation | undefined, other: Observation) =>
   one.until === other.until &&
   one.title === other.title;
 
-export const decide = (memory: Memory, seen: Seen, now: number): Decision => {
+/**
+ * `restarted` says OpenCode restarted, or the relay lost it and found it
+ * again, since the last look. A session last seen running that's now neither
+ * running nor ended was cut off mid-turn, and is nudged.
+ */
+export const decide = (
+  memory: Memory,
+  seen: Seen,
+  now: number,
+  restarted = false,
+): Decision => {
   const next = stateOf(memory, seen);
   const ended = next.state === "ended";
   const pending = new Map<string, number>();
@@ -133,5 +147,10 @@ export const decide = (memory: Memory, seen: Seen, now: number): Decision => {
     retitle,
     hold,
     withdraw,
+    nudge:
+      restarted &&
+      memory.observed?.state === "running" &&
+      !ended &&
+      !seen.active,
   };
 };

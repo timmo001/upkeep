@@ -6,10 +6,12 @@
  * the server doesn't know yet is looked at again while its own time says it's
  * live, whether or not it's marked, and cost the server one look and OpenCode
  * nothing: many old ones are left alone, restart or not, until one is updated
- * or runs again. A child keeps its own title.
+ * or runs again. A child keeps its own title. A turn OpenCode's restart cut off
+ * is nudged once (and the server isn't told it went idle), and a nudge that
+ * fails wakes the owning coordinator.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the fixtures need synchronous real files, outside the service under test */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Service as HeldService } from "@upkeep/api/held/Service";
@@ -19,8 +21,8 @@ import {
 } from "@upkeep/opencode-client/testing";
 import { Duration, Effect, ManagedRuntime } from "effect";
 import { TestClock } from "effect/testing";
-import { layer, newRecording, start } from "./testing.ts";
-import { learnWithin, lookAgainEvery, make } from "./Watcher.ts";
+import { coordinatorSession, layer, newRecording, start } from "./testing.ts";
+import { learnWithin, lookAgainEvery, make, nudgeText } from "./Watcher.ts";
 
 const replyRoute = "POST api/session/:id/permission/:id/reply";
 const permissionRoute = "GET api/session/:id/permission";
@@ -394,6 +396,112 @@ test("an answer two passes see at once is replied to OpenCode once", async () =>
 
   expect(fake.count(replyRoute)).toBe(1);
   expect(fake.replies).toHaveLength(1);
+
+  await base.dispose();
+});
+
+const promptRoute = "POST api/session/:id/prompt";
+
+/** A session Upkeep knows, running a turn, seen once by the relay. */
+const running = async () => {
+  const recording = newRecording();
+  const base = ManagedRuntime.make(layer(fake, root, recording));
+  const { pass } = await base.runPromise(make);
+
+  const session = fake.seed({
+    title: "t",
+    directory: "/d",
+    metadata: { upkeep: { key: "k", title: "t" } },
+  });
+
+  recording.known.add(session.id);
+  session.busy = true;
+
+  await base.runPromise(pass);
+
+  return { base, pass, session, recording };
+};
+
+const nudges = () =>
+  fake.prompts.filter((prompt) => prompt.text === nudgeText).length;
+
+test("a turn cut off by OpenCode going down and coming back is nudged once, and the server isn't told it went idle", async () => {
+  const { base, pass, session, recording } = await running();
+
+  fake.down();
+  await base.runPromise(pass);
+  fake.back();
+  session.busy = false;
+
+  await base.runPromise(pass);
+  await base.runPromise(pass);
+  await base.runPromise(pass);
+
+  expect(nudges()).toBe(1);
+  expect(recording.observed.map((each) => each.state)).toEqual(["running"]);
+  expect(recording.woken).toHaveLength(0);
+
+  await base.dispose();
+});
+
+test("a service that restarted between two passes, under a new registration, nudges a turn it cut off", async () => {
+  const { base, pass, session } = await running();
+
+  writeFileSync(
+    `${root}/state/opencode/service.json`,
+    JSON.stringify({
+      url: "http://127.0.0.1:4096",
+      password: "secret",
+      id: "two",
+      pid: 2,
+    }),
+  );
+  session.busy = false;
+
+  await base.runPromise(pass);
+  await base.runPromise(pass);
+
+  expect(nudges()).toBe(1);
+
+  await base.dispose();
+});
+
+test("a turn that ends with no restart isn't nudged", async () => {
+  const { base, pass, session, recording } = await running();
+
+  session.busy = false;
+
+  await base.runPromise(pass);
+  await base.runPromise(pass);
+
+  expect(nudges()).toBe(0);
+  expect(recording.observed.map((each) => each.state)).toEqual([
+    "running",
+    "idle",
+  ]);
+
+  await base.dispose();
+});
+
+test("a nudge that fails wakes the owning coordinator once, with what happened", async () => {
+  const { base, pass, session, recording } = await running();
+
+  fake.down();
+  await base.runPromise(pass);
+  fake.back();
+  session.busy = false;
+  fake.failNext(promptRoute);
+
+  await base.runPromise(pass);
+  await base.runPromise(pass);
+  await base.runPromise(pass);
+
+  expect(fake.count(promptRoute)).toBe(1);
+  expect(recording.woken).toHaveLength(1);
+  expect(recording.woken[0]?.session).toBe(coordinatorSession);
+  expect(recording.woken[0]?.reason).toBe("worker");
+  expect(recording.woken[0]?.message).toContain(session.id);
+  expect(recording.woken[0]?.message).toContain("OpenCodeRejected");
 
   await base.dispose();
 });

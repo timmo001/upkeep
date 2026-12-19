@@ -13,20 +13,36 @@
  * to OpenCode) and is looked at again every pass while it was updated in the
  * last two minutes, every five while it's still live (running, or updated in
  * the last half hour), and not at all once it's idle and old, until it's
- * updated or runs again. His answers arrive through `held.changes`: allow once
+ * updated or runs again. When OpenCode restarts (its registration changes) or
+ * is lost and found again, a session that was running and isn't now was cut
+ * off mid-turn: it's told once to carry on, and when that fails its owner's
+ * coordinator (General's, for a coordinator's own session) is woken with
+ * what happened. His answers arrive through `held.changes`: allow once
  * replies `once`, allow always and allow for reply `always` (the coordinator
  * makes the scope's change when Sessions wakes it), deny replies `reject`;
  * a reply to a prompt that's gone is ignored, and one that couldn't reach
  * OpenCode is tried again on the next pass.
  */
 import type { HeldId } from "@upkeep/api/ids";
-import { SessionId } from "@upkeep/api/ids";
+import { CoordinatorId, SessionId } from "@upkeep/api/ids";
+import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
 import type { Held } from "@upkeep/api/held/Schema";
 import { Service as HeldService } from "@upkeep/api/held/Service";
 import { Service as SessionsService } from "@upkeep/api/sessions/Service";
 import { OpenCode, type SessionError } from "@upkeep/opencode-client/Client";
+import * as Registration from "@upkeep/opencode-client/Registration";
 import type * as Wire from "@upkeep/opencode-client/Schema";
-import { Clock, Duration, Effect, Layer, Option, Schema, Stream } from "effect";
+import {
+  Clock,
+  Duration,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Schema,
+  Stream,
+} from "effect";
 import { markingOfSession } from "./meta.ts";
 import {
   decide,
@@ -60,6 +76,12 @@ export const lookAgainEvery = Duration.minutes(5);
 export const liveWithin = Duration.minutes(30);
 
 const decodeSession = Schema.decodeUnknownSync(SessionId);
+
+const general = CoordinatorId.make("general");
+
+/** What a turn that OpenCode's restart cut off is told, once. */
+export const nudgeText =
+  "OpenCode restarted while you were working, and the turn you were in was cut off. Carry on from where you were.";
 
 const permissionTitle = (request: Wire.PermissionRequest) => {
   const message = request.message?.trim();
@@ -95,12 +117,53 @@ export const make = Effect.gen(function* () {
   const oc = yield* OpenCode;
   const sessions = yield* SessionsService;
   const held = yield* HeldService;
+  const coordinators = yield* CoordinatorsService;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const memories = new Map<string, Memory>();
   // Sessions the server doesn't know: the session's time when last missed,
   // and when to look again (never, until its time moves or it runs)
   const unknown = new Map<string, { stamp: number; next: number }>();
   const holds = new Map<HeldId, Hold>();
+  // Which OpenCode service the last pass saw, and whether a call since lost it
+  let service: string | undefined;
+  let lost = false;
+  // Sessions nudged after a restart and not seen running since
+  const nudged = new Set<string>();
   let rebuilt = false;
+
+  const serviceNow = Registration.read.pipe(
+    Effect.provideService(FileSystem.FileSystem, fs),
+    Effect.provideService(Path.Path, path),
+    Effect.map((found) => `${found.id ?? ""}/${found.pid ?? ""}`),
+    Effect.orElseSucceed((): string | undefined => undefined),
+  );
+
+  /** Wakes the coordinator that owns the session, or General's when it's a coordinator's own. */
+  const tellCoordinator = (session: string, text: (title: string) => string) =>
+    Effect.gen(function* () {
+      const found = yield* sessions.get({ session: decodeSession(session) });
+
+      const coordinator = yield* coordinators.get({
+        coordinator:
+          found.role === "coordinator" ? general : found.owner.coordinator,
+      });
+
+      if (coordinator.session === undefined) return;
+
+      yield* sessions.wake({
+        session: coordinator.session,
+        reason: "worker",
+        message: text(found.title),
+      });
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning(
+          `Couldn't wake a coordinator about ${session}`,
+          cause,
+        ),
+      ),
+    );
 
   const heldIdOf = (session: string, permission: string) => {
     for (const [id, hold] of holds)
@@ -223,6 +286,7 @@ export const make = Effect.gen(function* () {
     listed: Wire.SessionInfo | undefined,
     active: boolean,
     now: number,
+    restarted: boolean,
   ) {
     const missed = unknown.get(session);
 
@@ -257,11 +321,40 @@ export const make = Effect.gen(function* () {
     }
 
     const seen = yield* seenOf(session, listed, active);
-    const decision = decide(before, seen, now);
+    const decision = decide(before, seen, now, restarted);
     let next = decision.memory;
+    let observing = decision.observe;
 
-    if (decision.observe !== undefined) {
-      const observed = decision.observe;
+    if (seen.active) nudged.delete(session);
+
+    if (decision.nudge && !nudged.has(session)) {
+      const failed = yield* oc.prompt(session, nudgeText).pipe(
+        Effect.as(undefined),
+        Effect.catch((error) =>
+          Effect.succeed(
+            `${error._tag}${"message" in error ? `: ${error.message}` : ""}`,
+          ),
+        ),
+      );
+
+      if (failed === undefined) {
+        // Carrying on: the server hears of it when the session stops, not of the gap
+        nudged.add(session);
+        observing = undefined;
+        next = { ...next, observed: before.observed };
+      } else {
+        const label = seen.wanted ?? (seen.title || session);
+
+        yield* tellCoordinator(
+          session,
+          (title) =>
+            `${title || label} (${session}) was mid-turn when OpenCode restarted, and nudging it to carry on failed (${failed}). It is idle now; sessions.transcript reads its output.`,
+        );
+      }
+    }
+
+    if (observing !== undefined) {
+      const observed = observing;
 
       const ok = yield* sessions
         .observe({
@@ -385,6 +478,16 @@ export const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const listed = yield* oc.list();
     const running = new Set(yield* oc.active());
+    const current = yield* serviceNow;
+
+    // The service is new when its registration changed, or when a call lost
+    // it and it's back; a turn running then was cut off
+    const restarted =
+      lost ||
+      (current !== undefined && service !== undefined && current !== service);
+
+    lost = false;
+    service = current ?? service;
 
     // Every session OpenCode has here, not only the ones Upkeep marked: a
     // session linked from the plugin, or a subagent, has none
@@ -401,9 +504,12 @@ export const make = Effect.gen(function* () {
     yield* Effect.forEach(
       ids,
       (id) =>
-        watchOne(id, byId.get(id), running.has(id), now).pipe(
+        watchOne(id, byId.get(id), running.has(id), now, restarted).pipe(
           Effect.catchTags({
-            OpenCodeUnavailable: () => Effect.void,
+            OpenCodeUnavailable: () =>
+              Effect.sync(() => {
+                lost = true;
+              }),
             OpenCodeRejected: () => Effect.void,
           }),
         ),
@@ -423,7 +529,10 @@ export const make = Effect.gen(function* () {
     );
   }).pipe(
     Effect.catchTags({
-      OpenCodeUnavailable: () => Effect.void,
+      OpenCodeUnavailable: () =>
+        Effect.sync(() => {
+          lost = true;
+        }),
       OpenCodeRejected: () => Effect.void,
     }),
   );

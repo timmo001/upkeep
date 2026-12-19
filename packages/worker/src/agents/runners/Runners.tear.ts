@@ -11,7 +11,9 @@
  * and passes run alone afterwards, in order. Sessions OpenCode has that the
  * server learns of later (made by another tool, or children of a started one
  * that inherit its marking), new or hours old, appear, wake and are learned
- * of at any point, so a pass can miss them first.
+ * of at any point, so a pass can miss them first. A restart of OpenCode under
+ * every running turn, with the nudge to carry on getting through or failing,
+ * runs alone too.
  *
  * It checks that there is one OpenCode session per key across restarts; that
  * a repeated message key prompts once; that a follower sees every message
@@ -67,6 +69,7 @@ import {
   liveWithin,
   lookAgainEvery,
   make as makeRelay,
+  nudgeText,
 } from "./Watcher.ts";
 import { markingOf } from "./meta.ts";
 
@@ -89,6 +92,7 @@ type Act =
   | { op: "learn"; n: number }
   | { op: "wake"; n: number }
   | { op: "restart" }
+  | { op: "cutoff"; fail: boolean }
   | { op: "down" }
   | { op: "back" }
   | { op: "tick"; seconds: 15 | 30 | 70 | 600 | 2400 };
@@ -227,6 +231,7 @@ const setUpdated = (session: FakeSession, ms: number) =>
 
 const permissionRoute = "GET api/session/:id/permission";
 const formRoute = "GET api/session/:id/form";
+const promptRoute = "POST api/session/:id/prompt";
 
 const on = <A, E>(
   app: App,
@@ -585,6 +590,75 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       return { ...base, result: "ok" };
     }
 
+    case "cutoff": {
+      // OpenCode restarts under every running turn, and a nudge to carry on
+      // may or may not get through
+      const pass = Effect.flatMap(Relay, (relay) => relay.pass);
+
+      const looked = async () => {
+        await advance(app, 15);
+        await on(app, pass);
+      };
+
+      if (!app.fake.up) return { ...base, result: "none" };
+
+      await looked();
+
+      const cut = app.started.flatMap((each) => {
+        const found = app.fake.sessions.get(each.id);
+
+        return found !== undefined &&
+          found.busy &&
+          !found.archived &&
+          found.permissions.length === 0 &&
+          found.forms.length === 0
+          ? [found]
+          : [];
+      });
+
+      if (cut.length === 0) return { ...base, result: "none" };
+
+      const nudges = (session: string) =>
+        app.fake.prompts.filter(
+          (prompt) => prompt.session === session && prompt.text === nudgeText,
+        ).length;
+
+      const wakes = (session: string) =>
+        app.recording.woken.filter((wake) =>
+          wake.message.includes(`(${session})`),
+        ).length;
+
+      const before = cut.map((each) => ({
+        id: each.id,
+        nudges: nudges(each.id),
+        wakes: wakes(each.id),
+      }));
+
+      app.fake.down();
+      await looked();
+      app.fake.back();
+
+      for (const each of cut) each.busy = false;
+
+      if (a.fail) app.fake.failNext(promptRoute, 1_000);
+
+      await looked();
+      await looked();
+
+      app.fake.failNext(promptRoute, 0);
+
+      const bad = before.filter(
+        (each) =>
+          nudges(each.id) - each.nudges !== (a.fail ? 0 : 1) ||
+          wakes(each.id) - each.wakes !== (a.fail ? 1 : 0),
+      );
+
+      return {
+        ...base,
+        result: bad.length === 0 ? "ok" : `cutoff-wrong:${a.fail}`,
+      };
+    }
+
     case "down": {
       app.fake.down();
 
@@ -668,7 +742,14 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
   }
 };
 
-const sequential = new Set(["restart", "down", "back", "tick", "follow"]);
+const sequential = new Set([
+  "restart",
+  "cutoff",
+  "down",
+  "back",
+  "tick",
+  "follow",
+]);
 
 const modelHost = host<App, Act, Reply, Snap>({
   open: async (ctx) => {
@@ -840,6 +921,8 @@ export default test<Act, State, { runners: typeof modelHost }>({
       ...keys.map((key) => choice<Act>({ op: "start", key, herdr: false }, 3)),
       choice<Act>({ op: "start", key: "k0", herdr: true }),
       choice<Act>({ op: "restart" }),
+      choice<Act>({ op: "cutoff", fail: false }),
+      choice<Act>({ op: "cutoff", fail: true }),
       choice<Act>({ op: "down" }),
       choice<Act>({ op: "back" }),
       choice<Act>({ op: "tick", seconds: 15 }, 2),
@@ -906,6 +989,12 @@ export default test<Act, State, { runners: typeof modelHost }>({
     );
 
     if (raw.op === "tick") w.state.ticks += 1;
+
+    assert(
+      !raw.result.startsWith("cutoff-wrong"),
+      "a-turn-OpenCodes-restart-cut-off-is-nudged-once-and-a-failed-nudge-wakes-its-coordinator-once",
+      raw.result,
+    );
 
     if (raw.op === "start") {
       assert(
