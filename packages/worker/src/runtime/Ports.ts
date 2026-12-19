@@ -1,0 +1,98 @@
+/**
+ * The two ports the runtime routes to and doesn't implement: the session
+ * runner (W2's runners, behind `worker.startSession` and its kin) and the
+ * Inbox door (W2's `plannotator inbox` client, behind `worker.inboxSend`).
+ * Each has a default that says it's absent, so a worker without them still
+ * runs scripts; the integrator swaps in W2's layers when W2 merges.
+ */
+import {
+  type InboxSent,
+  type InboxWithdraw,
+  type KeyedInboxSend,
+  NotRunningHere,
+  type RunSession,
+  RunnerFailed,
+  type SessionMessage,
+  type WorkerSessionRef,
+} from "@upkeep/api/channel";
+import type { SessionId } from "@upkeep/api/ids";
+import { InboxUnreachable } from "@upkeep/api/inbox/Schema";
+import type {
+  ReadTranscript,
+  Runner,
+  Session,
+  Transcript,
+  TranscriptMessage,
+} from "@upkeep/api/sessions/Schema";
+import { Context, Effect, Layer, Stream } from "effect";
+
+export class SessionRunner extends Context.Service<
+  SessionRunner,
+  {
+    /** The runners this machine has, for its hello. */
+    readonly runners: () => Effect.Effect<ReadonlyArray<Runner>>;
+    /** The sessions it's running now, for `worker.describe`. */
+    readonly sessions: () => Effect.Effect<ReadonlyArray<SessionId>>;
+    readonly start: (input: RunSession) => Effect.Effect<Session, RunnerFailed>;
+    readonly message: (
+      input: SessionMessage,
+    ) => Effect.Effect<void, NotRunningHere | RunnerFailed>;
+    readonly transcript: (
+      input: ReadTranscript,
+    ) => Effect.Effect<Transcript, NotRunningHere | RunnerFailed>;
+    readonly follow: (
+      input: WorkerSessionRef,
+    ) => Stream.Stream<TranscriptMessage, NotRunningHere | RunnerFailed>;
+    readonly compact: (
+      input: WorkerSessionRef,
+    ) => Effect.Effect<void, NotRunningHere | RunnerFailed>;
+    readonly stop: (
+      input: WorkerSessionRef,
+    ) => Effect.Effect<void, NotRunningHere>;
+  }
+>()("@upkeep/worker/runtime/Ports/SessionRunner") {
+  /** No runner: it starts nothing, and knows no session. */
+  static readonly layerNone = Layer.succeed(
+    SessionRunner,
+    SessionRunner.of({
+      runners: () => Effect.succeed([]),
+      sessions: () => Effect.succeed([]),
+      start: () =>
+        Effect.fail(
+          new RunnerFailed({ message: "No session runner on this worker" }),
+        ),
+      message: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+      transcript: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+      follow: ({ session }) => Stream.fail(new NotRunningHere({ session })),
+      compact: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+      stop: ({ session }) => Effect.fail(new NotRunningHere({ session })),
+    }),
+  );
+}
+
+export class Door extends Context.Service<
+  Door,
+  {
+    readonly send: (
+      input: KeyedInboxSend,
+    ) => Effect.Effect<InboxSent, InboxUnreachable>;
+    readonly withdraw: (
+      input: InboxWithdraw,
+    ) => Effect.Effect<void, InboxUnreachable>;
+  }
+>()("@upkeep/worker/runtime/Ports/Door") {
+  /** No door: every send and withdraw fails `InboxUnreachable`. */
+  static readonly layerNone = Layer.succeed(
+    Door,
+    Door.of({
+      send: () =>
+        Effect.fail(
+          new InboxUnreachable({ message: "No Inbox door on this worker" }),
+        ),
+      withdraw: () =>
+        Effect.fail(
+          new InboxUnreachable({ message: "No Inbox door on this worker" }),
+        ),
+    }),
+  );
+}
