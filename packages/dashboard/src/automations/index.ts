@@ -47,6 +47,7 @@ import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import {
   DateTime,
+  Deferred,
   Effect,
   Fiber,
   Option,
@@ -207,6 +208,7 @@ export class AutomationsSheet extends LitElement {
   declare private editor: Editor | undefined;
 
   private following: Following | undefined;
+  private generation = 0;
   private followed: Remote | undefined;
   private readonly fibers = new Set<Fiber.Fiber<void>>();
   private readonly trials = new Map<string, Fiber.Fiber<void>>();
@@ -269,6 +271,7 @@ export class AutomationsSheet extends LitElement {
     const fiber = remote.runFork(effect);
 
     this.fibers.add(fiber);
+    fiber.addObserver(() => this.fibers.delete(fiber));
 
     return fiber;
   }
@@ -283,8 +286,12 @@ export class AutomationsSheet extends LitElement {
       if (
         target?.area === "automations" &&
         target.params.automation !== undefined
-      )
+      ) {
         this.expanded = target.params.automation;
+
+        if (remote !== undefined && this.followed === remote)
+          this.loadRuns(target.params.automation);
+      }
     }
 
     if (remote === undefined) {
@@ -298,6 +305,9 @@ export class AutomationsSheet extends LitElement {
 
     if (this.followed === remote) return;
 
+    const generation = ++this.generation;
+    const current = () => this.generation === generation;
+
     stop(this.following);
     this.followed = remote;
     this.load = "loading";
@@ -306,21 +316,33 @@ export class AutomationsSheet extends LitElement {
       automations: ReadonlyArray<Automation>,
       parks: ReadonlyArray<Park>,
     ) => {
+      if (!current()) return;
+
       this.automations = automations;
       this.parks = parks;
       this.load = "ready";
     };
 
-    const changed = (change: RunChange) => this.runChanged(change);
+    const changed = (change: RunChange) => {
+      if (current()) this.runChanged(change);
+    };
+
+    const listed = (id: AutomationId, open: ReadonlyArray<Run>) => {
+      if (current()) this.runsOf = { ...this.runsOf, [id]: open };
+    };
+
+    const expanded = () => this.expanded;
 
     // The definitions and parks are read when the sheet opens and again after
-    // a dropped link; the runs a details view lists follow `runs.changes`
+    // a dropped link, which also reads the runs of the automation that is
+    // open; the runs a details view lists follow `runs.changes`, and a
+    // stream that ends or drops ends the body so it is followed again
     const body = Effect.gen(function* () {
       const runs = yield* Runs.Service;
 
-      yield* runs.changes().pipe(
+      const following = yield* runs.changes().pipe(
         Stream.runForEach((change) => Effect.sync(() => changed(change))),
-        Effect.forkChild({ startImmediately: true }),
+        Effect.forkScoped({ startImmediately: true }),
       );
 
       const [automations, parks] = yield* Effect.all([
@@ -330,14 +352,17 @@ export class AutomationsSheet extends LitElement {
 
       loaded(automations, parks);
 
-      yield* Effect.never;
+      const open = expanded();
+
+      if (open !== undefined)
+        listed(open, yield* runs.list({ automation: open }));
+
+      yield* Fiber.join(following);
     });
 
     this.following = follow(remote, body, () => {
-      this.load = "unreachable";
+      if (current()) this.load = "unreachable";
     });
-
-    if (this.expanded !== undefined) this.loadRuns(this.expanded);
   }
 
   /** An open run changed or ended, for the automations whose runs are listed. */
@@ -462,33 +487,56 @@ export class AutomationsSheet extends LitElement {
 
     const watching = this.fork(this.watchTrial(id, queued.decision, run.id));
 
-    if (watching !== undefined) this.trials.set(id, watching);
+    if (watching !== undefined) {
+      this.trials.set(id, watching);
+      watching.addObserver(() => {
+        if (this.trials.get(id) === watching) this.trials.delete(id);
+      });
+    }
   }
 
-  /** Waits for the trial run's end row in the Log and shows what it came to. */
+  /**
+   * Waits for the trial run's end row in the Log and shows what it came to,
+   * then lets the Log stream go: it stops as soon as the end is shown.
+   */
   private watchTrial(id: AutomationId, decision: GateDecision, run: RunId) {
     const ended = (entry: Entry) => {
       const result = endedOf(entry);
 
-      if (result !== undefined)
-        this.row(id, { trial: { kind: "ended", decision, ended: result } });
+      if (result === undefined) return false;
+
+      this.row(id, { trial: { kind: "ended", decision, ended: result } });
+
+      return true;
     };
 
     const read: Read = { run, limit: 20 };
 
-    return Effect.gen(function* () {
-      const log = yield* Log.Service;
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const log = yield* Log.Service;
+        const settled = yield* Deferred.make<void>();
 
-      // Subscribe before reading, so an end that lands between the two isn't missed
-      yield* log.tail(read).pipe(
-        Stream.runForEach((entry) => Effect.sync(() => ended(entry))),
-        Effect.forkChild({ startImmediately: true }),
-      );
+        // Subscribe before reading, so an end that lands between the two isn't missed
+        yield* log.tail(read).pipe(
+          Stream.runForEach((entry) =>
+            Effect.sync(() => ended(entry)).pipe(
+              Effect.flatMap((done) =>
+                done ? Deferred.succeed(settled, undefined) : Effect.void,
+              ),
+            ),
+          ),
+          Effect.ensuring(Deferred.succeed(settled, undefined)),
+          Effect.forkScoped({ startImmediately: true }),
+        );
 
-      for (const entry of (yield* log.read(read)).entries) ended(entry);
+        const found = (yield* log.read(read)).entries.some(ended);
 
-      yield* Effect.never;
-    }).pipe(Effect.catchCause(() => Effect.void));
+        if (found) yield* Deferred.succeed(settled, undefined);
+
+        yield* Deferred.await(settled);
+      }),
+    ).pipe(Effect.catchCause(() => Effect.void));
   }
 
   private runByHand(automation: Automation) {
@@ -605,8 +653,9 @@ export class AutomationsSheet extends LitElement {
   }
 
   private validate(editor: Editor) {
+    // The draft may be edited while the server checks the one it was sent
     const show = (patch: Partial<Editor>) => {
-      if (this.editor?.id === editor.id)
+      if (this.editor?.id === editor.id && this.editor.draft === editor.draft)
         this.editor = { ...this.editor, ...patch };
     };
 

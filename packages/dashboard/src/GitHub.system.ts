@@ -134,6 +134,15 @@ const rows: ReadonlyArray<Row> = [
     title: "You were mentioned",
     state: "open",
   },
+  // Not a web address, so the panel shows it and never links to it
+  {
+    coordinator: "kestrel",
+    url: "javascript:alert(1)",
+    repo: "timmo001/kestrel",
+    kind: "issue",
+    title: "A link that isn't one",
+    state: "open",
+  },
 ];
 
 const seed = Effect.gen(function* () {
@@ -317,6 +326,10 @@ export default rightTest<never, Act>({
 
       expect(row?.data["asksYou"], "asking-rows-are-marked").toEqual(
         String(item.asksYou),
+      );
+
+      expect(row?.data["linked"], "only-a-web-address-becomes-a-link").toEqual(
+        String(item.url.startsWith("https://")),
       );
 
       expect(

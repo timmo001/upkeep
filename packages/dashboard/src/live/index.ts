@@ -50,7 +50,6 @@ type Load = "loading" | "ready" | "unreachable";
 type Detail =
   | { readonly kind: "loading"; readonly key: string }
   | { readonly kind: "shown"; readonly explained: Explained }
-  | { readonly kind: "gone"; readonly key: string }
   | { readonly kind: "failed"; readonly key: string };
 
 interface Row {
@@ -141,6 +140,7 @@ export class LivePanel extends LitElement {
   declare private workCleared: boolean;
 
   private following: Following | undefined;
+  private generation = 0;
   private loading: Fiber.Fiber<void> | undefined;
   private explaining: Fiber.Fiber<void> | undefined;
   private followed: { remote: Remote; filter: string } | undefined;
@@ -218,15 +218,6 @@ export class LivePanel extends LitElement {
     const remote = this.remote.value;
     const target = this.open.value?.target;
 
-    // A new jump here starts from its own work again
-    if (target !== this.seenTarget) {
-      this.seenTarget = target;
-      this.workCleared = false;
-
-      if (target?.area === "live" && target.params.key !== undefined)
-        this.explain(target.params.key);
-    }
-
     if (remote === undefined) {
       stop(this.following);
       this.following = undefined;
@@ -234,6 +225,16 @@ export class LivePanel extends LitElement {
       this.load = "loading";
 
       return;
+    }
+
+    // A new jump here starts from its own work again; one that arrives before
+    // the remote does is taken up once it has
+    if (target !== this.seenTarget) {
+      this.seenTarget = target;
+      this.workCleared = false;
+
+      if (target?.area === "live" && target.params.key !== undefined)
+        this.explain(target.params.key);
     }
 
     if (this.staticFor !== remote) {
@@ -248,22 +249,32 @@ export class LivePanel extends LitElement {
       return;
 
     stop(this.following);
+    const generation = ++this.generation;
+
     this.followed = { remote, filter: same };
     this.dataset["epoch"] = String(Number(this.dataset["epoch"] ?? "0") + 1);
     this.items = [];
     this.load = "loading";
-    this.following = follow(remote, this.watch(filter), () => {
-      this.load = "unreachable";
-    });
+    this.following = follow(
+      remote,
+      this.watch(filter, () => this.generation === generation),
+      () => {
+        if (this.generation === generation) this.load = "unreachable";
+      },
+    );
   }
 
-  private watch(filter: LiveFilter) {
+  private watch(filter: LiveFilter, current: () => boolean) {
     const loaded = (items: ReadonlyArray<LiveItem>) => {
+      if (!current()) return;
+
       this.items = items;
       this.load = "ready";
     };
 
     const changed = (change: LiveChange) => {
+      if (!current()) return;
+
       const next = applyChange(this.items, change);
 
       if (next !== this.items) this.items = next;
@@ -279,7 +290,7 @@ export class LivePanel extends LitElement {
         Stream.runForEach((change) =>
           Effect.sync(() => (listed ? changed(change) : early.push(change))),
         ),
-        Effect.forkChild({ startImmediately: true }),
+        Effect.forkScoped({ startImmediately: true }),
       );
 
       loaded(yield* live.snapshot(filter));
@@ -333,7 +344,9 @@ export class LivePanel extends LitElement {
       Effect.flatMap(Live.Service, (live) => live.explain({ key })).pipe(
         Effect.match({
           onSuccess: (explained) => show({ kind: "shown", explained }),
-          onFailure: () => show({ kind: "gone", key }),
+          onFailure: () => {
+            this.detail = undefined;
+          },
         }),
         Effect.catchCause(() =>
           Effect.sync(() => show({ kind: "failed", key })),
@@ -411,8 +424,6 @@ export class LivePanel extends LitElement {
         </ul>`;
       case "loading":
         return html`<p aria-busy="true">Loading</p>`;
-      case "gone":
-        return html`<p>${detail.key} has finished.</p>`;
       case "failed":
         return html`<p>The server didn't answer for ${detail.key}.</p>`;
     }

@@ -32,7 +32,7 @@ import {
   selectedContext,
 } from "../shell/contexts.ts";
 import type { Remote } from "../shell/remote.ts";
-import { applyChange, ordered } from "./apply.ts";
+import { applyChange, linkOf, ordered } from "./apply.ts";
 
 type Load = "loading" | "ready" | "unreachable";
 
@@ -57,7 +57,9 @@ export class GitHubPanel extends LitElement {
   declare private unavailable: Unavailable | undefined;
 
   private following: Following | undefined;
+  private generation = 0;
   private working: Fiber.Fiber<void> | undefined;
+  private deciding: Fiber.Fiber<void> | undefined;
   private followed: { remote: Remote; coordinator: CoordinatorId } | undefined;
 
   private readonly remote = new ContextConsumer(this, {
@@ -90,8 +92,10 @@ export class GitHubPanel extends LitElement {
     super.disconnectedCallback();
     stop(this.following);
     stop(this.working);
+    stop(this.deciding);
     this.following = undefined;
     this.working = undefined;
+    this.deciding = undefined;
     this.followed = undefined;
   }
 
@@ -116,24 +120,36 @@ export class GitHubPanel extends LitElement {
 
     stop(this.following);
     stop(this.working);
+    stop(this.deciding);
+
+    const generation = ++this.generation;
+
     this.followed = { remote, coordinator: selected.coordinator };
     this.dataset["epoch"] = String(Number(this.dataset["epoch"] ?? "0") + 1);
     this.items = [];
     this.load = "loading";
     this.refreshing = false;
     this.unavailable = undefined;
-    this.following = follow(remote, this.watch(selected.coordinator), () => {
-      this.load = "unreachable";
-    });
+    this.following = follow(
+      remote,
+      this.watch(selected.coordinator, () => this.generation === generation),
+      () => {
+        if (this.generation === generation) this.load = "unreachable";
+      },
+    );
   }
 
-  private watch(coordinator: CoordinatorId) {
+  private watch(coordinator: CoordinatorId, current: () => boolean) {
     const loaded = (items: ReadonlyArray<AttentionItem>) => {
+      if (!current()) return;
+
       this.items = ordered(items);
       this.load = "ready";
     };
 
     const changed = (change: AttentionChange) => {
+      if (!current()) return;
+
       const next = applyChange(this.items, change);
 
       if (next !== this.items) this.items = next;
@@ -149,7 +165,7 @@ export class GitHubPanel extends LitElement {
         Stream.runForEach((change) =>
           Effect.sync(() => (listed ? changed(change) : early.push(change))),
         ),
-        Effect.forkChild({ startImmediately: true }),
+        Effect.forkScoped({ startImmediately: true }),
       );
 
       loaded(yield* github.attention({ coordinator }));
@@ -170,16 +186,21 @@ export class GitHubPanel extends LitElement {
       return;
 
     const { coordinator } = selected;
+    const generation = this.generation;
 
     this.refreshing = true;
     this.unavailable = undefined;
 
     const done = (items: ReadonlyArray<AttentionItem>) => {
+      if (this.generation !== generation) return;
+
       this.items = ordered(items);
       this.refreshing = false;
     };
 
     const failed = (unavailable: Unavailable | undefined) => {
+      if (this.generation !== generation) return;
+
       this.unavailable = unavailable;
       this.refreshing = false;
     };
@@ -227,7 +248,9 @@ export class GitHubPanel extends LitElement {
         params: held === undefined ? {} : { held },
       });
 
-    remote.runFork(
+    stop(this.deciding);
+
+    this.deciding = remote.runFork(
       Effect.flatMap(Held.Service, (service) =>
         service.list({
           kinds: ["asks-you"],
@@ -299,19 +322,24 @@ export class GitHubPanel extends LitElement {
                       data-asks-you=${item.asksYou}
                       data-state=${item.state}
                       data-title=${item.title}
+                      data-linked=${linkOf(item.url) !== undefined}
                     >
                       <div class="line">
                         <gw-chip tone=${item.asksYou ? "important" : "neutral"}>
                           ${item.asksYou ? "Asks you" : item.kind}
                         </gw-chip>
-                        <a
-                          class="grow"
-                          href=${item.url}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          ${item.title}
-                        </a>
+                        ${
+                          linkOf(item.url) === undefined
+                            ? html`<span class="grow">${item.title}</span>`
+                            : html`<a
+                                class="grow"
+                                href=${item.url}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                ${item.title}
+                              </a>`
+                        }
                         <span class="quiet"
                           >${since(DateTime.toEpochMillis(item.updatedAt), now)}</span
                         >

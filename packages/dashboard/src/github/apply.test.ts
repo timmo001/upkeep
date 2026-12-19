@@ -10,7 +10,7 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
 import { AttentionChange, type AttentionItem } from "@upkeep/api/github/Schema";
 import { DateTime } from "effect";
-import { applyChange, before } from "./apply.ts";
+import { applyChange, before, linkOf } from "./apply.ts";
 
 const coordinator = CoordinatorId.make("upkeep");
 
@@ -97,4 +97,25 @@ propTest(
 
     expect(applyChange(applied, unknown)).toBe(applied);
   }),
+);
+
+const schemes = ["javascript:", "data:", "vbscript:", "file:", "ftp:"];
+
+propTest(
+  "only a web address becomes a link",
+  property(
+    gen.tuple(gen.int({ min: 0, max: 4 }), gen.int({ min: 0, max: 999 })),
+    ([which, n]) => {
+      const web = `https://github.com/timmo001/upkeep/pull/${n}`;
+
+      expect(linkOf(web)).toEqual(web);
+      expect(linkOf(web.replace("https:", "http:"))).toEqual(
+        web.replace("https:", "http:"),
+      );
+      expect(linkOf(`${schemes[which] ?? "javascript:"}alert(${n})`)).toEqual(
+        undefined,
+      );
+      expect(linkOf(`not a url ${n}`)).toEqual(undefined);
+    },
+  ),
 );

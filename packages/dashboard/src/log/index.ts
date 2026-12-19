@@ -37,7 +37,8 @@ import {
   selectedContext,
 } from "../shell/contexts.ts";
 import type { Remote } from "../shell/remote.ts";
-import { mergePage, mergeTail, talkOf } from "./merge.ts";
+import { readOf } from "./filter.ts";
+import { cursorAfter, mergePage, mergeTail, talkOf } from "./merge.ts";
 
 type Load = "loading" | "ready" | "unreachable";
 
@@ -47,13 +48,9 @@ type Raw =
   | { readonly kind: "gone"; readonly run: RunId }
   | { readonly kind: "failed"; readonly run: RunId };
 
-const pageSize = 50;
-
 /** How many pages are read to find enough rows for a narrowed view, or an entry. */
 const fillPages = 6;
 const fillRows = 30;
-
-const runKinds: NonNullable<Read["kinds"]> = ["run"];
 
 const tones: Record<Entry["level"], string> = {
   info: "neutral",
@@ -128,6 +125,9 @@ export class LogPanel extends LitElement {
   declare private raw: Raw | undefined;
 
   private following: Following | undefined;
+  private generation = 0;
+  private exhausted = false;
+  private pageFailed = false;
   private working: Fiber.Fiber<void> | undefined;
   private reading: Fiber.Fiber<void> | undefined;
   private followed: { remote: Remote; filter: string } | undefined;
@@ -207,28 +207,26 @@ export class LogPanel extends LitElement {
   }
 
   private read(before?: LogEntryId): Read {
-    const selected = this.selected.value;
-    const jump = this.jump();
-
-    return {
-      limit: pageSize,
+    return readOf({
+      coordinator: this.selected.value?.coordinator,
+      everyone: this.everyone,
       notableOnly: this.notableOnly,
-      ...(!this.everyone &&
-        selected !== undefined && { coordinator: selected.coordinator }),
-      ...(jump?.run !== undefined && { run: jump.run }),
-      ...(jump?.automation !== undefined && { kinds: runKinds }),
-      ...(before !== undefined && { before }),
-    };
+      jump: this.jump(),
+      before,
+    });
   }
 
   private reopen() {
     const remote = this.remote.value;
     const target = this.open.value?.target;
 
-    // A new jump here starts from its own filter again
+    // A new jump here starts from its own filter again, and scrolls to its
+    // entry again even when it's the one the last jump went to
     if (target !== this.seenTarget) {
       this.seenTarget = target;
       this.cleared = false;
+      this.focused = undefined;
+      this.requestUpdate();
     }
 
     if (remote === undefined || this.selected.value === undefined) {
@@ -249,17 +247,26 @@ export class LogPanel extends LitElement {
     stop(this.following);
     stop(this.working);
     stop(this.reading);
+
+    const generation = ++this.generation;
+
     this.followed = { remote, filter: same };
     this.dataset["epoch"] = String(Number(this.dataset["epoch"] ?? "0") + 1);
     this.entries = [];
     this.next = undefined;
+    this.exhausted = false;
+    this.pageFailed = false;
+    this.focused = undefined;
     this.load = "loading";
     this.paging = false;
     this.following = follow(
       remote,
-      this.watch((before) => this.read(before)),
+      this.watch(
+        (before) => this.read(before),
+        () => this.generation === generation,
+      ),
       () => {
-        this.load = "unreachable";
+        if (this.generation === generation) this.load = "unreachable";
       },
     );
   }
@@ -276,17 +283,34 @@ export class LogPanel extends LitElement {
     return true;
   }
 
-  private watch(read: (before?: LogEntryId) => Read) {
+  /**
+   * Keeps the older rows' cursor from going back, as `cursorAfter` says.
+   */
+  private cursor(next: LogEntryId | undefined) {
+    const after = cursorAfter(
+      { next: this.next, exhausted: this.exhausted },
+      next,
+    );
+
+    this.next = after.next;
+    this.exhausted = after.exhausted;
+  }
+
+  private watch(read: (before?: LogEntryId) => Read, current: () => boolean) {
     const loaded = (
       entries: ReadonlyArray<Entry>,
       next: LogEntryId | undefined,
     ) => {
+      if (!current()) return;
+
       this.entries = mergePage(this.entries, entries);
-      this.next = next;
+      this.cursor(next);
       this.load = "ready";
     };
 
     const tailed = (entry: Entry) => {
+      if (!current()) return;
+
       const merged = mergeTail(this.entries, entry);
 
       if (merged !== this.entries) this.entries = merged;
@@ -304,7 +328,7 @@ export class LogPanel extends LitElement {
         Stream.runForEach((entry) =>
           Effect.sync(() => (listed ? tailed(entry) : early.push(entry))),
         ),
-        Effect.forkChild({ startImmediately: true }),
+        Effect.forkScoped({ startImmediately: true }),
       );
 
       const first = yield* log.read(read());
@@ -340,6 +364,7 @@ export class LogPanel extends LitElement {
     if (remote === undefined || before === undefined || this.paging) return;
 
     const read = this.read(before);
+    const generation = this.generation;
 
     this.paging = true;
     this.pagesRead += 1;
@@ -348,19 +373,25 @@ export class LogPanel extends LitElement {
       entries: ReadonlyArray<Entry>,
       next: LogEntryId | undefined,
     ) => {
+      if (this.generation !== generation) return;
+
       this.entries = mergePage(this.entries, entries);
-      this.next = next;
+      this.cursor(next);
+      this.paging = false;
+    };
+
+    const failed = () => {
+      if (this.generation !== generation) return;
+
+      // Not tried again until the reader scrolls, asks, or changes the view
+      this.pageFailed = true;
       this.paging = false;
     };
 
     this.reading = remote.runFork(
       Effect.flatMap(Log.Service, (log) => log.read(read)).pipe(
         Effect.map((page) => arrived(page.entries, page.next)),
-        Effect.catchCause(() =>
-          Effect.sync(() => {
-            this.paging = false;
-          }),
-        ),
+        Effect.catchCause(() => Effect.sync(failed)),
       ),
     );
   }
@@ -417,11 +448,13 @@ export class LogPanel extends LitElement {
     const items = this.virtual.getVirtualizer().getVirtualItems();
     const last = items.at(-1);
 
-    // Scrolling near the end reads the next page of older rows
+    // Scrolling near the end reads the next page of older rows, unless the
+    // last one failed and nothing has asked again since
     if (
       last !== undefined &&
       last.index >= this.shown.length - 4 &&
-      (this.scroller.value?.scrollTop ?? 0) > 0
+      (this.scroller.value?.scrollTop ?? 0) > 0 &&
+      !this.pageFailed
     )
       this.older();
 
@@ -598,7 +631,13 @@ export class LogPanel extends LitElement {
           ? html`<p role="alert">The server didn't answer. Trying again.</p>`
           : nothing
       }
-      <div class="scroll list" ${ref(this.scroller)}>
+      <div
+        class="scroll list"
+        ${ref(this.scroller)}
+        @scroll=${() => {
+          this.pageFailed = false;
+        }}
+      >
         ${
           this.shown.length === 0
             ? html`<p class="quiet" data-empty>
@@ -627,7 +666,10 @@ export class LogPanel extends LitElement {
                 type="button"
                 data-action="older"
                 ?disabled=${this.paging}
-                @click=${() => this.older()}
+                @click=${() => {
+                  this.pageFailed = false;
+                  this.older();
+                }}
               >
                 ${this.paging ? "Loading" : "Older rows"}
               </button>`

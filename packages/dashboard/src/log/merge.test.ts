@@ -11,7 +11,7 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import { LogEntryId } from "@upkeep/api/ids";
 import type { Entry } from "@upkeep/api/log/Schema";
 import { DateTime } from "effect";
-import { mergePage, mergeTail, talkOf } from "./merge.ts";
+import { cursorAfter, mergePage, mergeTail, talkOf } from "./merge.ts";
 
 const entry = (n: number): Entry => ({
   id: LogEntryId.make(`log_${String(n).padStart(3, "0")}`),
@@ -67,6 +67,33 @@ propTest(
       expect(mergePage(list, [entry(n)])).toBe(list);
     },
   ),
+);
+
+// A cursor is an entry's id, or the end; a reconnect's newest page arrives
+// again between the pages a reader has paged through
+const cursor = gen
+  .int({ min: 0, max: 11 })
+  .map((n) => (n === 0 ? undefined : entry(n).id));
+
+propTest(
+  "the cursor for older rows never goes back, and never leaves the end",
+  property(gen.array(cursor, { maxLength: 16 }), (arrivals) => {
+    let held: ReturnType<typeof cursorAfter> = {
+      next: undefined,
+      exhausted: false,
+    };
+
+    for (const incoming of arrivals) {
+      const after = cursorAfter(held, incoming);
+
+      if (held.exhausted) expect(after.next).toBeUndefined();
+      else if (held.next !== undefined && incoming !== undefined)
+        expect(after.next).toEqual(incoming < held.next ? incoming : held.next);
+
+      expect(after.exhausted).toEqual(held.exhausted || incoming === undefined);
+      held = after;
+    }
+  }),
 );
 
 test("coordinator talk is read as the Coordinators service writes it", () => {

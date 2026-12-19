@@ -19,6 +19,15 @@ export const before = (a: AttentionItem, b: AttentionItem) =>
 export const ordered = (items: ReadonlyArray<AttentionItem>) =>
   items.toSorted(before);
 
+/**
+ * The address a row may link to: only a web address, so a `javascript:` or
+ * `data:` url that got into an item never becomes an `href`.
+ */
+export const linkOf = (url: string) =>
+  URL.canParse(url) && ["https:", "http:"].includes(new URL(url).protocol)
+    ? url
+    : undefined;
+
 const without = (items: ReadonlyArray<AttentionItem>, at: number) => [
   ...items.slice(0, at),
   ...items.slice(at + 1),

@@ -13,6 +13,7 @@ import {
   type ManagedRuntime,
   Option,
   Schedule,
+  type Scope,
 } from "effect";
 import { css, type ReactiveController, type ReactiveControllerHost } from "lit";
 import type { Remote } from "../shell/remote.ts";
@@ -25,15 +26,16 @@ export type Following = Fiber.Fiber<void>;
  * Runs `body` on the remote and runs it again when it ends (a stream the
  * server closed) or fails (a dropped link), so the view reconnects and loads
  * again. A refused token stays refused until the page pairs again. `failed`
- * hears each failure's cause.
+ * hears each failure's cause. Each run has a scope of its own, so what `body`
+ * forks with `Effect.forkScoped` is interrupted before the next run starts.
  */
 export const follow = (
   remote: Remote,
-  body: Effect.Effect<void, unknown, Services>,
+  body: Effect.Effect<void, unknown, Services | Scope.Scope>,
   failed: (cause: Cause.Cause<unknown>) => void,
 ): Following =>
   remote.runFork(
-    body.pipe(
+    Effect.scoped(body).pipe(
       Effect.tapCause((cause) => Effect.sync(() => failed(cause))),
       Effect.sandbox,
       Effect.retry({

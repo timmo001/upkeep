@@ -4,8 +4,10 @@
  * first, by id (the server's ids sort by the time they were made, which its
  * `before` cursor relies on), and an id is in it once: a duplicate changes
  * nothing and hands back the same list, so a row the page already has is not
- * drawn again.
+ * drawn again. The cursor for older rows only moves back, so a reconnect
+ * doesn't undo the paging a reader did.
  */
+import type { LogEntryId } from "@upkeep/api/ids";
 import type { Entry } from "@upkeep/api/log/Schema";
 
 const newer = (a: Entry, b: Entry) => (a.id > b.id ? -1 : a.id < b.id ? 1 : 0);
@@ -44,6 +46,24 @@ export const mergePage = (
   return [...entries, ...fresh]
     .toSorted(newer)
     .filter((entry, index, all) => all[index - 1]?.id !== entry.id);
+};
+
+/**
+ * The cursor for older rows after a page arrives with `incoming`. Only an
+ * older cursor, or the end, replaces the one held: a reconnect reads the
+ * newest page again, and its cursor is newer than one a reader already paged
+ * past; and once the end was reached, a newest page doesn't bring it back.
+ */
+export const cursorAfter = (
+  held: { readonly next: LogEntryId | undefined; readonly exhausted: boolean },
+  incoming: LogEntryId | undefined,
+) => {
+  if (incoming === undefined) return { next: undefined, exhausted: true };
+
+  if (held.exhausted || (held.next !== undefined && incoming >= held.next))
+    return held;
+
+  return { next: incoming, exhausted: false };
 };
 
 /**

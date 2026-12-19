@@ -75,6 +75,7 @@ export class RailPanel extends LitElement {
   declare private load: Load;
 
   private following: Following | undefined;
+  private generation = 0;
   private followed: { remote: Remote; coordinator: CoordinatorId } | undefined;
   private readonly remote = new ContextConsumer(this, {
     context: remoteContext,
@@ -147,29 +148,39 @@ export class RailPanel extends LitElement {
       return;
 
     stop(this.following);
+    const generation = ++this.generation;
+
     this.followed = { remote, coordinator: selected.coordinator };
     this.record = undefined;
     this.messages = [];
     this.brief = undefined;
     this.load = "loading";
-    this.following = follow(remote, this.watch(selected.coordinator), () => {
-      this.load = "unreachable";
-    });
+    this.following = follow(
+      remote,
+      this.watch(selected.coordinator, () => this.generation === generation),
+      () => {
+        if (this.generation === generation) this.load = "unreachable";
+      },
+    );
   }
 
-  private watch(coordinator: CoordinatorId) {
+  private watch(coordinator: CoordinatorId, current: () => boolean) {
     const loaded = (
       record: Coordinator | undefined,
       messages: ReadonlyArray<Message>,
       brief: BriefPages,
     ) => {
+      if (!current()) return;
+
       this.record = record ?? "missing";
       this.messages = messages;
       this.brief = brief;
       this.load = "ready";
     };
 
-    const changed = (change: CoordinatorChange) =>
+    const changed = (change: CoordinatorChange) => {
+      if (!current()) return;
+
       CoordinatorChange.match(change, {
         Coordinator: (found) => {
           if (found.coordinator.id === coordinator)
@@ -181,6 +192,7 @@ export class RailPanel extends LitElement {
           if (next !== this.messages) this.messages = next;
         },
       });
+    };
 
     return Effect.gen(function* () {
       const coordinators = yield* Coordinators.Service;
@@ -193,7 +205,7 @@ export class RailPanel extends LitElement {
         Stream.runForEach((change) =>
           Effect.sync(() => (listed ? changed(change) : early.push(change))),
         ),
-        Effect.forkChild({ startImmediately: true }),
+        Effect.forkScoped({ startImmediately: true }),
       );
 
       const [record, messages, brief] = yield* Effect.all([
