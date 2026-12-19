@@ -16,8 +16,10 @@
  * that wake a session, delivers wakes stored for a machine that was away
  * once it's back, and every minute looks for stalled sessions (`stuck.ts`),
  * waking the owning coordinator once for each. A worker going idle tells its
- * coordinator its last message and whether the turn ended with a report; a
- * second idle in a row that didn't is held as a `failure`.
+ * coordinator its last message and whether the turn ended with a report, is
+ * waiting on something it started or stopped partway; a second idle in a row
+ * that stopped is held as a `failure`, and a waiting one only wakes it when
+ * it asks something.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
@@ -85,9 +87,10 @@ import {
 } from "./owner.ts";
 import {
   activityOf,
+  asksYou,
   checkStuckEvery,
+  endingOf,
   idleText,
-  reported,
   runningStuckAfter,
   stallOf,
   stuckText,
@@ -1282,14 +1285,20 @@ export const layerSql = Layer.effect(
 
     /**
      * A worker going idle: what it last said and how the turn ended. A
-     * second idle in a row that stopped partway, with no report between, is
-     * held as a `failure` on its coordinator (Held wakes it, not this).
+     * report clears the count of stops; a second idle in a row that stopped
+     * partway, with no report between, is held as a `failure` on its
+     * coordinator (Held wakes it, not this). A turn waiting on something it
+     * started never counts, and only wakes the coordinator when its last
+     * message asks it something.
      */
     const idleSaid = Effect.fnUntraced(function* (row: Row) {
       const looked = yield* lookAt(row);
 
       if (looked === undefined)
-        return `${row.title} (${row.id}) is idle. sessions.transcript reads its output.`;
+        return {
+          text: `${row.title} (${row.id}) is idle. sessions.transcript reads its output.`,
+          wake: true,
+        };
 
       const text = idleText({
         title: row.title,
@@ -1297,11 +1306,19 @@ export const layerSql = Layer.effect(
         last: looked.message,
       });
 
-      if (reported(looked.message)) {
+      const ending = endingOf(looked.message);
+
+      if (ending === "report") {
         partway.delete(row.id);
 
-        return text;
+        return { text, wake: true };
       }
+
+      if (ending === "waiting")
+        return {
+          text,
+          wake: looked.message !== undefined && asksYou(looked.message.text),
+        };
 
       const count = (partway.get(row.id) ?? 0) + 1;
 
@@ -1318,7 +1335,7 @@ export const layerSql = Layer.effect(
           about: { session: decodeSessionId(row.id) },
         });
 
-      return text;
+      return { text, wake: true };
     });
 
     const workerSaid = Effect.fnUntraced(function* (row: Row, before: string) {
@@ -1328,11 +1345,17 @@ export const layerSql = Layer.effect(
         case "idle":
           return yield* idleSaid(row);
         case "waiting":
-          return `${row.title} (${row.id}) is waiting: ${row.until ?? "on you"}. sessions.transcript reads its output.`;
+          return {
+            text: `${row.title} (${row.id}) is waiting: ${row.until ?? "on you"}. sessions.transcript reads its output.`,
+            wake: true,
+          };
         case "ended":
           partway.delete(row.id);
 
-          return `${row.title} (${row.id}) ended. sessions.transcript reads its output.`;
+          return {
+            text: `${row.title} (${row.id}) ended. sessions.transcript reads its output.`,
+            wake: true,
+          };
         default:
           return undefined;
       }
@@ -1347,9 +1370,15 @@ export const layerSql = Layer.effect(
 
       if (after.owner_run !== null) return;
 
-      const message = yield* workerSaid(after, before.state);
+      const said = yield* workerSaid(after, before.state);
 
-      if (message === undefined) return;
+      if (said === undefined) return;
+
+      if (!said.wake) {
+        yield* note(said.text, after, "info", false);
+
+        return;
+      }
 
       if (after.state === "waiting")
         waitedAt.set(after.id, DateTime.toEpochMillis(yield* DateTime.now));
@@ -1357,7 +1386,7 @@ export const layerSql = Layer.effect(
       yield* wakeCoordinator(
         decodeCoordinatorId(after.owner_coordinator),
         "worker",
-        message,
+        said.text,
       );
     });
 

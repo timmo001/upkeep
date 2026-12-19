@@ -12,8 +12,9 @@ import { propTest } from "@anomaly/tear/pbt/bun";
 import { DateTime, Duration } from "effect";
 import {
   activityOf,
+  asksYou,
+  endingOf,
   lastDoing,
-  reported,
   runningStuckAfter,
   stallOf,
   startingStuckAfter,
@@ -132,10 +133,43 @@ const said = (text: string) => ({
 });
 
 propTest(
-  "a turn that closes by saying it is waiting is never a report, however much comes before, and a finished one is",
+  "a turn that closes by saying it is waiting is waiting, never a report or a stop, however much comes before, and a finished one is a report",
   property(finished, closing, (done, waiting) => {
-    expect(reported(said(done))).toBe(true);
-    expect(reported(said(`${done} ${waiting}`))).toBe(false);
-    expect(reported(said(`${waiting} ${"x".repeat(400)} ${done}`))).toBe(true);
+    expect(endingOf(said(done))).toBe("report");
+    expect(endingOf(said(`${done} ${waiting}`))).toBe("waiting");
+    expect(endingOf(said(`${waiting} ${"x".repeat(400)} ${done}`))).toBe(
+      "report",
+    );
+  }),
+);
+
+propTest(
+  "a turn with no text, a person's last message or an unfinished tool call is stopped, not waiting",
+  property(finished, gen.constantFrom("running", "pending"), (done, status) => {
+    expect(endingOf(undefined)).toBe("stopped");
+    expect(endingOf(said(""))).toBe("stopped");
+    expect(endingOf({ ...said(done), role: "user" as const })).toBe("stopped");
+    expect(
+      endingOf({
+        ...said(done),
+        parts: [{ type: "tool", name: "shell", state: { status } }],
+      }),
+    ).toBe("stopped");
+  }),
+);
+
+const asks = gen.constantFrom(
+  "Which branch should I use?",
+  "I need the token before I can go on.",
+  "Need you to approve the deploy.",
+  "Tell me which one you prefer.",
+);
+
+propTest(
+  "a message asks the coordinator something only when its last 300 characters do",
+  property(finished, asks, (done, ask) => {
+    expect(asksYou(done)).toBe(false);
+    expect(asksYou(`${done} ${ask}`)).toBe(true);
+    expect(asksYou(`${ask} ${"x".repeat(400)} ${done}`)).toBe(false);
   }),
 );

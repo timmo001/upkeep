@@ -6,7 +6,8 @@
  * message's time and the times of that message's parts, so a tool starting or
  * finishing counts. The check runs every `checkStuckEvery`. Also what a
  * worker going idle tells its coordinator: its last message, and whether the
- * turn ended with a report or stopped partway.
+ * turn ended with a report, is waiting on something it started or stopped
+ * partway. Only a waiting idle that asks the coordinator something wakes it.
  */
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import { DateTime, Duration, Match, Option, Schema } from "effect";
@@ -166,23 +167,41 @@ const tailLength = 300;
 export const saysWaiting = (text: string): boolean =>
   waitingWords.test(text.trim().slice(-tailLength));
 
+/** How a turn ended: with a report, paused on something it started, or neither. */
+export type Ending = "report" | "waiting" | "stopped";
+
 /**
- * Whether a turn ended with a report: its newest message is the agent's, has
- * text, has no tool call left unfinished, and doesn't close by saying it is
- * waiting (on checks, a build, a reply). One that ends on a tool call, with no
- * text, on a message of the person's, or on a wait stopped partway.
+ * How a turn ended, from its newest message. `waiting`: the agent's, closing
+ * by saying it is waiting on something it started (checks, a build, CI, a
+ * reply). `report`: the agent's, with text and no tool call left unfinished.
+ * `stopped`: anything else, such as ending on a tool call, with no text, or on
+ * a message of the person's.
  */
-export const reported = (message: TranscriptMessage | undefined): boolean =>
-  message !== undefined &&
-  message.role === "assistant" &&
-  message.text.trim() !== "" &&
-  !saysWaiting(message.text) &&
-  partsOf(message).every(
+export const endingOf = (message: TranscriptMessage | undefined): Ending => {
+  if (
+    message === undefined ||
+    message.role !== "assistant" ||
+    message.text.trim() === ""
+  )
+    return "stopped";
+
+  if (saysWaiting(message.text)) return "waiting";
+
+  return partsOf(message).every(
     (part) =>
       part.type !== "tool" ||
       part.state?.status === "completed" ||
       part.state?.status === "error",
-  );
+  )
+    ? "report"
+    : "stopped";
+};
+
+const asking = /\?|\bI need\b|\bneed you\b|\btell me\b/i;
+
+/** Whether a message's closing words ask the coordinator something. */
+export const asksYou = (text: string): boolean =>
+  asking.test(text.trim().slice(-tailLength));
 
 const trimLast = 600;
 
@@ -197,11 +216,18 @@ export const idleText = (input: {
   if (input.last === undefined)
     return `${who}. It has no messages. sessions.transcript reads its output.`;
 
-  const ended = reported(input.last)
-    ? "Its turn ended with a report"
-    : input.last.role === "assistant" && saysWaiting(input.last.text)
-      ? "Its turn stopped while waiting on something, with no report"
-      : `Its turn stopped partway, last doing ${lastDoing(input.last)}`;
+  const ended = Match.value(endingOf(input.last)).pipe(
+    Match.when("report", () => "Its turn ended with a report"),
+    Match.when(
+      "waiting",
+      () => "Its turn is paused, waiting on something it started",
+    ),
+    Match.when(
+      "stopped",
+      () => `Its turn stopped partway, last doing ${lastDoing(input.last)}`,
+    ),
+    Match.exhaustive,
+  );
 
   const said =
     input.last.text.trim() === ""

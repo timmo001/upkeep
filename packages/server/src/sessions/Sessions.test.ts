@@ -1080,9 +1080,6 @@ test("a worker going idle tells its coordinator its last message and whether it 
 
       const afterThree = yield* failures;
 
-      yield* say("Pushed and CI started. Waiting on background checks.");
-      yield* idle;
-
       const heard = Effect.map(fixture.delivered, (all) =>
         toSession(all, own.id).map((delivery) => delivery.message),
       );
@@ -1106,13 +1103,84 @@ test("a worker going idle tells its coordinator its last message and whether it 
   expect(result.afterOne).toEqual([]);
   expect(result.afterTwo).toEqual(["Worker keeps stopping without a report"]);
   expect(result.afterThree).toEqual(result.afterTwo);
-  expect(
-    result.heard.some((message) =>
-      message.includes(
-        "Its turn stopped while waiting on something, with no report. Its last message: Pushed and CI started. Waiting on background checks.",
-      ),
-    ),
-  ).toBe(true);
+});
+
+test("a worker going idle while it waits on something it started never counts as a stop, and only wakes its coordinator when it asks something", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+      const log = yield* Log.Service;
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const at = yield* DateTime.now;
+
+      const say = (text: string, status?: string) =>
+        Ref.set(fixture.transcript, [
+          {
+            id: "m",
+            role: "assistant",
+            text,
+            parts:
+              status === undefined
+                ? []
+                : [{ type: "tool", name: "shell", state: { status } }],
+            at,
+          },
+        ]);
+
+      const idle = Effect.gen(function* () {
+        yield* sessions.observe({ session: worker.id, state: "running" });
+        yield* sessions.observe({ session: worker.id, state: "idle" });
+      });
+
+      const heard = Effect.map(fixture.delivered, (all) =>
+        toSession(all, own.id).map((delivery) => delivery.message),
+      );
+
+      yield* say("Lint is clean; waiting on the Tear run in the background.");
+      yield* idle;
+      yield* idle;
+      yield* idle;
+      yield* idle;
+
+      const quiet = yield* heard;
+      const afterWaits = yield* failures;
+
+      yield* say("Pushed. Waiting on CI. Which branch should I rebase onto?");
+      yield* idle;
+
+      const asked = yield* heard;
+
+      yield* say("", "running");
+      yield* idle;
+      yield* idle;
+
+      return {
+        worker,
+        quiet,
+        afterWaits,
+        asked,
+        afterStops: yield* failures,
+        notes: (yield* log.read({ kinds: ["session"], limit: 50 })).entries
+          .filter((entry) => entry.text.includes("is idle"))
+          .map((entry) => [entry.text, entry.notable] as const),
+      };
+    }),
+  );
+
+  expect(result.quiet).toEqual([]);
+  expect(result.afterWaits).toEqual([]);
+  expect(result.asked).toHaveLength(1);
+  expect(result.asked[0]).toBe(
+    `Worker (${result.worker.id}) is idle. Its turn is paused, waiting on something it started. Its last message: Pushed. Waiting on CI. Which branch should I rebase onto? sessions.transcript reads its output.`,
+  );
+  expect(result.afterStops).toEqual(["Worker keeps stopping without a report"]);
+  expect(result.notes).toHaveLength(4);
+  expect(result.notes.every(([, notable]) => !notable)).toBe(true);
+  expect(result.notes[0]?.[0]).toContain(
+    "Its turn is paused, waiting on something it started",
+  );
 });
 
 test("a session running with no activity for 30 minutes wakes its coordinator once, with what it was doing, and again only after new activity", async () => {
