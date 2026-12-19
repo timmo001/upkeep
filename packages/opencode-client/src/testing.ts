@@ -72,6 +72,7 @@ export interface FakeSession {
   readonly directory: string;
   metadata: Schema.Json;
   readonly model: Schema.Json;
+  readonly parentID?: string;
   archived: boolean;
   busy: boolean;
   readonly created: number;
@@ -183,6 +184,7 @@ export class FakeOpenCode {
     return {
       id: session.id,
       title: session.title,
+      ...(session.parentID !== undefined && { parentID: session.parentID }),
       model: session.model,
       location: { directory: session.directory },
       time: {
@@ -232,6 +234,7 @@ export class FakeOpenCode {
     readonly title: string;
     readonly directory: string;
     readonly metadata: Schema.Json;
+    readonly parentID?: string;
   }): FakeSession {
     const id = `ses_${this.name}${this.next()}`;
 
@@ -240,6 +243,7 @@ export class FakeOpenCode {
       title: input.title,
       directory: input.directory,
       metadata: input.metadata,
+      ...(input.parentID !== undefined && { parentID: input.parentID }),
       model: { id: "m", providerID: "p" },
       archived: false,
       busy: false,

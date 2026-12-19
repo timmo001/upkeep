@@ -8,7 +8,10 @@
  * stops, the service going down and back, a permission appearing and being
  * answered in Held or somewhere else, and the relay's passes with the
  * clock moved. Concurrent calls run together; restarts, outages, follows
- * and passes run alone afterwards, in order.
+ * and passes run alone afterwards, in order. Sessions OpenCode has that the
+ * server learns of later (made by another tool, or children of a started one
+ * that inherit its marking) appear and are learned of at any point, so a
+ * pass can miss them first.
  *
  * It checks that there is one OpenCode session per key across restarts; that
  * a repeated message key prompts once; that a follower sees every message
@@ -16,8 +19,10 @@
  * OpenCode doesn't have fails `NotRunningHere` and one to a service that's
  * down fails `RunnerFailed`, never a defect; that a permission has at most
  * one open held item; that after a pass no held item waits on a prompt that
- * is gone; and that every reply sent to OpenCode is the one his answer maps
- * to.
+ * is gone; that every reply sent to OpenCode is the one his answer maps
+ * to; that a session the server learns of is observed by the next pass (or,
+ * if it was missed for two minutes first, within five); and that no session
+ * is retitled, a child least of all to its parent's title.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services -- the model's fixtures need synchronous real files, outside the service under test */
 import { mkdtempSync, rmSync } from "node:fs";
@@ -36,6 +41,7 @@ import { HeldId, SessionId } from "@upkeep/api/ids";
 import { FakeOpenCode } from "@upkeep/opencode-client/testing";
 import {
   Context,
+  Duration,
   Effect,
   Exit,
   Fiber,
@@ -50,7 +56,7 @@ import { TestClock } from "effect/testing";
 import { SessionRunner } from "../../runtime/Ports.ts";
 import { layer as runnersLayer } from "./Runners.ts";
 import { type Recording, layer, newRecording } from "./testing.ts";
-import { make as makeRelay } from "./Watcher.ts";
+import { learnWithin, lookAgainEvery, make as makeRelay } from "./Watcher.ts";
 import { markingOf } from "./meta.ts";
 
 const keys = ["k0", "k1", "k2"] as const;
@@ -67,6 +73,9 @@ type Act =
   | { op: "dismiss"; n: number }
   | { op: "answer"; n: number; choice: (typeof choices)[number] }
   | { op: "follow"; n: number }
+  | { op: "adopt" }
+  | { op: "child"; n: number }
+  | { op: "learn"; n: number }
   | { op: "restart" }
   | { op: "down" }
   | { op: "back" }
@@ -113,12 +122,17 @@ interface HeldView {
 interface Snap {
   readonly up: boolean;
   readonly started: ReadonlyArray<{ readonly n: number; readonly id: string }>;
+  readonly extras: ReadonlyArray<{
+    readonly n: number;
+    readonly learned: boolean;
+  }>;
   readonly openHeld: ReadonlyArray<{ readonly n: number }>;
   readonly perKey: Readonly<Record<string, number>>;
   readonly perText: Readonly<Record<string, number>>;
   readonly followers: ReadonlyArray<FollowerView>;
   readonly duplicates: number;
   readonly wrongReplies: number;
+  readonly wrongTitles: number;
   readonly staleHeld: number;
 }
 
@@ -141,6 +155,17 @@ const waitFor = async (condition: () => boolean, ms = 400) => {
 interface Relay {
   readonly pass: Effect.Effect<void>;
   readonly listen: Effect.Effect<void>;
+}
+
+/** A session OpenCode has that Upkeep's server learns of later: one made by another tool, or a child of a started one. */
+interface Extra {
+  readonly id: string;
+  readonly title: string;
+  readonly child: boolean;
+  /** When the server learned of it, in ms of the model's clock. */
+  knownAt: number | undefined;
+  /** When a pass first looked at it and the server didn't know it. */
+  firstMissAt: number | undefined;
 }
 
 const Relay = Context.Service<Relay, Relay>("RunnersModel/Relay");
@@ -170,6 +195,7 @@ interface App {
   readonly calls: { n: number };
   readonly counter: { n: number };
   readonly started: Array<{ readonly n: number; readonly id: string }>;
+  readonly extras: Array<Extra>;
   readonly followers: Array<Follower>;
   readonly usedKeys: Set<string>;
   listener: Fiber.Fiber<unknown, unknown> | undefined;
@@ -453,6 +479,61 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       };
     }
 
+    case "adopt": {
+      const made = app.fake.seed({
+        title: `Adopted ${app.extras.length}`,
+        directory: "/d",
+        metadata: {},
+      });
+
+      app.extras.push({
+        id: made.id,
+        title: made.title,
+        child: false,
+        knownAt: undefined,
+        firstMissAt: undefined,
+      });
+
+      return { ...base, result: "ok" };
+    }
+
+    case "child": {
+      const parent = app.started[a.n];
+      const inherited = parent && app.fake.sessions.get(parent.id);
+
+      if (parent === undefined || inherited === undefined)
+        return { ...base, result: "none" };
+
+      const made = app.fake.seed({
+        title: `Child ${app.extras.length}`,
+        directory: "/d",
+        metadata: inherited.metadata,
+        parentID: parent.id,
+      });
+
+      app.extras.push({
+        id: made.id,
+        title: made.title,
+        child: true,
+        knownAt: undefined,
+        firstMissAt: undefined,
+      });
+
+      return { ...base, result: "ok" };
+    }
+
+    case "learn": {
+      const extra = app.extras[a.n];
+
+      if (extra === undefined || extra.knownAt !== undefined)
+        return { ...base, result: "none" };
+
+      app.recording.known.add(extra.id);
+      extra.knownAt = app.clock;
+
+      return { ...base, result: "ok" };
+    }
+
     case "restart": {
       for (const follower of app.followers) follower.status = "dead";
 
@@ -488,6 +569,28 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
 
       if (!Exit.isSuccess(exit) || !up) return { ...base, result: tagOf(exit) };
 
+      // What a pass owes: a session the server learned of while the relay was
+      // still within its grace window is observed by the next pass; one it
+      // learned of later, by a pass five minutes on
+      const owed = app.extras.filter((extra) => {
+        if (extra.knownAt === undefined) return false;
+
+        const wait =
+          extra.firstMissAt === undefined ||
+          extra.knownAt - extra.firstMissAt < Duration.toMillis(learnWithin)
+            ? 0
+            : Duration.toMillis(lookAgainEvery);
+
+        return (
+          app.clock > extra.knownAt + wait &&
+          !app.recording.observed.some((each) => each.session === extra.id)
+        );
+      });
+
+      for (const extra of app.extras)
+        if (extra.knownAt === undefined && extra.firstMissAt === undefined)
+          extra.firstMissAt = app.clock;
+
       const stale = viewHeld(await heldItems(app)).filter(
         (item) =>
           item.state === "open" &&
@@ -498,7 +601,11 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
           ),
       );
 
-      return { ...base, result: stale.length > 0 ? "stale" : "ok" };
+      return {
+        ...base,
+        result:
+          owed.length > 0 ? "stranded" : stale.length > 0 ? "stale" : "ok",
+      };
     }
   }
 };
@@ -524,6 +631,7 @@ const modelHost = host<App, Act, Reply, Snap>({
       calls: { n: 0 },
       counter: { n: 0 },
       started: [],
+      extras: [],
       followers: [],
       usedKeys: new Set(),
       listener: undefined,
@@ -574,6 +682,8 @@ const modelHost = host<App, Act, Reply, Snap>({
     const perKey: Record<string, number> = {};
 
     for (const session of app.fake.sessions.values()) {
+      if (session.parentID !== undefined) continue;
+
       const key = Option.getOrUndefined(markingOf(session.metadata))?.key;
 
       if (key !== undefined) perKey[key] = (perKey[key] ?? 0) + 1;
@@ -612,6 +722,10 @@ const modelHost = host<App, Act, Reply, Snap>({
     return {
       up,
       started: app.started,
+      extras: app.extras.map((extra, n) => ({
+        n,
+        learned: extra.knownAt !== undefined,
+      })),
       openHeld: open.map((_, n) => ({ n })),
       perKey,
       perText,
@@ -625,6 +739,15 @@ const modelHost = host<App, Act, Reply, Snap>({
       })),
       duplicates: [...counts.values()].filter((count) => count > 1).length,
       wrongReplies,
+      wrongTitles: app.extras.filter(
+        (extra) =>
+          app.fake.sessions.get(extra.id)?.title !== extra.title ||
+          app.recording.observed.some(
+            (each) =>
+              each.session === extra.id &&
+              (each.title ?? extra.title) !== extra.title,
+          ),
+      ).length,
       staleHeld: open.filter(
         (item) =>
           !(
@@ -663,6 +786,7 @@ export default test<Act, State, { runners: typeof modelHost }>({
       choice<Act>({ op: "back" }),
       choice<Act>({ op: "tick", seconds: 15 }, 2),
       choice<Act>({ op: "tick", seconds: 70 }, 2),
+      choice<Act>({ op: "adopt" }),
       choice<Act>({ op: "message", n: -1, key: "m0" }),
       choice<Act>({ op: "message", n: -1, key: "m3" }),
       choice<Act>({ op: "compact", n: -1 }),
@@ -681,7 +805,12 @@ export default test<Act, State, { runners: typeof modelHost }>({
       choice<Act>({ op: "ask", n: each.n }, 2),
       choice<Act>({ op: "dismiss", n: each.n }),
       choice<Act>({ op: "follow", n: each.n }, 2),
+      choice<Act>({ op: "child", n: each.n }),
     ]);
+
+    const learning = (snap?.extras ?? []).flatMap((each) =>
+      each.learned ? [] : [choice<Act>({ op: "learn", n: each.n }, 3)],
+    );
 
     const answers = open.flatMap((each) =>
       choices.map((pick) =>
@@ -689,7 +818,7 @@ export default test<Act, State, { runners: typeof modelHost }>({
       ),
     );
 
-    return [...fixed, ...targeted, ...answers];
+    return [...fixed, ...targeted, ...learning, ...answers];
   },
   act(w, a) {
     w.hosts.runners.send(a);
@@ -698,6 +827,11 @@ export default test<Act, State, { runners: typeof modelHost }>({
     const raw = decodeReply(rawReply);
 
     assert(raw.result !== "defect", "no-call-fails-as-a-defect", raw.op);
+    assert(
+      raw.result !== "stranded",
+      "a-session-the-server-learns-of-is-observed-by-the-next-pass-or-within-five-minutes",
+      raw.op,
+    );
     assert(
       raw.result !== "stale",
       "after-a-pass-no-held-item-waits-on-a-prompt-that-is-gone",
@@ -760,6 +894,10 @@ export default test<Act, State, { runners: typeof modelHost }>({
     expect(
       snap.wrongReplies,
       "every-reply-is-the-one-his-answer-maps-to",
+    ).toEqual(0);
+    expect(
+      snap.wrongTitles,
+      "a-session-keeps-its-own-title-and-a-child-is-never-given-its-parents",
     ).toEqual(0);
 
     for (const follower of snap.followers) {

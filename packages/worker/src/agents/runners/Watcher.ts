@@ -1,12 +1,16 @@
 /**
  * The relay: the worker's side of what a session is doing. Every 15 seconds
- * (Effect `Clock`) it reads the sessions Upkeep marked and their pending
+ * (Effect `Clock`) it reads the sessions OpenCode has here and their pending
  * permissions and questions, and `watch.ts` decides what changed: it tells
- * the server (`sessions.observe`), puts a renamed title back, holds a
- * permission that has waited a minute for him (`held.hold`, keyed by the
+ * the server (`sessions.observe`), puts a renamed title back (only on a
+ * session Upkeep started, never on a child that inherited its parent's
+ * marking), holds a permission that has waited a minute for him
+ * (`held.hold`, keyed by the
  * session and the permission, with its last summary line `Permission <id>`
  * so a restarted worker finds what it already held), and withdraws one whose
- * prompt is gone. His answers arrive through `held.changes`: allow once
+ * prompt is gone. A session the server doesn't know yet, such as one just
+ * made whose start hasn't returned, is looked at again every pass for two
+ * minutes and every five after, never given up on. His answers arrive through `held.changes`: allow once
  * replies `once`, allow always and allow for reply `always` (the coordinator
  * makes the scope's change when Sessions wakes it), deny replies `reject`;
  * a reply to a prompt that's gone is ignored, and one that couldn't reach
@@ -20,7 +24,7 @@ import { Service as SessionsService } from "@upkeep/api/sessions/Service";
 import { OpenCode, type SessionError } from "@upkeep/opencode-client/Client";
 import type * as Wire from "@upkeep/opencode-client/Schema";
 import { Clock, Duration, Effect, Layer, Option, Schema, Stream } from "effect";
-import { markingOf } from "./meta.ts";
+import { markingOfSession } from "./meta.ts";
 import {
   decide,
   empty,
@@ -30,6 +34,12 @@ import {
 } from "./watch.ts";
 
 export const every = Duration.seconds(15);
+
+/** How long after first missing a session the server may still be about to learn of it. */
+export const learnWithin = Duration.minutes(2);
+
+/** How often a session the server still doesn't know is looked at again after that. */
+export const lookAgainEvery = Duration.minutes(5);
 
 const decodeSession = Schema.decodeUnknownSync(SessionId);
 
@@ -68,7 +78,8 @@ export const make = Effect.gen(function* () {
   const sessions = yield* SessionsService;
   const held = yield* HeldService;
   const memories = new Map<string, Memory>();
-  const stopped = new Set<string>();
+  // Sessions the server doesn't know: when each was first missed, and when to look again
+  const unknown = new Map<string, { since: number; next: number }>();
   const holds = new Map<HeldId, Hold>();
   let rebuilt = false;
 
@@ -158,7 +169,8 @@ export const make = Effect.gen(function* () {
 
     return {
       title: found.title ?? "",
-      wanted: Option.getOrUndefined(markingOf(found.metadata))?.title,
+      // A child's marking is its parent's, copied, so its title isn't Upkeep's to put back
+      wanted: Option.getOrUndefined(markingOfSession(found))?.title,
       archived,
       active,
       permissions,
@@ -172,6 +184,10 @@ export const make = Effect.gen(function* () {
     active: boolean,
     now: number,
   ) {
+    const missed = unknown.get(session);
+
+    if (missed !== undefined && missed.next > now) return;
+
     const before = memoryOf(session);
     const seen = yield* seenOf(session, listed, active);
     const decision = decide(before, seen, now);
@@ -191,7 +207,19 @@ export const make = Effect.gen(function* () {
           Effect.as(true),
           Effect.catchTag("SessionNotFound", () =>
             Effect.sync(() => {
-              stopped.add(session);
+              // Not known yet is usual just after a session is made, before
+              // its start has returned, so it's looked at again every pass
+              // for a while, and after that now and then
+              const since = missed?.since ?? now;
+
+              unknown.set(session, {
+                since,
+                next:
+                  now +
+                  (now - since < Duration.toMillis(learnWithin)
+                    ? 0
+                    : Duration.toMillis(lookAgainEvery)),
+              });
               memories.delete(session);
 
               return undefined;
@@ -200,6 +228,8 @@ export const make = Effect.gen(function* () {
         );
 
       if (ok === undefined) return;
+
+      unknown.delete(session);
     }
 
     if (decision.retitle !== undefined)
@@ -306,21 +336,16 @@ export const make = Effect.gen(function* () {
     const listed = yield* oc.list();
     const running = new Set(yield* oc.active());
 
-    const byId = new Map(
-      listed
-        .filter(
-          (info) =>
-            Option.isSome(markingOf(info.metadata)) && !stopped.has(info.id),
-        )
-        .map((info) => [info.id, info] as const),
-    );
+    // Every session OpenCode has here, not only the ones Upkeep marked: a
+    // session linked from the plugin, or a subagent, has none
+    const byId = new Map(listed.map((info) => [info.id, info] as const));
+
+    for (const id of unknown.keys()) if (!byId.has(id)) unknown.delete(id);
 
     const ids = new Set([
       ...byId.keys(),
       ...memories.keys(),
-      ...[...holds.values()].flatMap((hold) =>
-        stopped.has(hold.session) ? [] : [hold.session],
-      ),
+      ...[...holds.values()].map((hold) => hold.session),
     ]);
 
     yield* Effect.forEach(

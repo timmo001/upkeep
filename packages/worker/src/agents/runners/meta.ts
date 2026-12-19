@@ -35,6 +35,19 @@ export const markingOf = (
 ): Option.Option<Marking> =>
   Option.map(decode(metadata), (found) => found.upkeep);
 
+/**
+ * The marking a session itself carries. A child (a subagent) gets its
+ * parent's metadata copied onto it, key and title included, so it has none of
+ * its own.
+ */
+export const markingOfSession = (info: {
+  readonly parentID?: string | null | undefined;
+  readonly metadata?: Schema.Json | null | undefined;
+}): Option.Option<Marking> =>
+  info.parentID === undefined || info.parentID === null
+    ? markingOf(info.metadata)
+    : Option.none();
+
 /** The marking a new session starts with. */
 export const markingFor = (
   key: string,

@@ -19,7 +19,12 @@ import {
   Path,
   Schema,
 } from "effect";
-import { markingFor, markingOf, type Marking } from "./meta.ts";
+import {
+  markingFor,
+  markingOf,
+  markingOfSession,
+  type Marking,
+} from "./meta.ts";
 import { join, split } from "./profile.ts";
 
 /** The brief, a blank line and `---`, then the prompt; the prompt alone with no brief. */
@@ -66,10 +71,7 @@ export const findByKey = (
   const named = (all: ReadonlyArray<Wire.SessionInfo>) =>
     Option.fromNullishOr(
       all.find((info) =>
-        Option.exists(
-          markingOf(info.metadata),
-          (marking) => marking.key === key,
-        ),
+        Option.exists(markingOfSession(info), (marking) => marking.key === key),
       ),
     );
 
