@@ -370,6 +370,13 @@ export const newRemotes = (options: RemoteOptions = {}) =>
 
       yield* fs.makeDirectory(`${conventions}/src`, { recursive: true });
 
+      // As groundwork pins its Bun, so the manifest's `mise exec` finds one on
+      // a machine with no global default for it, such as a CI runner
+      yield* fs.writeFileString(
+        `${root}/mise.toml`,
+        `[tools]\nbun = "${process.versions.bun}"\n`,
+      );
+
       yield* fs.writeFileString(
         `${conventions}/src/cli.ts`,
         cli(
