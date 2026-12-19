@@ -16,17 +16,30 @@ import { Ran, StartCheck } from "@upkeep/api/checks/Schema";
 import { Service as ChecksService } from "@upkeep/api/checks/Service";
 import * as Coordinators from "@upkeep/api/coordinators/Rpc";
 import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service";
+import * as GitHub from "@upkeep/api/github/Rpc";
+import { NewShepherdEvent, TokenRequest } from "@upkeep/api/github/Schema";
+import { Service as GitHubService } from "@upkeep/api/github/Service";
 import * as Held from "@upkeep/api/held/Rpc";
 import { MarkSent } from "@upkeep/api/held/Schema";
 import { Service as HeldService } from "@upkeep/api/held/Service";
-import { AutomationId, CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
+import {
+  AutomationId,
+  CoordinatorId,
+  MachineId,
+  RepoSlug,
+  RunId,
+} from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Rpc";
 import { Service as InfraService } from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Rpc";
 import { Service as LogService } from "@upkeep/api/log/Service";
 import * as Machines from "@upkeep/api/machines/Rpc";
+import { Hello } from "@upkeep/api/machines/Schema";
 import { Service as MachinesService } from "@upkeep/api/machines/Service";
-import { channelPath, rpcPath } from "@upkeep/api/protocol";
+import * as Notifier from "@upkeep/api/notifier/Rpc";
+import { Subscription } from "@upkeep/api/notifier/Schema";
+import { Service as NotifierService } from "@upkeep/api/notifier/Service";
+import { channelPath, protocol, rpcPath } from "@upkeep/api/protocol";
 import { unauthorized } from "@upkeep/api/remote";
 import * as Runs from "@upkeep/api/runs/Rpc";
 import { Fired, NewPark, type Queue } from "@upkeep/api/runs/Schema";
@@ -52,6 +65,7 @@ import {
 } from "effect/http";
 import { RpcClient, RpcSerialization } from "effect/rpc";
 import { backupsPath } from "../backups/Http.ts";
+import * as GitHubConfig from "../github/config.ts";
 import * as Config from "../store/Config.ts";
 import * as Store from "../store/Store.ts";
 import * as Secrets from "../tokens/Secrets.ts";
@@ -69,6 +83,7 @@ const server = (stateDir: string) =>
   Host.layer.pipe(
     Layer.provide(files),
     Layer.provideMerge(Services.layer),
+    Layer.provide(GitHubConfig.layerTest()),
     Layer.provide(Secrets.layerRandom),
     Layer.provideMerge(Store.layer),
     Layer.provideMerge(Config.layerTest({ stateDir })),
@@ -81,10 +96,12 @@ const remote = (server: string, token: string | undefined) =>
     Automations.layerRemote,
     Checks.layerRemote,
     Coordinators.layerRemote,
+    GitHub.layerRemote,
     Held.layerRemote,
     Infra.layerRemote,
     Log.layerRemote,
     Machines.layerRemote,
+    Notifier.layerRemote,
     Runs.layerRemote,
     Work.layerRemote,
   ).pipe(
@@ -164,6 +181,34 @@ const byHand: Queue = {
 const park = Schema.decodeUnknownSync(NewPark)({
   repo: "timmo001/upkeep",
   reason: "host test",
+});
+
+const hello = Schema.decodeUnknownSync(Hello)({
+  machine: "box",
+  protocol,
+  version: "0.0.0",
+  capabilities: { os: "linux", arch: "x64", runners: [], tools: [], steps: [] },
+});
+
+const tokenFor = Schema.decodeUnknownSync(TokenRequest)({
+  repo: "timmo001/upkeep",
+  use: "read",
+});
+
+const shepherd = { repo: RepoSlug.make("timmo001/upkeep"), number: 7 };
+
+const shepherdNote = Schema.decodeUnknownSync(NewShepherdEvent)({
+  key: "host-test",
+  repo: "timmo001/upkeep",
+  number: 7,
+  kind: "noticed",
+  text: "From the host test",
+});
+
+const subscription = Schema.decodeUnknownSync(Subscription)({
+  endpoint: "https://push.example/host-test",
+  keys: { p256dh: "key", auth: "auth" },
+  label: "Host test",
 });
 
 const run = <A, E>(
@@ -471,6 +516,84 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(RunsService, (runs) => runs.list({})),
           scoped.worker,
         ),
+        machinesHelloOverHttp: yield* outcome(
+          Effect.flatMap(MachinesService, (machines) => machines.hello(hello)),
+          scoped.worker,
+        ),
+        githubIngest: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.ingest({ events: [] }),
+          ),
+          scoped.dashboard,
+        ),
+        githubIngestAsCli: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.ingest({ events: [] }),
+          ),
+          scoped.cli,
+        ),
+        githubToken: yield* outcome(
+          Effect.flatMap(GitHubService, (github) => github.token(tokenFor)),
+          scoped.plugin,
+        ),
+        githubAttention: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.attention({ coordinator: CoordinatorId.make("upkeep") }),
+          ),
+          scoped.worker,
+        ),
+        githubShepherdAdd: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.shepherdAdd(shepherd),
+          ),
+          scoped.worker,
+        ),
+        githubShepherdAddAsPlugin: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.shepherdAdd(shepherd),
+          ),
+          scoped.plugin,
+        ),
+        githubShepherdRecord: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.shepherdRecord(shepherdNote),
+          ),
+          scoped.plugin,
+        ),
+        githubShepherdRecordAsWorker: yield* outcome(
+          Effect.flatMap(GitHubService, (github) =>
+            github.shepherdRecord(shepherdNote),
+          ),
+          scoped.worker,
+        ),
+        notifierNotify: yield* outcome(
+          Effect.flatMap(NotifierService, (notifier) =>
+            notifier.notify({
+              title: "Host test",
+              body: "",
+              urgent: false,
+              active: false,
+              key: "host-test",
+            }),
+          ),
+          scoped.worker,
+        ),
+        notifierSubscribe: yield* outcome(
+          Effect.flatMap(NotifierService, (notifier) =>
+            notifier.subscribe(subscription),
+          ),
+          scoped.cli,
+        ),
+        notifierSubscribeAsDashboard: yield* outcome(
+          Effect.flatMap(NotifierService, (notifier) =>
+            notifier.subscribe(subscription),
+          ),
+          scoped.dashboard,
+        ),
+        notifierPublicKey: yield* outcome(
+          Effect.flatMap(NotifierService, (notifier) => notifier.publicKey()),
+          scoped.worker,
+        ),
       };
     }),
   );
@@ -498,5 +621,19 @@ test("each service's handlers refuse the scopes that may not call them", async (
     runsParkAsDashboard: "ok",
     runsClaim: "Unauthorized: This token is for another machine than other",
     runsList: "ok",
+    machinesHelloOverHttp:
+      "Unauthorized: A hello is only accepted on the worker channel",
+    githubIngest: "Unauthorized: A dashboard token can't do this",
+    githubIngestAsCli: "ok",
+    githubToken: "Unauthorized: A plugin token can't do this",
+    githubAttention: "ok",
+    githubShepherdAdd: "Unauthorized: A worker token can't do this",
+    githubShepherdAddAsPlugin: "ok",
+    githubShepherdRecord: "Unauthorized: A plugin token can't do this",
+    githubShepherdRecordAsWorker: "ok",
+    notifierNotify: "Unauthorized: A worker token can't do this",
+    notifierSubscribe: "Unauthorized: A cli token can't do this",
+    notifierSubscribeAsDashboard: "ok",
+    notifierPublicKey: "ok",
   });
 });

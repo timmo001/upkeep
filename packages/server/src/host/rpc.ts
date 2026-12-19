@@ -10,10 +10,12 @@ import { Authenticated } from "@upkeep/api/auth";
 import { Rpcs as AutomationsRpcs } from "@upkeep/api/automations/Rpc";
 import { Rpcs as ChecksRpcs } from "@upkeep/api/checks/Rpc";
 import { Rpcs as CoordinatorsRpcs } from "@upkeep/api/coordinators/Rpc";
+import { Rpcs as GitHubRpcs } from "@upkeep/api/github/Rpc";
 import { Rpcs as HeldRpcs } from "@upkeep/api/held/Rpc";
 import { Rpcs as InfraRpcs } from "@upkeep/api/infra/Rpc";
 import { Rpcs as LogRpcs } from "@upkeep/api/log/Rpc";
 import { Rpcs as MachinesRpcs } from "@upkeep/api/machines/Rpc";
+import { Rpcs as NotifierRpcs } from "@upkeep/api/notifier/Rpc";
 import { Rpcs as RunsRpcs } from "@upkeep/api/runs/Rpc";
 import { Rpcs as WorkRpcs } from "@upkeep/api/work/Rpc";
 import { Layer } from "effect";
@@ -21,9 +23,11 @@ import * as AutomationsHandlers from "../automations/Handlers.ts";
 import * as BackupsHandlers from "../backups/Handlers.ts";
 import * as ChecksHandlers from "../checks/Handlers.ts";
 import * as CoordinatorsHandlers from "../coordinators/Handlers.ts";
+import * as GitHubHandlers from "../github/Handlers.ts";
 import * as HeldHandlers from "../held/Handlers.ts";
 import * as LogHandlers from "../log/Handlers.ts";
 import * as MachinesHandlers from "../machines/Handlers.ts";
+import * as NotifierHandlers from "../notifier/Handlers.ts";
 import * as PairingHandlers from "../pairing/Handlers.ts";
 import * as RunsHandlers from "../runs/Handlers.ts";
 import * as SettingsHandlers from "../settings/Handlers.ts";
@@ -40,6 +44,8 @@ export const group = InfraRpcs.merge(
   AutomationsRpcs,
   MachinesRpcs,
   RunsRpcs,
+  GitHubRpcs,
+  NotifierRpcs,
 ).middleware(Authenticated);
 
 export const handlers = Layer.mergeAll(
@@ -55,5 +61,7 @@ export const handlers = Layer.mergeAll(
   AutomationsHandlers.layer,
   MachinesHandlers.layer,
   RunsHandlers.layer,
+  GitHubHandlers.layer,
+  NotifierHandlers.layer,
   Authenticate.layer,
 );

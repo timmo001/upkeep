@@ -23,6 +23,7 @@ import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { effect, effectHost } from "@anomaly/tear/host/effect";
 import { MachineId } from "@upkeep/api/ids";
 import * as Host from "@upkeep/server/host/Host";
+import * as GitHubConfig from "@upkeep/server/github/config";
 import { DashboardFiles } from "@upkeep/server/host/DashboardFiles";
 import * as Services from "@upkeep/server/host/services";
 import { baseline, generation } from "@upkeep/server/store/baseline";
@@ -103,6 +104,7 @@ export const serverHost = (options: ServerOptions = {}) =>
       ).pipe(
         Layer.provide(tear.httpServer),
         Layer.provideMerge(Services.layer),
+        Layer.provide(GitHubConfig.layerTest()),
         Layer.provide(Secrets.layerRandom),
         Layer.provide(config),
         Layer.provideMerge(store),
