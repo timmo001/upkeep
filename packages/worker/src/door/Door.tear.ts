@@ -4,7 +4,8 @@
  * stand-in for the server's Inbox service that de-duplicates `ingest` by
  * message id. Seeded actions: sends with new and repeated keys (new threads
  * and replies into one), withdraws, his replies arriving (some with answered
- * questions), the Inbox going down and back, the watcher restarting and its
+ * questions, some with a draft he hasn't sent), the Inbox going down and
+ * back, the watcher restarting and its
  * passes with the clock moved. Calls run together; restarts, outages and
  * passes run alone afterwards, in order.
  *
@@ -48,7 +49,7 @@ const keys = ["s0", "s1", "s2", "s3"] as const;
 type Act =
   | { op: "send"; key: string; into: number }
   | { op: "withdraw"; n: number }
-  | { op: "reply"; thread: number; answered: boolean }
+  | { op: "reply"; thread: number; answered: boolean; draft: boolean }
   | { op: "down" }
   | { op: "back" }
   | { op: "restart" }
@@ -106,6 +107,7 @@ interface App {
     message: string;
   }>;
   readonly firsts: Map<string, { thread: string; message: string }>;
+  readonly targets: Map<string, { thread: string | undefined; body: string }>;
   mismatches: number;
   /** Messages of his, by id, as he wrote them. */
   readonly wrote: Map<
@@ -171,14 +173,18 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
 
   switch (a.op) {
     case "send": {
-      app.counter.n += 1;
+      // A repeat of a key is a retry: the same body and target as its first.
+      const fixed = app.targets.get(a.key) ?? {
+        thread: a.into < 0 ? undefined : app.threads[a.into],
+        body: `body ${app.counter.n++}`,
+      };
 
-      const thread = a.into < 0 ? undefined : app.threads[a.into];
+      app.targets.set(a.key, fixed);
 
       const exit = await on(
         app,
         Effect.flatMap(Door, (door) =>
-          door.send(sendFor(a.key, `body ${app.counter.n}`, thread)),
+          door.send(sendFor(a.key, fixed.body, fixed.thread)),
         ),
       );
 
@@ -230,12 +236,15 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
 
       app.counter.n += 1;
 
-      const answers = a.answered ? { q1: `picked ${app.counter.n}` } : {};
+      const answers = a.answered
+        ? { [`q${app.counter.n}`]: `picked ${app.counter.n}` }
+        : {};
 
       const message = app.inbox.person(
         thread,
         `reply ${app.counter.n}`,
         answers,
+        a.draft ? { drafts: { [`d${app.counter.n}`]: "not sent" } } : {},
       );
 
       if (message !== undefined)
@@ -305,6 +314,7 @@ const modelHost = host<App, Act, Reply, Snap>({
       threads: [],
       sent: [],
       firsts: new Map(),
+      targets: new Map(),
       mismatches: 0,
       wrote: new Map(),
       clock: start,
@@ -405,8 +415,10 @@ export default test<Act, State, { door: typeof modelHost }>({
 
     const targeted = [
       ...threads.flatMap((thread) => [
-        choice<Act>({ op: "reply", thread, answered: false }, 2),
-        choice<Act>({ op: "reply", thread, answered: true }),
+        choice<Act>({ op: "reply", thread, answered: false, draft: false }, 2),
+        choice<Act>({ op: "reply", thread, answered: true, draft: false }),
+        choice<Act>({ op: "reply", thread, answered: true, draft: true }),
+        choice<Act>({ op: "reply", thread, answered: false, draft: true }),
         ...keys.map((key) => choice<Act>({ op: "send", key, into: thread })),
       ]),
       ...sent.map((n) => choice<Act>({ op: "withdraw", n })),

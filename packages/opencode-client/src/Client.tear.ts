@@ -226,7 +226,9 @@ const clientHost = host<App, Act, Reply, Snap>({
 
     register(root);
 
-    const layer = layerClient(fake).pipe(Layer.provide(layerPlatform(root)));
+    const layer = layerClient(fake).pipe(
+      Layer.provideMerge(layerPlatform(root)),
+    );
 
     return {
       runtime: ManagedRuntime.make(layer),

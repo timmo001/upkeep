@@ -41,6 +41,22 @@ const Answer = Schema.Struct({
 
 type Answer = typeof Answer.Type;
 
+/**
+ * A question of the thread: its answer sits on the message that asked it, not
+ * on his reply, and counts only once `state` says it was sent: an `open` or
+ * `picked` one is a draft in his window, and `replaced` was set aside. Inline
+ * on its message when the read includes it, else listed on the thread with
+ * the id of the message that asked.
+ */
+const Question = Schema.Struct({
+  message_id: Schema.optionalKey(Schema.String),
+  key: Schema.String,
+  state: Schema.optionalKey(Schema.String),
+  answer: Schema.optionalKey(Schema.NullOr(Answer)),
+});
+
+const settled = new Set(["sent", "closed"]);
+
 const Message = Schema.Struct({
   id: Schema.String,
   author: Schema.Struct({ kind: Schema.String }),
@@ -49,16 +65,10 @@ const Message = Schema.Struct({
   ),
   reply_to: Schema.optionalKey(Schema.NullOr(Schema.String)),
   body: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  questions: Schema.optionalKey(Schema.Array(Question)),
 });
 
 type Message = typeof Message.Type;
-
-/** A question of the thread: its answer sits on the message that asked it, not on his reply. */
-const Question = Schema.Struct({
-  message_id: Schema.String,
-  key: Schema.String,
-  answer: Schema.optionalKey(Schema.NullOr(Answer)),
-});
 
 const Read = Schema.Struct({
   thread: Schema.Struct({
@@ -98,6 +108,8 @@ export const make = Effect.gen(function* () {
   const { call } = yield* makePlannotator(project);
   const inbox = yield* InboxService;
   const marks = new Map<string, string>();
+  /** The answers already passed on, so a later reply doesn't carry them again. */
+  const passed = new Set<string>();
 
   const watch = Effect.fnUntraced(function* (thread: string, now: number) {
     const mark = marks.get(thread);
@@ -116,18 +128,70 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(read)) return;
 
     const messages = read.value.thread.messages;
-    const questions = read.value.thread.questions ?? [];
 
-    for (const message of messages) {
-      if (message.author.kind !== "person") continue;
+    const people = messages.filter(
+      (message) => message.author.kind === "person",
+    );
 
+    // Every answer already sent, from the questions inline on their messages
+    // and from those the thread lists for messages outside the window.
+    const answers = new Map<
+      string,
+      { readonly asked: string; readonly key: string; readonly text: string }
+    >();
+
+    for (const { asked, question } of [
+      ...messages.flatMap((message) =>
+        (message.questions ?? []).map((question) => ({
+          asked: question.message_id ?? message.id,
+          question,
+        })),
+      ),
+      ...(read.value.thread.questions ?? []).flatMap((question) =>
+        question.message_id === undefined
+          ? []
+          : [{ asked: question.message_id, question }],
+      ),
+    ])
+      if (
+        question.state !== undefined &&
+        settled.has(question.state) &&
+        question.answer != null
+      )
+        answers.set(`${thread}/${asked}/${question.key}`, {
+          asked,
+          key: question.key,
+          text: answerText(question.answer),
+        });
+
+    // An answer rides on the reply to the message that asked it; failing
+    // that, on the first reply of his after that message.
+    const replyOf = (asked: string) => {
+      const direct = people.find((person) => person.reply_to === asked);
+
+      if (direct !== undefined) return direct.id;
+
+      const position = messages.findIndex((message) => message.id === asked);
+
+      return people.find((person) => messages.indexOf(person) > position)?.id;
+    };
+
+    for (const message of people) {
       const at = yield* timeOf(message);
+
+      const mine = [...answers].filter(
+        ([id, answer]) =>
+          !passed.has(id) && replyOf(answer.asked) === message.id,
+      );
 
       if (
         mark === undefined &&
         now - DateTime.toEpochMillis(at) > Duration.toMillis(lookBack)
-      )
+      ) {
+        for (const [id] of mine) passed.add(id);
+
         continue;
+      }
 
       const reply = yield* decodeReply({
         door: identity.machine,
@@ -136,16 +200,14 @@ export const make = Effect.gen(function* () {
         ...(message.reply_to != null && { inReplyTo: message.reply_to }),
         text: message.body ?? "",
         answers: Object.fromEntries(
-          questions.flatMap((question) =>
-            question.message_id !== message.reply_to || question.answer == null
-              ? []
-              : [[question.key, answerText(question.answer)] as const],
-          ),
+          mine.map(([, answer]) => [answer.key, answer.text] as const),
         ),
         at: DateTime.formatIso(at),
       }).pipe(Effect.orDie);
 
       yield* inbox.ingest(reply);
+
+      for (const [id] of mine) passed.add(id);
     }
 
     const newest = messages.at(-1);

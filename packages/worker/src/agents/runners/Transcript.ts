@@ -171,12 +171,28 @@ const since = Effect.fnUntraced(function* (
   };
 });
 
-/** Each event on the session's stream is a reason to look; so is every reconnect. */
+/** The events that end a turn or land a message; the token deltas between them aren't worth a look. */
+export const boundaryEvents = [
+  "session.inbox.delivered",
+  "session.step.ended",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "session.synthetic",
+  "session.idle",
+] as const;
+
+/** Each boundary event on the session's stream is a reason to look; so is every reconnect. */
 const triggers = (oc: OpenCode["Service"], session: string) =>
   oc
-    .events(session)
+    .events(session, boundaryEvents)
     .pipe(
-      Stream.retry(Schedule.spaced("1 second")),
+      Stream.retry(
+        Schedule.min([
+          Schedule.exponential("1 second"),
+          Schedule.spaced("30 seconds"),
+        ]),
+      ),
       Stream.repeat(Schedule.spaced("1 second")),
     );
 

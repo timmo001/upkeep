@@ -28,7 +28,7 @@ import {
 import { layer as heldLayer } from "@upkeep/server/held/testing";
 import { Effect, Layer, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
-import { WorkerConfig, layerOf } from "../../runtime/Config.ts";
+import { WorkerConfig, layerOf, type File } from "../../runtime/Config.ts";
 import { Identity } from "../../runtime/Hello.ts";
 
 export const start = Date.parse("2026-03-10T12:00:00Z");
@@ -107,6 +107,7 @@ export const layer = (
   fake: FakeOpenCode,
   root: string,
   recording: Recording,
+  options: { readonly file?: File; readonly path?: string } = {},
 ) => {
   register(root);
 
@@ -115,10 +116,10 @@ export const layer = (
     heldLayer(),
     sessionsLayer(recording),
     Layer.succeed(Identity, Identity.of({ machine, version: "0" })),
-    layerOf({}),
+    layerOf(options.file ?? {}),
   ).pipe(
     Layer.provideMerge(BunServices.layer),
-    Layer.provideMerge(layerConfig(root)),
+    Layer.provideMerge(layerConfig(root, options.path)),
     Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(start))),
     Layer.provideMerge(TestClock.layer()),
   );

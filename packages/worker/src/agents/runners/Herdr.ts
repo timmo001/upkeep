@@ -2,8 +2,9 @@
  * The Herdr runner's terminal: the OpenCode session it shares with the
  * headless runner, shown in an `hc` terminal named `upkeep-<session>`, which
  * runs the config's `runners.herdr.attach` command with `{session}` and
- * `{directory}` replaced. Herdr is available only when `hc` is on `PATH` and
- * the attach command is set. `hc` allows 1 to 32 of `a-z 0-9 - _` in a name,
+ * `{directory}` replaced. Herdr is available only when `hc` is on `PATH`, the
+ * config's `tools` (when it sets any) include `hc`, and the attach command is
+ * set. `hc` allows 1 to 32 of `a-z 0-9 - _` in a name,
  * so the session's id is lowercased and cut to fit; it is still the one name
  * for the one session, which is how a stop finds the terminal again.
  */
@@ -17,6 +18,7 @@ import {
   Schema,
 } from "effect";
 import * as Git from "../../checkouts/Git.ts";
+import { WorkerConfig } from "../../runtime/Config.ts";
 
 export class TerminalFailed extends Schema.TaggedError<TerminalFailed>()(
   "TerminalFailed",
@@ -88,6 +90,12 @@ export const make = (attach: string | ReadonlyArray<string> | undefined) =>
     const git = yield* Git.make;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const config = yield* WorkerConfig;
+
+    // A worker whose `tools` leave out `hc` never advertises Herdr, whatever
+    // is on `PATH`.
+    const allowed =
+      Option.isNone(config.tools) || config.tools.value.includes("hc");
 
     const found = onPath("hc").pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
@@ -95,7 +103,8 @@ export const make = (attach: string | ReadonlyArray<string> | undefined) =>
     );
 
     return {
-      available: attach === undefined ? Effect.succeed(false) : found,
+      available:
+        attach === undefined || !allowed ? Effect.succeed(false) : found,
       open: (session, directory) =>
         Effect.gen(function* () {
           if (attach === undefined)

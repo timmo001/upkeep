@@ -132,11 +132,15 @@ export class OpenCode extends Context.Service<
     /** The chat models the service serves, as `provider/model`. */
     readonly models: () => Effect.Effect<ReadonlyArray<string>, CallError>;
     /**
-     * The service's event stream for one session. The first element, `connected`,
+     * The service's event stream for one session, limited to the event
+     * `types` given when there are any. The first element, `connected`,
      * says the stream is open, so a caller can read what it missed before it.
      * It ends when the connection does.
      */
-    readonly events: (session: string) => Stream.Stream<Wire.Event, CallError>;
+    readonly events: (
+      session: string,
+      types?: ReadonlyArray<string>,
+    ) => Stream.Stream<Wire.Event, CallError>;
   }
 >()("@upkeep/opencode-client/Client/OpenCode") {
   static readonly layer = Layer.effect(
@@ -199,7 +203,11 @@ export class OpenCode extends Context.Service<
             .pipe(Effect.mapError(toUnavailable));
         });
 
-      /** The response, read again from the registration once when the service couldn't be reached. */
+      /**
+       * The response, read again from the registration once when the service
+       * couldn't be reached or refused the password, since a restarted service
+       * may be back on the same port with a new one.
+       */
       const connect = (
         method: Method,
         target: string,
@@ -207,12 +215,16 @@ export class OpenCode extends Context.Service<
       ): Effect.Effect<
         HttpClientResponse.HttpClientResponse,
         OpenCodeUnavailable
-      > =>
-        open(method, target, body).pipe(
-          Effect.catchTag("OpenCodeUnavailable", () =>
-            forget.pipe(Effect.andThen(open(method, target, body))),
+      > => {
+        const again = forget.pipe(Effect.andThen(open(method, target, body)));
+
+        return open(method, target, body).pipe(
+          Effect.flatMap((response) =>
+            response.status === 401 ? again : Effect.succeed(response),
           ),
+          Effect.catchTag("OpenCodeUnavailable", () => again),
         );
+      };
 
       const refused = (
         response: HttpClientResponse.HttpClientResponse,
@@ -301,13 +313,15 @@ export class OpenCode extends Context.Service<
         let cursor: string | undefined;
 
         for (let pages = 0; pages < 100; pages++) {
-          const query = new URLSearchParams({
-            archived: String(options.archived ?? false),
-            order: "desc",
-            limit: "100",
-          });
-
-          if (cursor !== undefined) query.set("cursor", cursor);
+          // The cursor carries the filters and the order of the first page.
+          const query =
+            cursor === undefined
+              ? new URLSearchParams({
+                  archived: String(options.archived ?? false),
+                  order: "desc",
+                  limit: "100",
+                })
+              : new URLSearchParams({ cursor, limit: "100" });
 
           const page = yield* decoded(
             Wire.Page,
@@ -327,11 +341,13 @@ export class OpenCode extends Context.Service<
 
       const messages = (session: string, input: MessagesInput = {}) => {
         const query = new URLSearchParams({
-          order: input.order ?? "desc",
           limit: String(input.limit ?? 50),
         });
 
-        if (input.cursor !== undefined) query.set("cursor", input.cursor);
+        // A cursor carries its own order, and the service refuses both.
+        if (input.cursor === undefined)
+          query.set("order", input.order ?? "desc");
+        else query.set("cursor", input.cursor);
 
         return decoded(
           Wire.Messages,
@@ -346,9 +362,18 @@ export class OpenCode extends Context.Service<
         );
       };
 
-      const events = (session: string): Stream.Stream<Wire.Event, CallError> =>
+      const events = (
+        session: string,
+        types: ReadonlyArray<string> = [],
+      ): Stream.Stream<Wire.Event, CallError> =>
         Stream.unwrap(
-          connect("GET", "/api/event", undefined).pipe(
+          connect(
+            "GET",
+            types.length === 0
+              ? "/api/event"
+              : `/api/event?${new URLSearchParams(types.map((type) => ["types", type])).toString()}`,
+            undefined,
+          ).pipe(
             Effect.flatMap((response) =>
               response.status >= 200 && response.status < 300
                 ? Effect.succeed(response)

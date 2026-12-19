@@ -19,22 +19,26 @@ import {
 import { OpenCode } from "./Client.ts";
 
 /** Writes the registration the service would, under `<root>/state`. */
-export const register = (root: string, url = "http://127.0.0.1:4096") => {
+export const register = (
+  root: string,
+  url = "http://127.0.0.1:4096",
+  password = "secret",
+) => {
   mkdirSync(`${root}/state/opencode`, { recursive: true });
   writeFileSync(
     `${root}/state/opencode/service.json`,
-    JSON.stringify({ url, password: "secret", id: "one", pid: 1 }),
+    JSON.stringify({ url, password, id: "one", pid: 1 }),
   );
 };
 
 /** Where the registration, the cache and "home" are, for the test, instead of the real ones. */
-export const layerConfig = (root: string) =>
+export const layerConfig = (root: string, path = "") =>
   ConfigProvider.layer(
     ConfigProvider.fromUnknown({
       XDG_STATE_HOME: `${root}/state`,
       XDG_CACHE_HOME: `${root}/cache`,
       HOME: root,
-      PATH: "",
+      PATH: path,
     }),
   );
 
@@ -131,10 +135,15 @@ export class FakeOpenCode {
   readonly calls = new Map<string, number>();
   private counter = 0;
   private readonly streams = new Set<{
-    readonly session: string | undefined;
+    readonly types: ReadonlySet<string> | undefined;
     readonly push: (chunk: string) => void;
     readonly close: () => void;
   }>();
+  /** The password the service wants; a restarted one may have a new one. */
+  password = "secret";
+  /** While set, a prompt waits for it before the service answers. */
+  promptGate: Promise<void> | undefined;
+  private readonly faults = new Map<string, number>();
 
   readonly client: HttpClient.HttpClient = HttpClient.make((request, url) =>
     this.handle(request, url),
@@ -189,7 +198,13 @@ export class FakeOpenCode {
     })}\n\n`;
 
     for (const stream of this.streams)
-      if (stream.session === undefined) stream.push(chunk);
+      if (stream.types === undefined || stream.types.has(type))
+        stream.push(chunk);
+  }
+
+  /** The next `times` calls of a shape, such as `POST api/session/:id/prompt`, fail with a 500. */
+  failNext(shape: string, times = 1) {
+    this.faults.set(shape, times);
   }
 
   /** The service goes down: calls fail and open streams drop. */
@@ -257,7 +272,12 @@ export class FakeOpenCode {
         : { text }),
     });
 
-    this.emit(session, "session.text.ended");
+    // Token deltas arrive for every assistant message; only a turn's end
+    // and a delivered prompt are boundaries a follower looks at.
+    if (type === "assistant") this.emit(session, "session.text.delta");
+
+    if (type === "user") this.emit(session, "session.inbox.delivered");
+    else if (options.open !== true) this.emit(session, "session.step.ended");
 
     if (type === "assistant" && options.open !== true) found.busy = false;
 
@@ -326,17 +346,23 @@ export class FakeOpenCode {
     this.emit(session, "session.renamed");
   }
 
+  /** A page; its cursor is `<order>:<next index>`, so a later page needs no order of its own. */
   private page<T>(
     all: ReadonlyArray<T>,
     url: URL,
+    order: string,
   ): { data: ReadonlyArray<T>; cursor: { next: string | null } } {
     const limit = Number(url.searchParams.get("limit") ?? "50");
-    const start = Number(url.searchParams.get("cursor") ?? "0");
+
+    const start = Number(
+      (url.searchParams.get("cursor") ?? "").split(":")[1] ?? "0",
+    );
+
     const end = start + limit;
 
     return {
       data: all.slice(start, end),
-      cursor: { next: end < all.length ? String(end) : null },
+      cursor: { next: end < all.length ? `${order}:${end}` : null },
     };
   }
 
@@ -361,7 +387,21 @@ export class FakeOpenCode {
 
     this.calls.set(shape, (this.calls.get(shape) ?? 0) + 1);
 
+    const faults = this.faults.get(shape) ?? 0;
+
+    if (faults > 0) {
+      this.faults.set(shape, faults - 1);
+
+      return this.json(request, 500, { message: "Injected failure" });
+    }
+
     if (api !== "api") return this.json(request, 404, { message: "no" });
+
+    if (
+      request.headers["authorization"] !==
+      `Basic ${btoa(`opencode:${this.password}`)}`
+    )
+      return this.json(request, 401, { message: "Unauthorized" });
 
     if (root === "model" && request.method === "GET")
       return this.json(request, 200, {
@@ -379,7 +419,9 @@ export class FakeOpenCode {
             new ReadableStream<Uint8Array>({
               start: (controller) => {
                 const stream = {
-                  session: undefined,
+                  types: url.searchParams.has("types")
+                    ? new Set(url.searchParams.getAll("types"))
+                    : undefined,
                   push: (chunk: string) => {
                     try {
                       controller.enqueue(encoder.encode(chunk));
@@ -431,7 +473,7 @@ export class FakeOpenCode {
         .filter((each) => each.archived === (archived === "true"))
         .map((each) => this.info(each));
 
-      return this.json(request, 200, this.page(all, url));
+      return this.json(request, 200, this.page(all, url, "desc"));
     }
 
     if (id === "active")
@@ -472,26 +514,43 @@ export class FakeOpenCode {
     }
 
     if (sub === "prompt") {
-      const input = decodePrompted(bodyOf(request));
+      const respond = () => {
+        const input = decodePrompted(bodyOf(request));
 
-      if (input._tag === "None")
-        return this.json(request, 400, { message: "bad body" });
+        if (input._tag === "None")
+          return this.json(request, 400, { message: "bad body" });
 
-      this.prompts.push({ session: session.id, text: input.value.text });
-      this.write(session.id, "user", input.value.text);
-      session.busy = true;
+        this.prompts.push({ session: session.id, text: input.value.text });
+        this.write(session.id, "user", input.value.text);
+        session.busy = true;
 
-      return this.json(request, 200, { data: {} });
+        return this.json(request, 200, { data: {} });
+      };
+
+      const gate = this.promptGate;
+
+      return gate === undefined
+        ? respond()
+        : Effect.promise(() => gate).pipe(Effect.andThen(respond));
     }
 
     if (sub === "message") {
-      const order = url.searchParams.get("order") ?? "desc";
+      const cursor = url.searchParams.get("cursor");
+      const given = url.searchParams.get("order");
+
+      if (cursor !== null && given !== null)
+        return this.json(request, 400, {
+          error: "InvalidCursorError",
+          message: "A cursor can't be combined with order",
+        });
+
+      const order = cursor?.split(":")[0] ?? given ?? "desc";
 
       const ordered = [...session.messages].sort((a, b) =>
         order === "asc" ? a.created - b.created : b.created - a.created,
       );
 
-      const paged = this.page(ordered, url);
+      const paged = this.page(ordered, url, order);
 
       return this.json(request, 200, {
         data: paged.data.map((message) => ({

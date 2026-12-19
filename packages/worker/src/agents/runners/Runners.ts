@@ -18,6 +18,7 @@ import type { Runner, Session } from "@upkeep/api/sessions/Schema";
 import { OpenCode } from "@upkeep/opencode-client/Client";
 import {
   Effect,
+  Exit,
   FileSystem,
   Layer,
   Option,
@@ -50,6 +51,7 @@ export const layer = Layer.effect(
     const runners = yield* config.section("runners", Herdr.RunnersConfig);
     const terminals = yield* Herdr.make(runners.herdr?.attach);
     const lock = yield* Semaphore.make(1);
+    const messageLock = yield* Semaphore.make(1);
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const started = new Map<string, Session>();
@@ -113,45 +115,65 @@ export const layer = Layer.effect(
           ),
         ));
 
-      const info = yield* onService(
-        Headless.create(oc, input, runner, directory),
-      );
+      // From the moment the session exists until it's prompted (and has its
+      // terminal), anything but success, an interruption included, gives it
+      // up: archived and with its key stripped, so a retry makes a new one
+      // instead of finding this one unprompted.
+      const session = yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const info = yield* onService(
+            Headless.create(oc, input, runner, directory),
+          );
 
-      const id = decodeSession(info.id);
+          const id = decodeSession(info.id);
 
-      const abandon = oc
-        .interrupt(info.id)
-        .pipe(
-          Effect.ignore,
-          Effect.andThen(
-            oc.update(info.id, { archived: true }).pipe(Effect.ignore),
-          ),
-        );
+          const abandon = oc
+            .update(info.id, {
+              archived: true,
+              metadata: { upkeep: { abandoned: true } },
+            })
+            .pipe(
+              Effect.ignore,
+              Effect.andThen(oc.interrupt(info.id)),
+              Effect.ignore,
+            );
 
-      yield* oc.prompt(info.id, Headless.promptText(input)).pipe(
-        onSession(id),
-        Effect.mapError((error) =>
-          Predicate.isTagged(error, "NotRunningHere")
-            ? new RunnerFailed({ message: "OpenCode lost the new session" })
-            : error,
-        ),
-        Effect.tapError(() => abandon),
-      );
+          yield* restore(
+            Effect.gen(function* () {
+              yield* oc.prompt(info.id, Headless.promptText(input)).pipe(
+                onSession(id),
+                Effect.mapError((error) =>
+                  Predicate.isTagged(error, "NotRunningHere")
+                    ? new RunnerFailed({
+                        message: "OpenCode lost the new session",
+                      })
+                    : error,
+                ),
+              );
 
-      if (runner === "herdr")
-        yield* terminals.open(info.id, directory).pipe(
-          Effect.mapError(
-            (error) => new RunnerFailed({ message: error.message }),
-          ),
-          Effect.tapError(() => abandon),
-        );
+              if (runner === "herdr")
+                yield* terminals
+                  .open(info.id, directory)
+                  .pipe(
+                    Effect.mapError(
+                      (error) => new RunnerFailed({ message: error.message }),
+                    ),
+                  );
+            }),
+          ).pipe(
+            Effect.onExit((exit) =>
+              Exit.isSuccess(exit) ? Effect.void : abandon,
+            ),
+          );
 
-      const session = yield* Headless.started(
-        input,
-        info.id,
-        identity.machine,
-        runner,
-        directory,
+          return yield* Headless.started(
+            input,
+            info.id,
+            identity.machine,
+            runner,
+            directory,
+          );
+        }),
       );
 
       started.set(input.key, session);
@@ -178,13 +200,16 @@ export const layer = Layer.effect(
         ),
       start: (input) => lock.withPermits(1)(begin(input)),
       message: ({ key, session, message }) =>
-        sent.has(key)
-          ? Effect.void
-          : Effect.sync(() => remember(key)).pipe(
-              Effect.andThen(oc.prompt(session, message)),
-              onSession(session),
-              Effect.tapError(() => Effect.sync(() => sent.delete(key))),
-            ),
+        messageLock.withPermits(1)(
+          Effect.suspend(() =>
+            sent.has(key)
+              ? Effect.void
+              : oc.prompt(session, message).pipe(
+                  onSession(session),
+                  Effect.tap(() => Effect.sync(() => remember(key))),
+                ),
+          ),
+        ),
       transcript: (input) =>
         Transcript.read(oc, input).pipe(onSession(input.session)),
       follow: ({ session }) =>

@@ -240,28 +240,43 @@ export const make = Effect.gen(function* () {
     for (const permission of decision.withdraw) {
       const id = heldIdOf(session, permission);
 
-      if (id !== undefined) {
-        holds.delete(id);
-        yield* held.withdraw({ held: id }).pipe(Effect.ignore);
-      }
+      if (id === undefined) continue;
+
+      // Forgotten only once the server has it withdrawn, so a failure is
+      // tried again on the next pass instead of leaving an open item for a
+      // prompt that is gone.
+      const done = yield* held.withdraw({ held: id }).pipe(
+        Effect.as(true),
+        Effect.catchTag("HeldNotFound", () => Effect.succeed(true)),
+        Effect.catchCause(() => Effect.succeed(false)),
+      );
+
+      if (done) holds.delete(id);
+      else next = { ...next, held: new Set([...next.held, permission]) };
     }
 
-    if (next.observed?.state === "ended" && decision.observe !== undefined)
+    if (
+      next.observed?.state === "ended" &&
+      decision.observe !== undefined &&
+      next.held.size === 0
+    )
       memories.delete(session);
     else memories.set(session, next);
   });
 
+  const applying = new Set<HeldId>();
+
   /** His answer to a held permission, applied to the prompt. */
-  const apply = Effect.fnUntraced(function* (item: Held) {
+  const reply = Effect.fnUntraced(function* (item: Held) {
     const hold = holds.get(item.id);
 
     if (hold === undefined || item.state !== "answered") return;
 
-    const reply = replyFor(item.answer?.choice);
+    const decision = replyFor(item.answer?.choice);
 
-    if (reply === undefined) return;
+    if (decision === undefined) return;
 
-    yield* oc.replyPermission(hold.session, hold.permission, reply).pipe(
+    yield* oc.replyPermission(hold.session, hold.permission, decision).pipe(
       Effect.catchTags({
         SessionGone: () => Effect.void,
         OpenCodeRejected: () => Effect.void,
@@ -270,6 +285,18 @@ export const make = Effect.gen(function* () {
       Effect.catchTag("OpenCodeUnavailable", () => Effect.void),
     );
   });
+
+  /** One answer at a time: `listen` and a pass can see the same one. */
+  const apply = (item: Held) =>
+    Effect.suspend(() => {
+      if (applying.has(item.id)) return Effect.void;
+
+      applying.add(item.id);
+
+      return reply(item).pipe(
+        Effect.ensuring(Effect.sync(() => applying.delete(item.id))),
+      );
+    });
 
   /** One look at every session, and at the answers waiting to be applied. */
   const pass = Effect.gen(function* () {
@@ -288,7 +315,13 @@ export const make = Effect.gen(function* () {
         .map((info) => [info.id, info] as const),
     );
 
-    const ids = new Set([...byId.keys(), ...memories.keys()]);
+    const ids = new Set([
+      ...byId.keys(),
+      ...memories.keys(),
+      ...[...holds.values()].flatMap((hold) =>
+        stopped.has(hold.session) ? [] : [hold.session],
+      ),
+    ]);
 
     yield* Effect.forEach(
       ids,

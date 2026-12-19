@@ -2,7 +2,8 @@
  * The `Door` port's implementation: sending and withdrawing through this
  * machine's Plannotator Inbox with `plannotator inbox call`. A send posts with
  * its key as the `idempotency_key`, so one repeated after a dropped link posts
- * once, and a reply into a thread goes under the thread's latest message. A
+ * once, and a reply into a thread goes under the thread's first message (its
+ * id), the same on every retry, which the Inbox needs to accept a repeated key. A
  * withdraw is a one-line reply with the reason that supersedes the message's
  * open questions; a thread or message the Inbox no longer has is success. The
  * command missing, failing or the Inbox not running is `InboxUnreachable`.
@@ -30,12 +31,6 @@ const Sent = Schema.Struct({
   thread_id: Schema.String,
 });
 
-const Latest = Schema.Struct({
-  thread: Schema.Struct({
-    messages: Schema.Array(Schema.Struct({ id: Schema.String })),
-  }),
-});
-
 const Done = Schema.Json;
 
 const decodeSent = Schema.decodeUnknownEffect(InboxSentSchema);
@@ -60,27 +55,16 @@ export const layer = Layer.effect(
       idempotency_key: input.key,
     });
 
-    const latest = (thread: string) =>
-      call("read_thread", { thread_id: thread, limit: 1 }, Latest).pipe(
-        Effect.flatMap((read) => {
-          const newest = read.thread.messages.at(-1);
-
-          return newest === undefined
-            ? Effect.fail(
-                new PlannotatorFailed({
-                  message: `Thread ${thread} has no message to reply under`,
-                }),
-              )
-            : Effect.succeed(newest.id);
-        }),
-      );
-
     const send = (
       input: KeyedInboxSend,
     ): Effect.Effect<InboxSent, InboxUnreachable> =>
       Effect.gen(function* () {
         const target = input.send;
 
+        // The thread's id is its first message's, and the Inbox refuses a
+        // key reused with another `reply_to`, so a reply into a thread goes
+        // under that message: the same on every retry, whatever has been
+        // posted since.
         const where =
           "subject" in target
             ? {
@@ -89,7 +73,7 @@ export const layer = Layer.effect(
                   reply_to: target.replyTo,
                 }),
               }
-            : { reply_to: target.replyTo ?? (yield* latest(target.thread)) };
+            : { reply_to: target.replyTo ?? target.thread };
 
         const sent = yield* call(
           "send_message",
@@ -109,16 +93,22 @@ export const layer = Layer.effect(
       const note = {
         body: input.reason.trim() === "" ? "No longer needed." : input.reason,
         reply_to: input.message,
-        idempotency_key: `withdraw:${input.message}`,
       };
 
-      const attempt = (extra: Record<string, string>) =>
-        call("send_message", { ...note, ...extra }, Done);
+      // The Inbox refuses a key reused with other parameters, so the
+      // reply without `supersedes` has a key of its own.
+      const attempt = (extra: {
+        idempotency_key: string;
+        supersedes?: Array<string>;
+      }) => call("send_message", { ...note, ...extra }, Done);
 
-      return attempt({ supersedes: input.message }).pipe(
+      return attempt({
+        idempotency_key: `withdraw:${input.message}`,
+        supersedes: [input.message],
+      }).pipe(
         Effect.catchIf(
           (error) => error.code === "invalid_supersedes",
-          () => attempt({}),
+          () => attempt({ idempotency_key: `withdraw:${input.message}:plain` }),
         ),
         Effect.catchIf(
           (error) => missing.test(`${error.code ?? ""} ${error.message}`),

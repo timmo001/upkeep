@@ -40,13 +40,14 @@ export const make = (project: string | undefined) =>
           ),
           Effect.flatMap((out) => {
             if (out.exitCode !== 0) {
-              const text = (out.stderr.trim() || out.stdout.trim()).slice(-300);
+              const full = out.stderr.trim() || out.stdout.trim();
 
-              const parsed = failure.exec(text);
+              // The code leads the text, so it's read before any cut.
+              const parsed = failure.exec(full);
 
               return Effect.fail(
                 new PlannotatorFailed({
-                  message: `plannotator inbox call ${action} failed: ${text}`,
+                  message: `plannotator inbox call ${action} failed: ${full.slice(-300)}`,
                   ...(parsed?.[1] !== undefined && { code: parsed[1] }),
                 }),
               );
