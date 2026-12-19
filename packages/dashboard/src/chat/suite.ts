@@ -38,6 +38,7 @@ export type ChatAction =
   | { kind: "worker"; id: string }
   | { kind: "type"; text: string }
   | { kind: "send" }
+  | { kind: "say"; text: string; to: string | null }
   | { kind: "scroll"; to: "top" | "middle" | "bottom" }
   | { kind: "held-link" }
   | { kind: "divider" }
@@ -93,6 +94,10 @@ const ChatView = Schema.Struct({
   draft: Schema.NullOr(Schema.String),
   /** What the last `type` put in the selected coordinator's composer, or null when it was never typed or has been sent since. */
   typed: Schema.NullOr(Schema.String),
+  /** Whether a message was sent to the selected coordinator from this page, as far as the suite saw. */
+  sent: Schema.Boolean,
+  /** Whether the composer has the page's focus. */
+  focused: Schema.Boolean,
   /** The kind of the last action the page was given. */
   last: Schema.String,
   scrollTop: Schema.Number,
@@ -123,6 +128,7 @@ const extraKinds: ReadonlyArray<string> = [
   "worker",
   "type",
   "send",
+  "say",
   "scroll",
   "held-link",
   "divider",
@@ -186,6 +192,19 @@ const doChat = async (page: Page, action: ChatAction) => {
 
   await noting(page, action.kind);
 
+  if (action.kind === "say" && action.to !== null) {
+    await select(
+      page,
+      `section[data-coordinator="${action.to}"] > button.coordinator`,
+    );
+    await noting(page, action.kind);
+    await page
+      .locator(
+        `upkeep-chat[data-coordinator="${action.to}"] textarea[data-composer]`,
+      )
+      .fill(action.text);
+  }
+
   if (action.kind === "type") {
     await page.locator("upkeep-chat textarea[data-composer]").fill(action.text);
 
@@ -201,7 +220,12 @@ const doChat = async (page: Page, action: ChatAction) => {
     }, action.text);
   }
 
-  if (action.kind === "send")
+  if (action.kind === "send" || action.kind === "say") {
+    if (action.kind === "say" && action.to === null)
+      await page
+        .locator("upkeep-chat textarea[data-composer]")
+        .fill(action.text);
+
     return page.evaluate(() => {
       const chat = document
         .querySelector("upkeep-app")
@@ -216,6 +240,7 @@ const doChat = async (page: Page, action: ChatAction) => {
 
       if (form instanceof HTMLFormElement) form.requestSubmit();
     });
+  }
 
   if (
     action.kind === "held-link" ||
@@ -392,6 +417,8 @@ const extra = (page: Page) =>
             : text(chatRoot.querySelector("[data-note]")),
         draft: composer instanceof HTMLTextAreaElement ? composer.value : null,
         typed: typed === "?" ? null : typed,
+        sent: typed === "?",
+        focused: composer != null && chatRoot?.activeElement === composer,
         last: document.documentElement.dataset["tearLast"] ?? "",
         scrollTop: scroller instanceof HTMLElement ? scroller.scrollTop : 0,
         scrollHeight:

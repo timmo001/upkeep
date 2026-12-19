@@ -308,6 +308,25 @@ export default areaTest<Server>({
       ...(quiet && chat.draft !== null && chat.draft !== ""
         ? [choice<Action<ChatAction, Server>>({ page: { kind: "send" } })]
         : []),
+      ...(quiet && chat.draft !== null
+        ? [
+            choice<Action<ChatAction, Server>>({
+              page: {
+                kind: "say",
+                text: `message for ${chat.coordinator}`,
+                to: null,
+              },
+            }),
+          ]
+        : []),
+      // Kestrel's session has no worker, so its message is refused; the notice belongs to Kestrel
+      ...(quiet
+        ? [
+            choice<Action<ChatAction, Server>>({
+              page: { kind: "say", text: "message for kestrel", to: "kestrel" },
+            }),
+          ]
+        : []),
       ...(chat.heldLinks.length > 0
         ? [choice<Action<ChatAction, Server>>({ page: { kind: "held-link" } })]
         : []),
@@ -404,7 +423,7 @@ export default areaTest<Server>({
     if (chat.typed !== null && chat.draft !== null)
       expect(chat.draft, "unsent-text-survives").toEqual(chat.typed);
 
-    if (chat.last === "send" && chat.draft !== null) {
+    if ((chat.last === "send" || chat.last === "say") && chat.draft !== null) {
       if (known.includes(owned?.session ?? "")) {
         expect(chat.draft, "a-sent-message-leaves-the-composer").toEqual("");
         expect(chat.note, "a-sent-message-has-no-note").toEqual(null);
@@ -417,6 +436,24 @@ export default areaTest<Server>({
         );
       }
     }
+
+    // A send's refusal belongs to the coordinator it was sent to, not whichever is selected when it lands
+    expect(
+      chat.note === null || chat.sent,
+      "a-send-note-stays-with-its-coordinator",
+    ).toEqual(true);
+
+    // Nothing else has the focus before the first press, so the composer does
+    if (
+      snap.inputs === 0 &&
+      snap.sheet === null &&
+      chat.last === "" &&
+      chat.draft !== null
+    )
+      expect(
+        chat.focused,
+        "the-composer-is-focused-when-the-page-opens",
+      ).toEqual(true);
 
     // What's drawn is the server's transcript
     if (chat.session === "") {

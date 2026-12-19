@@ -102,6 +102,8 @@ interface Draft {
   readonly text: string;
   /** Made once for the message being written, so a retry sends it once. */
   readonly key: string | undefined;
+  /** Why the last send of this coordinator's message didn't go, until he writes again. */
+  readonly note: string | undefined;
 }
 
 type Connection =
@@ -178,7 +180,6 @@ export class Chat extends LitElement {
     coordinators: { state: true },
     view: { state: true },
     drafts: { state: true },
-    note: { state: true },
     sending: { state: true },
     connection: { state: true },
   };
@@ -394,7 +395,6 @@ export class Chat extends LitElement {
   declare private coordinators: ReadonlyMap<CoordinatorId, Coordinator>;
   declare private view: View;
   declare private drafts: ReadonlyMap<CoordinatorId, Draft>;
-  declare private note: string | undefined;
   declare private sending: boolean;
   declare private connection: Connection;
 
@@ -558,7 +558,7 @@ export class Chat extends LitElement {
         Stream.runForEach((change) =>
           Effect.sync(() => (listed ? known(change) : early.push(change))),
         ),
-        Effect.forkChild({ startImmediately: true }),
+        Effect.forkScoped({ startImmediately: true }),
       );
 
       loaded(yield* coordinators.list());
@@ -569,7 +569,7 @@ export class Chat extends LitElement {
       early.length = 0;
 
       yield* Fiber.join(following);
-    });
+    }).pipe(Effect.scoped);
 
     this.coordinatorFiber = remote.runFork(reconnecting(follow, failed));
   }
@@ -602,7 +602,12 @@ export class Chat extends LitElement {
     const remote = this.remote;
 
     if (this.following !== undefined)
-      this.keep(this.following, this.view, this.top, this.pinned);
+      this.keep(
+        this.following,
+        this.view,
+        this.scroller.value?.scrollTop ?? this.top,
+        this.pinned,
+      );
 
     if (this.sessionFiber !== undefined)
       void Effect.runFork(Fiber.interrupt(this.sessionFiber));
@@ -705,7 +710,7 @@ export class Chat extends LitElement {
                   listed ? apply(message) : early.push(message),
                 ),
               ),
-              Effect.forkChild({ startImmediately: true }),
+              Effect.forkScoped({ startImmediately: true }),
             );
 
       const work =
@@ -737,7 +742,7 @@ export class Chat extends LitElement {
       }
 
       yield* Fiber.join(following);
-    });
+    }).pipe(Effect.scoped);
   }
 
   private loadOlder() {
@@ -775,19 +780,29 @@ export class Chat extends LitElement {
 
             if (page === undefined) return;
 
-            const added = page.messages.length;
+            const before = this.view.transcript.messages.length;
 
             this.revise(id, (current) => ({
               ...current,
               transcript: prependPage(current.transcript, page),
             }));
 
+            const added = this.view.transcript.messages.length - before;
+
+            if (added === 0) return;
+
+            // The divider, when there is one, is the row ahead of the messages
+            const index =
+              added + (this.view.session?.replaces === undefined ? 0 : 1);
+
             // Back to where he was, which the older messages pushed down
-            void this.updateComplete.then(() =>
+            void this.updateComplete.then(() => {
+              if (this.following !== id) return;
+
               this.virtualizer
                 .getVirtualizer()
-                .scrollToIndex(added, { align: "start" }),
-            );
+                .scrollToIndex(index, { align: "start" });
+            });
           }),
         ),
         Effect.ensuring(
@@ -805,6 +820,17 @@ export class Chat extends LitElement {
     this.drafts = new Map(this.drafts).set(coordinator, {
       text,
       key: known?.text === text ? known.key : undefined,
+      note: undefined,
+    });
+  }
+
+  private setNote(coordinator: CoordinatorId, note: string | undefined) {
+    const known = this.drafts.get(coordinator);
+
+    this.drafts = new Map(this.drafts).set(coordinator, {
+      text: known?.text ?? "",
+      key: known?.key,
+      note,
     });
   }
 
@@ -817,7 +843,6 @@ export class Chat extends LitElement {
     )
       return;
 
-    this.note = undefined;
     this.setDraft(coordinator, event.target.value);
   };
 
@@ -851,9 +876,9 @@ export class Chat extends LitElement {
     this.drafts = new Map(this.drafts).set(coordinator.id, {
       text: draft?.text ?? "",
       key,
+      note: undefined,
     });
     this.sending = true;
-    this.note = undefined;
 
     const sent = Effect.gen(function* () {
       const sessions = yield* SessionsService.Service;
@@ -869,15 +894,17 @@ export class Chat extends LitElement {
             this.drafts = new Map(this.drafts).set(coordinator.id, {
               text: "",
               key: undefined,
+              note: undefined,
             });
-          }
-
-          this.note = undefined;
+          } else this.setNote(coordinator.id, undefined);
         },
         onFailure: (cause) => {
-          this.note = refusal(
-            coordinator.name,
-            Option.getOrUndefined(Cause.findErrorOption(cause)),
+          this.setNote(
+            coordinator.id,
+            refusal(
+              coordinator.name,
+              Option.getOrUndefined(Cause.findErrorOption(cause)),
+            ),
           );
         },
       }),
@@ -891,9 +918,7 @@ export class Chat extends LitElement {
     void remote.runFork(sent);
   }
 
-  override firstUpdated() {
-    if (document.activeElement === document.body) this.composer.value?.focus();
-  }
+  private focused = false;
 
   private readonly onScroll = () => {
     const scroller = this.scroller.value;
@@ -940,6 +965,15 @@ export class Chat extends LitElement {
   override updated() {
     void enrich(this.renderRoot);
 
+    const composer = this.composer.value;
+
+    // The composer mounts once the coordinators have loaded, not on first render
+    if (!this.focused && composer !== undefined) {
+      this.focused = true;
+
+      if (document.activeElement === document.body) composer.focus();
+    }
+
     const scroller = this.scroller.value;
 
     if (scroller === undefined) return;
@@ -949,9 +983,11 @@ export class Chat extends LitElement {
       scroller.scrollTop = this.restore.pinned
         ? scroller.scrollHeight
         : this.restore.top;
+      this.top = scroller.scrollTop;
       this.restore = undefined;
     } else if (this.pinned) {
       scroller.scrollTop = scroller.scrollHeight;
+      this.top = scroller.scrollTop;
     }
 
     this.dataset["session"] = this.following ?? "";
@@ -1182,7 +1218,9 @@ export class Chat extends LitElement {
         </p>
       </form>`;
 
-    const text = this.drafts.get(coordinator.id)?.text ?? "";
+    const draft = this.drafts.get(coordinator.id);
+    const text = draft?.text ?? "";
+    const note = draft?.note;
 
     return html`<form class="composer" @submit=${this.onSubmit}>
       <textarea
@@ -1202,9 +1240,9 @@ export class Chat extends LitElement {
         >Send</gw-button
       >
       ${
-        this.note === undefined
+        note === undefined
           ? nothing
-          : html`<p class="note" role="status" data-note>${this.note}</p>`
+          : html`<p class="note" role="status" data-note>${note}</p>`
       }
     </form>`;
   }
