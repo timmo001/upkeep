@@ -25,6 +25,35 @@ test("only a send or a guide with a body and no reply_to starts a thread", () =>
   ).toBe(false);
   expect(started({ action: "send_message", body: "  " })).toBe(false);
   expect(started({ action: "read_thread" })).toBe(false);
+  expect(
+    started({ action: "send_message", body: "Hello", thread: "Upkeep work" }),
+  ).toBe(false);
+});
+
+test("a loopback review link is given as this machine's tailnet link, on the review ports only", () => {
+  const text =
+    "Review: http://localhost:19432/r?x=1, http://127.0.0.1:19439/ and http://localhost:3000/ and https://desktop.tailnet.ts.net:19433/";
+
+  expect(Reviews.mentionsLoopback(text)).toBe(true);
+  expect(Reviews.mentionsLoopback("https://example.org/")).toBe(false);
+
+  const given = Reviews.tailnetLinks(text, settings, "station.tailnet.ts.net");
+
+  expect(given).toBe(
+    "Review: https://station.tailnet.ts.net:19432/r?x=1, https://station.tailnet.ts.net:19439/ and http://localhost:3000/ and https://desktop.tailnet.ts.net:19433/",
+  );
+
+  // On a machine the options know, the rewritten link has its public twin
+  expect(
+    Reviews.missingTwins(
+      Reviews.tailnetLinks(
+        "http://localhost:19432/r",
+        settings,
+        "desktop.tailnet.ts.net",
+      ),
+      settings,
+    ),
+  ).toEqual(["https://desktop-19432.review.example.com/r"]);
 });
 
 test("the footer names the session, machine and folder", () => {

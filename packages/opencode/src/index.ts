@@ -119,6 +119,28 @@ export default Plugin.define({
       // Without valid review link options, review links stay tailnet-only
       const reviewLinks = Reviews.fromOptions(context.options);
 
+      const machine = process.env.UPKEEP_MACHINE ?? hostname();
+
+      // This machine's tailnet host, asked once and only when a loopback
+      // review link needs it
+      let host: Promise<string | undefined> | undefined;
+
+      const localised = (text: string) =>
+        Effect.gen(function* () {
+          if (Option.isNone(reviewLinks) || !Reviews.mentionsLoopback(text))
+            return text;
+
+          const asking = (host ??= Effect.runPromise(
+            Reviews.tailnetHost(reviewLinks.value, machine),
+          ));
+
+          const name = yield* Effect.promise(() => asking);
+
+          return name === undefined
+            ? text
+            : Reviews.tailnetLinks(text, reviewLinks.value, name);
+        });
+
       // The footer that says where a session is, unless its thread's first
       // message already links the session itself
       const signature = (sessionID: Session.ID, body: string) =>
@@ -154,7 +176,7 @@ export default Plugin.define({
           )
             return;
 
-          const body = send.value.body ?? "";
+          const body = yield* localised(send.value.body ?? "");
 
           const twins = Option.match(reviewLinks, {
             onNone: () => [],
@@ -170,22 +192,38 @@ export default Plugin.define({
             ...Option.toArray(footer),
           ];
 
-          if (added.length === 0) return;
+          if (added.length === 0 && body === send.value.body) return;
 
           event.input = { ...input.value, body: [body, ...added].join("\n\n") };
         }),
       );
 
-      // A Plannotator review's tailnet link comes with its public one
+      // A Plannotator review's tailnet link comes with its public one, and a
+      // loopback link is given as the tailnet one first
       yield* context.tool.hook("execute.after", (event) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           if (event.status !== "completed" || event.tool !== "plannotator")
             return;
 
           if (Option.isNone(reviewLinks)) return;
 
+          const content: Tool.Result["content"] = Array.isArray(
+            event.result.content,
+          )
+            ? yield* Effect.forEach(event.result.content, (part) =>
+                part.type === "text"
+                  ? Effect.map(localised(part.text), (text) => ({
+                      ...part,
+                      text,
+                    }))
+                  : Effect.succeed(part),
+              )
+            : Schema.is(Schema.String)(event.result.content)
+              ? yield* localised(event.result.content)
+              : event.result.content;
+
           const twins = Reviews.missingTwins(
-            Reviews.contentText(event.result.content),
+            Reviews.contentText(content),
             reviewLinks.value,
           );
 
@@ -193,10 +231,12 @@ export default Plugin.define({
             event.result = {
               ...event.result,
               content: withNote(
-                event.result.content,
+                content,
                 `${Reviews.publicLine(twins)}\nThis is the same review for anyone off the tailnet, behind a sign-in. Give it alongside the tailnet link wherever you share the review.`,
               ),
             };
+          else if (content !== undefined && content !== event.result.content)
+            event.result = { ...event.result, content };
         }),
       );
     }),
