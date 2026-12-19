@@ -2,7 +2,7 @@
  * Replays of generated bursts through the real Runs layer: many failing
  * `workflow_run` events on one head SHA queue one `ci` run per commit, and a
  * storm of releases of one package makes one deferred `bump` run per
- * consumer, however the firings overlap.
+ * consumer carrying the newest release, however the firings overlap.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction, anti-slop-effect/no-manual-tag-comparison -- the tests spell firings, steps and decisions as plain data and read replies by tag */
 import { expect } from "bun:test";
@@ -126,6 +126,8 @@ propTest(
       for (const one of open) {
         expect(one.state).toBe("deferred");
         expect(one.merged).toBe(releases - 1);
+        expect(one.bindings.version).toBe(`1.0.${releases - 1}`);
+        expect(one.steps[0]).toMatchObject({ version: `1.0.${releases - 1}` });
       }
 
       expect(new Set(open.map((one) => one.bindings.repo)).size).toBe(

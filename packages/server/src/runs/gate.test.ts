@@ -3,7 +3,8 @@
  * firing kind; a parked repository is refused for every firing that names it
  * and no other; an echo of a push Upkeep made is refused and the same push
  * from anyone else isn't; head-sha coalescing merges into an open run with
- * the same commit and never another; by-hand and Try it firings are never
+ * the same commit and never another; a release burst, in any order, ends on
+ * its highest stable release; by-hand and Try it firings are never
  * merged, deferred or backed off; backoff grows with consecutive failures and
  * never reaches past an hour after the newest; and firings alone queue no
  * more than 12 runs in any hour.
@@ -23,7 +24,7 @@ import {
   runOf,
   shaOf,
 } from "./fixtures.ts";
-import { gate, type GateInput } from "./gate.ts";
+import { gate, type GateInput, supersedes } from "./gate.ts";
 import { workTime } from "./schedule.ts";
 
 const utc = DateTime.zoneMakeOffset(0);
@@ -279,6 +280,56 @@ propTest(
     },
   ),
 );
+
+propTest(
+  "a release burst, in whatever order it arrives, ends on its highest stable release, or its highest prerelease when it has none",
+  property(
+    gen.array(
+      gen.tuple(gen.int({ min: 0, max: 9 }), gen.int({ min: 0, max: 3 })),
+      {
+        minLength: 1,
+        maxLength: 12,
+      },
+    ),
+    (releases) => {
+      // A minor version, and 0 for its stable release or n for its rc.n
+      const tagOf = ([minor, rc]: readonly [number, number]) =>
+        rc === 0 ? `v1.${minor}.0` : `v1.${minor}.0-rc.${rc}`;
+
+      const bindingsOf = (release: readonly [number, number]) => ({
+        package: repo,
+        version: tagOf(release),
+        payload: { prerelease: release[1] !== 0 },
+      });
+
+      const carried = releases
+        .slice(1)
+        .reduce(
+          (current, release) =>
+            supersedes(current, bindingsOf(release))
+              ? bindingsOf(release)
+              : current,
+          bindingsOf(releases[0] ?? [0, 0]),
+        );
+
+      const stable = releases.filter(([, rc]) => rc === 0);
+
+      const best = (stable.length > 0 ? stable : releases).reduce((a, b) =>
+        b[0] > a[0] || (b[0] === a[0] && b[1] > a[1]) ? b : a,
+      );
+
+      expect(carried.version).toBe(tagOf(best));
+    },
+  ),
+);
+
+test("a release of another package, or with no version, never replaces the one a burst carries", () => {
+  const current = { package: "a", version: "v1.0.0" };
+
+  expect(supersedes(current, { package: "b", version: "v2.0.0" })).toBe(false);
+  expect(supersedes(current, { package: "a" })).toBe(false);
+  expect(supersedes(current, { package: "a", version: "v1.0.1" })).toBe(true);
+});
 
 propTest(
   "by-hand and Try it firings are never merged, deferred or backed off",

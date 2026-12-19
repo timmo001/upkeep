@@ -733,6 +733,99 @@ test("an Upkeep event queues each automation triggered by it, only for the repos
   });
 });
 
+test("a newer release merging into a gathering burst's bump replaces the one it carries, and a prerelease never replaces a stable one", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(
+        definitionOf({
+          id: "bump",
+          coalesce: "release-burst",
+          when: "overnight",
+          steps: [{ _tag: "bump" }],
+          triggers: [{ _tag: "Upkeep", event: "release.found" }],
+        }),
+      );
+
+      const found = (
+        repo: string,
+        version: string,
+        prerelease: boolean,
+        pkg = repo,
+      ) =>
+        runs.emit({
+          event: "release.found",
+          repo: github({ repo }).repo,
+          package: pkg,
+          version,
+          payload: { prerelease },
+        });
+
+      const carried = (repo: string) =>
+        runs.list({ automation: AutomationId.make("bump") }).pipe(
+          Effect.map((open) =>
+            open
+              .filter((one) => one.bindings.repo === repo)
+              .map((one) => ({
+                version: one.bindings.version,
+                step: one.steps[0],
+                merged: one.merged,
+                state: one.state,
+              })),
+          ),
+        );
+
+      // A stable burst, a prerelease after it and an older release delivered late
+      yield* found("acme/workflows", "v1.1.0", false);
+      yield* found("acme/workflows", "v1.2.0", false);
+      yield* found("acme/workflows", "v1.3.0-rc.1", true);
+      yield* found("acme/workflows", "v1.1.5", false);
+
+      // A prerelease first, then a newer prerelease, then the stable release
+      yield* found("acme/setup", "v2.0.0-rc.1", true);
+      yield* found("acme/setup", "v2.0.0-rc.2", true);
+      const afterRc = yield* carried("acme/setup");
+      yield* found("acme/setup", "v1.9.0", false);
+
+      // Another package's release in the same repository's burst
+      yield* found("acme/tools", "v3.1.0", false, "acme/tools");
+      yield* found("acme/tools", "v9.0.0", false, "acme/other");
+
+      return {
+        workflows: yield* carried("acme/workflows"),
+        afterRc,
+        setup: yield* carried("acme/setup"),
+        tools: yield* carried("acme/tools"),
+      };
+    }),
+  );
+
+  expect(result.workflows).toEqual([
+    {
+      version: "v1.2.0",
+      step: {
+        _tag: "bump",
+        repo: RepoSlug.make("acme/workflows"),
+        package: "acme/workflows",
+        version: "v1.2.0",
+      },
+      merged: 3,
+      state: "deferred",
+    },
+  ]);
+
+  expect(result.afterRc.map((one) => one.version)).toEqual(["v2.0.0-rc.2"]);
+  expect(result.setup.map((one) => [one.version, one.merged])).toEqual([
+    ["v1.9.0", 2],
+  ]);
+  expect(result.setup[0]?.step).toMatchObject({ version: "v1.9.0" });
+  expect(result.tools.map((one) => [one.version, one.merged])).toEqual([
+    ["v3.1.0", 1],
+  ]);
+});
+
 test("the scheduler never fires at boot, fires a due schedule once, catches a missed one up once and doesn't make up for the time an automation was off", async () => {
   const result = await run(
     Effect.gen(function* () {

@@ -58,7 +58,7 @@ import { AutomationHooks } from "../automations/Hooks.ts";
 import { Channel } from "../machines/Channel.ts";
 import { ServerConfig } from "../store/Config.ts";
 import { newId } from "../store/ids.ts";
-import { coalesceKey, gate } from "./gate.ts";
+import { coalesceKey, gate, supersedes } from "./gate.ts";
 import { due } from "./schedule.ts";
 import { WorkTimeCalendar } from "./WorkTimeCalendar.ts";
 
@@ -368,10 +368,23 @@ export const layerSql = Layer.effect(
               Match.tagsExhaustive({
                 Refused: (refusal) =>
                   Effect.succeed({ decision: refusal, id: undefined }),
-                Merged: (merged) =>
-                  sql`UPDATE runs SET merged = merged + 1 WHERE id = ${merged.into}`.pipe(
-                    Effect.as({ decision: merged, id: merged.into }),
-                  ),
+                Merged: (merged) => {
+                  const into = open.find((each) => each.id === merged.into);
+
+                  // A burst's newer release replaces the one its run carries
+                  const replaced =
+                    into !== undefined &&
+                    definition.coalesce === "release-burst" &&
+                    supersedes(into.bindings, bindings)
+                      ? bind(into.definition.steps, bindings)
+                      : undefined;
+
+                  return (
+                    replaced !== undefined && Result.isSuccess(replaced)
+                      ? sql`UPDATE runs SET merged = merged + 1, fired = ${encodeFired(input.fired)}, bindings = ${encodeBindings(bindings)}, steps = ${encodeSteps(replaced.success)}, fired_sha = ${bindings.sha ?? null} WHERE id = ${merged.into}`
+                      : sql`UPDATE runs SET merged = merged + 1 WHERE id = ${merged.into}`
+                  ).pipe(Effect.as({ decision: merged, id: merged.into }));
+                },
                 Queued: (now) =>
                   insert("queued", null).pipe(Effect.as({ decision: now, id })),
                 Deferred: (later) =>

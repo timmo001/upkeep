@@ -8,7 +8,8 @@
  * In order: off, then parked, then an own push are refused; a firing its
  * coalescing key matches an open run merges into it (per head SHA, per
  * release burst), before any deferring, so a night of events makes one
- * deferred run per key; a time the definition's `when` doesn't allow is
+ * deferred run per key, and a newer release that merges into a burst's run
+ * replaces the one it carries (`supersedes`); a time the definition's `when` doesn't allow is
  * deferred to the next one it does (fixes may run overnight, reads wait); a
  * release burst waits to gather; then backoff defers an automation that
  * keeps failing or firing; anything else is queued. By hand and Try it are
@@ -25,7 +26,8 @@ import {
   type Run,
 } from "@upkeep/api/runs/Schema";
 import type { Bindings } from "@upkeep/api/steps";
-import { DateTime, Duration, Predicate } from "effect";
+import { compareVersions, type Version, versionOf } from "@upkeep/api/versions";
+import { DateTime, Duration, Option, Predicate } from "effect";
 import type { WorkTime } from "./schedule.ts";
 
 export interface GateInput {
@@ -73,6 +75,37 @@ export const coalesceKey = (
     case "repo":
       return bindings.repo;
   }
+};
+
+/** Whether a release is a prerelease: as GitHub marked it, else by its tag. */
+const isPrerelease = (bindings: Bindings, version: Option.Option<Version>) =>
+  Predicate.hasProperty(bindings.payload, "prerelease") &&
+  Predicate.isBoolean(bindings.payload.prerelease)
+    ? bindings.payload.prerelease
+    : Option.isSome(version) && version.value.prerelease !== undefined;
+
+/**
+ * Whether a release merging into a gathering `release-burst` run replaces the
+ * one it carries, so a burst rolls out its newest release. A stable release
+ * beats a prerelease either way round; otherwise the higher version wins, or,
+ * when either tag isn't a version, the later one. A release of another
+ * package never replaces it.
+ */
+export const supersedes = (current: Bindings, incoming: Bindings) => {
+  if (incoming.package !== current.package || incoming.version === undefined)
+    return false;
+
+  if (current.version === undefined) return true;
+
+  const was = versionOf(current.version, true);
+  const now = versionOf(incoming.version, true);
+  const wasPre = isPrerelease(current, was);
+
+  if (wasPre !== isPrerelease(incoming, now)) return wasPre;
+
+  return Option.isSome(was) && Option.isSome(now)
+    ? compareVersions(now.value, was.value) > 0
+    : incoming.version !== current.version;
 };
 
 const later = (a: DateTime.Utc, b: DateTime.Utc) => DateTime.max(a, b);
