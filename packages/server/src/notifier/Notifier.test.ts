@@ -1,10 +1,11 @@
 /**
  * The Notifier on its real `layerSql` over S1's `:memory:` store with the
- * real Log, Work and Held, and a recording push sender in place of the push
- * service: the same key twice inside ten minutes sends once, and again after
- * them; a push the service answers `PushGone` to removes that subscription;
- * an urgent item Held opens notifies by itself; a quiet hour stays quiet; and
- * subscribing again with one endpoint keeps one subscription.
+ * real Log, Work, Held, Machines and channel (no worker connected), and a
+ * recording push sender in place of the push service: the same key twice
+ * inside ten minutes sends once, and again after them; a push the service
+ * answers `PushGone` to removes that subscription; an urgent item Held
+ * opens notifies by itself; a quiet hour stays quiet; and subscribing again
+ * with one endpoint keeps one subscription.
  */
 import { expect, test } from "bun:test";
 import { Service as Held } from "@upkeep/api/held/Service";
@@ -14,14 +15,9 @@ import { Service as Notifier } from "@upkeep/api/notifier/Service";
 import { DateTime, Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { layer as heldLayer } from "../held/testing.ts";
+import * as Machines from "../machines/Sql.ts";
 import { layerSql } from "./Sql.ts";
-import {
-  fixedCalendar,
-  fixedMachines,
-  noChannel,
-  recordingSender,
-  type Sent,
-} from "./testing.ts";
+import { fixedCalendar, recordingSender, type Sent } from "./testing.ts";
 
 // A Friday, 09:00 UTC: work time, and a weekday.
 const start = Date.parse("2026-12-18T09:00:00.000Z");
@@ -47,8 +43,7 @@ const run = <A, E>(
           Layer.provideMerge(
             Layer.mergeAll(
               recordingSender(sent),
-              fixedMachines([]),
-              noChannel,
+              Machines.layerChannel,
               fixedCalendar({
                 workTime: options.workTime ?? true,
                 away: options.away ?? false,
@@ -56,6 +51,7 @@ const run = <A, E>(
               }),
             ),
           ),
+          Layer.provideMerge(Machines.layerService),
           Layer.provideMerge(heldLayer()),
           Layer.provideMerge(clock),
         ),

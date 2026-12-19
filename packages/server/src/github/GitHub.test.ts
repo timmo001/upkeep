@@ -1,7 +1,7 @@
 /**
  * The GitHub service on its real `layerSql` over S1's `:memory:` store, with
- * the real Log, Coordinators, Held and Checks, and a recording Runs and a
- * fixed Automations in place of Wave 2's siblings: a delivery ingested twice
+ * the real Log, Coordinators, Held, Checks, Automations (definitions written
+ * to a temporary wiki) and Runs, its gate included: a delivery ingested twice
  * queues once; a queued run's firing carries the event's branch, pull
  * request and package; a finished workflow run reports a CI check with its
  * run URL and opens or clears the `ci` row; an Attention refresh against a
@@ -12,14 +12,15 @@
  */
 import { generateKeyPairSync } from "node:crypto";
 import { expect, test } from "bun:test";
+import { type Definition, Trigger } from "@upkeep/api/automations/Schema";
 import { Service as Checks } from "@upkeep/api/checks/Service";
 import { Event, type AttentionChange } from "@upkeep/api/github/Schema";
 import { Service as GitHub } from "@upkeep/api/github/Service";
 import { Service as Held } from "@upkeep/api/held/Service";
 import { CoordinatorId, RepoSlug } from "@upkeep/api/ids";
 import type { Queue } from "@upkeep/api/runs/Schema";
+import { Service as Runs } from "@upkeep/api/runs/Service";
 import { StepCall } from "@upkeep/api/steps";
-import { Trigger } from "@upkeep/api/automations/Schema";
 import {
   DateTime,
   Effect,
@@ -34,38 +35,14 @@ import {
 import { TestClock } from "effect/testing";
 import { SqlClient } from "effect/sql";
 import { layerSql as checksLayer } from "../checks/Sql.ts";
-import { testLayer } from "../coordinators/testing.ts";
-import { WorkTimeCalendar } from "../runs/WorkTimeCalendar.ts";
+import { Fixture, layer as runsLayer } from "../runs/testing.ts";
 import { layerTest as configLayer } from "./config.ts";
 import { layerSql } from "./Sql.ts";
 import { layer as searchLayer } from "./Search.ts";
 import { layer as tokensLayer } from "./Tokens.ts";
-import {
-  definition,
-  fixedAutomations,
-  recordedHttp,
-  recordingRuns,
-  type Reply,
-  type Seen,
-} from "./testing.ts";
+import { definition, recordedHttp, type Reply, type Seen } from "./testing.ts";
 
 const start = Date.parse("2026-12-18T09:00:00.000Z");
-
-const clock = Layer.effectDiscard(TestClock.setTime(start)).pipe(
-  Layer.provideMerge(TestClock.layer()),
-);
-
-const calendar = Layer.succeed(
-  WorkTimeCalendar,
-  WorkTimeCalendar.of({
-    current: Effect.die("Not used by this test"),
-    status: Effect.succeed({
-      workTime: true,
-      away: false,
-      changesAt: DateTime.makeUnsafe(start + 3_600_000),
-    }),
-  }),
-);
 
 const sha = "0123456789abcdef0123456789abcdef01234567";
 const upkeep = RepoSlug.make("timmo001/upkeep");
@@ -111,7 +88,8 @@ const shepherd = definition(
 );
 
 interface Options {
-  readonly definitions?: Parameters<typeof fixedAutomations>[0];
+  readonly definitions?: ReadonlyArray<Definition>;
+  /** Filled after the body with what Runs queued, oldest first. */
   readonly queued?: Array<Queue>;
   readonly reply?: (seen: Seen) => Reply;
   readonly seen?: Array<Seen>;
@@ -123,28 +101,40 @@ const run = <A, E>(
   body: Effect.Effect<A, E, GitHub | Held | Checks | SqlClient.SqlClient>,
 ) =>
   Effect.runPromise(
-    body.pipe(
+    Effect.gen(function* () {
+      const fixture = yield* Fixture;
+
+      yield* Effect.forEach(options.definitions ?? [], (each) =>
+        fixture.put(each),
+      );
+
+      const result = yield* body;
+      const open = yield* Effect.flatMap(Runs, (runs) => runs.list({}));
+
+      options.queued?.push(
+        ...open.map((each) => ({
+          automation: each.automation,
+          fired: each.fired,
+        })),
+      );
+
+      return result;
+    }).pipe(
       Effect.provide(
         layerSql.pipe(
           Layer.provideMerge(checksLayer),
           Layer.provideMerge(
             Layer.mergeAll(tokensLayer, searchLayer).pipe(
-              Layer.provideMerge(
-                Layer.mergeAll(
-                  configLayer(options.config),
-                  recordedHttp(
-                    options.reply ?? (() => ({ status: 404, body: {} })),
-                    options.seen,
-                  ),
-                  fixedAutomations(options.definitions ?? []),
-                  recordingRuns(options.queued ?? []),
-                  calendar,
+              Layer.provide(
+                recordedHttp(
+                  options.reply ?? (() => ({ status: 404, body: {} })),
+                  options.seen,
                 ),
               ),
             ),
           ),
-          Layer.provideMerge(testLayer),
-          Layer.provideMerge(clock),
+          Layer.provideMerge(configLayer(options.config)),
+          Layer.provideMerge(runsLayer({ now: start })),
         ),
       ),
     ),
@@ -202,7 +192,15 @@ test("a queued run's firing carries the event's branch, pull request and package
     }),
   );
 
-  const [push, pull] = queued.map((each) => each.fired);
+  const fired = (name: string) =>
+    queued
+      .map((each) => each.fired)
+      .find(
+        (each) => Predicate.isTagged(each, "GitHub") && each.event === name,
+      );
+
+  const push = fired("push");
+  const pull = fired("pull_request");
 
   expect(queued.map((each) => String(each.automation))).toEqual([
     "watch",
