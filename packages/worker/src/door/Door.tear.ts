@@ -3,16 +3,21 @@
  * held in memory (answered through a stand-in `ChildProcessSpawner`) and a
  * stand-in for the server's Inbox service that de-duplicates `ingest` by
  * message id. Seeded actions: sends with new and repeated keys (new threads
- * and replies into one), withdraws, his replies arriving (some with answered
- * questions, some with a draft he hasn't sent), the Inbox going down and
- * back, the watcher restarting and its
+ * and replies into one), withdraws, sessions of the machine posting threads
+ * with the Inbox's own tool, outside the door, his replies arriving (some with
+ * answered questions, some with a draft he hasn't sent), the Inbox going down
+ * and back, the server dropping the ingest of a reply found under a session,
+ * the watcher restarting and its
  * passes with the clock moved. Calls run together; restarts, outages and
  * passes run alone afterwards, in order.
  *
  * It checks that a key posts once (a repeat answers the first send, and the
- * Inbox holds one message for it); that every reply he wrote is ingested at
- * least once, as he wrote it, and routed exactly once; and that a down Inbox
- * fails `InboxUnreachable`, never a defect, while one that's up never does.
+ * Inbox holds one message for it); that every reply he wrote, in a thread
+ * Upkeep sent into or one a live or just ended session posted in, is
+ * ingested at least once, as he wrote it, with the session that posted when
+ * there is one, and routed exactly once, across restarts; and that a down
+ * Inbox fails `InboxUnreachable`, never a defect, while one that's up never
+ * does.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tag-comparison -- the model reads replies by tag */
 import {
@@ -39,17 +44,50 @@ import { TestClock } from "effect/testing";
 import { Identity } from "../runtime/Hello.ts";
 import { layerOf } from "../runtime/Config.ts";
 import { Door } from "../runtime/Ports.ts";
+import type { Session } from "@upkeep/api/sessions/Schema";
 import { layer as doorLayer } from "./Door.ts";
 import { make as makeWatcher } from "./Watcher.ts";
-import { FakeInbox, Server, machine } from "./testing.ts";
+import { FakeInbox, Server, machine, sessionOf } from "./testing.ts";
 
 const start = Date.parse("2026-03-10T12:00:00Z");
 const keys = ["s0", "s1", "s2", "s3"] as const;
 
+/** The machine's sessions that post with the Inbox's own tool: two live, one that ended an hour ago. */
+const sessions: ReadonlyArray<{
+  readonly id: string;
+  readonly role: Session["role"];
+  readonly state: Session["state"];
+  readonly directory: string;
+  readonly endedAt?: number;
+}> = [
+  {
+    id: "ses_coordinator",
+    role: "coordinator",
+    state: "running",
+    directory: "/work/coordinator",
+  },
+  {
+    id: "ses_worker",
+    role: "builder",
+    state: "idle",
+    directory: "/work/worker",
+  },
+  {
+    id: "ses_ended",
+    role: "coordinator",
+    state: "ended",
+    directory: "/work/ended",
+    endedAt: start - 3_600_000,
+  },
+];
+
 type Act =
   | { op: "send"; key: string; into: number }
   | { op: "withdraw"; n: number }
+  | { op: "post"; who: number }
   | { op: "reply"; thread: number; answered: boolean; draft: boolean }
+  | { op: "replyPosted"; n: number }
+  | { op: "dropIngest" }
   | { op: "down" }
   | { op: "back" }
   | { op: "restart" }
@@ -76,6 +114,7 @@ interface Snap {
   readonly up: boolean;
   readonly threads: ReadonlyArray<number>;
   readonly sent: ReadonlyArray<number>;
+  readonly posted: ReadonlyArray<number>;
   /** Messages he wrote that were never ingested. */
   readonly missed: number;
   /** Ingested as something other than he wrote. */
@@ -112,8 +151,18 @@ interface App {
   /** Messages of his, by id, as he wrote them. */
   readonly wrote: Map<
     string,
-    { thread: string; body: string; answers: Record<string, string> }
+    {
+      thread: string;
+      body: string;
+      answers: Record<string, string>;
+      /** The session that posted in the thread outside the door, if one did. */
+      session: string | undefined;
+    }
   >;
+  /** The threads sessions posted in with the Inbox's own tool, outside the door. */
+  readonly posted: Array<{ thread: string; session: string }>;
+  /** How many dropped ingests the last tick had already accounted for. */
+  accounted: number;
   clock: number;
 }
 
@@ -248,7 +297,57 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       );
 
       if (message !== undefined)
-        app.wrote.set(message.id, { thread, body: message.body, answers });
+        app.wrote.set(message.id, {
+          thread,
+          body: message.body,
+          answers,
+          session: undefined,
+        });
+
+      return { ...base, result: "ok" };
+    }
+
+    case "post": {
+      const who = sessions[a.who % sessions.length];
+
+      if (who === undefined || !app.inbox.up)
+        return { ...base, result: "none" };
+
+      app.counter.n += 1;
+
+      const thread = app.inbox.postAs(
+        who.id,
+        who.directory,
+        `posted ${app.counter.n}`,
+      );
+
+      app.posted.push({ thread, session: who.id });
+
+      return { ...base, result: "ok" };
+    }
+
+    case "replyPosted": {
+      const target = app.posted[a.n];
+
+      if (target === undefined) return { ...base, result: "none" };
+
+      app.counter.n += 1;
+
+      const message = app.inbox.person(target.thread, `reply ${app.counter.n}`);
+
+      if (message !== undefined)
+        app.wrote.set(message.id, {
+          thread: target.thread,
+          body: message.body,
+          answers: {},
+          session: target.session,
+        });
+
+      return { ...base, result: "ok" };
+    }
+
+    case "dropIngest": {
+      app.server.failIngest += 1;
 
       return { ...base, result: "ok" };
     }
@@ -286,6 +385,13 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
       if (!Exit.isSuccess(exit) || !app.inbox.up)
         return { ...base, result: tagOf(exit) };
 
+      // A reply whose ingest was dropped is looked at again on the next pass
+      if (app.server.failures > app.accounted) {
+        app.accounted = app.server.failures;
+
+        return { ...base, result: "ok" };
+      }
+
       const missed = [...app.wrote.keys()].filter(
         (id) => !app.server.ingested.some((each) => each.reply.message === id),
       );
@@ -295,7 +401,7 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
   }
 };
 
-const sequential = new Set(["down", "back", "restart", "tick"]);
+const sequential = new Set(["down", "back", "restart", "tick", "dropIngest"]);
 
 const modelHost = host<App, Act, Reply, Snap>({
   open: async (ctx) => {
@@ -303,6 +409,8 @@ const modelHost = host<App, Act, Reply, Snap>({
     const server = new Server();
 
     inbox.now = start;
+
+    server.sessions = sessions.map((one) => sessionOf(one.id, one));
 
     return {
       runtime: makeRuntime({ inbox, server, clock: start }),
@@ -317,6 +425,8 @@ const modelHost = host<App, Act, Reply, Snap>({
       targets: new Map(),
       mismatches: 0,
       wrote: new Map(),
+      posted: [],
+      accounted: 0,
       clock: start,
     };
   },
@@ -356,6 +466,7 @@ const modelHost = host<App, Act, Reply, Snap>({
         (wrote.body !== each.reply.text ||
           wrote.thread !== each.reply.thread ||
           each.reply.door !== machine ||
+          wrote.session !== each.reply.session ||
           JSON.stringify(wrote.answers) !== JSON.stringify(each.reply.answers))
       );
     }).length;
@@ -380,6 +491,7 @@ const modelHost = host<App, Act, Reply, Snap>({
       up: app.inbox.up,
       threads: app.threads.map((_, n) => n),
       sent: app.sent.map((each) => each.n),
+      posted: app.posted.map((_, n) => n),
       missed,
       altered,
       routedTwice: [...routed.values()].filter((count) => count > 1).length,
@@ -404,12 +516,16 @@ export default test<Act, State, { door: typeof modelHost }>({
     const threads = snap?.threads ?? [];
     const sent = snap?.sent ?? [];
 
+    const posted = snap?.posted ?? [];
+
     const fixed: Array<Choice<Act>> = [
       ...keys.map((key) => choice<Act>({ op: "send", key, into: -1 }, 3)),
+      ...sessions.map((_, who) => choice<Act>({ op: "post", who }, 2)),
       choice<Act>({ op: "withdraw", n: -1 }),
       choice<Act>({ op: "down" }),
       choice<Act>({ op: "back" }),
       choice<Act>({ op: "restart" }),
+      choice<Act>({ op: "dropIngest" }),
       choice<Act>({ op: "tick" }, 3),
     ];
 
@@ -421,6 +537,7 @@ export default test<Act, State, { door: typeof modelHost }>({
         choice<Act>({ op: "reply", thread, answered: false, draft: true }),
         ...keys.map((key) => choice<Act>({ op: "send", key, into: thread })),
       ]),
+      ...posted.map((n) => choice<Act>({ op: "replyPosted", n }, 2)),
       ...sent.map((n) => choice<Act>({ op: "withdraw", n })),
     ];
 

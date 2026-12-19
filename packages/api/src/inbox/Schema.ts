@@ -72,12 +72,18 @@ export const Sent = Schema.Struct({
 
 export interface Sent extends Schema.Schema.Type<typeof Sent> {}
 
-/** A reply he wrote, as a worker's door watcher reads it. */
+/**
+ * A reply he wrote, as a worker's door watcher reads it. `session` is the
+ * Upkeep session on that machine that posted in the thread through the
+ * Inbox's own tool rather than Upkeep's, so the thread's replies can reach
+ * it, or its owner when it has ended.
+ */
 export const IncomingReply = Schema.Struct({
   door: MachineId,
   thread: InboxThreadId,
   message: InboxMessageId,
   inReplyTo: Schema.optionalKey(InboxMessageId),
+  session: Schema.optionalKey(SessionId),
   text: Schema.String,
   /** Answers to question cards: question key to choice or text. */
   answers: Schema.Record(Schema.String, Schema.String),

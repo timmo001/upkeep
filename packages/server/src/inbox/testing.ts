@@ -16,6 +16,7 @@ import type { Hello } from "@upkeep/api/machines/Schema";
 import { makeLinkServer, openLink, type Link } from "@upkeep/api/mux";
 import { protocol } from "@upkeep/api/protocol";
 import {
+  type Owner,
   SessionEnded,
   SessionNotFound,
   type Wake,
@@ -56,6 +57,8 @@ export class SessionLog extends Context.Service<
     readonly wakes: Array<Wake>;
     /** Sessions that answer `SessionEnded`; every other is woken. */
     readonly ended: Set<string>;
+    /** The owner chain of the sessions that have one; every other is unknown. */
+    readonly owners: Map<string, Owner>;
     /** How many of the next wakes die, whichever session they're for. */
     dieNext: number;
   }
@@ -65,7 +68,12 @@ const unused = (name: string) => () =>
   Effect.die(new Error(`The Sessions stand-in doesn't do ${name}`));
 
 const logLayer = Layer.sync(SessionLog, () =>
-  SessionLog.of({ wakes: [], ended: new Set(), dieNext: 0 }),
+  SessionLog.of({
+    wakes: [],
+    ended: new Set(),
+    owners: new Map(),
+    dieNext: 0,
+  }),
 );
 
 export const sessionsLayer = Layer.effect(
@@ -77,7 +85,13 @@ export const sessionsLayer = Layer.effect(
       start: unused("start"),
       get: unused("get"),
       list: unused("list"),
-      ownerOf: unused("ownerOf"),
+      ownerOf: ({ session }) => {
+        const owner = sessions.owners.get(session);
+
+        return owner === undefined
+          ? Effect.fail(new SessionNotFound({ session }))
+          : Effect.succeed(owner);
+      },
       link: unused("link"),
       wake: (input) =>
         Effect.gen(function* () {

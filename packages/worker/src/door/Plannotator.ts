@@ -1,6 +1,7 @@
 /**
- * `plannotator inbox call <action> <json>`, the one way the door talks to this
- * machine's Plannotator Inbox: stdout is one JSON result; on failure stdout is
+ * `plannotator inbox call [--session <id>] <action> <json>`, the way the door
+ * talks to this machine's Plannotator Inbox (and `plannotator inbox projects
+ * --json`, which lists its folders): stdout is one JSON result; on failure stdout is
  * empty and stderr says `<code>: <message>`, with exit 1 (refused, or no
  * Inbox) or 2 (bad usage). Anything that isn't a clean result, including the
  * command being missing, is `PlannotatorFailed` with the code when there is
@@ -16,19 +17,23 @@ export class PlannotatorFailed extends Schema.TaggedError<PlannotatorFailed>()(
 
 const failure = /^([a-z_]+): ([\s\S]*)$/;
 
+const Projects = Schema.Struct({
+  projects: Schema.Array(Schema.Struct({ root: Schema.String })),
+});
+
 export const make = (project: string | undefined) =>
   Effect.gen(function* () {
     const git = yield* Git.make;
 
-    const call = <S extends Schema.Constraint>(
-      action: string,
-      input: Schema.Json,
+    const run = <S extends Schema.Constraint>(
+      label: string,
+      args: ReadonlyArray<string>,
       schema: S,
     ): Effect.Effect<S["Type"], PlannotatorFailed, S["DecodingServices"]> =>
       git
         .exec(
           "plannotator",
-          ["inbox", "call", action, JSON.stringify(input)],
+          args,
           project === undefined ? {} : { cwd: project },
         )
         .pipe(
@@ -47,7 +52,7 @@ export const make = (project: string | undefined) =>
 
               return Effect.fail(
                 new PlannotatorFailed({
-                  message: `plannotator inbox call ${action} failed: ${full.slice(-300)}`,
+                  message: `plannotator ${label} failed: ${full.slice(-300)}`,
                   ...(parsed?.[1] !== undefined && { code: parsed[1] }),
                 }),
               );
@@ -59,12 +64,40 @@ export const make = (project: string | undefined) =>
               Effect.mapError(
                 (error) =>
                   new PlannotatorFailed({
-                    message: `plannotator inbox call ${action} answered something unexpected: ${error.message.split("\n")[0] ?? ""}`,
+                    message: `plannotator ${label} answered something unexpected: ${error.message.split("\n")[0] ?? ""}`,
                   }),
               ),
             );
           }),
         );
 
-    return { call };
+    /** `session` makes the call as that agent session, for what the Inbox keeps per session: the threads it sent in. */
+    const call = <S extends Schema.Constraint>(
+      action: string,
+      input: Schema.Json,
+      schema: S,
+      session?: string,
+    ) =>
+      run(
+        `inbox call ${action}`,
+        [
+          "inbox",
+          "call",
+          ...(session === undefined ? [] : ["--session", session]),
+          action,
+          JSON.stringify(input),
+        ],
+        schema,
+      );
+
+    /** The folders the Inbox has projects for, on this machine and linked ones. */
+    const projects = run(
+      "inbox projects",
+      ["inbox", "projects", "--json"],
+      Projects,
+    ).pipe(
+      Effect.map(({ projects: listed }) => listed.map(({ root }) => root)),
+    );
+
+    return { call, projects };
   });

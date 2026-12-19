@@ -19,10 +19,19 @@
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { IncomingReply } from "@upkeep/api/inbox/Schema";
 import { Routed } from "@upkeep/api/inbox/Schema";
-import type { Interface } from "@upkeep/api/inbox/Service";
+import type { Interface as InboxInterface } from "@upkeep/api/inbox/Service";
 import { Service as InboxService } from "@upkeep/api/inbox/Service";
-import { CoordinatorId, InboxThreadId, MachineId } from "@upkeep/api/ids";
 import {
+  CoordinatorId,
+  InboxThreadId,
+  MachineId,
+  SessionId,
+} from "@upkeep/api/ids";
+import { Profile, type Session } from "@upkeep/api/sessions/Schema";
+import type { Interface as SessionsInterface } from "@upkeep/api/sessions/Service";
+import { Service as SessionsService } from "@upkeep/api/sessions/Service";
+import {
+  DateTime,
   Effect,
   Layer,
   Predicate,
@@ -45,6 +54,7 @@ const CallInput = Schema.Struct({
   supersedes: Schema.optionalKey(Schema.Json),
   subject: Schema.optionalKey(Schema.String),
   thread_id: Schema.optionalKey(Schema.String),
+  project_path: Schema.optionalKey(Schema.String),
   after: Schema.optionalKey(Schema.String),
   limit: Schema.optionalKey(Schema.Number),
 });
@@ -91,12 +101,38 @@ export class FakeInbox {
   readonly posts: Array<{ key: string | undefined; fresh: boolean }> = [];
   /** How many of the next sends write their message and then fail, as a dropped link does. */
   dropReplies = 0;
+  /** The folders the Inbox has projects for. */
+  readonly roots: Array<string> = [];
+  /** A thread by the session that posted it with the Inbox's own tool, and the folder it filed it under. */
+  readonly posters = new Map<string, { session: string; root: string }>();
+  /** The threads a session has read since he last wrote in them. */
+  readonly readBySession = new Set<string>();
   private counter = 0;
 
   private id(prefix: string) {
     this.counter += 1;
 
     return `${prefix}_${String(this.counter).padStart(6, "0")}`;
+  }
+
+  /** A session posts a new thread with the Inbox's own tool, outside the door. */
+  postAs(session: string, root: string, subject: string) {
+    const message: FakeMessage = {
+      id: this.id("msg"),
+      author: "agent",
+      body: subject,
+      replyTo: undefined,
+      at: this.now,
+      questions: [],
+      key: undefined,
+    };
+
+    this.threads.set(message.id, [message]);
+    this.posters.set(message.id, { session, root });
+
+    if (!this.roots.includes(root)) this.roots.push(root);
+
+    return message.id;
   }
 
   private find(message: string) {
@@ -194,12 +230,13 @@ export class FakeInbox {
     };
 
     list.push(message);
+    this.readBySession.delete(thread);
 
     return message;
   }
 
   /** What the Inbox does with one `inbox call`: stdout, or a refusal. */
-  call(action: string, input: CallInput) {
+  call(action: string, input: CallInput, session?: string) {
     const refuse = (text: string) => ({ exit: 1, out: "", err: text });
 
     const ok = (value: Schema.Json) => ({
@@ -298,10 +335,45 @@ export class FakeInbox {
       return ok({ message_id: message.id, thread_id: thread });
     }
 
+    if (action === "read_thread" && input.thread_id === undefined) {
+      if (session === undefined || input.project_path === undefined)
+        return refuse(
+          "validation_error: a listing needs a session and a project",
+        );
+
+      const rows = [...this.threads].flatMap(([id, list]) => {
+        const poster = this.posters.get(id);
+
+        if (poster?.session !== session || poster.root !== input.project_path)
+          return [];
+
+        return [
+          {
+            thread_id: id,
+            subject: list[0]?.body ?? "",
+            unread:
+              list.at(-1)?.author === "person" && !this.readBySession.has(id),
+            last_person_message_id:
+              list.findLast((each) => each.author === "person")?.id ?? null,
+          },
+        ];
+      });
+
+      return ok({
+        threads: rows.slice(0, input.limit ?? 20),
+        total: rows.length,
+      });
+    }
+
     if (action === "read_thread") {
       const thread = this.threads.get(input.thread_id ?? "");
 
       if (thread === undefined) return refuse("not_found: no such thread");
+
+      // As the live Inbox: a session reading a thread settles its unread
+      // replies; a read with no session, the door's, leaves them unread
+      if (session !== undefined && input.thread_id !== undefined)
+        this.readBySession.add(input.thread_id);
 
       const after = input.after;
 
@@ -360,15 +432,29 @@ export class FakeInbox {
     ChildProcessSpawner.ChildProcessSpawner,
     ChildProcessSpawner.make((command) =>
       Effect.sync(() => {
-        const [, , action = "", json = "{}"] = ChildProcess.isStandardCommand(
-          command,
-        )
+        const words = ChildProcess.isStandardCommand(command)
           ? command.args.map((word) =>
               Predicate.isString(word) ? word : Redacted.value(word),
             )
           : [];
 
-        const answer = this.call(action, decodeInput(json));
+        // `inbox projects --json`, or `inbox call [--session <id>] <action> <json>`
+        const named = words[2] === "--session";
+        const session = named ? words[3] : undefined;
+        const [action = "", json = "{}"] = words.slice(named ? 4 : 2);
+
+        const answer =
+          words[1] === "projects"
+            ? this.up
+              ? {
+                  exit: 0,
+                  out: JSON.stringify({
+                    projects: this.roots.map((root) => ({ root })),
+                  }),
+                  err: "",
+                }
+              : { exit: 1, out: "", err: "inbox_off: The Inbox is off" }
+            : this.call(action, decodeInput(json), session);
 
         const stdout = new TextEncoder().encode(answer.out);
         const stderr = new TextEncoder().encode(answer.err);
@@ -398,43 +484,118 @@ export interface Ingested {
   readonly routed: Routed;
 }
 
+const decodeProfile = Schema.decodeUnknownSync(Profile);
+const decodeSession = Schema.decodeUnknownSync(SessionId);
+
+/** A session of this machine, as the server lists it. */
+export const sessionOf = (
+  id: string,
+  options: {
+    readonly role: Session["role"];
+    readonly state: Session["state"];
+    readonly directory: string;
+    readonly endedAt?: number;
+  },
+): Session => ({
+  id: decodeSession(id),
+  title: id,
+  role: options.role,
+  owner: { coordinator: general },
+  why: "a test",
+  profile: decodeProfile("test/model"),
+  machine,
+  runner: "headless",
+  directory: options.directory,
+  state: options.state,
+  startedAt: DateTime.makeUnsafe(0),
+  ...(options.endedAt !== undefined && {
+    endedAt: DateTime.makeUnsafe(options.endedAt),
+  }),
+});
+
+const unused = () => Effect.die("not used");
+
 export class Server {
   /** The threads Upkeep sent into through this door. */
   readonly threads = new Set<string>();
+  /** The threads a reply made a row for, as the real server does, titled by their own id. */
+  readonly adopted = new Set<string>();
+  /** The sessions on this machine. */
+  sessions: Array<Session> = [];
   readonly ingested: Array<Ingested> = [];
+  /** How many of the next ingests of a reply found under a session die before recording anything. */
+  failIngest = 0;
+  /** How many ingests have died. */
+  failures = 0;
   private readonly seen = new Set<string>();
 
-  readonly layer = Layer.succeed(
-    InboxService,
-    InboxService.of({
-      doors: () => Effect.succeed([]),
-      setPrimary: () => Effect.die("not used"),
-      send: () => Effect.die("not used"),
-      sendHeld: () => Effect.die("not used"),
-      withdraw: () => Effect.die("not used"),
-      ingest: (reply) =>
-        Effect.sync((): Routed => {
-          const duplicate = this.seen.has(reply.message);
+  readonly layer = Layer.mergeAll(
+    Layer.succeed(
+      InboxService,
+      InboxService.of({
+        doors: () => Effect.succeed([]),
+        setPrimary: () => Effect.die("not used"),
+        send: () => Effect.die("not used"),
+        sendHeld: () => Effect.die("not used"),
+        withdraw: () => Effect.die("not used"),
+        ingest: (reply) =>
+          Effect.suspend((): Effect.Effect<Routed> => {
+            if (reply.session !== undefined && this.failIngest > 0) {
+              this.failIngest -= 1;
+              this.failures += 1;
 
-          this.seen.add(reply.message);
+              return Effect.die("The server dropped the ingest");
+            }
 
-          const routed: Routed = duplicate
-            ? Routed.cases.Duplicate.make({ message: reply.message })
-            : Routed.cases.Coordinator.make({ coordinator: general });
+            const duplicate = this.seen.has(reply.message);
 
-          this.ingested.push({ reply, routed });
+            this.seen.add(reply.message);
 
-          return routed;
-        }),
-      markHandled: () => Effect.die("not used"),
-      threads: () =>
-        Effect.succeed(
-          [...this.threads].map((id) => ({
-            id: decodeThread(id),
-            subject: "s",
-            door: machine,
-          })),
-        ),
-    } satisfies Interface),
+            if (!this.threads.has(reply.thread)) this.adopted.add(reply.thread);
+
+            const routed: Routed = duplicate
+              ? Routed.cases.Duplicate.make({ message: reply.message })
+              : Routed.cases.Coordinator.make({ coordinator: general });
+
+            this.ingested.push({ reply, routed });
+
+            return Effect.succeed(routed);
+          }),
+        markHandled: () => Effect.die("not used"),
+        threads: () =>
+          Effect.succeed([
+            ...[...this.threads].map((id) => ({
+              id: decodeThread(id),
+              subject: "s",
+              door: machine,
+            })),
+            ...[...this.adopted].map((id) => ({
+              id: decodeThread(id),
+              subject: id,
+              door: machine,
+            })),
+          ]),
+      } satisfies InboxInterface),
+    ),
+    Layer.succeed(
+      SessionsService,
+      SessionsService.of({
+        start: unused,
+        get: unused,
+        list: () => Effect.sync(() => this.sessions),
+        ownerOf: unused,
+        link: unused,
+        wake: unused,
+        compact: unused,
+        fresh: unused,
+        end: unused,
+        observe: unused,
+        transcript: unused,
+        follow: () => Stream.die("not used"),
+        say: unused,
+        search: unused,
+        changes: () => Stream.die("not used"),
+      } satisfies SessionsInterface),
+    ),
   );
 }

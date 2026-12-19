@@ -1,7 +1,8 @@
 /**
  * The door's watcher: every 30 seconds (Effect `Clock`) it reads, from this
- * machine's Plannotator Inbox, the threads the server says Upkeep sent into
- * through this door, and passes each message from him to `inbox.ingest` as an
+ * machine's Plannotator Inbox, the threads Upkeep sent into through this door
+ * and the threads Upkeep's sessions on this machine posted in with the
+ * Inbox's own tool, and passes each message from him to `inbox.ingest` as an
  * `IncomingReply` with its question answers. The Inbox keeps an answer on
  * the message that asked, so a reply's answers are those of the message it
  * replies to. The server de-duplicates by
@@ -10,9 +11,20 @@
  * last 24 hours, then from its newest message on. A mark moves only after
  * every reply before it was ingested, so a thread that can't be read, or an
  * ingest that fails, is looked at again on the next pass.
+ *
+ * The Inbox lists, per session and folder, the threads a session posted in
+ * and which hold something he wrote that no agent has read yet. For each
+ * live session of this machine, and each that ended in the last 24 hours (its
+ * owner takes its replies), it lists its own folder; a live coordinator is
+ * listed in every folder the Inbox has a project for too, every two minutes,
+ * as it may post about any repository. A reply found that way carries the
+ * session, so the server links the thread to it. A thread the server already
+ * knows from Upkeep's own sends is read as before, not twice.
  */
 import { IncomingReply } from "@upkeep/api/inbox/Schema";
 import { Service as InboxService } from "@upkeep/api/inbox/Service";
+import * as Sessions from "@upkeep/api/sessions/Service";
+import type { Session } from "@upkeep/api/sessions/Schema";
 import {
   Clock,
   DateTime,
@@ -32,6 +44,25 @@ export const every = Duration.seconds(30);
 
 /** How far back the first look at a thread goes. */
 export const lookBack = Duration.hours(24);
+
+/** How often a live coordinator is listed in every folder, not only its own. */
+export const wideEvery = Duration.minutes(2);
+
+/** Folders that only hold an agent run's own scratch threads, never a session's. */
+const scratch =
+  /\/upkeep-agent-(?:heal|survey|wiki)-|\/\.cache\/upkeep\/scratch\//;
+
+/** The threads one session posted in, in one folder, as the Inbox lists them. */
+const Listed = Schema.Struct({
+  threads: Schema.Array(
+    Schema.Struct({
+      thread_id: Schema.String,
+      unread: Schema.optionalKey(Schema.Boolean),
+      tagged_you: Schema.optionalKey(Schema.Boolean),
+      last_person_message_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    }),
+  ),
+});
 
 const Answer = Schema.Struct({
   selected: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String))),
@@ -105,13 +136,29 @@ export const make = Effect.gen(function* () {
   const identity = yield* Identity;
   const config = yield* WorkerConfig;
   const { project } = yield* config.section("door", DoorConfig);
-  const { call } = yield* makePlannotator(project);
+  const { call, projects } = yield* makePlannotator(project);
   const inbox = yield* InboxService;
+  const sessions = yield* Sessions.Service;
   const marks = new Map<string, string>();
   /** The answers already passed on, so a later reply doesn't carry them again. */
   const passed = new Set<string>();
+  /** For a thread found under a session, the message of his last read and ingested. */
+  const seen = new Map<string, string>();
+  /** Threads found under a session whose read or ingest failed, looked at again whatever the Inbox lists. */
+  const pending = new Map<string, Session["id"]>();
+  let lastWide = Number.NEGATIVE_INFINITY;
 
-  const watch = Effect.fnUntraced(function* (thread: string, now: number) {
+  /**
+   * Reads one thread and ingests his messages in it. `session` is the Upkeep
+   * session found to have posted there: the replies carry it, and on a first
+   * read only those after the agent's last message are passed on, as the
+   * ones before it were answered.
+   */
+  const watch = Effect.fnUntraced(function* (
+    thread: string,
+    now: number,
+    session?: Session["id"],
+  ) {
     const mark = marks.get(thread);
 
     const read = yield* call(
@@ -125,13 +172,18 @@ export const make = Effect.gen(function* () {
       Read,
     ).pipe(Effect.option);
 
-    if (Option.isNone(read)) return;
+    if (Option.isNone(read)) return false;
 
     const messages = read.value.thread.messages;
 
     const people = messages.filter(
       (message) => message.author.kind === "person",
     );
+
+    const answered =
+      session === undefined || mark !== undefined
+        ? -1
+        : messages.findLastIndex((message) => message.author.kind !== "person");
 
     // Every answer already sent, from the questions inline on their messages
     // and from those the thread lists for messages outside the window.
@@ -185,8 +237,9 @@ export const make = Effect.gen(function* () {
       );
 
       if (
-        mark === undefined &&
-        now - DateTime.toEpochMillis(at) > Duration.toMillis(lookBack)
+        (mark === undefined &&
+          now - DateTime.toEpochMillis(at) > Duration.toMillis(lookBack)) ||
+        messages.indexOf(message) < answered
       ) {
         for (const [id] of mine) passed.add(id);
 
@@ -198,6 +251,7 @@ export const make = Effect.gen(function* () {
         thread,
         message: message.id,
         ...(message.reply_to != null && { inReplyTo: message.reply_to }),
+        ...(session !== undefined && { session }),
         text: message.body ?? "",
         answers: Object.fromEntries(
           mine.map(([, answer]) => [answer.key, answer.text] as const),
@@ -213,17 +267,162 @@ export const make = Effect.gen(function* () {
     const newest = messages.at(-1);
 
     if (newest !== undefined) marks.set(thread, newest.id);
+
+    return true;
+  });
+
+  const liveStates = new Set<Session["state"]>([
+    "starting",
+    "running",
+    "waiting",
+    "idle",
+    "compacting",
+  ]);
+
+  /**
+   * The sessions on this machine whose threads are looked for: the live ones,
+   * coordinators first, then those that ended in the last 24 hours, whose
+   * owner takes their replies.
+   */
+  const sessionsToWatch = Effect.fnUntraced(function* (now: number) {
+    const all = yield* sessions.list({ machine: identity.machine });
+
+    const wanted = all.filter(
+      (session) =>
+        liveStates.has(session.state) ||
+        (session.endedAt !== undefined &&
+          now - DateTime.toEpochMillis(session.endedAt) <=
+            Duration.toMillis(lookBack)),
+    );
+
+    const rank = (session: Session) =>
+      (liveStates.has(session.state) ? 0 : 2) +
+      (session.role === "coordinator" ? 0 : 1);
+
+    return wanted.toSorted((a, b) => rank(a) - rank(b));
+  });
+
+  /**
+   * The threads those sessions posted in that hold something he wrote that no
+   * agent has read, each under the first session that lists it.
+   */
+  const sessionThreads = Effect.fnUntraced(function* (now: number) {
+    const wide = now - lastWide >= Duration.toMillis(wideEvery);
+
+    if (wide) lastWide = now;
+
+    const wideRoots = wide
+      ? yield* projects.pipe(
+          Effect.map((all) => all.filter((root) => !scratch.test(root))),
+          Effect.orElseSucceed(() => []),
+        )
+      : [];
+
+    const found = new Map<
+      string,
+      { readonly session: Session["id"]; readonly person: string | undefined }
+    >();
+
+    const listings = (yield* Effect.forEach(
+      yield* sessionsToWatch(now),
+      (session) =>
+        Effect.forEach(
+          [
+            ...new Set([
+              session.directory,
+              ...(wide &&
+              session.role === "coordinator" &&
+              liveStates.has(session.state)
+                ? wideRoots
+                : []),
+            ]),
+          ],
+          (root) =>
+            call(
+              "read_thread",
+              { project_path: root, include_resolved: true, limit: 30 },
+              Listed,
+              session.id,
+            ).pipe(
+              Effect.map(({ threads }) =>
+                threads.map((thread) => ({ session: session.id, thread })),
+              ),
+              Effect.orElseSucceed(() => []),
+            ),
+          { concurrency: 4 },
+        ),
+      { concurrency: 2 },
+    )).flat(2);
+
+    for (const { session, thread } of listings) {
+      const person = thread.last_person_message_id ?? undefined;
+
+      if (
+        found.has(thread.thread_id) ||
+        person === undefined ||
+        (thread.unread !== true && thread.tagged_you !== true) ||
+        seen.get(thread.thread_id) === person
+      )
+        continue;
+
+      found.set(thread.thread_id, { session, person });
+    }
+
+    return found;
   });
 
   const pass = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
-    const threads = yield* inbox.threads({});
 
-    yield* Effect.forEach(
-      threads.filter((thread) => thread.door === identity.machine),
-      (thread) => watch(thread.id, now),
-      { discard: true },
+    // Threads the server has only because a reply created them belong to the
+    // sessions' side, which looks at them while their session is watched
+    const threads = (yield* inbox.threads({})).filter(
+      (thread) =>
+        thread.door === identity.machine && thread.subject !== thread.id,
     );
+
+    const known = new Set<string>(threads.map((thread) => thread.id));
+
+    // Each look is its own, and a failure is looked at again on the next pass,
+    // so none can keep Upkeep's own threads from being read
+    yield* Effect.gen(function* () {
+      const found = yield* sessionThreads(now);
+
+      const retry = [...pending].filter(([thread]) => !found.has(thread));
+
+      yield* Effect.forEach(
+        [
+          ...retry.map(([thread, session]) => ({
+            thread,
+            session,
+            person: undefined,
+          })),
+          ...[...found].map(([thread, one]) => ({ thread, ...one })),
+        ].filter((one) => !known.has(one.thread)),
+        ({ thread, session, person }) =>
+          watch(thread, now, session).pipe(
+            Effect.tap((read) =>
+              Effect.sync(() => {
+                if (!read) return;
+
+                pending.delete(thread);
+
+                if (person !== undefined) seen.set(thread, person);
+              }),
+            ),
+            Effect.catchCause(() =>
+              Effect.sync(() => {
+                pending.set(thread, session);
+              }),
+            ),
+          ),
+        { discard: true },
+      );
+    }).pipe(Effect.catchCause(() => Effect.void));
+
+    yield* Effect.forEach(threads, (thread) => watch(thread.id, now), {
+      discard: true,
+    });
   });
 
   return { pass };

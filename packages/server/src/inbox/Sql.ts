@@ -8,7 +8,10 @@
  *   goes to the first target of `route.ts`'s plan that takes it: the held
  *   question it answers, the session that asked, the work's coordinator, the
  *   thread's coordinator, General. A delivery that dies frees the claim
- *   again, so the same reply sent a second time is delivered.
+ *   again, so the same reply sent a second time is delivered. A reply that
+ *   names the session that posted in its thread (one Upkeep didn't send into)
+ *   links the thread to it, once, so it goes there, or through that session's
+ *   owner chain when it has ended.
  * - `markHandled` claims the replies the replaced Upkeep had handled, at the
  *   switch, with `imported` as where they went, so each is a `Duplicate` too.
  * - Held's changes are reacted to: an urgent item is sent by itself, and a
@@ -599,12 +602,30 @@ export const layerSql = Layer.effect(
         return Routed.cases.Duplicate.make({ message: reply.message });
 
       const routed = yield* Effect.gen(function* () {
-        yield* sql`INSERT OR IGNORE INTO inbox_threads (id, subject, door)
-          VALUES (${reply.thread}, ${reply.thread}, ${reply.door})`.pipe(
+        yield* sql`INSERT OR IGNORE INTO inbox_threads (id, subject, session, door)
+          VALUES (${reply.thread}, ${reply.thread}, ${reply.session ?? null}, ${reply.door})`.pipe(
           Effect.orDie,
         );
 
+        // A thread Upkeep didn't send into is linked to the session that
+        // posted in it, once, and never over a link Upkeep gave it
+        if (reply.session !== undefined)
+          yield* sql`UPDATE inbox_threads SET session = ${reply.session}
+            WHERE id = ${reply.thread} AND session IS NULL
+              AND coordinator IS NULL AND work IS NULL`.pipe(Effect.orDie);
+
         const thread = yield* threadRow(reply.thread);
+
+        // Its owner chain stands in for the work and coordinator a thread
+        // sent through Upkeep has, for when the session itself has ended
+        const owner =
+          thread?.session != null &&
+          thread.coordinator === null &&
+          thread.work === null
+            ? yield* sessions
+                .ownerOf({ session: SessionId.make(thread.session) })
+                .pipe(Effect.option)
+            : Option.none();
 
         const sent = yield* sql<SentRow>`SELECT * FROM inbox_sent
           WHERE thread = ${reply.thread} AND withdrawn = 0 ORDER BY at, key`.pipe(
@@ -633,15 +654,18 @@ export const layerSql = Layer.effect(
 
         const state: RouteState = {
           thread: {
-            work: thread?.work == null ? undefined : WorkId.make(thread.work),
+            work:
+              thread?.work != null
+                ? WorkId.make(thread.work)
+                : Option.getOrUndefined(owner)?.work,
             session:
               thread?.session == null
                 ? undefined
                 : SessionId.make(thread.session),
             coordinator:
-              thread?.coordinator == null
-                ? undefined
-                : CoordinatorId.make(thread.coordinator),
+              thread?.coordinator != null
+                ? CoordinatorId.make(thread.coordinator)
+                : Option.getOrUndefined(owner)?.coordinator,
           },
           answered: answered === undefined ? undefined : toSentRef(answered),
           open,

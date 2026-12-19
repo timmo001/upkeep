@@ -666,6 +666,61 @@ test("a session that has ended hands the reply to the coordinator instead, with 
   expect(result.messages).toEqual(["The second\n\nAnswers:\n- q-1: Two"]);
 });
 
+test("a reply in a thread posted outside Upkeep goes to the session that posted, else its owner chain, and is linked once", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const coordinators = yield* Coordinators.Service;
+      const sessions = yield* SessionLog;
+
+      yield* coordinators.attachSession({
+        coordinator: homeAssistant,
+        session: SessionId.make("ses_ha"),
+      });
+
+      sessions.owners.set("ses_old", { coordinator: homeAssistant });
+      sessions.ended.add("ses_old");
+
+      const asked = (thread: string, message: string, session: string) =>
+        inbox.ingest(
+          incoming("a", thread, message, {
+            text: message,
+            session: SessionId.make(session),
+          }),
+        );
+
+      const results = [
+        yield* asked("thr_live", "r1", "ses_live"),
+        yield* asked("thr_old", "r2", "ses_old"),
+        yield* asked("thr_live", "r3", "ses_other"),
+      ];
+
+      return {
+        results,
+        wakes: sessions.wakes.map((wake) => [wake.session, wake.message]),
+        threads: yield* inbox.threads({}),
+      };
+    }),
+  );
+
+  expect(result.results).toEqual([
+    Routed.cases.Session.make({ session: SessionId.make("ses_live") }),
+    Routed.cases.Coordinator.make({ coordinator: homeAssistant }),
+    Routed.cases.Session.make({ session: SessionId.make("ses_live") }),
+  ]);
+  expect(result.wakes).toEqual([
+    ["ses_live", "r1"],
+    ["ses_ha", "r2"],
+    ["ses_live", "r3"],
+  ]);
+  expect(
+    result.threads.map(({ id, session }) => [String(id), session]),
+  ).toEqual([
+    ["thr_live", "ses_live"],
+    ["thr_old", "ses_old"],
+  ]);
+});
+
 test("a refused answer still reaches the agent, with the refusal at the top", async () => {
   const result = await run(
     Effect.gen(function* () {

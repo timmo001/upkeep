@@ -5,7 +5,7 @@
  * and a release ships in the same rollout so mise-installed workers can
  * catch up.
  */
-export const protocol = 15;
+export const protocol = 16;
 
 /**
  * `ServerRpcs` for the dashboard, CLI and plugin: Effect RPC over HTTP POST

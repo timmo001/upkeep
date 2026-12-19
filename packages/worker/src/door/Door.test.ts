@@ -13,7 +13,7 @@ import { layerOf } from "../runtime/Config.ts";
 import { Identity } from "../runtime/Hello.ts";
 import { Door } from "../runtime/Ports.ts";
 import { layer as doorLayer } from "./Door.ts";
-import { FakeInbox, Server, machine } from "./testing.ts";
+import { FakeInbox, Server, machine, sessionOf } from "./testing.ts";
 import { make as makeWatcher } from "./Watcher.ts";
 
 const start = Date.parse("2026-03-10T12:00:00Z");
@@ -210,4 +210,195 @@ test("an answer to a question on an earlier message rides on his next reply, onc
   expect(answersOf(another?.id ?? "")).toEqual({});
 
   await runtime.dispose();
+});
+
+const coordinator = () =>
+  sessionOf("ses_coord", {
+    role: "coordinator",
+    state: "running",
+    directory: "/repo/a",
+  });
+
+const builder = () =>
+  sessionOf("ses_build", {
+    role: "builder",
+    state: "idle",
+    directory: "/repo/b",
+  });
+
+const heard = () =>
+  server.ingested.map((each) => [
+    String(each.reply.message),
+    each.reply.session === undefined ? null : String(each.reply.session),
+    each.routed._tag,
+  ]);
+
+const heardFrom = () => heard().map(([, session]) => session);
+
+test("his reply in a thread a session posted in with the Inbox's own tool reaches the server once with that session, and again after a restart only as a duplicate", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const reply = inbox.person(thread, "yes")?.id ?? "";
+
+  await passes(runtime);
+  await passes(runtime);
+
+  expect(heard()).toEqual([[reply, "ses_coord", "Coordinator"]]);
+
+  await runtime.dispose();
+
+  const restarted = open();
+  const next = inbox.person(thread, "and one more")?.id ?? "";
+
+  await passes(restarted);
+  await passes(restarted);
+
+  expect(heard()).toEqual([
+    [reply, "ses_coord", "Coordinator"],
+    [reply, "ses_coord", "Duplicate"],
+    [next, "ses_coord", "Coordinator"],
+  ]);
+
+  await restarted.dispose();
+});
+
+test("a reply he wrote before the agent's last message was answered, so only those after it are passed on", async () => {
+  server.sessions = [builder()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_build", "/repo/b", "Asking");
+
+  inbox.person(thread, "old");
+  inbox.call("send_message", { body: "Got it", reply_to: thread }, "ses_build");
+
+  const fresh = inbox.person(thread, "new")?.id ?? "";
+
+  await passes(runtime);
+
+  expect(heard()).toEqual([[fresh, "ses_build", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
+test("a thread the server made a row for is read as the session's, not again as one of Upkeep's own", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+
+  inbox.person(thread, "yes");
+
+  await passes(runtime);
+
+  expect(server.adopted.has(thread)).toBe(true);
+
+  const later = inbox.person(thread, "also")?.id ?? "";
+
+  await passes(runtime);
+
+  expect(heardFrom()).toEqual(["ses_coord", "ses_coord"]);
+  expect(heard()[1]?.[0]).toBe(later);
+
+  await runtime.dispose();
+});
+
+test("a live coordinator is also looked for in every folder of the Inbox, every two minutes, and a worker only in its own", async () => {
+  server.sessions = [coordinator(), builder()];
+
+  const runtime = open();
+  const first = inbox.postAs("ses_coord", "/repo/other", "First");
+
+  inbox.person(first, "one");
+  inbox.person(inbox.postAs("ses_build", "/repo/other", "Not mine"), "two");
+
+  await passes(runtime);
+
+  expect(heardFrom()).toEqual(["ses_coord"]);
+
+  inbox.person(inbox.postAs("ses_coord", "/repo/other", "Second"), "three");
+
+  for (const _ of [1, 2, 3]) await passes(runtime);
+
+  expect(heard()).toHaveLength(1);
+
+  await passes(runtime);
+
+  expect(heardFrom()).toEqual(["ses_coord", "ses_coord"]);
+
+  await runtime.dispose();
+});
+
+test("a session that ended in the last day is still watched, and one that ended before that isn't", async () => {
+  server.sessions = [
+    sessionOf("ses_recent", {
+      role: "coordinator",
+      state: "ended",
+      directory: "/repo/a",
+      endedAt: start - 3_600_000,
+    }),
+    sessionOf("ses_old", {
+      role: "coordinator",
+      state: "ended",
+      directory: "/repo/b",
+      endedAt: start - 3 * 86_400_000,
+    }),
+  ];
+
+  const runtime = open();
+  const recent = inbox.person(inbox.postAs("ses_recent", "/repo/a", "A"), "x");
+  inbox.person(inbox.postAs("ses_old", "/repo/b", "B"), "y");
+
+  await passes(runtime);
+
+  expect(heard()).toEqual([[recent?.id ?? "", "ses_recent", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
+const unreadFor = (session: string, root: string) =>
+  JSON.parse(
+    inbox.call("read_thread", { project_path: root }, session).out,
+  ).threads.map((row: { unread: boolean }) => row.unread);
+
+test("the door's own read leaves his reply unread for the session", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+
+  inbox.person(thread, "yes");
+
+  await passes(runtime);
+
+  expect(heard()).toHaveLength(1);
+  expect(unreadFor("ses_coord", "/repo/a")).toEqual([true]);
+
+  await runtime.dispose();
+});
+
+test("an ingest that fails, then a restart, still delivers the reply once", async () => {
+  server.sessions = [coordinator()];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_coord", "/repo/a", "Asking");
+  const reply = inbox.person(thread, "yes")?.id ?? "";
+
+  server.failIngest = 1;
+
+  await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  await runtime.dispose();
+
+  const restarted = open();
+
+  await passes(restarted);
+  await passes(restarted);
+
+  expect(heard()).toEqual([[reply, "ses_coord", "Coordinator"]]);
+
+  await restarted.dispose();
 });

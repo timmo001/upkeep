@@ -249,11 +249,11 @@ const manifest = (protocol: number): Manifest => ({
 });
 
 test("a manifest on this protocol is usable, and another's is a notice", async () => {
-  const ok = usable(Result.succeed(manifest(15)));
-  const off = usable(Result.succeed(manifest(14)));
+  const ok = usable(Result.succeed(manifest(16)));
+  const off = usable(Result.succeed(manifest(15)));
 
   expect(Result.isSuccess(ok)).toBe(true);
-  expect(Result.isFailure(off) && off.failure).toContain("protocol 14");
+  expect(Result.isFailure(off) && off.failure).toContain("protocol 15");
 });
 
 test("no binary is a notice", async () => {
