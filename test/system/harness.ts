@@ -29,8 +29,12 @@ import * as Services from "@upkeep/server/host/services";
 import { baseline, generation } from "@upkeep/server/store/baseline";
 import * as Config from "@upkeep/server/store/Config";
 import * as Secrets from "@upkeep/server/tokens/Secrets";
+import { seedWorker } from "@upkeep/server/tokens/testing";
+import * as Link from "@upkeep/worker/runtime/Link";
 import * as Runtime from "@upkeep/worker/runtime/Runtime";
-import { Effect, Layer, Redacted, Schema } from "effect";
+import { StepRegistry } from "@upkeep/worker/runtime/Steps";
+import { Effect, FileSystem, Layer, Redacted, Schema } from "effect";
+import { Socket } from "effect/socket";
 import type { SqlClient, SqlError } from "effect/sql";
 
 /** The stand-ins every suite declares. */
@@ -44,6 +48,9 @@ export type Machine = (typeof machines)[number];
 /** The machine name each worker connects as, which its token names. */
 export const machineId = (machine: Machine): MachineId =>
   Schema.decodeSync(MachineId)(machine === "workerA" ? "worker-a" : "worker-b");
+
+/** The secret of each worker's token, which the server is seeded with. */
+const secretOf = (machine: Machine) => `upk_${machineId(machine)}-secret`;
 
 /** Who may call whom: the server reaches GitHub and the events queue; workers reach everything else. */
 export const links = {
@@ -91,7 +98,14 @@ export const serverHost = (options: ServerOptions = {}) =>
         wikiDir: `${tear.dataDir}/wiki`,
       });
 
-      const seeded = Layer.effectDiscard(options.seed ?? Effect.void);
+      const seeded = Layer.effectDiscard(
+        Effect.forEach(machines, (machine) =>
+          seedWorker({
+            machine: machineId(machine),
+            secret: secretOf(machine),
+          }),
+        ).pipe(Effect.andThen(options.seed ?? Effect.void)),
+      );
 
       const dashboard =
         options.dashboard === undefined
@@ -122,17 +136,57 @@ export interface WorkerSnapshot {
   readonly machine: Machine;
 }
 
-/** A worker on `machine`, dialling the server's channel with its seeded token. */
+/**
+ * Tear 0.4.0's Effect hosts carry HTTP but no WebSockets, so a worker's dial
+ * fails as an unreachable server's would, rather than leave the trial. The
+ * worker package's `Runtime.test.ts` covers the hello over a real socket.
+ */
+const noWebSockets = Layer.succeed(Socket.WebSocketConstructor, () => {
+  throw new Error("Tear's Effect hosts carry no WebSockets yet");
+});
+
+/**
+ * A worker on `machine`, dialling the server's channel with its seeded token,
+ * over a config in its data folder that keeps its checkouts there too.
+ */
 export const workerHost = (machine: Machine) =>
   effectHost({
     name: machine,
     runtime: effect({ patchBuiltins: true }),
     layer: (tear) =>
-      Runtime.layer({
-        server: tear.urls["server"] ?? "",
-        machine: machineId(machine),
-        token: Redacted.make(`${machineId(machine)}-token`),
-      }).pipe(Layer.provide(tear.httpClient), Layer.provideMerge(tear.runtime)),
+      Layer.unwrap(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const config = `${tear.dataDir}/worker.json`;
+
+          yield* fs.writeFileString(
+            config,
+            JSON.stringify({
+              checkouts: {
+                mirrors: `${tear.dataDir}/git`,
+                worktrees: `${tear.dataDir}/worktrees`,
+              },
+            }),
+          );
+
+          return Runtime.layerOn(
+            {
+              machine: machineId(machine),
+              token: Redacted.make(secretOf(machine)),
+              config,
+            },
+            Link.layer({
+              server: tear.urls["server"] ?? "",
+              token: Redacted.make(secretOf(machine)),
+            }).pipe(Layer.provide(noWebSockets)),
+            StepRegistry.layerEmpty,
+          );
+        }),
+      ).pipe(
+        Layer.provide(tear.httpClient),
+        Layer.provide(BunServices.layer),
+        Layer.provideMerge(tear.runtime),
+      ),
     observe: () => Effect.succeed<WorkerSnapshot>({ machine }),
   });
 
