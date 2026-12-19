@@ -8,7 +8,7 @@
     "./*": "./*.ts"
   },
   "scripts": {
-    "test:tear": "tear test --runs 20",
+    "test:tear": "TEAR_CALL_TIMEOUT_MS=60000 TEAR_OPEN_TIMEOUT_MS=60000 tear test --runs 20",
     "lint": "oxlint .",
     "typecheck": "tsc"
   },

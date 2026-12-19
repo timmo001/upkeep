@@ -185,10 +185,17 @@ description = "Run one system suite over the server and two workers, 5 runs: boo
 depends = ["install"]
 dir = "test/system"
 usage = '''
-arg "<suite>" help="The suite's file name before .system.ts, such as boot"
+arg "<suite>" help="The suite's file name before .system.ts or .tear.ts, such as boot"
 flag "--runs <runs>" default="5" help="Runs of the suite"
 '''
-run = 'bunx tear test ${usage_suite}.system.ts --runs ${usage_runs}'
+# A suite whose workers need real WebSockets is a local-host `.tear.ts`, as
+# Tear's process hosts don't carry headers. Its steps wait on real processes,
+# so a step or open may take longer than Tear's 10 seconds.
+run = '''
+file="${usage_suite}.system.ts"
+[ -f "$file" ] || file="${usage_suite}.tear.ts"
+TEAR_CALL_TIMEOUT_MS=60000 TEAR_OPEN_TIMEOUT_MS=60000 bunx tear test "$file" --runs "${usage_runs}"
+'''
 
 [tasks."test:tear:dashboard"]
 description = "Build the dashboard and run one area's browser suite against the real server, 5 runs: Chat, Sessions, Now, Work, Decisions, Automations, Log, GitHub, Settings or Header"
