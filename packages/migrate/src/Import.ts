@@ -29,6 +29,7 @@ import {
   SessionId,
   WikiPath,
 } from "@upkeep/api/ids";
+import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import type { EntryKind, NewEntry } from "@upkeep/api/log/Schema";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as Notifier } from "@upkeep/api/notifier/Service";
@@ -162,8 +163,8 @@ export interface Result {
   readonly ledger: ReadonlyArray<LedgerLine>;
   /** The days whose non-notable rows were rolled up. */
   readonly rolled: ReadonlyArray<string>;
-  /** The Inbox replies the old watcher handled, carried for the first workers. */
-  readonly handledReplies: ReadonlyArray<string>;
+  /** How many of the old watcher's handled Inbox replies were newly marked handled. */
+  readonly handled: number;
 }
 
 interface Svc {
@@ -171,6 +172,7 @@ interface Svc {
   readonly coordinators: Coordinators["Service"];
   readonly github: GitHub["Service"];
   readonly held: Held["Service"];
+  readonly inbox: Inbox["Service"];
   readonly log: Log["Service"];
   readonly notifier: Notifier["Service"];
   readonly wiki: Wiki["Service"];
@@ -1239,7 +1241,7 @@ const sourceState = Effect.fn("Import.sourceState")(function* (
         string,
         { values: Record<string, string>; changedAt?: number }
       >;
-      at: number;
+      at: number | undefined;
     }
   >();
 
@@ -1255,15 +1257,18 @@ const sourceState = Effect.fn("Import.sourceState")(function* (
       continue;
     }
 
-    const entry = byRepo.get(row.repo) ?? { sources: {}, at: 0 };
+    const entry = byRepo.get(row.repo) ?? { sources: {}, at: undefined };
     const source = entry.sources[row.source] ?? { values: {} };
 
     source.values[row.link] = row.seen;
 
-    if (row.changed_at !== null && row.changed_at !== undefined) {
+    if (row.changed_at !== null && row.changed_at !== undefined)
       source.changedAt = Math.max(source.changedAt ?? 0, row.changed_at);
-      entry.at = Math.max(entry.at, row.changed_at);
-    }
+
+    // A link that never changed was still last checked then
+    const at = row.changed_at ?? row.checked_at;
+
+    if (at !== null && at !== undefined) entry.at = Math.max(entry.at ?? 0, at);
 
     entry.sources[row.source] = source;
     byRepo.set(row.repo, entry);
@@ -1280,7 +1285,13 @@ const sourceState = Effect.fn("Import.sourceState")(function* (
     const value = decodeJson(entry.sources);
 
     if (Option.isSome(value))
-      yield* setState(ctx, "drift", `source/${repo}`, value.value, entry.at);
+      yield* setState(
+        ctx,
+        "drift",
+        `source/${repo}`,
+        value.value,
+        entry.at ?? ctx.now,
+      );
   }
 
   yield* settleBad(ctx, tally, "source_state", bad);
@@ -1516,6 +1527,7 @@ export const run = Effect.fn("Import.run")(function* (options: Options) {
     coordinators: yield* Coordinators,
     github: yield* GitHub,
     held: yield* Held,
+    inbox: yield* Inbox,
     log: yield* Log,
     notifier: yield* Notifier,
     wiki: yield* Wiki,
@@ -1533,9 +1545,10 @@ export const run = Effect.fn("Import.run")(function* (options: Options) {
 
   const secrets = yield* readSecrets(legacy);
 
+  // Every legacy table's file, and `sessions`, which the two session tables share
   const sink = yield* openSink(
     options.exportDir,
-    before.tables.map((each) => each.table),
+    [...before.tables.map((each) => each.table), "sessions"],
     secrets,
   );
 
@@ -1589,6 +1602,12 @@ export const run = Effect.fn("Import.run")(function* (options: Options) {
 
   for (const day of rolled) yield* svc.log.rollUp({ day });
 
+  // The old watcher's handled replies, so a door that shows one again
+  // doesn't deliver it twice
+  const { marked } = yield* svc.inbox.markHandled({
+    messages: options.overlay.handledReplies ?? [],
+  });
+
   const unbalanced = firstUnbalanced(ledger);
 
   if (unbalanced !== undefined) return yield* unbalanced;
@@ -1597,6 +1616,6 @@ export const run = Effect.fn("Import.run")(function* (options: Options) {
     before,
     ledger,
     rolled,
-    handledReplies: options.overlay.handledReplies ?? [],
+    handled: marked,
   } satisfies Result;
 });

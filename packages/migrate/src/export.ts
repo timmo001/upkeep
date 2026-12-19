@@ -6,7 +6,7 @@
  * secret value in the store before it is written: a leak fails the import
  * rather than going to disk. The files are made again on every run.
  */
-import { Data, Effect, FileSystem, Predicate } from "effect";
+import { Data, Effect, FileSystem, Predicate, Stream } from "effect";
 import type { Cell, Legacy, Raw } from "./legacy.ts";
 import { hasTable } from "./legacy.ts";
 
@@ -162,7 +162,13 @@ export const openSink = Effect.fn("Export.openSink")(function* (
   return { write, flush } satisfies Sink;
 });
 
-/** Greps every file in the export for each secret, once it's written; the files that held one. */
+/**
+ * Greps every file in the export for each secret, once it's written; the
+ * files that held one. Each is read as a stream, so an export of millions of
+ * lines never sits in memory whole, and the tail of each chunk, one shorter
+ * than the longest secret, is carried into the next, so a secret split
+ * across two chunks is still found. Anything that isn't a file is skipped.
+ */
 export const grepExport = Effect.fn("Export.grepExport")(function* (
   dir: string,
   secrets: ReadonlyArray<string>,
@@ -172,12 +178,34 @@ export const grepExport = Effect.fn("Export.grepExport")(function* (
   if (!(yield* fs.exists(dir).pipe(Effect.orDie))) return [];
 
   const names = yield* fs.readDirectory(dir).pipe(Effect.orDie);
+  const overlap = Math.max(0, ...secrets.map((secret) => secret.length - 1));
   const found: Array<string> = [];
 
   for (const name of names) {
-    const text = yield* fs.readFileString(`${dir}/${name}`).pipe(Effect.orDie);
+    const path = `${dir}/${name}`;
+    const info = yield* fs.stat(path).pipe(Effect.orDie);
 
-    if (leaks(text, secrets)) found.push(name);
+    if (info.type !== "File") continue;
+
+    const held = yield* fs.stream(path).pipe(
+      Stream.decodeText(),
+      Stream.runFold(
+        () => ({ tail: "", held: false }),
+        (state, chunk) => {
+          if (state.held) return state;
+
+          const window = state.tail + chunk;
+
+          return {
+            tail: overlap === 0 ? "" : window.slice(-overlap),
+            held: leaks(window, secrets),
+          };
+        },
+      ),
+      Effect.orDie,
+    );
+
+    if (held.held) found.push(name);
   }
 
   return found;

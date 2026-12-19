@@ -119,6 +119,9 @@ const fill = (text: string, machine: StageMachine) =>
 
 /** A report of the old Upkeep as a switched-off definition: a script check, then an agent that writes it. */
 const reportDefinition = (id: string, body: typeof ReportBody.Type) => {
+  // The old store kept an empty schedule for a report run only by hand
+  const schedule = body.schedule?.trim() ?? "";
+
   const prompt =
     body.prompt?.trim() ||
     `Write the ${body.title} report. It was a ${body.kind ?? "configured"} report in the old Upkeep with ${body.sections?.length ?? 0} scanner sections, kept in the switch's export.`;
@@ -134,9 +137,7 @@ const reportDefinition = (id: string, body: typeof ReportBody.Type) => {
     when: "any-time",
     coalesce: "none",
     triggers: [
-      ...(body.schedule === null || body.schedule === undefined
-        ? []
-        : [{ schedule: { cron: body.schedule } }]),
+      ...(schedule === "" ? [] : [{ schedule: { cron: schedule } }]),
       { "by-hand": {} },
     ],
     steps: [
@@ -189,33 +190,41 @@ export const build = (input: LandingInput): Landing => {
   const problems: Array<Problem> = [];
   const reports = new Set<string>();
 
-  const add = (path: string, body: string, imported: boolean) => {
-    const text = body.endsWith("\n") ? body : `${body}\n`;
+  /** What Automations would refuse in the file, or nothing. */
+  const refused = (
+    path: string,
+    text: string,
+    imported: boolean,
+  ): ReadonlyArray<Problem> => {
     const parsed = parseDefinition({ path: WikiPath.make(path), text });
 
-    if (Result.isFailure(parsed)) {
-      problems.push(
-        ...parsed.failure.map((each) => ({
-          path,
-          message: `${each.path}: ${each.message}`,
-        })),
-      );
-
-      return false;
-    }
-
-    if (imported && parsed.success.source === undefined) {
-      problems.push({
+    if (Result.isFailure(parsed))
+      return parsed.failure.map((each) => ({
         path,
-        message: "an imported definition must name its source, so it lands off",
-      });
+        message: `${each.path}: ${each.message}`,
+      }));
 
-      return false;
-    }
+    if (imported && parsed.success.source === undefined)
+      return [
+        {
+          path,
+          message:
+            "an imported definition must name its source, so it lands off",
+        },
+      ];
 
-    files.push({ path, text });
+    if (imported && parsed.success.enabled)
+      return [{ path, message: "an imported definition must land off" }];
 
-    return true;
+    return [];
+  };
+
+  const add = (path: string, body: string, imported: boolean) => {
+    const text = body.endsWith("\n") ? body : `${body}\n`;
+    const found = refused(path, text, imported);
+
+    if (found.length > 0) problems.push(...found);
+    else files.push({ path, text });
   };
 
   for (const text of catalogued) {
@@ -226,13 +235,20 @@ export const build = (input: LandingInput): Landing => {
 
     for (const machine of input.machines) {
       const filled = fill(text, machine);
+      const stage = idOf(filled).slice(`machine-${machine.id}-`.length);
 
-      // The first-party stage needs the machine's packages repository and workflow
-      if (!hasPlaceholder(filled))
+      // The first-party stage needs the machine's packages repository and
+      // workflow, and a machine that names its stages gets only those
+      if (
+        !hasPlaceholder(filled) &&
+        (machine.stages === undefined || machine.stages.includes(stage))
+      )
         add(`automations/${idOf(filled)}.md`, filled, false);
     }
   }
 
+  // A report Automations would refuse isn't a problem with the landing: its
+  // row is left out of `reports`, so the import exports it instead
   for (const row of input.reports) {
     const body = decodeReport(row.body);
     const slug = slugOf(row.id);
@@ -240,9 +256,13 @@ export const build = (input: LandingInput): Landing => {
     if (Option.isNone(body) || slug === "") continue;
 
     const id = `report-${slug}`;
+    const path = `automations/${id}.md`;
+    const text = reportDefinition(id, body.value);
 
-    if (add(`automations/${id}.md`, reportDefinition(id, body.value), true))
+    if (refused(path, text, true).length === 0) {
+      files.push({ path, text });
       reports.add(row.id);
+    }
   }
 
   for (const extra of input.extras)

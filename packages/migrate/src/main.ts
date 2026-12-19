@@ -3,9 +3,10 @@
  * `upkeep import` and removed with this package on day 14. It runs against
  * the new store the server config names (the legacy one, renamed
  * `server.db.legacy`, is opened read-only), lands the wiki's files into the
- * checkout uncommitted, moves every table through its service, and writes the
- * ledger, both manifests and the export beside the new store. The seven
- * coordinators are started by the runbook, through the running server.
+ * checkout uncommitted, moves every table through its service, marks the old
+ * watcher's handled Inbox replies handled, and writes the ledger, both
+ * manifests and the export beside the new store. The seven coordinators are
+ * started by the runbook, through the running server.
  */
 import { BunServices } from "@effect/platform-bun";
 import * as GitHubConfig from "@upkeep/server/github/config";
@@ -152,10 +153,6 @@ export const importCommand = Command.make(
       yield* written("ledger.json", pretty(result.ledger, null, 2));
       yield* written("manifest-pre.json", pretty(result.before, null, 2));
       yield* written("manifest-post.json", pretty(after, null, 2));
-      yield* written(
-        "handled-replies.json",
-        pretty(result.handledReplies, null, 2),
-      );
 
       const secrets = yield* Effect.scoped(
         Effect.gen(function* () {
@@ -174,7 +171,7 @@ export const importCommand = Command.make(
 
       yield* Console.log(render(result.ledger));
       yield* Console.log(
-        `Rolled up ${result.rolled.length} days. The new store is ${(after.bytes / 1024 / 1024).toFixed(1)} MB (hash ${after.hash.slice(0, 12)}).`,
+        `Rolled up ${result.rolled.length} days, and marked ${result.handled} Inbox replies handled. The new store is ${(after.bytes / 1024 / 1024).toFixed(1)} MB (hash ${after.hash.slice(0, 12)}).`,
       );
 
       if (after.bytes > reportAbove)

@@ -9,10 +9,12 @@
  * It checks that a finished import balances its ledger; that a rerun, with or
  * without an interrupted run before it, changes nothing in the new store (the
  * same content hash); that the new store holds what the legacy rules say it
- * should (counts per table, from the legacy rows themselves); that every
- * imported Log and Held row keeps its legacy time; that no secret reaches the
- * new store (the push keys aside, which the Notifier keeps) or any file of the
- * export; and that the legacy file never changes.
+ * should (counts per table, from the legacy rows themselves), queues no run,
+ * marks the old watcher's handled replies handled and lands a Grok Build
+ * definition and every report Automations takes; that every imported row,
+ * in every table it lands in, keeps its legacy time; that no secret reaches
+ * the new store (the push keys aside, which the Notifier keeps) or any file
+ * of the export; and that the legacy file never changes.
  */
 import { BunServices } from "@effect/platform-bun";
 import { Database } from "bun:sqlite";
@@ -27,6 +29,7 @@ import {
 } from "@anomaly/tear/mbt";
 import { Service as Work } from "@upkeep/api/work/Service";
 import {
+  DateTime,
   Effect,
   Exit,
   FileSystem,
@@ -61,6 +64,37 @@ const overlay = decodeOverlay({
   handledReplies: ["reply-1"],
 });
 
+/** A Grok Build definition, as the switch lands its imports: switched off, naming its source. */
+const grokBuild = {
+  path: "automations/grok-weekly-digest.md",
+  text: `---
+id: grok-weekly-digest
+title: Weekly digest
+description: A digest Grok Build made
+coordinator: general
+enabled: false
+source: grok-build
+when: any-time
+coalesce: none
+triggers:
+  - schedule:
+      cron: 0 9 * * 1
+  - by-hand: {}
+steps:
+  - noop: {}
+  - agent:
+      role: researcher
+      prompt: section:digest
+      output: report
+      timeBox: 30
+---
+
+## Prompt: digest
+
+Write the week's digest.
+`,
+};
+
 const repos = ["owner/alpha", "owner/beta", "org/gamma"] as const;
 
 const jobs = ["releases", "deps", "ci", "wiki-check", "bump"] as const;
@@ -88,7 +122,7 @@ const ddl = [
   "CREATE TABLE notes (id TEXT PRIMARY KEY, scope TEXT, text TEXT, created_at INTEGER, expires_at INTEGER, stale_at INTEGER)",
   "CREATE TABLE release_reviews (repo TEXT PRIMARY KEY, scan TEXT, decisions TEXT, at INTEGER)",
   "CREATE TABLE releases (repo TEXT PRIMARY KEY, tag TEXT, url TEXT, seen_at INTEGER)",
-  "CREATE TABLE source_state (repo TEXT, source TEXT, link TEXT, seen TEXT, changed_at INTEGER, PRIMARY KEY (repo, source, link))",
+  "CREATE TABLE source_state (repo TEXT, source TEXT, link TEXT, seen TEXT, checked_at INTEGER, changed_at INTEGER, PRIMARY KEY (repo, source, link))",
   "CREATE TABLE repo_consumers (repo TEXT, consumer TEXT, seen_at INTEGER, PRIMARY KEY (repo, consumer))",
   "CREATE TABLE shepherd_prs (id TEXT PRIMARY KEY, repo TEXT, number INTEGER, override TEXT, hours TEXT, state TEXT, stopped TEXT, added_at INTEGER)",
   "CREATE TABLE shepherd_events (id TEXT PRIMARY KEY, pr TEXT, key TEXT, kind TEXT, title TEXT, url TEXT, author TEXT, trusted INTEGER, at INTEGER, run TEXT)",
@@ -365,6 +399,7 @@ const generate = Effect.gen(function* () {
         source: yield* pick(["readme", "licence"]),
         link: `link-${index}`,
         seen: yield* maybe(`seen-${index}`),
+        checked_at: yield* maybe(yield* ago),
         changed_at: yield* maybe(yield* ago),
       } satisfies Row;
     }),
@@ -449,15 +484,19 @@ const generate = Effect.gen(function* () {
     } satisfies Row),
   );
 
-  const reports = yield* many(2, (index) =>
-    Effect.succeed({
-      id: `Report ${index}`,
-      body: JSON.stringify({
-        title: `Report ${index}`,
-        schedule: "0 9 * * 1",
-        prompt: "Summarise.",
-      }),
-    } satisfies Row),
+  // A schedule of the old store's three kinds: a cron, none (an empty
+  // string) and one Automations would refuse, which is exported instead
+  const reports = yield* many(3, (index) =>
+    Effect.gen(function* () {
+      return {
+        id: `Report ${index}`,
+        body: JSON.stringify({
+          title: `Report ${index}`,
+          schedule: yield* pick(["0 9 * * 1", "", "often"]),
+          prompt: "Summarise.",
+        }),
+      } satisfies Row;
+    }),
   );
 
   // At least one, so the keys the text may carry are in the store
@@ -721,43 +760,230 @@ const problemsOf = (legacyPath: string) =>
       ),
     );
 
-    for (const run of db
-      .query<
-        {
-          id: string;
-          queued_at: number;
-          started_at: number | null;
-          finished_at: number | null;
-        },
-        []
-      >("SELECT id, queued_at, started_at, finished_at FROM runs")
-      .all()) {
-      const [row] = yield* sql<{ readonly at: string }>`
-        SELECT at FROM log_entries WHERE key = ${`import/runs/${run.id}`}`.pipe(
-        Effect.orDie,
+    expect_("runs queued by the import", yield* count(sql, "runs", "1 = 1"), 0);
+
+    expect_(
+      "the old watcher's handled replies marked handled",
+      yield* count(
+        sql,
+        "inbox_routed",
+        "message = 'reply-1' AND routed = 'imported'",
+      ),
+      1,
+    );
+
+    expect_(
+      "the Grok Build definition",
+      yield* count(sql, "automations", "id = 'grok-weekly-digest'"),
+      1,
+    );
+
+    expect_(
+      "reports landed as definitions",
+      yield* count(sql, "automations", "id LIKE 'report-%'"),
+      n(
+        "SELECT count(*) AS n FROM report_definitions WHERE json_extract(body, '$.schedule') != 'often'",
+      ),
+    );
+
+    // Every imported row's time, by its key, from the legacy row it came from
+    const rows = <A>(text: string) => db.query<A, []>(text).all();
+    const logAt = new Map<string, number>();
+    const heldAt = new Map<string, number>();
+
+    const both = (key: string, at: number) => {
+      logAt.set(key, at);
+      heldAt.set(key, at);
+    };
+
+    for (const run of rows<{
+      id: string;
+      queued_at: number;
+      started_at: number | null;
+      finished_at: number | null;
+    }>("SELECT id, queued_at, started_at, finished_at FROM runs"))
+      logAt.set(
+        `import/runs/${run.id}`,
+        run.finished_at ?? run.started_at ?? run.queued_at,
       );
 
-      const want = iso(run.finished_at ?? run.started_at ?? run.queued_at);
+    for (const task of rows<{
+      id: string;
+      ended_at: number | null;
+      updated_at: number;
+    }>("SELECT id, ended_at, updated_at FROM tasks"))
+      logAt.set(`import/tasks/${task.id}`, task.ended_at ?? task.updated_at);
 
-      if (row === undefined || row.at !== want)
-        problems.push(
-          `run ${run.id} kept ${row?.at ?? "nothing"}, expected ${want}`,
-        );
+    for (const entry of rows<{ id: string; first_at: number; last_at: number }>(
+      "SELECT id, first_at, last_at FROM entries",
+    )) {
+      heldAt.set(`import/entries/${entry.id}`, entry.first_at);
+      logAt.set(`import/entries/${entry.id}`, entry.last_at);
     }
 
-    for (const entry of db
-      .query<{ id: string; first_at: number }, []>(
-        "SELECT id, first_at FROM entries WHERE kind = 'needs' AND dismissed_at IS NULL",
-      )
-      .all()) {
-      const [row] = yield* sql<{ readonly created_at: string }>`
-        SELECT created_at FROM held WHERE key = ${`import/entries/${entry.id}`}`.pipe(
-        Effect.orDie,
+    for (const each of rows<{ table: string; id: string; at: number }>(
+      "SELECT 'skill_changes' AS \"table\", id, at FROM skill_changes UNION ALL SELECT 'wiki_entries', id, at FROM wiki_entries",
+    ))
+      both(`import/${each.table}/${each.id}`, each.at);
+
+    for (const fix of rows<{ run: string; pr: string; at: number }>(
+      "SELECT run, pr, at FROM shepherd_fixes",
+    ))
+      both(`import/shepherd_fixes/${fix.run}/${fix.pr}`, fix.at);
+
+    for (const heal of rows<{ run_id: string; at: number }>(
+      "SELECT run_id, at FROM heal_sessions",
+    ))
+      logAt.set(`import/heal_sessions/${heal.run_id}`, heal.at);
+
+    for (const each of rows<{ pr: string; at: number }>(
+      "SELECT pr, at FROM shepherd_sessions",
+    ))
+      logAt.set(`import/shepherd_sessions/${each.pr}`, each.at);
+
+    const proposalAt = new Map(
+      rows<{ id: string; created_at: number }>(
+        "SELECT id, created_at FROM notes",
+      ).map((note) => [`import/notes/${note.id}`, note.created_at]),
+    );
+
+    const eventAt = new Map(
+      rows<{ id: string; at: number }>(
+        "SELECT id, at FROM shepherd_events",
+      ).map((event) => [`import/shepherd_events/${event.id}`, event.at]),
+    );
+
+    const prAt = new Map(
+      rows<{ repo: string; number: number | null; added_at: number }>(
+        "SELECT repo, number, added_at FROM shepherd_prs",
+      ).map((pr) => [`${pr.repo}#${pr.number}`, pr.added_at]),
+    );
+
+    const taskAt = new Map(
+      rows<{ id: string; created_at: number }>(
+        "SELECT id, created_at FROM tasks",
+      ).map((task) => [`upkeep-legacy:tasks/${task.id}`, task.created_at]),
+    );
+
+    const stateAt = new Map<string, number>();
+
+    for (const review of rows<{ repo: string; tag: string; at: number }>(
+      "SELECT r.repo, l.tag, r.at FROM release_reviews r JOIN releases l ON lower(l.repo) = lower(r.repo)",
+    ))
+      stateAt.set(
+        `bump/release-review/${review.repo}@${review.tag}`,
+        review.at,
       );
 
-      if (row === undefined || row.created_at !== iso(entry.first_at))
-        problems.push(`need ${entry.id} kept ${row?.created_at ?? "nothing"}`);
+    // A repository's source state keeps its newest change, or its newest
+    // check when nothing changed, or the import's own time
+    const sourceTimes = new Map<string, Array<number>>();
+
+    for (const source of rows<{
+      repo: string;
+      changed_at: number | null;
+      checked_at: number | null;
+    }>(
+      "SELECT repo, changed_at, checked_at FROM source_state WHERE seen IS NOT NULL",
+    )) {
+      const times = sourceTimes.get(source.repo) ?? [];
+      const at = source.changed_at ?? source.checked_at;
+
+      if (at !== null) times.push(at);
+
+      sourceTimes.set(source.repo, times);
     }
+
+    for (const [repo, times] of sourceTimes)
+      stateAt.set(
+        `drift/source/${repo}`,
+        times.length === 0 ? start : Math.max(...times),
+      );
+
+    for (const consumer of rows<{ consumer: string; seen_at: number }>(
+      "SELECT consumer, seen_at FROM repo_consumers",
+    ))
+      stateAt.set(
+        `skill-consumers/consumers/${consumer.consumer}`,
+        consumer.seen_at,
+      );
+
+    const kept = (
+      label: string,
+      got: ReadonlyArray<{ readonly key: string; readonly at: string }>,
+      want: ReadonlyMap<string, number>,
+    ) => {
+      for (const row of got) {
+        const at = want.get(row.key);
+
+        if (at === undefined)
+          problems.push(`${label} ${row.key} has no legacy row`);
+        else if (row.at !== iso(at))
+          problems.push(
+            `${label} ${row.key} kept ${row.at}, expected ${iso(at)}`,
+          );
+      }
+    };
+
+    const timed = (query: string) =>
+      sql
+        .unsafe<{ readonly key: string; readonly at: string }>(query)
+        .pipe(Effect.orDie);
+
+    kept(
+      "Log row",
+      yield* timed("SELECT key, at FROM log_entries WHERE key LIKE 'import/%'"),
+      logAt,
+    );
+    kept(
+      "held item",
+      yield* timed(
+        "SELECT key, created_at AS at FROM held WHERE key LIKE 'import/%'",
+      ),
+      heldAt,
+    );
+    kept(
+      "wiki proposal",
+      yield* timed(
+        "SELECT key, at FROM wiki_proposals WHERE key LIKE 'import/%'",
+      ),
+      proposalAt,
+    );
+    kept(
+      "Shepherd event",
+      yield* timed(
+        "SELECT key, at FROM shepherd_events WHERE key LIKE 'import/%'",
+      ),
+      eventAt,
+    );
+    kept(
+      "Shepherd's pull request",
+      yield* timed(
+        "SELECT repo || '#' || number AS key, added_at AS at FROM shepherd_prs",
+      ),
+      prAt,
+    );
+    kept(
+      "step state",
+      yield* timed(
+        "SELECT automation || '/' || key AS key, updated_at AS at FROM automation_step_state",
+      ),
+      stateAt,
+    );
+    kept(
+      "Work",
+      made.map((each) => ({
+        key:
+          each.links.flatMap((link) =>
+            Predicate.isTagged(link, "Url") &&
+            link.url.startsWith("upkeep-legacy:tasks/")
+              ? [link.url]
+              : [],
+          )[0] ?? "",
+        at: DateTime.formatIso(each.createdAt),
+      })),
+      taskAt,
+    );
 
     db.close();
 
@@ -811,7 +1037,7 @@ const heldHost = host<App, Act, Reply, Snap>({
               legacyFile: app.legacyPath,
               exportDir: app.exportDir,
               overlay,
-              extras: [],
+              extras: [grokBuild],
               checkpoint: Ref.updateAndGet(seen, (each) => each + 1).pipe(
                 Effect.flatMap((each) =>
                   each >= stopAfter ? Effect.interrupt : Effect.void,

@@ -166,6 +166,7 @@ export const SourceStateRow = Schema.Struct({
   source: Schema.String,
   link: Schema.String,
   seen: text,
+  checked_at: int,
   changed_at: int,
 });
 

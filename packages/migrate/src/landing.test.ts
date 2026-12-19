@@ -1,8 +1,9 @@
 /**
  * The landing against the parser Automations loads definitions with: every
  * file it emits parses, imported definitions land off, each machine gets its
- * own stage files, and a file Automations would refuse is a problem rather
- * than a file.
+ * own stage files (or only the ones it names), a file Automations would
+ * refuse is a problem rather than a file, and a report it would refuse is
+ * left for the export instead.
  */
 import { describe, expect, test } from "bun:test";
 import { parseDefinition } from "@upkeep/api/automations/definition";
@@ -109,6 +110,81 @@ describe("the landing", () => {
 
     expect(landing.reports.size).toBe(0);
     expect(landing.problems).toEqual([]);
+  });
+
+  test("a report with an empty schedule lands to run by hand, and one Automations would refuse is left to the export", () => {
+    const landing = build({
+      ...empty,
+      reports: [
+        {
+          id: "by-hand",
+          body: JSON.stringify({ title: "By hand", schedule: "  " }),
+        },
+        {
+          id: "bad-cron",
+          body: JSON.stringify({ title: "Bad", schedule: "often" }),
+        },
+      ],
+    });
+
+    const file = automations(landing).find(
+      (each) => each.path === "automations/report-by-hand.md",
+    );
+
+    const result = file === undefined ? undefined : parsed(file);
+
+    expect([...landing.reports]).toEqual(["by-hand"]);
+    expect(landing.problems).toEqual([]);
+    expect(
+      result !== undefined && Result.isSuccess(result)
+        ? result.success.triggers.map((each) => each._tag)
+        : [],
+    ).toEqual(["ByHand"]);
+    expect(
+      landing.files.some(
+        (each) => each.path === "automations/report-bad-cron.md",
+      ),
+    ).toBe(false);
+  });
+
+  test("an imported definition that lands on is refused", () => {
+    const suggested = automations(build(empty)).find((file) => {
+      const result = parsed(file);
+
+      return Result.isSuccess(result) && result.success.source === "suggested";
+    });
+
+    const text =
+      suggested?.text.replace("enabled: false", "enabled: true") ?? "";
+
+    expect(text).toContain("enabled: true");
+
+    const landing = build({
+      ...empty,
+      extras: [{ path: "automations/grok-on.md", text }],
+    });
+
+    expect(landing.problems.map((each) => each.path)).toEqual([
+      "automations/grok-on.md",
+    ]);
+  });
+
+  test("a machine that names its stages gets only those", () => {
+    const landing = build({
+      ...empty,
+      machines: [
+        { id: MachineId.make("machine-c"), stages: ["dotfiles", "skills"] },
+      ],
+    });
+
+    expect(
+      automations(landing)
+        .map((file) => file.path)
+        .filter((path) => path.includes("machine-c")),
+    ).toEqual([
+      "automations/machine-machine-c-dotfiles.md",
+      "automations/machine-machine-c-skills.md",
+    ]);
   });
 
   test("an imported definition that names no source is refused", () => {
