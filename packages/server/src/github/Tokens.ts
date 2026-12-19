@@ -2,8 +2,10 @@
  * The GitHub App's installation tokens: signs the App's JWT, finds the
  * installation for a repository's owner, and mints a token with the
  * permissions a use needs. Tokens are cached per installation and use until
- * five minutes before they expire. Time comes from `Clock`, so a test can
- * move it.
+ * five minutes before they expire. A server without an App has no
+ * installation for any repository, so a worker uses its machine's login, as
+ * it does for a repository the App isn't installed on. Time comes from
+ * `Clock`, so a test can move it.
  */
 import { createSign } from "node:crypto";
 import {
@@ -110,9 +112,7 @@ export const layer = Layer.effect(
       const app = config.app;
 
       if (Option.isNone(app))
-        return yield* new GitHubUnavailable({
-          message: "The GitHub App isn't configured",
-        });
+        return yield* new NoInstallation({ repo: input.repo });
 
       const [owner, name] = input.repo.split("/");
       const asApp = yield* clientFor(yield* jwt(app.value));

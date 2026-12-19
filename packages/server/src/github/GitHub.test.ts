@@ -854,6 +854,24 @@ test("an installation token is made for the use's permissions and cached per ins
   expect(result.none._tag).toBe("NoInstallation");
 });
 
+test("a server without a GitHub App has no installation for any repository, so workers use their own login", async () => {
+  const seen: Array<Seen> = [];
+
+  const error = await run(
+    { seen },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+
+      return yield* github
+        .token({ repo: upkeep, use: "read" })
+        .pipe(Effect.flip);
+    }),
+  );
+
+  expect(error._tag).toBe("NoInstallation");
+  expect(seen).toEqual([]);
+});
+
 test("GitHub refusing a token is GitHubUnavailable with when to retry", async () => {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 
