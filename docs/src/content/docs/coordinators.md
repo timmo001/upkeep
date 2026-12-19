@@ -1,0 +1,174 @@
+---
+title: Coordinators
+description: The seven coordinators, what each owns, how work is routed to them, and how they hand work and messages to each other.
+---
+
+A coordinator is the owner of a part of what Upkeep looks after. Every piece
+of work and every agent session belongs to one, and workers do the work under
+it. General is the general manager and the other six are team leaders. You
+talk to a coordinator in the chat, and the coordinator starts and leads the
+workers.
+
+## The seven
+
+Each has a description, shown in the dashboard and in its brief. Edit it in
+**Settings**, under **Coordinators**.
+
+| Coordinator    | Owns                                                                                                                                         |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| General        | Anything. Owns what no remit claims, can reach every coordinator and suggests a new one when a topic keeps coming                            |
+| Upkeep         | Upkeep itself and the tooling that keeps repositories current: skills, workflows, shared configs; automations, models and the agent workflow |
+| Home Assistant | The Home Assistant workspace, and the house: automations, devices and integrations                                                           |
+| Groundwork     | The Groundwork library only. Apps built on it stay with their own coordinator and hand library fixes here                                    |
+| Kestrel        | Kestrel: cameras, recordings, its server and apps                                                                                            |
+| Machines       | The machines and dotfiles: setup, services, disks, agent tooling and packages. Hands app causes to their owner                               |
+| System Bridge  | System Bridge in full, including its Home Assistant Core integration and its own dashboards                                                  |
+
+## Remits
+
+A remit is what a coordinator owns, written as:
+
+- **Repositories**, by exact name.
+- **Owner globs**, such as `owner/*`, for every repository of an owner.
+- **Paths**: one folder of a repository, as System Bridge owns its folder of
+  Home Assistant Core. A path ranks above an owner glob, so the rest of that
+  repository stays with whoever owns the glob.
+- **Machines**.
+- **Topics**, as hints for an item that carries no repository.
+
+Every tracked repository that no remit names goes to General until you name an
+owner. Change a remit in **Settings**: it shows where a sample of repositories,
+paths and machines routes now and after the change, and warns of a clash before
+you save.
+
+## Routing
+
+`coordinators.route` answers who owns something. It takes the first match of
+these, in order:
+
+1. **Open work**: the coordinator of the subject's open work.
+2. **Named**: a coordinator the automation names.
+3. **Repository**: an exact repository in a remit.
+4. **Path**: a remit's path the subject is under. The longest path wins.
+5. **Owner glob**: the glob with the most literal characters.
+6. **Machine**: a machine in a remit.
+7. **Topic**: a topic the item carries. More than one match goes to General.
+8. **General**.
+
+Work across several repositories belongs to the coordinator that started it,
+or whose remit holds the source of the change, never to General by default. The
+others get an FYI. A symptom on a machine starts with the machine's owner,
+which hands it over once the cause is found in an app.
+
+## The owner chain
+
+Every session has an owner:
+
+- A session another session started inherits its work and coordinator.
+- Otherwise it has the coordinator of its work.
+- Otherwise it has General's, marked as unowned, and the item shows in
+  Decisions.
+
+Nothing ever falls back to the newest coordinator. A session that can't be
+placed fails loudly with `LinkFailed`, and its session sees a notice about it.
+
+## Messages between coordinators
+
+General can reach every coordinator, and coordinators message each other.
+Every message is also a row in the [Log](/dashboard#log). There are four kinds:
+
+| Kind       | Does                                                                                         |
+| ---------- | -------------------------------------------------------------------------------------------- |
+| `handover` | Gives work to another coordinator. Wakes the receiver, and carries the wiki pages it updates |
+| `fyi`      | Tells another coordinator something. Never wakes it: it waits in the brief's unread messages |
+| `ask`      | Asks another coordinator a question. Wakes the receiver                                      |
+| `reply`    | Answers an ask, and invites no further reply                                                 |
+
+A handover can be declined once, with a reason. It then goes back to its
+sender; a later decline in the same chain goes to General, and General's
+decline holds one decision for you. The receiver of a handover re-reads the
+wiki pages it names.
+
+A request of yours that is outside the coordinator you're talking to goes to
+the one that owns it, or waits until the end, or starts a new session. Work is
+never duplicated, and related requests are linked.
+
+When a wiki change lands, every coordinator whose remit covers a page it
+changed gets an FYI saying what the page now says. A change to one of your
+marked decisions that touches open work also wakes the coordinator's session,
+so it checks work in flight.
+
+## The brief
+
+The server builds each coordinator's brief when its session starts and after
+every compaction or fresh session. It holds:
+
+- its own record: name, description and remit;
+- every other active coordinator's name and description;
+- its open work, in backlog, todo, in progress or review;
+- open work by others on its repositories, so worktrees don't collide;
+- unread handovers, FYIs and asks, oldest first;
+- the wiki pages for its remit, with your marked decisions and fresh verified
+  facts only, cut to what fits.
+
+The log is never in a brief.
+
+## The prompt
+
+The stable instructions every coordinator gets say this, in short:
+
+- The brief and the wiki are the current state. Where they disagree with the
+  conversation, they win, but check what you rely on against the real thing.
+- Work outside your remit goes to the coordinator that owns it, as a handover
+  or an FYI. Reaching you doesn't make it yours.
+- Don't jump to a build. Gather what's sent, ask what's missing, read it back,
+  and start only on a yes.
+- You're the last resort for a question. Whatever the code, the wiki, a check
+  or a research agent can answer goes there first. Never speak for you.
+- No model picks a model: each role's model comes from the models setting.
+- Every change gets a separate review agent once it's built.
+- Say what you start and why, so Now always shows why each worker exists and
+  why it's still there.
+
+### Coordinator: Upkeep
+
+Upkeep's coordinator adds one rule to the prompt:
+
+- Upkeep changes; it doesn't add. A request for something new starts with a
+  short question and answer on where it goes in what already exists: which
+  view, service, automation or store it changes.
+
+## Compaction and fresh sessions
+
+A coordinator compacts on its own once its work finishes, with no prompt, and
+then re-reads the wiki and its current state. The server decides when, not the
+plugin: it compacts a coordinator that has no running turn and no work in
+progress. After a compaction the plugin puts a fresh brief into the session.
+
+Now and then a coordinator also gets a brand-new session from a written
+handover, so old context doesn't linger. `coordinators.freshSession` does it,
+for one of these reasons:
+
+| Reason       | When                                                                          |
+| ------------ | ----------------------------------------------------------------------------- |
+| `switch`     | Once, at the switch to this version: each coordinator started from a handover |
+| `periodic`   | Its session is older than the fresh session days setting and it's idle        |
+| `compaction` | A compaction couldn't bring the session back under its context budget         |
+| `by-hand`    | You asked, from the dashboard or the CLI                                      |
+
+A fresh session never starts mid-conversation: a periodic one waits until the
+coordinator has no running turn, no open ask to you from this session and no
+message from you in the last hour. The handover is written by the outgoing
+session, and covers its open work, the workers running and why, open questions
+to you, your recent direction, anything promised and not done, and the wiki
+pages it changed or relies on. The new session starts with the brief and the
+handover, and the old one ends and stays readable.
+
+Workers carry on: their owner is the coordinator, not its session. Your
+replies in the Inbox to an old thread route by work, so they reach the new
+session.
+
+## Retiring a coordinator
+
+`coordinators.retire` moves a coordinator's open work and messages to a
+successor. Its record and sessions stay readable. General can't be retired.

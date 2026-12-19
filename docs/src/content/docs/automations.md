@@ -1,0 +1,243 @@
+---
+title: Automations
+description: How an automation is written, how the gate decides whether a firing becomes a run, how Try it works, and every step an automation can run.
+---
+
+An **automation** is a definition: when it fires and the steps it runs. A
+**run** is one firing of it. A **step** is a script check, then an agent only
+for what the check found, so a quiet repository costs no model.
+
+## The definition
+
+Each automation is a file in the wiki, `automations/<id>.md`: YAML front matter
+and free Markdown after it. The server reloads them every 10 minutes and
+whenever one is saved from the dashboard. A file that doesn't parse is listed
+with its issues and nothing of it runs.
+
+```markdown
+---
+id: ci-red
+title: CI went red
+description: Look into a failed workflow on the default branch
+coordinator: by-repo
+enabled: true
+triggers:
+  - github:
+      event: workflow_run
+      actions:
+        - completed
+      conclusions:
+        - failure
+      defaultBranch: true
+when: any-time
+coalesce: head-sha
+steps:
+  - ci:
+  - agent:
+      role: investigator
+      prompt: section:fix
+      output: change
+---
+
+## Prompt: fix
+
+Find why the workflow failed and fix it in the checkout.
+```
+
+| Key           | Is                                                                                           |
+| ------------- | -------------------------------------------------------------------------------------------- |
+| `id`          | Must match the file's name                                                                   |
+| `title`       | A name for the dashboard                                                                     |
+| `description` | One line on what it does                                                                     |
+| `coordinator` | The coordinator its runs belong to, or `by-repo` to route each run by its repository         |
+| `enabled`     | Whether the definition asks to be on. Once someone switches it in the dashboard, that wins   |
+| `triggers`    | What fires it. See below                                                                     |
+| `when`        | When a run may start: `work-time`, `any-time` or `overnight`                                 |
+| `coalesce`    | How a burst folds into one run: `none`, `head-sha`, `release-burst` or `repo`                |
+| `steps`       | The steps, in order. The first is always a script check                                      |
+| `machine`     | Optional. Runs only on this machine, such as a machine's own update stages                   |
+| `source`      | Optional. Where the definition came from. An imported one lands switched off, in plain sight |
+
+### Triggers
+
+Each trigger is a map with one key. An automation may have several.
+
+| Trigger    | Takes                                                                                                                                                                                                                                                                        |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schedule` | `cron`: a five-field cron expression, in the server's zone                                                                                                                                                                                                                   |
+| `github`   | `event`, and optionally `actions`, `repos`, `conclusions` and `workflow` (for `workflow_run` and `check_suite`), `actors`, `ignoreActors`, `defaultBranch` (only events on the default branch) and `onlyIf: open-failure` (only while the repository has an open CI failure) |
+| `upkeep`   | `event`, and optionally `repos`. An event another step raised, such as `release.found`                                                                                                                                                                                       |
+| `by-hand`  | Nothing. It lets someone run it from the dashboard, the CLI or a session                                                                                                                                                                                                     |
+
+A schedule that was missed, because the server was down, fires once on
+catching up, and a firing more than 7 days old is let go. An automation that is
+off has no schedule at all: nothing catches up when it's switched on.
+
+### Steps
+
+Each step is a map with one key, the step id, and its input. Leave out a field a
+firing supplies (the repository, the commit, the package and version, the pull
+request) and the run fills it in when it's queued. A step still missing a field
+after that is refused as `unbound`, so a step never runs on a half-filled
+input. For the same reason the definition is rejected when only schedules fire
+it and a step needs a field a schedule can't supply.
+
+An `agent` step takes the role, the output contract and a prompt. Write a
+prompt inline, or as `section:<name>` to use the `## Prompt: <name>` section of
+the file's body. `prompts` gives a prompt for each kind of finding, and findings
+of a kind it doesn't name get `prompt`.
+
+## The gate
+
+Every way of starting a run goes through the one gate: an event, a schedule,
+another step, a session, the dashboard or the CLI. By hand included, so off
+means off on every path. The gate decides, in order:
+
+1. **Off**: a switched-off automation is refused.
+2. **Parked**: a repository, or one automation on it, that a step parked after
+   a failure is refused until it's unparked or its time ends.
+3. **Own push**: a push that Upkeep's own run made, found by its `Upkeep-Run`
+   trailer, never queues a run, so an automation doesn't answer its own work.
+4. **By hand and Try it are queued**, never merged, deferred or backed off,
+   since someone is there.
+5. **Merged**: a firing that shares its coalescing key with a run that hasn't
+   started folds into it, before any deferring, so a night of events makes one
+   deferred run. `head-sha` folds by repository and commit, `repo` and
+   `release-burst` by repository.
+6. **Deferred by `when`**: `work-time` waits for work time, `overnight` waits
+   until it isn't work time, and `any-time` never waits. Fixes may run
+   overnight; reads and Shepherd wait for work time.
+7. **Gathering**: a `release-burst` waits half an hour for more releases, and a
+   newer one replaces the release the run carries, so a burst rolls out its
+   newest release. A stable release beats a prerelease, and a release of another
+   package never replaces it.
+8. **Backoff**: an automation that keeps failing waits longer after each
+   failure, from minutes up to an hour, and one that keeps firing is capped at a
+   dozen queued runs an hour.
+9. Otherwise the run is **queued**.
+
+Whatever asked sees the gate's own answer: refused with its reason, deferred
+until a time, merged into a run, or queued.
+
+A run holds the definition and the steps as they were when it was queued, so a
+change to the wiki file doesn't alter a run under way. A worker claims it, and
+only a machine that can do every step takes it: a machine without an agent
+runner never gets an agent step. A run's lease is renewed while it works, and a
+lost lease requeues it once.
+
+### Run volume
+
+The gate, the schedule and the triggers keep volume down as behaviour:
+
+- Every run starts with its script check, and an agent starts only for what the
+  check found. The run records whether it started one.
+- A CI run is queued for a red workflow, or for a green one on a repository with
+  an open failure, and folds a burst on one commit into one run.
+- Dependency updates and release roll-outs wait for the night, and a burst of
+  releases makes one roll-out for each consumer.
+- Reads wait for work time, and Shepherd runs on events and an hourly sweep in
+  work time only.
+- A failing automation backs off instead of looping.
+
+## Try it
+
+**Try it** runs an automation as it would run, with every output held:
+nothing is pushed, posted or commented. It goes through the gate like a run by
+hand, so an off automation is refused. When it ends, its row in the Log says
+every output it held, which step decided, and whether an agent started. In
+the dashboard it's a button in [Automations](/dashboard#automations);
+elsewhere it's `automations.tryIt`:
+
+```bash
+upkeep automations tryIt --json '{"automation":"ci-red","repo":"owner/repo"}'
+```
+
+`UPKEEP_HOLD=true` on the server holds every run's outputs the same way, for
+trying out a whole system before trusting it. Held outputs wait in
+[Decisions](/dashboard#decisions).
+
+## The steps
+
+Every step id and its input. A field marked _bound_ is filled from the firing
+when the definition leaves it out. A step marked _agent_ may start a session
+for what its check found.
+
+| Step                  | Input                                                      | Does                                                                                                                                                                                                    |
+| --------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `noop`                | none                                                       | Finds nothing, so a run of it ends with no agent. `upkeep selftest` runs it                                                                                                                             |
+| `labels`              | `repo` (_bound_)                                           | Brings a repository's GitHub labels in line with the manifest the conventions print                                                                                                                     |
+| `wiki-filing`         | `batch`                                                    | Lands the queued wiki proposals, the oldest first up to the batch, as one commit. Changes to a decision wait for you                                                                                    |
+| `wiki-check` (agent)  | `coordinator`                                              | Verifies entries never verified or verified long ago, and notes work that has gone quiet. A wrong page gets a fix proposed                                                                              |
+| `decision-check`      | `range`: `day` or `week`                                   | Gathers the decisions you made in the range for a recap, to check against the code and wiki for a regression                                                                                            |
+| `machine-stages`      | `stage`, `machine`                                         | Runs one stage of a machine's own update command with no agent, so it keeps itself current                                                                                                              |
+| `hass-scan`           | `repo`, `sections`                                         | Scans the Home Assistant frontend for migration work and reports counts by release                                                                                                                      |
+| `releases`            | `repo`, `mode`: `released` or `unreleased`                 | `released` finds new releases of the repositories followed and the tools they pin, and raises `release.found`. `unreleased` finds a release that's due, and raises `release.due`. Neither calls a model |
+| `ci`                  | `repo` (_bound_), `sha` (_bound_), `workflow`              | Decides what a finished workflow run on the default branch means: red, green after red, or nothing                                                                                                      |
+| `notifications`       | none                                                       | Settles your GitHub notifications as you, never as the App: merged dependency updates are dismissed and merged pull requests marked read                                                                |
+| `activity`            | `coordinator`                                              | Logs what happened in each coordinator's repositories and refreshes the GitHub panel                                                                                                                    |
+| `daily-summary`       | none                                                       | Gathers what the day was, with what happened unasked first. The agent after it writes the report                                                                                                        |
+| `catch-up`            | `coordinator`, `areas`                                     | Gathers what changed in the areas you follow since the last edition, and finds nothing on a quiet window                                                                                                |
+| `drift`               | `repo`, `parts`: any of `pins`, `sources`, `branches`      | Keeps a repository in step with what it follows: a tool pin past the tag last reviewed, a change in an outside source, a branch that fell behind another                                                |
+| `skills`              | `repo`, `mode`: `changes` or `consumers`                   | Keeps shared skills and the repositories that use them in step. `changes` lands clean imports, and `consumers` syncs the consumers                                                                      |
+| `model-check`         | none                                                       | Checks the models the profiles name against what's served, and flags a contradiction or a candidate                                                                                                     |
+| `commits-since`       | `repo`, `paths`, `ignoreActors`                            | Finds commits on the default branch by people since its cursor, leaving out docs- and lockfile-only changes                                                                                             |
+| `projects-candidates` | `owner` (required)                                         | Finds the owner's public repositories made or pushed since its cursor, for an agent to weigh against a project list                                                                                     |
+| `triage`              | `labels`                                                   | Finds new or regressed issues on the triage server with these labels (`worth` by default) and passes at most five on                                                                                    |
+| `kestrel-health`      | none                                                       | Reads Kestrel's sources, clocks, storage and recording gaps and reports problems past their thresholds                                                                                                  |
+| `deps`                | `repo`                                                     | Applies a repository's dependency updates by the policy its updater config sets, one group at a time, and keeps a failing group for an agent                                                            |
+| `bump`                | `repo` (_bound_), `package` (_bound_), `version` (_bound_) | Rolls a release out to the repositories that use it: edits their pins, installs, checks and pushes                                                                                                      |
+| `sync`                | `repo` (_bound_)                                           | Keeps the copies apps take from Groundwork in step with it, carrying edits made in an app back                                                                                                          |
+| `stalled-updates`     | `repo`                                                     | Takes over dependency update pull requests whose checks finished and some failed, fixes them in one push and closes them                                                                                |
+| `shepherd` (agent)    | `repo`, `pr`, `mode`: `watch`, `fix` or `sweep`            | Looks after the pull requests handed to it, and only those. See [Shepherd](#shepherd)                                                                                                                   |
+| `review` (agent)      | `repo` (_bound_), `target` (_bound_), `timeBox`            | A reviewer agent reads a change and says what's wrong. It edits nothing and posts nothing to GitHub                                                                                                     |
+| `agent` (agent)       | `role`, `prompt`, `prompts`, `output`, `repo`, `timeBox`   | An agent session for what the step before found. No findings, no session. See [Agents](/agents)                                                                                                         |
+
+`review`'s `target` is a pull request (`pr`), a `branch`, or a range (`from`
+and `to`). When the definition leaves it out, it comes from the firing's pull
+request, else a range the event carries, else its branch. The reviewer gets a
+checkout at the head, and a change with no commits finds nothing, so no agent
+starts.
+
+`timeBox` is the minutes an agent may take. At expiry it gets one warning turn
+and two more minutes before it's interrupted. A role has a default.
+
+### Shepherd
+
+The `shepherd` step looks after the pull requests you hand it, and only those.
+Each pull request has a **setting** and **hours**. The setting is how much
+Shepherd does without asking:
+
+| Setting     | Does                                                                                                  |
+| ----------- | ----------------------------------------------------------------------------------------------------- |
+| `hands-off` | Pushes every kind of fix, bar one that should be separate                                             |
+| `light`     | Pushes most fixes and points out those that change behaviour or logic                                 |
+| `standard`  | The default. Pushes small, safe fixes, shows some, and holds the rest for you                         |
+| `strict`    | Pushes only the safest fixes, such as tests and base merges, and holds almost everything else for you |
+
+A pull request with no setting of its own takes its repository's, else
+`standard`. The hours are `work`, so it's read and fixed only in work time, or
+`any`. A repository can be marked as work.
+
+The agent picks the row a fix lands in from a table of kinds of fix, and the
+rules can only move it somewhere stricter: a fix of 60 or more lines, 3 or more
+files, or one touching selectors, types, config or translation keys can't land
+in a looser row. By the row's outcome a fix is **shipped** (pushed), **shown**
+(pushed and pointed out), **asked** (held until you approve, in
+[Decisions](/dashboard#decisions)) or left for a **follow-up**.
+
+The three modes:
+
+- `watch`, on a pull request, review or check event: reads the pull request,
+  records what came in, and passes what trusted people and checks raised to a
+  fix.
+- `fix`: fixes it, code first and an agent for the rest, and lands each fix by
+  the setting.
+- `sweep`, hourly in work time: catches up on every pull request, lets go of
+  merged and closed ones, and resumes those held back outside work time.
+
+Shepherd has no schedule while it's off. Comments are acted on only from people
+with write access, Copilot, and anyone named in the step's `trusted` setting in
+the worker's config.
+
+Every fix is committed in a checkout Upkeep made, with an `Upkeep-Run` trailer
+on what it pushes.

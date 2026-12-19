@@ -1,0 +1,149 @@
+---
+title: The dashboard
+description: The one page around the chat with a coordinator, the sheets that open over it, Decisions and Send to Inbox, and the personal and work split.
+---
+
+The dashboard is one page at the server's address. It has no other routes:
+everything sits around the chat with a coordinator, and nothing unmounts the
+chat. A sheet opens over it with `?sheet=<id>`, and `?coordinator=<id>` picks
+which coordinator's chat shows. It's an installable web app, and a share from
+a phone or browser opens the chat, where it can be sent on.
+
+It calls the server over the same operations as the CLI. The page reads a
+`dashboard` token from the browser's local storage under `upkeep.token`, so set
+that once for the server's address (see [Running it](/running#tokens-and-pairing)).
+The [Android app](/android) signs in with the token it paired with.
+
+## The page
+
+| Place        | Area         | Shows                                                                                                                                                          |
+| ------------ | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Left column  | Coordinators | The seven coordinators, General first, each with its description, unread messages and open work. Workers nest under the session that started them              |
+| Main         | Chat         | The selected coordinator's current session. Pick a worker in the left column and its transcript shows read-only. The composer always addresses the coordinator |
+| Right column | Coordinator  | The selected coordinator's name, description and remit, its unread messages and its knowledge list                                                             |
+| Right column | Now          | Every running session, run and check in one list                                                                                                               |
+| Right column | GitHub       | The selected coordinator's attention rows                                                                                                                      |
+| Right column | Log          | The one log, for the selected coordinator or every one                                                                                                         |
+
+On a narrow screen the left and right columns are drawers: **Coordinators**
+and **Panel** in the header open them.
+
+The header also has a button for each sheet: **Decisions**, with a count of
+what's waiting, **Work**, **Automations**, **Settings** and **Search**.
+The Escape key closes a sheet or drawer.
+
+### The chat
+
+The chat shows the coordinator's session, with the newest page read first and
+new output following as the runner writes it. It's kept as you left it: picking
+another coordinator, opening a sheet or resizing only changes what it shows.
+A message that asked you something links to [Decisions](#decisions) rather
+than drawing a card of its own, since there is one place for answers.
+
+### Coordinators
+
+The left column loads once, then each change touches one row. A session nothing
+owned shows under General with a mark. The text beside a session says why it's
+waiting.
+
+### The coordinator panel
+
+The panel shows the coordinator's record as `coordinators.get` returns it, its
+unread messages, and its **knowledge list**: the wiki pages in its remit, your
+decisions and fresh verified facts only. A page opens in the wiki sheet from
+that list. Editing the description or remit is in Settings.
+
+### Now
+
+**Now** lists every running session, run and check, and why each is there.
+Pick a coordinator to filter it, and a row to see the chain above it: what
+started it and why it's still going. Checks show how fresh the last run of the
+same check is. Outside work time the head of the list says runs are held for it.
+
+### GitHub
+
+The **GitHub** panel shows the selected coordinator's attention rows: what on
+GitHub needs a look in its remit. The refresh button asks for a fresh read, and
+nothing else does: there's no timer. Rows that ask you something are marked and
+link to their item in Decisions; the panel never answers one itself. When GitHub
+is unavailable it says so, with when to try again, and keeps the rows it had.
+
+### Log
+
+The one log, for the selected coordinator or every one, newest first. It opens
+on notable rows only, and a switch shows every row. Older rows page in. A run's
+row opens its raw log, which is kept for 7 days and only for runs that failed or
+needed you. Coordinator talk shows who it was from and to. Opened from
+Automations or a search result, the Log follows that run, automation or entry.
+
+## The sheets
+
+### Decisions
+
+**Decisions** is everything waiting on you, in one list, in the server's order:
+decisions, permission requests, reviews, failures, held outputs, wiki
+changes, sessions nothing owned, questions from coordinators and landings.
+Each item shows its summary and a recommendation. Press a choice to answer, or
+write your own. The first answer stands, wherever it came from: the dashboard,
+the Inbox, the CLI or a session. A second one shows the answer that already
+stood. A newer item can supersede an older one.
+
+A permission request offers its three allows, **Allow for** with its scopes
+(these repositories, all repositories, or globally), and **Deny**, set apart.
+
+**Send to Inbox** shows the message the server made for an item, without an
+agent, and sends it only when you press **Send**. Replies to it route back and
+answer the item. Urgent items that break others may reach the Inbox on their
+own.
+
+#### The personal and work split
+
+Each item is either personal or work. Work is Home Assistant's by default and
+personal is everything else, and an item can be set either way. The list has
+**Personal**, **Work** and **All**. When the setting says quiet follows work
+time, the split defaults to **Work** in work time and **Personal** outside it,
+and **All** is always there.
+
+### Work
+
+**Work** is the tree, Project › Goal › work, and a board of the same work by
+state. Each piece of work shows only its own stages, its flow options, links and
+branch claims, and can be created, edited, moved on, linked and unlinked.
+Starting work is the coordinator's, never the dashboard's.
+
+### Automations
+
+**Automations** lists every automation grouped by coordinator, with its
+triggers in words, `when`, coalescing, live state, last and next run, and its
+source when it was imported. Imports land switched off.
+
+- The switch turns one on or off.
+- **Run by hand** queues a run through [the gate](/automations#the-gate), so an
+  off automation is refused here too and the sheet shows the gate's own answer.
+  One whose steps need a repository, pull request, branch or range asks for it
+  first.
+- **Try it** runs it with every output held, then shows what it held, the step
+  that decided and whether an agent started.
+- The definition view loads the wiki file, parses it in the page and shows its
+  issues inline. The server confirms on save.
+
+### Settings
+
+**Settings** is every time and rule as a setting, with these sections:
+
+- **Times and rules**, the settings in [Running it](/running#settings).
+- **Models**, the model for each role.
+- **Tokens and pairing**: issue a token (its secret shows once), and **Start
+  pairing** a phone or machine.
+- **Machines**, the workers connected and what each can do.
+- **Backups**, and **Notifications**, the push subscriptions.
+- **Coordinators**: each one's description and remit. A remit change shows where
+  a sample routes now and after, and warns of a clash before saving.
+
+### Search
+
+**Search** asks the wiki, the work, the sessions and the log at once, each group
+showing as its answer arrives, and matches coordinators by name. A result
+opens where it lives: a wiki page in its own sheet, work in Work, a session in
+the chat, a log row in the Log. Pages also open from links and the knowledge
+lists.

@@ -1,34 +1,53 @@
 ---
 title: Overview
-description: Keeps my repositories and their consumers up to date, and shows what needs doing.
+description: Keeps my repositories and their consumers up to date, and shows what needs doing, through seven coordinators, automations and one dashboard page.
 ---
 
 Upkeep keeps my repositories and the projects that use them up to date, and
 shows what needs doing in one place. It's built for my own use, in the open.
 
-The first build was planned in
-[timmo001/upkeep#1](https://github.com/timmo001/upkeep/issues/1), and the work
-left is in the [open issues](https://github.com/timmo001/upkeep/issues). See
-[Running it](/running) to set it up.
+## How it fits together
 
-## What's decided
+- The **server** holds everything: the work, the sessions, the schedule, the
+  log and the wiki, in one store. It serves the dashboard, takes GitHub's
+  events and is the only place that decides when something runs.
+- Seven **coordinators** are the way in. Every piece of work and every agent
+  session belongs to one of them, by [remit](/coordinators), and nothing guesses
+  an owner.
+- **Automations** are definitions kept in the wiki: when they fire and the
+  steps they run. Every way of starting one goes through the same gate. See
+  [Automations](/automations).
+- **Workers** run on my machines, pull runs from the server and do the steps,
+  starting an agent only for what a script check found.
+- The **dashboard** is one page around the chat with a coordinator, with the
+  rest in sheets over it. See [The dashboard](/dashboard).
+- One `upkeep` binary is the server, the worker and the CLI. The OpenCode
+  plugin gives agents the same operations as tools. See [Agents](/agents).
 
-- A worker runs jobs, and a web dashboard shows their state beside pull
-  requests, issues, notifications and releases.
-- Jobs start on a new release of one of my repositories, on a schedule, or from
-  a run button.
-- Changes are checked before they're pushed, and a failure is fixed forward
-  rather than left waiting.
-- Every first-party repository rolls its releases out to its consumers through
-  Upkeep.
-- The server runs as a Home Assistant app. It keeps job state and logs, hands
-  out jobs and serves the dashboard in the Home Assistant sidebar.
-- Workers run on whichever of my desktop machines is on, and take jobs from the
-  server, so each job runs once.
-- It's one `upkeep` binary: the server, the worker, the CLI, MCP and Code Mode
-  are all parts of it.
-- Consumers are found from what's already in each repository, such as workflow
-  pins and `package.json` dependencies, so no list is kept.
+## The words
+
+| Word        | Means                                                                                                                  |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Project     | A body of work with goals. It sits at the top of the work tree.                                                        |
+| Goal        | What a project is for. Work hangs off a goal.                                                                          |
+| Work        | A Task, Bug, Feature or Research. It has only the stages it needs, from research, spec, build and review, and a state. |
+| State       | Backlog, todo, in progress, review or done.                                                                            |
+| Coordinator | One of the seven who own work and sessions. General takes what no other remit claims.                                  |
+| Automation  | A definition: when it fires and the steps it runs.                                                                     |
+| Run         | One firing of an automation.                                                                                           |
+| Step        | A script check, then an agent only for what the check found.                                                           |
+| Held        | Everything waiting on me. The dashboard shows it as **Decisions**.                                                     |
+| Log         | The one record of what happened: notable rows, roll-ups, coordinator talk and check results.                           |
+
+## Reading on
+
+- [Running it](/running) sets up the server and workers.
+- [Coordinators](/coordinators) says who owns what, and how work moves between
+  them.
+- [Automations](/automations) lists every step and how a run is decided.
+- [GitHub events](/events) lets GitHub tell the server about releases, pushes
+  and workflow runs.
+- [The Android app](/android) is the dashboard on a phone, with pushes.
 
 ## Machine-readable docs
 
