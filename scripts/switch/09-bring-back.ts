@@ -87,7 +87,7 @@ export const bringBack: Step = {
     await ctx.sh(ctx.command("resumeOpenCode"));
 
     ctx.say(
-      "   Check one pull request: its next CI event should show in `upkeep github events`.",
+      `   Check one pull request: its next CI event should show in \`upkeep github events --json '{"repo":"<owner>/<repo>","limit":5}'\`.`,
     );
 
     await ctx.sh(ctx.command("report"));
