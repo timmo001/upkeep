@@ -7,27 +7,44 @@
  *
  * The page is the built dashboard in headless Chromium under
  * `@anomaly/tear-browser`, talking to the real server, the system harness's
- * `serverHost`, over a store the suite seeds: no fixture API. The page finds
- * the server through `?server=`.
+ * `serverHost`, over a store the suite seeds through the real services
+ * (`seed`): no fixture API. The page finds the server through `?server=` and
+ * holds the dashboard token the server was seeded with, so every call it
+ * makes is authenticated, as a paired page's are. Its `fetch` reaches the
+ * server through Tear's network, not a socket.
  *
  * `checkEverywhere` holds in every area: no page errors, the page never
  * scrolling or growing past the window (only areas scroll, inside
- * themselves), and the chat never redrawn whole. Add a check there when it
- * must hold everywhere, and to an area's suite otherwise.
+ * themselves), the chat never redrawn whole, and the server answering the
+ * page's token. Add a check there when it must hold everywhere, and to an
+ * area's suite otherwise. The snapshot also counts the page's RPC calls by
+ * tag (`rpcCalls`), for the checks that a change refetches nothing.
+ *
+ * Streams: under tear-browser 0.4.0, once the page has had a real key or
+ * pointer press (a click or `keyboard.press`), chunks on a streamed RPC
+ * answer it opened before (`held.changes`) stop reaching it, with no error,
+ * while a resize leaves them flowing. The snapshot counts those presses
+ * (`inputs`), so a suite that checks a stream's effect offers its server
+ * actions only while `inputs` is 0.
  *
  * A suite is `dashboardTest({ id, choices, check })`: its area's actions and
- * invariants, on top of these.
+ * invariants, on top of these. Every suite can resize the window and open
+ * and close the header's sheets (`PageAction`).
  */
 import { pathToFileURL } from "node:url";
 import { expect, test, type Choice, type World } from "@anomaly/tear/mbt";
 import { browser } from "@anomaly/tear-browser";
 import {
+  dashboardSecret,
+  decodeServer,
   links as systemLinks,
   serverHost,
   services,
   type ServerOptions,
 } from "@upkeep/system-test/harness";
 import { Schema } from "effect";
+import { areas } from "./shell/registry.ts";
+import { tokenKey } from "./shell/remote.ts";
 
 /** The built dashboard: the run's own build folder when `test:tear:dashboard` set DASHBOARD_OUT. */
 export const distDir =
@@ -43,8 +60,16 @@ const viewports: Record<Viewport, { width: number; height: number }> = {
   phone: { width: 390, height: 800 },
 };
 
+/** The sheets the header launches, which every suite can open over the chat. */
+export const launchers = areas.flatMap((area) =>
+  area.launcher ? [area.id] : [],
+);
+
 /** What every suite can do to the page; areas add their own. */
-export type PageAction = { kind: "resize"; to: Viewport };
+export type PageAction =
+  | { kind: "resize"; to: Viewport }
+  | { kind: "open"; sheet: (typeof launchers)[number] }
+  | { kind: "close" };
 
 const SnapSchema = Schema.Struct({
   pageErrors: Schema.Array(Schema.String),
@@ -56,15 +81,59 @@ const SnapSchema = Schema.Struct({
   /** How many chat elements the page has drawn so far: more than one means it was redrawn whole. */
   chatsSeen: Schema.Number,
   sheet: Schema.NullOr(Schema.String),
+  /** Whether the server answers the page's token, as the header found: `connected` once it has. */
+  remote: Schema.NullOr(Schema.String),
+  /** The open held items the header counts. */
+  heldCount: Schema.NullOr(Schema.Number),
+  /** How many times the page has called each RPC (`sessions.list`), for the checks that nothing refetches on a change. */
+  rpcCalls: Schema.Record(Schema.String, Schema.Number),
+  /** How many real key and pointer presses the page has had (see the header comment on streams). */
+  inputs: Schema.Number,
 });
 
 export type Snap = typeof SnapSchema.Type;
 
 export const decodeSnap = Schema.decodeUnknownSync(SnapSchema);
 
-/** Records page errors on the root element, where `observe` reads them back. */
+/**
+ * Records page errors on the root element, where `observe` reads them back,
+ * and gives the page the dashboard token the server was seeded with, as
+ * pairing leaves it, so its calls are authenticated from the first one. It
+ * also counts each RPC the page sends by its tag, from the NDJSON request
+ * lines in each `fetch` body, without changing what's sent.
+ */
 const initScript = `
+  localStorage.setItem(${JSON.stringify(tokenKey)}, ${JSON.stringify(dashboardSecret)});
+  const calls = {};
+  const sent = window.fetch;
+  const decoder = new TextDecoder();
+  window.fetch = function (input, init) {
+    try {
+      const body = init && init.body;
+      const text = typeof body === "string"
+        ? body
+        : body instanceof Uint8Array || body instanceof ArrayBuffer
+          ? decoder.decode(body)
+          : "";
+      for (const line of text.split("\\n")) {
+        if (line.trim() === "") continue;
+        const message = JSON.parse(line);
+        if (message && message._tag === "Request" && typeof message.tag === "string")
+          calls[message.tag] = (calls[message.tag] || 0) + 1;
+      }
+      document.documentElement.dataset.tearRpcCalls = JSON.stringify(calls);
+    } catch {}
+    return sent.call(this, input, init);
+  };
   const errors = [];
+  let inputs = 0;
+  const pressed = (event) => {
+    if (!event.isTrusted) return;
+    inputs += 1;
+    document.documentElement.dataset.tearInputs = String(inputs);
+  };
+  window.addEventListener("keydown", pressed, true);
+  window.addEventListener("pointerdown", pressed, true);
   const record = (message) => {
     errors.push(message);
     document.documentElement.dataset.tearPageErrors = JSON.stringify(errors);
@@ -97,6 +166,16 @@ export const page = browser<void, PageAction, Snap>({
         await page.setViewportSize(viewports[action.to]);
 
         return;
+      case "open":
+        await page
+          .locator(`upkeep-header button[data-sheet="${action.sheet}"]`)
+          .click();
+
+        return;
+      case "close":
+        await page.keyboard.press("Escape");
+
+        return;
     }
   },
   observe: async (page) =>
@@ -119,6 +198,13 @@ export const page = browser<void, PageAction, Snap>({
           root.dataset["tearPageErrors"] ?? "[]",
         );
 
+        const rawCalls: unknown = JSON.parse(
+          root.dataset["tearRpcCalls"] ?? "{}",
+        );
+
+        const header = app?.querySelector("upkeep-header");
+        const count = header?.shadowRoot?.querySelector("[data-held-count]");
+
         return {
           pageErrors: Array.isArray(rawErrors)
             ? rawErrors.map((item) => String(item))
@@ -131,12 +217,17 @@ export const page = browser<void, PageAction, Snap>({
           ),
           chatsSeen: Number(root.dataset["tearChatsSeen"] ?? "0"),
           sheet: new URL(location.href).searchParams.get("sheet"),
+          remote: header?.getAttribute("data-remote") ?? null,
+          heldCount:
+            count?.textContent == null ? null : Number(count.textContent),
+          rpcCalls: rawCalls,
+          inputs: Number(root.dataset["tearInputs"] ?? "0"),
         };
       }),
     ),
 });
 
-const hosts = (options: ServerOptions) => ({
+const hosts = <S>(options: ServerOptions<S>) => ({
   page,
   server: serverHost(options),
 });
@@ -151,27 +242,48 @@ export const checkEverywhere = (snap: Snap) => {
     true,
   );
   expect(snap.chatsSeen <= 1, "chat-never-redrawn-whole").toEqual(true);
+  expect(snap.remote, "page-authenticated").toEqual("connected");
 };
 
-export type Action<A = never> = { page: PageAction | A };
+/** A step: something done to the page, or to the server's services. */
+export type Action<A = never, S = never> =
+  { page: PageAction | A } | { server: S };
+
+/** What the suite's `observe` read from the server's services at this step, parsed as `schema`. */
+export const serverView = <S extends Schema.ConstraintDecoder<unknown>>(
+  w: DashboardWorld,
+  schema: S,
+): S["Type"] =>
+  Schema.decodeUnknownSync(schema)(decodeServer(w.snapshots["server"]).view);
 
 /** One area's suite: its actions once the page has settled, and its invariants. */
-export interface AreaSuite<A = never> {
+export interface AreaSuite<A = never, S = never> {
   readonly id: string;
   readonly maxSteps: number;
-  /** Rows the server's store starts with. */
-  readonly seed?: ServerOptions["seed"];
-  readonly choices: (w: DashboardWorld, snap: Snap) => Array<Choice<Action<A>>>;
+  /** Rows the server's store starts with, written through its services. */
+  readonly seed?: ServerOptions<S>["seed"];
+  /** The suite's server actions, run on its services mid-trial. */
+  readonly act?: ServerOptions<S>["act"];
+  /** What to read from the server's services at each step, for `serverView`. */
+  readonly observe?: ServerOptions<S>["observe"];
+  readonly choices: (
+    w: DashboardWorld,
+    snap: Snap,
+  ) => Array<Choice<Action<A, S>>>;
   readonly check: (w: DashboardWorld, snap: Snap) => void;
 }
 
 /** Declares an area's suite on the shared page and server, checking `checkEverywhere` first at every step. */
-export const dashboardTest = <A = never>(suite: AreaSuite<A>) =>
-  test<Action<A>>({
+export const dashboardTest = <A = never, S = never>(suite: AreaSuite<A, S>) =>
+  test<Action<A, S>>({
     id: suite.id,
     maxSteps: suite.maxSteps,
     horizonMs: 60,
-    hosts: hosts(suite.seed === undefined ? {} : { seed: suite.seed }),
+    hosts: hosts<S>({
+      ...(suite.seed !== undefined && { seed: suite.seed }),
+      ...(suite.act !== undefined && { act: suite.act }),
+      ...(suite.observe !== undefined && { observe: suite.observe }),
+    }),
     services,
     links: { server: systemLinks.server, page: ["server"] },
     choices: (w) => suite.choices(w, decodeSnap(w.snapshots["page"])),

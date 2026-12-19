@@ -148,7 +148,10 @@ is how it gathers debt, so:
     (`packages/dashboard/src/<Area>.system.ts`), sharing
     `src/system-harness.ts`. Put a new check in its area's suite, or in the
     harness's `checkEverywhere` when it must hold in every area, and run only
-    that suite: `mise run test:tear:dashboard <Area>`.
+    that suite: `mise run test:tear:dashboard <Area>`. A suite seeds and
+    changes the store through the real services (`seed`, `act` for
+    `{ server: action }`, `observe` read back with `serverView`), and counts
+    the page's RPC calls by tag (`rpcCalls`) to show nothing refetches.
 - Models and suites run with `mise run test:tear`, not in CI (slower, and the
   browser suites need Chromium). Any change to what the dashboard, server or
   worker does adds or updates a property test, model or suite. No Playwright
