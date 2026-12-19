@@ -57,7 +57,7 @@ const kestrel = CoordinatorId.make("kestrel");
 const general = CoordinatorId.make("general");
 
 const settle = Effect.gen(function* () {
-  yield* TestClock.adjust("1 second");
+  yield* TestClock.adjust("4 seconds");
 
   for (let turn = 0; turn < 20; turn++) yield* Effect.yieldNow;
 });
@@ -1533,7 +1533,7 @@ const holdOf = (
   ...fields,
 });
 
-test("a new failure, permission, asks-you or unowned item wakes its coordinator once with its title, summary and id; reviews, wiki changes and the rest wake no one", async () => {
+test("new failure, permission, asks-you and unowned items wake their coordinator once, together, with each title, summary and id; reviews, wiki changes and the rest wake no one", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
@@ -1573,12 +1573,16 @@ test("a new failure, permission, asks-you or unowned item wakes its coordinator 
     }),
   );
 
-  expect(result.woken).toHaveLength(3);
-  expect(result.woken[0]?.message).toContain("Deps failed");
-  expect(result.woken[0]?.message).toContain("About Deps failed");
-  expect(result.woken[0]?.message).toContain(result.failure.id);
-  expect(result.woken[1]?.message).toContain(result.permissionItem.id);
-  expect(result.woken[2]?.message).toContain(result.asks.id);
+  expect(result.woken).toHaveLength(1);
+
+  const [message = ""] = result.woken.map((delivery) => delivery.message);
+
+  expect(message).toContain("3 items were held");
+  expect(message).toContain("Deps failed");
+  expect(message).toContain("About Deps failed");
+  expect(message).toContain(result.failure.id);
+  expect(message).toContain(result.permissionItem.id);
+  expect(message).toContain(result.asks.id);
 });
 
 test("an item on a coordinator's own session, or on one that's gone, goes to General", async () => {
@@ -1626,13 +1630,14 @@ test("an item on a coordinator's own session, or on one that's gone, goes to Gen
   expect(
     result.delivered.filter((delivery) => delivery.session === result.own.id),
   ).toEqual([]);
-  expect(toGeneral).toHaveLength(2);
+  expect(toGeneral).toHaveLength(1);
   expect(toGeneral[0]?.message).toContain(result.onOwnSession.id);
   expect(toGeneral[0]?.message).toContain("for upkeep, which can't take it");
-  expect(toGeneral[1]?.message).toContain(result.onGone.id);
+  expect(toGeneral[0]?.message).toContain(result.onGone.id);
+  expect(toGeneral[0]?.message).not.toContain(result.onGeneral.id);
 });
 
-test("a failure that repeats an earlier open item on its subject says so", async () => {
+test("a failure that repeats an earlier open item on its subject says so, and the superseded one isn't woken for", async () => {
   const result = await run(
     Effect.gen(function* () {
       const fixture = yield* ready;
@@ -1646,8 +1651,39 @@ test("a failure that repeats an earlier open item on its subject says so", async
           }),
         );
 
-      yield* again("Deps failed once");
-      yield* again("Deps failed twice");
+      const first = yield* again("Deps failed once");
+      const second = yield* again("Deps failed twice");
+
+      yield* settle;
+
+      return {
+        first,
+        second,
+        woken: (yield* fixture.delivered).filter(
+          (delivery) => delivery.session === own.id,
+        ),
+      };
+    }),
+  );
+
+  expect(result.woken).toHaveLength(1);
+  expect(result.woken[0]?.message).toContain(result.second.id);
+  expect(result.woken[0]?.message).not.toContain(result.first.id);
+  expect(result.woken[0]?.message).toContain("repeats 1 earlier open item");
+});
+
+test("three permissions held within milliseconds wake their coordinator once", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const own = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      yield* permission(worker.id, "Push one");
+      yield* TestClock.adjust("10 millis");
+      yield* permission(worker.id, "Push two");
+      yield* TestClock.adjust("10 millis");
+      yield* permission(worker.id, "Push three");
       yield* settle;
 
       return (yield* fixture.delivered).filter(
@@ -1656,9 +1692,135 @@ test("a failure that repeats an earlier open item on its subject says so", async
     }),
   );
 
-  expect(result).toHaveLength(2);
-  expect(result[0]?.message).not.toContain("repeats");
-  expect(result[1]?.message).toContain("repeats 1 earlier open item");
+  expect(result).toHaveLength(1);
+  expect(result[0]?.message).toContain("Push one");
+  expect(result[0]?.message).toContain("Push two");
+  expect(result[0]?.message).toContain("Push three");
+});
+
+test("a permission whose session told its coordinator it was waiting in the last minute wakes no one again, and one later does", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      yield* sessions.observe({
+        session: worker.id,
+        state: "waiting",
+        until: "permission",
+      });
+      yield* permission(worker.id, "Push soon");
+      yield* settle;
+
+      const soon = (yield* fixture.delivered).filter(
+        (delivery) =>
+          delivery.session === own.id && delivery.message.includes("Push soon"),
+      );
+
+      const said = (yield* fixture.delivered).filter(
+        (delivery) =>
+          delivery.session === own.id && delivery.message.includes("waiting"),
+      );
+
+      yield* TestClock.adjust("2 minutes");
+      yield* permission(worker.id, "Push later");
+      yield* settle;
+
+      const later = (yield* fixture.delivered).filter(
+        (delivery) =>
+          delivery.session === own.id &&
+          delivery.message.includes("Push later"),
+      );
+
+      return { soon, said, later };
+    }),
+  );
+
+  expect(result.said).toHaveLength(1);
+  expect(result.soon).toEqual([]);
+  expect(result.later).toHaveLength(1);
+});
+
+test("an item for a coordinator with no live session goes to General", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const held = yield* Held.Service;
+      const top = yield* coordinatorOf(general);
+
+      const none = yield* held.hold(holdOf("failure", "Nobody runs this"));
+
+      yield* settle;
+
+      const asked = (yield* fixture.delivered).filter(
+        (delivery) => delivery.session === top.id,
+      );
+
+      const gone = yield* coordinatorOf(kestrel);
+
+      yield* sessions.observe({ session: gone.id, state: "ended" });
+
+      const ended = yield* held.hold(
+        holdOf("failure", "Its session ended", { coordinator: kestrel }),
+      );
+
+      yield* settle;
+
+      return {
+        none,
+        ended,
+        asked,
+        all: (yield* fixture.delivered).filter(
+          (delivery) => delivery.session === top.id,
+        ),
+      };
+    }),
+  );
+
+  expect(result.asked).toHaveLength(1);
+  expect(result.asked[0]?.message).toContain(result.none.id);
+  expect(result.asked[0]?.message).toContain("for upkeep, which can't take it");
+  expect(result.all).toHaveLength(2);
+  expect(result.all[1]?.message).toContain(result.ended.id);
+  expect(result.all[1]?.message).toContain("for kestrel, which can't take it");
+});
+
+test("a wake that couldn't be delivered isn't marked told, so the item's next write sends it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const held = yield* Held.Service;
+
+      const item = yield* held.hold(holdOf("failure", "Nobody is there"));
+
+      yield* settle;
+
+      const before = yield* fixture.delivered;
+      const top = yield* coordinatorOf(general);
+
+      yield* held.markSent({
+        held: item.id,
+        thread: InboxThreadId.make("thread_1"),
+        message: InboxMessageId.make("message_1"),
+      });
+      yield* settle;
+
+      return {
+        before,
+        after: (yield* fixture.delivered).filter(
+          (delivery) => delivery.session === top.id,
+        ),
+        item,
+      };
+    }),
+  );
+
+  expect(result.before).toEqual([]);
+  expect(result.after).toHaveLength(1);
+  expect(result.after[0]?.message).toContain(result.item.id);
 });
 
 test("a reply of his wakes the session it's about, and an unowned session answered moves to the coordinator he chose", async () => {

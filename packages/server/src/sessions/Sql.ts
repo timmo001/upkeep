@@ -238,6 +238,17 @@ export const layerSql = Layer.effect(
     // Workers' idles in a row that stopped partway, without a report between
     const partway = new Map<string, number>();
 
+    const scope = yield* Effect.scope;
+
+    // When each session last told its coordinator it was waiting, in ms
+    const waitedAt = new Map<string, number>();
+
+    // Items opened in the last few seconds, by the coordinator they wake, and
+    // how many items each of them superseded, counted from Held's changes
+    const gathering = new Map<CoordinatorId, Array<HeldItem>>();
+    const gathered = new Set<string>();
+    const repeated = new Map<string, number>();
+
     const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
     const rowOf = (id: string) =>
@@ -749,24 +760,50 @@ export const layerSql = Layer.effect(
         : wakeLive(row, input);
     });
 
-    const wakeCoordinator = Effect.fnUntraced(function* (
+    /** Wakes the coordinator's current session; false, after a warning in the Log, when it couldn't be sent or stored. */
+    const tryWakeCoordinator = Effect.fnUntraced(function* (
       coordinator: CoordinatorId,
       reason: Wake["reason"],
       message: string,
     ) {
       const session = yield* currentSessionOf(coordinator);
 
-      if (session === undefined)
-        return yield* warn(
+      if (session === undefined) {
+        yield* warn(
           `Couldn't wake ${coordinator}: it has no session`,
           coordinator,
         );
 
-      yield* wake({ session, reason, message }).pipe(
+        return false;
+      }
+
+      return yield* wake({ session, reason, message }).pipe(
+        Effect.as(true),
         Effect.catch((error) =>
-          warn(`Couldn't wake ${coordinator}: ${error._tag}`, coordinator),
+          warn(`Couldn't wake ${coordinator}: ${error._tag}`, coordinator).pipe(
+            Effect.as(false),
+          ),
         ),
       );
+    });
+
+    const wakeCoordinator = (
+      coordinator: CoordinatorId,
+      reason: Wake["reason"],
+      message: string,
+    ) => tryWakeCoordinator(coordinator, reason, message).pipe(Effect.asVoid);
+
+    /** Whether the coordinator has a session that's live, or one that replaced it. */
+    const hasLiveSession = Effect.fnUntraced(function* (
+      coordinator: CoordinatorId,
+    ) {
+      const session = yield* currentSessionOf(coordinator);
+
+      const row = session === undefined ? undefined : yield* rowOf(session);
+
+      if (row === undefined) return false;
+
+      return row.state !== "ended" || (yield* liveSuccessor(row)) !== undefined;
     });
 
     // ---- start, link, fresh ---------------------------------------------
@@ -1314,6 +1351,9 @@ export const layerSql = Layer.effect(
 
       if (message === undefined) return;
 
+      if (after.state === "waiting")
+        waitedAt.set(after.id, DateTime.toEpochMillis(yield* DateTime.now));
+
       yield* wakeCoordinator(
         decodeCoordinatorId(after.owner_coordinator),
         "worker",
@@ -1580,6 +1620,15 @@ export const layerSql = Layer.effect(
       );
     });
 
+    const logged =
+      (what: string) =>
+      <A, E>(effect: Effect.Effect<A, E>) =>
+        effect.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError(`Sessions: ${what} failed`, cause),
+          ),
+        );
+
     /** What wakes a coordinator when it's newly held. */
     const wakingKinds: ReadonlyArray<HeldItem["kind"]> = [
       "failure",
@@ -1591,23 +1640,147 @@ export const layerSql = Layer.effect(
     /** Past this age an open item is old news, so a later write to it (a send to the Inbox) wakes no one. */
     const freshFor = Duration.minutes(10);
 
+    /** Items one coordinator is woken for within this long of each other come in one wake. */
+    const gatherFor = Duration.seconds(3);
+
+    /** A session that told its coordinator it was waiting this recently has already said so: its permission prompt wakes no one. */
+    const waitingTold = Duration.minutes(1);
+
+    const heldText = (items: ReadonlyArray<HeldItem>, to: CoordinatorId) => {
+      const lines = (item: HeldItem) => {
+        const repeats = repeated.get(item.id) ?? 0;
+
+        return [
+          item.coordinator === to
+            ? `Held ${item.kind} ${item.id}: ${item.title}`
+            : `Held ${item.kind} ${item.id} for ${item.coordinator}, which can't take it: ${item.title}`,
+          item.summary,
+          repeats === 0
+            ? ""
+            : `It repeats ${repeats} earlier open ${repeats === 1 ? "item" : "items"} on the same subject, now superseded.`,
+        ].filter((line) => line !== "");
+      };
+
+      const [only] = items;
+
+      if (items.length === 1 && only !== undefined)
+        return lines(only).join("\n");
+
+      return [
+        `${items.length} items were held within moments of each other:`,
+        ...items.flatMap((item) =>
+          lines(item).map((line, index) =>
+            index === 0 ? `- ${line}` : `  ${line}`,
+          ),
+        ),
+      ].join("\n");
+    };
+
+    const toldKey = (item: HeldItem) => `held:new:${item.id}`;
+
+    const markTold = (item: HeldItem) =>
+      claimKey(toldKey(item), item.about.session ?? "");
+
     /**
-     * Wakes the owning coordinator once for each new failure, permission,
-     * unowned session or asks-you item; wiki-change and review items wake
-     * no one. An item on a coordinator's own session, or on a coordinator
-     * that's gone, goes to General.
+     * Wakes a coordinator once for what was held for it in the last few
+     * seconds, leaving out what was answered or superseded since. A
+     * coordinator with no live session, or one that can't be woken, hears
+     * it as General does. The items are only marked told once a wake was
+     * sent or stored, so a failed one tries again on the item's next write.
+     */
+    const flushHeld = Effect.fnUntraced(function* (target: CoordinatorId) {
+      const batch = gathering.get(target) ?? [];
+
+      gathering.delete(target);
+
+      for (const item of batch) gathered.delete(item.id);
+
+      const items: Array<HeldItem> = [];
+
+      for (const item of batch) {
+        const current = yield* held
+          .get({ held: item.id })
+          .pipe(
+            Effect.catchTag("HeldNotFound", () => Effect.succeed(undefined)),
+          );
+
+        if (current?.state === "open") items.push(current);
+      }
+
+      let sent = items.length === 0;
+
+      if (!sent) {
+        const to = (yield* hasLiveSession(target)) ? target : general;
+
+        sent = yield* tryWakeCoordinator(to, "held", heldText(items, to));
+
+        if (!sent && to !== general)
+          sent = yield* tryWakeCoordinator(
+            general,
+            "held",
+            heldText(items, general),
+          );
+      }
+
+      for (const item of batch) repeated.delete(item.id);
+
+      if (sent) for (const item of batch) yield* markTold(item);
+    });
+
+    /**
+     * Wakes the owning coordinator for each new failure, permission, unowned
+     * session or asks-you item, in one wake for those opened close together;
+     * wiki-change and review items wake no one. An item on a coordinator's
+     * own session, or on a coordinator that's gone or has no live session,
+     * goes to General. Items it supersedes are counted as they're published.
      */
     const opened = Effect.fnUntraced(function* (item: HeldItem) {
-      if (item.state !== "open" || !wakingKinds.includes(item.kind)) return;
+      if (
+        item.state === "superseded" &&
+        item.supersededBy !== undefined &&
+        gathered.has(item.supersededBy)
+      )
+        repeated.set(
+          item.supersededBy,
+          (repeated.get(item.supersededBy) ?? 0) + 1,
+        );
 
-      const age =
-        DateTime.toEpochMillis(yield* DateTime.now) -
-        DateTime.toEpochMillis(item.createdAt);
-
-      if (age > Duration.toMillis(freshFor)) return;
-
-      if (!(yield* claimKey(`held:new:${item.id}`, item.about.session ?? "")))
+      if (
+        item.state !== "open" ||
+        !wakingKinds.includes(item.kind) ||
+        gathered.has(item.id)
+      )
         return;
+
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+
+      if (
+        now - DateTime.toEpochMillis(item.createdAt) >
+        Duration.toMillis(freshFor)
+      )
+        return;
+
+      const told = yield* sql<{
+        readonly key: string;
+      }>`SELECT key FROM session_says WHERE key = ${toldKey(item)}`.pipe(
+        Effect.orDie,
+      );
+
+      if (told.length > 0) return;
+
+      const waited =
+        item.kind === "permission" && item.about.session !== undefined
+          ? waitedAt.get(item.about.session)
+          : undefined;
+
+      if (
+        waited !== undefined &&
+        now - waited < Duration.toMillis(waitingTold)
+      ) {
+        yield* markTold(item);
+
+        return;
+      }
 
       const origin =
         item.about.session === undefined
@@ -1629,28 +1802,28 @@ export const layerSql = Layer.effect(
         target === general &&
         origin?.role === "coordinator" &&
         origin.owner_coordinator === general
-      )
+      ) {
+        yield* markTold(item);
+
         return;
+      }
 
-      const repeats = (yield* held.list({
-        states: ["superseded"],
-        area: "all",
-      })).filter((older) => older.supersededBy === item.id).length;
+      gathered.add(item.id);
 
-      yield* wakeCoordinator(
-        target,
-        "held",
-        [
-          target === item.coordinator
-            ? `Held ${item.kind} ${item.id}: ${item.title}`
-            : `Held ${item.kind} ${item.id} for ${item.coordinator}, which can't take it: ${item.title}`,
-          item.summary,
-          repeats === 0
-            ? ""
-            : `It repeats ${repeats} earlier open ${repeats === 1 ? "item" : "items"} on the same subject, now superseded.`,
-        ]
-          .filter((line) => line !== "")
-          .join("\n"),
+      const batch = gathering.get(target);
+
+      if (batch !== undefined) {
+        batch.push(item);
+
+        return;
+      }
+
+      gathering.set(target, [item]);
+
+      yield* Effect.sleep(gatherFor).pipe(
+        Effect.andThen(flushHeld(target)),
+        logged("waking for held items"),
+        Effect.forkIn(scope),
       );
     });
 
@@ -1678,15 +1851,6 @@ export const layerSql = Layer.effect(
 
       for (const session of waiting) yield* deliverStored(session.id);
     });
-
-    const logged =
-      (what: string) =>
-      <A, E>(effect: Effect.Effect<A, E>) =>
-        effect.pipe(
-          Effect.catchCause((cause) =>
-            Effect.logError(`Sessions: ${what} failed`, cause),
-          ),
-        );
 
     // ---- stalls ---------------------------------------------------------
 
