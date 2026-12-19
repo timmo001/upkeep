@@ -9,7 +9,8 @@
  * lane held for twenty seconds), flaky (a transient failure first) and bad
  * (a permanent one). Seeded, overlapping actions: queue a run (some placed on
  * another machine), nudge, change the lanes, a server that leases one run too
- * many, cancel a running run, drop the link mid-run, an unreachable server,
+ * many, cancel a running run, drop the link mid-run, hang the worker up (a
+ * SIGHUP, which drains it), an unreachable server,
  * and the clock moving past the lease and the retry delays. The test clock is
  * set before anything that forks a timer, and the link's jitter reads a
  * `Random` seeded by the trial.
@@ -21,7 +22,9 @@
  * after the server told the worker, on the same link, that it lost the lease;
  * that `progress` steps only increase within an attempt; and that a run
  * cancelled while its steps were running finishes `cancelled` (or ends
- * silently on a lost lease), and nothing else does.
+ * silently on a lost lease), and nothing else does, so the drain a hangup
+ * starts never cuts a run in hand off; and that a hung-up worker claims
+ * nothing more.
  */
 import {
   assert,
@@ -59,7 +62,7 @@ import { layerOn } from "./Runtime.ts";
 import { handlers, newSim, type Sim, SimRpcs } from "./simserver.ts";
 import { registerSteps } from "./Steps.ts";
 import { clockFrom, newNet, type Net, type Pair } from "./testing.ts";
-import type { Worker } from "./Worker.ts";
+import { Worker } from "./Worker.ts";
 
 type Kind = "ok" | "quiet" | "slow" | "flaky" | "bad" | "hang";
 
@@ -93,6 +96,8 @@ interface App {
   readonly ended: Map<string, number>;
   readonly dead: Set<string>;
   readonly cancels: Array<Cancel>;
+  /** How many claims the server had seen when the worker was hung up, once it has been. */
+  hungUpAt: number | null;
   server: { readonly epoch: number; readonly client: WorkerClient } | null;
 }
 
@@ -103,6 +108,7 @@ type Act =
   | { op: "sloppy"; on: boolean }
   | { op: "cancel"; run: string }
   | { op: "drop" }
+  | { op: "hangup" }
   | { op: "tick"; ms: number }
   | { op: "reach"; on: boolean };
 
@@ -131,6 +137,7 @@ interface Snap {
     readonly id: string;
   }>;
   readonly cancels: ReadonlyArray<Cancel>;
+  readonly hungUpAt: number | null;
   readonly peakLanes: number;
 }
 
@@ -363,6 +370,7 @@ const makeApp = async (seed: string): Promise<App> => {
     ended: new Map(),
     dead: new Set(),
     cancels: [],
+    hungUpAt: null,
     server: null,
   };
 
@@ -386,8 +394,10 @@ const makeApp = async (seed: string): Promise<App> => {
   return created;
 };
 
-const run = <A, E>(app: App, effect: Effect.Effect<A, E>) =>
-  Effect.runPromiseExit(Effect.provide(effect, app.ctx));
+const run = <A, E>(
+  app: App,
+  effect: Effect.Effect<A, E, Worker | TestClock.TestClock>,
+) => Effect.runPromiseExit(Effect.provide(effect, app.ctx));
 
 const stepsDone = (app: App, id: string) => {
   const found = app.sim.runs.find((candidate) => candidate.id === id);
@@ -529,6 +539,23 @@ const runsHost = host<App, Act, string, Snap>({
         return "dropped";
       }
 
+      case "hangup": {
+        // What a SIGHUP does, through the worker's own handle on it, so a
+        // trial never signals the whole test process
+        if (app.hungUpAt !== null) return "skipped";
+
+        await settle(app);
+        app.hungUpAt = app.sim.claims.length;
+
+        await run(
+          app,
+          Effect.flatMap(Worker, (worker) => worker.hangup),
+        );
+        await settle(app);
+
+        return "hung up";
+      }
+
       case "tick": {
         // Time moves a second at a time with the frames in flight delivered
         // between, as in life; one jump would time out a ping before its pong
@@ -582,6 +609,7 @@ const runsHost = host<App, Act, string, Snap>({
       touched: [...app.sim.touched.keys()],
       executed: app.executed.map((step) => ({ ...step })),
       cancels: app.cancels.map((cancel) => ({ ...cancel })),
+      hungUpAt: app.hungUpAt,
       peakLanes: app.sim.peakLanes,
     };
   },
@@ -635,6 +663,7 @@ export default test<Act, undefined, { runtime: typeof runsHost }>({
       choice<Act>({ op: "sloppy", on: true }),
       choice<Act>({ op: "sloppy", on: false }),
       choice<Act>({ op: "drop" }, 2),
+      choice<Act>({ op: "hangup" }, 1),
       ...ticks.map((ms) => choice<Act>({ op: "tick", ms }, 3)),
       choice<Act>({ op: "tick", ms: 61_000 }),
       choice<Act>({ op: "reach", on: false }),
@@ -667,6 +696,13 @@ export default test<Act, undefined, { runtime: typeof runsHost }>({
         snap.running.length <= snap.peakLanes,
         "running-runs-never-exceed-the-lanes-it-was-given",
         `${snap.running.length} running, at most ${snap.peakLanes} lanes ever`,
+      );
+
+    if (snap.hungUpAt !== null)
+      assert(
+        snap.claims.length === snap.hungUpAt,
+        "a-hung-up-worker-claims-nothing-more",
+        `${snap.claims.length} claims, ${snap.hungUpAt} when it was hung up`,
       );
 
     for (const found of snap.runs.filter((candidate) => candidate.refused)) {

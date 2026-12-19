@@ -134,6 +134,13 @@ thing of a worker with its `worker.selfUpdate` operation. The worker then
 drains: it stops taking runs and exits, so its service manager restarts it on
 the new binary. A worker with no `selfUpdate` command fails with that said.
 
+A SIGHUP drains it the same way, which is what the `upkeep-git` package's
+upgrade and `systemctl reload upkeep-worker.service` send: the runs in hand
+finish and report, then the worker exits 75 and its service restarts it on the
+new binary. So a run that upgrades the package its own worker runs from, such
+as the `first-party` stage, ends `succeeded` rather than losing its lease. A
+SIGTERM still stops the worker at once.
+
 ### Selftest
 
 ```bash

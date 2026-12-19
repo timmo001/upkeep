@@ -2,7 +2,8 @@
  * The `WorkerRpcs` handlers: what the server asks of this machine over the
  * channel. Runs and the log are the runtime's own; sessions go to the
  * runner port and the Inbox to the door port; a notification goes to the
- * desktop; a self-update runs the configured command, then drains.
+ * desktop; a self-update runs the configured command, then drains, and so
+ * does a SIGHUP.
  */
 import { type InboxSent, UpdateFailed, WorkerRpcs } from "@upkeep/api/channel";
 import { protocol } from "@upkeep/api/protocol";
@@ -15,7 +16,7 @@ import { Identity } from "./Hello.ts";
 import { Lanes } from "./Lanes.ts";
 import { Door, SessionRunner } from "./Ports.ts";
 import { RunLog } from "./RunLog.ts";
-import { Worker } from "./Worker.ts";
+import { type StopReason, Worker } from "./Worker.ts";
 
 /** The most `worker.inboxSend` keys remembered. */
 export const sentKeys = 1_000;
@@ -123,13 +124,27 @@ export const layer = WorkerRpcs.toLayer(
       return result;
     });
 
-    const drain = Effect.gen(function* () {
-      yield* lanes.drain;
-      yield* executor.idle.pipe(Effect.timeoutOption(drainFor));
-      yield* executor.cancelAll;
-      yield* executor.idle.pipe(Effect.timeoutOption("1 minute"));
-      yield* worker.stop;
-    });
+    const drain = (reason: StopReason) =>
+      Effect.gen(function* () {
+        yield* lanes.drain;
+        yield* executor.idle.pipe(Effect.timeoutOption(drainFor));
+        yield* executor.cancelAll;
+        yield* executor.idle.pipe(Effect.timeoutOption("1 minute"));
+        yield* worker.stop(reason);
+      });
+
+    // The first SIGHUP drains: the runs in hand finish, this one among them
+    // when it's what sent the signal, then the worker ends to restart on the
+    // new binary
+    yield* worker.hungUp.pipe(
+      Effect.andThen(
+        Effect.logInfo(
+          "Asked to drain: finishing the runs in hand, then restarting",
+        ),
+      ),
+      Effect.andThen(drain("hangup")),
+      Effect.forkIn(scope),
+    );
 
     const update = Effect.fnUntraced(function* (newVersion: string) {
       const command = config.selfUpdate;
@@ -172,7 +187,7 @@ export const layer = WorkerRpcs.toLayer(
           message: lastLine(stderr) ?? `The update exited with code ${code}`,
         });
 
-      yield* Effect.forkIn(drain, scope);
+      yield* Effect.forkIn(drain("update"), scope);
     });
 
     return WorkerRpcs.of({

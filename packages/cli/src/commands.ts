@@ -38,6 +38,12 @@ const exitWith = (code: number) =>
     process.exitCode = code;
   });
 
+/**
+ * What a worker drained by a SIGHUP exits with, which `upkeep-worker.service`
+ * counts as clean and always restarts on, so it comes back on the new binary.
+ */
+const drainedExitCode = 75;
+
 /** A failure as the JSON the caller reads on stderr, then a non-zero exit. */
 const refuse = (failure: unknown) =>
   Console.error(JSON.stringify({ error: failure })).pipe(
@@ -123,13 +129,15 @@ const workerCommand = Command.make(
             "A worker needs its server, machine and token: pair this machine with a worker pairing, or pass --server and --machine with UPKEEP_TOKEN",
         });
 
-      yield* work({
+      const stopped = yield* work({
         server: server.value,
         // The token names the machine; the server refuses a mismatch at hello
         machine: MachineId.make(machine.value),
         token: token.value,
         ...(config === undefined ? {} : { config }),
       });
+
+      if (stopped === "hangup") yield* exitWith(drainedExitCode);
     }).pipe(Effect.catchTag("NotPaired", refuse)),
 ).pipe(
   Command.withDescription(
