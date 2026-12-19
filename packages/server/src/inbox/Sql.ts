@@ -695,16 +695,43 @@ export const layerSql = Layer.effect(
       return rows.map(toThread);
     });
 
-    /** Items whose send or withdraw found the door away, each tried once more when it's back. */
-    const waiting = new Set<string>();
+    /**
+     * Sends and withdraws that found the door away, each tried once more when
+     * the door they need is back. They're keyed by action and item, so a
+     * postponed send never blocks a later postponed withdraw of the same
+     * item, and each remembers the door it needs (`any-door` for a send with
+     * no pinned primary).
+     */
+    const waiting = new Map<
+      string,
+      { readonly held: HeldId; readonly door: MachineId | "any-door" }
+    >();
+
     const retried = new Set<string>();
 
-    const postpone = (id: string) => {
-      if (retried.has(id)) return;
+    const postpone = (
+      action: "send" | "withdraw",
+      id: HeldId,
+      door: MachineId | "any-door",
+    ) => {
+      const key = `${action}:${id}`;
 
-      retried.add(id);
-      waiting.add(id);
+      if (retried.has(key)) return;
+
+      retried.add(key);
+      waiting.set(key, { held: id, door });
     };
+
+    /** The door a send needs: the pinned primary, else any connected one. */
+    const sendDoor = Effect.gen(function* () {
+      const rows = yield* sql<{
+        readonly machine: string;
+      }>`SELECT machine FROM inbox_primary WHERE id = 1`.pipe(Effect.orDie);
+
+      const pinned = rows[0]?.machine;
+
+      return pinned === undefined ? "any-door" : MachineId.make(pinned);
+    });
 
     /** Withdraws the item's Inbox question, once. */
     const withdrawQuestion = (item: Held, reason: string) =>
@@ -739,7 +766,13 @@ export const layerSql = Layer.effect(
             Effect.orDie,
           );
 
-          postpone(item.id);
+          const row = yield* threadRow(item.sent.thread);
+
+          postpone(
+            "withdraw",
+            item.id,
+            row === undefined ? "any-door" : MachineId.make(row.door),
+          );
         }
       });
 
@@ -749,7 +782,12 @@ export const layerSql = Layer.effect(
           ? sendHeld({ held: item.id }).pipe(
               Effect.asVoid,
               Effect.catchTags({
-                InboxUnreachable: () => Effect.sync(() => postpone(item.id)),
+                InboxUnreachable: () =>
+                  sendDoor.pipe(
+                    Effect.flatMap((door) =>
+                      Effect.sync(() => postpone("send", item.id, door)),
+                    ),
+                  ),
                 HeldNotFound: () => Effect.void,
               }),
             )
@@ -777,15 +815,23 @@ export const layerSql = Layer.effect(
 
     yield* channel.changes.pipe(
       Stream.filter((change) => change.connected),
-      Stream.runForEach(() =>
+      Stream.runForEach((change) =>
         Effect.gen(function* () {
-          const ids = [...waiting];
+          const isDoor = (yield* readDoors).some(
+            (door) => door.machine === change.machine && door.reachable,
+          );
 
-          waiting.clear();
+          const due = [...waiting].filter(
+            ([, entry]) =>
+              entry.door === change.machine ||
+              (entry.door === "any-door" && isDoor),
+          );
 
-          for (const id of ids) {
+          for (const [key, entry] of due) {
+            waiting.delete(key);
+
             const item = yield* held
-              .get({ held: HeldId.make(id) })
+              .get({ held: entry.held })
               .pipe(Effect.option);
 
             if (Option.isSome(item)) yield* safely(item.value);
@@ -797,12 +843,17 @@ export const layerSql = Layer.effect(
 
     yield* Effect.yieldNow;
 
-    const existing = yield* held.list({
-      states: ["open", "answered", "superseded", "withdrawn"],
-      area: "all",
-    });
-
-    for (const item of existing) yield* safely(item);
+    yield* held
+      .list({
+        states: ["open", "answered", "superseded", "withdrawn"],
+        area: "all",
+      })
+      .pipe(
+        Effect.flatMap((existing) =>
+          Effect.forEach(existing, safely, { discard: true }),
+        ),
+        Effect.forkScoped,
+      );
 
     return Service.of({
       doors,

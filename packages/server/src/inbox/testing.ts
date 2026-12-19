@@ -125,6 +125,10 @@ export interface DoorState {
   }>;
   /** How many of the next sends the door refuses with its own `InboxUnreachable`. */
   failSends: number;
+  /** The key of every `worker.inboxSend` call that arrived, answered or not. */
+  readonly calls: Array<string>;
+  /** How many of the next sends hang after arriving, so a test can drop the link under them. */
+  hang: number;
   /** Sends already answered by key, kept across reconnects as a real worker's would be. */
   readonly answered: Map<string, InboxSent>;
 }
@@ -133,6 +137,8 @@ export const newDoorState = (): DoorState => ({
   sends: [],
   withdrawals: [],
   failSends: 0,
+  calls: [],
+  hang: 0,
   answered: new Map(),
 });
 
@@ -208,9 +214,17 @@ export const doorEnd = Effect.fnUntraced(function* (
             ),
           "worker.inboxSend": ({ key, send }) =>
             Effect.gen(function* () {
+              state.calls.push(key);
+
               const first = state.answered.get(key);
 
               if (first !== undefined) return first;
+
+              if (state.hang > 0) {
+                state.hang -= 1;
+
+                return yield* Effect.never;
+              }
 
               if (state.failSends > 0) {
                 state.failSends -= 1;

@@ -22,13 +22,15 @@ import { Service as Inbox } from "@upkeep/api/inbox/Service";
 import { SessionId } from "@upkeep/api/ids";
 import * as Log from "@upkeep/api/log/Service";
 import * as Work from "@upkeep/api/work/Service";
-import { DateTime, Effect, type Layer, type Scope } from "effect";
+import { DateTime, Effect, Exit, Fiber, Layer, type Scope } from "effect";
+import { TestClock } from "effect/testing";
 import { serverHooks, until } from "../machines/testing.ts";
 import {
   attachDoor,
   layer,
   machineId,
   messageId,
+  newDoorState,
   SessionLog,
   threadId,
 } from "./testing.ts";
@@ -52,6 +54,50 @@ const run = <A, E>(
       }),
     ),
   );
+
+const clockStart = Date.parse("2026-12-19T12:00:00Z");
+
+/** `run` on a test clock set before the layer builds, for the retries that wait seconds. */
+const runClocked = <A, E>(
+  body: Effect.Effect<
+    A,
+    E,
+    Layer.Success<ReturnType<typeof layer>> | Scope.Scope
+  >,
+) =>
+  Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const hooks = yield* serverHooks;
+
+        return yield* body.pipe(
+          Effect.provide(
+            layer(hooks).pipe(
+              Layer.provideMerge(
+                Layer.effectDiscard(TestClock.setTime(clockStart)),
+              ),
+              Layer.provideMerge(TestClock.layer()),
+            ),
+          ),
+        );
+      }),
+    ),
+  );
+
+/** Lets every fiber that can run, run. */
+const flush = Effect.forEach(
+  Array.from({ length: 60 }),
+  () => Effect.yieldNow,
+  { discard: true },
+);
+
+/** Moves the test clock on a second at a time, letting the fibers it wakes run. */
+const advance = (seconds: number) =>
+  Effect.forEach(
+    Array.from({ length: seconds }),
+    () => flush.pipe(Effect.andThen(TestClock.adjust("1 second"))),
+    { discard: true },
+  ).pipe(Effect.andThen(flush));
 
 const decision = (title: string, extra: Partial<NewHeld> = {}): NewHeld => ({
   kind: "decision",
@@ -748,4 +794,371 @@ test("HeldNotFound passes through Send to Inbox", async () => {
   );
 
   expect(error._tag).toBe("HeldNotFound");
+});
+
+const unreachable = (inbox: Inbox["Service"]) =>
+  inbox
+    .doors()
+    .pipe(Effect.map((doors) => doors.every((door) => !door.reachable)));
+
+test("a send postponed for its pinned door survives other machines connecting, and goes out when the door is back", async () => {
+  const result = await runClocked(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const state = newDoorState();
+      const other = newDoorState();
+
+      const first = yield* attachDoor(machineId("a"), state);
+
+      yield* inbox.setPrimary({ machine: machineId("a") });
+      yield* first.drop;
+      yield* advance(1);
+
+      const item = yield* held.hold(decision("Urgent", { urgent: true }));
+
+      yield* advance(1);
+
+      yield* attachDoor(machineId("c"), undefined, ["gh"]);
+      yield* attachDoor(machineId("b"), other);
+      yield* advance(5);
+
+      const early = (yield* held.get({ held: item.id })).sent;
+
+      yield* attachDoor(machineId("a"), state);
+      yield* advance(2);
+
+      return {
+        early,
+        after: (yield* held.get({ held: item.id })).sent,
+        sent: state.sends.length,
+        elsewhere: other.sends.length,
+      };
+    }),
+  );
+
+  expect(result.early).toBeUndefined();
+  expect(result.after).toBeDefined();
+  expect(result.sent).toBe(1);
+  expect(result.elsewhere).toBe(0);
+});
+
+test("a send postponed with no pinned primary goes out when any door connects", async () => {
+  const result = await runClocked(
+    Effect.gen(function* () {
+      const held = yield* Held.Service;
+      const state = newDoorState();
+
+      const item = yield* held.hold(decision("Urgent", { urgent: true }));
+
+      yield* advance(1);
+
+      yield* attachDoor(machineId("c"), undefined, ["gh"]);
+      yield* advance(2);
+
+      const early = (yield* held.get({ held: item.id })).sent;
+
+      yield* attachDoor(machineId("b"), state);
+      yield* advance(2);
+
+      return {
+        early,
+        after: (yield* held.get({ held: item.id })).sent,
+        sent: state.sends.length,
+      };
+    }),
+  );
+
+  expect(result.early).toBeUndefined();
+  expect(result.after).toBeDefined();
+  expect(result.sent).toBe(1);
+});
+
+test("a withdraw postponed for its door survives other machines connecting, and goes out when the door is back", async () => {
+  const result = await runClocked(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const state = newDoorState();
+      const other = newDoorState();
+
+      const first = yield* attachDoor(machineId("a"), state);
+      const item = yield* held.hold(decision("Ship it"));
+
+      yield* inbox.sendHeld({ held: item.id });
+      yield* first.drop;
+      yield* advance(1);
+
+      yield* held.answer({ held: item.id, choice: "yes", from: "dashboard" });
+      yield* advance(5);
+
+      yield* attachDoor(machineId("c"), undefined, ["gh"]);
+      yield* attachDoor(machineId("b"), other);
+      yield* advance(5);
+
+      const early = state.withdrawals.length + other.withdrawals.length;
+
+      yield* attachDoor(machineId("a"), state);
+      yield* advance(2);
+
+      return {
+        early,
+        withdrawn: state.withdrawals.length,
+        elsewhere: other.withdrawals.length,
+      };
+    }),
+  );
+
+  expect(result).toEqual({ early: 0, withdrawn: 1, elsewhere: 0 });
+});
+
+test("a send and then a withdraw of the same item are both postponed and both go out", async () => {
+  const result = await runClocked(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const state = newDoorState();
+
+      const first = yield* attachDoor(machineId("a"), state);
+
+      yield* inbox.setPrimary({ machine: machineId("a") });
+      yield* first.drop;
+      yield* advance(1);
+
+      const item = yield* held.hold(decision("Urgent", { urgent: true }));
+
+      yield* advance(1);
+
+      const second = yield* attachDoor(machineId("a"), state);
+
+      yield* advance(2);
+
+      const sent = (yield* held.get({ held: item.id })).sent;
+
+      yield* second.drop;
+      yield* advance(1);
+
+      const down = yield* unreachable(inbox);
+
+      yield* held.answer({ held: item.id, choice: "yes", from: "dashboard" });
+      yield* advance(5);
+
+      yield* attachDoor(machineId("a"), state);
+      yield* advance(2);
+
+      return {
+        sent,
+        down,
+        sends: state.sends.length,
+        withdrawals: state.withdrawals.length,
+      };
+    }),
+  );
+
+  expect(result.sent).toBeDefined();
+  expect(result.down).toBe(true);
+  expect(result.sends).toBe(1);
+  expect(result.withdrawals).toBe(1);
+});
+
+test("Send to Inbox goes into the work's thread, and falls back to a new one when the Inbox doesn't know it", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const held = yield* Held.Service;
+      const work = yield* Work.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      const known = yield* inbox.send({ subject: "Work thread", body: "Hi" });
+
+      const piece = (thread: string) =>
+        Effect.gen(function* () {
+          const made = yield* work.create({
+            kind: "task",
+            title: "Fix it",
+            stages: [],
+            coordinator: general,
+          });
+
+          yield* work.update({
+            work: made.id,
+            patch: { thread: threadId(thread) },
+          });
+
+          return made.id;
+        });
+
+      const inKnown = yield* held.hold(
+        decision("In the thread", {
+          about: { work: yield* piece(known.thread) },
+        }),
+      );
+
+      const inGone = yield* held.hold(
+        decision("Gone thread", { about: { work: yield* piece("thr_gone") } }),
+      );
+
+      const first = yield* inbox.sendHeld({ held: inKnown.id });
+      const second = yield* inbox.sendHeld({ held: inGone.id });
+
+      return {
+        known,
+        first,
+        second,
+        sends: door.state.sends.map((sent) => sent.send),
+      };
+    }),
+  );
+
+  expect(result.first.thread).toBe(result.known.thread);
+  expect(result.second.thread).not.toBe(result.known.thread);
+  expect(result.second.thread).not.toBe(threadId("thr_gone"));
+
+  const [, intoThread, fresh] = result.sends;
+
+  expect(intoThread).toMatchObject({ thread: result.known.thread });
+  expect(intoThread).not.toHaveProperty("subject");
+  expect(fresh).toMatchObject({ subject: "Gone thread" });
+  expect(fresh).not.toHaveProperty("thread");
+});
+
+test("a call that fails with the link dropping is retried 3 times with the same key, then the send is InboxUnreachable", async () => {
+  const result = await runClocked(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const state = newDoorState();
+
+      state.hang = 4;
+
+      let door = yield* attachDoor(machineId("a"), state);
+
+      const sending = yield* Effect.forkScoped(
+        Effect.exit(inbox.send({ subject: "Flaky", body: "Hello" })),
+      );
+
+      for (let attempt = 0; attempt < 4; attempt++) {
+        yield* flush;
+        yield* door.drop;
+        yield* flush;
+
+        if (attempt < 3) {
+          door = yield* attachDoor(machineId("a"), state);
+          yield* advance(1);
+        }
+      }
+
+      yield* flush;
+
+      return { exit: yield* Fiber.join(sending), calls: state.calls };
+    }),
+  );
+
+  expect(result.calls.length).toBe(4);
+  expect(new Set(result.calls).size).toBe(1);
+  expect(Exit.isFailure(result.exit)).toBe(true);
+
+  if (Exit.isFailure(result.exit))
+    expect(String(result.exit.cause)).toContain("InboxUnreachable");
+});
+
+test("a retry after a dropped link carries the same key, so a send that did land is not made twice", async () => {
+  const result = await runClocked(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const state = newDoorState();
+
+      state.hang = 1;
+
+      const first = yield* attachDoor(machineId("a"), state);
+
+      const sending = yield* Effect.forkScoped(
+        inbox.send({ subject: "Once", body: "Hello" }),
+      );
+
+      yield* advance(1);
+      yield* first.drop;
+      yield* advance(1);
+      yield* attachDoor(machineId("a"), state);
+      yield* advance(3);
+
+      return {
+        sent: yield* Fiber.join(sending),
+        calls: state.calls,
+        sends: state.sends.length,
+      };
+    }),
+  );
+
+  expect(result.calls.length).toBe(2);
+  expect(result.calls[0]).toBe(result.calls[1]);
+  expect(result.sends).toBe(1);
+  expect(result.sent.thread).toBeDefined();
+});
+
+test("a reply to a retired coordinator's thread goes to its successor, and to General when the coordinator is unknown", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const inbox = yield* Inbox;
+      const coordinators = yield* Coordinators.Service;
+      const sessions = yield* SessionLog;
+
+      yield* attachDoor(machineId("a"));
+
+      const kestrel = CoordinatorId.make("kestrel");
+      const groundwork = CoordinatorId.make("groundwork");
+
+      yield* coordinators.attachSession({
+        coordinator: homeAssistant,
+        session: SessionId.make("ses_ha"),
+      });
+
+      yield* coordinators.retire({
+        coordinator: kestrel,
+        successor: groundwork,
+      });
+
+      yield* coordinators.retire({
+        coordinator: groundwork,
+        successor: homeAssistant,
+      });
+
+      const retired = yield* inbox.send({
+        subject: "Retired",
+        body: "Hi",
+        coordinator: kestrel,
+      });
+
+      const ghost = yield* inbox.send({
+        subject: "Ghost",
+        body: "Hi",
+        coordinator: CoordinatorId.make("ghost"),
+      });
+
+      const toRetired = yield* inbox.ingest(
+        incoming("a", retired.thread, "r1", { text: "to the successor" }),
+      );
+
+      const toGhost = yield* inbox.ingest(
+        incoming("a", ghost.thread, "r2", { text: "to General" }),
+      );
+
+      return {
+        toRetired,
+        toGhost,
+        wakes: sessions.wakes.map((wake) => [wake.session, wake.message]),
+        general: (yield* coordinators.messages({ coordinator: general })).map(
+          (message) => message.body,
+        ),
+      };
+    }),
+  );
+
+  expect(result.toRetired).toEqual(
+    Routed.cases.Coordinator.make({ coordinator: homeAssistant }),
+  );
+  expect(result.toGhost).toEqual(
+    Routed.cases.Coordinator.make({ coordinator: general }),
+  );
+  expect(result.wakes).toEqual([["ses_ha", "to the successor"]]);
+  expect(result.general).toEqual(["to General"]);
 });
