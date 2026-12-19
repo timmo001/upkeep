@@ -1,0 +1,213 @@
+/**
+ * The `SessionRunner` port's implementation: the headless and Herdr runners
+ * over this machine's OpenCode. `start` is idempotent by key, in memory first
+ * and then through the marking OpenCode keeps in each session's metadata, so
+ * it holds across restarts; a message with a key already sent sends nothing
+ * new (the last 1,000 keys are remembered); transcripts are read and followed
+ * where the session runs; a stop interrupts, archives and, for Herdr, closes
+ * the terminal. A service that's down or refuses is `RunnerFailed`, a session
+ * it doesn't have `NotRunningHere`, never a defect.
+ */
+import {
+  NotRunningHere,
+  RunnerFailed,
+  type RunSession,
+} from "@upkeep/api/channel";
+import type { SessionId } from "@upkeep/api/ids";
+import type { Runner, Session } from "@upkeep/api/sessions/Schema";
+import { OpenCode } from "@upkeep/opencode-client/Client";
+import {
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Predicate,
+  Schema,
+  Semaphore,
+} from "effect";
+import { SessionId as SessionIdSchema } from "@upkeep/api/ids";
+import { Identity } from "../../runtime/Hello.ts";
+import { WorkerConfig } from "../../runtime/Config.ts";
+import { SessionRunner } from "../../runtime/Ports.ts";
+import { onService, onSession, streamOnSession } from "./errors.ts";
+import * as Headless from "./Headless.ts";
+import * as Herdr from "./Herdr.ts";
+import { markingOf } from "./meta.ts";
+import * as Transcript from "./Transcript.ts";
+
+/** The most message keys remembered. */
+export const sentKeys = 1_000;
+
+const decodeSession = Schema.decodeUnknownSync(SessionIdSchema);
+
+export const layer = Layer.effect(
+  SessionRunner,
+  Effect.gen(function* () {
+    const oc = yield* OpenCode;
+    const identity = yield* Identity;
+    const config = yield* WorkerConfig;
+    const runners = yield* config.section("runners", Herdr.RunnersConfig);
+    const terminals = yield* Herdr.make(runners.herdr?.attach);
+    const lock = yield* Semaphore.make(1);
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const started = new Map<string, Session>();
+    const sent = new Set<string>();
+
+    const remember = (key: string) => {
+      sent.add(key);
+
+      if (sent.size > sentKeys) {
+        const [oldest] = sent;
+
+        if (oldest !== undefined) sent.delete(oldest);
+      }
+    };
+
+    const available = Effect.gen(function* () {
+      return (yield* terminals.available)
+        ? (["headless", "herdr"] as const)
+        : (["headless"] as const);
+    });
+
+    const begin = Effect.fnUntraced(function* (input: RunSession) {
+      const runner: Runner = input.spec.runner ?? "headless";
+
+      if (runner === "herdr" && !(yield* terminals.available))
+        return yield* new RunnerFailed({
+          message:
+            "Herdr isn't available here: it needs hc on PATH and runners.herdr.attach in the worker's config",
+        });
+
+      const cached = started.get(input.key);
+
+      if (cached !== undefined) return cached;
+
+      const found = yield* onService(Headless.findByKey(oc, input.key));
+
+      if (Option.isSome(found)) {
+        const active = yield* onService(oc.active());
+
+        const session = yield* Headless.existing(
+          found.value,
+          identity.machine,
+          active.includes(found.value.id),
+        );
+
+        started.set(input.key, session);
+
+        return session;
+      }
+
+      const directory =
+        input.spec.directory ??
+        (yield* Headless.scratchDirectory(input.key).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+          Effect.mapError(
+            (error) =>
+              new RunnerFailed({
+                message: `The scratch folder can't be made: ${String(error)}`,
+              }),
+          ),
+        ));
+
+      const info = yield* onService(
+        Headless.create(oc, input, runner, directory),
+      );
+
+      const id = decodeSession(info.id);
+
+      const abandon = oc
+        .interrupt(info.id)
+        .pipe(
+          Effect.ignore,
+          Effect.andThen(
+            oc.update(info.id, { archived: true }).pipe(Effect.ignore),
+          ),
+        );
+
+      yield* oc.prompt(info.id, Headless.promptText(input)).pipe(
+        onSession(id),
+        Effect.mapError((error) =>
+          Predicate.isTagged(error, "NotRunningHere")
+            ? new RunnerFailed({ message: "OpenCode lost the new session" })
+            : error,
+        ),
+        Effect.tapError(() => abandon),
+      );
+
+      if (runner === "herdr")
+        yield* terminals.open(info.id, directory).pipe(
+          Effect.mapError(
+            (error) => new RunnerFailed({ message: error.message }),
+          ),
+          Effect.tapError(() => abandon),
+        );
+
+      const session = yield* Headless.started(
+        input,
+        info.id,
+        identity.machine,
+        runner,
+        directory,
+      );
+
+      started.set(input.key, session);
+
+      return session;
+    });
+
+    return SessionRunner.of({
+      runners: () => available.pipe(Effect.map((list) => [...list])),
+      sessions: () =>
+        oc.list().pipe(
+          Effect.map((all) =>
+            all.flatMap((info) =>
+              info.time.archived === undefined &&
+              Option.exists(
+                markingOf(info.metadata),
+                (marking) => marking.key !== undefined,
+              )
+                ? [decodeSession(info.id)]
+                : [],
+            ),
+          ),
+          Effect.orElseSucceed((): ReadonlyArray<SessionId> => []),
+        ),
+      start: (input) => lock.withPermits(1)(begin(input)),
+      message: ({ key, session, message }) =>
+        sent.has(key)
+          ? Effect.void
+          : Effect.sync(() => remember(key)).pipe(
+              Effect.andThen(oc.prompt(session, message)),
+              onSession(session),
+              Effect.tapError(() => Effect.sync(() => sent.delete(key))),
+            ),
+      transcript: (input) =>
+        Transcript.read(oc, input).pipe(onSession(input.session)),
+      follow: ({ session }) =>
+        Transcript.follow(oc, session).pipe(streamOnSession(session)),
+      compact: ({ session }) => oc.compact(session).pipe(onSession(session)),
+      stop: ({ session }) =>
+        Effect.gen(function* () {
+          const info = yield* oc.get(session);
+
+          yield* oc.interrupt(session);
+          yield* oc.update(session, { archived: true });
+
+          if (
+            Option.exists(
+              markingOf(info.metadata),
+              (marking) => marking.runner === "herdr",
+            )
+          )
+            yield* terminals.close(session);
+        }).pipe(
+          Effect.tapError(Effect.logError),
+          Effect.mapError(() => new NotRunningHere({ session })),
+        ),
+    });
+  }),
+);

@@ -1,0 +1,55 @@
+/**
+ * Pure: the `upkeep` marking in an OpenCode session's metadata, which is how
+ * a session Upkeep started is found again after a restart (the key) and how
+ * the relay knows to watch it. The spec's `{ key, role, run?, work?,
+ * parent?, coordinator? }`, plus the title, why and runner it was started
+ * with, so a restarted worker can say what it was and put a renamed title
+ * back. Every field is optional on the way in, since other tools mark their
+ * sessions `upkeep` too, such as `{ worker: true }`.
+ */
+import { CoordinatorId, RunId, SessionId, WorkId } from "@upkeep/api/ids";
+import { Role, Runner, type StartSpec } from "@upkeep/api/sessions/Schema";
+import { Option, Schema } from "effect";
+
+const Marking = Schema.Struct({
+  key: Schema.optionalKey(Schema.String),
+  role: Schema.optionalKey(Role),
+  title: Schema.optionalKey(Schema.String),
+  why: Schema.optionalKey(Schema.String),
+  runner: Schema.optionalKey(Runner),
+  run: Schema.optionalKey(RunId),
+  work: Schema.optionalKey(WorkId),
+  parent: Schema.optionalKey(SessionId),
+  coordinator: Schema.optionalKey(CoordinatorId),
+});
+
+export interface Marking extends Schema.Schema.Type<typeof Marking> {}
+
+const Metadata = Schema.Struct({ upkeep: Marking });
+
+const decode = Schema.decodeUnknownOption(Metadata);
+
+/** The marking in a session's metadata, or none when it has none or can't be read. */
+export const markingOf = (
+  metadata: Schema.Json | null | undefined,
+): Option.Option<Marking> =>
+  Option.map(decode(metadata), (found) => found.upkeep);
+
+/** The marking a new session starts with. */
+export const markingFor = (
+  key: string,
+  spec: StartSpec,
+  runner: "headless" | "herdr",
+) => ({
+  upkeep: {
+    key,
+    role: spec.role,
+    title: spec.title,
+    why: spec.why,
+    runner,
+    ...(spec.run !== undefined && { run: spec.run }),
+    ...(spec.work !== undefined && { work: spec.work }),
+    ...(spec.parent !== undefined && { parent: spec.parent }),
+    ...(spec.coordinator !== undefined && { coordinator: spec.coordinator }),
+  },
+});

@@ -1,0 +1,129 @@
+/**
+ * Layers for the runners' tests and Tear model: this machine's OpenCode as an
+ * in-memory fake behind the real client, Held's real `layerSql` over
+ * `:memory:`, the worker's own identity and an empty config, and a small
+ * stand-in for Sessions (S9, which merges after this part) that records what
+ * the relay observed and knows the sessions the runners started. The clock is
+ * set before anything that starts a timer builds, and the config's `PATH` is
+ * empty, so Herdr is never available.
+ */
+import { BunServices } from "@effect/platform-bun";
+import type { MachineId, SessionId } from "@upkeep/api/ids";
+import { MachineId as MachineIdSchema } from "@upkeep/api/ids";
+import {
+  type Observed,
+  Session,
+  SessionNotFound,
+} from "@upkeep/api/sessions/Schema";
+import {
+  type Interface,
+  Service as SessionsService,
+} from "@upkeep/api/sessions/Service";
+import {
+  layerClient,
+  layerConfig,
+  type FakeOpenCode,
+  register,
+} from "@upkeep/opencode-client/testing";
+import { layer as heldLayer } from "@upkeep/server/held/testing";
+import { Effect, Layer, Schema, Stream } from "effect";
+import { TestClock } from "effect/testing";
+import { WorkerConfig, layerOf } from "../../runtime/Config.ts";
+import { Identity } from "../../runtime/Hello.ts";
+
+export const start = Date.parse("2026-03-10T12:00:00Z");
+
+export const machine: MachineId =
+  Schema.decodeUnknownSync(MachineIdSchema)("test-machine");
+
+/** What the stand-in for Sessions saw. */
+export interface Recording {
+  /** The sessions it knows, by id. */
+  readonly known: Set<string>;
+  readonly observed: Array<Observed>;
+}
+
+export const newRecording = (): Recording => ({
+  known: new Set(),
+  observed: [],
+});
+
+const decodeSession = Schema.decodeUnknownSync(Session);
+
+const unused = () => Effect.die("The stand-in for Sessions doesn't do that");
+
+export const sessionsLayer = (recording: Recording) =>
+  Layer.succeed(
+    SessionsService,
+    SessionsService.of({
+      start: unused,
+      get: unused,
+      list: unused,
+      ownerOf: ({ session }) =>
+        recording.known.has(session)
+          ? Effect.succeed({
+              coordinator: Schema.decodeUnknownSync(
+                Session.fields.owner.fields.coordinator,
+              )("general"),
+            })
+          : Effect.fail(new SessionNotFound({ session })),
+      link: unused,
+      wake: unused,
+      compact: unused,
+      fresh: unused,
+      end: unused,
+      observe: (input) => {
+        if (!recording.known.has(input.session))
+          return Effect.fail(new SessionNotFound({ session: input.session }));
+
+        recording.observed.push(input);
+
+        return Effect.succeed(
+          decodeSession({
+            id: input.session,
+            title: input.title ?? "t",
+            role: "builder",
+            owner: { coordinator: "general" },
+            why: "w",
+            profile: "p/m",
+            machine,
+            runner: "headless",
+            directory: "/",
+            state: input.state,
+            startedAt: new Date(start).toISOString(),
+          }),
+        );
+      },
+      transcript: unused,
+      follow: () => Stream.empty,
+      say: unused,
+      search: () => Effect.succeed([]),
+      changes: () => Stream.empty,
+    } satisfies Interface),
+  );
+
+/** The services the runners and the relay need, over the fake. */
+export const layer = (
+  fake: FakeOpenCode,
+  root: string,
+  recording: Recording,
+) => {
+  register(root);
+
+  return Layer.mergeAll(
+    layerClient(fake),
+    heldLayer(),
+    sessionsLayer(recording),
+    Layer.succeed(Identity, Identity.of({ machine, version: "0" })),
+    layerOf({}),
+  ).pipe(
+    Layer.provideMerge(BunServices.layer),
+    Layer.provideMerge(layerConfig(root)),
+    Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(start))),
+    Layer.provideMerge(TestClock.layer()),
+  );
+};
+
+export type Known = SessionId;
+
+export { WorkerConfig };
