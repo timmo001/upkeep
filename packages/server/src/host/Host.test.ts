@@ -474,6 +474,47 @@ test("the dashboard's socket takes its token as a subprotocol and carries many s
   });
 });
 
+/** How a real WebSocket dial offering `protocols` went: `open <answered protocol>`, or `refused`. */
+const dial = (protocols: ReadonlyArray<string>) =>
+  HttpServer.addressFormattedWith((server) =>
+    Effect.callback<string>((resume) => {
+      const socket = new WebSocket(
+        new URL(rpcSocketPath, server.replace(/^http/, "ws")).href,
+        [...protocols],
+      );
+
+      socket.addEventListener("open", () => {
+        resume(Effect.succeed(`open ${socket.protocol}`));
+        socket.close();
+      });
+      socket.addEventListener("error", () => resume(Effect.succeed("refused")));
+    }),
+  );
+
+test("the dashboard's socket takes only an upgrade that offers upkeep.rpc first, so the 101 never echoes a token", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const { dashboard } = yield* tokens;
+
+      return {
+        plainGet: (yield* get(rpcSocketPath, dashboard)).status,
+        tokenOnly: yield* dial([bearerProtocol(dashboard)]),
+        tokenFirst: yield* dial([bearerProtocol(dashboard), rpcSocketProtocol]),
+        nothingOffered: yield* dial([]),
+        rpcFirst: yield* dial([rpcSocketProtocol, bearerProtocol(dashboard)]),
+      };
+    }),
+  );
+
+  expect(result).toEqual({
+    plainGet: 400,
+    tokenOnly: "refused",
+    tokenFirst: "refused",
+    nothingOffered: "refused",
+    rpcFirst: `open ${rpcSocketProtocol}`,
+  });
+});
+
 test("a backup download matches its own route before the dashboard's catch-all", async () => {
   const result = await run(
     Effect.gen(function* () {
