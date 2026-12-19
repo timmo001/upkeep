@@ -98,10 +98,17 @@ export const signAppJwt = (app: AppConfig) =>
     return Redacted.make(`${signing}.${base64url(signature)}`);
   });
 
+/** What the App key's held failure is about, so a repeat replaces it and a clean start withdraws it. */
+const keySubject = "github-app-key";
+
+const machines = CoordinatorId.make("machines");
+
 /**
  * Signs a test JWT when the server starts, so a key that can't sign is said
  * so then, in the log and as one failure held on Machines, not at the first
- * token a worker asks for. Does nothing without an App.
+ * token a worker asks for. A repeat supersedes the open one, a start where
+ * the key signs withdraws it, and a later incident opens a new one. Does
+ * nothing without an App.
  */
 export const layerStartCheck = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -112,7 +119,21 @@ export const layerStartCheck = Layer.effectDiscard(
 
     yield* signAppJwt(config.app.value).pipe(
       Effect.flatMap(() =>
-        Effect.logInfo("The GitHub App's key signs, so App tokens are on"),
+        Effect.gen(function* () {
+          yield* Effect.logInfo(
+            "The GitHub App's key signs, so App tokens are on",
+          );
+
+          const open = yield* held.list({
+            coordinator: machines,
+            kinds: ["failure"],
+            states: ["open"],
+          });
+
+          for (const item of open)
+            if (item.about.subject === keySubject)
+              yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
+        }),
       ),
       Effect.catchTag("AppKeyError", (error) =>
         Effect.gen(function* () {
@@ -121,14 +142,13 @@ export const layerStartCheck = Layer.effectDiscard(
           yield* Effect.logError(title);
 
           yield* held.hold({
-            key: "github-app-key",
             kind: "failure",
-            coordinator: CoordinatorId.make("machines"),
+            coordinator: machines,
             title,
             summary:
               "UPKEEP_GITHUB_APP_PRIVATE_KEY on the server isn't a PEM private key, or the PEM in base64. Until it's fixed, no installation token can be made, so workers use their machines' logins.",
             choices: [],
-            about: {},
+            about: { subject: keySubject },
           });
         }),
       ),

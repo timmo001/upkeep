@@ -110,3 +110,59 @@ for (const [name, key] of Object.entries(forms))
 test("a server without an App has nothing to check at start", async () => {
   expect(await started(undefined)).toEqual([]);
 });
+
+test("a repeated bad start leaves one failure open, a start that signs withdraws it and nothing else on Machines, and a later incident opens a new one", async () => {
+  const result = await Effect.runPromise(
+    Effect.gen(function* () {
+      const held = yield* Held;
+      const good = forms["a PEM with real newlines"];
+
+      const start = (key: string) =>
+        Layer.build(layerStartCheck.pipe(Layer.provide(configFor(key)))).pipe(
+          Effect.scoped,
+          Effect.provideService(Held, held),
+        );
+
+      const open = held.list({ kinds: ["failure"], states: ["open"] });
+
+      const other = yield* held.hold({
+        kind: "failure",
+        coordinator: CoordinatorId.make("machines"),
+        title: "Something else on Machines",
+        summary: "",
+        choices: [],
+        about: { subject: "other" },
+      });
+
+      yield* start(garbage);
+
+      const first = yield* open;
+
+      yield* start(garbage);
+
+      const repeated = yield* open;
+
+      yield* start(good);
+
+      const recovered = yield* open;
+
+      yield* start(garbage);
+
+      const later = yield* open;
+
+      return { other, first, repeated, recovered, later };
+    }).pipe(Effect.provide(heldLayer()), Effect.provide(TestClock.layer())),
+  );
+
+  const keyed = (
+    items: ReadonlyArray<{ readonly about: { readonly subject?: string } }>,
+  ) => items.filter((item) => item.about.subject === "github-app-key");
+
+  expect(keyed(result.first)).toHaveLength(1);
+  expect(keyed(result.repeated)).toHaveLength(1);
+  expect(keyed(result.repeated)[0]).not.toEqual(keyed(result.first)[0]);
+  expect(result.repeated).toHaveLength(2);
+  expect(result.recovered.map((item) => item.id)).toEqual([result.other.id]);
+  expect(keyed(result.later)).toHaveLength(1);
+  expect(result.later).toHaveLength(2);
+});
