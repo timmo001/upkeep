@@ -6,10 +6,10 @@
  * pinned to it, plus every tracked repository's `package.json` files read
  * directly, since code search can miss some. One finding for each tracked
  * consumer still behind. `act`, at most four consumers at a time, edits each
- * consumer's pins in a worktree, refreshes its lockfile, runs the regression
- * check when the release calls for one and the checks, commits `Bump
- * <package> to <version>` and pushes. A consumer that can't land keeps its
- * finding, with why, for an agent.
+ * consumer's pins in a worktree, installs its tools, refreshes its lockfile,
+ * commits `Bump <package> to <version>`, then runs the regression check when
+ * the release calls for one and the checks at that commit, and pushes. A
+ * consumer that can't land keeps its finding, with why, for an agent.
  */
 import { Api, GitHub, Repository, Search } from "@timmo001/effect-gh";
 import type { Service as Held } from "@upkeep/api/held/Service";
@@ -28,7 +28,7 @@ import type { ChildProcessSpawner } from "effect/process";
 import type { CheckRunner } from "../../agents/run/Checks.ts";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import type { CurrentRun } from "../../runtime/Steps.ts";
-import { verify } from "../deps/apply.ts";
+import { land } from "../deps/apply.ts";
 import { Host } from "../deps/Host.ts";
 import * as Lock from "../deps/lock.ts";
 import * as Regression from "../deps/regression.ts";
@@ -42,6 +42,7 @@ import {
   sameRepo,
   stepFailed,
   sweep,
+  unparked,
   withReason,
   type Failed,
 } from "../deps/shared.ts";
@@ -244,17 +245,22 @@ const manifestUsers = Effect.fnUntraced(function* (
   return found.flat();
 });
 
-/** The tracked repositories using a release, but not the released repository itself. */
+/** The tracked repositories using a release, but not the released repository itself or one that's parked. */
 const consumersOf = Effect.fnUntraced(function* (
   edit: Edit,
   input: StepInput<"bump">,
+  context: StepContext,
 ) {
   const host = yield* Host;
   const tracked = yield* host.tracked;
   const [owner = ""] = input.repo.split("/");
 
+  // A workflow pins an action by `owner/action@`, and a reusable workflow by `owner/action/.github/...@`
   const found = Edit.$is("Pins")(edit)
-    ? yield* search({ query: `${edit.repo}/.github/`, owner })
+    ? [
+        ...(yield* search({ query: `${edit.repo}@`, owner })),
+        ...(yield* search({ query: `${edit.repo}/.github/`, owner })),
+      ]
     : [
         ...(yield* search({
           query: edit.name,
@@ -270,7 +276,7 @@ const consumersOf = Effect.fnUntraced(function* (
     if (!unique.has(repo.toLowerCase())) unique.set(repo.toLowerCase(), repo);
   }
 
-  return [...unique.values()]
+  const candidates = [...unique.values()]
     .filter(
       (repo) =>
         !sameRepo(repo, input.repo) &&
@@ -278,6 +284,8 @@ const consumersOf = Effect.fnUntraced(function* (
         tracked.some((each) => sameRepo(each, repo)),
     )
     .toSorted();
+
+  return yield* unparked(candidates, context.automation);
 });
 
 interface Behind {
@@ -344,10 +352,11 @@ const keyOf = (consumer: string, input: StepInput<"bump">) =>
 
 export const check = Effect.fn("bump.check")(function* (
   input: StepInput<"bump">,
+  context: StepContext,
 ) {
   const host = yield* Host;
   const edit = yield* editOf(input);
-  const consumers = yield* consumersOf(edit, input);
+  const consumers = yield* consumersOf(edit, input, context);
 
   const found = yield* Effect.forEach(
     consumers,
@@ -403,6 +412,9 @@ type Landed =
       readonly result: Output;
     };
 
+/** What a consumer's edit and checks came to, before any push. */
+type Prepared = Landed | { readonly kind: "Ready"; readonly message: string };
+
 /** A release's notes, empty when it has none, or undefined when they couldn't be read. */
 const notesOf = Effect.fnUntraced(function* (
   input: StepInput<"bump">,
@@ -457,94 +469,113 @@ const bumpOne = Effect.fnUntraced(function* (
       const manifests: Array<string> = [];
       const moved: Array<Moved> = [];
 
-      const files = (yield* git(path, ["ls-files", "-z"]))
-        .split("\0")
-        .filter((file) => file !== "" && appliesTo(edit, file));
-
-      for (const file of files) {
-        const target = paths.join(path, file);
-        const current = yield* fs.readFileString(target);
-        const next = rewrite(edit, current);
-
-        if (next === current) continue;
-
-        yield* fs.writeFileString(target, next);
-
-        if (Edit.$is("Dependency")(edit)) {
-          manifests.push(file);
-
-          for (const from of currentVersions(edit.name, current))
-            if (behind(from, edit.version))
-              moved.push({ from, to: edit.version });
-        }
-      }
-
-      if ((yield* git(path, ["status", "--porcelain"])).trim() === "") {
-        yield* host.log.info(`${repo}: already up to date`);
-
-        return { kind: "Current" } satisfies Landed;
-      }
-
-      const mise = yield* Lock.usesMise(path);
-
-      yield* Lock.install(path, manifests, mise);
-      yield* git(path, ["add", "-A"]);
-
-      const changed = (yield* git(path, ["diff", "--cached", "--name-only"]))
-        .split("\n")
-        .filter((file) => file !== "");
-
       const keep = (reason: string) =>
         resetTo(path, mark).pipe(
           Effect.andThen(host.log.warn(`${repo}: bump kept: ${reason}`)),
           Effect.as({ kind: "Kept", reason } satisfies Landed),
         );
 
-      const text = yield* notes;
+      const files = (yield* git(path, ["ls-files", "-z"]))
+        .split("\0")
+        .filter((file) => file !== "" && appliesTo(edit, file));
 
-      const decided = Regression.worst(
-        (moved.length === 0 ? [undefined] : moved).map((change) =>
-          Regression.decide({
-            from: change?.from,
-            to: change?.to,
-            notes: text,
-          }),
-        ),
-      );
+      const edits: Array<{
+        readonly file: string;
+        readonly current: string;
+        readonly next: string;
+      }> = [];
 
-      const reason = yield* verify({
-        repo,
-        worktree,
-        config,
-        changed,
-        regression:
-          decided === undefined || !Regression.needed(decided)
-            ? Option.none()
-            : Option.some({
-                against: `${input.package} ${input.version}`,
-                why:
-                  decided.verdict === "unclear"
-                    ? `${decided.why}, which the rules can't settle`
-                    : decided.why,
-              }),
-      }).pipe(
-        Effect.catchTag("GitFailed", (error) =>
-          Effect.succeed(
-            Option.some(`${error.command} failed: ${error.message}`),
+      for (const file of files) {
+        const current = yield* fs.readFileString(paths.join(path, file));
+        const next = rewrite(edit, current);
+
+        if (next !== current) edits.push({ file, current, next });
+      }
+
+      if (edits.length === 0) {
+        yield* host.log.info(`${repo}: already up to date`);
+
+        return { kind: "Current" } satisfies Landed;
+      }
+
+      const body = Effect.gen(function* () {
+        // Tools and dependencies, so the checks have what they run on
+        yield* checkouts.install(worktree);
+
+        for (const { file, current, next } of edits) {
+          yield* fs.writeFileString(paths.join(path, file), next);
+
+          if (Edit.$is("Dependency")(edit)) {
+            manifests.push(file);
+
+            for (const from of currentVersions(edit.name, current))
+              if (behind(from, edit.version))
+                moved.push({ from, to: edit.version });
+          }
+        }
+
+        const mise = yield* Lock.usesMise(path);
+
+        yield* Lock.install(path, manifests, mise);
+        yield* git(path, ["add", "-A"]);
+
+        const changed = (yield* git(path, ["diff", "--cached", "--name-only"]))
+          .split("\n")
+          .filter((file) => file !== "");
+
+        const text = yield* notes;
+
+        const decided = Regression.worst(
+          (moved.length === 0 ? [undefined] : moved).map((change) =>
+            Regression.decide({
+              from: change?.from,
+              to: change?.to,
+              notes: text,
+            }),
           ),
-        ),
-      );
+        );
 
-      if (Option.isSome(reason)) return yield* keep(reason.value);
+        const message = `Bump ${input.package} to ${input.version}`;
 
-      const message = `Bump ${input.package} to ${input.version}`;
+        const landed = yield* land({
+          repo,
+          worktree,
+          config,
+          changed,
+          regression:
+            decided === undefined || !Regression.needed(decided)
+              ? Option.none()
+              : Option.some({
+                  against: `${input.package} ${input.version}`,
+                  why:
+                    decided.verdict === "unclear"
+                      ? `${decided.why}, which the rules can't settle`
+                      : decided.why,
+                }),
+          checkouts,
+          message,
+          run: context.run,
+        });
 
-      const sha = yield* checkouts.commit(worktree, {
-        message,
-        run: context.run,
+        if (landed.kind === "Kept") return yield* keep(landed.reason);
+
+        if (landed.kind === "Unchanged")
+          return { kind: "Current" } satisfies Landed;
+
+        return { kind: "Ready", message } satisfies Prepared;
       });
 
-      if (Option.isNone(sha)) return { kind: "Current" } satisfies Landed;
+      // One consumer that can't install or build is left for an agent, and the others go on
+      const prepared = yield* body.pipe(
+        Effect.catchTag("GitFailed", (error) =>
+          keep(`${error.command} failed: ${error.message}`),
+        ),
+        Effect.catchTag("InstallFailed", (error) =>
+          keep(`${error.command} failed: ${error.message}`),
+        ),
+      );
+
+      if (prepared.kind !== "Ready") return prepared;
 
       const result = yield* checkouts.push(worktree, {
         branch: worktree.branch ?? "main",
@@ -563,7 +594,7 @@ const bumpOne = Effect.fnUntraced(function* (
         return { kind: "Pushed", result: held } satisfies Landed;
       }
 
-      yield* host.log.info(`${repo}: pushed "${message}"`);
+      yield* host.log.info(`${repo}: pushed "${prepared.message}"`);
 
       return {
         kind: "Pushed",
