@@ -144,13 +144,6 @@ const selftestCommand = Command.make("selftest", {}, () =>
         `selftest failed at "${error.step}": ${error.message}`,
       ).pipe(Effect.andThen(exitWith(1))),
     ),
-    // The server's listener can outlive its scope, which keeps a one-shot
-    // command's process alive after it has said what happened
-    Effect.andThen(
-      Effect.sync(() => {
-        process.exit();
-      }),
-    ),
   ),
 ).pipe(
   Command.withDescription(

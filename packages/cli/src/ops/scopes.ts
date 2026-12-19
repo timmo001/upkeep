@@ -4,8 +4,7 @@
  * `CurrentCaller` (`server/src/<domain>/Handlers.ts`); the server is the guard
  * and refuses any other call as `Unauthorized`, so a row here that falls out of
  * step only changes what the CLI lists, never what is allowed. A tag with no
- * row is open to every scope, as reads are; Sessions, Live, Wiki and Inbox
- * have no row until their handlers land.
+ * row is open to every scope, as reads are, and as every `live.*` tag is.
  */
 /* oxlint-disable anti-slop/no-known-value-widening -- the hints are looked up by operation tag, so the map is an open dictionary */
 import type { TokenScope } from "@upkeep/api/infra/Schema";
@@ -88,6 +87,26 @@ export const restricted: Readonly<
   "notifier.notify": people,
   "notifier.subscribe": ["dashboard"],
   "notifier.unsubscribe": ["dashboard"],
+  "sessions.start": people,
+  "sessions.link": people,
+  "sessions.wake": people,
+  "sessions.compact": people,
+  "sessions.fresh": people,
+  "sessions.end": people,
+  "sessions.say": operators,
+  "sessions.observe": ["worker"],
+  "wiki.propose": writers,
+  "wiki.rely": writers,
+  "wiki.stamp": writers,
+  "wiki.land": ["worker", "cli"],
+  "wiki.reindex": ["worker", "cli"],
+  "wiki.approve": operators,
+  "wiki.reject": operators,
+  "inbox.setPrimary": operators,
+  "inbox.send": people,
+  "inbox.sendHeld": people,
+  "inbox.withdraw": people,
+  "inbox.ingest": ["worker"],
 };
 
 /** The scopes that may call this tag. */

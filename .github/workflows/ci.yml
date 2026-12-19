@@ -1,6 +1,7 @@
 ---
 # Checks every push and pull request: check, test and build through the shared
-# Bun CLI workflow, then the shared lint workflows.
+# Bun CLI workflow, whose smoke test runs the built binary's selftest, then the
+# shared lint workflows.
 name: CI
 
 on:
@@ -25,6 +26,7 @@ jobs:
       smoke-test: |-
         ./dist/upkeep --help
         ./dist/upkeep --version
+        ./dist/upkeep selftest
 
   actionlint:
     uses: timmo001/workflows/.github/workflows/lint-actionlint.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0

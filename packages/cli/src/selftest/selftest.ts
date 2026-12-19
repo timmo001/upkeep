@@ -5,11 +5,12 @@
  * server on a free local port with no GitHub, event, Inbox or push settings,
  * dials an in-process worker at the real socket with a token it issued, queues
  * the automation by hand over the RPC route as a `cli` token, waits for the
- * run to end `nothing`, checks the log, and removes the folder. A step that
+ * run to end `nothing`, checks the log, and removes the folder. The worker is
+ * the binary's own, with its full step registry. A step that
  * fails ends it with that step named.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tag-comparison, anti-slop-effect/no-manual-tagged-construction -- the steps read replies by tag and spell the check results as plain data */
-import { BunHttpServer, BunServices, BunSocket } from "@effect/platform-bun";
+import { BunHttpServer, BunServices } from "@effect/platform-bun";
 import { AutomationId, MachineId } from "@upkeep/api/ids";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { Service as Log } from "@upkeep/api/log/Service";
@@ -23,8 +24,6 @@ import * as Config from "@upkeep/server/store/Config";
 import * as Store from "@upkeep/server/store/Store";
 import * as Secrets from "@upkeep/server/tokens/Secrets";
 import * as Runtime from "@upkeep/worker/runtime/Runtime";
-import { registerSteps } from "@upkeep/worker/runtime/Steps";
-import { step as noop } from "@upkeep/worker/steps/noop/index";
 import {
   Cause,
   Clock,
@@ -224,19 +223,34 @@ export const selftest = (options: Options = {}) =>
         }).pipe(Effect.provide(server)),
       );
 
+      // A WebSocket's release only starts its close, so the server waits until
+      // it has seen the worker go: stopped straight after, it leaves the
+      // worker's socket half closed, and that keeps the process alive.
+      yield* Effect.addFinalizer(() =>
+        waitFor(
+          "the worker disconnects",
+          "5 seconds",
+          Effect.gen(function* () {
+            const machines = yield* Machines;
+            const all = yield* machines.list();
+
+            return all.some((each) => each.id === machine && each.connected)
+              ? Option.none()
+              : Option.some(true);
+          }).pipe(Effect.provide(server)),
+        ).pipe(Effect.ignore),
+      );
+
       yield* passed(
         "start the worker",
         Layer.build(
-          Runtime.layerWith(
-            {
-              server: base,
-              machine,
-              token: options.workerSecret ?? issued.worker.secret,
-              config: `${folder}/worker.json`,
-            },
-            registerSteps([noop]),
-          ).pipe(Layer.provide(FetchHttpClient.layer)),
-        ).pipe(Effect.provide(BunSocket.layerWebSocketConstructor)),
+          Runtime.layer({
+            server: base,
+            machine,
+            token: options.workerSecret ?? issued.worker.secret,
+            config: `${folder}/worker.json`,
+          }).pipe(Layer.provide(FetchHttpClient.layer)),
+        ),
       );
 
       yield* passed(
