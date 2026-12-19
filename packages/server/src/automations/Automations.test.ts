@@ -338,6 +338,7 @@ test("tryIt calls the registered hook, an unknown automation never reaches it, a
           Effect.succeed(
             automation === "labels" ? { lastRun: last, nextRun: next } : {},
           ),
+        reevaluate: () => Effect.void,
       });
 
       expect(
@@ -449,6 +450,56 @@ test("save of an invalid file writes nothing; of a valid one it calls the wiki's
       expect(unchanged.definition.description).toBe("A test automation");
     }),
   );
+});
+
+test("a save asks Runs to decide the automation's deferred runs again, once it has landed", async () => {
+  const calls = await run(
+    Effect.gen(function* () {
+      const automations = yield* Service;
+      const hooks = yield* AutomationHooks;
+      const asked = yield* Ref.make<ReadonlyArray<string>>([]);
+
+      const services = yield* Effect.context<
+        FileSystem.FileSystem | ServerConfig
+      >();
+
+      yield* hooks.registerRuns({
+        tryIt: () => Effect.die("not used"),
+        times: () => Effect.succeed({}),
+        reevaluate: (automation) =>
+          Ref.update(asked, (all) => [...all, automation]),
+      });
+
+      yield* hooks.registerWiki({
+        write: (input) =>
+          put(input.path.replace(/^automations\/|\.md$/g, ""), input.text).pipe(
+            Effect.provideContext(services),
+          ),
+      });
+
+      yield* Effect.flip(
+        automations.save({
+          path: path("labels"),
+          text: definitionText({ id: "labels" }).replace(
+            "  - noop: {}",
+            "  - frobnicate: {}",
+          ),
+        }),
+      );
+
+      const before = yield* Ref.get(asked);
+
+      yield* automations.save({
+        path: path("labels"),
+        text: definitionText({ id: "labels", title: "Labels" }),
+      });
+
+      return { before, after: yield* Ref.get(asked) };
+    }),
+  );
+
+  expect(calls.before).toEqual([]);
+  expect(calls.after).toEqual([id("labels")]);
 });
 
 test("step state round-trips by key and prefix, and two automations' keys never collide", async () => {

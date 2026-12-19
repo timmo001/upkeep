@@ -417,6 +417,8 @@ export const layerSql = Layer.effect(
         automation: definition.id,
       });
 
+      yield* hooks.reevaluate(definition.id);
+
       return yield* toAutomation(saved);
     });
 

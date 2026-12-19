@@ -32,6 +32,7 @@ import {
   Stream,
 } from "effect";
 import { TestClock } from "effect/testing";
+import { AutomationHooks } from "../automations/Hooks.ts";
 import { definitionOf, github } from "./fixtures.ts";
 import { Fixture, layer, type Options, start } from "./testing.ts";
 
@@ -44,6 +45,7 @@ const run = <A, E>(
     | Log.Service
     | Coordinators.Service
     | Automations.Service
+    | AutomationHooks
     | Held.Service
   >,
   options?: Options,
@@ -361,7 +363,9 @@ test("a firing the gate defers waits until its time, then is queued and nudged",
   expect(result.late).toHaveLength(1);
 });
 
-const firstParty = (when: "overnight" | "work-time" = "overnight") =>
+const firstParty = (
+  when: "overnight" | "work-time" | "any-time" = "overnight",
+) =>
   definitionOf({
     id: "machine-alpha-first-party",
     title: "Machine alpha: first-party",
@@ -426,6 +430,82 @@ test("a deferred first-party update leaves one note on its coordinator, and a he
   expect(result.failures[0]?.about.run).toBe(result.queued.run?.id);
   expect(result.failures[0]?.coordinator).toBe(CoordinatorId.make("machines"));
   expect(result.released).toEqual([]);
+});
+
+test("cancelling a deferred first-party update withdraws its held failure", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+
+      yield* fixture.put(firstParty());
+
+      const queued = yield* runs.queue({
+        automation: AutomationId.make("machine-alpha-first-party"),
+        fired: github({ event: "workflow_run" }),
+      });
+
+      const held = yield* openFailures;
+
+      if (queued.run === undefined) throw new Error("nothing was queued");
+
+      yield* runs.cancel({ run: queued.run.id });
+
+      return { held, after: yield* openFailures };
+    }),
+  );
+
+  expect(result.held).toHaveLength(1);
+  expect(result.after).toEqual([]);
+});
+
+test("saving a definition whose when loosens releases the runs deferred under the old one, and withdraws their held failure", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const runs = yield* Service;
+      const fixture = yield* Fixture;
+      const hooks = yield* AutomationHooks;
+      const machine = AutomationId.make("machine-alpha-first-party");
+
+      yield* fixture.put(firstParty());
+      yield* fixture.put(definitionOf({ when: "overnight" }));
+      yield* fixture.connect("alpha");
+
+      yield* runs.queue({
+        automation: machine,
+        fired: github({ event: "workflow_run" }),
+      });
+
+      yield* runs.queue({ automation: noop, fired: github({ event: "push" }) });
+
+      // Saved again with the rule it already had, nothing moves
+      yield* hooks.reevaluate(machine);
+
+      const unchanged = yield* runs.list({ states: ["deferred"] });
+      const held = yield* openFailures;
+
+      yield* fixture.put(firstParty("any-time"));
+      yield* hooks.reevaluate(machine);
+
+      return {
+        unchanged,
+        held,
+        deferred: yield* runs.list({ states: ["deferred"] }),
+        queued: yield* runs.list({ states: ["queued"] }),
+        after: yield* openFailures,
+      };
+    }),
+  );
+
+  expect(result.unchanged).toHaveLength(2);
+  expect(result.held).toHaveLength(1);
+  expect(result.deferred.map((each) => each.automation)).toEqual([noop]);
+
+  expect(result.queued.map((each) => each.automation)).toEqual([
+    AutomationId.make("machine-alpha-first-party"),
+  ]);
+
+  expect(result.after).toEqual([]);
 });
 
 test("a first-party update deferred for under two hours is noted but not held", async () => {

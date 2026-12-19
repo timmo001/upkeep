@@ -25,6 +25,8 @@ interface Times {
 interface RunsImpl {
   readonly tryIt: (input: TryIt) => Effect.Effect<Queued, AutomationNotFound>;
   readonly times: (automation: AutomationId) => Effect.Effect<Times>;
+  /** Decides an automation's deferred runs again, after a save changed its definition. */
+  readonly reevaluate: (automation: AutomationId) => Effect.Effect<void>;
 }
 
 interface WikiImpl {
@@ -39,6 +41,7 @@ export class AutomationHooks extends Context.Service<
     readonly registerWiki: (impl: WikiImpl) => Effect.Effect<void>;
     readonly tryIt: (input: TryIt) => Effect.Effect<Queued, AutomationNotFound>;
     readonly times: (automation: AutomationId) => Effect.Effect<Times>;
+    readonly reevaluate: (automation: AutomationId) => Effect.Effect<void>;
     readonly write: (input: Save) => Effect.Effect<void, SaveFailed>;
   }
 >()("@upkeep/server/automations/Hooks") {}
@@ -65,6 +68,14 @@ export const layer: Layer.Layer<AutomationHooks> = Layer.effect(
       return impl === undefined ? {} : yield* impl.times(automation);
     });
 
+    const reevaluate = Effect.fn("AutomationHooks.reevaluate")(function* (
+      automation: AutomationId,
+    ) {
+      const impl = yield* Ref.get(runs);
+
+      if (impl !== undefined) yield* impl.reevaluate(automation);
+    });
+
     const write = Effect.fn("AutomationHooks.write")(function* (input: Save) {
       const impl = yield* Ref.get(wiki);
 
@@ -82,6 +93,7 @@ export const layer: Layer.Layer<AutomationHooks> = Layer.effect(
       registerWiki: (impl) => Ref.set(wiki, impl),
       tryIt,
       times,
+      reevaluate,
       write,
     });
   }),

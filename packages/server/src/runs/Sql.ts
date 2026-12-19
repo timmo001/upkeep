@@ -4,7 +4,7 @@
  * a `run_recent` result) and the parks, schedule, pushes and keys beside it.
  * `queue` is the only way a run is made, through the one pure gate. Scoped
  * fibers run the lease sweep and the deferral release every 30 seconds and
- * the scheduler every 60. It registers `tryIt` and `times` with
+ * the scheduler every 60. It registers `tryIt`, `times` and `reevaluate` with
  * `AutomationHooks`, which is how Automations reaches it.
  */
 import type { Automation } from "@upkeep/api/automations/Schema";
@@ -327,6 +327,69 @@ export const layerSql = Layer.effect(
         },
       );
 
+    /** What the gate's backoff reads: an automation's consecutive latest failures, newest first, and when its runs were queued in the last hour, apart from `except`. */
+    const history = Effect.fnUntraced(function* (
+      automation: AutomationId,
+      now: DateTime.Utc,
+      except?: RunId,
+    ) {
+      const hourAgo = iso(DateTime.subtractDuration(now, Duration.hours(1)));
+
+      const recent = yield* sql<{
+        readonly result: string;
+        readonly at: string;
+      }>`SELECT result, at FROM run_recent
+        WHERE automation = ${automation}
+        ORDER BY at DESC, run DESC LIMIT 20`;
+
+      const queuedLastHour = yield* sql<{
+        readonly queued_at: string;
+      }>`SELECT queued_at FROM run_recent
+          WHERE automation = ${automation} AND queued_at > ${hourAgo}
+        UNION ALL SELECT queued_at FROM runs
+          WHERE automation = ${automation} AND queued_at > ${hourAgo}
+            AND id != ${except ?? ""}`;
+
+      const failures: Array<DateTime.Utc> = [];
+
+      for (const row of recent) {
+        if (row.result !== "failed") break;
+
+        failures.push(DateTime.makeUnsafe(row.at));
+      }
+
+      return {
+        failures,
+        queuedLastHour: queuedLastHour.map((row) =>
+          DateTime.makeUnsafe(row.queued_at),
+        ),
+      };
+    });
+
+    /** A deferred fix that has started to wait, or been cancelled, no longer needs saying. */
+    const withdrawDeferredFix = Effect.fnUntraced(function* (
+      runs: ReadonlyArray<string>,
+    ) {
+      const waiting = yield* held.list({
+        kinds: ["failure"],
+        states: ["open"],
+      });
+
+      for (const item of waiting)
+        if (item.about.run !== undefined && runs.includes(item.about.run))
+          yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
+    });
+
+    /** After deferred runs have been queued: say so, drop their held fix notes, and have the workers look. */
+    const released = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
+      for (const id of ids) yield* publishChanged(id);
+
+      if (ids.length === 0) return;
+
+      yield* withdrawDeferredFix(ids);
+      yield* nudge();
+    });
+
     const queue = Effect.fn("Runs.queue")(function* (input: Queue) {
       const automation = yield* getAutomation(input.automation);
       const { definition } = automation;
@@ -369,10 +432,6 @@ export const layerSql = Layer.effect(
           Effect.gen(function* () {
             const nowIso = iso(now);
 
-            const hourAgo = iso(
-              DateTime.subtractDuration(now, Duration.hours(1)),
-            );
-
             const weekAgo = iso(DateTime.subtractDuration(now, keptFor));
 
             const parks = (yield* sql<ParkRow>`SELECT * FROM run_parks
@@ -386,27 +445,10 @@ export const layerSql = Layer.effect(
             }>`SELECT id AS run FROM runs
               UNION SELECT run FROM run_pushes WHERE at > ${weekAgo}`;
 
-            const recent = yield* sql<{
-              readonly result: string;
-              readonly at: string;
-            }>`SELECT result, at FROM run_recent
-              WHERE automation = ${definition.id}
-              ORDER BY at DESC, run DESC LIMIT 20`;
-
-            const queuedLastHour = yield* sql<{
-              readonly queued_at: string;
-            }>`SELECT queued_at FROM run_recent
-                WHERE automation = ${definition.id} AND queued_at > ${hourAgo}
-              UNION ALL SELECT queued_at FROM runs
-                WHERE automation = ${definition.id} AND queued_at > ${hourAgo}`;
-
-            const failures: Array<DateTime.Utc> = [];
-
-            for (const row of recent) {
-              if (row.result !== "failed") break;
-
-              failures.push(DateTime.makeUnsafe(row.at));
-            }
+            const { failures, queuedLastHour } = yield* history(
+              definition.id,
+              now,
+            );
 
             const decision = gate({
               automation,
@@ -415,9 +457,7 @@ export const layerSql = Layer.effect(
               open,
               pushedBy: new Set(pushers.map((row) => RunId.make(row.run))),
               failures,
-              queuedLastHour: queuedLastHour.map((row) =>
-                DateTime.makeUnsafe(row.queued_at),
-              ),
+              queuedLastHour,
               now,
               workTime,
             });
@@ -919,6 +959,8 @@ export const layerSql = Layer.effect(
         outputs: [],
         agent: false,
       });
+
+      yield* withdrawDeferredFix([input.run]);
     });
 
     const park = Effect.fn("Runs.park")(function* (input: NewPark) {
@@ -1038,17 +1080,6 @@ export const layerSql = Layer.effect(
       };
     });
 
-    yield* hooks.registerRuns({
-      tryIt: (input) =>
-        queue({
-          automation: input.automation,
-          fired: Fired.cases.TryIt.make(
-            input.repo === undefined ? {} : { repo: input.repo },
-          ),
-        }),
-      times,
-    });
-
     const sweepLeases = Effect.gen(function* () {
       const now = yield* DateTime.now;
       const nowIso = iso(now);
@@ -1105,31 +1136,93 @@ export const layerSql = Layer.effect(
     const releaseDeferred = Effect.gen(function* () {
       const nowIso = iso(yield* DateTime.now);
 
-      const released = yield* sql<{
+      const rows = yield* sql<{
         readonly id: string;
       }>`UPDATE runs SET state = 'queued', deferred_until = NULL
         WHERE state = 'deferred' AND deferred_until <= ${nowIso} RETURNING id`.pipe(
         Effect.orDie,
       );
 
-      for (const row of released) yield* publishChanged(row.id);
+      yield* released(rows.map((row) => row.id));
+    });
 
-      if (released.length > 0) {
-        // A deferred fix that has started to wait no longer needs saying
-        const waiting = yield* held.list({
-          kinds: ["failure"],
-          states: ["open"],
+    /** Runs deferred under an automation's old definition, decided again under the one it has now: a `when` loosened by a save lets them go. */
+    const reevaluate = Effect.fn("Runs.reevaluate")(function* (
+      id: AutomationId,
+    ) {
+      const automation = yield* getAutomation(id).pipe(
+        Effect.catchTag("AutomationNotFound", () => Effect.succeed(undefined)),
+      );
+
+      if (automation === undefined) return;
+
+      const now = yield* DateTime.now;
+      const workTime = yield* calendar.current;
+
+      const waiting = (yield* sql<Row>`SELECT * FROM runs
+        WHERE automation = ${id} AND state = 'deferred'`.pipe(
+        Effect.orDie,
+      )).map(toRun);
+
+      const freed: Array<string> = [];
+
+      for (const run of waiting) {
+        const { failures, queuedLastHour } = yield* history(
+          id,
+          now,
+          run.id,
+        ).pipe(Effect.orDie);
+
+        const decision = gate({
+          automation,
+          fired: run.fired,
+          parks: [],
+          open: [],
+          pushedBy: new Set(),
+          failures,
+          queuedLastHour,
+          now,
+          workTime,
         });
 
-        for (const item of waiting)
-          if (
-            item.about.run !== undefined &&
-            released.some((row) => row.id === item.about.run)
-          )
-            yield* held.withdraw({ held: item.id }).pipe(Effect.ignore);
+        if (Predicate.isTagged(decision, "Queued")) {
+          const back = yield* sql<{
+            readonly id: string;
+          }>`UPDATE runs SET state = 'queued', deferred_until = NULL
+            WHERE id = ${run.id} AND state = 'deferred' RETURNING id`.pipe(
+            Effect.orDie,
+          );
 
-        yield* nudge();
+          freed.push(...back.map((row) => row.id));
+
+          continue;
+        }
+
+        if (
+          Predicate.isTagged(decision, "Deferred") &&
+          run.deferredUntil !== undefined &&
+          DateTime.isLessThan(decision.until, run.deferredUntil)
+        ) {
+          yield* sql`UPDATE runs SET deferred_until = ${iso(decision.until)}
+            WHERE id = ${run.id} AND state = 'deferred'`.pipe(Effect.orDie);
+
+          yield* publishChanged(run.id);
+        }
       }
+
+      yield* released(freed);
+    });
+
+    yield* hooks.registerRuns({
+      reevaluate,
+      tryIt: (input) =>
+        queue({
+          automation: input.automation,
+          fired: Fired.cases.TryIt.make(
+            input.repo === undefined ? {} : { repo: input.repo },
+          ),
+        }),
+      times,
     });
 
     const schedulePass = Effect.gen(function* () {
