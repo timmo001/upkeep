@@ -175,7 +175,6 @@ export class AutomationsSheet extends LitElement {
     panel,
     css`
       :host {
-        max-height: none;
         overflow: visible;
       }
 

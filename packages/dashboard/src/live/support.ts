@@ -118,8 +118,8 @@ export class Clock implements ReactiveController {
 }
 
 /**
- * The look of a panel in the right column, on the Groundwork tokens: a
- * bounded block whose list scrolls inside it, never the page.
+ * The look of a panel on the Groundwork tokens: a block whose list scrolls
+ * inside it, never the page. Its height is its host's to give.
  */
 export const panel = css`
   :host {
@@ -128,7 +128,6 @@ export const panel = css`
     box-sizing: border-box;
     gap: var(--gw-space-2, 0.5rem);
     min-height: 0;
-    max-height: 28rem;
     padding: var(--gw-space-3, 0.75rem);
     border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
     color: var(--gw-color-text-primary, CanvasText);

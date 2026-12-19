@@ -35,6 +35,7 @@ import * as Sessions from "@upkeep/api/sessions/Service";
 import * as Wiki from "@upkeep/api/wiki/Service";
 import * as WorkService from "@upkeep/api/work/Service";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-badge.ts";
 import "@timmo001/groundwork-ui/define/gw-command-button.ts";
 import "@timmo001/groundwork-ui/define/gw-command-menu.ts";
 import "@timmo001/groundwork-ui/define/gw-toast.ts";
@@ -458,13 +459,13 @@ export class SearchMenu extends Sheet {
           "Upkeep"
         }
         icon=${hereIcon(open?.sheet)}
-        ><gw-chip
+        ><gw-badge
           data-held-count
           size="xs"
           tone="danger"
-          title=${`${this.held} held for you`}
+          title=${`${this.held} need you`}
           ?hidden=${this.held === 0}
-          >${this.held}</gw-chip
+          >${this.held}</gw-badge
         ></gw-command-button
       >
       <gw-command-menu

@@ -15,6 +15,8 @@
  */
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "./about.ts";
+import "../shell/phone-bar.ts";
 import { ContextConsumer } from "@lit/context";
 import { shareParams, type Share, shareText } from "@timmo001/groundwork-pwa";
 import { VirtualizerController } from "@tanstack/lit-virtual";
@@ -198,8 +200,22 @@ export class Chat extends LitElement {
 
     header.bar {
       flex: none;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      column-gap: var(--gw-space-2, 0.5rem);
       padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem);
       border-block-end: 1px solid var(--gw-color-border-quiet, GrayText);
+    }
+
+    header.bar h2 {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+
+    header.bar .subtitle {
+      flex-basis: 100%;
+      margin: 0;
     }
 
     h2 {
@@ -1091,11 +1107,16 @@ export class Chat extends LitElement {
     if (!worker)
       return html`<header class="bar" data-view="coordinator">
         <h2>${coordinator.name}</h2>
-        <p class="subtitle">${coordinator.description}</p>
+        <upkeep-about .coordinator=${coordinator}></upkeep-about>
       </header>`;
 
     return html`<header class="bar" data-view="worker">
       <h2>${session?.title ?? "Worker"}</h2>
+      <upkeep-about
+        .coordinator=${coordinator}
+        .session=${session}
+        .work=${work}
+      ></upkeep-about>
       <p class="subtitle">
         <gw-chip size="xs">${session?.role ?? "worker"}</gw-chip>
         <span data-coordinator>${coordinator.name}</span>
@@ -1251,7 +1272,9 @@ export class Chat extends LitElement {
     const coordinator = this.coordinator;
 
     return html`${this.header(coordinator)} ${this.banner(coordinator)}
-    ${this.list()} ${this.form(coordinator)}`;
+      ${this.list()}
+      <upkeep-phone-bar></upkeep-phone-bar>
+      ${this.form(coordinator)}`;
   }
 }
 

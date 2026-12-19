@@ -6,12 +6,14 @@
  *
  * Each area loads on demand (`load`), so the first paint carries only the
  * shell and the areas on screen. An area's module defines its element,
- * `tag`. The placeholders are replaced by C1-C3 in wave 5; the wiki page
- * sheet is the shell's own, as the rail's knowledge list and the command
+ * `tag`. The areas in the `activity` place aren't drawn by the shell: they
+ * are the tabs of the Activity sheet, and a jump to one opens that sheet on
+ * its tab. The wiki page
+ * sheet is the shell's own, as the Needs-you column's links and the command
  * menu both open pages in it. A launcher is a sheet the command menu offers
  * first; the menu itself is the header's, not an area.
  */
-export type Place = "left" | "main" | "right" | "sheet";
+export type Place = "left" | "main" | "right" | "sheet" | "activity";
 
 export interface Area {
   readonly id: string;
@@ -41,17 +43,17 @@ export const areas = [
     load: () => import("../chat/index.ts"),
   },
   {
-    id: "rail",
-    title: "Coordinator",
+    id: "needs",
+    title: "Needs you",
     place: "right",
-    tag: "upkeep-rail",
+    tag: "upkeep-needs",
     launcher: false,
-    load: () => import("../rail/index.ts"),
+    load: () => import("../needs/index.ts"),
   },
   {
     id: "live",
-    title: "Now",
-    place: "right",
+    title: "Runs and checks",
+    place: "activity",
     tag: "upkeep-live",
     launcher: false,
     load: () => import("../live/index.ts"),
@@ -59,7 +61,7 @@ export const areas = [
   {
     id: "github",
     title: "GitHub",
-    place: "right",
+    place: "activity",
     tag: "upkeep-github",
     launcher: false,
     load: () => import("../github/index.ts"),
@@ -67,10 +69,18 @@ export const areas = [
   {
     id: "log",
     title: "Log",
-    place: "right",
+    place: "activity",
     tag: "upkeep-log",
     launcher: false,
     load: () => import("../log/index.ts"),
+  },
+  {
+    id: "activity",
+    title: "Activity",
+    place: "sheet",
+    tag: "upkeep-activity",
+    launcher: true,
+    load: () => import("../activity/index.ts"),
   },
   {
     id: "decisions",

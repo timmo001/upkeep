@@ -65,6 +65,7 @@ const names = [
   "hourglass",
   "house",
   "image",
+  "info",
   "lightbulb",
   "link",
   "link-break",

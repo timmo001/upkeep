@@ -1,8 +1,9 @@
 /**
  * The one page, `<upkeep-app>`: the header across the top, the coordinators
- * on the left, the chat in the middle, the coordinator's rail on the right,
+ * on the left, the chat in the middle, what needs him on the right,
  * and a sheet over them when one is open. It provides the page's contexts
- * and loads each area as it's shown. Nothing here unmounts the chat.
+ * (including the open held items, followed once for everyone) and loads each
+ * area as it's shown. Nothing here unmounts the chat.
  *
  * On a desktop the left and right columns are docked beside the chat. Each
  * collapses and expands from its header button or `[` and `]`, slides with
@@ -42,6 +43,7 @@ import {
   type Target,
 } from "./contexts.ts";
 import "./header.ts";
+import { emptyHeld, HeldFeed, heldContext } from "./held.ts";
 import {
   type Area,
   areaOf,
@@ -74,7 +76,7 @@ const sides: ReadonlyArray<Drawer> = ["left", "right"];
 
 const drawerHeading: Record<Drawer, string> = {
   left: "Coordinators",
-  right: "Panel",
+  right: "Needs you",
 };
 
 /**
@@ -82,7 +84,7 @@ const drawerHeading: Record<Drawer, string> = {
  * chat keeps beside them: the right gives way first, then the left.
  */
 const limits = {
-  left: { min: 12, fallback: 16 },
+  left: { min: 12, fallback: 20 },
   right: { min: 18, fallback: 24 },
 } as const;
 
@@ -250,6 +252,11 @@ export class App extends LitElement {
     gw-sheet[data-drawer="right"] {
       --gw-sheet-width: 24rem;
     }
+
+    /* Activity holds lists and a log: wider than a drawer */
+    gw-sheet[data-sheet="activity"] {
+      --gw-sheet-width: 40rem;
+    }
   `;
 
   declare private sheetId: SheetId | undefined;
@@ -282,6 +289,8 @@ export class App extends LitElement {
   private remote: Remote | undefined;
   private readonly connectTo: () => Remote | undefined;
   private readonly remoteProvider: ContextProvider<typeof remoteContext>;
+  private readonly heldProvider: ContextProvider<typeof heldContext>;
+  private readonly heldFeed: HeldFeed;
 
   private readonly columns = {
     left: window.matchMedia(sheetQuery()),
@@ -340,6 +349,11 @@ export class App extends LitElement {
       context: remoteContext,
       initialValue: this.remote,
     });
+    this.heldProvider = new ContextProvider(this, {
+      context: heldContext,
+      initialValue: emptyHeld,
+    });
+    this.heldFeed = new HeldFeed((state) => this.heldProvider.setValue(state));
     this.provideOpen();
     this.provideSelected();
   }
@@ -380,6 +394,8 @@ export class App extends LitElement {
       for (const area of areasIn(place)) void area.load();
     }
 
+    this.heldFeed.start(this.remote);
+
     void sheet(this.sheetId)?.load();
   }
 
@@ -392,6 +408,7 @@ export class App extends LitElement {
     document.removeEventListener("keydown", this.onKey);
     this.size.disconnect();
     clearTimeout(this.leaving);
+    this.heldFeed.stop();
 
     // The runtime holds the socket and its reconnecting fibers
     void this.remote?.dispose();
@@ -409,6 +426,10 @@ export class App extends LitElement {
     if (isSheet(target.area)) {
       this.setSheet(target.area);
       void found.load();
+    } else if (found.place === "activity") {
+      // Runs and checks, GitHub and the Log are tabs of the Activity sheet
+      this.setSheet("activity");
+      void sheet("activity")?.load();
     } else {
       this.setSheet(undefined);
 
@@ -430,8 +451,7 @@ export class App extends LitElement {
   };
 
   private readonly close = () => {
-    if (this.target !== undefined && isSheet(this.target.area))
-      this.target = undefined;
+    this.target = undefined;
 
     this.setSheet(undefined);
     this.drawer = undefined;
@@ -443,8 +463,7 @@ export class App extends LitElement {
     if (event.target !== event.currentTarget || this.sheetId === undefined)
       return;
 
-    if (this.target !== undefined && isSheet(this.target.area))
-      this.target = undefined;
+    this.target = undefined;
 
     this.setSheet(undefined);
     this.provideOpen();
