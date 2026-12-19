@@ -1,6 +1,6 @@
 /**
  * Runs on its real `layerSql` over S1's `:memory:` store, the real Log, Work,
- * Held, Coordinators and Infra, and stand-ins for Automations and the
+ * Held, Coordinators, Infra and Automations, and stand-ins for the
  * Machines channel, on a test clock: a run's whole life from queue to finish,
  * what the gate does with it on the way in, leases that lapse, cancels,
  * parks, Upkeep events, the scheduler, the work-time calendar and `changes`.

@@ -1,8 +1,9 @@
 /**
  * A Tear model of Runs over its real `layerSql` and tables in memory, with
- * the real Log, Work, Held, Coordinators and Infra, stand-ins for Automations
- * and the Machines channel that record what they're told, and a test clock set
- * before any service builds. Seeded, overlapping calls: `queue` from every
+ * the real Log, Work, Held, Coordinators, Infra and Automations (over a
+ * temporary wiki folder), stand-ins for the Machines channel that record
+ * what they're told, and a test clock set before any service builds.
+ * Seeded, overlapping calls: `queue` from every
  * firing kind, `setEnabled`, `park` and `unpark`, `claim` from two machines,
  * `heartbeat`, `progress`, `finish` (sometimes twice with one key), `cancel`,
  * `emit`, pushes echoed back, clock advances and a simulated restart (Runs'

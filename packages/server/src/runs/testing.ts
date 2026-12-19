@@ -1,21 +1,18 @@
 /**
  * Layers for Runs' tests and Tear model: its real `layerSql` over S1's
- * in-memory store, with the real Log, Work, Held, Coordinators and Infra, and
- * small stand-ins for the services that merge beside it in the same wave:
- * Automations (definitions kept in memory, `get` asking the hooks for times
- * as the real one does), Machines and the Channel (in-memory RPC clients that
- * record each `nudge` and `cancelRun`), and the work-time command. The test
- * clock is set before any service builds, so the 30-second passes aren't
- * woken once for every interval since 1970.
+ * in-memory store, with the real Log, Work, Held, Coordinators, Infra and
+ * Automations (over a temporary wiki folder the fixture writes definitions
+ * into), and small stand-ins for Machines and the Channel (in-memory RPC
+ * clients that record each `nudge` and `cancelRun`, so a test needs no
+ * sockets) and the work-time command. The test clock is set before any
+ * service builds, so the 30-second passes aren't woken once for every
+ * interval since 1970.
  */
+import { BunFileSystem } from "@effect/platform-bun";
 import { NotRunningHere, WorkerRpcs } from "@upkeep/api/channel";
-import {
-  Automation,
-  AutomationNotFound,
-  type Definition,
-} from "@upkeep/api/automations/Schema";
+import { Definition, type Trigger } from "@upkeep/api/automations/Schema";
 import * as Automations from "@upkeep/api/automations/Service";
-import { MachineId, type AutomationId } from "@upkeep/api/ids";
+import { MachineId } from "@upkeep/api/ids";
 import { MachineNotFound, type Machine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import type { Runner } from "@upkeep/api/sessions/Schema";
@@ -23,6 +20,7 @@ import {
   Context,
   DateTime,
   Effect,
+  FileSystem,
   Layer,
   Option,
   Ref,
@@ -32,7 +30,8 @@ import {
 } from "effect";
 import { ChildProcessSpawner } from "effect/process";
 import { RpcTest } from "effect/rpc";
-import { AutomationHooks, layer as hooksLayer } from "../automations/Hooks.ts";
+import { layer as hooksLayer } from "../automations/Hooks.ts";
+import { layerSql as automationsLayer } from "../automations/Sql.ts";
 import { testLayer as coordinatorsLayer } from "../coordinators/testing.ts";
 import { Channel, type WorkerClient } from "../machines/Channel.ts";
 import { layerMemory as infraLayer } from "../settings/testing.ts";
@@ -45,7 +44,36 @@ import * as Config from "../store/Config.ts";
 /** A Monday at midday, in work time, in the test configuration's UTC zone. */
 export const start = Date.parse("2026-12-14T12:00:00.000Z");
 
-const decodeAutomation = Schema.decodeUnknownSync(Automation);
+const encodeDefinition = Schema.encodeSync(Definition);
+
+const triggerKeys = {
+  Schedule: "schedule",
+  GitHub: "github",
+  Upkeep: "upkeep",
+  ByHand: "by-hand",
+} satisfies Record<Trigger["_tag"], string>;
+
+/**
+ * `definition` as the wiki file S6 parses: its triggers and steps as
+ * single-key maps, in front matter written as JSON (which is YAML), with
+ * `enabled` as the file's own switch.
+ */
+const fileOf = (definition: Definition, enabled: boolean) => {
+  const encoded = encodeDefinition(definition);
+
+  const front = {
+    ...encoded,
+    enabled,
+    triggers: encoded.triggers.map(({ _tag, ...settings }) => ({
+      [triggerKeys[_tag]]: settings,
+    })),
+    steps: encoded.steps.map(({ _tag, ...settings }) => ({
+      [_tag]: settings,
+    })),
+  };
+
+  return `---\n${JSON.stringify(front)}\n---\n`;
+};
 
 export { definitionOf };
 
@@ -61,21 +89,15 @@ interface Connection {
   readonly client: WorkerClient | undefined;
 }
 
-interface Stored {
-  readonly definition: Definition;
-  readonly enabled: boolean;
-}
-
 /** What a test drives: the stand-ins' state, and what they recorded. */
 export class Fixture extends Context.Service<
   Fixture,
   {
-    /** Adds or replaces an automation; `enabled` is the live switch, the definition's own when left out. */
+    /** Writes an automation's wiki file and reloads; `enabled` is the file's switch, the definition's own when left out. */
     readonly put: (
       definition: Definition,
       enabled?: boolean,
     ) => Effect.Effect<void>;
-    readonly remove: (id: AutomationId) => Effect.Effect<void>;
     readonly connect: (
       machine: string,
       options?: ConnectOptions,
@@ -128,8 +150,9 @@ const handlers = (
 export const standIns = Layer.effectContext(
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const hooks = yield* AutomationHooks;
-    const stored = yield* Ref.make<ReadonlyMap<string, Stored>>(new Map());
+    const fs = yield* FileSystem.FileSystem;
+    const { wikiDir } = yield* Config.ServerConfig;
+    const automations = yield* Automations.Service;
 
     const connections = yield* Ref.make<ReadonlyMap<string, Connection>>(
       new Map(),
@@ -144,43 +167,24 @@ export const standIns = Layer.effectContext(
 
     const leave = yield* Ref.make<Option.Option<string>>(Option.none());
 
-    const automation = Effect.fnUntraced(function* (entry: Stored) {
-      const times = yield* hooks.times(entry.definition.id);
-
-      const base = {
-        definition: entry.definition,
-        path: `automations/${entry.definition.id}`,
-        spec: `spec-${entry.definition.id}`,
-        enabled: entry.enabled,
-      };
-
-      return decodeAutomation({
-        ...base,
-        ...(times.lastRun !== undefined && {
-          lastRun: DateTime.formatIso(times.lastRun),
-        }),
-        ...(times.nextRun !== undefined && {
-          nextRun: DateTime.formatIso(times.nextRun),
-        }),
-      });
-    });
-
     const fixture = Fixture.of({
       put: (definition, enabled) =>
-        Ref.update(stored, (all) =>
-          new Map(all).set(definition.id, {
-            definition,
-            enabled: enabled ?? definition.enabled,
-          }),
-        ),
-      remove: (id) =>
-        Ref.update(stored, (all) => {
-          const next = new Map(all);
-
-          next.delete(id);
-
-          return next;
-        }),
+        fs
+          .writeFileString(
+            `${wikiDir}/automations/${definition.id}.md`,
+            fileOf(definition, enabled ?? definition.enabled),
+          )
+          .pipe(
+            Effect.andThen(automations.reload()),
+            Effect.flatMap((reloaded) =>
+              reloaded.invalid.length === 0
+                ? Effect.void
+                : Effect.die(
+                    `${definition.id} doesn't parse: ${JSON.stringify(reloaded.invalid)}`,
+                  ),
+            ),
+            Effect.orDie,
+          ),
       connect: (machine, options = {}) =>
         Effect.gen(function* () {
           const id = MachineId.make(machine);
@@ -234,64 +238,6 @@ export const standIns = Layer.effectContext(
       leave,
     });
 
-    const automationsService = Automations.Service.of({
-      list: (filter) =>
-        Ref.get(stored).pipe(
-          Effect.flatMap((all) =>
-            Effect.forEach([...all.values()], automation),
-          ),
-          Effect.map((all) =>
-            all.filter(
-              (found) =>
-                (filter.enabled === undefined ||
-                  found.enabled === filter.enabled) &&
-                (filter.coordinator === undefined ||
-                  found.definition.coordinator === filter.coordinator),
-            ),
-          ),
-        ),
-      get: (input) =>
-        Ref.get(stored).pipe(
-          Effect.map((all) => all.get(input.automation)),
-          Effect.flatMap((found) =>
-            found === undefined
-              ? Effect.fail(
-                  new AutomationNotFound({
-                    automation: input.automation,
-                  }),
-                )
-              : automation(found),
-          ),
-        ),
-      setEnabled: (input) =>
-        Ref.get(stored).pipe(
-          Effect.flatMap((all) => {
-            const found = all.get(input.automation);
-
-            if (found === undefined)
-              return Effect.fail(
-                new AutomationNotFound({
-                  automation: input.automation,
-                }),
-              );
-
-            const next = { ...found, enabled: input.enabled };
-
-            return Ref.update(stored, (current) =>
-              new Map(current).set(input.automation, next),
-            ).pipe(Effect.andThen(automation(next)));
-          }),
-        ),
-      tryIt: (input) => hooks.tryIt(input),
-      reload: unused,
-      validate: unused,
-      save: unused,
-      state: unused,
-      states: unused,
-      setState: unused,
-      clearState: unused,
-    });
-
     const machinesService = Machines.Service.of({
       list: () =>
         Ref.get(connections).pipe(
@@ -333,7 +279,6 @@ export const standIns = Layer.effectContext(
     });
 
     return Context.make(Fixture, fixture).pipe(
-      Context.add(Automations.Service, automationsService),
       Context.add(Machines.Service, machinesService),
       Context.add(Channel, channelService),
     );
@@ -375,22 +320,36 @@ export interface Options {
 
 /**
  * Everything Runs' `layerSql` needs and the `Fixture` to drive it, over a
- * test clock set to `options.now` before any service builds. The Tear model
- * builds Runs over this more than once to simulate a restart.
+ * fresh temporary wiki folder and a test clock set to `options.now` before
+ * any service builds. The Tear model builds Runs over this more than once to
+ * simulate a restart.
  */
 export const baseLayer = (options: Options = {}) =>
-  calendarLayer(options.command).pipe(
-    Layer.provideMerge(Config.layerTest({ hold: options.hold ?? false })),
-    Layer.provideMerge(spawner),
-    Layer.provideMerge(standIns),
-    Layer.provideMerge(hooksLayer),
-    Layer.provideMerge(infraLayer),
-    Layer.provideMerge(coordinatorsLayer),
-    Layer.provideMerge(
-      Layer.effectDiscard(TestClock.setTime(options.now ?? start)),
-    ),
-    Layer.provideMerge(TestClock.layer()),
-  );
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const wikiDir = yield* fs.makeTempDirectoryScoped();
+
+      yield* fs.makeDirectory(`${wikiDir}/automations`, { recursive: true });
+
+      return calendarLayer(options.command).pipe(
+        Layer.provideMerge(spawner),
+        Layer.provideMerge(standIns),
+        Layer.provideMerge(automationsLayer),
+        Layer.provideMerge(
+          Config.layerTest({ hold: options.hold ?? false, wikiDir }),
+        ),
+        Layer.provideMerge(hooksLayer),
+        Layer.provideMerge(infraLayer),
+        Layer.provideMerge(coordinatorsLayer),
+        Layer.provideMerge(
+          Layer.effectDiscard(TestClock.setTime(options.now ?? start)),
+        ),
+        Layer.provideMerge(TestClock.layer()),
+      );
+      // oxlint-disable-next-line timmo-effect/no-ordie-in-service-construction
+    }).pipe(Effect.orDie),
+  ).pipe(Layer.provideMerge(BunFileSystem.layer));
 
 /** Runs' `layerSql` over `baseLayer`, with all of it exposed. */
 export const layer = (options: Options = {}) =>
