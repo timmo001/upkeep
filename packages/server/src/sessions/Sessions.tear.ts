@@ -15,7 +15,10 @@
  * session it was about, and is never dropped: it has either been delivered or
  * is still stored for a machine that's away; that nothing unowned goes
  * anywhere but General, flagged, and nothing owned is flagged; and that a
- * fresh session keeps its predecessor's title and owner.
+ * fresh session keeps its predecessor's title and owner; and that a session
+ * stalled for 31 minutes (running with no activity, or waiting on a
+ * permission) has its coordinator woken at most once, and exactly once for a
+ * permission wait.
  */
 /* oxlint-disable anti-slop-effect/no-manual-tagged-construction, anti-slop-effect/no-manual-tag-comparison -- the model spells calls as plain data and reads replies by tag */
 import {
@@ -34,12 +37,14 @@ import type { Session } from "@upkeep/api/sessions/Schema";
 import * as Work from "@upkeep/api/work/Service";
 import {
   Context,
+  DateTime,
   Duration,
   Effect,
   Exit,
   Layer,
   Match,
   Random,
+  Ref,
   Result,
   Schema,
   Scope,
@@ -74,6 +79,11 @@ type Act =
   | { op: "observe"; n: number; state: Observed }
   | { op: "link"; machine: Machine; up: boolean }
   | { op: "reply"; n: number }
+  | {
+      op: "stall";
+      kind: "running" | "starting" | "waiting";
+      coordinator: Owner;
+    }
   | { op: "advance"; minutes: number };
 
 const Reply = Schema.Struct({
@@ -90,6 +100,9 @@ const Reply = Schema.Struct({
 type Reply = typeof Reply.Type;
 
 const decodeReply = Schema.decodeUnknownSync(Reply);
+
+/** The time of the last thing a stalled session did: long before the model's clock starts, and the same for every stall, so one stall is one key. */
+const quiet = DateTime.makeUnsafe("2020-01-01T00:00:00Z");
 
 const blank: Reply = {
   op: "",
@@ -538,6 +551,110 @@ const call = async (app: App, a: Act): Promise<Reply> => {
       return { ...blank, op: "reply", marker, coordinator: exit.value };
     }
 
+    case "stall": {
+      // A session of its own, so nothing else in the round touches it: it
+      // stalls for 31 minutes, one stall, and its coordinator is told at most once
+      const started = await on(
+        app,
+        Effect.gen(function* () {
+          const sessions = yield* Service;
+          const work = yield* Work.Service;
+          const fixture = yield* Fixture;
+
+          const created = yield* work.create({
+            kind: "task",
+            title: "A task",
+            stages: ["build"],
+            coordinator: CoordinatorId.make(a.coordinator),
+          });
+
+          const session = yield* Effect.result(
+            sessions.start({
+              title: `Staller ${app.calls.n}`,
+              role: "builder",
+              why: "A stalled model session",
+              prompt: "go",
+              machine: MachineId.make("alpha"),
+              work: created.id,
+            }),
+          );
+
+          if (Result.isFailure(session)) return session.failure._tag;
+
+          number(app, session.success.id);
+          app.roles.set(session.success.id, "builder");
+
+          if (a.kind === "waiting")
+            yield* sessions.observe({
+              session: session.success.id,
+              state: "waiting",
+              until: "permission: run ls",
+            });
+          else if (a.kind === "starting")
+            yield* sessions.observe({
+              session: session.success.id,
+              state: "starting",
+            });
+          else
+            yield* Ref.set(fixture.transcript, [
+              {
+                id: "m0",
+                role: "assistant",
+                text: "",
+                parts: [
+                  {
+                    type: "tool",
+                    name: "shell",
+                    state: { status: "running" },
+                    time: { created: DateTime.toEpochMillis(quiet) },
+                  },
+                ],
+                at: quiet,
+              },
+            ]);
+
+          return session.success.id;
+        }),
+      );
+
+      if (!Exit.isSuccess(started))
+        return { ...blank, op: "stall", outcome: "defect" };
+
+      if (started.value === "NoRunner" || started.value === "LinkFailed")
+        return { ...blank, op: "stall", outcome: started.value };
+
+      for (let minute = 0; minute < 31; minute++) {
+        await on(app, TestClock.adjust(Duration.minutes(1)));
+        await tick(40);
+      }
+
+      const counted = await on(
+        app,
+        Effect.gen(function* () {
+          const fixture = yield* Fixture;
+          const delivered = yield* fixture.delivered;
+          const pending = yield* wakeRows;
+
+          return [...delivered, ...pending].filter(
+            (each) =>
+              each.message.includes(`(${started.value})`) &&
+              /looks stuck|waiting \d+ minutes|starting for \d+ minutes/.test(
+                each.message,
+              ),
+          ).length;
+        }),
+      );
+
+      if (!Exit.isSuccess(counted))
+        return { ...blank, op: "stall", outcome: "defect" };
+
+      return {
+        ...blank,
+        op: "stall",
+        marker: `${a.kind}:${counted.value}`,
+      };
+    }
+
     case "advance": {
       const exit = await on(app, TestClock.adjust(Duration.minutes(a.minutes)));
 
@@ -559,6 +676,7 @@ const allowed = new Map<string, ReadonlyArray<string>>([
   ["fresh", ["ok", "none", "NoRunner", "SessionNotFound", "LinkFailed"]],
   ["link", ["ok"]],
   ["reply", ["ok"]],
+  ["stall", ["ok", "NoRunner", "LinkFailed"]],
   ["advance", ["ok"]],
 ]);
 
@@ -606,6 +724,11 @@ export default test<
       ),
       choice<Act>({ op: "advance", minutes: 1 }),
       choice<Act>({ op: "advance", minutes: 11 }),
+      ...coordinatorIds.flatMap((coordinator) =>
+        (["running", "starting", "waiting"] as const).map((kind) =>
+          choice<Act>({ op: "stall", kind, coordinator }),
+        ),
+      ),
     ];
 
     const targeted = items.slice(-6).flatMap((item): Array<Choice<Act>> => [
@@ -643,6 +766,28 @@ export default test<
       "calls-fail-only-as-told",
       `${raw.op} answered ${raw.outcome}`,
     );
+
+    if (action.op === "stall") {
+      if (raw.outcome !== "ok") return;
+
+      const [kind, count] = raw.marker.split(":");
+
+      assert(
+        Number(count) <= 1,
+        "a-stall-wakes-its-coordinator-at-most-once",
+        `${kind} stall woke ${count} times`,
+      );
+
+      // A permission wait needs no machine to be read, so it's never missed
+      if (kind === "waiting" || kind === "starting")
+        assert(
+          Number(count) === 1,
+          "a-session-waiting-on-a-permission-wakes-its-coordinator",
+          `waiting stall woke ${count} times`,
+        );
+
+      return;
+    }
 
     if (action.op === "fresh" || action.op === "freshCoordinator") {
       if (raw.outcome !== "ok") return;

@@ -1,9 +1,10 @@
 /**
  * The Sessions tags' handlers on the server's one RPC group. Reads and the
- * streams are open to any authenticated caller; starting, linking, waking,
+ * streams are open to any authenticated caller; starting, linking,
  * compacting, freshening and ending are for the dashboard, CLI and plugin;
- * `say` is his own message, so the dashboard and CLI only; and a worker
- * reports only on its own machine's sessions.
+ * waking is theirs and a worker's (it wakes the coordinator of a session it
+ * saw cut off); `say` is his own message, so the dashboard and CLI only; and
+ * a worker reports only on its own machine's sessions.
  */
 import { Service } from "@upkeep/api/sessions/Service";
 import { ServerRpcs } from "@upkeep/api/server";
@@ -41,7 +42,9 @@ export const layer = Layer.unwrap(
         requireScope(...editors).pipe(Effect.andThen(sessions.link(input))),
       ),
       ServerRpcs.toLayerHandler("sessions.wake", (input) =>
-        requireScope(...editors).pipe(Effect.andThen(sessions.wake(input))),
+        requireScope(...editors, "worker").pipe(
+          Effect.andThen(sessions.wake(input)),
+        ),
       ),
       ServerRpcs.toLayerHandler("sessions.compact", (input) =>
         requireScope(...editors).pipe(Effect.andThen(sessions.compact(input))),

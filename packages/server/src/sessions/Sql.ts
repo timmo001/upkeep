@@ -13,8 +13,11 @@
  *
  * It also fills the other end of `CoordinatorHooks` (wake a coordinator's
  * current session, start a fresh one), listens to `Held.changes` for answers
- * that wake a session, and delivers wakes stored for a machine that was away
- * once it's back.
+ * that wake a session, delivers wakes stored for a machine that was away
+ * once it's back, and every minute looks for stalled sessions (`stuck.ts`),
+ * waking the owning coordinator once for each. A worker going idle tells its
+ * coordinator its last message and whether the turn ended with a report; a
+ * second idle in a row that didn't is held as a `failure`.
  */
 import { CurrentCaller } from "@upkeep/api/auth";
 import { CoordinatorNotFound } from "@upkeep/api/coordinators/Schema";
@@ -57,6 +60,7 @@ import {
   Duration,
   Effect,
   Layer,
+  Match,
   Option,
   Predicate,
   PubSub,
@@ -79,6 +83,15 @@ import {
   type OwnerRequest,
   type Refusal,
 } from "./owner.ts";
+import {
+  activityOf,
+  checkStuckEvery,
+  idleText,
+  reported,
+  runningStuckAfter,
+  stallOf,
+  stuckText,
+} from "./stuck.ts";
 
 interface Row {
   readonly id: string;
@@ -108,6 +121,13 @@ interface WakeRow {
   readonly reason: string;
   readonly message: string;
   readonly at: string;
+}
+
+interface Watched {
+  readonly state: string;
+  readonly until: string | null;
+  readonly since: number;
+  activity: number | undefined;
 }
 
 const decodeSession = Schema.decodeUnknownSync(Session);
@@ -209,6 +229,14 @@ export const layerSql = Layer.effect(
     );
 
     const delivery = yield* Semaphore.make(1);
+
+    // What the stuck check knows of each starting, running or waiting
+    // session: the state it saw, since when, and the newest activity read
+    // from its transcript
+    const watching = new Map<string, Watched>();
+
+    // Workers' idles in a row that stopped partway, without a report between
+    const partway = new Map<string, number>();
 
     const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
@@ -1161,7 +1189,7 @@ export const layerSql = Layer.effect(
       const talking = yield* sql<{
         readonly key: string;
       }>`SELECT key FROM session_says WHERE session = ${row.id} AND at > ${since}
-        AND key NOT LIKE 'held:%' AND key NOT LIKE 'fresh-check:%' LIMIT 1`.pipe(
+        AND key NOT LIKE 'held:%' AND key NOT LIKE 'fresh-check:%' AND key NOT LIKE 'stuck:%' LIMIT 1`.pipe(
         Effect.orDie,
       );
 
@@ -1178,20 +1206,82 @@ export const layerSql = Layer.effect(
       });
     });
 
-    const workerSaid = (row: Row, before: string) => {
+    /** The session's newest message and its activity time; nothing when its machine can't be asked. */
+    const lookAt = Effect.fnUntraced(function* (row: Row) {
+      const read = yield* viaWorker(row.machine, (worker) =>
+        worker["worker.transcript"]({
+          session: decodeSessionId(row.id),
+          limit: 1,
+        }),
+      ).pipe(Effect.option);
+
+      if (Option.isNone(read)) return undefined;
+
+      const message = read.value.messages[0];
+
+      return {
+        message,
+        activity: message === undefined ? undefined : activityOf(message),
+      };
+    });
+
+    /**
+     * A worker going idle: what it last said and how the turn ended. A
+     * second idle in a row that stopped partway, with no report between, is
+     * held as a `failure` on its coordinator (Held wakes it, not this).
+     */
+    const idleSaid = Effect.fnUntraced(function* (row: Row) {
+      const looked = yield* lookAt(row);
+
+      if (looked === undefined)
+        return `${row.title} (${row.id}) is idle. sessions.transcript reads its output.`;
+
+      const text = idleText({
+        title: row.title,
+        session: row.id,
+        last: looked.message,
+      });
+
+      if (reported(looked.message)) {
+        partway.delete(row.id);
+
+        return text;
+      }
+
+      const count = (partway.get(row.id) ?? 0) + 1;
+
+      partway.set(row.id, count);
+
+      if (count >= 2)
+        yield* held.hold({
+          key: `partway:${row.id}`,
+          kind: "failure",
+          coordinator: decodeCoordinatorId(row.owner_coordinator),
+          title: `${row.title} keeps stopping without a report`,
+          summary: text,
+          choices: [],
+          about: { session: decodeSessionId(row.id) },
+        });
+
+      return text;
+    });
+
+    const workerSaid = Effect.fnUntraced(function* (row: Row, before: string) {
       if (before === row.state) return undefined;
 
       switch (row.state) {
         case "idle":
-          return `${row.title} (${row.id}) is idle. sessions.transcript reads its output.`;
+          return yield* idleSaid(row);
         case "waiting":
           return `${row.title} (${row.id}) is waiting: ${row.until ?? "on you"}. sessions.transcript reads its output.`;
         case "ended":
+          partway.delete(row.id);
+
           return `${row.title} (${row.id}) ended. sessions.transcript reads its output.`;
         default:
           return undefined;
       }
-    };
+    });
 
     const react = Effect.fnUntraced(function* (before: Row, after: Row) {
       if (after.role === "coordinator") {
@@ -1202,7 +1292,7 @@ export const layerSql = Layer.effect(
 
       if (after.owner_run !== null) return;
 
-      const message = workerSaid(after, before.state);
+      const message = yield* workerSaid(after, before.state);
 
       if (message === undefined) return;
 
@@ -1238,6 +1328,13 @@ export const layerSql = Layer.effect(
       const after = yield* requireRow(input.session);
 
       yield* publish(after.id);
+
+      if (before.state !== after.state || before.until !== after.until) {
+        watching.delete(after.id);
+        yield* sql`DELETE FROM session_says WHERE session = ${after.id} AND key LIKE 'stuck:%'`.pipe(
+          Effect.orDie,
+        );
+      }
 
       if (input.state === "ended" && before.state !== "ended")
         yield* moveEndedWakes(after);
@@ -1495,6 +1592,118 @@ export const layerSql = Layer.effect(
             Effect.logError(`Sessions: ${what} failed`, cause),
           ),
         );
+
+    // ---- stalls ---------------------------------------------------------
+
+    /**
+     * Wakes the coordinator once for a stall: a session starting for five
+     * minutes, running with no activity for half an hour, or waiting on a
+     * permission for ten minutes. The wake is keyed by the stall (when it
+     * started, the activity it stopped at, or the permission it waits on) and
+     * the key is cleared when the session's state changes, so one stall wakes
+     * once and a new one after activity wakes again. A coordinator's own
+     * session reports to General.
+     */
+    const checkOne = Effect.fnUntraced(function* (row: Row, now: number) {
+      const known = watching.get(row.id);
+
+      const entry: Watched =
+        known !== undefined &&
+        known.state === row.state &&
+        known.until === row.until
+          ? known
+          : {
+              state: row.state,
+              until: row.until,
+              since:
+                row.state === "starting"
+                  ? DateTime.toEpochMillis(DateTime.makeUnsafe(row.started_at))
+                  : now,
+              activity: undefined,
+            };
+
+      watching.set(row.id, entry);
+
+      let last: TranscriptMessage | undefined;
+
+      if (
+        row.state === "running" &&
+        (entry.activity === undefined ||
+          now - entry.activity >= Duration.toMillis(runningStuckAfter))
+      ) {
+        const looked = yield* lookAt(row);
+
+        if (looked === undefined) return;
+
+        last = looked.message;
+        entry.activity = looked.activity ?? entry.since;
+      }
+
+      const stall = stallOf({
+        state: row.state,
+        until: row.until,
+        now,
+        since: entry.since,
+        activity: entry.activity,
+      });
+
+      if (stall === undefined) return;
+
+      const identity = Match.value(stall.kind).pipe(
+        Match.when("running", () => String(entry.activity)),
+        Match.when("starting", () => String(entry.since)),
+        Match.when("waiting", () => row.until ?? ""),
+        Match.exhaustive,
+      );
+
+      if (
+        !(yield* claimKey(`stuck:${row.id}:${stall.kind}:${identity}`, row.id))
+      )
+        return;
+
+      if (stall.kind === "waiting") last = (yield* lookAt(row))?.message;
+
+      const text = stuckText({
+        title: row.title,
+        session: row.id,
+        stall,
+        until: row.until,
+        last,
+      });
+
+      yield* note(text, row, "warn");
+      yield* wakeCoordinator(
+        row.role === "coordinator"
+          ? general
+          : decodeCoordinatorId(row.owner_coordinator),
+        "worker",
+        text,
+      );
+    });
+
+    const checkStuck = Effect.gen(function* () {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+
+      const rows =
+        yield* sql<Row>`SELECT * FROM sessions WHERE state IN ('starting', 'running', 'waiting')`.pipe(
+          Effect.orDie,
+        );
+
+      const live = new Set(rows.map((row) => row.id));
+
+      for (const id of watching.keys()) if (!live.has(id)) watching.delete(id);
+
+      for (const row of rows)
+        yield* checkOne(row, now).pipe(
+          logged(`checking ${row.id} for a stall`),
+        );
+    });
+
+    yield* Effect.sleep(checkStuckEvery).pipe(
+      Effect.andThen(checkStuck.pipe(logged("checking for stalls"))),
+      Effect.forever,
+      Effect.forkScoped,
+    );
 
     yield* held.changes().pipe(
       Stream.runForEach((item) =>

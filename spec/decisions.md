@@ -65,7 +65,7 @@ These choices were answered differently from the report's recommendation, or a D
 - Never ask him to decide from an unknown. Obvious changes that don't affect him are just done and shown in the summary. (interview)
 - The reviewer usually wins unless he pushes, and his push is backed by evidence that still holds. (interview)
 - Permissions: "Allow once / Allow always / Allow for X" (these repos, all repos, globally). The job carries on at once; the coordinator makes the config change itself and reports "done". (interview)
-- Agents resume after restarts without fuss and re-read a changed role, skill or wiki entry. (interview)
+- Agents resume after restarts without fuss and re-read a changed role, skill or wiki entry. (interview) A turn an OpenCode restart cut off is nudged to carry on once, and problems (a failed nudge, a session stuck starting, running or waiting) go to the session's coordinator, not to him. (stuck-sessions work, 19 Dec)
 
 ## Models
 

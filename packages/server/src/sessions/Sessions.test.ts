@@ -927,7 +927,7 @@ test("a worker going idle, waiting and ended wakes its coordinator once for each
   expect(result.counts).toEqual([0, 1, 1, 1, 2, 3]);
   expect(result.heard).toHaveLength(3);
   expect(result.heard[0]).toBe(
-    `Worker (${result.worker.id}) is idle. sessions.transcript reads its output.`,
+    `Worker (${result.worker.id}) is idle. It has no messages. sessions.transcript reads its output.`,
   );
   expect(result.heard[1]).toBe(
     `Worker (${result.worker.id}) is waiting: his reply. sessions.transcript reads its output.`,
@@ -935,6 +935,268 @@ test("a worker going idle, waiting and ended wakes its coordinator once for each
   expect(result.heard[2]).toBe(
     `Worker (${result.worker.id}) ended. sessions.transcript reads its output.`,
   );
+});
+
+/** Whole minutes of the test clock, with the stall check's own work let run after each. */
+const minutes = (count: number) =>
+  Effect.gen(function* () {
+    for (let minute = 0; minute < count; minute++) {
+      yield* TestClock.adjust("1 minute");
+
+      for (let turn = 0; turn < 40; turn++) yield* Effect.yieldNow;
+    }
+  });
+
+/** A message with a tool call in the state given, at the clock's now. */
+const toolMessage = (id: string, status: string) =>
+  Effect.gen(function* () {
+    const at = yield* DateTime.now;
+
+    return {
+      id,
+      role: "assistant" as const,
+      text: "",
+      parts: [
+        {
+          type: "tool",
+          name: "shell",
+          state: { status },
+          time: { created: DateTime.toEpochMillis(at) },
+        },
+      ],
+      at,
+    };
+  });
+
+const stuckHeard = (session: string) =>
+  Effect.map(
+    Fixture.use((fixture) => fixture.delivered),
+    (all) =>
+      toSession(all, session)
+        .map((delivery) => delivery.message)
+        .filter((message) =>
+          /looks stuck|waiting \d+ minutes|starting for \d+ minutes/.test(
+            message,
+          ),
+        ),
+  );
+
+const failures = Effect.map(
+  Held.Service.use((held) =>
+    held.list({ kinds: ["failure"], states: ["open"] }),
+  ),
+  (items) => items.map((item) => item.title),
+);
+
+test("a session that stays starting for 5 minutes wakes its coordinator once, and a coordinator's own session reports to General", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+      const chief = yield* coordinatorOf(general);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      yield* sessions.observe({ session: worker.id, state: "starting" });
+      yield* sessions.observe({ session: own.id, state: "starting" });
+
+      yield* minutes(4);
+
+      const early = yield* stuckHeard(own.id);
+
+      yield* minutes(2);
+
+      const first = yield* stuckHeard(own.id);
+
+      yield* minutes(20);
+
+      return {
+        worker,
+        early,
+        first,
+        later: yield* stuckHeard(own.id),
+        general: yield* stuckHeard(chief.id),
+      };
+    }),
+  );
+
+  expect(result.early).toEqual([]);
+  expect(result.first).toHaveLength(1);
+  expect(result.first[0]).toContain(
+    `Worker (${result.worker.id}) has been starting for 5 minutes`,
+  );
+  expect(result.later).toHaveLength(1);
+  expect(result.general).toHaveLength(1);
+  expect(result.general[0]).toContain("Coordinator: upkeep");
+});
+
+test("a worker going idle tells its coordinator its last message and whether it ended with a report, and a second idle in a row without one is held as a failure", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+      const at = yield* DateTime.now;
+
+      const say = (text: string, status?: string) =>
+        Ref.set(fixture.transcript, [
+          {
+            id: "m",
+            role: "assistant",
+            text,
+            parts:
+              status === undefined
+                ? []
+                : [{ type: "tool", name: "shell", state: { status } }],
+            at,
+          },
+        ]);
+
+      const idle = Effect.gen(function* () {
+        yield* sessions.observe({ session: worker.id, state: "running" });
+        yield* sessions.observe({ session: worker.id, state: "idle" });
+      });
+
+      yield* say("All done: tests pass and it is pushed.");
+      yield* idle;
+
+      const afterReport = yield* failures;
+
+      yield* say("", "completed");
+      yield* idle;
+
+      const afterOne = yield* failures;
+
+      yield* idle;
+
+      const afterTwo = yield* failures;
+
+      yield* idle;
+
+      const afterThree = yield* failures;
+
+      const heard = Effect.map(fixture.delivered, (all) =>
+        toSession(all, own.id).map((delivery) => delivery.message),
+      );
+
+      return {
+        worker,
+        afterReport,
+        afterOne,
+        afterTwo,
+        afterThree,
+        heard: yield* heard,
+      };
+    }),
+  );
+
+  expect(result.heard[0]).toBe(
+    `Worker (${result.worker.id}) is idle. Its turn ended with a report. Its last message: All done: tests pass and it is pushed. sessions.transcript reads its output.`,
+  );
+  expect(result.heard[1]).toContain("Its turn stopped partway");
+  expect(result.afterReport).toEqual([]);
+  expect(result.afterOne).toEqual([]);
+  expect(result.afterTwo).toEqual(["Worker keeps stopping without a report"]);
+  expect(result.afterThree).toEqual(result.afterTwo);
+});
+
+test("a session running with no activity for 30 minutes wakes its coordinator once, with what it was doing, and again only after new activity", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const own = yield* coordinatorOf(upkeep);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      yield* Ref.set(fixture.transcript, [yield* toolMessage("m1", "running")]);
+
+      yield* minutes(29);
+
+      const early = yield* stuckHeard(own.id);
+
+      yield* minutes(2);
+
+      const first = yield* stuckHeard(own.id);
+
+      yield* minutes(40);
+
+      const later = yield* stuckHeard(own.id);
+
+      yield* Ref.set(fixture.transcript, [yield* toolMessage("m2", "running")]);
+
+      yield* minutes(31);
+
+      return { worker, early, first, later, again: yield* stuckHeard(own.id) };
+    }),
+  );
+
+  expect(result.early).toEqual([]);
+  expect(result.first).toHaveLength(1);
+  expect(result.first[0]).toContain(`Worker (${result.worker.id}) looks stuck`);
+  expect(result.first[0]).toContain("running for 30 minutes");
+  expect(result.first[0]).toContain("a shell call (running)");
+  expect(result.later).toHaveLength(1);
+  expect(result.again).toHaveLength(2);
+});
+
+test("a session waiting on a permission for 10 minutes wakes its coordinator once, a new wait wakes it again, and a coordinator's own session reports to General", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      yield* ready;
+
+      const sessions = yield* Service;
+      const own = yield* coordinatorOf(upkeep);
+      const chief = yield* coordinatorOf(general);
+      const worker = yield* begin({ work: (yield* newWork(upkeep)).id });
+
+      const wait = (session: string) =>
+        sessions.observe({
+          session: SessionId.make(session),
+          state: "waiting",
+          until: "permission: run ls",
+        });
+
+      yield* wait(worker.id);
+      yield* wait(own.id);
+      yield* sessions.observe({ session: chief.id, state: "idle" });
+      yield* minutes(9);
+
+      const early = yield* stuckHeard(own.id);
+
+      yield* minutes(2);
+
+      const first = yield* stuckHeard(own.id);
+
+      yield* minutes(20);
+
+      const later = yield* stuckHeard(own.id);
+
+      yield* sessions.observe({ session: worker.id, state: "running" });
+      yield* wait(worker.id);
+
+      yield* minutes(11);
+
+      return {
+        worker,
+        early,
+        first,
+        later,
+        again: yield* stuckHeard(own.id),
+        general: yield* stuckHeard(chief.id),
+      };
+    }),
+  );
+
+  expect(result.early).toEqual([]);
+  expect(result.first).toHaveLength(1);
+  expect(result.first[0]).toContain(
+    `Worker (${result.worker.id}) has been waiting 10 minutes on permission: run ls`,
+  );
+  expect(result.later).toHaveLength(1);
+  expect(result.again).toHaveLength(2);
+  expect(result.general).toHaveLength(1);
+  expect(result.general[0]).toContain("Coordinator: upkeep");
 });
 
 test("a coordinator with no session gets a warn row, not a wake, when its worker goes idle", async () => {
