@@ -29,11 +29,16 @@ import { GitHubConfig } from "./config.ts";
 type Use = TokenRequest["use"];
 
 const permissionsOf: Record<Use, Record<string, string>> = {
-  read: { contents: "read", metadata: "read", pull_requests: "read" },
+  read: {
+    contents: "read",
+    metadata: "read",
+    pull_requests: "read",
+    issues: "read",
+  },
   push: { contents: "write", workflows: "write" },
   comment: { issues: "write", pull_requests: "write" },
   review: { pull_requests: "write" },
-  labels: { issues: "write" },
+  labels: { issues: "write", pull_requests: "read" },
 };
 
 const refreshBefore = 5 * 60 * 1000;

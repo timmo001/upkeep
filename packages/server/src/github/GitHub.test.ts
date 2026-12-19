@@ -806,6 +806,7 @@ test("an installation token is made for the use's permissions and cached per ins
       const first = yield* github.token({ repo: upkeep, use: "read" });
       const cached = yield* github.token({ repo: upkeep, use: "read" });
       const push = yield* github.token({ repo: upkeep, use: "push" });
+      yield* github.token({ repo: upkeep, use: "labels" });
 
       yield* TestClock.adjust(56 * 60 * 1000);
       const renewed = yield* github.token({ repo: upkeep, use: "read" });
@@ -824,12 +825,22 @@ test("an installation token is made for the use's permissions and cached per ins
     Redacted.value(result.first.token),
   );
 
-  expect(minted).toHaveLength(3);
+  // `Api.usage` asks GraphQL for issues and pull requests together, which on
+  // a private repository needs both scopes
+  expect(minted).toHaveLength(4);
   expect(JSON.parse(minted[0]?.body ?? "{}")).toEqual({
-    permissions: { contents: "read", metadata: "read", pull_requests: "read" },
+    permissions: {
+      contents: "read",
+      metadata: "read",
+      pull_requests: "read",
+      issues: "read",
+    },
   });
   expect(JSON.parse(minted[1]?.body ?? "{}")).toEqual({
     permissions: { contents: "write", workflows: "write" },
+  });
+  expect(JSON.parse(minted[2]?.body ?? "{}")).toEqual({
+    permissions: { issues: "write", pull_requests: "read" },
   });
 
   expect(Redacted.value(result.renewed.token)).not.toBe(

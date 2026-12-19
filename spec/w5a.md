@@ -90,4 +90,4 @@ Once the integrator has added the `runs` suite: `mise run test:tear:system runs`
 ## Settled since the first draft
 
 - **G1:** `repo` is bindable from the firing. A schedule still names no repository, so a daily sweep keeps one call per repository.
-- **G28:** `TokenRequest.use` has `labels`, the App's issues write permission.
+- **G28:** `TokenRequest.use` has `labels`, the App's issues write permission, plus pull requests read for `Api.usage`.
