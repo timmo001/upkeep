@@ -1,0 +1,245 @@
+/**
+ * Refreshing lockfiles after a manifest changes, which W4's `install` doesn't
+ * do (it installs frozen, so an edited manifest would fail it): install where
+ * a changed manifest has a lockfile, move one dependency within its range,
+ * and write a lockfile afresh for lock file maintenance. Commands go through
+ * mise when the repository pins its tools. Lifted from `pre-rebuild`'s bump
+ * job.
+ */
+import {
+  Effect,
+  FileSystem,
+  Match,
+  Option,
+  Path,
+  Predicate,
+  Schedule,
+} from "effect";
+import * as Lockfiles from "./engine/Lockfiles.ts";
+import { run } from "./shared.ts";
+
+/**
+ * Each lockfile, the package manager that writes it and its install. CI is
+ * set, which makes pnpm freeze the lockfile the install has to change, so
+ * pnpm's is told not to.
+ */
+const lockfiles: ReadonlyArray<
+  readonly [string, string, ReadonlyArray<string>]
+> = [
+  ["bun.lock", "bun", ["install"]],
+  ["bun.lockb", "bun", ["install"]],
+  ["pnpm-lock.yaml", "pnpm", ["install", "--no-frozen-lockfile"]],
+  ["package-lock.json", "npm", ["install"]],
+  ["yarn.lock", "yarn", ["install"]],
+];
+
+/**
+ * How npm answers when a version isn't served yet, though its own address
+ * already answers: the installer reads the package's version list, which
+ * lags, and then downloads the tarball, which can 404 for a while after.
+ */
+const notOnNpm =
+  /No version matching|ERR_PNPM_NO_MATCHING_VERSION|\(but package exists\)|The latest release of \S+ is|ETARGET|No matching version found|\.tgz\b.*\b404\b|\b404\b.*\.tgz\b/;
+
+/** Whether an install failed only because a new version isn't on npm yet. */
+export const missingOnNpm = (output: string) => notOnNpm.test(output);
+
+const lockfileIn = Effect.fnUntraced(function* (folder: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  for (const entry of lockfiles) {
+    if (yield* fs.exists(path.join(folder, entry[0]))) return entry;
+  }
+
+  return undefined;
+});
+
+/** Whether a repository pins its tools with mise. */
+export const usesMise = Effect.fnUntraced(function* (directory: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+
+  return (
+    (yield* fs.exists(path.join(directory, "mise.toml"))) ||
+    (yield* fs.exists(path.join(directory, ".mise.toml")))
+  );
+});
+
+/** Runs a command through mise when the repository pins its tools. */
+export const tool = (
+  mise: boolean,
+  command: string,
+  args: ReadonlyArray<string>,
+  cwd: string,
+) =>
+  mise
+    ? run(cwd, "mise", ["exec", "--", command, ...args])
+    : run(cwd, command, args);
+
+/**
+ * Share one copy of each package in a bun.lock an install just wrote. Bun
+ * keeps a nested copy while its range allows, so a library pinning a newer
+ * @codemirror/view leaves the older one under its own CodeMirror
+ * dependencies, and the two copies fail its typecheck. Drops those copies and
+ * installs again; a lockfile it can't parse is left as it is.
+ */
+const dedupeBunLock = Effect.fnUntraced(function* (
+  folder: string,
+  mise: boolean,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const file = path.join(folder, "bun.lock");
+  const text = yield* fs.readFileString(file);
+
+  const deduped = yield* Effect.try({
+    try: () => Lockfiles.dedupeBunLock(text),
+    catch: (cause) => cause,
+  }).pipe(Effect.option);
+
+  if (Option.isNone(deduped) || deduped.value.dropped.length === 0) return;
+
+  yield* fs.writeFileString(file, deduped.value.text);
+  yield* tool(mise, "bun", ["install"], folder);
+});
+
+/**
+ * Install where a changed manifest has a lockfile, in its own directory or
+ * the repository's root, sharing one copy of each package in a bun.lock.
+ * Returns the lockfiles to commit.
+ */
+export const install = Effect.fnUntraced(function* (
+  directory: string,
+  manifests: ReadonlyArray<string>,
+  mise: boolean,
+) {
+  const path = yield* Path.Path;
+  const done = new Set<string>();
+
+  for (const manifest of manifests) {
+    for (const folder of [path.dirname(manifest), "."]) {
+      const found = yield* lockfileIn(path.join(directory, folder));
+
+      if (found === undefined) continue;
+
+      const lockfile = path.join(folder, found[0]);
+
+      if (!done.has(lockfile)) {
+        yield* tool(
+          mise,
+          found[1],
+          found[2],
+          path.join(directory, folder),
+        ).pipe(
+          // npm can still be catching up with a version just published
+          Effect.retry({
+            while: (error) =>
+              Predicate.hasProperty(error, "message") &&
+              missingOnNpm(String(error.message)),
+            schedule: Schedule.exponential("15 seconds"),
+            times: 5,
+          }),
+        );
+
+        if (found[0] === "bun.lock")
+          yield* dedupeBunLock(path.join(directory, folder), mise);
+
+        done.add(lockfile);
+      }
+
+      break;
+    }
+  }
+
+  return [...done];
+});
+
+/**
+ * Move one dependency to a version within its range in the lockfile beside
+ * its manifest, as Renovate's update-lockfile does: pnpm updates without
+ * saving, Yarn upgrades to the newest release in the range, and Bun and npm,
+ * which save the version to the manifest too, have it put back and install
+ * again to keep the range.
+ */
+export const updateLocked = Effect.fnUntraced(function* (
+  directory: string,
+  manifest: string,
+  lockfile: string,
+  dependency: { readonly name: string; readonly version: string },
+  mise: boolean,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const entry = lockfiles.find(([name]) => name === path.basename(lockfile));
+
+  if (entry === undefined) return;
+
+  const [, manager, reinstall] = entry;
+  const pinned = `${dependency.name}@${dependency.version}`;
+  const file = path.join(directory, manifest);
+  const before = yield* fs.readFileString(file);
+
+  // Berry's lockfile has its metadata at the top level, Yarn 1's doesn't
+  const berry =
+    manager === "yarn" &&
+    /^__metadata:/m.test(
+      yield* fs.readFileString(path.join(directory, lockfile)),
+    );
+
+  const args = Match.value(manager).pipe(
+    Match.when("pnpm", () => ["update", "--no-save", pinned]),
+    Match.when("yarn", () =>
+      berry ? ["up", "-R", dependency.name] : ["upgrade", dependency.name],
+    ),
+    Match.when("npm", () => ["install", "--no-audit", pinned]),
+    Match.orElse(() => ["update", pinned]),
+  );
+
+  yield* tool(mise, manager, args, path.dirname(file));
+
+  if ((yield* fs.readFileString(file)) === before) return;
+
+  yield* fs.writeFileString(file, before);
+
+  yield* tool(
+    mise,
+    manager,
+    reinstall,
+    path.join(directory, path.dirname(lockfile)),
+  );
+});
+
+/**
+ * Whether `regenerate` can write a lockfile afresh. bun.lockb isn't one, as
+ * Bun now writes a text bun.lock in its place.
+ */
+export const regenerates = (lockfile: string) =>
+  lockfiles.some(
+    ([name]) => name !== "bun.lockb" && lockfile.split("/").at(-1) === name,
+  );
+
+/**
+ * Delete a lockfile and install again, as Renovate's lock file maintenance
+ * does, so everything the manifests allow moves to its latest.
+ */
+export const regenerate = Effect.fnUntraced(function* (
+  directory: string,
+  lockfile: string,
+  mise: boolean,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const entry = lockfiles.find(([name]) => name === path.basename(lockfile));
+
+  if (entry === undefined || !regenerates(lockfile)) return;
+
+  yield* fs.remove(path.join(directory, lockfile));
+
+  yield* tool(
+    mise,
+    entry[1],
+    entry[2],
+    path.join(directory, path.dirname(lockfile)),
+  );
+});

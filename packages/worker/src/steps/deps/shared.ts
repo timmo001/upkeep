@@ -1,0 +1,428 @@
+/**
+ * What the four dependency steps share: which repositories a call is for and
+ * which of them are left alone, the commands that check a change and running
+ * them through W3's `CheckRunner`, running a command in a worktree, one push
+ * per repository (retried once on a moved branch) and holding it under
+ * `hold`, and how a checkout failure reads as a step's. Nothing here knows a
+ * dependency or a pin.
+ */
+import { Api, GitHub } from "@timmo001/effect-gh";
+import { Service as Held } from "@upkeep/api/held/Service";
+import type { AutomationId, Json, RepoSlug } from "@upkeep/api/ids";
+import { Sha } from "@upkeep/api/ids";
+import type { Fired } from "@upkeep/api/runs/Schema";
+import { Output, StepFailed, type Finding, type StepContext } from "@upkeep/api/steps";
+import {
+  Clock,
+  DateTime,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Predicate,
+  Schema,
+} from "effect";
+import { CheckRunner, lastLines } from "../../agents/run/Checks.ts";
+import {
+  ForeignCommit,
+  InstallFailed,
+  PushRejected,
+  type Worktree,
+  type WouldPush,
+} from "../../checkouts/Checkouts.ts";
+import * as Git from "../../checkouts/Git.ts";
+import { DepsError } from "./engine/Policy.ts";
+import { Host } from "./Host.ts";
+
+export const sameRepo = (a: string, b: string) =>
+  a.toLowerCase() === b.toLowerCase();
+
+/** The repository an event or a hand firing names, when it names one. */
+export const firedRepo = (fired: Fired): RepoSlug | undefined =>
+  "repo" in fired ? fired.repo : undefined;
+
+export const stepFailed = (step: string, message: string, transient = false) =>
+  new StepFailed({ step, message, transient });
+
+const Repository = Schema.Struct({
+  archived: Schema.Boolean,
+  fork: Schema.Boolean,
+  default_branch: Schema.String,
+});
+
+/** A repository as GitHub describes it. */
+export const readRepository = Effect.fnUntraced(function* (
+  step: string,
+  repo: RepoSlug,
+) {
+  const host = yield* Host;
+  const client = yield* host.github({ repo, use: "read" });
+
+  return yield* Api.json(
+    { endpoint: `repos/${repo}`, method: "GET" },
+    Repository,
+  ).pipe(
+    Effect.provideService(GitHub, client),
+    Effect.mapError((error) => host.failure(step, error)),
+  );
+});
+
+export interface Target {
+  readonly repo: RepoSlug;
+  /** The branch GitHub calls the default. */
+  readonly branch: string;
+}
+
+/**
+ * The repositories a call is for: the input's, else the firing's, else every
+ * tracked one. Archived and forked repositories, and any not tracked, are
+ * left with one line in the run log; a step over every tracked repository
+ * also leaves those parked for the repository or this automation, since the
+ * gate only checks the firing's own.
+ */
+export const targets = Effect.fnUntraced(function* (input: {
+  readonly step: string;
+  readonly repo: RepoSlug | undefined;
+  readonly automation: AutomationId;
+  readonly fired: Fired;
+}) {
+  const host = yield* Host;
+  const tracked = yield* host.tracked;
+  const named = input.repo ?? firedRepo(input.fired);
+  const many = named === undefined;
+  const candidates = many ? tracked : [named];
+  const parks = many ? yield* host.parks : [];
+  const now = yield* Clock.currentTimeMillis;
+  const found: Array<Target> = [];
+
+  for (const repo of candidates) {
+    if (!tracked.some((each) => sameRepo(each, repo))) {
+      yield* host.log.info(`${repo}: skipped, not tracked`);
+
+      continue;
+    }
+
+    const parked = parks.find(
+      (park) =>
+        sameRepo(park.repo, repo) &&
+        (park.automation === undefined ||
+          park.automation === input.automation) &&
+        (park.until === undefined || DateTime.toEpochMillis(park.until) > now),
+    );
+
+    if (parked !== undefined) {
+      yield* host.log.info(`${repo}: skipped, parked: ${parked.reason}`);
+
+      continue;
+    }
+
+    const info = yield* readRepository(input.step, repo);
+
+    if (info.archived || info.fork) {
+      yield* host.log.info(
+        `${repo}: skipped, ${info.archived ? "archived" : "a fork"}`,
+      );
+
+      continue;
+    }
+
+    found.push({ repo, branch: info.default_branch });
+  }
+
+  return found;
+});
+
+/** A failure from checkouts, git or a file as a step's: a git failure or a branch that moved is worth another try. */
+export const failureOf =
+  (step: string, repo: string) =>
+  (error: Error): StepFailed => {
+    if (error instanceof StepFailed) return error;
+
+    if (error instanceof DepsError)
+      return stepFailed(
+        step,
+        `${repo}: ${error.message}`,
+        error.transient === true,
+      );
+
+    if (error instanceof PushRejected)
+      return stepFailed(
+        step,
+        `${repo}: the push to ${error.branch} was rejected (${error.reason}): ${error.message}`,
+        error.reason === "moved",
+      );
+
+    if (error instanceof ForeignCommit)
+      return stepFailed(
+        step,
+        `${repo}: ${error.sha} belongs to run ${error.run}`,
+      );
+
+    if (error instanceof InstallFailed)
+      return stepFailed(
+        step,
+        `${repo}: ${error.command} failed: ${error.message}`,
+      );
+
+    return stepFailed(
+      step,
+      `${repo}: ${Predicate.isError(error) ? error.message : String(error)}`,
+      error instanceof Git.GitFailed,
+    );
+  };
+
+/** The outcome of one repository in a sweep. */
+export interface Failed {
+  readonly repo: RepoSlug;
+  readonly error: StepFailed;
+}
+
+/**
+ * Runs `body` for each repository, `concurrency` at a time. A repository
+ * that fails doesn't stop the others; its failure is returned with the rest.
+ * A transient one does, since every repository after it would hit the same
+ * rate limit or lost connection and the executor retries the step after a
+ * wait.
+ */
+export const sweep = <
+  T extends { readonly repo: RepoSlug },
+  A,
+  E extends Error,
+  R,
+>(
+  step: string,
+  items: ReadonlyArray<T>,
+  concurrency: number,
+  body: (target: T) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const host = yield* Host;
+    const done: Array<A> = [];
+    const failed: Array<Failed> = [];
+
+    yield* Effect.forEach(
+      items,
+      (target) =>
+        body(target).pipe(
+          Effect.mapError(failureOf(step, target.repo)),
+          Effect.matchEffect({
+            onSuccess: (value) => Effect.sync(() => void done.push(value)),
+            onFailure: (error) =>
+              error.transient
+                ? Effect.fail(error)
+                : host.log
+                    .error(error.message)
+                    .pipe(
+                      Effect.andThen(
+                        Effect.sync(
+                          () => void failed.push({ repo: target.repo, error }),
+                        ),
+                      ),
+                    ),
+          }),
+        ),
+      { concurrency, discard: true },
+    );
+
+    return { done, failed };
+  });
+
+/** Retries an attempt once when the branch moved under its push, building it again on the new tip. */
+export const pushingOnce = <A, E, R>(
+  attempt: Effect.Effect<A, E | PushRejected, R>,
+) =>
+  attempt.pipe(
+    Effect.catchIf(
+      (error): error is PushRejected =>
+        error instanceof PushRejected && error.reason === "moved",
+      () => attempt,
+    ),
+  );
+
+const Tasks = Schema.Struct({
+  tasks: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+
+const decodeTasks = Schema.decodeUnknownOption(Tasks);
+
+/** The mise tasks a worktree's `mise.toml` defines, none without one. */
+export const miseTasks = Effect.fnUntraced(function* (path: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const paths = yield* Path.Path;
+
+  for (const name of ["mise.toml", ".mise.toml"]) {
+    const file = paths.join(path, name);
+
+    if (!(yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false))))
+      continue;
+
+    const text = yield* fs
+      .readFileString(file)
+      .pipe(Effect.orElseSucceed(() => ""));
+
+    const parsed = yield* Effect.try(() => Bun.TOML.parse(text)).pipe(
+      Effect.map(decodeTasks),
+      Effect.orElseSucceed(() => Option.none()),
+    );
+
+    return Option.match(parsed, {
+      onNone: () => [],
+      onSome: ({ tasks }) => Object.keys(tasks ?? {}),
+    });
+  }
+
+  return [];
+});
+
+/** What to check a change with: the configured commands, else `mise run check` where the repository has that task. */
+export const commandsFor = Effect.fnUntraced(function* (
+  configured: ReadonlyArray<string> | undefined,
+  path: string,
+) {
+  if (configured !== undefined) return configured;
+
+  return (yield* miseTasks(path)).includes("check") ? ["mise run check"] : [];
+});
+
+/** Runs a command in a worktree to its end; only a failure to start fails. */
+export const exec = Effect.fnUntraced(function* (
+  path: string,
+  command: string,
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>> = {},
+) {
+  const git = yield* Git.make;
+
+  return yield* git.exec(command, args, {
+    cwd: path,
+    env: { MISE_TRUSTED_CONFIG_PATHS: path, MISE_YES: "1", CI: "1", ...env },
+  });
+});
+
+/** Runs a command in a worktree, failing with its last output when it exits non-zero. */
+export const run = Effect.fnUntraced(function* (
+  path: string,
+  command: string,
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>> = {},
+) {
+  const out = yield* exec(path, command, args, env);
+
+  if (out.exitCode === 0) return out.stdout;
+
+  return yield* new Git.GitFailed({
+    command: [command, ...args].join(" "),
+    exitCode: out.exitCode,
+    message: (out.stderr.trim() || out.stdout.trim()).slice(-1000),
+  });
+});
+
+/** `git` in a worktree, with a failing exit as an error. */
+export const git = (path: string, args: ReadonlyArray<string>) =>
+  run(path, "git", args);
+
+const decodeObject = Schema.decodeUnknownOption(
+  Schema.Record(Schema.String, Schema.Json),
+);
+
+/** A finding's data as an object, empty when it isn't one. */
+export const objectOf = (data: Json | undefined): Record<string, Json> =>
+  Option.getOrElse(decodeObject(data), () => ({}));
+
+/** A finding with why it was left, in its summary and its data. */
+export const withReason = (finding: Finding, reason: string): Finding =>
+  Object.assign({}, finding, {
+    summary: `${finding.summary}: ${reason}`,
+    data: { ...objectOf(finding.data), reason },
+  });
+
+/** The commit a worktree is at. */
+export const headOf = Effect.fnUntraced(function* (path: string) {
+  return (yield* git(path, ["rev-parse", "HEAD"])).trim();
+});
+
+/** Puts a worktree back to a commit, dropping what was edited and any new files. */
+export const resetTo = Effect.fnUntraced(function* (
+  path: string,
+  commit: string,
+) {
+  yield* git(path, ["reset", "--quiet", "--hard", commit]);
+  yield* git(path, ["clean", "--quiet", "-fd"]);
+});
+
+/** Whether a worktree has changes to commit. */
+export const dirty = Effect.fnUntraced(function* (path: string) {
+  return (yield* git(path, ["status", "--porcelain"])).trim() !== "";
+});
+
+export type Checked =
+  | { readonly passed: true; readonly ran: ReadonlyArray<string> }
+  | { readonly passed: false; readonly command: string; readonly why: string };
+
+/** Runs commands through `CheckRunner`, stopping at the first that fails. */
+export const runChecks = Effect.fnUntraced(function* (
+  worktree: Worktree,
+  commands: ReadonlyArray<string>,
+  kind: "test" | "suite" = "suite",
+) {
+  const runner = yield* CheckRunner;
+
+  const commit = yield* headOf(worktree.path).pipe(
+    Effect.mapError((error) => stepFailed("checks", error.message)),
+  );
+
+  const sha = yield* Schema.decodeUnknownEffect(Sha)(commit).pipe(
+    Effect.mapError((error) => stepFailed("checks", error.message)),
+  );
+
+  for (const command of commands) {
+    const result = yield* runner.run({
+      worktree,
+      repo: worktree.repo,
+      commit: sha,
+      command,
+      kind,
+      speed: "full",
+    });
+
+    if (!result.passed)
+      return {
+        passed: false,
+        command,
+        why: lastLine(result.summary),
+      } satisfies Checked;
+  }
+
+  return { passed: true, ran: commands } satisfies Checked;
+});
+
+/** The last line of some output with text on it, for a one-line reason. */
+export const lastLine = (summary: string) =>
+  lastLines(summary).split("\n").at(-1) ?? "no output";
+
+/** Holds a push: the run's held item for it, and the output that says so. */
+export const holdPush = Effect.fnUntraced(function* (input: {
+  readonly step: string;
+  readonly context: StepContext;
+  readonly repo: RepoSlug;
+  readonly would: WouldPush;
+}) {
+  const held = yield* Held;
+  const { would, repo, context } = input;
+
+  const item = yield* held.hold({
+    key: `${context.run}:${input.step}:${repo}`,
+    kind: "output",
+    coordinator: context.coordinator,
+    title: would.title,
+    summary: would.summary,
+    choices: [],
+    about: { run: context.run, repo },
+  });
+
+  return Output.cases.Held.make({
+    held: item.id,
+    title: would.title,
+    summary: would.summary,
+  });
+});

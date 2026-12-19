@@ -1,0 +1,428 @@
+/**
+ * The `deps` step: keep a repository's dependencies up to date by the
+ * policy its updater config sets (Renovate's, read, never run). `check` reads
+ * a worktree of the default branch, finds the groups of updates and one
+ * finding for each group Upkeep owns, and for lock file maintenance when it
+ * is due; groups the updater automerges are only logged. `act`, in the
+ * repositories set to apply, applies each group in order, refreshes the
+ * lockfile, runs the regression check when the rules say so and the checks,
+ * and commits it, or resets it and keeps it for the agent step; then pushes
+ * once. Elsewhere it reports what it would do and edits nothing.
+ */
+import { GitHub } from "@timmo001/effect-gh";
+import type { Service as Held } from "@upkeep/api/held/Service";
+import type { Json, RepoSlug } from "@upkeep/api/ids";
+import {
+  defineStep,
+  Output,
+  type Finding,
+  type StepContext,
+  type StepInput,
+  type StepOutcome,
+} from "@upkeep/api/steps";
+import { Effect, Layer, Option, Predicate } from "effect";
+import type { FileSystem, Path } from "effect";
+import type { HttpClient } from "effect/http";
+import type { ChildProcessSpawner } from "effect/process";
+import type { CheckRunner } from "../../agents/run/Checks.ts";
+import { Checkouts, type Worktree } from "../../checkouts/Checkouts.ts";
+import { CurrentRun } from "../../runtime/Steps.ts";
+import { applyGroup, maintainLockfiles } from "./apply.ts";
+import { DepsConfig, sectionKey } from "./config.ts";
+import { Datasources } from "./engine/Datasources.ts";
+import { Updaters } from "./engine/Updaters.ts";
+import { Host } from "./Host.ts";
+import * as Lock from "./lock.ts";
+import {
+  describe,
+  maintenanceBranch,
+  maintenanceDue,
+  maintenanceOwner,
+  maintenanceSubject,
+  planRepository,
+} from "./plan.ts";
+import {
+  holdPush,
+  objectOf,
+  pushingOnce,
+  sweep,
+  targets,
+  withReason,
+  type Failed,
+} from "./shared.ts";
+
+const id = "deps";
+
+const keyOf = (repo: string, name: string) => `deps:${repo}:${name}`;
+
+/** What the engine needs around it, over one client for the repository. */
+const environment = (client: GitHub["Service"]) =>
+  Layer.mergeAll(
+    Datasources.layer.pipe(Layer.provide(Layer.succeed(GitHub, client))),
+    Updaters.layer,
+  );
+
+/** A plan over a worktree of the default branch. */
+const planned = (repo: RepoSlug, worktree: Worktree) =>
+  planRepository({
+    repo,
+    branch: worktree.branch ?? "main",
+    path: worktree.path,
+  });
+
+/** Runs the engine over one read client for the repository. */
+const withEngine = <A, E, R>(repo: RepoSlug, effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const host = yield* Host;
+    const client = yield* host.github({ repo, use: "read" });
+
+    return yield* effect.pipe(
+      Effect.provide(environment(client)),
+      Effect.provideService(GitHub, client),
+    );
+  });
+
+const findingOf = (
+  repo: RepoSlug,
+  name: string,
+  summary: string,
+  data: Json,
+): Finding => ({
+  key: keyOf(repo, name),
+  kind: "deps-group",
+  summary,
+  repo,
+  data,
+});
+
+/** One repository's findings: a group Upkeep owns each, and lock file maintenance when it's due. */
+const inspect = Effect.fnUntraced(function* (target: {
+  readonly repo: RepoSlug;
+}) {
+  const host = yield* Host;
+  const checkouts = yield* Checkouts;
+  const { repo } = target;
+
+  return yield* withEngine(
+    repo,
+    Effect.scoped(
+      Effect.gen(function* () {
+        const worktree = yield* checkouts.worktree({ repo, name: "deps" });
+        const plan = yield* planned(repo, worktree);
+
+        if (Option.isNone(plan)) {
+          yield* host.log.info(`${repo}: no dependency updater config`);
+
+          return [] satisfies ReadonlyArray<Finding>;
+        }
+
+        const { groups, policy } = plan.value;
+
+        const found = groups
+          .filter((group) => group.owner === "upkeep")
+          .map((group) =>
+            findingOf(repo, group.branch, group.name, {
+              name: group.name,
+              branch: group.branch,
+              updates: [...new Set(group.updates.map(describe))],
+            }),
+          );
+
+        if (
+          policy.maintenance !== undefined &&
+          maintenanceOwner(policy) === "upkeep" &&
+          (yield* maintenanceDue(worktree.path, policy.maintenance.everyDays))
+        )
+          found.push(
+            findingOf(repo, maintenanceBranch, maintenanceSubject, {
+              name: maintenanceSubject,
+              branch: maintenanceBranch,
+              updates: [],
+            }),
+          );
+
+        return found;
+      }),
+    ),
+  );
+});
+
+export const check = Effect.fn("deps.check")(function* (
+  input: StepInput<"deps">,
+  context: StepContext,
+) {
+  const current = yield* CurrentRun;
+
+  const repos = yield* targets({
+    step: id,
+    repo: input.repo,
+    automation: context.automation,
+    fired: current.fired,
+  });
+
+  const { done, failed } = yield* sweep(id, repos, 2, inspect);
+
+  const [first] = failed;
+
+  // One repository whose config can't be read fails the step; among many it is logged and the rest go on
+  if (first !== undefined && done.flat().length === 0)
+    return yield* first.error;
+
+  return done.flat();
+});
+
+/** What one repository's apply came to. */
+interface Result {
+  readonly repo: RepoSlug;
+  readonly outputs: ReadonlyArray<Output>;
+  readonly pushed: boolean;
+  readonly held: boolean;
+  readonly kept: ReadonlyArray<Finding>;
+}
+
+const reportOf = (repo: string, findings: ReadonlyArray<Finding>) =>
+  [
+    `Dependency updates for ${repo}, which Upkeep doesn't apply yet:`,
+    "",
+    ...findings.flatMap((finding) => {
+      const { updates } = objectOf(finding.data);
+
+      return [
+        `- ${finding.summary}`,
+        ...(Array.isArray(updates)
+          ? updates.map((line) => `  - ${String(line)}`)
+          : []),
+      ];
+    }),
+  ].join("\n");
+
+/** One repository: apply what was found, or report it, then push once. */
+const applyIn = Effect.fnUntraced(function* (
+  repo: RepoSlug,
+  findings: ReadonlyArray<Finding>,
+  context: StepContext,
+) {
+  const host = yield* Host;
+  const checkouts = yield* Checkouts;
+  const config = yield* host.section(sectionKey, DepsConfig);
+
+  if (!config.apply.some((name) => name.toLowerCase() === repo.toLowerCase())) {
+    yield* host.log.info(`${repo}: not set to apply, so reporting only`);
+
+    return {
+      repo,
+      outputs: [
+        Output.cases.Report.make({
+          id: `deps:${repo}`,
+          title: `Dependency updates for ${repo}`,
+          markdown: reportOf(repo, findings),
+        }),
+      ],
+      pushed: false,
+      held: false,
+      kept: [],
+    } satisfies Result;
+  }
+
+  const wanted = new Map(findings.map((finding) => [finding.key, finding]));
+
+  const attempt = Effect.scoped(
+    Effect.gen(function* () {
+      const worktree = yield* checkouts.worktree({
+        repo,
+        name: "deps",
+        run: context.run,
+      });
+
+      // The tools and what is installed now, before the edits change the manifests
+      yield* checkouts.install(worktree);
+
+      const plan = yield* planned(repo, worktree);
+      const kept: Array<Finding> = [];
+
+      if (Option.isNone(plan)) return { kept };
+
+      const mise = yield* Lock.usesMise(worktree.path);
+      let committed = 0;
+
+      for (const group of plan.value.groups) {
+        const finding = wanted.get(keyOf(repo, group.branch));
+
+        if (finding === undefined || group.owner !== "upkeep") continue;
+
+        const applied = yield* applyGroup({
+          repo,
+          worktree,
+          group,
+          config,
+          context,
+          mise,
+          checkouts,
+        });
+
+        if (applied.kind === "Committed") committed += 1;
+
+        if (applied.kind === "Kept")
+          kept.push(withReason(finding, applied.reason));
+      }
+
+      const maintenance = wanted.get(keyOf(repo, maintenanceBranch));
+
+      if (maintenance !== undefined) {
+        const applied = yield* maintainLockfiles({
+          repo,
+          worktree,
+          policy: plan.value.policy,
+          config,
+          context,
+          mise,
+          checkouts,
+        });
+
+        if (applied.kind === "Committed") committed += 1;
+
+        if (applied.kind === "Kept")
+          kept.push(withReason(maintenance, applied.reason));
+      }
+
+      if (committed === 0) return { kept };
+
+      const result = yield* checkouts.push(worktree, {
+        branch: worktree.branch ?? "main",
+        run: context.run,
+        hold: context.hold,
+      });
+
+      return { kept, result };
+    }),
+  );
+
+  const landed = yield* withEngine(repo, pushingOnce(attempt));
+
+  if (landed.result === undefined)
+    return {
+      repo,
+      outputs: [],
+      pushed: false,
+      held: false,
+      kept: landed.kept,
+    } satisfies Result;
+
+  if (Predicate.isTagged(landed.result, "WouldPush")) {
+    const output = yield* holdPush({
+      step: id,
+      context,
+      repo,
+      would: landed.result,
+    });
+
+    return {
+      repo,
+      outputs: [output],
+      pushed: false,
+      held: true,
+      kept: landed.kept,
+    } satisfies Result;
+  }
+
+  return {
+    repo,
+    outputs: [Output.cases.Push.make(landed.result)],
+    pushed: true,
+    held: false,
+    kept: landed.kept,
+  } satisfies Result;
+});
+
+const listed = (repos: ReadonlyArray<string>) => repos.join(", ");
+
+const summarise = (
+  done: ReadonlyArray<Result>,
+  failed: ReadonlyArray<Failed>,
+  findings: ReadonlyArray<Finding>,
+): StepOutcome => {
+  const outputs = done.flatMap((result) => result.outputs);
+  const kept = done.flatMap((result) => result.kept);
+  const pushed = done.flatMap((result) => (result.pushed ? [result.repo] : []));
+  const held = done.flatMap((result) => (result.held ? [result.repo] : []));
+
+  if (failed.length > 0)
+    return {
+      outcome: "failed",
+      summary: `Couldn't update ${listed(failed.map((each) => each.repo))}: ${failed.map((each) => each.error.message).join("; ")}`,
+      findings: [
+        ...kept,
+        ...findings.filter((finding) =>
+          failed.some((each) => each.repo === finding.repo),
+        ),
+      ],
+      outputs,
+      agent: false,
+    };
+
+  if (held.length > 0)
+    return {
+      outcome: "held",
+      summary: `Held the updates for ${listed(held)}`,
+      findings: kept,
+      outputs,
+      agent: false,
+    };
+
+  if (outputs.length === 0 && kept.length === 0)
+    return {
+      outcome: "nothing",
+      summary: "Nothing to update",
+      findings: [],
+      outputs,
+      agent: false,
+    };
+
+  return {
+    outcome: "done",
+    summary:
+      pushed.length > 0
+        ? `Pushed updates to ${listed(pushed)}${kept.length > 0 ? `, ${kept.length} left for an agent` : ""}`
+        : kept.length > 0
+          ? `${kept.length} updates left for an agent`
+          : "Reported what it would update",
+    findings: kept,
+    outputs,
+    agent: false,
+  };
+};
+
+export const act = Effect.fn("deps.act")(function* (
+  findings: ReadonlyArray<Finding>,
+  _input: StepInput<"deps">,
+  context: StepContext,
+) {
+  const byRepo = new Map<RepoSlug, Array<Finding>>();
+
+  for (const finding of findings) {
+    if (finding.repo === undefined) continue;
+
+    byRepo.set(finding.repo, [...(byRepo.get(finding.repo) ?? []), finding]);
+  }
+
+  const repos = [...byRepo.keys()].toSorted().map((repo) => ({ repo }));
+
+  const { done, failed } = yield* sweep(id, repos, 1, ({ repo }) =>
+    applyIn(repo, byRepo.get(repo) ?? [], context),
+  );
+
+  return summarise(done, failed, findings);
+});
+
+export const step = defineStep<
+  "deps",
+  | Host
+  | Held
+  | Checkouts
+  | CheckRunner
+  | CurrentRun
+  | HttpClient.HttpClient
+  | FileSystem.FileSystem
+  | Path.Path
+  | ChildProcessSpawner.ChildProcessSpawner
+>({ id, check, act });

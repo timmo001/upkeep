@@ -1,0 +1,459 @@
+/**
+ * Applying one group of updates, or lock file maintenance, in a worktree: edit
+ * the files, refresh the lockfiles, run the regression check when the rules
+ * say it's needed and the repository opts in, then the checks, and commit. A
+ * group that fails a check, or needs a regression check with nothing to run
+ * it, is reset and kept, with why, for the agent step. Nothing here pushes.
+ */
+import type { StepContext } from "@upkeep/api/steps";
+import { Effect, FileSystem, Option, Path } from "effect";
+import type { Checkouts } from "../../checkouts/Checkouts.ts";
+import type { Worktree } from "../../checkouts/Checkouts.ts";
+import type { DepsConfig, RepoSettings } from "./config.ts";
+import { Datasources } from "./engine/Datasources.ts";
+import * as Applier from "./engine/Applier.ts";
+import * as Managers from "./engine/Managers.ts";
+import type * as Planner from "./engine/Planner.ts";
+import type { Policy } from "./engine/Policy.ts";
+import { Host } from "./Host.ts";
+import * as Lock from "./lock.ts";
+import { maintenanceSubject, describe } from "./plan.ts";
+import * as Regression from "./regression.ts";
+import {
+  commandsFor,
+  git,
+  headOf,
+  miseTasks,
+  resetTo,
+  run,
+  runChecks,
+} from "./shared.ts";
+
+/** What applying a group came to. */
+export type Applied =
+  | { readonly kind: "Committed" }
+  | { readonly kind: "Unchanged" }
+  | { readonly kind: "Kept"; readonly reason: string };
+
+const kept = (reason: string): Applied => ({ kind: "Kept", reason });
+
+/** Where an update's release notes and changes are without reading them, when its versions are a GitHub repository's tags. */
+const tagLinks = (update: Planner.Update) => {
+  const source = update.dependency.sourceUrl ?? "";
+  const { datasource } = update.dependency;
+
+  if (
+    !source.startsWith("https://github.com/") ||
+    (datasource !== "github-releases" && datasource !== "github-tags")
+  )
+    return {};
+
+  return {
+    notes:
+      datasource === "github-releases"
+        ? `${source}/releases/tag/${update.to}`
+        : undefined,
+    compare: `${source}/compare/${update.from}...${update.to}`,
+  };
+};
+
+/**
+ * A group's regression verdict: each update goes by its type, and only one
+ * its type can't settle has its release notes read; the most severe verdict
+ * across the group wins. Unclear is checked.
+ */
+const regressionFor = Effect.fnUntraced(function* (
+  repo: string,
+  group: Planner.Group,
+) {
+  const host = yield* Host;
+  const datasources = yield* Datasources;
+
+  const decided = yield* Effect.forEach(
+    group.updates,
+    Effect.fnUntraced(function* (update) {
+      const name = update.newName ?? update.dependency.depName;
+      const against = `${name} ${update.to}`;
+
+      if (update.updateType === "replacement")
+        return {
+          against,
+          verdict: "unclear",
+          why: `it replaces ${update.dependency.depName} with ${name}`,
+        } satisfies Regression.Decided & { readonly against: string };
+
+      const change = {
+        updateType: update.updateType,
+        from: update.from,
+        to: update.to,
+        lockfile: update.lockfile,
+      };
+
+      const links = tagLinks(update);
+      const byType = Regression.decide(change);
+
+      if (byType.verdict !== "unclear") return { against, ...links, ...byType };
+
+      const notes = yield* datasources
+        .notes(update.dependency, update.from, update.to)
+        .pipe(
+          Effect.catch((error) =>
+            host.log
+              .warn(
+                `${repo}: couldn't read the release notes of ${against}: ${error.message}`,
+              )
+              .pipe(Effect.as(undefined)),
+          ),
+        );
+
+      return {
+        against,
+        notes: notes?.url ?? links.notes,
+        compare: notes?.compare ?? links.compare,
+        ...Regression.decide({ ...change, notes: notes?.text }),
+      };
+    }),
+    { concurrency: 4 },
+  );
+
+  const worst = Regression.worst(decided);
+
+  return decided.find((item) => item.verdict === worst?.verdict);
+});
+
+/** The commands changed since a commit and staged, as a repository's file names. */
+const changedFiles = Effect.fnUntraced(function* (path: string) {
+  yield* git(path, ["add", "-A"]);
+
+  return (yield* git(path, ["diff", "--cached", "--name-only"]))
+    .split("\n")
+    .filter((file) => file !== "");
+});
+
+/** Rebuilds committed files from the dependencies, when the repository says how. */
+const generate = Effect.fnUntraced(function* (
+  repo: string,
+  path: string,
+  commands: ReadonlyArray<string> | undefined,
+) {
+  if (commands === undefined || commands.length === 0) return;
+
+  const host = yield* Host;
+
+  for (const command of commands) yield* run(path, "sh", ["-c", command]);
+
+  yield* host.log.info(`${repo}: ${commands.join(", ")} ran`);
+});
+
+/**
+ * The checks and regression check of a change in a worktree. Returns the
+ * reason it can't land, or none when it can. Workflows alone only change CI,
+ * which checks them once they're pushed.
+ */
+export const verify = Effect.fnUntraced(function* (input: {
+  readonly repo: string;
+  readonly worktree: Worktree;
+  readonly config: RepoSettings;
+  readonly changed: ReadonlyArray<string>;
+  readonly regression: Option.Option<{
+    readonly against: string;
+    readonly why: string;
+    readonly notes?: string | undefined;
+    readonly compare?: string | undefined;
+  }>;
+}) {
+  const host = yield* Host;
+  const { repo, worktree, config } = input;
+
+  if (input.changed.every((file) => file.startsWith(".github/")))
+    return Option.none<string>();
+
+  yield* generate(repo, worktree.path, config.generate[repo]);
+
+  const commands = yield* commandsFor(config.checks[repo], worktree.path);
+
+  if (commands.length === 0)
+    yield* host.log.warn(
+      `${repo}: has no check or build task, so nothing ran before the push`,
+    );
+
+  const checked = yield* runChecks(worktree, commands);
+
+  if (!checked.passed) return Option.some(`checks failed: ${checked.why}`);
+
+  if (commands.length > 0)
+    yield* host.log.info(`${repo}: ${commands.join(", ")} passed`);
+
+  if (Option.isNone(input.regression)) return Option.none<string>();
+
+  const needed = input.regression.value;
+  const setting = config.regression[repo];
+  const tasks = yield* miseTasks(worktree.path);
+  const regression = Regression.commands(setting, tasks);
+
+  if (regression === undefined) return Option.none<string>();
+
+  const links = { notes: needed.notes, compare: needed.compare };
+
+  if (regression.length === 0) {
+    yield* host.log.warn(
+      `${repo}: ${Regression.line({ ...needed, outcome: "so it is left, unpushed, for an agent to apply and check", ...links })}`,
+    );
+
+    return Option.some(Regression.needsCheck);
+  }
+
+  const ran = yield* runChecks(worktree, regression, "test");
+
+  if (!ran.passed) {
+    yield* host.log.warn(
+      `${repo}: ${Regression.line({ ...needed, outcome: `and ${ran.command} failed`, ...links })}`,
+    );
+
+    return Option.some(`regression check failed: ${ran.why}`);
+  }
+
+  yield* host.log.info(
+    `${repo}: ran a regression check against ${needed.against}, as ${needed.why}: ${regression.join(", ")} passed`,
+  );
+
+  return Option.none<string>();
+});
+
+/**
+ * Apply one group in a worktree: its edits, the lockfiles, the checks, and a
+ * commit `Update <group name>`. A group that can't land is reset, so the next
+ * starts from the tip, and returned as kept with why.
+ */
+export const applyGroup = Effect.fnUntraced(function* (input: {
+  readonly repo: string;
+  readonly worktree: Worktree;
+  readonly group: Planner.Group;
+  readonly config: DepsConfig;
+  readonly context: StepContext;
+  readonly mise: boolean;
+  readonly checkouts: Checkouts["Service"];
+}) {
+  const { repo, worktree, group, mise } = input;
+  const { path } = worktree;
+  const host = yield* Host;
+  const fs = yield* FileSystem.FileSystem;
+  const paths = yield* Path.Path;
+  const mark = yield* headOf(path);
+
+  const keep = (reason: string) =>
+    resetTo(path, mark).pipe(
+      Effect.andThen(
+        host.log.warn(`${repo}: renovate/${group.branch} kept: ${reason}`),
+      ),
+      Effect.as(kept(reason)),
+    );
+
+  const body = Effect.gen(function* () {
+    // A submodule moves by checking out its new commit, which a worktree has no checkout of
+    const submodule = group.updates.find(
+      (update) => update.dependency.manager === "git-submodules",
+    );
+
+    if (submodule !== undefined)
+      return yield* keep(
+        `${submodule.dependency.depName} is a submodule, which isn't applied here`,
+      );
+
+    const files = new Set(
+      group.updates.map((update) => update.dependency.file),
+    );
+
+    const edits = new Map<string, string>();
+
+    for (const file of files) {
+      let text = yield* fs.readFileString(paths.join(path, file));
+
+      for (const update of group.updates) {
+        if (update.dependency.file !== file) continue;
+
+        const edit = Applier.apply(update, text);
+
+        if (Applier.Edit.$is("Unsupported")(edit))
+          return yield* keep(
+            `${update.dependency.depName} in ${file}: ${edit.reason}`,
+          );
+
+        text = edit.text;
+      }
+
+      edits.set(file, text);
+    }
+
+    for (const [file, text] of edits)
+      yield* fs.writeFileString(paths.join(path, file), text);
+
+    // An update within its range moves the lockfile alone
+    for (const update of group.updates) {
+      const lockfile = update.dependency.lockFiles?.[0];
+
+      if (!update.lockfile || lockfile === undefined) continue;
+
+      yield* Lock.updateLocked(
+        path,
+        update.dependency.file,
+        lockfile,
+        { name: update.dependency.packageName, version: update.to },
+        mise,
+      );
+    }
+
+    const edited = (yield* git(path, ["diff", "--name-only"]))
+      .split("\n")
+      .filter((file) => file !== "");
+
+    if (edited.length === 0) {
+      yield* host.log.info(
+        `${repo}: renovate/${group.branch} is already applied`,
+      );
+
+      return { kind: "Unchanged" } satisfies Applied;
+    }
+
+    yield* Lock.install(
+      path,
+      edited.filter((file) => paths.basename(file) === "package.json"),
+      mise,
+    );
+
+    if (
+      edited.some((file) => /(?:^|\/)\.?mise\.toml$/.test(file)) &&
+      (yield* fs.exists(paths.join(path, "mise.lock")))
+    )
+      yield* run(path, "mise", ["lock"]);
+
+    // A moved module needs its go.sum entries, and may move indirect ones
+    for (const goMod of edited.filter(
+      (file) => paths.basename(file) === "go.mod",
+    ))
+      yield* Lock.tool(
+        mise,
+        "go",
+        ["mod", "tidy"],
+        paths.join(path, paths.dirname(goMod)),
+      );
+
+    const changed = yield* changedFiles(path);
+
+    const decided = changed.every((file) => file.startsWith(".github/"))
+      ? undefined
+      : yield* regressionFor(repo, group);
+
+    const reason = yield* verify({
+      repo,
+      worktree,
+      config: input.config,
+      changed,
+      regression:
+        decided === undefined || !Regression.needed(decided)
+          ? Option.none()
+          : Option.some(decided),
+    });
+
+    if (Option.isSome(reason)) return yield* keep(reason.value);
+
+    const sha = yield* input.checkouts.commit(worktree, {
+      message: `Update ${group.name}`,
+      run: input.context.run,
+    });
+
+    if (Option.isNone(sha)) return { kind: "Unchanged" } satisfies Applied;
+
+    yield* host.log.info(
+      `${repo}: committed "Update ${group.name}": ${[...new Set(group.updates.map(describe))].join(", ")}`,
+    );
+
+    return { kind: "Committed" } satisfies Applied;
+  });
+
+  return yield* body.pipe(
+    Effect.catchTag("GitFailed", (error) =>
+      keep(`${error.command} failed: ${error.message}`),
+    ),
+  );
+});
+
+/**
+ * Lock file maintenance: write each lockfile afresh, check, and commit. The
+ * caller has already decided it is due.
+ */
+export const maintainLockfiles = Effect.fnUntraced(function* (input: {
+  readonly repo: string;
+  readonly worktree: Worktree;
+  readonly policy: Policy;
+  readonly config: DepsConfig;
+  readonly context: StepContext;
+  readonly mise: boolean;
+  readonly checkouts: Checkouts["Service"];
+}) {
+  const { repo, worktree, mise } = input;
+  const { path } = worktree;
+  const host = yield* Host;
+  const mark = yield* headOf(path);
+
+  const keep = (reason: string) =>
+    resetTo(path, mark).pipe(
+      Effect.andThen(
+        host.log.warn(`${repo}: lock file maintenance kept: ${reason}`),
+      ),
+      Effect.as(kept(reason)),
+    );
+
+  const body = Effect.gen(function* () {
+    const lockfiles = (yield* git(path, ["ls-files", "-z"]))
+      .split("\0")
+      .filter(
+        (file) =>
+          file !== "" &&
+          Lock.regenerates(file) &&
+          !Managers.ignored(input.policy, file),
+      );
+
+    if (lockfiles.length === 0) {
+      yield* host.log.info(`${repo}: has no lockfile to refresh`);
+
+      return { kind: "Unchanged" } satisfies Applied;
+    }
+
+    for (const lockfile of lockfiles)
+      yield* Lock.regenerate(path, lockfile, mise);
+
+    const changed = yield* changedFiles(path);
+
+    if (changed.length === 0) {
+      yield* host.log.info(`${repo}: lockfiles already current`);
+
+      return { kind: "Unchanged" } satisfies Applied;
+    }
+
+    const reason = yield* verify({
+      repo,
+      worktree,
+      config: input.config,
+      changed,
+      regression: Option.none(),
+    });
+
+    if (Option.isSome(reason)) return yield* keep(reason.value);
+
+    const sha = yield* input.checkouts.commit(worktree, {
+      message: maintenanceSubject,
+      run: input.context.run,
+    });
+
+    return Option.isNone(sha)
+      ? ({ kind: "Unchanged" } satisfies Applied)
+      : ({ kind: "Committed" } satisfies Applied);
+  });
+
+  return yield* body.pipe(
+    Effect.catchTag("GitFailed", (error) =>
+      keep(`${error.command} failed: ${error.message}`),
+    ),
+  );
+});
