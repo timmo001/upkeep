@@ -46,18 +46,28 @@ const takesNothing = (payload: Schema.Top) =>
 
 const sentence = (service: string, op: string) => `${service} ${op}`;
 
+/** A stream operation's rows are its items, and its failures are the call's or the stream's. */
+const outputsOf = (rpc: ServerRpcRow) =>
+  RpcSchema.isStreamSchema(rpc.successSchema)
+    ? {
+        success: rpc.successSchema.success,
+        error: Schema.Union([rpc.errorSchema, rpc.successSchema.error]),
+      }
+    : { success: rpc.successSchema, error: rpc.errorSchema };
+
 const make = (tag: string, rpc: ServerRpcRow): Operation => {
   const dot = tag.indexOf(".");
   const service = tag.slice(0, dot);
   const op = tag.slice(dot + 1);
+  const outputs = outputsOf(rpc);
 
   return {
     tag,
     service,
     op,
     payload: rpc.payloadSchema,
-    success: rpc.successSchema,
-    error: rpc.errorSchema,
+    success: outputs.success,
+    error: outputs.error,
     stream: RpcSchema.isStreamSchema(rpc.successSchema),
     keyed: takesOptionalKey(rpc.payloadSchema),
     empty: takesNothing(rpc.payloadSchema),
