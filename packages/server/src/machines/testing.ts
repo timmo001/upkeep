@@ -38,6 +38,7 @@ import {
 } from "effect/rpc";
 import { Socket, SocketServer } from "effect/socket";
 import { layerMemory } from "../settings/testing.ts";
+import * as Authenticate from "../tokens/Authenticated.ts";
 import { Channel } from "./Channel.ts";
 import { hello as helloHandler } from "./Handlers.ts";
 import { layerChannel, layerService } from "./Sql.ts";
@@ -111,12 +112,11 @@ export const handlers = (hooks: ServerHooks) =>
 
 /**
  * Machines and Channel over a real in-memory store, the real Log and Infra,
- * serving `TestRpcs` to each connection. The service layer is shared with the
- * handlers' own `Machines.Service`, as in production.
+ * with the handlers each connection serves `TestRpcs` with. The service layer
+ * is shared with the handlers' own `Machines.Service`, as in production.
  */
 export const layer = (hooks: ServerHooks) =>
-  layerChannel(TestRpcs).pipe(
-    Layer.provide(handlers(hooks)),
+  Layer.mergeAll(layerChannel, handlers(hooks), Authenticate.layer).pipe(
     Layer.provideMerge(layerService),
     Layer.provideMerge(layerMemory),
   );
@@ -362,7 +362,7 @@ export const attach = Effect.fnUntraced(function* (
   const pair = yield* memoryPair;
 
   yield* Effect.forkScoped(
-    channel.connect(pair.server, {
+    channel.connect(TestRpcs, pair.server, {
       token: `tok_${machine}`,
       scope: "worker",
       machine,

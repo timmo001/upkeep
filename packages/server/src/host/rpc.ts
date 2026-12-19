@@ -14,6 +14,7 @@ import { Rpcs as HeldRpcs } from "@upkeep/api/held/Rpc";
 import { Rpcs as InfraRpcs } from "@upkeep/api/infra/Rpc";
 import { Rpcs as LogRpcs } from "@upkeep/api/log/Rpc";
 import { Rpcs as MachinesRpcs } from "@upkeep/api/machines/Rpc";
+import { Rpcs as RunsRpcs } from "@upkeep/api/runs/Rpc";
 import { Rpcs as WorkRpcs } from "@upkeep/api/work/Rpc";
 import { Layer } from "effect";
 import * as AutomationsHandlers from "../automations/Handlers.ts";
@@ -24,6 +25,7 @@ import * as HeldHandlers from "../held/Handlers.ts";
 import * as LogHandlers from "../log/Handlers.ts";
 import * as MachinesHandlers from "../machines/Handlers.ts";
 import * as PairingHandlers from "../pairing/Handlers.ts";
+import * as RunsHandlers from "../runs/Handlers.ts";
 import * as SettingsHandlers from "../settings/Handlers.ts";
 import * as Authenticate from "../tokens/Authenticated.ts";
 import * as TokensHandlers from "../tokens/Handlers.ts";
@@ -37,6 +39,7 @@ export const group = InfraRpcs.merge(
   ChecksRpcs,
   AutomationsRpcs,
   MachinesRpcs,
+  RunsRpcs,
 ).middleware(Authenticated);
 
 export const handlers = Layer.mergeAll(
@@ -51,5 +54,6 @@ export const handlers = Layer.mergeAll(
   ChecksHandlers.layer,
   AutomationsHandlers.layer,
   MachinesHandlers.layer,
+  RunsHandlers.layer,
   Authenticate.layer,
 );

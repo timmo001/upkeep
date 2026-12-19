@@ -9,7 +9,7 @@
 import { expect, test } from "bun:test";
 import { Service as Log } from "@upkeep/api/log/Service";
 import { Service as Machines } from "@upkeep/api/machines/Service";
-import { Effect, Option, type Scope, Stream } from "effect";
+import { Effect, type Layer, Option, type Scope, Stream } from "effect";
 import { Channel } from "./Channel.ts";
 import {
   attach,
@@ -22,7 +22,11 @@ import {
 } from "./testing.ts";
 
 const run = <A, E>(
-  body: Effect.Effect<A, E, Channel | Machines | Log | Scope.Scope>,
+  body: Effect.Effect<
+    A,
+    E,
+    Layer.Success<ReturnType<typeof layer>> | Scope.Scope
+  >,
 ) =>
   Effect.runPromise(
     Effect.scoped(

@@ -3,10 +3,10 @@
  * `machines` table holds what each worker said in its hello and how it's
  * placed; whether it's connected is live state in `Connections`. `layerService`
  * builds `Machines.Service` over that state and `layerChannel` builds
- * `Channel` over the same state. Channel takes the group the worker calls
- * (the host's group in production) and needs its handlers, which in turn need
- * `Machines.Service`, so the host wires the two with the handlers between
- * them (`host/services.ts`), without a cycle.
+ * `Channel` over the same state. Each connection serves the group it's
+ * handed with the handlers from the connecting effect's context (the HTTP
+ * route's, in production), so the channel builds before the services whose
+ * handlers call workers through it, such as Runs.
  *
  * Each connection gets its own `RpcServer` for that group, so every handler
  * sees that worker's login, and one `RpcClient` for `WorkerRpcs`. `hello` is
@@ -57,7 +57,7 @@ import { Socket, SocketServer } from "effect/socket";
 import { SqlClient } from "effect/sql";
 import { forCaller } from "../tokens/Authenticated.ts";
 import { version } from "../version.ts";
-import { Channel, type WorkerClient } from "./Channel.ts";
+import { Channel, type Served, type WorkerClient } from "./Channel.ts";
 import * as Live from "./Connections.ts";
 import { place } from "./place.ts";
 
@@ -281,117 +281,110 @@ const pingEvery = "10 seconds";
 /** How long a dropped connection's client keeps answering with `RpcClientError` before it's released. */
 const clientGrace = "30 seconds";
 
-export const layerChannel = <Rpcs extends Rpc.Any>(
-  group: RpcGroup.RpcGroup<Rpcs>,
-) =>
-  Layer.effect(
-    Channel,
-    Effect.gen(function* () {
-      const connections = yield* Live.Connections;
+export const layerChannel = Layer.effect(
+  Channel,
+  Effect.gen(function* () {
+    const connections = yield* Live.Connections;
 
-      const handlers = yield* Effect.context<
-        Rpc.ToHandler<Rpcs> | Rpc.ServicesServer<Rpcs> | Rpc.Middleware<Rpcs>
-      >();
+    const connect = Effect.fn("Channel.connect")(function* <
+      Rpcs extends Rpc.Any,
+    >(group: RpcGroup.RpcGroup<Rpcs>, socket: Socket.Socket, caller: Caller) {
+      const machine = caller.machine;
 
-      const connect = Effect.fn("Channel.connect")(function* (
-        socket: Socket.Socket,
-        caller: Caller,
-      ) {
-        const machine = caller.machine;
+      if (machine === undefined) return;
 
-        if (machine === undefined) return;
+      const handlers = yield* Effect.context<Served<Rpcs>>();
+      const number = yield* connections.next;
+      const close = yield* closing(socket);
+      const opened = yield* Effect.option(openLink(socket, "S"));
 
-        const number = yield* connections.next;
-        const close = yield* closing(socket);
-        const opened = yield* Effect.option(openLink(socket, "S"));
+      if (Option.isNone(opened)) return;
 
-        if (Option.isNone(opened)) return;
+      const link = opened.value;
 
-        const link = opened.value;
+      // The client outlives the request's scope by a moment, so a call that
+      // was in flight when the link dropped, or is made on a client a caller
+      // still holds, fails with `RpcClientError` instead of being interrupted.
+      const clientScope = yield* Scope.make();
 
-        // The client outlives the request's scope by a moment, so a call that
-        // was in flight when the link dropped, or is made on a client a caller
-        // still holds, fails with `RpcClientError` instead of being interrupted.
-        const clientScope = yield* Scope.make();
+      const clientContext = yield* Layer.buildWithScope(
+        RpcClient.layerProtocolSocket({
+          retryPolicy: Schedule.recurs(0),
+          pingInterval: pingEvery,
+          onPingTimeout: close,
+        }).pipe(
+          Layer.provide(Layer.succeed(Socket.Socket, link.calls)),
+          Layer.provide(RpcSerialization.layerJson),
+        ),
+        clientScope,
+      );
 
-        const clientContext = yield* Layer.buildWithScope(
-          RpcClient.layerProtocolSocket({
-            retryPolicy: Schedule.recurs(0),
-            pingInterval: pingEvery,
-            onPingTimeout: close,
-          }).pipe(
-            Layer.provide(Layer.succeed(Socket.Socket, link.calls)),
-            Layer.provide(RpcSerialization.layerJson),
-          ),
-          clientScope,
-        );
+      const client: WorkerClient = yield* RpcClient.make(WorkerRpcs).pipe(
+        Effect.provideContext(clientContext),
+        Scope.provide(clientScope),
+      );
 
-        const client: WorkerClient = yield* RpcClient.make(WorkerRpcs).pipe(
-          Effect.provideContext(clientContext),
-          Scope.provide(clientScope),
-        );
+      const connection: Live.Connection = {
+        number,
+        machine,
+        client,
+        close,
+        isOpen: link.isOpen,
+      };
 
-        const connection: Live.Connection = {
-          number,
-          machine,
-          client,
-          close,
-          isOpen: link.isOpen,
-        };
+      const login = Context.get(
+        yield* Layer.build(forCaller(caller)),
+        Authenticated,
+      );
 
-        const login = Context.get(
-          yield* Layer.build(forCaller(caller)),
-          Authenticated,
-        );
+      const middleware = Authenticated.of((effect, options) =>
+        login(
+          Effect.provideService(effect, Live.CurrentConnection, connection),
+          options,
+        ),
+      );
 
-        const middleware = Authenticated.of((effect, options) =>
-          login(
-            Effect.provideService(effect, Live.CurrentConnection, connection),
-            options,
-          ),
-        );
+      const { server, accept } = yield* makeLinkServer;
 
-        const { server, accept } = yield* makeLinkServer;
-
-        yield* Layer.build(
-          RpcServer.layer(group).pipe(
-            Layer.provide(RpcServer.layerProtocolSocketServer),
-            Layer.provide(Layer.succeed(SocketServer.SocketServer, server)),
-            Layer.provide(RpcSerialization.layerJson),
-            Layer.provide(
-              Layer.succeedContext(
-                Context.add(handlers, Authenticated, middleware),
-              ),
+      yield* Layer.build(
+        RpcServer.layer(group).pipe(
+          Layer.provide(RpcServer.layerProtocolSocketServer),
+          Layer.provide(Layer.succeed(SocketServer.SocketServer, server)),
+          Layer.provide(RpcSerialization.layerJson),
+          Layer.provide(
+            Layer.succeedContext(
+              Context.add(handlers, Authenticated, middleware),
             ),
           ),
-        );
+        ),
+      );
 
-        yield* accept(link);
-        yield* link.closed.pipe(
-          Effect.ensuring(
-            connections
-              .closed(connection)
-              .pipe(
-                Effect.andThen(
-                  Effect.forkDetach(
-                    Effect.sleep(clientGrace).pipe(
-                      Effect.andThen(Scope.close(clientScope, Exit.void)),
-                    ),
+      yield* accept(link);
+      yield* link.closed.pipe(
+        Effect.ensuring(
+          connections
+            .closed(connection)
+            .pipe(
+              Effect.andThen(
+                Effect.forkDetach(
+                  Effect.sleep(clientGrace).pipe(
+                    Effect.andThen(Scope.close(clientScope, Exit.void)),
                   ),
                 ),
               ),
-          ),
-        );
-      });
+            ),
+        ),
+      );
+    });
 
-      return Channel.of({
-        connect,
-        worker: (machine) =>
-          connections
-            .get(machine)
-            .pipe(Effect.map(Option.map((connection) => connection.client))),
-        connected: connections.connected,
-        changes: connections.changes,
-      });
-    }),
-  );
+    return Channel.of({
+      connect,
+      worker: (machine) =>
+        connections
+          .get(machine)
+          .pipe(Effect.map(Option.map((connection) => connection.client))),
+      connected: connections.connected,
+      changes: connections.changes,
+    });
+  }),
+);

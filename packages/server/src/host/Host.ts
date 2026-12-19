@@ -63,7 +63,7 @@ export const layer = HttpRouter.serve(
     rpc,
     PairingHttp.routes,
     BackupsHttp.route,
-    ChannelHttp.route,
+    ChannelHttp.route(group),
     dashboard,
   ),
   { disableListenLog: true },

@@ -46,6 +46,7 @@ import {
   serverHooks,
   standIn,
   type StandIn,
+  TestRpcs,
 } from "./testing.ts";
 
 const names = ["a", "b", "c"] as const;
@@ -165,7 +166,10 @@ interface App {
 }
 
 /** Runs one call under a `Random` seeded by the trial and the call's turn, so a replay makes the same ids. */
-const on = <A, E>(app: App, effect: Effect.Effect<A, E, Channel | Machines>) =>
+const on = <A, E>(
+  app: App,
+  effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof layer>>>,
+) =>
   app.runtime.runPromiseExit(
     effect.pipe(Random.withSeed(`${app.seed}:${app.calls.n++}`)),
   );
@@ -237,7 +241,7 @@ const machinesHost = host<App, Act, Reply, Snap>({
               const pair = yield* memoryPair;
 
               yield* channel
-                .connect(pair.server, {
+                .connect(TestRpcs, pair.server, {
                   token: `tok_${a.m}`,
                   scope: "worker",
                   machine: machineId(a.m),

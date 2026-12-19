@@ -18,7 +18,7 @@
  * here, seeds the server's store through `serverHost({ seed })`, and drives
  * the system through the hosts' actions and the stand-ins' replies.
  */
-import { BunFileSystem } from "@effect/platform-bun";
+import { BunServices } from "@effect/platform-bun";
 import { SqliteClient } from "@effect/sql-sqlite-bun";
 import { effect, effectHost } from "@anomaly/tear/host/effect";
 import { MachineId } from "@upkeep/api/ids";
@@ -106,7 +106,7 @@ export const serverHost = (options: ServerOptions = {}) =>
         Layer.provide(Secrets.layerRandom),
         Layer.provide(config),
         Layer.provideMerge(store),
-        Layer.provide(BunFileSystem.layer),
+        Layer.provide(BunServices.layer),
         Layer.provideMerge(tear.runtime),
       );
     },

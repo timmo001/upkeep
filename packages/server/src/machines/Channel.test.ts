@@ -45,13 +45,17 @@ import {
   sayHello,
   serverHooks,
   standIn,
+  TestRpcs,
   type ServerHooks,
   until,
   type WorkerHooks,
 } from "./testing.ts";
 
 const server = (hooks: ServerHooks) =>
-  HttpRouter.serve(route, { disableListenLog: true, disableLogger: true }).pipe(
+  HttpRouter.serve(route(TestRpcs), {
+    disableListenLog: true,
+    disableLogger: true,
+  }).pipe(
     Layer.provideMerge(layer(hooks)),
     Layer.provideMerge(BunHttpServer.layerTest),
   );

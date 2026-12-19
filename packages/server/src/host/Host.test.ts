@@ -4,10 +4,11 @@
  * `Unauthorized` through every service's `layerRemote`, the backup download
  * route answers before the dashboard's catch-all, `held.answer` only credits
  * an answer to the surface the token belongs to, and each service's handlers
- * refuse the scopes that may not call them.
+ * refuse the scopes that may not call them. Runs is built here as the binary
+ * builds it, over the worker channel and the work-time calendar.
  */
 import { expect, test } from "bun:test";
-import { BunFileSystem, BunHttpServer } from "@effect/platform-bun";
+import { BunHttpServer, BunServices } from "@effect/platform-bun";
 import * as Automations from "@upkeep/api/automations/Rpc";
 import { Service as AutomationsService } from "@upkeep/api/automations/Service";
 import * as Checks from "@upkeep/api/checks/Rpc";
@@ -18,7 +19,7 @@ import { Service as CoordinatorsService } from "@upkeep/api/coordinators/Service
 import * as Held from "@upkeep/api/held/Rpc";
 import { MarkSent } from "@upkeep/api/held/Schema";
 import { Service as HeldService } from "@upkeep/api/held/Service";
-import { CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
+import { AutomationId, CoordinatorId, MachineId, RunId } from "@upkeep/api/ids";
 import * as Infra from "@upkeep/api/infra/Rpc";
 import { Service as InfraService } from "@upkeep/api/infra/Service";
 import * as Log from "@upkeep/api/log/Rpc";
@@ -27,6 +28,9 @@ import * as Machines from "@upkeep/api/machines/Rpc";
 import { Service as MachinesService } from "@upkeep/api/machines/Service";
 import { channelPath, rpcPath } from "@upkeep/api/protocol";
 import { unauthorized } from "@upkeep/api/remote";
+import * as Runs from "@upkeep/api/runs/Rpc";
+import { Fired, NewPark, type Queue } from "@upkeep/api/runs/Schema";
+import { Service as RunsService } from "@upkeep/api/runs/Service";
 import * as Work from "@upkeep/api/work/Rpc";
 import { ClaimForRun } from "@upkeep/api/work/Schema";
 import { Service as WorkService } from "@upkeep/api/work/Service";
@@ -81,6 +85,7 @@ const remote = (server: string, token: string | undefined) =>
     Infra.layerRemote,
     Log.layerRemote,
     Machines.layerRemote,
+    Runs.layerRemote,
     Work.layerRemote,
   ).pipe(
     Layer.provide(
@@ -150,6 +155,17 @@ const claim = Schema.decodeUnknownSync(ClaimForRun)({
   machine: "other",
 });
 
+/** A by-hand run of `noop`, said to come from the CLI. */
+const byHand: Queue = {
+  automation: AutomationId.make("noop"),
+  fired: Fired.cases.ByHand.make({ by: "cli" }),
+};
+
+const park = Schema.decodeUnknownSync(NewPark)({
+  repo: "timmo001/upkeep",
+  reason: "host test",
+});
+
 const run = <A, E>(
   body: Effect.Effect<A, E, Layer.Success<ReturnType<typeof server>>>,
 ) =>
@@ -161,7 +177,7 @@ const run = <A, E>(
 
         return yield* body.pipe(Effect.provide(server(stateDir)));
       }),
-    ).pipe(Effect.provide(BunFileSystem.layer)),
+    ).pipe(Effect.provide(BunServices.layer)),
   );
 
 /** Issues a token of each scope in process, as `upkeep token issue` would. */
@@ -423,6 +439,38 @@ test("each service's handlers refuse the scopes that may not call them", async (
           Effect.flatMap(MachinesService, (machines) => machines.list()),
           scoped.plugin,
         ),
+        runsQueueAsWorker: yield* outcome(
+          Effect.flatMap(RunsService, (runs) => runs.queue(byHand)),
+          scoped.worker,
+        ),
+        runsQueueAsAnotherSurface: yield* outcome(
+          Effect.flatMap(RunsService, (runs) => runs.queue(byHand)),
+          scoped.plugin,
+        ),
+        runsCancel: yield* outcome(
+          Effect.flatMap(RunsService, (runs) =>
+            runs.cancel({ run: RunId.make("run_host") }),
+          ),
+          scoped.worker,
+        ),
+        runsPark: yield* outcome(
+          Effect.flatMap(RunsService, (runs) => runs.park(park)),
+          scoped.worker,
+        ),
+        runsParkAsDashboard: yield* outcome(
+          Effect.flatMap(RunsService, (runs) => runs.park(park)),
+          scoped.dashboard,
+        ),
+        runsClaim: yield* outcome(
+          Effect.flatMap(RunsService, (runs) =>
+            runs.claim({ machine: MachineId.make("other"), lanes: 1 }),
+          ),
+          scoped.worker,
+        ),
+        runsList: yield* outcome(
+          Effect.flatMap(RunsService, (runs) => runs.list({})),
+          scoped.worker,
+        ),
       };
     }),
   );
@@ -442,5 +490,13 @@ test("each service's handlers refuse the scopes that may not call them", async (
     automationsList: "ok",
     machinesForget: "Unauthorized: A plugin token can't do this",
     machinesList: "ok",
+    runsQueueAsWorker: "Unauthorized: A worker token can't do this",
+    runsQueueAsAnotherSurface:
+      "Unauthorized: A plugin token can only queue a by-hand run of its own",
+    runsCancel: "Unauthorized: A worker token can't do this",
+    runsPark: "Unauthorized: A worker token can't do this",
+    runsParkAsDashboard: "ok",
+    runsClaim: "Unauthorized: This token is for another machine than other",
+    runsList: "ok",
   });
 });
