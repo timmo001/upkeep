@@ -27,7 +27,11 @@ export const parkOf = (fields: Partial<typeof Park.Encoded> = {}) =>
 /** A forty-character SHA made of one digit, so tests can tell two apart. */
 export const shaOf = (digit: number) => String(digit % 10).repeat(40);
 
-/** A definition over a one-step `noop` automation that's on, any time and coalesces nothing. */
+/**
+ * A definition over a one-step `noop` automation that's on, any time,
+ * coalesces nothing and fires only by hand, so `by-repo` and steps bound
+ * from the firing still parse.
+ */
 export const definitionOf = (fields: Partial<typeof Definition.Encoded> = {}) =>
   decodeDefinition({
     id: "noop",
@@ -35,7 +39,7 @@ export const definitionOf = (fields: Partial<typeof Definition.Encoded> = {}) =>
     description: "",
     coordinator: "upkeep",
     enabled: true,
-    triggers: [],
+    triggers: [{ _tag: "ByHand" }],
     when: "any-time",
     coalesce: "none",
     steps: [{ _tag: "noop" }],

@@ -585,3 +585,15 @@ test("a step with no input is written as an empty map, and extra properties are 
       extra.failure.some((each) => each.path.startsWith("steps.0")),
   ).toBe(true);
 });
+
+test("an empty trigger list binds nothing, so by-repo is still an issue", () => {
+  const result = parse(
+    `${header.replace("triggers:\n  - by-hand: {}", "triggers: []")}\n---\n`,
+    "ci",
+  );
+
+  expect(Result.isFailure(result) ? result.failure : []).toContainEqual({
+    path: "coordinator",
+    message: "Nothing fires this with a repository to route by",
+  });
+});

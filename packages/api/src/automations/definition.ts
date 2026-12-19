@@ -324,7 +324,7 @@ export const parseDefinition: ParseDefinition = ({ path, text }) => {
 
   const onlySchedules =
     !triggersBroken &&
-    triggers.length > 0 &&
+    Array.isArray(written) &&
     triggers.every((trigger) => trigger.tag === "Schedule");
 
   if (onlySchedules) {
