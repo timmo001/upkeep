@@ -1,10 +1,10 @@
 /**
- * The right column's browser suites share this: the harness's page and
+ * The Activity sheet's browser suites share this: the harness's page and
  * server, with a page that also reads each area's rows. The shared harness's
  * snapshot says only which areas are drawn and how the page is doing, so a
  * check on what an area shows (a row's why, a switch's state, a raw log's
  * words) has nothing to read; this page reports every `data-row` element in
- * the right column's areas and the Automations sheet, with its `data-*`
+ * the Activity sheet's tabs and the Automations sheet, with its `data-*`
  * attributes and text, and can press, fill and check things in them. Presses
  * are untrusted clicks made from the page itself, so they never count as the
  * real key and pointer presses after which the harness says tear-browser
@@ -32,6 +32,7 @@ import {
   type ServerOptions,
 } from "@upkeep/system-test/harness";
 import { Schema } from "effect";
+import { tabKey } from "../activity/key.ts";
 import { areas } from "../shell/registry.ts";
 import { tokenKey } from "../shell/remote.ts";
 import {
@@ -89,15 +90,16 @@ export type SuiteAction =
   | { kind: "scroll"; selector: string; to: "top" | "end" };
 
 const tags = [
-  "upkeep-rail",
+  "upkeep-needs",
   "upkeep-live",
   "upkeep-github",
   "upkeep-log",
   "upkeep-automations",
 ];
 
-const initScript = `
+const initScriptFor = (tab: string | undefined) => `
   localStorage.setItem(${JSON.stringify(tokenKey)}, ${JSON.stringify(dashboardSecret)});
+  ${tab === undefined ? "" : `localStorage.setItem(${JSON.stringify(tabKey)}, ${JSON.stringify(JSON.stringify(tab))});`}
   const calls = {};
   const sent = window.fetch;
   const decoder = new TextDecoder();
@@ -147,14 +149,14 @@ const initScript = `
   });
 `;
 
-const pageFor = (sheet: string | undefined) =>
+const pageFor = (sheet: string | undefined, tab: string | undefined) =>
   browser<void, SuiteAction, Snap>({
     dir: distDir,
     url: (ctx) => pageUrl(ctx.urls["server"], sheet),
     viewport: viewports.wide,
     serviceWorkers: "stub",
     failOnPageError: false,
-    initScript,
+    initScript: initScriptFor(tab),
     act: async (page, action) => {
       switch (action.kind) {
         case "resize":
@@ -234,6 +236,11 @@ const pageFor = (sheet: string | undefined) =>
         const app = document.querySelector("upkeep-app")?.shadowRoot;
         const chat = app?.querySelector("upkeep-chat");
 
+        // Runs and checks, GitHub and the Log are drawn inside the Activity sheet's tabs
+        const find = (tag: string) =>
+          app?.querySelector(tag) ??
+          app?.querySelector("upkeep-activity")?.shadowRoot?.querySelector(tag);
+
         if (chat != null && chat.getAttribute("data-tear-seen") === null) {
           chat.setAttribute("data-tear-seen", "");
           root.dataset["tearChatsSeen"] = String(
@@ -305,7 +312,7 @@ const pageFor = (sheet: string | undefined) =>
         });
 
         const rows = names.flatMap((tag) => {
-          const area = app?.querySelector(tag);
+          const area = find(tag);
 
           const elements = [
             ...(area?.shadowRoot?.querySelectorAll("[data-row]") ?? []),
@@ -352,7 +359,7 @@ const pageFor = (sheet: string | undefined) =>
 
         const hosts = Object.fromEntries(
           names.flatMap((tag) => {
-            const area = app?.querySelector(tag);
+            const area = find(tag);
 
             return area instanceof HTMLElement
               ? [[tag, Object.fromEntries(Object.entries(area.dataset))]]
@@ -408,6 +415,8 @@ export interface Suite<A = never, S = never> {
   readonly id: string;
   /** A sheet the page opens at, from `?sheet=`. */
   readonly sheet?: string;
+  /** The Activity tab the page starts on, kept on the device as he leaves it. */
+  readonly tab?: string;
   readonly maxSteps: number;
   readonly seed?: ServerOptions<S>["seed"];
   readonly act?: ServerOptions<S>["act"];
@@ -429,7 +438,7 @@ export const rightTest = <A = never, S = never>(suite: Suite<A, S>) =>
     maxSteps: suite.maxSteps,
     horizonMs: 60,
     hosts: {
-      page: pageFor(suite.sheet),
+      page: pageFor(suite.sheet, suite.tab),
       server: serverHost<S>({
         ...(suite.seed !== undefined && { seed: suite.seed }),
         ...(suite.act !== undefined && { act: suite.act }),

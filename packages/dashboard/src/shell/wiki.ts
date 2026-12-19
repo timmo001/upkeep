@@ -1,7 +1,7 @@
 /**
  * The wiki page sheet, `<upkeep-wiki>`: one page, read with `wiki.page`, as
  * its Markdown through `marked` then `xss`, with the decisions recorded on
- * it. It's the shell's own, as the rail's knowledge list and Search both open
+ * it. It's the shell's own, as the About popover's knowledge list and Search both open
  * pages here, with `open({ area: "wiki", params: { path } })`. The wiki tree
  * browser is gone and isn't rebuilt: pages open from links, Search and the
  * knowledge lists.

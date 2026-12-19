@@ -16,20 +16,20 @@ The [Android app](/android) signs in with the token it paired with.
 
 ## The page
 
-| Place        | Area         | Shows                                                                                                                                                          |
-| ------------ | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Left column  | Coordinators | The seven coordinators, General first, each with its description, unread messages and open work. Workers nest under the session that started them              |
-| Main         | Chat         | The selected coordinator's current session. Pick a worker in the left column and its transcript shows read-only. The composer always addresses the coordinator |
-| Right column | Coordinator  | The selected coordinator's name, description and remit, its unread messages and its knowledge list                                                             |
-| Right column | Now          | Every running session, run and check in one list                                                                                                               |
-| Right column | GitHub       | The selected coordinator's attention rows                                                                                                                      |
-| Right column | Log          | The one log, for the selected coordinator or every one                                                                                                         |
+| Place        | Area         | Shows                                                                                                                                                                           |
+| ------------ | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Left column  | Coordinators | One list: the seven coordinators, General first, each with the state of its session and its unread messages. The agents each started nest under it, with a chip for their state |
+| Main         | Chat         | The selected coordinator's current session. Pick an agent in the left column and its transcript shows read-only. The composer always addresses the coordinator                  |
+| Right column | Needs you    | Everything waiting on you: permission prompts at the top with their answers on them, then held items and handovers                                                              |
+| Sheet        | Activity     | Runs and checks, GitHub and the Log, as tabs                                                                                                                                    |
 
 On a narrow screen the left and right columns are drawers: **Coordinators**
-and **Panel** in the header open them.
+and **Needs you** in the header open them, and on a phone the bar above the
+composer has **Needs you**, **Agents** and **Activity** buttons.
 
-The header also has a button for each sheet: **Decisions**, with a count of
-what's waiting, **Work**, **Automations**, **Settings** and **Search**.
+The header also has an **Activity** button, and the command menu's jump button,
+which carries a count of what's waiting and reaches every other sheet
+(**Decisions**, **Work**, **Automations**, **Settings**).
 The Escape key closes a sheet or drawer.
 
 ### The chat
@@ -38,39 +38,42 @@ The chat shows the coordinator's session, with the newest page read first and
 new output following as the runner writes it. It's kept as you left it: picking
 another coordinator, opening a sheet or resizing only changes what it shows.
 A message that asked you something links to [Decisions](#decisions) rather
-than drawing a card of its own, since there is one place for answers.
+than drawing a card of its own, since there is one place for answers. The
+**About** button in its header opens the coordinator's description, remit,
+unread messages and knowledge list (the wiki pages in its remit, your decisions
+and fresh verified facts only; a page opens in the wiki sheet), or for an agent
+its state, role, machine, model, work and owner. Editing the description or
+remit is in Settings.
 
 ### Coordinators
 
 The left column loads once, then each change touches one row. A session nothing
-owned shows under General with a mark. The text beside a session says why it's
-waiting.
+owned shows under General with a mark. A row's chip says what its agent is
+doing and for how long; an agent waiting on a permission says so in red.
 
-### The coordinator panel
+### Needs you
 
-The panel shows the coordinator's record as `coordinators.get` returns it, its
-unread messages, and its **knowledge list**: the wiki pages in its remit, your
-decisions and fresh verified facts only. A page opens in the wiki sheet from
-that list. Editing the description or remit is in Settings.
+Every open permission prompt sits at the very top of the right column, with the
+command and the answers on it: **Allow once**, **Allow always**, **Allow for…**
+and **Deny**. Under them are the other held items, in groups, and unread
+handovers between coordinators. The count shows on the header's jump button.
 
-### Now
+### Activity
 
-**Now** lists every running session, run and check, and why each is there.
-Pick a coordinator to filter it, and a row to see the chain above it: what
+The **Activity** sheet has three tabs, and remembers the one you last looked at.
+
+**Runs and checks** lists every running session, run and check, and why each is
+there. Pick a coordinator to filter it, and a row to see the chain above it: what
 started it and why it's still going. Checks show how fresh the last run of the
 same check is. Outside work time the head of the list says runs are held for it.
 
-### GitHub
-
-The **GitHub** panel shows the selected coordinator's attention rows: what on
+The **GitHub** tab shows the selected coordinator's attention rows: what on
 GitHub needs a look in its remit. The refresh button asks for a fresh read, and
 nothing else does: there's no timer. Rows that ask you something are marked and
-link to their item in Decisions; the panel never answers one itself. When GitHub
+link to their item in Decisions; the tab never answers one itself. When GitHub
 is unavailable it says so, with when to try again, and keeps the rows it had.
 
-### Log
-
-The one log, for the selected coordinator or every one, newest first. It opens
+The **Log** tab is the one log, for the selected coordinator or every one, newest first. It opens
 on notable rows only, and a switch shows every row. Older rows page in. A run's
 row opens its raw log, which is kept for 7 days and only for runs that failed or
 needed you. Coordinator talk shows who it was from and to. Opened from

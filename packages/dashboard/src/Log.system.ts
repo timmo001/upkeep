@@ -1,5 +1,5 @@
 /**
- * The right column's Log browser suite. The server starts with enough rows
+ * The Activity sheet's Log browser suite (on its Log tab). The server starts with enough rows
  * for a few coordinators to page, some that aren't notable, talk between
  * coordinators and failed runs whose raw logs are kept or gone; mid-trial it
  * appends rows, which the page's tail brings in. The page can switch between
@@ -164,6 +164,8 @@ const observe = Effect.gen(function* () {
 
 export default rightTest<never, Act>({
   id: "log",
+  sheet: "activity",
+  tab: "log",
   maxSteps: 14,
   seed,
   act,

@@ -149,6 +149,10 @@ const ViewSchema = Schema.Struct({
     split: Schema.NullOr(Schema.String),
   }),
   wikiText: Schema.NullOr(Schema.String),
+  /** The element that carries the jump button's held count: a Groundwork badge. */
+  badge: Schema.NullOr(Schema.String),
+  /** The header's Activity toggle: drawn where the columns dock, pressed while the Activity sheet is open. */
+  activity: Schema.Struct({ present: Schema.Boolean, pressed: Schema.Boolean }),
   hit: Schema.NullOr(Schema.String),
   shortcuts: Schema.Array(Schema.String),
   statuses: Schema.Struct({
@@ -259,6 +263,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               ?.getAttribute("data-split") ?? null,
         },
         wikiText: text(wiki?.host),
+        badge: search?.querySelector("[data-held-count]")?.localName ?? null,
+        activity: {
+          present:
+            header?.querySelector("gw-button[data-sheet=activity]") != null,
+          pressed:
+            header
+              ?.querySelector("gw-button[data-sheet=activity]")
+              ?.hasAttribute("pressed") === true,
+        },
         hit: document.documentElement.dataset["tearHit"] ?? null,
         shortcuts,
         statuses: {
@@ -516,6 +529,18 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       right: String(showing("right")),
     });
 
+    // Where the columns dock the header has an Activity toggle that says whether its sheet is open; as drawers they carry it on the phone bar
+    expect(
+      view.activity.present,
+      "the-activity-toggle-shows-where-the-columns-dock",
+    ).toEqual(view.drawers.length === 0);
+
+    if (view.activity.present)
+      expect(
+        view.activity.pressed,
+        "the-activity-toggle-says-whether-its-sheet-is-open",
+      ).toEqual(view.sheet === "activity");
+
     if (view.tap !== null)
       expect(
         view.tap.taps.map((tap) => tap.after),
@@ -568,6 +593,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     expect(snap.heldCount, "the-header-counts-the-servers-open-items").toEqual(
       server.open,
     );
+
+    if (snap.heldCount !== null)
+      expect(
+        view.badge,
+        "the-jump-buttons-count-is-a-groundwork-badge",
+      ).toEqual("gw-badge");
 
     if (view.decisions.split === "all")
       expect(

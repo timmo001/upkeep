@@ -1,5 +1,5 @@
 /**
- * The right column's GitHub browser suite. The server starts with Attention
+ * The Activity sheet's GitHub browser suite (on its GitHub tab). The server starts with Attention
  * rows for several coordinators (Core's among them): pull requests, issues,
  * review requests that ask him, and a failing CI run each. Mid-trial it takes
  * workflow runs in through `github.ingest`, the way the webhook does, so a
@@ -232,6 +232,8 @@ const observe = Effect.gen(function* () {
 
 export default rightTest<never, Act>({
   id: "github",
+  sheet: "activity",
+  tab: "github",
   maxSteps: 14,
   seed,
   act,

@@ -155,6 +155,7 @@ const View = Schema.Struct({
   sessions: Schema.Array(
     Schema.Struct({
       id: Schema.String,
+      role: Schema.String,
       state: Schema.String,
       until: Schema.NullOr(Schema.String),
       coordinator: Schema.String,
@@ -183,6 +184,7 @@ const observe = Effect.gen(function* () {
   return {
     sessions: sessions.map((each) => ({
       id: each.id,
+      role: each.role,
       state: each.state,
       until: each.until ?? null,
       coordinator: each.owner.coordinator,
@@ -207,10 +209,12 @@ export default areaTest<Server>({
   seed,
   act,
   observe,
-  choices: (_w, snap) => {
-    const rows = snap.column.coordinators.flatMap((section) =>
-      section.sessions.map((row) => ({ row, version: version(row.until) })),
-    );
+  choices: (w, snap) => {
+    const rows = serverView(w, View)
+      .sessions.filter(
+        (each) => each.state !== "ended" && each.role !== "coordinator",
+      )
+      .map((each) => ({ id: each.id, version: version(each.until) }));
 
     return [
       choice<Action<ChatAction, Server>>({
@@ -230,12 +234,12 @@ export default areaTest<Server>({
       // harness), so the server changes things only before one
       ...(snap.inputs === 0
         ? [
-            ...rows.flatMap(({ row, version: known }) => [
+            ...rows.flatMap(({ id, version: known }) => [
               choice<Action<ChatAction, Server>>({
-                server: { kind: "touch", id: row.id, n: known + 1 },
+                server: { kind: "touch", id, n: known + 1 },
               }),
               choice<Action<ChatAction, Server>>({
-                server: { kind: "end", id: row.id },
+                server: { kind: "end", id },
               }),
             ]),
             choice<Action<ChatAction, Server>>({
@@ -273,9 +277,13 @@ export default areaTest<Server>({
         .map((section) => section.id),
     );
 
+    expect(snap.column.navList, "the-column-is-a-groundwork-nav-list").toEqual(
+      true,
+    );
+
     expect(
-      sections.every((section) => section.description !== ""),
-      "each-coordinator-shows-its-description",
+      snap.column.coordinators.every((section) => section.name !== ""),
+      "a-coordinator-row-shows-its-name",
     ).toEqual(true);
 
     // The coordinator that stands for an owner: itself, or its successor on
@@ -298,7 +306,10 @@ export default areaTest<Server>({
       return undefined;
     };
 
-    const live = view.sessions.filter((each) => each.state !== "ended");
+    // A coordinator's own session is its row's state, not a row of its own
+    const live = view.sessions.filter(
+      (each) => each.state !== "ended" && each.role !== "coordinator",
+    );
 
     for (const each of live) {
       const under = sections.find((section) =>
@@ -314,9 +325,6 @@ export default areaTest<Server>({
 
       expect(row?.state, `${each.id}-shows-the-servers-state`).toEqual(
         each.state,
-      );
-      expect(row?.until ?? null, `${each.id}-shows-the-servers-text`).toEqual(
-        each.until,
       );
       expect(row?.unowned, `${each.id}-unowned-mark-follows-the-flag`).toEqual(
         each.flagged,
@@ -352,31 +360,6 @@ export default areaTest<Server>({
         } else {
           expect(row.mark, "owned-is-not-marked").toEqual(false);
         }
-      }
-    }
-
-    // A live change touches the rows it concerns, never a row it doesn't
-    const touched = (id: string): boolean => {
-      const own = view.sessions.find((each) => each.id === id);
-      const parent = view.sessions.find((each) => each.id === own?.parent);
-
-      return (
-        own === undefined ||
-        own.state === "ended" ||
-        version(own.until) > 0 ||
-        id.startsWith("ses_add_") ||
-        // A session whose parent ended is drawn on its own, so it moves
-        parent?.state === "ended" ||
-        view.sessions.some((each) => each.parent === id && touched(each.id))
-      );
-    };
-
-    for (const section of sections) {
-      for (const row of section.sessions) {
-        if (!touched(row.id))
-          expect(row.edits, `${row.id}-untouched-row-is-not-redrawn`).toEqual(
-            0,
-          );
       }
     }
 

@@ -54,24 +54,18 @@ const MessageRow = Schema.Struct({
 
 const SessionRow = Schema.Struct({
   id: Schema.String,
+  /** The state the row's chip names, its first word: `permission` while it waits on one. */
   state: Schema.String,
-  role: Schema.String,
   /** The session whose row this one is drawn inside. */
   nestedUnder: Schema.NullOr(Schema.String),
   unowned: Schema.Boolean,
   mark: Schema.Boolean,
-  work: Schema.NullOr(Schema.String),
-  until: Schema.NullOr(Schema.String),
-  edits: Schema.Number,
 });
 
 const Section = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
-  description: Schema.String,
   unread: Schema.Number,
-  openWork: Schema.Number,
-  work: Schema.Array(Schema.String),
   current: Schema.Boolean,
   sessions: Schema.Array(SessionRow),
 });
@@ -115,6 +109,8 @@ const Extra = Schema.Struct({
   chat: ChatView,
   column: Schema.Struct({
     connection: Schema.String,
+    /** Whether the column is one Groundwork nav list. */
+    navList: Schema.Boolean,
     coordinators: Schema.Array(Section),
   }),
 });
@@ -145,8 +141,8 @@ const noting = (page: Page, kind: string) =>
     document.documentElement.dataset["tearLast"] = last;
   }, kind);
 
-/** Clicks the column's element, after noting where the chat is scrolled to in the session it leaves. */
-const select = async (page: Page, selector: string) => {
+/** Clicks the nav-list row for a key, after noting where the chat is scrolled to in the session it leaves. */
+const select = async (page: Page, key: string) => {
   await page.evaluate((target) => {
     const app = document.querySelector("upkeep-app")?.shadowRoot;
     const chat = app?.querySelector("upkeep-chat");
@@ -172,10 +168,11 @@ const select = async (page: Page, selector: string) => {
 
     const element = app
       ?.querySelector("upkeep-sessions")
-      ?.shadowRoot?.querySelector(target);
+      ?.shadowRoot?.querySelector("gw-nav-list")
+      ?.shadowRoot?.querySelector(`button.link[data-key="${target}"]`);
 
     if (element instanceof HTMLElement) element.click();
-  }, selector);
+  }, key);
 };
 
 const doChat = async (page: Page, action: ChatAction) => {
@@ -185,18 +182,15 @@ const doChat = async (page: Page, action: ChatAction) => {
     return select(
       page,
       action.kind === "coordinator"
-        ? `section[data-coordinator="${action.id}"] > button.coordinator`
-        : `li[data-session="${action.id}"] > button`,
+        ? `coordinator:${action.id}`
+        : `session:${action.id}`,
     );
   }
 
   await noting(page, action.kind);
 
   if (action.kind === "say" && action.to !== null) {
-    await select(
-      page,
-      `section[data-coordinator="${action.to}"] > button.coordinator`,
-    );
+    await select(page, `coordinator:${action.to}`);
     await noting(page, action.kind);
     await page
       .locator(
@@ -332,7 +326,6 @@ const extra = (page: Page) =>
     };
 
     watch(chat, "article.message");
-    watch(column, "li[data-session]");
 
     const edits = (element: Element) =>
       Number(element.getAttribute("data-tear-edits") ?? "0");
@@ -346,48 +339,58 @@ const extra = (page: Page) =>
     const selected = document.documentElement.dataset["tearSelected"] === "1";
     const [leftTop, leftPinned] = (left ?? "").split(",");
 
+    const navList = columnRoot?.querySelector("gw-nav-list");
+    const navRoot = navList?.shadowRoot;
+
+    const keyOf = (item: Element) =>
+      item
+        .querySelector(":scope > .row > button.link")
+        ?.getAttribute("data-key") ?? "";
+
     const sections = [
-      ...(columnRoot?.querySelectorAll("section[data-coordinator]") ?? []),
-    ].map((section) => ({
-      id: section.getAttribute("data-coordinator") ?? "",
-      name: text(section.querySelector("button.coordinator > span")),
-      description: text(section.querySelector(".description")),
-      unread: Number(
-        section.querySelector("[data-unread]")?.getAttribute("data-unread") ??
-          "0",
-      ),
-      openWork: Number(
-        section
-          .querySelector("[data-open-work]")
-          ?.getAttribute("data-open-work") ?? "0",
-      ),
-      work: [...section.querySelectorAll("li[data-work]")].map(
-        (item) => item.getAttribute("data-work") ?? "",
-      ),
-      current:
-        section
-          .querySelector("button.coordinator")
-          ?.getAttribute("aria-current") === "true",
-      sessions: [...section.querySelectorAll("li[data-session]")].map(
-        (item) => ({
-          id: item.getAttribute("data-session") ?? "",
-          state: item.getAttribute("data-state") ?? "",
-          role: item.getAttribute("data-role") ?? "",
-          nestedUnder:
-            item.parentElement
-              ?.closest("li[data-session]")
-              ?.getAttribute("data-session") ?? null,
-          unowned: item.hasAttribute("data-unowned"),
-          mark: item.querySelector(":scope > button [data-mark]") !== null,
-          work:
-            item.closest("li[data-work]")?.getAttribute("data-work") ?? null,
-          until:
-            item.querySelector(":scope > button .until")?.textContent?.trim() ??
-            null,
-          edits: edits(item),
-        }),
-      ),
-    }));
+      ...(navRoot?.querySelector("ul")?.children ?? []),
+    ].flatMap((item) => {
+      const key = keyOf(item);
+
+      if (!key.startsWith("coordinator:")) return [];
+
+      const link = item.querySelector(":scope > .row > button.link");
+
+      return [
+        {
+          id: key.slice("coordinator:".length),
+          name: text(link?.querySelector(".label")),
+          unread: Number(text(link?.querySelector(".count")) || "0"),
+          current: item.querySelector(":scope > .row.current") !== null,
+          sessions: [...item.querySelectorAll("li")].flatMap((row) => {
+            const rowKey = keyOf(row);
+
+            if (!rowKey.startsWith("session:")) return [];
+
+            const label = text(row.querySelector(":scope > .row .label"));
+            const parent = row.parentElement?.closest("li");
+
+            const parentKey =
+              parent === null || parent === undefined ? "" : keyOf(parent);
+
+            return [
+              {
+                id: rowKey.slice("session:".length),
+                state:
+                  text(row.querySelector(":scope > .row gw-chip")).split(
+                    " ",
+                  )[0] ?? "",
+                nestedUnder: parentKey.startsWith("session:")
+                  ? parentKey.slice("session:".length)
+                  : null,
+                unowned: label.endsWith("(unowned)"),
+                mark: label.endsWith("(unowned)"),
+              },
+            ];
+          }),
+        },
+      ];
+    });
 
     return {
       chat: {
@@ -443,6 +446,7 @@ const extra = (page: Page) =>
       },
       column: {
         connection: column?.getAttribute("data-connection") ?? "",
+        navList: navList != null,
         coordinators: sections,
       },
     };

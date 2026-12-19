@@ -5,7 +5,9 @@
  * open an "Allow for" scope, press Send to Inbox, and (on the server) answer
  * from the session side, hold, withdraw and mark an item sent. It checks the
  * list against the server's own held order, that a permission offers its
- * three allows with Deny set apart and its three scopes, that an answer made
+ * three allows with Deny set apart and its three scopes, that the Needs-you
+ * column holds exactly the open permissions with the same answers on them
+ * (pressed from there too), that an answer made
  * anywhere shows the answer that stands, that assigning an unowned session
  * moves it, and that a change to the stream moves one row and refetches
  * nothing.
@@ -245,9 +247,29 @@ const ViewSchema = Schema.Struct({
       standing: Schema.Boolean,
     }),
   ),
+  /** The Needs-you column: its count and the permission prompts it holds at the top, each with its answers on it. */
+  needs: Schema.Struct({
+    present: Schema.Boolean,
+    count: Schema.NullOr(Schema.Number),
+    countIsBadge: Schema.Boolean,
+    permissions: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        answers: Schema.Array(Schema.String),
+        scopeMenu: Schema.Boolean,
+        command: Schema.String,
+      }),
+    ),
+  }),
 });
 
 type DriveAct =
+  | { readonly kind: "needs"; readonly held: string; readonly answer: string }
+  | {
+      readonly kind: "needs-scope";
+      readonly held: string;
+      readonly scope: string;
+    }
   | { readonly kind: "split"; readonly to: typeof Split.Type }
   | { readonly kind: "answer"; readonly held: string; readonly answer: string }
   | { readonly kind: "scope"; readonly held: string; readonly scope: string }
@@ -284,10 +306,15 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         .querySelector("upkeep-app")
         ?.shadowRoot?.querySelector("upkeep-decisions")?.shadowRoot;
 
+      const needs = document
+        .querySelector("upkeep-app")
+        ?.shadowRoot?.querySelector("upkeep-needs")?.shadowRoot;
+
       const text = (element: Element | null | undefined) =>
         element?.textContent?.trim() ?? null;
 
       const count = text(root?.querySelector("[data-count]"));
+      const needsCount = text(needs?.querySelector("[data-count]"));
 
       return {
         present: root != null,
@@ -328,6 +355,29 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             standing: each.hasAttribute("data-standing"),
           }),
         ),
+        needs: {
+          present: needs != null,
+          count: needsCount === null ? null : Number(needsCount),
+          countIsBadge:
+            needs?.querySelector("[data-count]")?.localName === "gw-badge",
+          permissions: [
+            ...(needs?.querySelectorAll("[data-permissions] > li[data-held]") ??
+              []),
+          ].map((li) => {
+            const card = li.querySelector("upkeep-permission")?.shadowRoot;
+
+            return {
+              id: li.getAttribute("data-held") ?? "",
+              answers: [...(card?.querySelectorAll("[data-answer]") ?? [])]
+                .map((each) => each.getAttribute("data-answer") ?? "")
+                .toSorted(),
+              scopeMenu:
+                card?.querySelector("gw-menu-button[data-answer=allow-for]") !=
+                null,
+              command: text(card?.querySelector("[data-command]")) ?? "",
+            };
+          }),
+        },
       };
     }),
   drive: async (page, action) => {
@@ -376,6 +426,45 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         return press("[data-answer-text]", action.held);
       case "send":
         return press(sendButtons[action.step], action.held);
+      case "needs":
+        return page.evaluate(
+          ({ held, answer }) => {
+            const card = document
+              .querySelector("upkeep-app")
+              ?.shadowRoot?.querySelector("upkeep-needs")
+              ?.shadowRoot?.querySelector(
+                `[data-permissions] > li[data-held="${held}"] upkeep-permission`,
+              )?.shadowRoot;
+
+            const target = card?.querySelector(`[data-answer="${answer}"]`);
+
+            if (
+              target instanceof HTMLElement &&
+              !target.hasAttribute("disabled")
+            )
+              target.click();
+          },
+          { held: action.held, answer: action.answer },
+        );
+      case "needs-scope":
+        return page.evaluate(
+          ({ held, scope }) => {
+            const menu = document
+              .querySelector("upkeep-app")
+              ?.shadowRoot?.querySelector("upkeep-needs")
+              ?.shadowRoot?.querySelector(
+                `[data-permissions] > li[data-held="${held}"] upkeep-permission`,
+              )
+              ?.shadowRoot?.querySelector(
+                "gw-menu-button[data-answer=allow-for]",
+              );
+
+            menu?.dispatchEvent(
+              new CustomEvent("select", { detail: { value: scope } }),
+            );
+          },
+          { held: action.held, scope: action.scope },
+        );
     }
   },
   choices: (w, _snap, view) => {
@@ -399,6 +488,26 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     ];
 
     if (!view.present) return out;
+
+    for (const card of view.needs.permissions)
+      out.push(
+        ...card.answers
+          .filter((answer) => answer !== "allow-for")
+          .map((answer) =>
+            step(
+              drive<DriveAct, Act>({ kind: "needs", held: card.id, answer }),
+            ),
+          ),
+        ...scopes.map((scope) =>
+          step(
+            drive<DriveAct, Act>({
+              kind: "needs-scope",
+              held: card.id,
+              scope,
+            }),
+          ),
+        ),
+      );
 
     out.push(
       ...splits.map((to) => step(drive<DriveAct, Act>({ kind: "split", to }))),
@@ -465,6 +574,21 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     );
 
     if (!view.present) return;
+
+    // The Needs-you column holds every open permission, with its answers on it
+    for (const card of view.needs.permissions) {
+      expect(
+        card.answers,
+        "needs-permission-offers-three-allows-and-deny",
+      ).toEqual(permissionAnswers);
+      expect(card.scopeMenu, "needs-allow-for-is-a-menu-of-scopes").toEqual(
+        true,
+      );
+      expect(
+        stateOf.get(card.id)?.state,
+        "needs-never-shows-a-closed-permission",
+      ).toEqual("open");
+    }
 
     for (const row of view.items) {
       if (row.kind === "permission") {
@@ -535,6 +659,23 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     expect(snap.heldCount, "header-counts-every-open-item").toEqual(
       open.length,
     );
+
+    expect(
+      view.needs.permissions.map((card) => card.id).toSorted(),
+      "needs-shows-exactly-the-open-permissions",
+    ).toEqual(
+      open
+        .filter((held) => held.kind === "permission")
+        .map((held) => held.id)
+        .toSorted(),
+    );
+    expect(view.needs.count, "needs-counts-every-open-item").toEqual(
+      open.length,
+    );
+    expect(
+      view.needs.countIsBadge,
+      "the-needs-count-is-a-groundwork-badge",
+    ).toEqual(true);
     expect(
       snap.rpcCalls["held.list"],
       "stream-changes-refetch-nothing",

@@ -1,19 +1,16 @@
 /**
- * The right column's browser suite, Now and the coordinator panel (the rail's
- * checks live here, as the suites list has no Rail one). The server starts
- * with sessions, a run, and checks for several coordinators, an unread
- * message and wiki pages in the index; mid-trial it queues and cancels runs,
- * starts and finishes checks, links and ends sessions, and sends and reads
- * messages, and the page can resize, open a row's detail, switch between
- * this coordinator and all of them, and open at another coordinator.
+ * The Activity sheet's Runs and checks tab, Now. The server starts with
+ * sessions, a run, and checks for several coordinators; mid-trial it queues
+ * and cancels runs, starts and finishes checks, links and ends sessions, and
+ * sends and reads messages, and the page can resize, open a row's detail,
+ * switch between this coordinator and all of them, and open at another
+ * coordinator. The page opens on the sheet at this tab.
  *
  * Invariants: every live item the server has for the coordinator shows, with
  * its why and until, and nothing else does; each change lands in its row in
  * place and nothing refetches (the snapshot is read once for each stream
  * opened, and the checks and work time once); a check shows how fresh the
- * last run of it is; the work-time banner shows exactly outside work time;
- * the coordinator panel shows the coordinator's name and description, its
- * unread messages, and the pages of its brief.
+ * last run of it is; the work-time banner shows exactly outside work time.
  */
 import * as Checks from "@upkeep/api/checks/Service";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
@@ -23,17 +20,10 @@ import * as Live from "@upkeep/api/live/Service";
 import { Fired } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
-import * as Wiki from "@upkeep/api/wiki/Service";
 import { AutomationId } from "@upkeep/api/ids";
 import { Effect, Schema } from "effect";
 import { keyOf } from "./live/apply.ts";
-import {
-  linkSession,
-  repo,
-  seedAutomation,
-  seedPage,
-  sha,
-} from "./live/seed.ts";
+import { linkSession, repo, seedAutomation, sha } from "./live/seed.ts";
 import {
   type Action,
   choice,
@@ -67,15 +57,6 @@ const View = Schema.Struct({
     }),
   ),
   workTime: Schema.Boolean,
-  coordinators: Schema.Record(
-    Schema.String,
-    Schema.Struct({
-      name: Schema.String,
-      description: Schema.String,
-      unread: Schema.Array(Schema.String),
-      brief: Schema.Array(Schema.String),
-    }),
-  ),
 });
 
 const seed = Effect.gen(function* () {
@@ -154,27 +135,6 @@ const seed = Effect.gen(function* () {
       body: "A first FYI",
     }),
   );
-
-  yield* seedPage({
-    path: "repos/timmo001/upkeep",
-    title: "timmo001/upkeep",
-    kind: "repo",
-    coordinators: ["upkeep"],
-    markdown: "# timmo001/upkeep\n\nKeeps repositories up to date.\n",
-    decision: {
-      heading: "Replace, don't add",
-      text: "One way to do each thing.",
-    },
-    verified: true,
-  });
-  yield* seedPage({
-    path: "repos/timmo001/kestrel",
-    title: "timmo001/kestrel",
-    kind: "repo",
-    coordinators: ["kestrel"],
-    markdown: "# timmo001/kestrel\n\nCameras.\n",
-    verified: true,
-  });
 }).pipe(Effect.orDie);
 
 const act = (action: Act) => {
@@ -273,36 +233,16 @@ const observe = Effect.gen(function* () {
   );
 
   const status = yield* Runs.Service.use((runs) => runs.workTime());
-  const service = yield* Coordinators.Service;
-  const wiki = yield* Wiki.Service;
-  const known: Record<string, (typeof View.Type)["coordinators"][string]> = {};
 
-  for (const name of coordinators) {
-    const id = CoordinatorId.make(name);
-    const record = yield* service.get({ coordinator: id });
-
-    const unread = yield* service.messages({
-      coordinator: id,
-      unreadOnly: true,
-    });
-
-    const brief = yield* wiki.brief({ coordinator: id });
-
-    known[name] = {
-      name: record.name,
-      description: record.description,
-      unread: unread.map((message) => message.id),
-      brief: brief.pages.map((page) => page.path),
-    };
-  }
-
-  return { live, workTime: status.workTime, coordinators: known };
+  return { live, workTime: status.workTime };
 }).pipe(Effect.orDie);
 
 const ids = [1, 2, 3];
 
 export default rightTest<never, Act>({
   id: "now",
+  sheet: "activity",
+  tab: "live",
   maxSteps: 12,
   seed,
   act,
@@ -346,18 +286,6 @@ export default rightTest<never, Act>({
               },
             }),
           ]),
-      ...rowsOf(snap, "upkeep-rail").flatMap((row) =>
-        row.data["decisions"] === undefined
-          ? []
-          : [
-              choice<Action<never, Act>>({
-                page: {
-                  kind: "press",
-                  selector: `upkeep-rail [data-row="${row.row}"] button`,
-                },
-              }),
-            ],
-      ),
       choice<Action<never, Act>>({ server: { kind: "queue" } }),
       choice<Action<never, Act>>({ server: { kind: "cancel" } }),
       choice<Action<never, Act>>({ server: { kind: "read" } }),
@@ -378,10 +306,6 @@ export default rightTest<never, Act>({
     expect(
       snap.replaced["upkeep-live"] ?? 0,
       "a-change-lands-in-its-row",
-    ).toEqual(0);
-    expect(
-      snap.replaced["upkeep-rail"] ?? 0,
-      "a-message-lands-in-its-row",
     ).toEqual(0);
 
     if (ready) {
@@ -478,40 +402,6 @@ export default rightTest<never, Act>({
       expect(banner, "held-for-work-time-shows-outside-work-time").toEqual(
         !view.workTime,
       );
-    }
-
-    const rail = rowsOf(snap, "upkeep-rail");
-    const known = view.coordinators[snap.coordinator];
-
-    if (
-      snap.hosts["upkeep-rail"]?.["load"] === "ready" &&
-      known !== undefined
-    ) {
-      expect(
-        rail.find((row) => row.row === `name:${snap.coordinator}`)?.text,
-        "the-panel-names-the-coordinator",
-      ).toEqual(known.name);
-
-      expect(
-        rail.find((row) => row.row === `description:${snap.coordinator}`)?.text,
-        "the-panel-describes-the-coordinator",
-      ).toEqual(known.description);
-
-      expect(
-        rail
-          .filter((row) => row.data["from"] !== undefined)
-          .map((row) => row.row)
-          .toSorted(),
-        "the-panel-shows-the-unread-messages",
-      ).toEqual([...known.unread].toSorted());
-
-      expect(
-        rail
-          .filter((row) => row.data["decisions"] !== undefined)
-          .map((row) => row.row)
-          .toSorted(),
-        "the-knowledge-list-is-the-brief",
-      ).toEqual([...known.brief].toSorted());
     }
   },
 });
