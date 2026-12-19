@@ -690,15 +690,19 @@ test("a brief lists the most pressing held items first, up to ten", async () => 
         title: string,
         urgent = false,
       ) =>
-        held.hold({
-          kind,
-          coordinator: id("kestrel"),
-          title,
-          summary: "",
-          choices: [],
-          about: {},
-          ...(urgent && { urgent }),
-        });
+        // Items made in the same millisecond tie, and ids break the tie at
+        // random, so each gets a millisecond of its own
+        held
+          .hold({
+            kind,
+            coordinator: id("kestrel"),
+            title,
+            summary: "",
+            choices: [],
+            about: {},
+            ...(urgent && { urgent }),
+          })
+          .pipe(Effect.tap(() => Effect.sleep("2 millis")));
 
       yield* hold("output", "Output");
       yield* hold("review", "Review");
