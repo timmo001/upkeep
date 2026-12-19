@@ -1,0 +1,121 @@
+/**
+ * Running the `upkeep` binary: the plugin's only way to Upkeep. It reads the
+ * tools manifest from `upkeep ops --json` and calls `upkeep <service> <op>
+ * --json <input>` for each tool call, so the binary does the typed decoding
+ * and the plugin imports nothing of Upkeep's. A call made with a plugin
+ * token (`UPKEEP_PLUGIN_TOKEN`) sends it as the binary's `UPKEEP_TOKEN`;
+ * without one the binary uses the machine's own pairing.
+ */
+/* oxlint-disable timmo-effect/prefer-platform-services, anti-slop/no-conditional-empty-object-spread, anti-slop/no-object-parameters -- the plugin imports nothing from Upkeep, so it spawns the binary with plain Bun and hands tool input over as JSON */
+import { Tool } from "@opencode/schema/tool";
+import { Effect, Option, Schema } from "effect";
+import { failureMessage } from "./link";
+import { protocol } from "./protocol";
+
+const Manifest = Schema.Struct({
+  version: Schema.String,
+  protocol: Schema.Int,
+  tools: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      tag: Schema.String,
+      service: Schema.String,
+      op: Schema.String,
+      description: Schema.String,
+      keyed: Schema.Boolean,
+      empty: Schema.Boolean,
+      fixed: Schema.Record(Schema.String, Schema.Unknown),
+      input: Schema.Record(Schema.String, Schema.Unknown),
+    }),
+  ),
+});
+
+export type Manifest = typeof Manifest.Type;
+
+export type ManifestTool = Manifest["tools"][number];
+
+export interface Run {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number;
+}
+
+const binary = () => process.env.UPKEEP_BIN ?? "upkeep";
+
+/** Runs the binary to completion with `args`, as the plugin token's holder when one is set. */
+export const execute = (args: ReadonlyArray<string>) =>
+  Effect.tryPromise({
+    try: async (): Promise<Run> => {
+      const token = process.env.UPKEEP_PLUGIN_TOKEN;
+
+      const child = Bun.spawn([binary(), ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+        stdin: "ignore",
+        env: {
+          ...process.env,
+          ...(token === undefined ? {} : { UPKEEP_TOKEN: token }),
+        },
+      });
+
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+
+      return { stdout, stderr, exitCode };
+    },
+    catch: (error) =>
+      new Tool.Error({ message: `Couldn't run ${binary()}: ${String(error)}` }),
+  });
+
+const decodeJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Unknown),
+);
+
+/** `<service> <op>` with a JSON input: the call's output, or a failed tool call carrying the reason. */
+export const call = (service: string, op: string, input: object | null) =>
+  Effect.flatMap(
+    execute([
+      service,
+      op,
+      ...(input === null ? [] : ["--json", JSON.stringify(input)]),
+    ]),
+    (run) =>
+      run.exitCode === 0
+        ? Effect.succeed(
+            Option.getOrElse(decodeJson(run.stdout.trim()), () => run.stdout),
+          )
+        : Effect.fail(new Tool.Error({ message: failureMessage(run.stderr) })),
+  );
+
+const decodeManifest = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Manifest),
+);
+
+/** What's wrong with the binary's manifest for this plugin, if anything. */
+export const mismatch = (manifest: Manifest) =>
+  manifest.protocol === protocol
+    ? Option.none<string>()
+    : Option.some(
+        `The upkeep binary (${manifest.version}) speaks protocol ${manifest.protocol} and this plugin was built for ${protocol}: update the binary and the plugin together`,
+      );
+
+/** The tools manifest from `upkeep ops --json`. */
+export const loadManifest = Effect.flatMap(execute(["ops", "--json"]), (run) =>
+  run.exitCode === 0
+    ? decodeManifest(run.stdout).pipe(
+        Effect.mapError(
+          (error) =>
+            new Tool.Error({
+              message: `upkeep ops --json didn't print a manifest: ${error.message}`,
+            }),
+        ),
+      )
+    : Effect.fail(
+        new Tool.Error({
+          message: `upkeep ops --json exited ${run.exitCode}: ${failureMessage(run.stderr)}`,
+        }),
+      ),
+);
