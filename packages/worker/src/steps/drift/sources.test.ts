@@ -10,6 +10,7 @@ import { expect, test } from "bun:test";
 import { Effect } from "effect";
 import {
   compare,
+  cursorAfter,
   differs,
   followOf,
   hashOf,
@@ -100,6 +101,29 @@ test("no cursor seeds a source, a change keeps when it was first noticed", () =>
     changedAt: 100,
   });
   expect(differs(values, { ...values, "https://b.test": "x" })).toBe(true);
+});
+
+test("a source back at its remembered value forgets when a change was noticed", () => {
+  const values = { "https://a.test": "v1" };
+  const changed = { "https://a.test": "v2" };
+
+  expect(cursorAfter(undefined, values, { kind: "seed" })).toEqual({ values });
+  expect(
+    cursorAfter({ values }, changed, { kind: "changed", changedAt: 100 }),
+  ).toEqual({ values, changedAt: 100 });
+  expect(
+    cursorAfter({ values, changedAt: 100 }, values, { kind: "same" }),
+  ).toEqual({ values });
+
+  // So a later change is dated from when it was noticed, not from the old one
+  const after = cursorAfter({ values, changedAt: 100 }, values, {
+    kind: "same",
+  });
+
+  expect(compare(900, after, changed)).toEqual({
+    kind: "changed",
+    changedAt: 900,
+  });
 });
 
 const word = gen.constantFrom("alpha", "beta", "gamma", "delta", "epsilon");

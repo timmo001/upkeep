@@ -249,6 +249,30 @@ export const compare = (
     : { kind: "same" };
 };
 
+/**
+ * The cursor a source keeps after a look. A first sight seeds it. A change
+ * keeps what it showed before, until `act` moves it, and when it was first
+ * noticed. A source back at its remembered value forgets that time, so a later
+ * change isn't dated from an old one.
+ */
+export const cursorAfter = (
+  before: SourceState | undefined,
+  current: Values,
+  seen: Seen,
+): SourceState => {
+  switch (seen.kind) {
+    case "seed":
+      return { values: current };
+    case "same":
+      return { values: before?.values ?? current };
+    case "changed":
+      return {
+        values: before?.values ?? current,
+        changedAt: seen.changedAt,
+      };
+  }
+};
+
 export interface Change {
   readonly repo: string;
   readonly name: string;

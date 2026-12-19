@@ -154,17 +154,11 @@ const checkSources = Effect.fn("drift.checkSources")(function* (
     const before = stored[source.name];
     const seen = Sources.compare(now, before, values);
 
-    if (seen.kind === "seed") {
-      next[source.name] = { values };
-      yield* log.info(`${repo}: now following ${source.name}`);
-    } else if (seen.kind === "same") {
-      next[source.name] = before ?? { values };
-    } else {
-      next[source.name] = {
-        values: before?.values ?? values,
-        changedAt: seen.changedAt,
-      };
+    next[source.name] = Sources.cursorAfter(before, values, seen);
 
+    if (seen.kind === "seed")
+      yield* log.info(`${repo}: now following ${source.name}`);
+    else if (seen.kind === "changed")
       candidates.push({
         repo,
         name: source.name,
@@ -184,7 +178,6 @@ const checkSources = Effect.fn("drift.checkSources")(function* (
           }),
         },
       });
-    }
   }
 
   if (!hold && JSON.stringify(next) !== JSON.stringify(stored))
@@ -685,12 +678,19 @@ export const act = Effect.fn("drift.act")(function* (
     Predicate.isTagged(output, "Held"),
   );
 
-  if (failed > 0 && failed === repos.size) {
+  // Only when nothing else came of the run: a repository's sources and branches
+  // advance their cursors above, and their findings must go on
+  if (
+    failed > 0 &&
+    failed === repos.size &&
+    passed.length === 0 &&
+    outputs.length === 0
+  ) {
     yield* log.error(`Drift failed on every repository (${failed})`);
 
     return {
       outcome: "failed",
-      summary: `Drift failed on ${failed} repositories, now parked`,
+      summary: `Drift failed on ${failed} repositories${context.hold ? "" : ", now parked"}`,
       findings: [],
       outputs,
       agent: false,
@@ -701,7 +701,9 @@ export const act = Effect.fn("drift.act")(function* (
     pushed.length > 0 ? `Pushed ${pushed.length} pin moves` : undefined,
     heldOutputs.length > 0 ? `held ${heldOutputs.length}` : undefined,
     passed.length > 0 ? `${passed.length} findings for review` : undefined,
-    failed > 0 ? `parked ${failed} repositories` : undefined,
+    failed > 0
+      ? `${context.hold ? "failed on" : "parked"} ${failed} repositories`
+      : undefined,
   ]
     .filter((part) => part !== undefined)
     .join(", ")
