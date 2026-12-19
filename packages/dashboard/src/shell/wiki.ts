@@ -1,10 +1,11 @@
 /**
  * The wiki page sheet, `<upkeep-wiki>`: one page, read with `wiki.page`, as
  * its Markdown through `marked` then `xss`, with the decisions recorded on
- * it. It's the shell's own, as the About popover's knowledge list and Search both open
- * pages here, with `open({ area: "wiki", params: { path } })`. The wiki tree
- * browser is gone and isn't rebuilt: pages open from links, Search and the
- * knowledge lists.
+ * it. It's the shell's own, as the About popover's knowledge list and the
+ * command menu both open pages here, with
+ * `open({ area: "wiki", params: { path } })`. The wiki tree browser is gone and
+ * isn't rebuilt: pages open from links, the command menu and the knowledge
+ * lists.
  */
 import { ContextConsumer } from "@lit/context";
 import type { WikiPath } from "@upkeep/api/ids";
@@ -116,7 +117,8 @@ export class WikiSheet extends LitElement {
     switch (shown.kind) {
       case "none":
         return html`<p>
-          Open a page from a coordinator's knowledge list or from Search.
+          Open a page from a coordinator's knowledge list or from the command
+          menu.
         </p>`;
       case "loading":
         return html`<p aria-busy="true">Loading ${shown.path}</p>`;

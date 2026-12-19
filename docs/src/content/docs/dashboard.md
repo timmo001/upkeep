@@ -23,13 +23,16 @@ The [Android app](/android) signs in with the token it paired with.
 | Right column | Needs you    | Everything waiting on you: permission prompts at the top with their answers on them, then held items and handovers                                                              |
 | Sheet        | Activity     | Runs and checks, GitHub and the Log, as tabs                                                                                                                                    |
 
-On a narrow screen the left and right columns are drawers: **Coordinators**
-and **Needs you** in the header open them, and on a phone the bar above the
-composer has **Needs you**, **Agents** and **Activity** buttons.
+On a narrow screen the columns are drawers: the left on a phone, the right below
+72rem (about 1150px), so the chat keeps its room. The bar above the composer then
+has **Needs you**, **Agents** and **Activity** buttons, and the header's own
+column buttons collapse and expand the columns that are docked.
 
-The header also has an **Activity** button, and the command menu's jump button,
-which carries a count of what's waiting and reaches every other sheet
-(**Decisions**, **Work**, **Automations**, **Settings**).
+The header also has an **Activity** button where the columns are docked, and
+the command menu's jump button, which carries a count of what's waiting and
+reaches every other sheet (**Decisions**, **Work**, **Automations**,
+**Settings**), the agents, the wiki and a few themes. A sheet slides over the
+page with a scrim, and its cards and buttons wrap to its width.
 The Escape key closes a sheet or drawer.
 
 ### The chat
@@ -147,10 +150,10 @@ source when it was imported. Imports land switched off.
 - **Coordinators**: each one's description and remit. A remit change shows where
   a sample routes now and after, and warns of a clash before saving.
 
-### Search
+### The command menu
 
-**Search** asks the wiki, the work, the sessions and the log at once, each group
-showing as its answer arrives, and matches coordinators by name. A result
-opens where it lives: a wiki page in its own sheet, work in Work, a session in
-the chat, a log row in the Log. Pages also open from links and the knowledge
-lists.
+The jump button's menu asks the wiki, the work, the sessions and the log at
+once, each group showing as its answer arrives, and matches coordinators by
+name. A result opens where it lives: a wiki page in its own sheet, work in
+Work, a session in the chat, a log row in the Log. Pages also open from links
+and the knowledge lists.
