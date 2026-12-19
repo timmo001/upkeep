@@ -77,6 +77,8 @@ export interface FakeQuestion {
   readonly key: string;
   state: QuestionState;
   answer: string | undefined;
+  /** How many times he has picked on it again: the `@<n>` of its replacing id (1 when unset). */
+  revision?: number;
 }
 
 export interface FakeMessage {
@@ -111,10 +113,14 @@ export class FakeInbox {
   readonly posts: Array<{ key: string | undefined; fresh: boolean }> = [];
   /** How many of the next sends write their message and then fail, as a dropped link does. */
   dropReplies = 0;
+  /** What happens right after each of the next refusals of a picked card, in turn. */
+  readonly afterPickedRefusal: Array<() => void> = [];
   /** The folders the Inbox has projects for. */
   readonly roots: Array<string> = [];
   /** A thread by the session that posted it with the Inbox's own tool, and the folder it filed it under. */
   readonly posters = new Map<string, { session: string; root: string }>();
+  /** Sessions that later wrote in a thread another posted, from a folder of their own. */
+  readonly joined = new Map<string, Array<{ session: string; root: string }>>();
   /** The folder a thread the door started was filed under, when it named one. */
   readonly filed = new Map<string, string>();
   /** The threads a session has read since he last wrote in them. */
@@ -152,8 +158,8 @@ export class FakeInbox {
     return message.id;
   }
 
-  /** A session writes in a thread with the Inbox's own tool, as an answer or not. */
-  postIn(thread: string, session: string, body: string) {
+  /** A session writes in a thread with the Inbox's own tool, as an answer or not. `root` is the folder it did so from, when that isn't the thread's own. */
+  postIn(thread: string, session: string, body: string, root?: string) {
     const message: FakeMessage = {
       id: this.id("msg"),
       author: "agent",
@@ -166,6 +172,15 @@ export class FakeInbox {
     };
 
     this.threads.get(thread)?.push(message);
+
+    if (root !== undefined) {
+      this.joined.set(thread, [
+        ...(this.joined.get(thread) ?? []),
+        { session, root },
+      ]);
+
+      if (!this.roots.includes(root)) this.roots.push(root);
+    }
 
     return message;
   }
@@ -211,6 +226,20 @@ export class FakeInbox {
     otherwise.questions.push(made);
 
     return made;
+  }
+
+  /** He picks another answer on a question he had already picked on, without sending it. */
+  repick(thread: string, key: string, text: string) {
+    const question = this.threads
+      .get(thread)
+      ?.flatMap((message) => message.questions)
+      .find((each) => each.key === key);
+
+    if (question === undefined) return;
+
+    question.state = "picked";
+    question.answer = text;
+    question.revision = (question.revision ?? 1) + 1;
   }
 
   /**
@@ -315,42 +344,70 @@ export class FakeInbox {
             "validation_error: supersedes must be a list of message ids",
           );
 
-        // As the live Inbox: a plain message id refuses a card he has picked
-        // on (his pick may still be sent), giving the `<message>/<key>@<n>`
-        // id that replaces it on purpose, which takes it
-        for (const id of input.supersedes) {
+        // As the live Inbox: a plain message id refuses a card with any
+        // question he has picked on (his pick may still be sent), whatever
+        // else is named with it; so does the plain `<message>/<key>` of a
+        // picked question, and a `<message>/<key>@<n>` for a pick he has
+        // since changed. The refusal names every such question with the
+        // `<message>/<key>@<n>` id that replaces it on purpose, and lists the
+        // card's open questions; that id, or the plain `<message>/<key>` for
+        // one not picked on, is what a withdrawal sends instead of the
+        // message's id.
+        const refusePicked = (
+          message: FakeMessage,
+          picked: ReadonlyArray<FakeQuestion>,
+        ) => {
+          const named = picked
+            .map(
+              (question) =>
+                `supersedes ${message.id}: the person has picked "${question.answer ?? "an answer"}" on ${message.id}/${question.key} and it may still be sent, so it was not replaced. Send what you meant to add as a reply in this thread instead: reply_to ${message.id}, without supersedes. Only if your work changed the question so that pick no longer fits, replace it on purpose with supersedes ["${message.id}/${question.key}@${question.revision ?? 1}"].`,
+            )
+            .join(" ");
+
+          const open = message.questions
+            .filter(
+              (question) =>
+                question.state === "open" || question.state === "picked",
+            )
+            .map((question) => `${message.id}/${question.key} (prompt)`)
+            .join("; ");
+
+          const refusal = refuse(
+            `invalid_supersedes: ${named} Nothing was sent. Open questions in this thread: ${open}.`,
+          );
+
+          // He may pick again while the door is on its way back with the id
+          this.afterPickedRefusal.shift()?.();
+
+          return refusal;
+        };
+
+        const ids = input.supersedes.filter(Predicate.isString);
+
+        for (const id of ids) {
           const [messageId = "", rest] = id.split("/");
           const message = this.messageOf(messageId);
 
           if (message === undefined) continue;
 
-          if (rest === undefined) {
-            const picked = message.questions.find(
-              (question) => question.state === "picked",
-            );
+          const [key, revision] = rest?.split("@") ?? [];
 
-            if (picked !== undefined)
-              return refuse(
-                `invalid_supersedes: ${id}: the person has picked ${picked.answer ?? "an answer"} on ${message.id}/${picked.key} and it may still be sent, so it was not replaced. Send what you meant to add as a reply in this thread instead: reply_to ${message.id}, without supersedes. Only if your work changed the question so that pick no longer fits, replace it on purpose with supersedes ["${message.id}/${picked.key}@1"].`,
-              );
+          const picked = message.questions.filter(
+            (question) =>
+              question.state === "picked" &&
+              (key === undefined ||
+                (question.key === key &&
+                  (revision === undefined ||
+                    String(question.revision ?? 1) !== revision))),
+          );
 
-            replaced.push(
-              ...message.questions.filter(
-                (question) => question.state === "open",
-              ),
-            );
-
-            continue;
-          }
-
-          const [key, revision] = rest.split("@");
+          if (picked.length > 0) return refusePicked(message, picked);
 
           replaced.push(
             ...message.questions.filter(
               (question) =>
-                question.key === key &&
-                (question.state === "open" ||
-                  (question.state === "picked" && revision === "1")),
+                (key === undefined || question.key === key) &&
+                (question.state === "open" || question.state === "picked"),
             ),
           );
         }
@@ -415,7 +472,17 @@ export class FakeInbox {
       const rows = [...this.threads].flatMap(([id, list]) => {
         const poster = this.posters.get(id);
 
-        if (poster?.session !== session || poster.root !== input.project_path)
+        if (
+          !(
+            poster?.session === session && poster.root === input.project_path
+          ) &&
+          !this.joined
+            .get(id)
+            ?.some(
+              (each) =>
+                each.session === session && each.root === input.project_path,
+            )
+        )
           return [];
 
         return [
@@ -601,12 +668,18 @@ export const sessionOf = (
     readonly directory: string;
     readonly endedAt?: number;
     readonly machine?: string;
+    readonly coordinator?: string;
   },
 ): Session => ({
   id: decodeSession(id),
   title: id,
   role: options.role,
-  owner: { coordinator: general },
+  owner: {
+    coordinator:
+      options.coordinator === undefined
+        ? general
+        : CoordinatorId.make(options.coordinator),
+  },
   why: "a test",
   profile: decodeProfile("test/model"),
   machine:

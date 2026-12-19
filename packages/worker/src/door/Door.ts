@@ -9,7 +9,9 @@
  * session is on this machine, else the worker's own. A
  * withdraw is a one-line reply with the reason that supersedes the message's
  * open questions, including one he has picked on but not sent (the refusal's
- * `<message id>/<key>@<n>` id is what replaces it); a thread or message the
+ * `<message id>/<key>@<n>` ids replace the picks, sent instead of the message
+ * id along with the plain `<message id>/<key>` of the questions still open,
+ * and a changed pick takes the old id's place); a thread or message the
  * Inbox no longer has is success. The command missing, failing or the Inbox
  * not running is `InboxUnreachable`.
  */
@@ -47,12 +49,14 @@ const decodeSent = Schema.decodeUnknownEffect(InboxSentSchema);
 const missing =
   /not[ _]?found|no such|unknown (thread|message)|does(n't| not) exist|invalid_supersedes/i;
 
-/** The `<message id>/<key>@<n>` id that Plannotator's refusal of a card he has picked on gives for replacing it on purpose. */
-const revisionId = (text: string) =>
-  /\["([^"\]]+\/[^"\]]+@\d+)"\]/.exec(text)?.[1];
+/** Every `<message id>/<key>@<n>` id that Plannotator's refusal of a card he has picked on gives for replacing a pick on purpose. */
+const revisionIds = /\["([^"\]]+\/[^"\]]+@\d+)"\]/g;
 
-/** How many picked questions of one card a withdrawal follows refusals for. */
-const maxPicked = 6;
+/** The `<message id>/<key>` of a question, from either form of its id. */
+const questionOf = (id: string) => id.split("@")[0] ?? id;
+
+/** How many refusals of one picked card a withdrawal follows. */
+const maxTries = 12;
 
 export const layer = Layer.effect(
   Door,
@@ -149,23 +153,47 @@ export const layer = Layer.effect(
       }) => call("send_message", { ...note, ...extra }, Done);
 
       // A card he has picked on but not sent is refused with the
-      // `<message>/<key>@<n>` ids that replace it on purpose, which is what
-      // a withdrawal is: his pick is then never sent, and the line says why.
-      // Each refusal names one picked question, so a card with several is
-      // tried again with each as it's named.
+      // `<message>/<key>@<n>` ids that replace each picked question on
+      // purpose, which is what a withdrawal is: his pick is then never sent,
+      // and the line says why. The message's own id is refused while any
+      // question is picked, so the message goes again with the id of every
+      // question the refusal names instead: the `@<n>` one for a picked
+      // question, the plain `<message>/<key>` for one still open. A refusal
+      // giving a newer id for a question already named, because he changed his
+      // pick meanwhile, takes the old id's place.
+      const named = (current: ReadonlyArray<string>, refusal: string) => {
+        const next = new Map(current.map((id) => [questionOf(id), id]));
+
+        const own = new RegExp(`${input.message}/([\\w-]+)`, "g");
+
+        for (const [whole] of refusal.matchAll(own))
+          if (!next.has(whole)) next.set(whole, whole);
+
+        for (const [, id = ""] of refusal.matchAll(revisionIds))
+          if (id.startsWith(`${input.message}/`)) next.set(questionOf(id), id);
+
+        const ids = [...next.values()];
+
+        return ids.length === current.length &&
+          ids.every((id, at) => id === current[at])
+          ? undefined
+          : ids;
+      };
+
       const replacing = (
-        picked: ReadonlyArray<string>,
+        ids: ReadonlyArray<string>,
+        tries: number,
       ): Effect.Effect<unknown, PlannotatorFailed> =>
         attempt({
-          idempotency_key: `withdraw:${input.message}:${picked.join(",")}`,
-          supersedes: [...picked],
+          idempotency_key: `withdraw:${input.message}:${ids.join(",")}`,
+          supersedes: [...ids],
         }).pipe(
           Effect.catchIf(
             (error) =>
               error.code === "invalid_supersedes" &&
-              picked.length < maxPicked &&
-              revisionId(error.message) !== undefined,
-            (error) => replacing([...picked, revisionId(error.message) ?? ""]),
+              tries < maxTries &&
+              named(ids, error.message) !== undefined,
+            (error) => replacing(named(ids, error.message) ?? ids, tries + 1),
           ),
         );
 
@@ -176,8 +204,8 @@ export const layer = Layer.effect(
         Effect.catchIf(
           (error) =>
             error.code === "invalid_supersedes" &&
-            revisionId(error.message) !== undefined,
-          (error) => replacing([revisionId(error.message) ?? ""]),
+            named([], error.message) !== undefined,
+          (error) => replacing(named([], error.message) ?? [], 1),
         ),
         // Nothing more can be superseded: say what happened in a line of its
         // own, as the card is left for him to answer

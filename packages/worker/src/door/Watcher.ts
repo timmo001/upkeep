@@ -24,12 +24,15 @@
  * A reply the Inbox lists as unread by every agent is never skipped, whatever
  * an agent wrote after it, on the first read of a thread, after a restart
  * too: the server's own record of what it routed is what keeps it from being
- * delivered twice. One an agent has read counts as delivered to that agent. A
- * session the Inbox wakes itself (a live agent of its own, or one Plannotator's
- * Resume also runs) gets three minutes for that wake first, so a reply wakes
- * it once.
+ * delivered twice. One an agent has read counts as delivered to that agent,
+ * and is passed on to a session whose thread it is only when nobody handled
+ * it: neither an agent that replied to it, nor an earlier coordinator session
+ * of the same coordinator reading it. A session the Inbox wakes itself (a
+ * live agent of its own, or one Plannotator's Resume also runs) gets three
+ * minutes for that wake first, so a reply wakes it once.
  */
 import { IncomingReply } from "@upkeep/api/inbox/Schema";
+import { SessionId } from "@upkeep/api/ids";
 import { Service as InboxService } from "@upkeep/api/inbox/Service";
 import * as Sessions from "@upkeep/api/sessions/Service";
 import type { Session } from "@upkeep/api/sessions/Schema";
@@ -220,7 +223,8 @@ export const make = Effect.gen(function* () {
    * Inbox's own tool without reading. On a first read his messages before the
    * run that ends in it are taken as answered. `elsewhere` is a thread the
    * Inbox lists as read, which it does when any agent has: only `person`,
-   * and only when the agent that read it isn't `session`, is ingested.
+   * and only when the agent that read it isn't `session` and nobody handled
+   * it (see `passedOn`), is ingested.
    */
   const watch = Effect.fnUntraced(function* (
     thread: string,
@@ -284,11 +288,40 @@ export const make = Effect.gen(function* () {
             }),
           );
 
-    const readByOther = (message: Message) => {
+    /**
+     * Whether a reply of his that another agent read is passed on to
+     * `session`: it is when that agent isn't `session`, unless it was already
+     * handled. Handled is an agent of the thread having replied to it directly,
+     * whoever it was, or the agent that read it being an earlier coordinator
+     * session of the same coordinator as `session` (a handover, not a stranger
+     * taking the read). One already routed is absorbed by the server.
+     */
+    const passedOn = Effect.fnUntraced(function* (message: Message) {
       const by = message.read_by_agent?.session;
 
-      return by != null && bare(by) !== session;
-    };
+      if (by == null || session === undefined || bare(by) === session)
+        return false;
+
+      if (
+        messages.some(
+          (one) => one.author.kind === "agent" && one.reply_to === message.id,
+        )
+      )
+        return false;
+
+      const reader = yield* Effect.option(
+        sessions.get({ session: SessionId.make(bare(by)) }),
+      );
+
+      const owner = yield* Effect.option(sessions.get({ session }));
+
+      return !(
+        Option.isSome(reader) &&
+        Option.isSome(owner) &&
+        reader.value.role === "coordinator" &&
+        reader.value.owner.coordinator === owner.value.owner.coordinator
+      );
+    });
 
     // Every answer already sent, from the questions inline on their messages
     // and from those the thread lists for messages outside the window.
@@ -343,11 +376,16 @@ export const make = Effect.gen(function* () {
 
       const index = messages.indexOf(message);
 
+      const forwarded =
+        elsewhere && message.id === person ? yield* passedOn(message) : false;
+
       if (
         // The session answered it itself, or another agent that isn't it
-        // took it first (never ingested, when it's the session's own read)
+        // took it first (never ingested, when it's the session's own read,
+        // or the agent that read it, or one that replied to it, was its
+        // coordinator's own)
         index <= replied ||
-        (elsewhere && (message.id !== person || !readByOther(message))) ||
+        (elsewhere && !forwarded) ||
         (message.id !== person &&
           ((mark === undefined &&
             now - DateTime.toEpochMillis(at) > Duration.toMillis(lookBack)) ||

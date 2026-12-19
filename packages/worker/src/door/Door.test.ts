@@ -654,6 +654,119 @@ test("a session that answered his reply in the thread with the Inbox's own tool 
   await runtime.dispose();
 });
 
+test("his reply read and answered by an earlier session of the same coordinator is not passed on when a new session posts in the thread", async () => {
+  server.sessions = [
+    sessionOf("ses_old", {
+      role: "coordinator",
+      state: "ended",
+      directory: "/repo/a",
+      endedAt: start - 60 * 60 * 1000,
+    }),
+    coordinator(),
+  ];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_old", "/repo/a", "Asking");
+
+  inbox.person(thread, "approved");
+
+  // The earlier session reads it and replies to it with the Inbox's own tool
+  inbox.call("read_thread", { thread_id: thread, format: "full" }, "ses_old");
+  inbox.postIn(thread, "ses_old", "Done");
+
+  // Then the new session joins the thread
+  inbox.postIn(thread, "ses_coord", "Carrying on", "/repo/a");
+
+  for (const _ of [1, 2, 3, 4]) await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  // A reply of his after that is still his, and delivered once
+  const next = inbox.person(thread, "and another")?.id ?? "";
+
+  for (const _ of [1, 2, 3, 4, 5, 6, 7]) await passes(runtime);
+
+  expect(heard()).toEqual([[next, "ses_coord", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
+test("his reply read by an earlier session of the same coordinator, without a reply of its own, is not passed on either", async () => {
+  server.sessions = [
+    sessionOf("ses_old", {
+      role: "coordinator",
+      state: "ended",
+      directory: "/repo/a",
+      endedAt: start - 60 * 60 * 1000,
+    }),
+    coordinator(),
+  ];
+
+  const runtime = open();
+  const thread = inbox.postAs("ses_old", "/repo/a", "Asking");
+
+  // The new session has joined the thread before he answers
+  inbox.postIn(thread, "ses_coord", "Carrying on", "/repo/a");
+  inbox.person(thread, "approved");
+  inbox.call("read_thread", { thread_id: thread, format: "full" }, "ses_old");
+
+  await passes(runtime);
+  await passes(runtime);
+
+  expect(heard()).toEqual([]);
+
+  await runtime.dispose();
+});
+
+test("his reply read by a coordinator of another owner, or by a worker that did not answer it, is passed on; one a worker answered is not", async () => {
+  server.sessions = [
+    sessionOf("ses_other", {
+      role: "coordinator",
+      state: "running",
+      directory: "/repo/c",
+      coordinator: "someone",
+    }),
+    coordinator(),
+    builder(),
+  ];
+
+  const runtime = open();
+
+  const readByOther = inbox.postAs(
+    "ses_coord",
+    "/repo/a",
+    "Read by another coordinator",
+  );
+
+  const answeredByWorker = inbox.postAs(
+    "ses_coord",
+    "/repo/a",
+    "Answered by a worker",
+  );
+
+  const first = inbox.person(readByOther, "yes")?.id ?? "";
+
+  inbox.person(answeredByWorker, "yes");
+
+  inbox.call(
+    "read_thread",
+    { thread_id: readByOther, format: "full" },
+    "ses_other",
+  );
+  inbox.call(
+    "read_thread",
+    { thread_id: answeredByWorker, format: "full" },
+    "ses_build",
+  );
+  inbox.postIn(answeredByWorker, "ses_build", "On it");
+
+  await passes(runtime);
+
+  expect(heard()).toEqual([[first, "ses_coord", "Coordinator"]]);
+
+  await runtime.dispose();
+});
+
 test("a withdraw of a card he has picked on but not sent replaces it with the id the Inbox's refusal gives", async () => {
   const runtime = open();
   const sent = await runtime.runPromise(sendNew("a"));
@@ -683,6 +796,121 @@ test("a withdraw of a card he has picked on but not sent replaces it with the id
     inbox.threads.get(thread)?.[0]?.questions.map((question) => question.state),
   ).toEqual(["replaced"]);
   expect(inbox.posts.some((post) => post.key?.endsWith(":plain"))).toBe(false);
+
+  await runtime.dispose();
+});
+
+test("a withdraw of a card with two picked questions replaces both, and leaves nothing open", async () => {
+  const runtime = open();
+  const sent = await runtime.runPromise(sendNew("a"));
+  const thread = String(sent.thread);
+
+  inbox.ask(thread, "q1");
+  inbox.ask(thread, "q2");
+  inbox.person(
+    thread,
+    "thinking",
+    {},
+    { drafts: { q1: "Allow once", q2: "Allow always" } },
+  );
+
+  await runtime.runPromise(
+    Effect.flatMap(Door, (door) =>
+      door.withdraw(
+        decodeWithdraw({
+          thread: sent.thread,
+          message: sent.message,
+          reason: "Answered in cli: Allow once",
+        }),
+      ),
+    ),
+  );
+
+  expect(
+    inbox.threads.get(thread)?.[0]?.questions.map((question) => question.state),
+  ).toEqual(["replaced", "replaced"]);
+  expect(inbox.posts.some((post) => post.key?.endsWith(":plain"))).toBe(false);
+
+  await runtime.dispose();
+});
+
+test("a withdraw of a card with one picked question and one still open replaces both in one line", async () => {
+  const runtime = open();
+  const sent = await runtime.runPromise(sendNew("a"));
+  const thread = String(sent.thread);
+
+  inbox.ask(thread, "q1");
+  inbox.ask(thread, "q2");
+  inbox.person(thread, "thinking", {}, { drafts: { q1: "Allow once" } });
+
+  await runtime.runPromise(
+    Effect.flatMap(Door, (door) =>
+      door.withdraw(
+        decodeWithdraw({
+          thread: sent.thread,
+          message: sent.message,
+          reason: "Answered in cli: Allow once",
+        }),
+      ),
+    ),
+  );
+
+  expect(
+    inbox.threads.get(thread)?.[0]?.questions.map((question) => question.state),
+  ).toEqual(["replaced", "replaced"]);
+  expect(
+    inbox.threads.get(thread)?.filter((message) => message.author === "agent"),
+  ).toHaveLength(2);
+
+  await runtime.dispose();
+});
+
+test("a withdraw of a card whose pick he changes while it is retried replaces that pick's id, not adds beside it", async () => {
+  const runtime = open();
+  const sent = await runtime.runPromise(sendNew("a"));
+  const thread = String(sent.thread);
+
+  inbox.ask(thread, "q1");
+  inbox.ask(thread, "q2");
+  inbox.person(
+    thread,
+    "thinking",
+    {},
+    { drafts: { q1: "Allow once", q2: "Allow always" } },
+  );
+
+  // He picks q1 again right after the first refusal, and q2 right after the next
+  inbox.afterPickedRefusal.push(
+    () => inbox.repick(thread, "q1", "Deny"),
+    () => inbox.repick(thread, "q2", "Allow once"),
+  );
+
+  await runtime.runPromise(
+    Effect.flatMap(Door, (door) =>
+      door.withdraw(
+        decodeWithdraw({
+          thread: sent.thread,
+          message: sent.message,
+          reason: "Answered in cli: Allow once",
+        }),
+      ),
+    ),
+  );
+
+  const questions = inbox.threads.get(thread)?.[0]?.questions ?? [];
+
+  expect(questions.map((question) => question.state)).toEqual([
+    "replaced",
+    "replaced",
+  ]);
+  expect(inbox.posts.some((post) => post.key?.endsWith(":plain"))).toBe(false);
+
+  const last = inbox.threads.get(thread)?.at(-1);
+
+  expect(last?.key?.split(":")[2]?.split(",").toSorted()).toEqual([
+    `${sent.message}/q1@2`,
+    `${sent.message}/q2@2`,
+  ]);
 
   await runtime.dispose();
 });

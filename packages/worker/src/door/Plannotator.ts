@@ -61,7 +61,7 @@ export const make = (project: string | undefined) =>
 
               return Effect.fail(
                 new PlannotatorFailed({
-                  message: `plannotator ${label} failed: ${full.slice(-300)}`,
+                  message: `plannotator ${label} failed: ${full.slice(-4000)}`,
                   ...(parsed?.[1] !== undefined && { code: parsed[1] }),
                 }),
               );
