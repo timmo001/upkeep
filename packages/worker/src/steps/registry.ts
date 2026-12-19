@@ -3,10 +3,13 @@
  * what it needs from the runtime around it, once, when the worker starts.
  * Steps join as their parts merge; so far `noop`, which `upkeep selftest`
  * runs, `labels`, whose `Host` is built
- * here from W1's run log, GitHub access and config and W4's checkouts, and
- * W3's `agent` and `review`, which take the runtime's `AgentRun`. Every
- * worker offers those two; the server gives agent steps only to a machine
- * with a session runner.
+ * here from W1's run log, GitHub access and config and W4's checkouts,
+ * W3's `agent` and `review`, which take the runtime's `AgentRun`, and W6's
+ * reading steps, which take the runtime's services as they are. Every
+ * worker offers the agent steps; the server gives them only to a machine
+ * with a session runner. A step's folder is its id but for `daily-summary`
+ * (`summary/`), `commits-since` (`commits/`) and `projects-candidates`
+ * (`projects/`).
  */
 import { StepFailed } from "@upkeep/api/steps";
 import { Effect, Layer, Option, Predicate } from "effect";
@@ -15,12 +18,20 @@ import { WorkerConfig } from "../runtime/Config.ts";
 import { GitHubAccess, githubFailure } from "../runtime/GitHub.ts";
 import { type Level, RunLog } from "../runtime/RunLog.ts";
 import { CurrentRun, registerSteps } from "../runtime/Steps.ts";
+import * as Activity from "./activity/index.ts";
 import * as Agent from "./agent/index.ts";
+import * as CatchUp from "./catch-up/index.ts";
+import * as Ci from "./ci/index.ts";
+import * as CommitsSince from "./commits/index.ts";
 import { LabelsConfig, sectionKey } from "./labels/config.ts";
 import { Host as LabelsHost } from "./labels/Host.ts";
 import * as Labels from "./labels/index.ts";
 import * as Noop from "./noop/index.ts";
+import * as Notifications from "./notifications/index.ts";
+import * as ProjectsCandidates from "./projects/index.ts";
+import * as Releases from "./releases/index.ts";
 import * as Review from "./review/index.ts";
+import * as DailySummary from "./summary/index.ts";
 
 /**
  * A line into the run the step is in. The host is built once, but
@@ -72,7 +83,20 @@ const labelsHost = Layer.effect(
   }),
 );
 
-const steps = [Noop.step, Labels.step, Agent.step, Review.step] as const;
+const steps = [
+  Noop.step,
+  Labels.step,
+  Agent.step,
+  Review.step,
+  Releases.step,
+  Ci.step,
+  Notifications.step,
+  Activity.step,
+  DailySummary.step,
+  CatchUp.step,
+  CommitsSince.step,
+  ProjectsCandidates.step,
+] as const;
 
 export const layer = registerSteps<
   Effect.Services<ReturnType<(typeof steps)[number]["act"]>>

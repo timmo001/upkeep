@@ -17,6 +17,8 @@
  *   signed by `GitHubAccess`'s tokens.
  * - W3's `AgentRun` for the agent steps, over the same OpenCode client as the
  *   runners where `opencode` is a tool; elsewhere one that says it can't.
+ * - W3's `CheckRunner` on every worker, for steps that run a repository's
+ *   checks (`ci`): it needs only the server's Checks, git and the shell.
  * - `layerWith` takes a step registry; `layer` uses the worker's own, the
  *   integrator's `steps/registry.ts`, built with `registerSteps`.
  *
@@ -27,10 +29,17 @@ import type { MachineId } from "@upkeep/api/ids";
 import { WorkerRpcs } from "@upkeep/api/channel";
 import { OpenCode } from "@upkeep/opencode-client/Client";
 import { BunServices, BunSocket } from "@effect/platform-bun";
-import { Effect, Layer, type Redacted } from "effect";
+import {
+  Effect,
+  type FileSystem,
+  Layer,
+  type Path,
+  type Redacted,
+} from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { RpcServer } from "effect/rpc";
 import * as AgentRun from "../agents/run/AgentRun.ts";
+import * as CheckRunner from "../agents/run/Checks.ts";
 import * as OpenCodeAccess from "../agents/run/OpenCodeAccess.ts";
 import * as Outages from "../agents/run/Outages.ts";
 import * as Runners from "../agents/runners/Runners.ts";
@@ -73,7 +82,7 @@ export interface Options {
   readonly version?: string;
 }
 
-/** What a registered step can use beyond its own run: the server, GitHub, its cursors, the repositories and their checkouts, agent runs, and the machine's processes. */
+/** What a registered step can use beyond its own run: the server, GitHub, its cursors, the repositories and their checkouts, agent runs and checks, and the machine's files and processes. */
 export type StepServices =
   | ServerServices
   | RunLog
@@ -83,7 +92,10 @@ export type StepServices =
   | GitHub.GitHubAccess
   | Checkouts.Checkouts
   | AgentRun.AgentRun
+  | CheckRunner.CheckRunner
   | ChildProcessSpawner.ChildProcessSpawner
+  | FileSystem.FileSystem
+  | Path.Path
   | SessionRunner
   | Door;
 
@@ -139,6 +151,7 @@ export const layerOn = <E, EL>(
   const services = Layer.mergeAll(
     stepStateLayer,
     trackedLayer,
+    CheckRunner.layer,
     GitHub.layer.pipe(Layer.provide(GitHub.layerGh)),
   ).pipe(Layer.provideMerge(ports));
 
