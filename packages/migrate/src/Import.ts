@@ -69,7 +69,6 @@ import {
   LogLineRow,
   NoteRow,
   PushSubscriptionRow,
-  RepoConsumerRow,
   ReleaseReviewRow,
   ReleaseRow,
   ReportDefinitionRow,
@@ -1309,25 +1308,6 @@ const sourceState = Effect.fn("Import.sourceState")(function* (
   yield* settleBad(ctx, tally, "source_state", bad);
 });
 
-const repoConsumers = Effect.fn("Import.repoConsumers")(function* (
-  ctx: Ctx,
-  tally: Tally,
-) {
-  yield* scan(ctx, tally, "repo_consumers", RepoConsumerRow, (row) =>
-    Effect.gen(function* () {
-      yield* setState(
-        ctx,
-        "skill-consumers",
-        `consumers/${row.consumer}`,
-        { syncedAt: row.seen_at },
-        row.seen_at,
-      );
-
-      return imported("when a consumer was last synced, kept as step state");
-    }),
-  );
-});
-
 const pushSubscriptions = Effect.fn("Import.pushSubscriptions")(function* (
   ctx: Ctx,
   tally: Tally,
@@ -1396,7 +1376,6 @@ const handlers = new Map<string, Handler>([
   ["release_reviews", releaseReviews],
   ["releases", releasesTable],
   ["source_state", sourceState],
-  ["repo_consumers", repoConsumers],
   ["push_subscriptions", pushSubscriptions],
   ["report_definitions", reportDefinitions],
 ]);

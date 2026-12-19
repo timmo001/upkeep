@@ -173,11 +173,6 @@ export const plans: ReadonlyArray<TablePlan> = [
     "Step state `source/<repo>`, one value per source",
   ),
   keep(
-    "repo_consumers",
-    ["automations.setState"],
-    "Step state `consumers/<repo>`, when the consumer was last synced",
-  ),
-  keep(
     "report_definitions",
     ["landing"],
     "Landed as switched-off automation definitions in the wiki",
@@ -214,6 +209,10 @@ export const plans: ReadonlyArray<TablePlan> = [
     "Remits and the wiki's repository pages name the tracked repositories now",
   ),
   exported("shepherd_repos", "Shepherd is opt in per pull request now"),
+  exported(
+    "repo_consumers",
+    "The old bump's record of which repositories use each released one, not skill syncs; the new bump step finds consumers by code search on each release",
+  ),
   exported("shepherd_repo_hours", "Shepherd is opt in per pull request now"),
   exported("shepherd_control", "Shepherd is paused by the cut itself"),
   exported("shepherd_ended", removed),

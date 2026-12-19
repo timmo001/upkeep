@@ -170,12 +170,6 @@ export const SourceStateRow = Schema.Struct({
   changed_at: int,
 });
 
-export const RepoConsumerRow = Schema.Struct({
-  repo: Schema.String,
-  consumer: Schema.String,
-  seen_at: Schema.Finite,
-});
-
 export const HealSessionRow = Schema.Struct({
   run_id: Schema.String,
   session: Schema.String,

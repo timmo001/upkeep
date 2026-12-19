@@ -870,6 +870,17 @@ const problemsOf = (legacyPath: string) =>
       ),
     );
 
+    // The old bump's consumer graph is exported, never taken for skill syncs
+    expect_(
+      "skill consumers' step state",
+      yield* count(
+        sql,
+        "automation_step_state",
+        "automation = 'skill-consumers'",
+      ),
+      0,
+    );
+
     expect_("runs queued by the import", yield* count(sql, "runs", "1 = 1"), 0);
 
     expect_(
@@ -1008,14 +1019,6 @@ const problemsOf = (legacyPath: string) =>
       stateAt.set(
         `drift/source/${repo}`,
         times.length === 0 ? start : Math.max(...times),
-      );
-
-    for (const consumer of rows<{ consumer: string; seen_at: number }>(
-      "SELECT consumer, seen_at FROM repo_consumers",
-    ))
-      stateAt.set(
-        `skill-consumers/consumers/${consumer.consumer}`,
-        consumer.seen_at,
       );
 
     const kept = (
