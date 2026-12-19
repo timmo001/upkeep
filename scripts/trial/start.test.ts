@@ -88,7 +88,11 @@ test("start names every live setting it finds, not only the first", async () => 
 });
 
 test("a clean environment is allowed, and its server is always held", () => {
-  const clean = { PATH: "/usr/bin", HOME: "/tmp/trial-home", UPKEEP_ZONE: "UTC" };
+  const clean = {
+    PATH: "/usr/bin",
+    HOME: "/tmp/trial-home",
+    UPKEEP_ZONE: "UTC",
+  };
 
   expect(refusals(clean)).toEqual([]);
 
