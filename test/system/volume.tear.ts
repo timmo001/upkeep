@@ -1,24 +1,28 @@
 /**
  * Proof 12 of the trial, run volume, over the real server (`fixtures/kit.ts`
  * says how it runs) with every built-in definition in `spec/automations.md`
- * on and no worker, so each run that is made stays where it was queued and
- * is counted there: a replayed day of GitHub events, in the shape of the
+ * on and no worker, so the suite stands in for one: after each five minutes
+ * it takes the queued runs and finishes them with nothing done (a deferred run
+ * waits for its time), which is what keeps `coalesce: "repo"` from folding the
+ * whole day into one run. A replayed day of GitHub events, in the shape of the
  * events Worker's slimmed output (`fixtures/day.jsonl`, a weekday of events
  * for repositories under `acme`, anonymised), and the schedules the day's
- * clock passes, queue under 600 runs. The server's clock moves half an hour
- * at a time, so each schedule's firing is seen as it would be live, and the
- * events go in through the real `github.ingest` at the time they happened.
+ * clock passes, make under 600 runs, counted as made and as drained. The
+ * server's clock moves half an hour at a time, so each schedule's firing is
+ * seen as it would be live, and the events go in through the real
+ * `github.ingest` at the time they happened.
  *
  * Each trial runs every scenario once, in an order the seed picks, each on
  * a server of its own:
  *
  * - `workday`: a Monday, its night, its work hours and its evening.
  * - `storm`: the same Monday with 16 releases of each of two repositories in
- *   an hour, which bring a bump per consumer, not per release.
+ *   an hour, each with the `release.found` the `releases` automation would
+ *   emit, which bring one `bump` per repository, not per release.
  * - `weekend`: a Saturday, a sixth of a weekday's events and every schedule,
  *   where nothing waits for work time on the day but is deferred to it.
  *
- * Across the trial: a day queues under 600 runs and the count per
+ * Across the trial: a day makes under 600 runs and the count per
  * automation is printed so a regression names its cause; Upkeep's own pushes
  * queue nothing; `ci` queues only for a red workflow, or a green one after
  * a red on the same repository; no run is queued for a schedule `releases`
@@ -28,13 +32,16 @@ import { assert, choice, expect, host, test } from "@anomaly/tear/mbt";
 import { Service as GitHub } from "@upkeep/api/github/Service";
 import { Event } from "@upkeep/api/github/Schema";
 import { AutomationId, DeliveryId, RepoSlug } from "@upkeep/api/ids";
-import { Fired, type Run } from "@upkeep/api/runs/Schema";
+import { Service as Machines } from "@upkeep/api/machines/Service";
+import { protocol } from "@upkeep/api/protocol";
+import { Fired, type Run, UpkeepEvent } from "@upkeep/api/runs/Schema";
 import { Service as Runs } from "@upkeep/api/runs/Service";
 import { DateTime, Effect, Predicate, Schema } from "effect";
 import {
   type App,
   closeApp,
   day as oneDay,
+  machineId,
   minute,
   on,
   openApp,
@@ -88,6 +95,8 @@ interface Timed {
   /** Milliseconds from the day's start. */
   readonly at: number;
   readonly event: Event;
+  /** The Upkeep event the `releases` automation would emit once it found this release. */
+  readonly found?: UpkeepEvent;
 }
 
 /** The fixture's events on `dayStart`'s day, every `thin`th of them. */
@@ -120,6 +129,12 @@ const stormEvents = (prefix: string, dayStart: number): ReadonlyArray<Timed> =>
 
       return {
         at,
+        found: UpkeepEvent.make({
+          event: "release.found",
+          repo: decodeRepo(repo),
+          package: repo,
+          version,
+        }),
         event: Event.make({
           delivery: decodeDelivery(`${prefix}-storm-${repoIndex}-${index}`),
           event: "release",
@@ -171,15 +186,87 @@ const ingest = (app: App, events: ReadonlyArray<Event>) =>
     }),
   );
 
+/** The machine that takes every queued run and finishes it with nothing done, as a worker would. */
+const drainer = machineId("drainer");
+
+const register = (app: App) =>
+  on(
+    app,
+    Effect.flatMap(Machines, (machines) =>
+      machines.hello({
+        machine: drainer,
+        protocol,
+        version: "x2-volume",
+        capabilities: {
+          os: "linux",
+          arch: "x64",
+          runners: ["headless"],
+          tools: [],
+          steps: [],
+        },
+      }),
+    ),
+  );
+
+/**
+ * Takes every queued run and finishes it with nothing done, so the queue holds
+ * what a live one would: runs a worker hasn't reached yet, not every run of
+ * the day, which `coalesce: "repo"` would have folded together. A deferred run
+ * stays where it is until its time. Returns how many it took.
+ */
+const drain = (app: App) =>
+  on(
+    app,
+    Effect.gen(function* () {
+      const runs = yield* Runs;
+      let taken = 0;
+
+      for (;;) {
+        const claimed = yield* runs.claim({ machine: drainer, lanes: 100 });
+
+        if (claimed.length === 0) return taken;
+
+        for (const run of claimed)
+          yield* runs.finish({
+            key: `drain-${run.id}`,
+            run: run.id,
+            machine: drainer,
+            result: "nothing",
+            summary: "Drained by the volume trial",
+            steps: [],
+            outputs: [],
+            agent: false,
+          });
+
+        taken += claimed.length;
+      }
+    }),
+  );
+
+/** The Upkeep events the `releases` automation would have emitted, which `bump` and `drift` are triggered by. */
+const emitFound = (app: App, found: ReadonlyArray<UpkeepEvent>) =>
+  on(
+    app,
+    Effect.flatMap(Runs, (runs) =>
+      Effect.forEach(found, (event) => runs.emit(event)),
+    ),
+  );
+
 /**
  * Moves the clock through the day half an hour at a time, letting the
- * scheduler look at each, and ingests the events as their time comes.
+ * scheduler look at each, and ingests the events as their time comes. After
+ * each look and each five minutes of events the queued runs are drained;
+ * returns how many that was.
  */
 const replay = async (
   app: App,
   dayStart: number,
   events: ReadonlyArray<Timed>,
 ) => {
+  let drained = 0;
+
+  await register(app);
+
   const moveTo = (time: number) => {
     const by = time - app.clock.now();
 
@@ -195,6 +282,7 @@ const replay = async (
   for (let slot = 0; slot < oneDay / half + 1; slot++) {
     moveTo(dayStart + slot * half);
     await Bun.sleep(120);
+    drained += await drain(app);
 
     const inSlot = ordered.filter(
       (each) => each.at >= slot * half && each.at < (slot + 1) * half,
@@ -215,8 +303,15 @@ const replay = async (
         app,
         group.map((each) => each.event),
       );
+      await emitFound(
+        app,
+        group.flatMap((each) => (each.found === undefined ? [] : [each.found])),
+      );
+      drained += await drain(app);
     }
   }
+
+  return drained;
 };
 
 /** Every run that was made, by its id, as it last was. */
@@ -228,6 +323,17 @@ const made = (app: App) => {
       runs.set(change.run.id, change.run);
 
   return [...runs.values()];
+};
+
+/** Each run's first state, as it was made, before any drain or release. */
+const firstStates = (app: App) => {
+  const states = new Map<string, Run["state"]>();
+
+  for (const change of app.changes)
+    if (Predicate.isTagged(change, "Changed") && !states.has(change.run.id))
+      states.set(change.run.id, change.run.state);
+
+  return states;
 };
 
 const perAutomation = (runs: ReadonlyArray<Run>) => {
@@ -248,6 +354,10 @@ const table = (counts: Readonly<Record<string, number>>) =>
 interface Reply {
   readonly op: Scenario;
   readonly total: number;
+  /** Runs a worker took and finished with nothing done, over the day. */
+  readonly drained: number;
+  /** Runs still waiting for their time when the day ended. */
+  readonly deferredLeft: number;
   readonly counts: Readonly<Record<string, number>>;
   /** Runs fired by a push that was Upkeep's own. */
   readonly echoes: number;
@@ -255,7 +365,9 @@ interface Reply {
   /** The most `ci` could queue: red runs, and greens after a red on their repository. */
   readonly ciAllowed: number;
   readonly releases: Readonly<Record<string, number>>;
-  /** Scheduled runs of work-time automations that weren't deferred. */
+  /** `bump` runs made, by the repository whose release they roll out. */
+  readonly bumps: Readonly<Record<string, number>>;
+  /** Scheduled runs of work-time automations that weren't deferred when made. */
   readonly undeferred: number;
   readonly scheduled: number;
 }
@@ -304,15 +416,18 @@ const scenarioOf = async (
       ...(op === "storm" ? stormEvents(op, dayStart) : []),
     ];
 
-    await replay(app, dayStart, events);
+    const drained = await replay(app, dayStart, events);
 
     // The last scheduler look and the deferrals' release
     await Bun.sleep(300);
 
+    const lastDrain = await drain(app);
+
     const runs = made(app);
     const counts = perAutomation(runs);
+    const first = firstStates(app);
 
-    const listed = await on(
+    const left = await on(
       app,
       Effect.flatMap(Runs, (each) => each.list({})),
     );
@@ -323,8 +438,6 @@ const scenarioOf = async (
         run.definition.when === "work-time",
     );
 
-    const stillOpen = new Map(listed.map((run) => [run.id, run]));
-
     const releases: Record<string, number> = {};
 
     for (const run of runs)
@@ -332,9 +445,18 @@ const scenarioOf = async (
         releases[run.bindings.repo ?? "?"] =
           (releases[run.bindings.repo ?? "?"] ?? 0) + 1;
 
+    const bumps: Record<string, number> = {};
+
+    for (const run of runs)
+      if (run.automation === "bump")
+        bumps[run.bindings.repo ?? "?"] =
+          (bumps[run.bindings.repo ?? "?"] ?? 0) + 1;
+
     const reply: Reply = {
       op,
       total: runs.length,
+      drained: drained + lastDrain,
+      deferredLeft: left.filter((run) => run.state === "deferred").length,
       counts,
       echoes: runs.filter(
         (run) =>
@@ -344,14 +466,14 @@ const scenarioOf = async (
       ci: counts["ci"] ?? 0,
       ciAllowed: ciAllowance(events.map((each) => each.event)),
       releases,
-      undeferred: scheduled.filter(
-        (run) => stillOpen.get(run.id)?.state === "queued",
-      ).length,
+      bumps,
+      undeferred: scheduled.filter((run) => first.get(run.id) === "queued")
+        .length,
       scheduled: scheduled.length,
     };
 
     process.stderr.write(
-      `volume ${op}: ${reply.total} runs. ${table(counts)}\n`,
+      `volume ${op}: ${reply.total} runs made, ${reply.drained} drained, ${reply.deferredLeft} still deferred. ${table(counts)}\n`,
     );
 
     return reply;
@@ -378,9 +500,9 @@ const system = host<Volume, Act, Reply, { readonly last: Reply | undefined }>({
 
 const judge = (reply: Reply) => {
   assert(
-    reply.total < limit,
+    reply.total < limit && reply.drained < limit,
     `${reply.op}-queues-under-${limit}-runs`,
-    `${reply.total} runs: ${table(reply.counts)}`,
+    `${reply.total} runs made, ${reply.drained} drained: ${table(reply.counts)}`,
   );
   expect(reply.echoes, `${reply.op}-own-pushes-queue-nothing`).toEqual(0);
   assert(
@@ -404,12 +526,18 @@ const judge = (reply: Reply) => {
 
       return;
     case "storm":
-      for (const repo of ["acme/lib", "acme/workflows"])
+      for (const repo of ["acme/lib", "acme/workflows"]) {
         assert(
-          (reply.releases[repo] ?? 0) <= 3,
-          "a-release-storm-is-one-releases-run-per-repository",
+          (reply.releases[repo] ?? 0) <= 12,
+          "a-release-storm-stays-under-the-hourly-cap-of-releases-runs",
           `${repo} got ${reply.releases[repo] ?? 0} releases runs`,
         );
+        assert(
+          (reply.bumps[repo] ?? 0) === 1,
+          "a-release-storm-is-one-bump-run-per-repository",
+          `${repo} got ${reply.bumps[repo] ?? 0} bump runs: ${table(reply.counts)}`,
+        );
+      }
 
       return;
     case "weekend":
