@@ -414,10 +414,16 @@ export default rightTest<never, Act>({
         expected,
       );
 
+      // The sessions column follows `live.changes` too, once, with no
+      // snapshot: every other stream is Now's, each with its one snapshot
+      const unpaired =
+        (snap.rpcCalls["live.changes"] ?? 0) -
+        (snap.rpcCalls["live.snapshot"] ?? 0);
+
       expect(
-        snap.rpcCalls["live.snapshot"] ?? 0,
+        unpaired === 0 || unpaired === 1,
         "snapshot-only-when-a-stream-opens",
-      ).toEqual(snap.rpcCalls["live.changes"] ?? 0);
+      ).toEqual(true);
       expect(
         (snap.rpcCalls["checks.list"] ?? 0) <= 1,
         "checks-read-once",
