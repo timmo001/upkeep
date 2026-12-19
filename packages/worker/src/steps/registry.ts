@@ -1,7 +1,8 @@
 /**
  * The worker's step registry: every step this worker can run, each given
  * what it needs from the runtime around it, once, when the worker starts.
- * Steps join as their parts merge; so far `labels`, whose `Host` is built
+ * Steps join as their parts merge; so far `noop`, which `upkeep selftest`
+ * runs, `labels`, whose `Host` is built
  * here from W1's run log, GitHub access and config and W4's checkouts, and
  * W3's `agent` and `review`, which take the runtime's `AgentRun`. Every
  * worker offers those two; the server gives agent steps only to a machine
@@ -18,6 +19,7 @@ import * as Agent from "./agent/index.ts";
 import { LabelsConfig, sectionKey } from "./labels/config.ts";
 import { Host as LabelsHost } from "./labels/Host.ts";
 import * as Labels from "./labels/index.ts";
+import * as Noop from "./noop/index.ts";
 import * as Review from "./review/index.ts";
 
 /**
@@ -70,7 +72,7 @@ const labelsHost = Layer.effect(
   }),
 );
 
-const steps = [Labels.step, Agent.step, Review.step] as const;
+const steps = [Noop.step, Labels.step, Agent.step, Review.step] as const;
 
 export const layer = registerSteps<
   Effect.Services<ReturnType<(typeof steps)[number]["act"]>>
