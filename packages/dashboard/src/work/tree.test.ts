@@ -1,0 +1,149 @@
+/**
+ * Properties of the work tree: applying any sequence of work updates to a
+ * tree gives the tree built from the final list, a piece of work never sits
+ * under two goals (or in two places), and the board holds exactly the work
+ * the tree does.
+ */
+import { expect } from "bun:test";
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/bun";
+import { CoordinatorId, GoalId, ProjectId, WorkId } from "@upkeep/api/ids";
+import type { Goal, Project, State, Work } from "@upkeep/api/work/Schema";
+import { defaultFlow } from "@upkeep/api/work/Schema";
+import { DateTime, Schema } from "effect";
+import { patched } from "../search/patched.ts";
+import {
+  applyWork,
+  buildTree,
+  columns,
+  everyWork,
+  noFilter,
+  shown,
+  states,
+  type Tree,
+} from "./tree.ts";
+
+const general = Schema.decodeUnknownSync(CoordinatorId)("general");
+
+const projects: ReadonlyArray<Project> = [
+  { id: Schema.decodeUnknownSync(ProjectId)("p0"), title: "P0" },
+  { id: Schema.decodeUnknownSync(ProjectId)("p1"), title: "P1" },
+];
+
+const goals: ReadonlyArray<Goal> = [0, 1, 2].map((index) => ({
+  id: Schema.decodeUnknownSync(GoalId)(`g${index}`),
+  project: projects[index % 2]?.id ?? Schema.decodeUnknownSync(ProjectId)("p0"),
+  title: `G${index}`,
+}));
+
+/** A goal the tree holds, none, or one it doesn't know. */
+const goalChoices = [
+  ...goals.map((goal) => goal.id),
+  undefined,
+  Schema.decodeUnknownSync(GoalId)("g-unknown"),
+];
+
+interface Row {
+  readonly id: number;
+  readonly goal: number;
+  readonly state: State;
+  readonly age: number;
+}
+
+const rows = gen.record({
+  id: gen.int({ min: 0, max: 6 }),
+  goal: gen.int({ min: 0, max: goalChoices.length - 1 }),
+  state: gen.constantFrom(...states),
+  age: gen.int({ min: 0, max: 4 }),
+});
+
+const toWork = (row: Row): Work => {
+  const goal = goalChoices[row.goal];
+
+  const work: Work = {
+    id: Schema.decodeUnknownSync(WorkId)(`w${row.id}`),
+    kind: "task",
+    title: `Work ${row.id}`,
+    body: "",
+    stages: ["build"],
+    stage: "build",
+    state: row.state,
+    stale: false,
+    coordinator: general,
+    repos: [],
+    flow: defaultFlow,
+    links: [],
+    createdAt: DateTime.makeUnsafe(row.age * 1000),
+    updatedAt: DateTime.makeUnsafe(row.age * 1000),
+  };
+
+  return goal === undefined ? work : patched(work, { goal });
+};
+
+const work = gen.array(rows.map(toWork), { minLength: 0, maxLength: 12 });
+
+const flat = (tree: Tree) => ({
+  goals: tree.projects.flatMap((node) =>
+    node.goals.map((item) => [
+      item.goal.id,
+      item.work.map((each) => `${each.id}:${each.state}`),
+    ]),
+  ),
+  loose: tree.loose.map((each) => `${each.id}:${each.state}`),
+});
+
+propTest(
+  "applying any sequence of updates equals building from the final list",
+  property(work, work, (initial, updates) => {
+    const start = buildTree(projects, goals, initial);
+
+    const applied = updates.reduce(applyWork, start);
+
+    const latest = new Map<Work["id"], Work>();
+
+    for (const each of [...initial, ...updates]) latest.set(each.id, each);
+
+    const built = buildTree(projects, goals, [...latest.values()]);
+
+    expect(flat(applied)).toEqual(flat(built));
+  }),
+);
+
+propTest(
+  "a piece of work sits in exactly one place, and the board holds what the tree holds",
+  property(work, work, (initial, updates) => {
+    const tree = updates.reduce(applyWork, buildTree(projects, goals, initial));
+
+    const ids = everyWork(tree).map((each) => each.id);
+
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.length).toBe(tree.byId.size);
+
+    const onBoard = columns(tree, noFilter).flatMap((column) =>
+      column.work.map((each) => each.id),
+    );
+
+    expect(onBoard.toSorted()).toEqual(ids.toSorted());
+
+    for (const column of columns(tree, noFilter))
+      for (const each of column.work) expect(each.state).toBe(column.state);
+  }),
+);
+
+propTest(
+  "a filter shows only matching work, and the tree and the board agree on it",
+  property(work, gen.constantFrom(...states), (list, state) => {
+    const tree = buildTree(projects, goals, list);
+    const filter = { ...noFilter, state };
+
+    const inTree = everyWork(shown(tree, filter)).map((each) => each.id);
+
+    const onBoard = columns(tree, filter).flatMap((column) =>
+      column.work.map((each) => each.id),
+    );
+
+    expect(inTree.toSorted()).toEqual(onBoard.toSorted());
+
+    for (const id of inTree) expect(tree.byId.get(id)?.state).toBe(state);
+  }),
+);
