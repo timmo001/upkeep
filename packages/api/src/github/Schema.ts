@@ -204,7 +204,10 @@ export const AddShepherd = Schema.Struct({
   number: Schema.Int,
   setting: Schema.optionalKey(ShepherdSetting),
   hours: Schema.optionalKey(ShepherdHours),
-  /** Only for imported pull requests, which keep their original time. */
+  /**
+   * Only for imported pull requests, which keep their original time. An add
+   * that carries it is an import: it writes no Log row and queues no runs.
+   */
   at: Schema.optionalKey(Instant),
 });
 

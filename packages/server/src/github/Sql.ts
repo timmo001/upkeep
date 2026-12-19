@@ -839,6 +839,10 @@ export const layerSql = Layer.effect(
           `Shepherd's ${input.repo}#${input.number} vanished`,
         );
 
+      // An imported pull request keeps its history and waits for the sweep:
+      // it adds nothing to the Log and starts no runs at the switch
+      if (input.at !== undefined) return toPr(row);
+
       const coordinator = (yield* coordinators.route({ repo: input.repo }))
         .coordinator;
 

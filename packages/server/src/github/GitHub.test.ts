@@ -657,6 +657,47 @@ test("Shepherd's add, record, update and stop round-trip, and a stopped pull req
   });
 });
 
+test("an imported pull request keeps its time, writes nothing to the Log and starts no runs", async () => {
+  const queued: Array<Queue> = [];
+  const addedAt = DateTime.makeUnsafe("2026-11-02T08:30:00.000Z");
+
+  const result = await run(
+    { definitions: [watch, shepherd], queued },
+    Effect.gen(function* () {
+      const github = yield* GitHub;
+      const sql = yield* SqlClient.SqlClient;
+
+      const count = sql<{
+        readonly n: number;
+      }>`SELECT COUNT(*) AS n FROM log_entries`.pipe(
+        Effect.map((rows) => rows[0]?.n ?? 0),
+        Effect.orDie,
+      );
+
+      const before = yield* count;
+
+      const added = yield* github.shepherdAdd({
+        repo: upkeep,
+        number: 7,
+        at: addedAt,
+      });
+
+      return { added, logged: (yield* count) - before };
+    }),
+  );
+
+  expect(result.added).toMatchObject({
+    repo: upkeep,
+    number: 7,
+    state: "watching",
+  });
+  expect(DateTime.formatIso(result.added.addedAt)).toBe(
+    "2026-11-02T08:30:00.000Z",
+  );
+  expect(result.logged).toBe(0);
+  expect(queued).toEqual([]);
+});
+
 test("concurrent Shepherd updates each keep their own fields", async () => {
   const result = await run(
     { definitions: [shepherd] },
