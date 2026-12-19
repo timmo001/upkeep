@@ -41,7 +41,16 @@ export const defaultCommand: readonly [string, ...Array<string>] = [
   "--json",
 ];
 
-/** The command with `{stage}` and `{machine}` replaced in each part. */
+const identifier = /^[a-z0-9][a-z0-9-]*$/i;
+
+/** Whether a stage or machine name is safe to put into a command: letters, digits and hyphens, not leading with one. */
+export const isIdentifier = (name: string) => identifier.test(name);
+
+/**
+ * The command with `{stage}` and `{machine}` replaced in each argument, in one
+ * pass so a value that itself reads `{machine}` stays as it is. The program
+ * (the first part) is never filled.
+ */
 export const commandFor = (
   command: readonly [string, ...Array<string>],
   stage: string,
@@ -50,9 +59,11 @@ export const commandFor = (
   const [head, ...rest] = command;
 
   const fill = (part: string) =>
-    part.replaceAll("{stage}", stage).replaceAll("{machine}", machine);
+    part.replace(/\{(stage|machine)\}/g, (_, name: string) =>
+      name === "stage" ? stage : machine,
+    );
 
-  return [fill(head), ...rest.map(fill)];
+  return [head, ...rest.map(fill)];
 };
 
 /** The stage that reloads running agents after skills or plugins change. */

@@ -3,8 +3,9 @@
  * result decodes back to itself, a stage that changed nothing is always
  * `Nothing`, a failed one is always `Failed`, and a change to skills or agent
  * plugins always adds the agents stage, except when the agents stage is the
- * one that ran. Non-results are refused, and the command fills `{stage}` and
- * `{machine}` in every part.
+ * one that ran. Non-results are refused, the command fills `{stage}` and
+ * `{machine}` in every argument in one pass and never the program, and only
+ * plain names (letters, digits, hyphens) are fit to go into it.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
@@ -14,6 +15,7 @@ import {
   agentsStage,
   commandFor,
   decide,
+  isIdentifier,
   readStage,
   type StageResult,
 } from "./stage.ts";
@@ -117,3 +119,90 @@ test("a result without the skills and plugins fields still reads", () => {
 
   expect(Result.isSuccess(read)).toBe(true);
 });
+
+const nameChars = gen.constantFrom(
+  ..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-".split(
+    "",
+  ),
+);
+
+const unsafe = gen.constantFrom(
+  ";",
+  "|",
+  "&",
+  "$",
+  "`",
+  " ",
+  "/",
+  "\n",
+  "{",
+  "}",
+  "'",
+  '"',
+  ".",
+  "*",
+);
+
+propTest(
+  "letters, digits and hyphens are names, and any other character isn't",
+  property(gen.array(nameChars, { maxLength: 8 }), unsafe, (chars, bad, cx) => {
+    const name = `a${chars.join("")}`;
+
+    expect(isIdentifier(name)).toBe(true);
+    expect(isIdentifier(`${name}${bad}b`)).toBe(false);
+    expect(isIdentifier(`${bad}${name}`)).toBe(false);
+    expect(isIdentifier(`-${name}`)).toBe(false);
+
+    cx.collect(bad === "$" ? "dollar" : "other");
+  }),
+);
+
+test("shell metacharacters and option-looking names aren't names", () => {
+  for (const text of [
+    "",
+    "first-party; rm -rf /",
+    "$(touch pwned)",
+    "`id`",
+    "a|b",
+    "a && b",
+    "--help",
+    "-rf",
+    "../etc",
+    "{machine}",
+    "a\nb",
+  ])
+    expect(isIdentifier(text)).toBe(false);
+
+  for (const text of ["first-party", "skills", "A1", "9-lives", "omarchy-xps"])
+    expect(isIdentifier(text)).toBe(true);
+});
+
+test("a value that reads {machine} isn't filled a second time", () => {
+  expect(
+    commandFor(["ssh", "{machine}", "dot up {stage}"], "{machine}", "box"),
+  ).toEqual(["ssh", "box", "dot up {machine}"]);
+
+  expect(
+    commandFor(["dot", "{machine} {stage}"], "{stage}", "{machine}"),
+  ).toEqual(["dot", "{machine} {stage}"]);
+});
+
+test("the program is never filled", () => {
+  expect(commandFor(["{stage}", "{machine}"], "evil", "box")).toEqual([
+    "{stage}",
+    "box",
+  ]);
+});
+
+propTest(
+  "whatever the values are, an argument gets each exactly as given",
+  property(
+    gen.string({ maxLength: 12 }),
+    gen.string({ maxLength: 12 }),
+    (stage, machine) => {
+      expect(
+        commandFor(["prog", "{stage}", "{machine}"], stage, machine),
+      ).toEqual(["prog", stage, machine]);
+    },
+  ),
+);

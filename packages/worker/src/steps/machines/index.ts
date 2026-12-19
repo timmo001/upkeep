@@ -29,6 +29,7 @@ import {
   commandFor,
   decide,
   defaultCommand,
+  isIdentifier,
   readStage,
 } from "./stage.ts";
 
@@ -43,12 +44,24 @@ const settings = Effect.gen(function* () {
     .pipe(Effect.mapError((error) => failed(error.message)));
 });
 
+/** The stage and machine go into a command, so they have to be plain names. */
+const validated = (stage: string, machine: string) =>
+  isIdentifier(stage) && isIdentifier(machine)
+    ? Effect.void
+    : Effect.fail(
+        failed(
+          `${JSON.stringify(stage)} on ${JSON.stringify(machine)} isn't a stage and machine name (letters, digits and hyphens)`,
+        ),
+      );
+
 export const check = Effect.fn("machine-stages.check")(function* (
   input: StepInput<"machine-stages">,
   context: StepContext,
 ) {
   const runLog = yield* RunLog;
   const config = yield* settings;
+
+  yield* validated(input.stage, context.machine);
 
   if (input.machine !== undefined && input.machine !== context.machine)
     return yield* failed(`${input.stage} for ${input.machine} can't run here`);
@@ -137,6 +150,8 @@ export const act = Effect.fn("machine-stages.act")(function* (
   const runLog = yield* RunLog;
   const log = yield* Log;
   const config = yield* settings;
+
+  yield* validated(input.stage, context.machine);
 
   if (context.hold) {
     yield* runLog.info(`Held: ${input.stage} wasn't run`);
