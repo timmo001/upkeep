@@ -6,7 +6,8 @@
  * checks run at the commit that gets pushed and a failing app is rolled back,
  * and that what is left for an agent has one distinct key for each item.
  */
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { tmpdir } from "node:os";
 import type { Finding } from "@upkeep/api/steps";
 import type { RepoSlug } from "@upkeep/api/ids";
 import { originOf, repoSlug, sh, tipOn } from "../../checkouts/testing.ts";
@@ -24,6 +25,20 @@ import {
 import { step } from "./index.ts";
 
 const aardvark = repoSlug("acme/aardvark");
+
+// Every `mise exec` here runs as on a CI runner, with no global mise config:
+// otherwise a pnpm the machine's own config names would shadow the
+// stand-in's once groundwork's `mise.toml` sends its install through mise
+const globalConfig = process.env.MISE_GLOBAL_CONFIG_FILE;
+
+beforeAll(() => {
+  process.env.MISE_GLOBAL_CONFIG_FILE = `${tmpdir()}/upkeep-sync-no-global-mise.toml`;
+});
+
+afterAll(() => {
+  if (globalConfig === undefined) delete process.env.MISE_GLOBAL_CONFIG_FILE;
+  else process.env.MISE_GLOBAL_CONFIG_FILE = globalConfig;
+});
 
 /** Copies `synced.txt` into every app, and flags `other.txt` in the one named gadgets. */
 const cli = `import { writeFileSync } from "node:fs";
@@ -52,6 +67,14 @@ const open = () => {
   const world = openWorld([aardvark, gadgets, widgets, groundwork]);
 
   addFile(world.root, groundwork, "packages/sync/src/cli.ts", cli);
+  // As groundwork pins its Bun, so the step's `mise exec` finds one on a
+  // machine with no global default for it, such as a CI runner
+  addFile(
+    world.root,
+    groundwork,
+    "mise.toml",
+    `[tools]\nbun = "${process.versions.bun}"\n`,
+  );
 
   clearCalls();
 
