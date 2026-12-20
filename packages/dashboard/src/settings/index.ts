@@ -8,7 +8,10 @@
  * more than the server accepts. A remit change shows where `coordinators.route`
  * sends a sample of repos, paths and machines now and after, and warns of a
  * clash before saving; `RemitClash` from the server shows too. An issued
- * token's secret shows once, in this element's memory only.
+ * token's secret shows once, in this element's memory only. Inside the Android
+ * app it also shows the server address with Change address, and switches this
+ * phone's notifications through the app (which subscribes with its own token)
+ * where a browser subscribes itself.
  */
 import type {
   Coordinator,
@@ -39,6 +42,13 @@ import { Category, type Subscribed } from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
 import { DateTime, Effect, Option, Predicate, Redacted, Schema } from "effect";
 import { patched } from "../search/patched.ts";
+import {
+  androidApp,
+  appAddress,
+  appPush,
+  changeAppAddress,
+} from "../android-app.ts";
+import type { ShellPushState } from "@timmo001/groundwork-mobile/view";
 import { pairingLink } from "./pairing.ts";
 import { css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
@@ -145,6 +155,14 @@ const categoryLabels: Readonly<Record<Category, string>> = {
   reports: "Reports",
 };
 
+/** What this phone's notification switch says beside it, by where the app says its pushes stand. */
+const phoneHints: Readonly<Record<ShellPushState, string>> = {
+  subscribed: "This phone gets the groups switched on below.",
+  default: "Get notifications on this phone while Upkeep isn't open.",
+  denied: "Notifications are blocked. Allow them in the phone's settings.",
+  unsupported: "This phone can't receive notifications.",
+};
+
 const scopes: ReadonlyArray<TokenScope> = [
   "dashboard",
   "cli",
@@ -199,6 +217,9 @@ export class SettingsSheet extends Sheet {
     pairForm: { state: true },
     notes: { state: true },
     asking: { state: true },
+    phonePush: { state: true },
+    phoneBusy: { state: true },
+    appUrl: { state: true },
   };
 
   static override readonly styles = [
@@ -300,6 +321,11 @@ export class SettingsSheet extends Sheet {
   declare private pairForm: Scoped;
   declare private notes: ReadonlyMap<string, Note>;
   declare private asking: Asking | undefined;
+  /** Where the Android app says this phone's pushes stand; unknown outside the app and until it answers. */
+  declare private phonePush: ShellPushState | undefined;
+  declare private phoneBusy: boolean;
+  /** The server address the Android app opens. */
+  declare private appUrl: string | undefined;
 
   private profiles: Profiles | undefined;
   private confirmation: GwPopover | undefined;
@@ -346,9 +372,25 @@ export class SettingsSheet extends Sheet {
     this.pairForm = { scope: "dashboard", machine: "" };
     this.notes = new Map();
     this.asking = undefined;
+    this.phonePush = undefined;
+    this.phoneBusy = false;
+    this.appUrl = undefined;
   }
 
   protected override opened(remote: Remote) {
+    // Inside the Android app, what it says of this phone: its address and its pushes
+    void appAddress()
+      .then((url) => {
+        this.appUrl = url;
+      })
+      .catch(() => undefined);
+    void appPush
+      ?.state()
+      .then((state) => {
+        this.phonePush = state;
+      })
+      .catch(() => undefined);
+
     const part = <A>(
       effect: Effect.Effect<A, never, Services>,
       apply: (value: A) => void,
@@ -1086,6 +1128,22 @@ export class SettingsSheet extends Sheet {
     return html`<section data-section="access">
       <h3>Tokens and pairing</h3>
       ${
+        androidApp === undefined
+          ? nothing
+          : html`<div class="item" data-app-address>
+              <strong>Server address</strong>
+              <span class="muted">${this.appUrl ?? ""}</span>
+              <gw-button
+                size="xs"
+                appearance="outlined"
+                variant="neutral"
+                data-change-address
+                @click=${() => void changeAppAddress()}
+                >Change address</gw-button
+              >
+            </div>`
+      }
+      ${
         this.issued === undefined
           ? nothing
           : html`<gw-alert
@@ -1353,6 +1411,65 @@ export class SettingsSheet extends Sheet {
     });
   }
 
+  /** Turns this phone's pushes on or off through the Android app, which subscribes with its own token; then reads the devices again, as the app has changed the server's list. */
+  private togglePhonePush() {
+    if (appPush === undefined || this.phoneBusy) return;
+
+    this.phoneBusy = true;
+
+    void (
+      this.phonePush === "subscribed"
+        ? appPush.unsubscribe()
+        : appPush.subscribe()
+    )
+      .then((state) => {
+        this.phonePush = state;
+      })
+      .catch(() => {
+        this.say("notifications", {
+          tone: "bad",
+          text: "The app couldn't change this phone's notifications.",
+        });
+      })
+      .finally(() => {
+        this.phoneBusy = false;
+        this.call(
+          "notifications",
+          Effect.flatMap(Notifier.Service, (service) =>
+            service.subscriptions(),
+          ),
+          (subscriptions) => {
+            this.subscriptions = subscriptions;
+
+            return undefined;
+          },
+          () => "Couldn't read the devices.",
+        );
+      });
+  }
+
+  /** What this phone's own switch says of its pushes. */
+  private phoneControls() {
+    return html`<div class="fields">
+      <gw-button
+        data-phone-push
+        ?loading=${this.phoneBusy}
+        ?disabled=${
+          this.phonePush === undefined ||
+          this.phonePush === "denied" ||
+          this.phonePush === "unsupported"
+        }
+        @click=${() => this.togglePhonePush()}
+        >${
+          this.phonePush === "subscribed"
+            ? "Turn off notifications on this phone"
+            : "Turn on notifications on this phone"
+        }</gw-button
+      >
+      <span class="muted">${phoneHints[this.phonePush ?? "default"]}</span>
+    </div>`;
+  }
+
   /** Turns one group of pushes on or off for one device. */
   private setCategory(
     subscription: Subscribed,
@@ -1384,20 +1501,26 @@ export class SettingsSheet extends Sheet {
   private notificationsSection() {
     return html`<section data-section="notifications">
       <h3>Notifications</h3>
-      <div class="fields">
-        ${this.text(
-          "device-name",
-          "This device's name",
-          this.deviceName,
-          (value) => {
-            this.deviceName = value;
-          },
-          { hint: "Shown in this list. Defaults to This browser." },
-        )}
-        <gw-button data-subscribe-here @click=${() => this.subscribeHere()}
-          >Subscribe this device</gw-button
-        >
-      </div>
+      ${
+        androidApp === undefined
+          ? html`<div class="fields">
+              ${this.text(
+                "device-name",
+                "This device's name",
+                this.deviceName,
+                (value) => {
+                  this.deviceName = value;
+                },
+                { hint: "Shown in this list. Defaults to This browser." },
+              )}
+              <gw-button
+                data-subscribe-here
+                @click=${() => this.subscribeHere()}
+                >Subscribe this device</gw-button
+              >
+            </div>`
+          : this.phoneControls()
+      }
       <ul data-subscriptions>
         ${this.subscriptions.map(
           (subscription) =>

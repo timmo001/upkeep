@@ -169,18 +169,30 @@ const initScript = `
   ${monitorScript}
 `;
 
+/** The server address the app stand-in answers for `address`. */
+export const appAddress = "https://upkeep.test/";
+
 /**
  * The Android app's side of the bridge, as the app answers it: a stand-in for
  * `groundworkShell` which holds the dashboard token the server was seeded
  * with in its own store (`sessionStorage`, which a reload keeps, as the
  * app's preferences outlive one) and gives it for `token` until `clearToken`
  * forgets it. The page's own `localStorage` starts empty. The requests it
- * has seen are kept for `observe` (`bridgeCalls`).
+ * has seen are kept for `observe` (`bridgeCalls`), with what it was told by
+ * `systemBars` (`bars`, the page's scheme each time) and `setShortcuts`
+ * (`shortcuts`), and this phone's push state, which `subscribePush` and
+ * `unsubscribePush` change.
  */
 export const appInitScript = `
   const bridge = JSON.parse(
     sessionStorage.getItem("tear.bridge") ??
-      JSON.stringify({ token: ${JSON.stringify(dashboardSecret)}, calls: [] }),
+      JSON.stringify({
+        token: ${JSON.stringify(dashboardSecret)},
+        calls: [],
+        bars: [],
+        shortcuts: [],
+        push: "default",
+      }),
   );
   const keep = () => sessionStorage.setItem("tear.bridge", JSON.stringify(bridge));
   const answers = {
@@ -190,13 +202,31 @@ export const appInitScript = `
       bridge.token = null;
       return true;
     },
+    address: () => ({ url: ${JSON.stringify(appAddress)} }),
+    systemBars: (params) => {
+      bridge.bars.push(params.scheme);
+      return true;
+    },
+    setShortcuts: (params) => {
+      bridge.shortcuts = params.shortcuts.map((each) => each.url);
+      return params.shortcuts.length;
+    },
+    pushState: () => bridge.push,
+    subscribePush: () => {
+      bridge.push = "subscribed";
+      return bridge.push;
+    },
+    unsubscribePush: () => {
+      bridge.push = "default";
+      return true;
+    },
   };
   globalThis.groundworkShell = {
     onmessage: null,
     postMessage(text) {
-      const { id, name } = JSON.parse(text);
+      const { id, name, params } = JSON.parse(text);
       bridge.calls.push(name);
-      const value = (answers[name] ?? (() => true))();
+      const value = (answers[name] ?? (() => true))(params);
       keep();
       queueMicrotask(() =>
         globalThis.groundworkShell.onmessage?.({

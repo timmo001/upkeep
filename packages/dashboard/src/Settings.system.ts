@@ -14,7 +14,8 @@
  * all of them hold whatever has been pressed. Two seeded devices each have
  * a switch per group of pushes (one never chose, so it has every group but
  * Live updates), and turning one on or off leaves the page showing exactly
- * the groups the server sends that device.
+ * the groups the server sends that device. A browser never shows the Android
+ * app's own controls (Change address, the switch for this phone).
  */
 import { expect } from "@anomaly/tear/mbt";
 import { route } from "@upkeep/api/coordinators/route";
@@ -147,6 +148,8 @@ const ViewSchema = Schema.Struct({
       categories: Schema.Record(Schema.String, Schema.Boolean),
     }),
   ),
+  /** Whether any of the Android app's own controls (Change address, this phone's push switch) is drawn: none outside the app. */
+  appControls: Schema.Boolean,
 });
 
 type Scope = string;
@@ -436,6 +439,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             ]),
           ),
         })),
+        appControls:
+          root?.querySelector("[data-change-address], [data-phone-push]") !=
+          null,
       };
     }),
   drive: async (page, action) => {
@@ -683,6 +689,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     const server = serverView(w, ServerView);
 
     if (!view.present) return;
+
+    expect(
+      view.appControls,
+      "the-apps-own-controls-are-not-in-a-browser",
+    ).toEqual(false);
 
     if (view.settings?.saveDisabled === true)
       expect(
