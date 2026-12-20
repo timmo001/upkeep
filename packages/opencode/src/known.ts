@@ -5,6 +5,7 @@
  * shows nothing rather than an unhandled rejection.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services, anti-slop/no-conditional-empty-object-spread, anti-slop/no-runtime-typeof -- the plugin imports nothing from Upkeep, so it spawns the binary with plain Bun and reads its JSON at the edge */
+import { pluginToken } from "./token";
 
 export interface Owner {
   readonly coordinator: string;
@@ -24,15 +25,15 @@ const maxDepth = 6;
 /** The binary's JSON output for `args`, or undefined when it can't be had. */
 export const run = async (args: ReadonlyArray<string>) => {
   try {
+    const token = await pluginToken();
+
     const child = Bun.spawn([process.env.UPKEEP_BIN ?? "upkeep", ...args], {
       stdout: "pipe",
       stderr: "ignore",
       stdin: "ignore",
       env: {
         ...process.env,
-        ...(process.env.UPKEEP_PLUGIN_TOKEN === undefined
-          ? {}
-          : { UPKEEP_TOKEN: process.env.UPKEEP_PLUGIN_TOKEN }),
+        ...(token === undefined ? {} : { UPKEEP_TOKEN: token }),
       },
     });
 

@@ -34,8 +34,11 @@ the real contract and a bad call fails with the error's name and fields.
 `upkeep_held_answer` always answers as the session, whatever the agent says. A
 session never answers as you.
 
-A plugin token is its own scope. Set it with `UPKEEP_PLUGIN_TOKEN`; without
-one, the binary uses the machine's own pairing. `UPKEEP_BIN` names the binary
+A plugin token is its own scope. Set it with `UPKEEP_PLUGIN_TOKEN`, or leave it
+in `upkeep/plugin.env` under the config folder, which the plugin reads when the
+environment lacks it; without one, the binary uses the machine's own pairing.
+One OpenCode process serves every session on a machine, so the scope is the
+process's, not a session's. `UPKEEP_BIN` names the binary
 (`upkeep` by default) and `UPKEEP_MACHINE` names the machine. A binary that
 speaks another protocol, or none, gets no tools and no session calls, and every
 session sees a notice, so the mismatch is seen rather than guessed at.

@@ -3,7 +3,8 @@
  * tools manifest from `upkeep ops --json` and calls `upkeep <service> <op>
  * --json <input>` for each tool call, so the binary does the typed decoding
  * and the plugin imports nothing of Upkeep's. A call made with a plugin
- * token (`UPKEEP_PLUGIN_TOKEN`) sends it as the binary's `UPKEEP_TOKEN`;
+ * token (`UPKEEP_PLUGIN_TOKEN`, or the one in `plugin.env`, see `token.ts`)
+ * sends it as the binary's `UPKEEP_TOKEN`;
  * without one the binary uses the machine's own pairing.
  */
 /* oxlint-disable timmo-effect/prefer-platform-services, anti-slop/no-conditional-empty-object-spread, anti-slop/no-object-parameters, anti-slop/no-runtime-typeof, anti-slop/no-unknown-parameters -- the plugin imports nothing from Upkeep, so it spawns the binary with plain Bun and hands tool input over as JSON */
@@ -11,6 +12,7 @@ import { Tool } from "@opencode/schema/tool";
 import { Effect, Option, Result, Schema } from "effect";
 import { failureMessage } from "./link";
 import { protocol } from "./protocol";
+import { pluginToken } from "./token";
 
 const Manifest = Schema.Struct({
   version: Schema.String,
@@ -46,7 +48,7 @@ const binary = () => process.env.UPKEEP_BIN ?? "upkeep";
 export const execute = (args: ReadonlyArray<string>) =>
   Effect.tryPromise({
     try: async (): Promise<Run> => {
-      const token = process.env.UPKEEP_PLUGIN_TOKEN;
+      const token = await pluginToken();
 
       const child = Bun.spawn([binary(), ...args], {
         stdout: "pipe",
