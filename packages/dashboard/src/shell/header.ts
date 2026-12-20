@@ -1,10 +1,12 @@
 /**
  * The page's header, `<upkeep-header>`, on Groundwork's app bar (which keeps
- * clear of a phone's status bar and cutout): the brand, then the command
- * menu's jump button, which is the way to every sheet (`<upkeep-search>`),
- * the buttons that collapse and expand the docked coordinators' and panel's
- * columns (as drawers they're on the phone bar), the theme picker (which a
- * phone leaves to the command menu), and Sign out, which asks first.
+ * clear of a phone's status bar and cutout): the button that collapses the
+ * docked coordinators' column, then the brand, then the command menu's jump
+ * button, which is the way to every sheet (`<upkeep-search>`), the theme
+ * picker (which a phone leaves to the command menu), Sign out, which asks
+ * first, and last the button that collapses the docked Needs-you column. Each
+ * column button sits above its column and stays put as the column opens and
+ * closes; as drawers the columns' buttons are on the phone bar.
  *
  * The held count and `data-remote` come from the page's one held feed
  * (`heldContext`, `shell/held.ts`): `data-remote` says whether the server
@@ -21,12 +23,7 @@ import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
 import { GwThemePicker } from "@timmo001/groundwork-ui/gw-theme-picker.ts";
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { ref } from "lit/directives/ref.js";
-import {
-  phClockCounterClockwise,
-  phListBullets,
-  phSidebar,
-  phSignOut,
-} from "../icons.ts";
+import { phSidebar, phSignOut } from "../icons.ts";
 import logo from "../../favicon.svg";
 import "../search/index.ts";
 import { columnKeys, openContext } from "./contexts.ts";
@@ -42,6 +39,18 @@ export class Header extends LitElement {
     :host {
       display: block;
       min-width: 0;
+    }
+
+    .start {
+      display: flex;
+      align-items: center;
+      gap: var(--gw-space-2);
+    }
+
+    /* One sidebar icon for both columns: its filled side is the column the
+       button hides, so the right one is the same icon turned round */
+    gw-button[data-drawer="right"]::part(icon) {
+      transform: scaleX(-1);
     }
 
     .brand {
@@ -142,8 +151,14 @@ export class Header extends LitElement {
     location.reload();
   };
 
-  /** A docked column's button, which collapses and expands it; a column that is a drawer has its button on the phone bar above the composer instead. */
-  private drawerButton(side: "left" | "right", label: string, icon: string) {
+  /**
+   * A docked column's button, which collapses and expands it: the left one is
+   * the first thing in the bar, above its column, and the right one the last,
+   * above its own, so neither moves when its column opens or closes. A column
+   * that is a drawer has its button on the phone bar above the composer
+   * instead.
+   */
+  private drawerButton(side: "left" | "right", label: string) {
     const open = this.openConsumer.value;
 
     if (open === undefined || open.drawers.includes(side)) return nothing;
@@ -153,7 +168,7 @@ export class Header extends LitElement {
     const key = columnKeys[side];
 
     return html`<gw-button
-      slot="actions"
+      slot=${side === "right" ? "actions" : nothing}
       class="drawer"
       data-drawer=${side}
       appearance="plain"
@@ -161,7 +176,7 @@ export class Header extends LitElement {
       labels="hide"
       label=${label}
       title=${`${showing ? "Hide" : "Show"} ${label.toLowerCase()} (${key})`}
-      icon=${icon}
+      icon=${phSidebar}
       aria-expanded=${showing}
       aria-keyshortcuts=${key}
       @click=${() => open.toggle(side)}
@@ -170,49 +185,29 @@ export class Header extends LitElement {
   }
 
   override render() {
-    const open = this.openConsumer.value;
     const held = this.heldConsumer.value;
-    const activity = open?.sheet === "activity";
 
     return html`
       <gw-app-bar size="wide">
-        <a slot="brand" class="brand" href="./"
-          ><img src=${logo} alt="" width="24" height="24" /><span
-            class="brand-name"
-            >Upkeep</span
-          >${
-            held?.connection === "unreachable"
-              ? html`<span class="muted" title="Lost the server, trying again"
-                  >reconnecting</span
-                >`
-              : nothing
-          }</a
-        >
+        <div slot="brand" class="start">
+          ${this.drawerButton("left", "Coordinators")}
+          <a class="brand" href="./"
+            ><img src=${logo} alt="" width="24" height="24" /><span
+              class="brand-name"
+              >Upkeep</span
+            >${
+              held?.connection === "unreachable"
+                ? html`<span class="muted" title="Lost the server, trying again"
+                    >reconnecting</span
+                  >`
+                : nothing
+            }</a
+          >
+        </div>
         <upkeep-search
           slot="actions"
           .held=${held?.items.length ?? 0}
         ></upkeep-search>
-        ${
-          // Where a column is a sheet the phone bar above the composer has Activity
-          open !== undefined && open.drawers.length > 0
-            ? nothing
-            : html`<gw-button
-                slot="actions"
-                data-sheet="activity"
-                appearance="outlined"
-                variant=${activity ? "accent" : "neutral"}
-                labels="auto"
-                label="Activity"
-                icon=${phClockCounterClockwise}
-                toggle
-                ?pressed=${activity}
-                @click=${() =>
-                  activity ? open?.close() : open?.open("activity")}
-                >Activity</gw-button
-              >`
-        }
-        ${this.drawerButton("left", "Coordinators", phListBullets)}
-        ${this.drawerButton("right", "Needs you", phSidebar)}
         <gw-theme-picker
           slot="actions"
           no-import
@@ -235,6 +230,7 @@ export class Header extends LitElement {
             )}
           >Sign out</gw-button
         >
+        ${this.drawerButton("right", "Needs you")}
       </gw-app-bar>
       <gw-popover
         heading="Sign out?"

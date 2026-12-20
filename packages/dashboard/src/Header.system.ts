@@ -151,8 +151,8 @@ const ViewSchema = Schema.Struct({
   wikiText: Schema.NullOr(Schema.String),
   /** The element that carries the jump button's held count: a Groundwork badge. */
   badge: Schema.NullOr(Schema.String),
-  /** The header's Activity toggle: drawn where the columns dock, pressed while the Activity sheet is open. */
-  activity: Schema.Struct({ present: Schema.Boolean, pressed: Schema.Boolean }),
+  /** Whether an Activity button of its own is anywhere: the header or the phone bar. Never. */
+  activity: Schema.Struct({ button: Schema.Boolean }),
   hit: Schema.NullOr(Schema.String),
   shortcuts: Schema.Array(Schema.String),
   statuses: Schema.Struct({
@@ -280,12 +280,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         wikiText: text(wiki),
         badge: search?.querySelector("[data-held-count]")?.localName ?? null,
         activity: {
-          present:
-            header?.querySelector("gw-button[data-sheet=activity]") != null,
-          pressed:
-            header
-              ?.querySelector("gw-button[data-sheet=activity]")
-              ?.hasAttribute("pressed") === true,
+          button:
+            header?.querySelector("gw-button[data-sheet=activity]") != null ||
+            phoneBar?.querySelector("gw-button[data-phone=activity]") != null,
         },
         hit: document.documentElement.dataset["tearHit"] ?? null,
         shortcuts,
@@ -557,17 +554,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       right: String(showing("right")),
     });
 
-    // Where the columns dock the header has an Activity toggle that says whether its sheet is open; as drawers they carry it on the phone bar
-    expect(
-      view.activity.present,
-      "the-activity-toggle-shows-where-the-columns-dock",
-    ).toEqual(view.drawers.length === 0);
-
-    if (view.activity.present)
-      expect(
-        view.activity.pressed,
-        "the-activity-toggle-says-whether-its-sheet-is-open",
-      ).toEqual(view.sheet === "activity");
+    // Activity has no button of its own: the Needs-you column's card and the command menu reach it
+    expect(view.activity.button, "activity-has-no-button-of-its-own").toEqual(
+      false,
+    );
 
     if (view.tap !== null)
       expect(

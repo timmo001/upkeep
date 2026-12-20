@@ -25,17 +25,20 @@ The [Android app](/android) signs in with the token it paired with.
 
 Both columns stay docked beside the chat down to 60rem (about 960px), narrower at
 the low end (the left about 15rem, the right about 20rem) with names and rows
-wrapping, and each can be collapsed and resized. Below 60rem they are drawers.
-The bar above the composer then has **Needs you** (with how many are asking a
-permission), **Agents** and **Activity** buttons, and the header's own column
-buttons collapse and expand the columns that are docked.
+wrapping, and each can be collapsed and resized. A sidebar button at the start of
+the header (above the left column) and its mirror at the end (above the right
+one) collapse and expand them; neither moves as its column opens or closes.
+Below 60rem they are drawers, and the bar above the composer has **Needs you**
+(with how many are asking a permission) and **Agents** buttons instead.
 
 Open permissions are never out of sight: when the Needs you column is collapsed,
 or is a drawer, every one is pinned at the top of the chat with its command and
 **Allow once**, **Allow always**, **Allow for…** and **Deny** on the row.
 
-The header also has an **Activity** button where the columns are docked, and
-the command menu's jump button, which carries a count of what's waiting and
+Activity has no button of its own: it opens from the Activity card at the foot of
+the Needs you column (inside the Needs you sheet on a phone) and from the command
+menu. The header has the command menu's jump button, which carries a count of
+what's waiting and
 reaches every other sheet (**Decisions**, **Work**, **Automations**,
 **Settings**), the agents, the wiki and a few themes. A sheet slides over the
 page with a scrim, and its cards and buttons wrap to its width.

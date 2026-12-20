@@ -2,13 +2,14 @@
  * The phone's way to the columns, `<upkeep-phone-bar>`: a row of Groundwork
  * buttons just above the composer for the places that are sheets at this
  * width: Needs you (with how many, and danger when a permission is asking),
- * Agents, and Activity. Where a column is docked beside the chat there is
+ * Agents. Activity is reached from the Needs-you column's Activity card, so
+ * it has no button here. Where a column is docked beside the chat there is
  * nothing to open, so the bar is not drawn there.
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import { css, html, LitElement, nothing } from "lit";
-import { phBell, phClockCounterClockwise, phRobot } from "../icons.ts";
+import { phBell, phRobot } from "../icons.ts";
 import { openContext } from "./contexts.ts";
 import { heldContext } from "./held.ts";
 
@@ -22,9 +23,14 @@ export class PhoneBar extends LitElement {
 
     .bar {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      overflow-x: auto;
       gap: var(--gw-space-2, 0.5rem);
       padding: var(--gw-space-2, 0.5rem) var(--gw-space-3, 0.75rem) 0;
+    }
+
+    gw-button {
+      flex: none;
     }
   `;
 
@@ -81,18 +87,6 @@ export class PhoneBar extends LitElement {
             >`
           : nothing
       }
-      <gw-button
-        size="small"
-        data-phone="activity"
-        appearance="outlined"
-        variant="neutral"
-        icon=${phClockCounterClockwise}
-        toggle
-        ?pressed=${open.sheet === "activity"}
-        @click=${() =>
-          open.sheet === "activity" ? open.close() : open.open("activity")}
-        >Activity</gw-button
-      >
     </div>`;
   }
 }
