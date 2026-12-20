@@ -126,8 +126,10 @@ export interface Tool {
   readonly name: string;
   readonly tool: ToolKind;
   readonly state: ToolState;
-  /** One line: "Read packages/api/index.ts", "Ran mise run check", "Edited 3 files". */
+  /** One line: "Read index.ts", "Ran mise run check", "Edited 3 files". */
   readonly summary: string;
+  /** The folder a summary that names a file leads away from, shown after it ("packages/api"), or empty. */
+  readonly place: string;
   /** What the edit changed, when it did, as `+added` and `-removed` line counts. */
   readonly changes:
     { readonly added: number; readonly removed: number } | undefined;
@@ -176,6 +178,16 @@ export const shortPath = (path: string) => {
   const home = /^\/home\/[^/]+\/(.+)$/.exec(path);
 
   return home?.[1] === undefined ? path : `~/${home[1]}`;
+};
+
+/** A path as its name and the folder it's in, which a row shows after the name. */
+export const splitPath = (path: string) => {
+  const short = shortPath(path).replace(/(?<=.)\/+$/, "");
+  const cut = short.lastIndexOf("/");
+
+  if (cut < 0) return { name: short, place: "" };
+
+  return { name: short.slice(cut + 1), place: short.slice(0, cut) || "/" };
 };
 
 /** Elapsed time as `0.4s`, `12s`, `1m 12s`, `1h 02m`. */
@@ -293,60 +305,95 @@ const patchOf = (name: string, input: Inputs, meta: Meta) => {
   return undefined;
 };
 
-const summaryOf = (name: string, input: Inputs, meta: Meta) => {
+/** A row's one line, and the folder to show after it in a muted tone when it names a path. */
+interface Summary {
+  readonly text: string;
+  readonly place: string;
+}
+
+const plain = (text: string): Summary => ({ text, place: "" });
+
+const named = (lead: string, path: string): Summary => {
+  const { name, place } = splitPath(path);
+
+  return { text: `${lead} ${name}`, place };
+};
+
+/** What an `execute` row says of the calls its script made: the distinct tools, and how many calls there were. */
+export const codeSummary = (calls: ReadonlyArray<string>) => {
+  const distinct = [...new Set(calls)];
+  const names = distinct.slice(0, 3).join(", ");
+  const more = distinct.length > 3 ? ` and ${distinct.length - 3} more` : "";
+
+  const times =
+    calls.length > distinct.length ? ` · ${calls.length} calls` : "";
+
+  return calls.length === 0
+    ? "Ran code"
+    : `Ran code: ${clip(names, 80)}${more}${times}`;
+};
+
+const summaryOf = (name: string, input: Inputs, meta: Meta): Summary => {
   const path = pathOf(input);
   const edited = meta.files ?? [];
 
   switch (name) {
     case "read":
-      return path === "" ? "Read a file" : `Read ${shortPath(path)}`;
+      return path === "" ? plain("Read a file") : named("Read", path);
     case "edit":
     case "apply_patch":
     case "patch": {
-      if (edited.length > 1) return `Edited ${count(edited.length, "file")}`;
+      if (edited.length > 1)
+        return plain(`Edited ${count(edited.length, "file")}`);
 
-      const only = edited[0]?.file ?? path;
+      const only = path === "" ? (edited[0]?.file ?? "") : path;
 
-      return only === "" ? "Edited a file" : `Edited ${shortPath(only)}`;
+      return only === "" ? plain("Edited a file") : named("Edited", only);
     }
 
     case "write":
-      return path === "" ? "Wrote a file" : `Wrote ${shortPath(path)}`;
+      return path === "" ? plain("Wrote a file") : named("Wrote", path);
 
     case "shell":
     case "bash": {
       const command = lineOf(textOf(input["command"]));
 
-      return command === "" ? "Ran a command" : `Ran ${clip(command, 110)}`;
+      return plain(
+        command === "" ? "Ran a command" : `Ran ${clip(command, 110)}`,
+      );
     }
 
     case "grep": {
-      const where = path === "" ? "" : ` in ${shortPath(path)}`;
+      const searched = `Searched for ${clip(textOf(input["pattern"]), 60)}`;
 
-      return `Searched for ${clip(textOf(input["pattern"]), 60)}${where}`;
+      return path === "" ? plain(searched) : named(`${searched} in`, path);
     }
 
     case "glob":
-      return `Listed files matching ${clip(textOf(input["pattern"]), 60)}`;
+      return plain(
+        `Listed files matching ${clip(textOf(input["pattern"]), 60)}`,
+      );
 
     case "list":
-      return path === "" ? "Listed files" : `Listed ${shortPath(path)}`;
+      return path === "" ? plain("Listed files") : named("Listed", path);
     case "skill":
-      return `Loaded skill ${textOf(input["id"]) || textOf(input["name"])}`.trim();
+      return plain(
+        `Loaded skill ${textOf(input["id"]) || textOf(input["name"])}`.trim(),
+      );
     case "webfetch":
-      return `Fetched ${clip(textOf(input["url"]), 90)}`;
+      return plain(`Fetched ${clip(textOf(input["url"]), 90)}`);
     case "websearch":
     case "codesearch":
-      return `Searched the web for ${clip(textOf(input["query"]), 80)}`;
+      return plain(`Searched the web for ${clip(textOf(input["query"]), 80)}`);
     case "question":
-      return "Asked a question";
+      return plain("Asked a question");
     case "task":
     case "subagent": {
       const about = textOf(input["description"]) || textOf(input["title"]);
 
-      return about === ""
-        ? "Ran a subagent"
-        : `Ran a subagent: ${clip(about, 80)}`;
+      return plain(
+        about === "" ? "Ran a subagent" : `Ran a subagent: ${clip(about, 80)}`,
+      );
     }
 
     case "todo":
@@ -354,29 +401,28 @@ const summaryOf = (name: string, input: Inputs, meta: Meta) => {
       const todos = Option.getOrElse(decodeTodos(input["todos"]), () => []);
       const done = todos.filter((todo) => todo.status === "completed");
 
-      return todos.length === 0
-        ? "Updated the todo list"
-        : `Updated todos, ${done.length} of ${todos.length} done`;
+      return plain(
+        todos.length === 0
+          ? "Updated the todo list"
+          : `Updated todos, ${done.length} of ${todos.length} done`,
+      );
     }
 
-    case "execute": {
-      const used = (meta.toolCalls ?? []).map((call) => call.tool);
-      const names = [...new Set(used)].slice(0, 3).join(", ");
-      const more = used.length > 3 ? ` and ${used.length - 3} more` : "";
-
-      return used.length === 0
-        ? "Ran code"
-        : `Ran code: ${clip(names, 80)}${more}`;
-    }
+    case "execute":
+      return plain(
+        codeSummary((meta.toolCalls ?? []).map((call) => call.tool)),
+      );
 
     default: {
       const hint = Object.values(input).find(
         (value): value is string => Predicate.isString(value) && value !== "",
       );
 
-      return hint === undefined
-        ? `Ran ${name}`
-        : `Ran ${name}: ${clip(lineOf(hint), 70)}`;
+      return plain(
+        hint === undefined
+          ? `Ran ${name}`
+          : `Ran ${name}: ${clip(lineOf(hint), 70)}`,
+      );
     }
   }
 };
@@ -429,6 +475,7 @@ export const toolOf = (part: Json): Option.Option<Tool> =>
     );
 
     const patch = patchOf(decoded.name, input, meta);
+    const line = summaryOf(decoded.name, input, meta);
 
     return {
       kind: "tool",
@@ -436,7 +483,8 @@ export const toolOf = (part: Json): Option.Option<Tool> =>
       name: decoded.name,
       tool: toolKind(decoded.name),
       state: stateOf(decoded.state.status),
-      summary: summaryOf(decoded.name, input, meta),
+      summary: line.text,
+      place: line.place,
       changes: patch === undefined ? undefined : diffCounts(patch),
       startedAt: decoded.time?.ran ?? decoded.time?.created,
       endedAt: decoded.time?.completed,
@@ -579,6 +627,20 @@ export const sectionsOf = (tool: Tool): ReadonlyArray<Section> => {
   return [...given, ...back, ...failed].filter(
     (section) => section.text.trim() !== "",
   );
+};
+
+/** The files an edit changed, when it finished: the paths it names, or the one it was given. */
+export const editedBy = (work: Work): ReadonlyArray<string> => {
+  if (work.kind !== "tool" || work.tool !== "edit" || work.state !== "done")
+    return [];
+
+  const listed = (work.meta.files ?? []).flatMap((file) =>
+    file.file === undefined || file.file === "" ? [] : [file.file],
+  );
+
+  const own = pathOf(work.input);
+
+  return listed.length > 0 ? listed : own === "" ? [] : [own];
 };
 
 /** Whether a row has anything to open to. */

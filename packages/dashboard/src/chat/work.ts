@@ -36,6 +36,7 @@ import {
   hasDetail,
   type Section,
   sectionsOf,
+  splitPath,
   type Thought,
   type Tool,
   type ToolKind,
@@ -50,9 +51,17 @@ export interface WorkView {
   readonly live: boolean;
   /** Whether the row is open: what he chose, or `fallback` until he has. */
   readonly open: (key: string, fallback: boolean) => boolean;
-  /** He opened or shut a row. */
-  readonly toggled: (key: string, open: boolean) => void;
+  /** He opened or shut a row, which is open by default when `fallback`. */
+  readonly toggled: (key: string, open: boolean, fallback: boolean) => void;
 }
+
+/**
+ * Whether a row starts open, before he has chosen: all of them when
+ * Expanded, and a group of work while its turn is at work, so what the agent
+ * is doing is in view and folds once the turn settles.
+ */
+const startsOpen = (view: WorkView, group: boolean) =>
+  view.display === "expanded" || (group && view.live);
 
 const icons: Record<ToolKind, string> = {
   shell: phTerminalWindow,
@@ -96,15 +105,16 @@ const glyph = (path: string, slot = true) =>
     <path d=${path} fill="currentColor"></path>
   </svg>`;
 
-const onToggle = (view: WorkView, key: string) => (event: Event) => {
-  const row = event.currentTarget;
+const onToggle =
+  (view: WorkView, key: string, fallback: boolean) => (event: Event) => {
+    const row = event.currentTarget;
 
-  // A row's toggle bubbles out to the rows around it, which aren't theirs
-  if (event.target !== row || !(row instanceof GwExpansion)) return;
+    // A row's toggle bubbles out to the rows around it, which aren't theirs
+    if (event.target !== row || !(row instanceof GwExpansion)) return;
 
-  event.stopPropagation();
-  view.toggled(key, row.open);
-};
+    event.stopPropagation();
+    view.toggled(key, row.open, fallback);
+  };
 
 const sectionBlock = (section: Section) =>
   html`<upkeep-code-block
@@ -168,8 +178,22 @@ const toolMeta = (tool: Tool, view: WorkView, slotted: boolean) => {
   </span>`;
 };
 
+/** A tool row's line: what it did, then the folder of the file it names, muted and cut from its start when short of room. */
+const toolLabel = (tool: Tool, slot: boolean) =>
+  html`<span
+    slot=${slot ? "icon" : nothing}
+    class="label"
+    title=${tool.place === "" ? tool.summary : `${tool.summary}  ${tool.place}`}
+    ><span class="lead">${tool.summary}</span>${
+      tool.place === ""
+        ? nothing
+        : html`<span class="place">‎${tool.place}‎</span>`
+    }</span
+  >`;
+
 const toolRow = (tool: Tool, view: WorkView) => {
   const key = `tool:${tool.key}`;
+  const fallback = startsOpen(view, false);
 
   if (!hasDetail(tool))
     return html`<div
@@ -177,22 +201,22 @@ const toolRow = (tool: Tool, view: WorkView) => {
       data-tool=${tool.key}
       data-state=${tool.state}
     >
-      ${glyph(icons[tool.tool], false)}
-      <span class="heading" title=${tool.summary}>${tool.summary}</span>
+      ${glyph(icons[tool.tool], false)} ${toolLabel(tool, false)}
       ${toolMeta(tool, view, false)}
     </div>`;
 
+  // The line sits in the icon slot beside the glyph: gw-expansion's heading is
+  // plain text, and this one has a muted folder after it
   return html`<gw-expansion
     class="step"
     data-tool=${tool.key}
     data-state=${tool.state}
-    heading=${tool.summary}
-    title=${tool.summary}
-    ?open=${view.open(key, view.display === "expanded")}
+    ?open=${view.open(key, fallback)}
     .draw=${toolDetail(tool)}
-    @toggle=${onToggle(view, key)}
+    @toggle=${onToggle(view, key, fallback)}
   >
-    ${glyph(icons[tool.tool])} ${toolMeta(tool, view, true)}
+    ${glyph(icons[tool.tool])} ${toolLabel(tool, true)}
+    ${toolMeta(tool, view, true)}
   </gw-expansion>`;
 };
 
@@ -211,6 +235,7 @@ const thoughtRow = (thought: Thought, view: WorkView, alone?: Group) => {
   const label = thoughtLabel(thought, view);
   const own = alone === undefined ? "step" : "work";
   const work = alone === undefined ? nothing : alone.key;
+  const fallback = startsOpen(view, alone !== undefined);
 
   if (!hasDetail(thought))
     return html`<div
@@ -226,7 +251,7 @@ const thoughtRow = (thought: Thought, view: WorkView, alone?: Group) => {
     data-thought=${thought.key}
     data-work=${work}
     heading=${label}
-    ?open=${view.open(key, view.display === "expanded")}
+    ?open=${view.open(key, fallback)}
     .draw=${(target: HTMLElement) =>
       render(
         html`<div class="reasoning">
@@ -234,15 +259,34 @@ const thoughtRow = (thought: Thought, view: WorkView, alone?: Group) => {
         </div>`,
         target,
       )}
-    @toggle=${onToggle(view, key)}
+    @toggle=${onToggle(view, key, fallback)}
   >
     ${glyph(phBrain)}
   </gw-expansion>`;
 };
 
+/** The files a group edited, each as its name with the folder after it, when there are several. */
+const editedList = (group: Group) =>
+  group.edited.length < 2
+    ? nothing
+    : html`<ul class="edited" aria-label="Files edited">
+        ${group.edited.map((path) => {
+          const { name, place } = splitPath(path);
+
+          return html`<li title=${path}>
+            <span class="lead">${name}</span>${
+              place === ""
+                ? nothing
+                : html`<span class="place">‎${place}‎</span>`
+            }
+          </li>`;
+        })}
+      </ul>`;
+
 const steps = (group: Group, view: WorkView) => (target: HTMLElement) =>
   render(
     html`<div class="steps">
+      ${editedList(group)}
       ${repeat(
         group.items,
         (item) => item.key,
@@ -254,6 +298,17 @@ const steps = (group: Group, view: WorkView) => (target: HTMLElement) =>
     </div>`,
     target,
   );
+
+/** What a group's row says under its heading about the files it edited, which stay in view without opening anything. */
+const editedLine = (group: Group) => {
+  const names = group.edited.map((path) => splitPath(path).name);
+
+  if (names.length === 0) return "";
+
+  return names.length === 1
+    ? `Edited ${names[0]}`
+    : `Edited ${count(names.length, "file")}: ${names.join(", ")}`;
+};
 
 /** A group of work as one row, between what the assistant says. */
 export const workGroup = (group: Group, view: WorkView): TemplateResult => {
@@ -296,13 +351,16 @@ export const workGroup = (group: Group, view: WorkView): TemplateResult => {
   if (group.items.length === 1 && only?.kind === "thought")
     return thoughtRow(only, view, group);
 
+  const fallback = startsOpen(view, true);
+
   return html`<gw-expansion
     class="work"
     data-work=${group.key}
     heading=${label}
-    ?open=${view.open(key, view.display === "expanded")}
+    description=${editedLine(group)}
+    ?open=${view.open(key, fallback)}
     .draw=${steps(group, view)}
-    @toggle=${onToggle(view, key)}
+    @toggle=${onToggle(view, key, fallback)}
   >
     ${lead} ${failed}
   </gw-expansion>`;
@@ -336,17 +394,21 @@ export const workStyles = css`
     }
   }
 
-  .work::part(summary),
-  .step::part(summary) {
-    gap: var(--gw-space-2, 0.5rem);
-    padding-block: 0;
-    padding-inline: var(--gw-space-2, 0.5rem);
-  }
-
   .work::part(heading) {
+    overflow: hidden;
+    contain: inline-size;
     color: var(--gw-color-text-secondary, GrayText);
     font-weight: var(--gw-font-weight-regular, 400);
     font-variant-numeric: tabular-nums;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .work::part(description) {
+    overflow: hidden;
+    contain: inline-size;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .step::part(heading) {
@@ -356,6 +418,71 @@ export const workStyles = css`
     font-weight: var(--gw-font-weight-regular, 400);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* The folder wraps out of sight, and is clipped there, when less than its
+     least width is left after the name, so a sliver of it never shows */
+  .label {
+    display: flex;
+    flex: 100 1 auto;
+    flex-wrap: wrap;
+    gap: 0 var(--gw-space-2, 0.5rem);
+    align-content: flex-start;
+    align-items: baseline;
+    min-width: 0;
+    height: 1.5rem;
+    overflow: hidden;
+    font-size: var(--gw-font-size-s, 0.875rem);
+    line-height: 1.5rem;
+  }
+
+  .lead {
+    flex: 0 1 auto;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--gw-color-text-primary, CanvasText);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .step[data-state="failed"] .lead {
+    color: var(--gw-color-danger, GrayText);
+  }
+
+  /* The folder takes what the name leaves and is cut from its start, so the
+     end of the path, which says most, is what stays */
+  .place {
+    flex: 1 1 5rem;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--gw-color-text-secondary, GrayText);
+    font-size: var(--gw-font-size-xs, 0.75rem);
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    direction: rtl;
+  }
+
+  .edited {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gw-space-1, 0.25rem);
+    margin: 0 0 var(--gw-space-2, 0.5rem);
+    padding: var(--gw-space-1, 0.25rem) var(--gw-space-3, 0.75rem);
+    list-style: none;
+  }
+
+  .edited li {
+    display: flex;
+    gap: var(--gw-space-2, 0.5rem);
+    align-items: baseline;
+    min-width: 0;
+    font-size: var(--gw-font-size-s, 0.875rem);
+  }
+
+  .edited .place {
+    flex: 1 1 0;
   }
 
   .step[data-state="failed"]::part(heading) {
@@ -406,11 +533,15 @@ export const workStyles = css`
   .static {
     display: flex;
     align-items: center;
-    gap: var(--gw-space-2, 0.5rem);
+    gap: var(--gw-space-3, 0.75rem);
     min-height: 2rem;
-    padding-inline: var(--gw-space-2, 0.5rem);
+    padding-inline: calc(var(--gw-space-4, 1rem) + var(--gw-border-width, 1px));
     color: var(--gw-color-text-secondary, GrayText);
     font-size: var(--gw-font-size-s, 0.875rem);
+  }
+
+  .static .label {
+    flex: 1 1 0;
   }
 
   .static .heading {
@@ -452,5 +583,14 @@ export const workStyles = css`
   .steps {
     display: flex;
     flex-direction: column;
+    container-type: inline-size;
+  }
+
+  /* Short of room the time a call took goes, so the name of what it did stays */
+  @container (max-width: 26rem) {
+    .done ~ .when,
+    gw-chip ~ .when {
+      display: none;
+    }
   }
 `;

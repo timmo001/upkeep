@@ -114,7 +114,13 @@ import {
   textPrint,
   type Transcript,
 } from "./transcript.ts";
-import { askedHeld, entriesOf, spoken, type Turn } from "./turns.ts";
+import {
+  askedHeld,
+  entriesOf,
+  indexHolding,
+  spoken,
+  type Turn,
+} from "./turns.ts";
 import { workGroup, workStyles, type WorkView } from "./work.ts";
 
 type Status = "none" | "loading" | "live" | "ended" | "missing" | "unreachable";
@@ -1018,28 +1024,45 @@ export class Chat extends LitElement {
 
             if (page === undefined) return;
 
-            const before = this.view.transcript.messages.length;
+            // The row at the top of what he's reading, and how far into it he is
+            const scroller = this.scroller.value;
+            const virtualizer = this.virtualizer.getVirtualizer();
+
+            const at =
+              scroller === undefined
+                ? undefined
+                : virtualizer.getVirtualItemForOffset(scroller.scrollTop);
+
+            const top = at === undefined ? undefined : this.items[at.index];
+
+            const anchor = (
+              at === undefined ? [] : this.items.slice(at.index)
+            ).find((item) => !("divider" in item));
+
+            const inside =
+              scroller === undefined || at === undefined || anchor !== top
+                ? 0
+                : Math.max(0, scroller.scrollTop - at.start);
 
             this.revise(id, (current) => ({
               ...current,
               transcript: prependPage(current.transcript, page),
             }));
 
-            const added = this.view.transcript.messages.length - before;
+            if (anchor === undefined) return;
 
-            if (added === 0) return;
-
-            // The divider, when there is one, is the row ahead of the messages
-            const index =
-              added + (this.view.session?.replaces === undefined ? 0 : 1);
-
-            // Back to where he was, which the older messages pushed down
+            // Back to where he was, which the older rows pushed down: the same
+            // row, which a turn the page joined onto is found by its messages
             void this.updateComplete.then(() => {
               if (this.following !== id) return;
 
-              this.virtualizer
-                .getVirtualizer()
-                .scrollToIndex(index, { align: "start" });
+              const index = indexHolding(this.items, anchor.key);
+              const target = virtualizer.getOffsetForIndex(index, "start");
+              const joined = this.items[index]?.key !== anchor.key;
+
+              if (target === undefined) return;
+
+              virtualizer.scrollToOffset(target[0] + (joined ? 0 : inside));
             });
           }),
         ),
@@ -1462,19 +1485,15 @@ export class Chat extends LitElement {
       display: this.display,
       live,
       open: (key, fallback) => this.toggled.get(key) ?? fallback,
-      toggled: (key, open) => {
-        const fallback = this.display === "expanded";
-
-        // A setting change opens or shuts rows itself, which isn't his choice
+      toggled: (key, open, fallback) => {
+        // A setting change, or a turn settling, opens or shuts rows itself, which isn't his choice
         if (open === (this.toggled.get(key) ?? fallback)) return;
 
         if (open === fallback) this.toggled.delete(key);
         else this.toggled.set(key, open);
 
-        // He's reading, so the view stays where he is while the row glides,
-        // and follows the bottom again after it if that's where it ends up
-        this.pinned = false;
-        window.setTimeout(this.onScroll, 400);
+        // `pinned` is left as it is: at the bottom the view follows the row
+        // as it glides, and anywhere else nothing moves it
       },
     };
   }
@@ -1708,7 +1727,11 @@ export class Chat extends LitElement {
   private list() {
     const virtualizer = this.virtualizer.getVirtualizer();
     const { status } = this.view;
-    const loadingFirst = status === "loading" && this.items.length === 0;
+
+    const loadingFirst =
+      status === "loading" &&
+      this.items.length === 0 &&
+      this.connection !== "refused";
 
     return html`<div class="frame">
       <div

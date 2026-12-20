@@ -11,7 +11,7 @@ import { HeldId } from "@upkeep/api/ids";
 import type { TranscriptMessage } from "@upkeep/api/sessions/Schema";
 import type { DateTime } from "effect";
 import { Option, Schema } from "effect";
-import { type Tool, type Work, took, workOf } from "./parts.ts";
+import { editedBy, type Tool, type Work, took, workOf } from "./parts.ts";
 
 const decodeAsked = Schema.decodeUnknownOption(Schema.Struct({ held: HeldId }));
 
@@ -45,6 +45,8 @@ export interface Group {
   readonly items: ReadonlyArray<Work>;
   readonly tools: number;
   readonly failed: number;
+  /** The files its edits changed, each once, in the order they were first changed. */
+  readonly edited: ReadonlyArray<string>;
   /** Some call has not finished; whether it is still going depends on the session. */
   readonly unfinished: boolean;
   readonly startedAt: number | undefined;
@@ -91,6 +93,7 @@ export const groupOf = (items: ReadonlyArray<Work>): Group => {
     items,
     tools: tools.length,
     failed: tools.filter((each) => each.state === "failed").length,
+    edited: [...new Set(items.flatMap(editedBy))],
     unfinished,
     startedAt: starts.length === 0 ? undefined : Math.min(...starts),
     endedAt: unfinished || ends.length === 0 ? undefined : Math.max(...ends),
@@ -150,15 +153,17 @@ export const entriesOf = (
 
   const flush = () => {
     const first = run[0];
+    const blocks = blocksOf(run);
 
-    if (first !== undefined)
+    // A turn with nothing to say or show draws nothing, not a bare header
+    if (first !== undefined && blocks.length > 0)
       entries.push({
         kind: "turn",
         turn: {
           key: first.id,
           at: first.at,
           messages: run,
-          blocks: blocksOf(run),
+          blocks,
         },
       });
 
@@ -180,6 +185,20 @@ export const entriesOf = (
 
   return entries;
 };
+
+/**
+ * Where a message is among the drawn rows: its own row, or the turn it is
+ * part of, which after older messages join it is no longer keyed by it.
+ */
+export const indexHolding = (
+  items: ReadonlyArray<{ readonly key: string; readonly turn?: Turn }>,
+  id: string,
+) =>
+  items.findIndex(
+    (item) =>
+      item.key === id ||
+      item.turn?.messages.some((message) => message.id === id) === true,
+  );
 
 /** What copying a turn takes: what the assistant said, in order, and none of the work. */
 export const spoken = (turn: Turn) =>
