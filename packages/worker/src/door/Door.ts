@@ -12,7 +12,8 @@
  * `<message id>/<key>@<n>` ids replace the picks, sent instead of the message
  * id along with the plain `<message id>/<key>` of the questions still open,
  * and a changed pick takes the old id's place); a thread or message the
- * Inbox no longer has is success. The command missing, failing or the Inbox
+ * Inbox no longer has is success. When the withdraw closes its thread's last
+ * card the thread is archived after the line (`resolve_message`). The command missing, failing or the Inbox
  * not running is `InboxUnreachable`.
  */
 import type {
@@ -140,7 +141,6 @@ export const layer = Layer.effect(
     const withdraw = (
       input: InboxWithdraw,
     ): Effect.Effect<void, InboxUnreachable> => {
-      // release-17: Part A archives the thread when `input.archive` is set (3d)
       const note = {
         body: input.reason.trim() === "" ? "No longer needed." : input.reason,
         reply_to: input.message,
@@ -198,6 +198,23 @@ export const layer = Layer.effect(
           ),
         );
 
+      // The thread was the last card's: it's archived after the line that
+      // closes it, once, as resolving an archived thread again changes
+      // nothing
+      const archive =
+        input.archive === true
+          ? call(
+              "resolve_message",
+              { message_id: input.thread, resolved: true },
+              Done,
+            ).pipe(
+              Effect.catchIf(
+                (error) => missing.test(`${error.code ?? ""} ${error.message}`),
+                () => Effect.void,
+              ),
+            )
+          : Effect.void;
+
       return attempt({
         idempotency_key: `withdraw:${input.message}`,
         supersedes: [input.message],
@@ -218,6 +235,7 @@ export const layer = Layer.effect(
           (error) => missing.test(`${error.code ?? ""} ${error.message}`),
           () => Effect.void,
         ),
+        Effect.andThen(archive),
         Effect.asVoid,
         Effect.mapError(unreachable),
       );

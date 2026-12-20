@@ -26,7 +26,7 @@
  * session in its folder has reached the Inbox since he wrote it, and the
  * listings themselves come at most that often, and at least that often, a
  * pass late, within a watcher run, from when the folder was known and the
- * Inbox up); and that a down
+ * Inbox up); that a thread a withdrawal asked to archive is archived; and that a down
  * Inbox fails `InboxUnreachable`, never a defect, while one that's up never
  * does.
  */
@@ -140,6 +140,8 @@ interface Snap {
   /** Keys with more than one message in the Inbox. */
   readonly keysPostedTwice: number;
   readonly mismatchedRepeats: number;
+  /** Threads whose archiving succeeded for the caller but that the Inbox still has open. */
+  readonly unarchived: number;
   readonly caughtUp: boolean;
 }
 
@@ -164,6 +166,8 @@ interface App {
   readonly firsts: Map<string, { thread: string; message: string }>;
   readonly targets: Map<string, { thread: string | undefined; body: string }>;
   mismatches: number;
+  /** The threads a withdrawal that asked to archive them succeeded for. */
+  readonly archiveAsked: Set<string>;
   /** Messages of his, by id, as he wrote them. */
   readonly wrote: Map<
     string,
@@ -392,6 +396,9 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
     case "withdraw": {
       const target = app.sent[a.n];
 
+      // Every other withdrawal closes its thread's last card
+      const archive = target !== undefined && a.n % 2 === 0;
+
       const exit = await on(
         app,
         Effect.flatMap(Door, (door) =>
@@ -399,9 +406,12 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
             thread: decodeThread(target?.thread ?? "thr_gone"),
             message: decodeMessage(target?.message ?? "msg_gone"),
             reason: "No longer needed",
+            ...(archive && { archive }),
           }),
         ),
       );
+
+      if (archive && Exit.isSuccess(exit)) app.archiveAsked.add(target.thread);
 
       return { ...base, result: tagOf(exit) };
     }
@@ -628,6 +638,7 @@ const modelHost = host<App, Act, Reply, Snap>({
       firsts: new Map(),
       targets: new Map(),
       mismatches: 0,
+      archiveAsked: new Set(),
       wrote: new Map(),
       posted: [],
       accounted: 0,
@@ -702,6 +713,9 @@ const modelHost = host<App, Act, Reply, Snap>({
       routedTwice: [...routed.values()].filter((count) => count > 1).length,
       keysPostedTwice: [...perKey.values()].filter((count) => count > 1).length,
       mismatchedRepeats: app.mismatches,
+      unarchived: [...app.archiveAsked].filter(
+        (thread) => !app.inbox.archived.has(thread),
+      ).length,
       caughtUp: true,
     };
   },
@@ -811,6 +825,10 @@ export default test<Act, State, { door: typeof modelHost }>({
       "a-repeated-key-answers-the-first-send",
     ).toEqual(0);
     expect(snap.altered, "a-reply-is-ingested-as-he-wrote-it").toEqual(0);
+    expect(
+      snap.unarchived,
+      "a-thread-a-withdrawal-asked-to-archive-is-archived",
+    ).toEqual(0);
     expect(snap.routedTwice, "a-reply-is-routed-exactly-once").toEqual(0);
   },
 });

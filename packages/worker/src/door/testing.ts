@@ -76,6 +76,8 @@ const CallInput = Schema.Struct({
   after: Schema.optionalKey(Schema.String),
   limit: Schema.optionalKey(Schema.Number),
   format: Schema.optionalKey(Schema.String),
+  message_id: Schema.optionalKey(Schema.String),
+  resolved: Schema.optionalKey(Schema.Boolean),
 });
 
 type CallInput = typeof CallInput.Type;
@@ -160,6 +162,10 @@ export class FakeInbox {
   readonly readers = new Map<string, string>();
   /** The sessions the Inbox itself wakes (its live agents). */
   readonly live = new Set<string>();
+  /** The threads that were archived with `resolve_message`. */
+  readonly archived = new Set<string>();
+  /** Every `resolve_message` that was answered. */
+  readonly resolves: Array<{ thread: string; resolved: boolean }> = [];
   private counter = 0;
 
   /** Every listing of a session's threads in a folder that reached the Inbox, answered or not, in the watcher run (`epoch`) that asked. */
@@ -650,6 +656,20 @@ export class FakeInbox {
           this.readers.set(message.id, session ?? "");
 
       return result;
+    }
+
+    if (action === "resolve_message") {
+      const target = input.message_id ?? "";
+      const thread = this.threads.has(target) ? target : this.find(target);
+
+      if (thread === undefined) return refuse("not_found: no such thread");
+
+      this.resolves.push({ thread, resolved: input.resolved !== false });
+
+      if (input.resolved === false) this.archived.delete(thread);
+      else this.archived.add(thread);
+
+      return ok({ thread_id: thread, resolved: input.resolved !== false });
     }
 
     return refuse(`unknown_action: ${action}`);

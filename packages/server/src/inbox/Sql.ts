@@ -17,7 +17,9 @@
  * - Held's changes are reacted to: an urgent item, and any permission that
  *   blocks a session, is sent by itself (a permission into its coordinator's
  *   one thread of permissions), and a sent item that was answered elsewhere,
- *   superseded or withdrawn has its Inbox question withdrawn once. Both are
+ *   superseded or withdrawn has its Inbox question withdrawn once, and the
+ *   last permission closed in a coordinator's thread of permissions asks the
+ *   door to archive that thread with it. Both are
  *   caught up on start, and a send or withdraw that found the door away is
  *   tried once more when it's back.
  * - A reply can answer several held questions at once: its answers are keyed
@@ -392,6 +394,13 @@ export const layerSql = Layer.effect(
       return { thread: sent.thread, message: sent.message } satisfies Sent;
     });
 
+    /** Whether the held item behind a sent card is still open on his side; one that's gone isn't. */
+    const isOpen = (card: string) =>
+      held.get({ held: HeldId.make(card) }).pipe(
+        Effect.map((found) => found.state === "open"),
+        Effect.catchTag("HeldNotFound", () => Effect.succeed(false)),
+      );
+
     /** The newest of a coordinator's permissions threads that has a held item still open in it. */
     const openPermissionThread = (
       subject: string,
@@ -409,14 +418,8 @@ export const layerSql = Layer.effect(
           }>`SELECT held FROM inbox_sent
             WHERE thread = ${id} AND held IS NOT NULL`.pipe(Effect.orDie);
 
-          for (const { held: card } of cards) {
-            const state = yield* held.get({ held: HeldId.make(card) }).pipe(
-              Effect.map((found) => found.state),
-              Effect.catchTag("HeldNotFound", () => Effect.succeed("gone")),
-            );
-
-            if (state === "open") return id;
-          }
+          for (const { held: card } of cards)
+            if (yield* isOpen(card)) return id;
         }
 
         return undefined;
@@ -1050,9 +1053,31 @@ export const layerSql = Layer.effect(
       return pinned === undefined ? "any-door" : MachineId.make(pinned);
     });
 
-    /** Withdraws the item's Inbox question, once. */
-    const withdrawQuestion = (item: Held, reason: string) =>
+    /**
+     * Whether this is the last card of its thread to close: every other card
+     * is no longer open on his side and has had its own withdrawal claimed
+     * (one still to come is the last instead).
+     */
+    const closesThread = (item: Held, thread: string) =>
       Effect.gen(function* () {
+        const others = yield* sql<{
+          readonly held: string;
+          readonly withdrawn: number;
+        }>`SELECT held, withdrawn FROM inbox_sent
+          WHERE thread = ${thread} AND held IS NOT NULL AND held != ${item.id}`.pipe(
+          Effect.orDie,
+        );
+
+        for (const other of others)
+          if (other.withdrawn === 0 || (yield* isOpen(other.held)))
+            return false;
+
+        return true;
+      });
+
+    /** Withdraws the item's Inbox question, once; a permission's also archives its thread when it was the last card open in it. */
+    const withdrawQuestion = (item: Held, reason: string) => {
+      const run = Effect.gen(function* () {
         if (item.sent === undefined) return;
 
         const message = item.sent.message;
@@ -1085,12 +1110,26 @@ export const layerSql = Layer.effect(
           );
         });
 
-        yield* withdraw({ thread, message, reason }).pipe(
+        const archive =
+          item.kind === "permission" && (yield* closesThread(item, thread));
+
+        yield* withdraw({
+          thread,
+          message,
+          reason,
+          ...(archive && { archive }),
+        }).pipe(
           Effect.catchTag("ThreadNotFound", () => Effect.void),
           Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : undo)),
           Effect.catchTag("InboxUnreachable", () => Effect.void),
         );
       });
+
+      // Taking turns with the sends and with each other, so a permission
+      // that is joining the thread is seen, and the one that closes the last
+      // card can tell it is
+      return item.kind === "permission" ? sending.withPermit(run) : run;
+    };
 
     const react = (item: Held): Effect.Effect<void> => {
       if (item.state === "open")

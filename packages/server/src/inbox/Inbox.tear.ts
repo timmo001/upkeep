@@ -18,7 +18,9 @@
  * it's delivered when sent again); that Decisions takes at most one inbound
  * answer per item and exactly the ones the Inbox routed to it; and that an
  * Inbox question whose item was answered elsewhere, superseded or withdrawn
- * is withdrawn once, never for an item still open or answered in the Inbox.
+ * is withdrawn once, never for an item still open or answered in the Inbox;
+ * and that a permissions thread is asked to be archived once, only when
+ * nothing in it is open, and when its last permission is closed.
  */
 import {
   assert,
@@ -101,6 +103,7 @@ interface HeldView {
   readonly state: string;
   readonly answerFrom: string | null;
   readonly message: string | null;
+  readonly thread: string | null;
 }
 
 interface Snap {
@@ -109,6 +112,8 @@ interface Snap {
   readonly pending: ReadonlyArray<string>;
   readonly helds: ReadonlyArray<HeldView>;
   readonly withdrawals: Record<string, number>;
+  /** How many withdrawals asked each thread to be archived. */
+  readonly archived: Record<string, number>;
   readonly heldSends: Record<string, number>;
   readonly doors: ReadonlyArray<{
     readonly machine: string;
@@ -588,12 +593,17 @@ const inboxHost = host<App, Act, Reply, Snap>({
     ];
 
     const withdrawals: Record<string, number> = {};
+    const archived: Record<string, number> = {};
 
     for (const entry of [
       ...app.states.a.withdrawals,
       ...app.states.b.withdrawals,
-    ])
+    ]) {
       withdrawals[entry.message] = (withdrawals[entry.message] ?? 0) + 1;
+
+      if (entry.archive === true)
+        archived[entry.thread] = (archived[entry.thread] ?? 0) + 1;
+    }
 
     const heldSends: Record<string, number> = {};
 
@@ -615,9 +625,11 @@ const inboxHost = host<App, Act, Reply, Snap>({
           state: item.state,
           answerFrom: item.answer?.from ?? null,
           message: item.sent?.message ?? null,
+          thread: item.sent?.thread ?? null,
         }))
         .toSorted((x, y) => x.n - y.n),
       withdrawals,
+      archived,
       heldSends,
       doors: doors.map((door) => ({
         machine: door.machine,
@@ -768,6 +780,48 @@ export default test<Act, State, { inbox: typeof inboxHost }>({
           withdrawals,
           `item-${item.n}-is-withdrawn-once-when-the-doors-stayed-up`,
         ).toEqual(1);
+    }
+
+    // A permissions thread is asked to be archived once, and only when
+    // nothing in it is left open; when the doors stayed up, once its
+    // permissions have all been closed, it is
+    for (const [thread, count] of Object.entries(snap.archived)) {
+      assert(
+        count <= 1,
+        "a-thread-is-archived-at-most-once",
+        `${thread}: ${count}`,
+      );
+
+      const open = snap.helds.filter(
+        (item) => item.thread === thread && item.state === "open",
+      );
+
+      assert(
+        open.length === 0,
+        "a-thread-is-archived-only-when-nothing-in-it-is-open",
+        `${thread}: ${open.map((item) => item.n).join(",")}`,
+      );
+    }
+
+    if (snap.drops === 0) {
+      const threads = new Set(
+        snap.helds.flatMap((item) =>
+          item.kind === "permission" && item.thread !== null
+            ? [item.thread]
+            : [],
+        ),
+      );
+
+      for (const thread of threads) {
+        const inside = snap.helds.filter((item) => item.thread === thread);
+
+        if (inside.some((item) => item.state === "open")) continue;
+
+        expect(
+          snap.archived[thread] ?? 0,
+          `thread-${thread}-is-archived-once-its-last-permission-is-closed-when-the-doors-stayed-up`,
+        ).toEqual(1);
+      }
     }
 
     if (snap.drops === 0)

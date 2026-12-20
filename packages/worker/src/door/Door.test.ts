@@ -196,6 +196,72 @@ test("a withdraw supersedes the open questions of the message", async () => {
   await runtime.dispose();
 });
 
+test("a withdraw that says it closes the thread's last card archives the thread after the closing line, and one that doesn't leaves it open", async () => {
+  const runtime = open();
+  const last = await runtime.runPromise(sendNew("a"));
+  const other = await runtime.runPromise(sendNew("b"));
+
+  const withdraw = (sent: typeof last, archive?: boolean) =>
+    Effect.flatMap(Door, (door) =>
+      door.withdraw(
+        decodeWithdraw({
+          thread: sent.thread,
+          message: sent.message,
+          reason: "Answered in dashboard: Deny",
+          ...(archive !== undefined && { archive }),
+        }),
+      ),
+    );
+
+  await runtime.runPromise(withdraw(other));
+
+  expect([...inbox.archived]).toEqual([]);
+
+  await runtime.runPromise(withdraw(last, true));
+
+  expect([...inbox.archived]).toEqual([String(last.thread)]);
+  expect(inbox.resolves).toEqual([
+    { thread: String(last.thread), resolved: true },
+  ]);
+
+  // The closing line is written before the thread is archived
+  expect(
+    inbox.threads
+      .get(String(last.thread))
+      ?.some((message) => message.key?.startsWith("withdraw:")),
+  ).toBe(true);
+
+  await runtime.dispose();
+});
+
+test("archiving a thread the Inbox no longer has is success, and an Inbox that is down is InboxUnreachable", async () => {
+  const runtime = open();
+  const sent = await runtime.runPromise(sendNew("a"));
+
+  const withdraw = Effect.flatMap(Door, (door) =>
+    door.withdraw(
+      decodeWithdraw({
+        thread: sent.thread,
+        message: sent.message,
+        reason: "Not needed",
+        archive: true,
+      }),
+    ),
+  );
+
+  inbox.threads.delete(String(sent.thread));
+
+  expect((await runtime.runPromiseExit(withdraw))._tag).toBe("Success");
+
+  inbox.up = false;
+
+  const exit = await runtime.runPromiseExit(withdraw);
+
+  expect(JSON.stringify(exit)).toContain("InboxUnreachable");
+
+  await runtime.dispose();
+});
+
 const passes = async (runtime: ReturnType<typeof open>) => {
   await runtime.runPromise(
     Effect.flatMap(Watch, (watch) => watch.pass).pipe(

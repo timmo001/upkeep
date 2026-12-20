@@ -1341,6 +1341,76 @@ test("permissions that block sessions are sent by themselves, one thread for eac
   ]);
 });
 
+test("the last permission closed in a coordinator's thread archives it with its closing line, one with another still open doesn't, and a question that isn't a permission never does", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const held = yield* Held.Service;
+      const door = yield* attachDoor(machineId("a"));
+
+      const one = yield* held.hold(
+        permission("Build asks: rm -rf dist", homeAssistant, "ses_one"),
+      );
+
+      const two = yield* held.hold(
+        permission("Build asks: git push", homeAssistant, "ses_two"),
+      );
+
+      const alone = yield* held.hold(
+        permission("Review asks: gh pr merge", general, "ses_three"),
+      );
+
+      const urgent = yield* held.hold(
+        decision("Ship it?", { urgent: true, about: {} }),
+      );
+
+      yield* until(
+        Effect.sync(() => door.state.sends.length),
+        (count) => count >= 4,
+      );
+      yield* settle;
+
+      const archived = () =>
+        door.state.withdrawals.map((each) => [
+          String(each.message),
+          each.archive === true,
+        ]);
+
+      const messageOf = (id: HeldId) =>
+        held.get({ held: id }).pipe(Effect.map((item) => item.sent?.message));
+
+      yield* held.answer({ held: one.id, from: "dashboard", choice: "deny" });
+      yield* settle;
+
+      const afterFirst = archived();
+
+      yield* held.answer({ held: urgent.id, from: "dashboard", choice: "yes" });
+      yield* held.answer({ held: alone.id, from: "dashboard", choice: "deny" });
+      yield* held.answer({ held: two.id, from: "dashboard", choice: "deny" });
+      yield* settle;
+
+      return {
+        afterFirst,
+        all: archived(),
+        messages: {
+          one: String(yield* messageOf(one.id)),
+          two: String(yield* messageOf(two.id)),
+          alone: String(yield* messageOf(alone.id)),
+          urgent: String(yield* messageOf(urgent.id)),
+        },
+      };
+    }),
+  );
+
+  const { one, two, alone, urgent } = result.messages;
+
+  expect(result.afterFirst).toEqual([[one, false]]);
+  expect(result.all).toHaveLength(4);
+  expect(result.all).toContainEqual([one, false]);
+  expect(result.all).toContainEqual([urgent, false]);
+  expect(result.all).toContainEqual([alone, true]);
+  expect(result.all).toContainEqual([two, true]);
+});
+
 test("one reply in a permissions thread answers each permission it has an answer for, with a scope for Allow for", async () => {
   const result = await run(
     Effect.gen(function* () {

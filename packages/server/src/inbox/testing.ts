@@ -137,6 +137,7 @@ export interface DoorState {
     readonly thread: string;
     readonly message: string;
     readonly reason: string;
+    readonly archive?: boolean;
   }>;
   /** How many of the next sends the door refuses with its own `InboxUnreachable`. */
   failSends: number;
