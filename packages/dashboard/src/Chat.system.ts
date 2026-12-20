@@ -859,6 +859,8 @@ export default areaTest<Server>({
       "start-fresh-and-compact-show-together",
     ).toEqual(chat.header.compact);
 
+    expect(chat.header.oneRow, "the-header-stays-one-row").toEqual(true);
+
     if (chat.view !== "coordinator")
       expect(
         chat.header.startFresh,

@@ -174,6 +174,8 @@ const ChatView = Schema.Struct({
   header: Schema.Struct({
     startFresh: Schema.Boolean,
     compact: Schema.Boolean,
+    /** Whether everything in the header sits on one line, at the page's width. */
+    oneRow: Schema.Boolean,
     asked: Schema.NullOr(Schema.String),
   }),
   /** Whether the page's setting for streaming replies is on. */
@@ -1256,6 +1258,21 @@ const extra = (page: Page) =>
           startFresh:
             chatRoot?.querySelector("header.bar [data-start-fresh]") != null,
           compact: chatRoot?.querySelector("header.bar [data-compact]") != null,
+          oneRow: (() => {
+            const bar = chatRoot?.querySelector("header.bar");
+            if (bar == null) return true;
+            const box = bar.getBoundingClientRect();
+            return [...bar.children].every((child) => {
+              const rect = child.getBoundingClientRect();
+              return (
+                rect.width === 0 ||
+                Math.abs(
+                  rect.top + rect.height / 2 - (box.top + box.height / 2),
+                ) <
+                  box.height / 2
+              );
+            });
+          })(),
           asked: document.documentElement.dataset["tearAsked"] ?? null,
         },
         streaming: localStorage.getItem("upkeep.chat.stream") === '"on"',

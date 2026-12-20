@@ -234,6 +234,9 @@ const keptSessions = 8;
 
 const bottomGap = 48;
 
+/** The chat's width, in rem, from which the coordinator header's buttons show their words; below it they show their icons, so the header stays one row. */
+const labelsBelowRem = 34;
+
 /** A message longer than this folds to a few lines, with Show more. */
 const longChars = 1800;
 const longLines = 28;
@@ -316,6 +319,7 @@ export class Chat extends LitElement {
     copied: { state: true },
     stopping: { state: true },
     confirming: { state: true },
+    narrow: { state: true },
     held: { state: true },
     repositories: { state: true },
   };
@@ -356,6 +360,16 @@ export class Chat extends LitElement {
       flex: none;
     }
 
+    /* The coordinator's header is one row: the name gives way, never the buttons */
+    header.bar[data-view="coordinator"] {
+      flex-wrap: nowrap;
+    }
+
+    header.bar[data-view="coordinator"] > :not(h2) {
+      flex: none;
+    }
+
+    header.bar[data-view="coordinator"] h2,
     header.bar[data-view="worker"] h2 {
       flex-basis: 0;
       overflow: hidden;
@@ -690,6 +704,8 @@ export class Chat extends LitElement {
   declare private stopping: SessionId | undefined;
   /** The header action waiting on its confirmation popover. */
   declare private confirming: Asking | undefined;
+  /** Whether the chat is too narrow for the header's buttons to show their words. */
+  declare private narrow: boolean;
   /** The open held items, for which agents are waiting on a permission. */
   declare private held: OpenHeld;
   /** The repositories the agents are named after, as the left column names them. */
@@ -855,6 +871,7 @@ export class Chat extends LitElement {
     this.copied = undefined;
     this.stopping = undefined;
     this.confirming = undefined;
+    this.narrow = false;
     this.held = { items: [], connection: "unpaired" };
     this.repositories = [];
     // The agents' elapsed times move on once a minute, as the left column's do
@@ -879,8 +896,20 @@ export class Chat extends LitElement {
     if (event instanceof CustomEvent) this.takeShare(event.detail);
   };
 
+  /** The header's words show from this wide, as the chat's own width (not the window's) is what the row has. */
+  private readonly sized = new ResizeObserver(([entry]) => {
+    if (entry === undefined) return;
+
+    const rem =
+      Number.parseFloat(getComputedStyle(document.documentElement).fontSize) ||
+      16;
+
+    this.narrow = entry.contentRect.width < labelsBelowRem * rem;
+  });
+
   override connectedCallback() {
     super.connectedCallback();
+    this.sized.observe(this);
     window.addEventListener("gw-share", this.onShare);
     this.display = readDisplay();
     this.stopDisplay = watchDisplay(() => {
@@ -914,6 +943,7 @@ export class Chat extends LitElement {
     this.stopDisplay = undefined;
     this.stopStreaming?.();
     this.stopStreaming = undefined;
+    this.sized.disconnect();
     this.stop();
   }
 
@@ -2354,14 +2384,18 @@ export class Chat extends LitElement {
       return nothing;
 
     const pending = coordinator.checkpoint?.pending !== undefined;
+    const fresh = pending ? "Starting fresh…" : "Start fresh";
+    const labels = this.narrow ? "hide" : "show";
 
     return html`<gw-button
         size="small"
         appearance="outlined"
         variant="neutral"
+        labels=${labels}
+        label=${fresh}
         icon=${phArrowClockwise}
         data-start-fresh
-        ?disabled=${pending}
+        ?loading=${pending}
         @click=${(event: Event) =>
           this.confirm(event, {
             heading: `Start fresh with ${coordinator.name}?`,
@@ -2369,12 +2403,14 @@ export class Chat extends LitElement {
             label: "Start fresh",
             run: () => this.startFresh(coordinator),
           })}
-        >${pending ? "Starting fresh…" : "Start fresh"}</gw-button
+        >${fresh}</gw-button
       >
       <gw-button
         size="small"
         appearance="outlined"
         variant="neutral"
+        labels=${labels}
+        label="Compact"
         icon=${phArrowsInLineVertical}
         data-compact
         @click=${(event: Event) =>
@@ -2415,7 +2451,10 @@ export class Chat extends LitElement {
     if (!worker)
       return html`<header class="bar" data-view="coordinator">
         <h2>${coordinator.name}</h2>
-        <upkeep-about .coordinator=${coordinator}></upkeep-about>
+        <upkeep-about
+          .coordinator=${coordinator}
+          ?compact=${this.narrow}
+        ></upkeep-about>
         ${this.sessionActions(coordinator)}
         <upkeep-session-menu
           .session=${session}

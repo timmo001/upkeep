@@ -50,6 +50,7 @@ export class About extends Sheet {
     coordinator: { attribute: false },
     session: { attribute: false },
     work: { attribute: false },
+    compact: { type: Boolean },
     messages: { state: true },
     brief: { state: true },
   };
@@ -87,6 +88,8 @@ export class About extends Sheet {
   declare coordinator: Coordinator | undefined;
   declare session: Session | undefined;
   declare work: Work | undefined;
+  /** Whether the button shows only its icon, with About as its name and tooltip. */
+  declare compact: boolean;
   declare private messages: ReadonlyArray<Message>;
   declare private brief: BriefPages | undefined;
 
@@ -95,6 +98,7 @@ export class About extends Sheet {
   constructor() {
     super();
     this.messages = [];
+    this.compact = false;
     this.brief = undefined;
   }
 
@@ -222,7 +226,8 @@ export class About extends Sheet {
         size="small"
         appearance="plain"
         variant="neutral"
-        labels="show"
+        labels=${this.compact ? "hide" : "show"}
+        label="About"
         icon=${phInfo}
         data-about-button
         @click=${this.show}
