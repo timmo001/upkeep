@@ -1,21 +1,21 @@
 /**
  * Proof 8 of the trial, fresh sessions, over the real server and two real
  * workers (`fixtures/kit.ts` says how they run), with the plugin's calls
- * made over HTTP with its own token: a coordinator compacts when its work
- * ends, gets a fresh session from a handover, and its rebuilt brief has its
- * remit's wiki pages either way.
+ * made over HTTP with its own token: a coordinator is asked for a checkpoint
+ * when its work ends, gets a fresh session from its saved state page, and
+ * its rebuilt brief has its remit's wiki pages either way.
  *
  * Each trial runs both scenarios once, in an order the seed picks, each on
  * a coordinator of its own:
  *
  * - `compacts`: Kestrel's session going idle while its work is still in
- *   progress is left alone; once its work is done, going idle asks OpenCode
- *   to compact it, once, and not again at the next idle. The brief the
- *   plugin reads after has Kestrel's pages.
- * - `fresh`: Groundwork hands over to a fresh session, which replaces the
- *   old one (kept, ended), is the coordinator's session from then on, is
- *   given the handover as its prompt, and finds the handover waiting in its
- *   brief beside the same pages.
+ *   progress is left alone; once its work is done it's asked for a
+ *   checkpoint, once, and not again at the next idle. The brief the plugin
+ *   reads after has Kestrel's pages.
+ * - `fresh`: Groundwork saves its state page and hands over to a fresh
+ *   session, which replaces the old one (kept, ended), is the coordinator's
+ *   session from then on, and is given the state page and the handover text
+ *   as its prompt, beside the same brief pages.
  *
  * Across the trial: a coordinator has at most one session that isn't ended,
  * and a brief always has its coordinator's own page.
@@ -25,6 +25,7 @@ import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { CoordinatorId } from "@upkeep/api/ids";
 import type { SessionId } from "@upkeep/api/ids";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
+import { Service as Wiki } from "@upkeep/api/wiki/Service";
 import { Service as Work } from "@upkeep/api/work/Service";
 import { Effect, Schema } from "effect";
 import {
@@ -62,16 +63,32 @@ const pages = {
 
 const kestrelPages = ["coordinators/kestrel", "repos/timmo001/kestrel"];
 
+const stateText = (marker: string) =>
+  [
+    "## Open work",
+    marker,
+    "## Workers",
+    "None running.",
+    "## Waiting on the user",
+    "Nothing.",
+    "## Promised",
+    "Nothing.",
+    "## The user's direction",
+    "Carry on.",
+    "## Kept branches and builds",
+    "None.",
+    "## Later",
+    "Nothing.",
+  ].join("\n\n") + "\n";
+
 const groundworkPages = [
   "coordinators/groundwork",
   "repos/timmo001/groundwork",
 ];
 
-const compactCall = "POST api/session/:id/compact";
-
 interface Step {
   readonly state: string;
-  /** How many compactions OpenCode has been asked for since the scenario began. */
+  /** How many checkpoint prompts the coordinator's session has had since the scenario began. */
   readonly asked: number;
 }
 
@@ -94,7 +111,7 @@ type Reply =
       readonly promptedWithHandover: boolean;
       readonly before: ReadonlyArray<string>;
       readonly after: ReadonlyArray<string>;
-      readonly handoverWaiting: boolean;
+      readonly handoverUnread: boolean;
     };
 
 interface Snap {
@@ -134,6 +151,11 @@ const coordinatorSession = async (app: Fresh, coordinator: CoordinatorId) => {
   return session;
 };
 
+const checkpointPrompts = (app: Fresh, session: SessionId) =>
+  promptsTo(app, workerA, session).filter((prompt) =>
+    prompt.text.startsWith("Checkpoint ("),
+  ).length;
+
 /** The worker reports the session going idle, as it does when OpenCode says so. */
 const goesIdle = (app: Fresh, session: SessionId) =>
   on(
@@ -151,9 +173,6 @@ const briefOf = (app: Fresh, coordinator: CoordinatorId) =>
 
 const compacts = async (app: Fresh): Promise<Reply> => {
   const n = ++app.turn;
-  const fake = app.opencode.get(workerA)?.fake;
-  const asked = () => fake?.count(compactCall) ?? 0;
-  const began = asked();
 
   const work = await newWork(app, `Keeps Kestrel busy ${n}`, kestrel);
 
@@ -165,12 +184,13 @@ const compacts = async (app: Fresh): Promise<Reply> => {
   );
 
   const session = await coordinatorSession(app, kestrel);
+  const asked = () => checkpointPrompts(app, session.id);
 
   await goesIdle(app, session.id);
 
   const whileWorking = {
     state: (await sessionOf(app, session.id)).state,
-    asked: asked() - began,
+    asked: asked(),
   };
 
   await on(
@@ -184,7 +204,7 @@ const compacts = async (app: Fresh): Promise<Reply> => {
 
   const whenDone = {
     state: (await sessionOf(app, session.id)).state,
-    asked: asked() - began,
+    asked: asked(),
   };
 
   await goesIdle(app, session.id);
@@ -193,7 +213,7 @@ const compacts = async (app: Fresh): Promise<Reply> => {
     op: "compacts",
     whileWorking,
     whenDone,
-    idleAgain: asked() - began,
+    idleAgain: asked(),
     wiki: (await briefOf(app, kestrel)).wiki.map(String).toSorted(),
   };
 };
@@ -203,6 +223,17 @@ const fresh = async (app: Fresh): Promise<Reply> => {
   const old = await coordinatorSession(app, groundwork);
   const before = (await briefOf(app, groundwork)).wiki.map(String).toSorted();
   const handover = `Handover ${n}: carry on with the tokens fix`;
+  const marker = `State ${n}: the tokens fix is half done`;
+
+  await on(
+    app,
+    Effect.flatMap(Wiki, (wiki) =>
+      wiki.saveState({
+        coordinator: groundwork,
+        text: stateText(marker),
+      }),
+    ),
+  );
 
   const started = await asPlugin(app, (client) =>
     client["coordinators.freshSession"]({
@@ -229,12 +260,13 @@ const fresh = async (app: Fresh): Promise<Reply> => {
     owner: started.owner.coordinator,
     oldState: (await sessionOf(app, old.id)).state,
     current: current.session,
-    promptedWithHandover: promptsTo(app, workerA, started.id).some((prompt) =>
-      prompt.text.includes(handover),
+    promptedWithHandover: promptsTo(app, workerA, started.id).some(
+      (prompt) =>
+        prompt.text.includes(handover) && prompt.text.includes(marker),
     ),
     before,
     after: after.wiki.map(String).toSorted(),
-    handoverWaiting: after.unreadMessages.some((message) =>
+    handoverUnread: after.unreadMessages.some((message) =>
       message.body.includes(handover),
     ),
   };
@@ -281,18 +313,14 @@ const system = host<Fresh, Act, Reply, Snap>({
 const judge = (reply: Reply) => {
   switch (reply.op) {
     case "compacts":
-      expect(
-        reply.whileWorking.asked,
-        "idle-while-working-isnt-compacted",
-      ).toEqual(0);
-      expect(reply.whenDone.asked, "idle-when-work-ends-compacts-once").toEqual(
+      expect(reply.whileWorking.asked, "idle-while-working-isnt-asked").toEqual(
+        0,
+      );
+      expect(reply.whenDone.asked, "work-done-asks-for-one-checkpoint").toEqual(
         1,
       );
-      expect(reply.whenDone.state, "a-compacting-session-says-so").toEqual(
-        "compacting",
-      );
-      expect(reply.idleAgain, "idle-again-doesnt-compact-again").toEqual(1);
-      expect(reply.wiki, "brief-after-compaction-has-the-remits-pages").toEqual(
+      expect(reply.idleAgain, "idle-again-doesnt-ask-again").toEqual(1);
+      expect(reply.wiki, "brief-after-checkpoint-has-the-remits-pages").toEqual(
         kestrelPages,
       );
 
@@ -310,17 +338,17 @@ const judge = (reply: Reply) => {
       );
       assert(
         reply.promptedWithHandover,
-        "fresh-session-is-given-the-handover",
-        "its first prompt lacks it",
+        "fresh-session-is-given-the-state-page-and-handover",
+        "its first prompt lacks one",
       );
       expect(reply.after, "brief-after-handover-has-the-remits-pages").toEqual(
         groundworkPages,
       );
       expect(reply.before, "brief-before-and-after-agree").toEqual(reply.after);
       assert(
-        reply.handoverWaiting,
-        "handover-waits-in-the-brief",
-        "it isn't unread",
+        !reply.handoverUnread,
+        "handover-isnt-a-message-to-itself",
+        "it waits in the brief as well as the prompt",
       );
   }
 };
