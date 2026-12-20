@@ -2,7 +2,7 @@
  * When a coordinator's checkpoint is due: the pure rule over facts the server
  * reads, so the trigger, the model and the property tests share it. A
  * checkpoint fires when the coordinator's session is idle, a work item became
- * done since the last checkpoint (or since its session began), nothing on
+ * done since the last checkpoint (or since checkpoints began), nothing on
  * that work is still running or waits on the user, no checkpoint is pending
  * and the last one was more than ten minutes ago.
  */
@@ -31,7 +31,7 @@ export interface CheckpointFacts {
   readonly pendingAt: number | undefined;
   /** When the last one finished, in ms. */
   readonly lastAt: number | undefined;
-  /** What counts as newly done: the last checkpoint, or the session's start. */
+  /** What counts as newly done: the last checkpoint, or when checkpoints began for the coordinator. */
   readonly since: number;
   readonly finished: ReadonlyArray<Finished>;
 }

@@ -1422,7 +1422,12 @@ export const layerSql = Layer.effectContext(
       const now = DateTime.toEpochMillis(yield* DateTime.now);
       const lastAt = record.checkpoint?.lastAt;
       const pendingAt = record.checkpoint?.pending?.at;
-      const since = millis(lastAt ?? DateTime.makeUnsafe(current.started_at));
+
+      const since = millis(
+        lastAt ??
+          record.checkpoint?.since ??
+          DateTime.makeUnsafe(current.started_at),
+      );
 
       const done = (yield* works.list({
         coordinator,
@@ -1446,7 +1451,9 @@ export const layerSql = Layer.effectContext(
 
           return {
             doneAt: millis(item.updatedAt),
-            live: own.filter((each) => each.state !== "ended").length,
+            live: own.filter(
+              (each) => each.state !== "ended" && each.id !== current.id,
+            ).length,
             held: waiting.filter(
               (entry) =>
                 entry.about.work === item.id ||

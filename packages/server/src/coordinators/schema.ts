@@ -37,9 +37,14 @@ export const statements: ReadonlyArray<string> = [
   `CREATE INDEX IF NOT EXISTS coordinator_messages_chain ON coordinator_messages (chain)`,
 ];
 
-/** When a checkpoint was asked for and why, and when the last one finished. */
+/**
+ * When a checkpoint was asked for and why, when the last one finished, and
+ * when checkpoints began for the coordinator (stamped when it's added, or on
+ * the first start after the column arrived).
+ */
 export const columns: ReadonlyArray<Column> = [
   { table: "coordinators", name: "checkpoint_pending_at", type: "TEXT" },
   { table: "coordinators", name: "checkpoint_reason", type: "TEXT" },
   { table: "coordinators", name: "last_checkpoint_at", type: "TEXT" },
+  { table: "coordinators", name: "checkpoints_since", type: "TEXT" },
 ];

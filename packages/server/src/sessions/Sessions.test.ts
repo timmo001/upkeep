@@ -1836,6 +1836,59 @@ test("a coordinator checkpoints when its work is done even with other work in pr
   expect(result.compacted).toBe(0);
 });
 
+test("a coordinator isn't asked to checkpoint for work finished before checkpoints began, and its own session linked to the finished work doesn't hold the checkpoint back", async () => {
+  const result = await run(
+    Effect.gen(function* () {
+      const fixture = yield* ready;
+      const sessions = yield* Service;
+      const work = yield* Work.Service;
+      const sql = yield* SqlClient.SqlClient;
+      const own = yield* coordinatorOf(upkeep);
+
+      yield* TestClock.adjust("1 second");
+
+      const closures = Effect.map(fixture.delivered, (all) =>
+        toSession(all, own.id).filter((delivery) =>
+          delivery.message.includes("wiki.saveState"),
+        ),
+      );
+
+      const finish = Effect.gen(function* () {
+        const item = yield* newWork(upkeep);
+
+        yield* work.update({ work: item.id, patch: { state: "done" } });
+
+        return item;
+      });
+
+      yield* sessions.observe({ session: own.id, state: "running" });
+      yield* finish;
+      yield* TestClock.adjust("1 second");
+
+      const stamp = DateTime.formatIso(yield* DateTime.now);
+
+      yield* sql`UPDATE coordinators SET checkpoints_since = ${stamp} WHERE id = ${upkeep}`;
+      yield* sessions.observe({ session: own.id, state: "idle" });
+
+      const before = (yield* closures).length;
+
+      yield* sessions.observe({ session: own.id, state: "running" });
+      yield* TestClock.adjust("1 second");
+
+      const item = yield* finish;
+
+      yield* sql`UPDATE sessions SET owner_work = ${item.id} WHERE id = ${own.id}`;
+      yield* TestClock.adjust("1 second");
+      yield* sessions.observe({ session: own.id, state: "idle" });
+
+      return { before, after: (yield* closures).length };
+    }),
+  );
+
+  expect(result.before).toBe(0);
+  expect(result.after).toBe(1);
+});
+
 test("an old coordinator isn't asked for a handover mid-conversation, while a question about it is open or within an hour of something said to it", async () => {
   const result = await run(
     Effect.gen(function* () {

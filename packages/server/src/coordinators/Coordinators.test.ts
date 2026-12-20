@@ -862,7 +862,8 @@ test("a checkpoint wakes the coordinator once with the closure prompt, a repeat 
 
       expect(unwoken._tag).toBe("NoRunner");
       expect(
-        (yield* coordinators.get({ coordinator: id("kestrel") })).checkpoint,
+        (yield* coordinators.get({ coordinator: id("kestrel") })).checkpoint
+          ?.pending,
       ).toBeUndefined();
 
       const { wakes } = yield* recordSessions;

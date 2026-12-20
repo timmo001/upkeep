@@ -51,13 +51,15 @@ export type CheckpointReason = typeof CheckpointReason.Type;
 /**
  * Where a coordinator is in its checkpoints: one asked for and not yet taken
  * (the coordinator has been told to save its state and start fresh), and
- * when the last one finished.
+ * when the last one finished. `since` is when checkpoints began for it, so
+ * work finished before then never starts one.
  */
 export const Checkpoint = Schema.Struct({
   pending: Schema.optionalKey(
     Schema.Struct({ at: Instant, reason: CheckpointReason }),
   ),
   lastAt: Schema.optionalKey(Instant),
+  since: Schema.optionalKey(Instant),
 });
 
 export interface Checkpoint extends Schema.Schema.Type<typeof Checkpoint> {}

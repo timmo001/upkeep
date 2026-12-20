@@ -81,6 +81,7 @@ interface CoordinatorRow {
   readonly checkpoint_pending_at: string | null;
   readonly checkpoint_reason: string | null;
   readonly last_checkpoint_at: string | null;
+  readonly checkpoints_since: string | null;
 }
 
 interface MessageRow {
@@ -164,7 +165,9 @@ const coordinatorOf = (row: CoordinatorRow): Coordinator =>
       ["successor", row.successor],
       [
         "checkpoint",
-        row.checkpoint_pending_at === null && row.last_checkpoint_at === null
+        row.checkpoint_pending_at === null &&
+        row.last_checkpoint_at === null &&
+        row.checkpoints_since === null
           ? null
           : present([
               [
@@ -177,6 +180,7 @@ const coordinatorOf = (row: CoordinatorRow): Coordinator =>
                     },
               ],
               ["lastAt", row.last_checkpoint_at],
+              ["since", row.checkpoints_since],
             ]),
       ],
     ]),
@@ -347,17 +351,24 @@ export const layerSql = Layer.effect(
       );
     });
 
+    const startedAt = DateTime.formatIso(yield* DateTime.now);
+
     yield* sql
       .withTransaction(
-        Effect.forEach(
-          seeds,
-          (coordinator, index) =>
-            sql`INSERT INTO coordinators (id, name, description, remit, session, state, successor, position)
+        Effect.gen(function* () {
+          yield* Effect.forEach(
+            seeds,
+            (coordinator, index) =>
+              sql`INSERT INTO coordinators (id, name, description, remit, session, state, successor, position)
               VALUES (${coordinator.id}, ${coordinator.name}, ${coordinator.description},
                 ${encodeRemit(coordinator.remit)}, NULL, 'active', NULL, ${index})
               ON CONFLICT (id) DO NOTHING`,
-          { discard: true },
-        ),
+            { discard: true },
+          );
+
+          yield* sql`UPDATE coordinators SET checkpoints_since = ${startedAt}
+            WHERE checkpoints_since IS NULL`;
+        }),
       )
       .pipe(Effect.catchTag("SqlError", Effect.die));
 
@@ -394,9 +405,9 @@ export const layerSql = Layer.effect(
             readonly next: number;
           }>`SELECT COALESCE(MAX(position), -1) + 1 AS next FROM coordinators`;
 
-          yield* sql`INSERT INTO coordinators (id, name, description, remit, session, state, successor, position)
+          yield* sql`INSERT INTO coordinators (id, name, description, remit, session, state, successor, position, checkpoints_since)
             VALUES (${input.id}, ${input.name}, ${input.description}, ${encodeRemit(input.remit)},
-              NULL, 'active', NULL, ${positions[0]?.next ?? 0})`;
+              NULL, 'active', NULL, ${positions[0]?.next ?? 0}, ${DateTime.formatIso(yield* DateTime.now)})`;
 
           return coordinatorOf(yield* storedCoordinator(input.id));
         }),
