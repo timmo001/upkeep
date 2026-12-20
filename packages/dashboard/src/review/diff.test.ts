@@ -24,6 +24,7 @@ propTest(
   property(text, text, (before, after) => {
     const a = body(before);
     const b = body(after);
+
     const { patch } = unified(
       "page.md",
       { before: a, after: b, line: 0 },
@@ -54,11 +55,13 @@ propTest(
     (before, after, context) => {
       const a = body(before);
       const b = body(after);
+
       const made = unified(
         "page.md",
         { before: a, after: b, line: 4 },
         context,
       );
+
       const hunks = bodyOf(made.patch)
         .join("\n")
         .split(/^(?=@@ )/m);

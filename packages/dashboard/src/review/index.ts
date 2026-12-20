@@ -569,6 +569,7 @@ export class Review extends Sheet implements AnswerHost {
 
   private detail(proposal: Proposal) {
     const read = this.pages.get(proposal.path) ?? reading;
+
     const counts =
       read.kind === "loading" ? undefined : this.diffOf(proposal, read);
 
@@ -740,6 +741,7 @@ export class Review extends Sheet implements AnswerHost {
 
     const id = row instanceof HTMLElement ? row.dataset["proposal"] : undefined;
     const at = id === undefined ? -1 : order.indexOf(id);
+
     const next =
       order[at === -1 ? (step === 1 ? 0 : order.length - 1) : at + step];
 

@@ -104,6 +104,7 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
         ?.shadowRoot?.querySelector("upkeep-review")?.shadowRoot;
 
       const rows = [...(root?.querySelectorAll("li[data-proposal]") ?? [])];
+      const focused = root?.activeElement?.closest("li[data-proposal]") ?? null;
 
       return {
         present: root != null,
@@ -118,10 +119,7 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
           .map((each) => each.getAttribute("data-answer") ?? "")
           .toSorted(),
         keyPress: JSON.parse(document.body.dataset["keyPress"] ?? "null"),
-        at:
-          root?.activeElement?.closest("li[data-proposal]") == null
-            ? -1
-            : rows.indexOf(root.activeElement.closest("li[data-proposal]")),
+        at: focused === null ? -1 : rows.indexOf(focused),
       };
     }),
   drive: (page, action) =>
@@ -133,17 +131,19 @@ export default sheetTest<DriveAct, never, typeof ViewSchema.Type>({
       if (act.kind !== "key") delete document.body.dataset["keyPress"];
 
       if (act.kind === "reject-first") {
-        root?.querySelector<HTMLElement>("[data-reject]")?.click();
+        const button = root?.querySelector("[data-reject]");
+
+        if (button instanceof HTMLElement) button.click();
 
         return;
       }
 
       if (act.kind === "answer") {
-        root
-          ?.querySelector<HTMLElement>(
-            `[data-footer] [data-answer=${act.answer}]`,
-          )
-          ?.click();
+        const button = root?.querySelector(
+          `[data-footer] [data-answer=${act.answer}]`,
+        );
+
+        if (button instanceof HTMLElement) button.click();
 
         return;
       }

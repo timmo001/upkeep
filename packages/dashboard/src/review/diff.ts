@@ -72,8 +72,10 @@ export const changeOf = (
 
   if (heading === undefined) {
     const title = headingsOf(lines).find((found) => found.level === 1);
+
     const start =
       title === undefined ? frontMatterEnd(lines) + 1 : title.line + 1;
+
     const rest = lines.slice(start);
     const skipped = rest.findIndex((line) => line.trim() !== "");
 
