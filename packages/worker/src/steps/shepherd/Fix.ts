@@ -13,7 +13,11 @@ import { Service as Coordinators } from "@upkeep/api/coordinators/Service";
 import { Service as GitHubRecords } from "@upkeep/api/github/Service";
 import type { ShepherdSetting } from "@upkeep/api/github/Schema";
 import { Service as Held } from "@upkeep/api/held/Service";
-import type { Choice, Held as HeldItem } from "@upkeep/api/held/Schema";
+import type {
+  Choice,
+  Held as HeldItem,
+  ReviewDetail,
+} from "@upkeep/api/held/Schema";
 import { type RepoSlug, Sha } from "@upkeep/api/ids";
 import { Service as Log } from "@upkeep/api/log/Service";
 import {
@@ -36,6 +40,7 @@ import {
   Schema,
 } from "effect";
 import { AgentRun } from "../../agents/run/AgentRun.ts";
+import { patchOf } from "../../agents/run/Patch.ts";
 import { CheckRunner } from "../../agents/run/Checks.ts";
 import { Checkouts } from "../../checkouts/Checkouts.ts";
 import * as Git from "../../checkouts/Git.ts";
@@ -414,6 +419,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         readonly title: string;
         readonly summary: string;
         readonly choices: ReadonlyArray<Choice>;
+        readonly detail?: ReviewDetail | undefined;
       }) {
         // Under `hold` what would go up is held as an output to look at, with nothing to answer
         const made = yield* held.hold({
@@ -427,6 +433,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           }),
           choices: context.hold ? [] : item.choices,
           about: { run, repo, number },
+          ...(item.detail !== undefined && { detail: item.detail }),
         });
 
         yield* runLog.info(`Held ${item.what}: ${item.title}`);
@@ -967,6 +974,42 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
       const nothingToPush = commits.length === 0 && done.length === 0;
 
       // Hold the fix for him, with its worktree kept, or a proposal for a follow-up
+
+      // The fix's commits on top of the pull request's head, kept with the item for his review; Shepherd's own settle lands it
+      const changeOf = Effect.fnUntraced(function* (text: string) {
+        const patch = yield* patchOf(git, landing, pull.head).pipe(
+          Effect.mapError(failure),
+        );
+
+        const listed = yield* git
+          .run(
+            ["log", "--reverse", "--format=%H%x09%s", `${pull.head}..HEAD`],
+            { cwd: landing.path },
+          )
+          .pipe(Effect.mapError(failure));
+
+        return {
+          repo,
+          branch,
+          base: pull.head,
+          commits: listed
+            .split("\n")
+            .filter((line) => line !== "")
+            .map((line) => {
+              const [sha = "", ...subject] = line.split("\t");
+
+              return { sha, subject: subject.join("\t") };
+            }),
+          patch,
+          reason: decided.row,
+          agentSummary: ran?.outcome.summary ?? text,
+          worktree: landing.path,
+          machine: context.machine,
+          handler: "shepherd",
+        } satisfies ReviewDetail;
+      });
+
+      // Hold the fix for him, with its worktree kept, or a proposal for a follow-up
       const holdFix = Effect.fnUntraced(function* (
         kind: "ask" | "follow-up",
         text: string,
@@ -981,6 +1024,11 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             )
             .pipe(Effect.mapError(failure));
 
+        const detail: ReviewDetail | undefined =
+          kind === "ask" && keeping && !context.hold
+            ? yield* changeOf(text)
+            : undefined;
+
         const made = yield* holdItem({
           what: kind === "ask" ? "review" : "follow-up",
           kind: kind === "ask" ? "review" : "decision",
@@ -990,6 +1038,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
               : `Follow-up for ${repo}#${number}`,
           summary: text,
           choices: kind === "ask" ? choices : followUpChoices,
+          detail,
         });
 
         yield* record("held", `Held a fix for him: ${decided.row}`, "held");
