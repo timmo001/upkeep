@@ -34,7 +34,7 @@ import {
   Rollup,
 } from "@upkeep/api/log/Schema";
 import { Service } from "@upkeep/api/log/Service";
-import { linkReports, reportsIn } from "@upkeep/api/log/report";
+import { referenceReports, reportsIn } from "@upkeep/api/log/report";
 import type { SearchQuery } from "@upkeep/api/search";
 import {
   DateTime,
@@ -250,10 +250,10 @@ const make = Effect.gen(function* () {
       : rows.filter((row) => row.coordinator === coordinator);
 
   const append = Effect.fn("Log.append")(function* (input: NewEntry) {
-    // A run's reports are kept as well, so the dashboard can open them; the entry's own copy carries each one's link
+    // A run's reports are kept in `log_reports`, once, so the dashboard can open them; the entry's own data holds only each one's reference and link
     const data =
       input.kind === "run" && input.data !== undefined
-        ? linkReports(input.data, config.publicUrl)
+        ? referenceReports(input.data, config.publicUrl)
         : input.data;
 
     const written = yield* sql.withTransaction(
@@ -303,7 +303,7 @@ const make = Effect.gen(function* () {
           yield* sql`INSERT INTO log_search (text, entry) VALUES (${row.text}, ${row.id})`;
         }
 
-        for (const report of input.kind === "run" ? reportsIn(data) : [])
+        for (const report of input.kind === "run" ? reportsIn(input.data) : [])
           yield* sql`INSERT OR REPLACE INTO log_reports
             (id, run, coordinator, automation, title, markdown, at)
             VALUES (${report.id}, ${row.run}, ${row.coordinator}, ${row.automation},
@@ -428,6 +428,10 @@ const make = Effect.gen(function* () {
 
     const rollupCutoff = localDay(DateTime.subtract(now, { days: rollupDays }));
 
+    const reportCutoff = DateTime.formatIso(
+      DateTime.subtract(now, { days: rollupDays }),
+    );
+
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const unrolled = yield* sql<{ readonly day: string }>`
@@ -450,6 +454,9 @@ const make = Effect.gen(function* () {
 
         const droppedRaw = yield* sql`
           DELETE FROM log_raw WHERE until <= ${nowIso} RETURNING run`;
+
+        // A report goes with its day's roll-up: the longest the Log keeps anything about a day
+        yield* sql`DELETE FROM log_reports WHERE at < ${reportCutoff}`;
 
         return {
           entries: droppedEntries.length,

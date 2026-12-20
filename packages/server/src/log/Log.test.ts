@@ -339,6 +339,93 @@ test("a run's reports are kept by id, newest first, and each carries its sheet's
   );
 });
 
+test("a report's markdown is stored once, in log_reports: the run entry's data holds only its id, title and link", async () => {
+  await run(
+    Effect.gen(function* () {
+      const log = yield* Service;
+      const sql = yield* SqlClient.SqlClient;
+
+      const written = yield* log.append(
+        entry("Landing done", {
+          kind: "run",
+          data: {
+            outputs: [
+              Output.cases.Report.make({
+                id: "landing:1",
+                title: "Landing",
+                markdown: "# A long body",
+              }),
+            ],
+          },
+        }),
+      );
+
+      expect(written.data).toMatchObject({
+        outputs: [
+          {
+            id: "landing:1",
+            title: "Landing",
+            markdown: "",
+            link: "/?sheet=report&id=landing%3A1",
+          },
+        ],
+      });
+
+      const [stored] = yield* sql<{ readonly data: string }>`
+        SELECT data FROM log_entries WHERE id = ${written.id}`;
+
+      expect(stored?.data).not.toContain("A long body");
+      expect((yield* log.report({ id: "landing:1" })).markdown).toBe(
+        "# A long body",
+      );
+    }),
+  );
+});
+
+test("prune drops a report once its day's roll-up goes, after a year, and keeps a newer one", async () => {
+  await run(
+    Effect.gen(function* () {
+      const log = yield* Service;
+
+      const made = (id: string) =>
+        log.append(
+          entry(`Report ${id}`, {
+            kind: "run",
+            notable: true,
+            data: {
+              outputs: [
+                Output.cases.Report.make({
+                  id,
+                  title: id,
+                  markdown: `# ${id}`,
+                }),
+              ],
+            },
+          }),
+        );
+
+      yield* made("old:1");
+      yield* TestClock.adjust(300 * day);
+      yield* made("new:1");
+
+      yield* TestClock.adjust(64 * day);
+      yield* log.prune();
+
+      expect((yield* log.reports({})).map((each) => each.id)).toEqual([
+        "new:1",
+        "old:1",
+      ]);
+
+      yield* TestClock.adjust(2 * day);
+      yield* log.prune();
+
+      expect((yield* log.reports({})).map((each) => each.id)).toEqual([
+        "new:1",
+      ]);
+    }),
+  );
+});
+
 test("prune keeps notable entries for good and drops non-notable ones after 7 days, rolled up first", async () => {
   await run(
     Effect.gen(function* () {

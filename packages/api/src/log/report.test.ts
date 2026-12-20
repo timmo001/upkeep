@@ -1,13 +1,19 @@
 /**
  * The report helpers: which reports a run entry's data carries, that each one
- * gets its sheet's link and nothing else changes, and which reach the Inbox.
+ * is reduced to its reference (id, title, sheet link) with nothing else
+ * changed, and which reach the Inbox.
  */
 import { expect, test } from "bun:test";
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
 import { RepoSlug, Sha } from "../ids.ts";
 import { Output } from "../steps.ts";
-import { linkReports, reachesInbox, reportLink, reportsIn } from "./report.ts";
+import {
+  reachesInbox,
+  referenceReports,
+  reportLink,
+  reportsIn,
+} from "./report.ts";
 
 const report = (id: string) =>
   Output.cases.Report.make({
@@ -58,13 +64,13 @@ propTest(
 );
 
 propTest(
-  "linkReports links every report and changes nothing else",
+  "referenceReports keeps each report's id, title and sheet link, drops its markdown and changes nothing else",
   property(outputs, (list) => {
-    expect(linkReports({ result: "done", outputs: list }, "")).toEqual({
+    expect(referenceReports({ result: "done", outputs: list }, "")).toEqual({
       result: "done",
       outputs: list.map((each) =>
         Output.guards.Report(each)
-          ? { ...each, link: reportLink("", each.id) }
+          ? { ...each, markdown: "", link: reportLink("", each.id) }
           : each,
       ),
     });
@@ -75,6 +81,6 @@ test("data that isn't a run's outputs has no reports and comes back as it is", (
   expect(reportsIn(undefined)).toEqual([]);
   expect(reportsIn({ outputs: "x" })).toEqual([]);
   expect(reportsIn({ outputs: ["junk", null] })).toEqual([]);
-  expect(linkReports({ result: "done" }, "")).toEqual({ result: "done" });
-  expect(linkReports("text", "")).toBe("text");
+  expect(referenceReports({ result: "done" }, "")).toEqual({ result: "done" });
+  expect(referenceReports("text", "")).toBe("text");
 });

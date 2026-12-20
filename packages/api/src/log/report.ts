@@ -31,10 +31,14 @@ export const reportLink = (base: string, id: string) =>
   `${base.replace(/\/+$/, "")}/?sheet=report&id=${encodeURIComponent(id)}`;
 
 /**
- * A run entry's `data` with each report's `link` set to its sheet, so the
- * Log shows where it opens; any other data comes back as it is.
+ * A run entry's `data` with each report reduced to its reference: its `link`
+ * set to its sheet and its markdown left out, since `log_reports` keeps the
+ * markdown once. Any other data comes back as it is.
  */
-export const linkReports = (data: Schema.Json, base: string): Schema.Json =>
+export const referenceReports = (
+  data: Schema.Json,
+  base: string,
+): Schema.Json =>
   Option.match(decodeRunData(data), {
     onNone: () => data,
     onSome: (run) =>
@@ -43,7 +47,9 @@ export const linkReports = (data: Schema.Json, base: string): Schema.Json =>
         outputs: run.outputs.map((output) =>
           Output.guards.Report(output)
             ? Output.cases.Report.make({
-                ...output,
+                id: output.id,
+                title: output.title,
+                markdown: "",
                 link: reportLink(base, output.id),
               })
             : output,
