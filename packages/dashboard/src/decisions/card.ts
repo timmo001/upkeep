@@ -167,6 +167,19 @@ export class HeldCard extends LitElement {
       font-weight: var(--gw-font-weight-strong, 600);
     }
 
+    /* With Review beside Do it the line wouldn't have room to say what is recommended, so the buttons take the row under it */
+    .recommended.reviewable {
+      flex-wrap: wrap;
+    }
+
+    .recommended.reviewable .which {
+      flex-basis: 100%;
+    }
+
+    .recommended.reviewable .review-first {
+      margin-inline-start: auto;
+    }
+
     .recommended gw-button {
       flex: none;
     }
@@ -553,8 +566,9 @@ export class HeldCard extends LitElement {
       >`;
   }
 
-  private linkButton(link: Link) {
+  private linkButton(link: Link, className = "") {
     return html`<gw-button
+      class=${className}
       size="small"
       appearance="filled"
       variant="neutral"
@@ -565,10 +579,10 @@ export class HeldCard extends LitElement {
   }
 
   /** The Review button, first among an item's actions where it has something to look at. */
-  private review(item: Held) {
+  private review(item: Held, className = "") {
     const link = reviewOf(item);
 
-    return link === undefined ? nothing : this.linkButton(link);
+    return link === undefined ? nothing : this.linkButton(link, className);
   }
 
   /** With no choices and no question: Review where there is something to look at, where the item points, and Dismiss. */
@@ -690,11 +704,18 @@ export class HeldCard extends LitElement {
           ? nothing
           : html`<div class="answers">${this.review(item)}</div>`;
 
-      return html`<div class="recommended" data-recommendation>
+      return html`<div
+        class=${
+          reviewOf(item) === undefined
+            ? "recommended"
+            : "recommended reviewable"
+        }
+        data-recommendation
+      >
         <span class="which" data-recommended-label
           ><b>Recommended:</b> ${recommended.label}</span
         >
-        ${this.review(item)}
+        ${this.review(item, "review-first")}
         <gw-button
           size="small"
           data-do-it
