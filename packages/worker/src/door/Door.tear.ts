@@ -303,9 +303,16 @@ const tooSoon = (list: ReadonlyArray<{ readonly at: number }>, every: number) =>
  * the other folders, came too soon after their last, or are overdue: an ended
  * session is listed every two minutes, and a coordinator in each other folder
  * every ten minutes, found at most a pass late from when the folder was known
- * and the Inbox up.
+ * and the Inbox up. A live session is listed in its own folder on every pass.
  */
 const cadence = (app: App) => {
+  for (const live of sessions)
+    if (
+      live.state !== "ended" &&
+      listingsOf(app, live.id, live.directory).at(-1)?.at !== app.clock
+    )
+      return "liveStale";
+
   const ended = listingsOf(app, "ses_ended", "/work/ended");
 
   if (tooSoon(ended, endedEvery)) return "endedEarly";
@@ -762,6 +769,11 @@ export default test<Act, State, { door: typeof modelHost }>({
       );
 
     if (raw.op === "tick" || raw.op === "soak") {
+      assert(
+        raw.result !== "liveStale",
+        "a-live-session-is-listed-in-its-own-folder-on-every-pass",
+        raw.result,
+      );
       assert(
         raw.result !== "endedEarly",
         "a-session-that-ended-is-listed-at-most-every-two-minutes",
