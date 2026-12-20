@@ -145,7 +145,10 @@ const Tooling = Schema.Struct({
   tools: Schema.optionalKey(Schema.Array(Tool)),
 });
 
-const Manifest = Schema.Struct({ name: Schema.optionalKey(Schema.String) });
+const Manifest = Schema.Struct({
+  name: Schema.optionalKey(Schema.String),
+  private: Schema.optionalKey(Schema.Boolean),
+});
 
 /** What `check` found of a release, for `act` to emit. */
 const Released = Schema.Struct({
@@ -419,6 +422,7 @@ export const checkReleased = Effect.fn("releases.checkReleased")(function* (
 
   const findings: Array<Finding> = [];
 
+  // A private manifest is never on npm, so its release is the repository's own
   const packageOf = Effect.fnUntraced(function* (repo: RepoSlug) {
     const manifest = yield* fileOf(
       yield* access.client({ repo, use: "read" }),
@@ -433,7 +437,10 @@ export const checkReleased = Effect.fn("releases.checkReleased")(function* (
           Option.flatMap(Option.liftThrowable(JSON.parse)(text), (value) =>
             Option.flatMap(
               Schema.decodeUnknownOption(Manifest)(value),
-              (each) => Option.fromNullishOr(each.name),
+              (each) =>
+                each.private === true
+                  ? Option.none()
+                  : Option.fromNullishOr(each.name),
             ),
           ),
           () => String(repo),

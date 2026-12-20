@@ -4,7 +4,8 @@
  * list that hasn't changed is asked about with its validators and costs no
  * read of the repository, and a followed tool that can't be read (a tag
  * pattern that isn't a pattern, a repository that isn't there) is skipped
- * without stopping the rest.
+ * without stopping the rest. A release names its npm package only when the
+ * manifest isn't private.
  */
 import { StepCall, isBound, type StepInput } from "@upkeep/api/steps";
 import { start } from "@upkeep/server/runs/testing";
@@ -162,6 +163,37 @@ test("a release still to be told keeps the validators back until its cursor has 
   expect(kept.again).toEqual([]);
   expect(kept.cached).toEqual(Option.some({ etag: "w2" }));
   expect(to(seen, "/repos/acme/widgets/releases")).toHaveLength(2);
+});
+
+const packageNamed = async (manifest: string) => {
+  const { fake } = scripted((asked) => {
+    if (asked.path === "/repos/acme/widgets/releases")
+      return { body: [release("v2.0.0", start - hour)] };
+
+    if (asked.path === "/repos/acme/widgets/contents/package.json")
+      return { text: manifest };
+
+    return widgets(asked);
+  });
+
+  const found = await execute(
+    fake,
+    "releases",
+    checkReleased(input("acme/widgets"), context(false)),
+  );
+
+  return found.map((finding) =>
+    Predicate.hasProperty(finding.data, "package")
+      ? finding.data.package
+      : undefined,
+  );
+};
+
+test("a release names the npm package its manifest publishes, or the repository when the manifest is private", async () => {
+  expect(await packageNamed('{ "name": "widgets" }')).toEqual(["widgets"]);
+  expect(await packageNamed('{ "name": "widgets", "private": true }')).toEqual([
+    "acme/widgets",
+  ]);
 });
 
 const tooling = (reviewed: string) =>
