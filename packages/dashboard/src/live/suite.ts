@@ -239,181 +239,192 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
       }
     },
     observe: async (page) => {
-      const seen = await page.evaluate((names) => {
-        const root = document.documentElement;
-        const app = document.querySelector("upkeep-app")?.shadowRoot;
-        const chat = app?.querySelector("upkeep-chat");
+      const seen = await page.evaluate(
+        ({ names, tokenKeyInPage }) => {
+          const root = document.documentElement;
+          const app = document.querySelector("upkeep-app")?.shadowRoot;
+          const chat = app?.querySelector("upkeep-chat");
 
-        // Runs and checks, GitHub and the Log are drawn inside the Activity sheet's tabs
-        const find = (tag: string) =>
-          app?.querySelector(tag) ??
-          app?.querySelector("upkeep-activity")?.shadowRoot?.querySelector(tag);
+          // Runs and checks, GitHub and the Log are drawn inside the Activity sheet's tabs
+          const find = (tag: string) =>
+            app?.querySelector(tag) ??
+            app
+              ?.querySelector("upkeep-activity")
+              ?.shadowRoot?.querySelector(tag);
 
-        if (chat != null && chat.getAttribute("data-tear-seen") === null) {
-          chat.setAttribute("data-tear-seen", "");
-          root.dataset["tearChatsSeen"] = String(
-            Number(root.dataset["tearChatsSeen"] ?? "0") + 1,
-          );
-        }
-
-        // Each column that moved between its dock and its sheet since the
-        // last look is counted once
-        const drawers = (app?.host.getAttribute("data-drawers") ?? "")
-          .split(" ")
-          .filter((side) => side !== "");
-
-        const before = root.dataset["tearDrawers"];
-
-        if (before !== undefined && before !== drawers.join(" ")) {
-          const was = before.split(" ");
-
-          for (const side of ["left", "right"]) {
-            if (was.includes(side) === drawers.includes(side)) continue;
-
-            const key = side === "left" ? "tearLeftMoves" : "tearRightMoves";
-
-            root.dataset[key] = String(Number(root.dataset[key] ?? "0") + 1);
+          if (chat != null && chat.getAttribute("data-tear-seen") === null) {
+            chat.setAttribute("data-tear-seen", "");
+            root.dataset["tearChatsSeen"] = String(
+              Number(root.dataset["tearChatsSeen"] ?? "0") + 1,
+            );
           }
-        }
 
-        root.dataset["tearDrawers"] = drawers.join(" ");
+          // Each column that moved between its dock and its sheet since the
+          // last look is counted once
+          const drawers = (app?.host.getAttribute("data-drawers") ?? "")
+            .split(" ")
+            .filter((side) => side !== "");
 
-        const rawErrors: unknown = JSON.parse(
-          root.dataset["tearPageErrors"] ?? "[]",
-        );
+          const before = root.dataset["tearDrawers"];
 
-        const rawCalls: unknown = JSON.parse(
-          root.dataset["tearRpcCalls"] ?? "{}",
-        );
+          if (before !== undefined && before !== drawers.join(" ")) {
+            const was = before.split(" ");
 
-        const header = app?.querySelector("upkeep-header");
-        const count = header?.shadowRoot?.querySelector("[data-held-count]");
+            for (const side of ["left", "right"]) {
+              if (was.includes(side) === drawers.includes(side)) continue;
 
-        // Which element draws each row, to tell a row changed in place from a
-        // row drawn again: an area's rows are followed from one of its stream
-        // openings (`data-epoch`) to the next, and a key that stayed in the list
-        // but is drawn by another element is counted in `replaced`
-        const held = Object.getOwnPropertyDescriptor(
-          window,
-          "__tearRows",
-        )?.value;
+              const key = side === "left" ? "tearLeftMoves" : "tearRightMoves";
 
-        const store: Map<
-          string,
-          { epoch: string; rows: Map<string, Element> }
-        > = held instanceof Map ? held : new Map();
+              root.dataset[key] = String(Number(root.dataset[key] ?? "0") + 1);
+            }
+          }
 
-        const counts = Object.getOwnPropertyDescriptor(
-          window,
-          "__tearReplaced",
-        )?.value;
+          root.dataset["tearDrawers"] = drawers.join(" ");
 
-        const replaced: Map<string, number> =
-          counts instanceof Map ? counts : new Map();
-
-        Object.defineProperty(window, "__tearRows", {
-          value: store,
-          configurable: true,
-        });
-        Object.defineProperty(window, "__tearReplaced", {
-          value: replaced,
-          configurable: true,
-        });
-
-        const rows = names.flatMap((tag) => {
-          const area = find(tag);
-
-          const elements = [
-            ...(area?.shadowRoot?.querySelectorAll("[data-row]") ?? []),
-          ];
-
-          // The right column moving to or from its sheet starts its areas again, so their rows are followed afresh
-          const epoch =
-            (area instanceof HTMLElement ? (area.dataset["epoch"] ?? "") : "") +
-            `:${root.dataset["tearRightMoves"] ?? "0"}`;
-
-          const before = store.get(tag);
-
-          const current = new Map(
-            elements.map((element) => [
-              element.getAttribute("data-row") ?? "",
-              element,
-            ]),
+          const rawErrors: unknown = JSON.parse(
+            root.dataset["tearPageErrors"] ?? "[]",
           );
 
-          if (before?.epoch === epoch)
-            for (const [key, element] of current) {
-              const old = before.rows.get(key);
+          const rawCalls: unknown = JSON.parse(
+            root.dataset["tearRpcCalls"] ?? "{}",
+          );
 
-              if (old !== undefined && old !== element)
-                replaced.set(tag, (replaced.get(tag) ?? 0) + 1);
-            }
+          const header = app?.querySelector("upkeep-header");
+          const count = header?.shadowRoot?.querySelector("[data-held-count]");
 
-          store.set(tag, { epoch, rows: current });
+          // Which element draws each row, to tell a row changed in place from a
+          // row drawn again: an area's rows are followed from one of its stream
+          // openings (`data-epoch`) to the next, and a key that stayed in the list
+          // but is drawn by another element is counted in `replaced`
+          const held = Object.getOwnPropertyDescriptor(
+            window,
+            "__tearRows",
+          )?.value;
 
-          return elements.map((element) => ({
-            area: tag,
-            row: element.getAttribute("data-row") ?? "",
-            text: (element.textContent ?? "")
-              .replace(/\s+/g, " ")
-              .trim()
-              .slice(0, 400),
-            scrolled: element.closest(".scroll") !== null,
-            data: Object.fromEntries(
-              element instanceof HTMLElement
-                ? Object.entries(element.dataset)
-                : [],
-            ),
-          }));
-        });
+          const store: Map<
+            string,
+            { epoch: string; rows: Map<string, Element> }
+          > = held instanceof Map ? held : new Map();
 
-        const hosts = Object.fromEntries(
-          names.flatMap((tag) => {
+          const counts = Object.getOwnPropertyDescriptor(
+            window,
+            "__tearReplaced",
+          )?.value;
+
+          const replaced: Map<string, number> =
+            counts instanceof Map ? counts : new Map();
+
+          Object.defineProperty(window, "__tearRows", {
+            value: store,
+            configurable: true,
+          });
+          Object.defineProperty(window, "__tearReplaced", {
+            value: replaced,
+            configurable: true,
+          });
+
+          const rows = names.flatMap((tag) => {
             const area = find(tag);
 
-            return area instanceof HTMLElement
-              ? [[tag, Object.fromEntries(Object.entries(area.dataset))]]
-              : [];
-          }),
-        );
+            const elements = [
+              ...(area?.shadowRoot?.querySelectorAll("[data-row]") ?? []),
+            ];
 
-        return {
-          pageErrors: Array.isArray(rawErrors)
-            ? rawErrors.map((item) => String(item))
-            : [],
-          docScrollTop: document.scrollingElement?.scrollTop ?? 0,
-          docScrollHeight: root.scrollHeight,
-          windowHeight: window.innerHeight,
-          areas: [...(app?.querySelectorAll("[data-place] > *") ?? [])].map(
-            (element) => element.localName,
-          ),
-          chatsSeen: Number(root.dataset["tearChatsSeen"] ?? "0"),
-          leftMoves: Number(root.dataset["tearLeftMoves"] ?? "0"),
-          rightMoves: Number(root.dataset["tearRightMoves"] ?? "0"),
-          sheet: new URL(location.href).searchParams.get("sheet"),
-          remote: header?.getAttribute("data-remote") ?? null,
-          heldCount:
-            count?.textContent == null ? null : Number(count.textContent),
-          rpcCalls: rawCalls,
-          inputs: Number(root.dataset["tearInputs"] ?? "0"),
-          headerClipped: [
-            ...(header?.shadowRoot?.querySelectorAll("button") ?? []),
-          ].flatMap((button) => {
-            const box = button.getBoundingClientRect();
+            // The right column moving to or from its sheet starts its areas again, so their rows are followed afresh
+            const epoch =
+              (area instanceof HTMLElement
+                ? (area.dataset["epoch"] ?? "")
+                : "") + `:${root.dataset["tearRightMoves"] ?? "0"}`;
 
-            return box.width > 0 &&
-              (box.left < 0 || box.right > window.innerWidth)
-              ? [button.textContent.trim()]
-              : [];
-          }),
-          width: window.innerWidth,
-          coordinator:
-            new URL(location.href).searchParams.get("coordinator") ?? "general",
-          rows,
-          hosts,
-          replaced: Object.fromEntries(replaced),
-        };
-      }, tags);
+            const before = store.get(tag);
+
+            const current = new Map(
+              elements.map((element) => [
+                element.getAttribute("data-row") ?? "",
+                element,
+              ]),
+            );
+
+            if (before?.epoch === epoch)
+              for (const [key, element] of current) {
+                const old = before.rows.get(key);
+
+                if (old !== undefined && old !== element)
+                  replaced.set(tag, (replaced.get(tag) ?? 0) + 1);
+              }
+
+            store.set(tag, { epoch, rows: current });
+
+            return elements.map((element) => ({
+              area: tag,
+              row: element.getAttribute("data-row") ?? "",
+              text: (element.textContent ?? "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 400),
+              scrolled: element.closest(".scroll") !== null,
+              data: Object.fromEntries(
+                element instanceof HTMLElement
+                  ? Object.entries(element.dataset)
+                  : [],
+              ),
+            }));
+          });
+
+          const hosts = Object.fromEntries(
+            names.flatMap((tag) => {
+              const area = find(tag);
+
+              return area instanceof HTMLElement
+                ? [[tag, Object.fromEntries(Object.entries(area.dataset))]]
+                : [];
+            }),
+          );
+
+          return {
+            pageErrors: Array.isArray(rawErrors)
+              ? rawErrors.map((item) => String(item))
+              : [],
+            docScrollTop: document.scrollingElement?.scrollTop ?? 0,
+            docScrollHeight: root.scrollHeight,
+            windowHeight: window.innerHeight,
+            areas: [...(app?.querySelectorAll("[data-place] > *") ?? [])].map(
+              (element) => element.localName,
+            ),
+            chatsSeen: Number(root.dataset["tearChatsSeen"] ?? "0"),
+            leftMoves: Number(root.dataset["tearLeftMoves"] ?? "0"),
+            rightMoves: Number(root.dataset["tearRightMoves"] ?? "0"),
+            sheet: new URL(location.href).searchParams.get("sheet"),
+            remote: header?.getAttribute("data-remote") ?? null,
+            heldCount:
+              count?.textContent == null ? null : Number(count.textContent),
+            rpcCalls: rawCalls,
+            inputs: Number(root.dataset["tearInputs"] ?? "0"),
+            bridgeCalls: JSON.parse(
+              sessionStorage.getItem("tear.bridge") ?? '{"calls":[]}',
+            ).calls,
+            tokenStored: localStorage.getItem(tokenKeyInPage) !== null,
+            headerClipped: [
+              ...(header?.shadowRoot?.querySelectorAll("button") ?? []),
+            ].flatMap((button) => {
+              const box = button.getBoundingClientRect();
+
+              return box.width > 0 &&
+                (box.left < 0 || box.right > window.innerWidth)
+                ? [button.textContent.trim()]
+                : [];
+            }),
+            width: window.innerWidth,
+            coordinator:
+              new URL(location.href).searchParams.get("coordinator") ??
+              "general",
+            rows,
+            hosts,
+            replaced: Object.fromEntries(replaced),
+          };
+        },
+        { names: tags, tokenKeyInPage: tokenKey },
+      );
 
       return { ...decodeSnap(seen), ...decodeExtra(seen) };
     },
