@@ -1,7 +1,7 @@
 /**
  * Running `git` in the wiki checkout through `ChildProcessSpawner`, the only
- * way the Wiki writes it. Nothing may prompt or wait on stdin, and git speaks
- * C so its messages can be read.
+ * way the Wiki writes it, and the vault's own check beside it. Nothing may
+ * prompt or wait on stdin, and git speaks C so its messages can be read.
  */
 import { Effect, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -22,6 +22,12 @@ export interface Git {
   readonly attempt: (
     args: ReadonlyArray<string>,
   ) => Effect.Effect<Output, GitFailed>;
+  /** Runs `command` in `cwd` the same way as `attempt`, for the vault's own check. */
+  readonly exec: (
+    cwd: string,
+    command: string,
+    args: ReadonlyArray<string>,
+  ) => Effect.Effect<Output, GitFailed>;
   /** Runs `git`, returning its stdout and failing with its output on a non-zero exit. */
   readonly run: (
     args: ReadonlyArray<string>,
@@ -34,12 +40,16 @@ const collect = (stream: Stream.Stream<Uint8Array, unknown>) =>
 export const make = Effect.fnUntraced(function* (cwd: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-  const attempt = Effect.fnUntraced(function* (args: ReadonlyArray<string>) {
+  const exec = Effect.fnUntraced(function* (
+    dir: string,
+    command: string,
+    args: ReadonlyArray<string>,
+  ) {
     const [stdout, stderr, exitCode] = yield* Effect.scoped(
       Effect.gen(function* () {
         const handle = yield* spawner.spawn(
-          ChildProcess.make("git", [...args], {
-            cwd,
+          ChildProcess.make(command, [...args], {
+            cwd: dir,
             stdin: "ignore",
             detached: true,
             forceKillAfter: "2 seconds",
@@ -62,7 +72,7 @@ export const make = Effect.fnUntraced(function* (cwd: string) {
       Effect.mapError(
         (cause) =>
           new GitFailed({
-            command: `git ${args.join(" ")}`,
+            command: `${command} ${args.join(" ")}`,
             message: String(cause),
           }),
       ),
@@ -70,6 +80,8 @@ export const make = Effect.fnUntraced(function* (cwd: string) {
 
     return { stdout, stderr, exitCode: Number(exitCode) } satisfies Output;
   });
+
+  const attempt = (args: ReadonlyArray<string>) => exec(cwd, "git", args);
 
   const run = Effect.fnUntraced(function* (args: ReadonlyArray<string>) {
     const out = yield* attempt(args);
@@ -82,5 +94,5 @@ export const make = Effect.fnUntraced(function* (cwd: string) {
     });
   });
 
-  return { attempt, run } satisfies Git;
+  return { attempt, exec, run } satisfies Git;
 });

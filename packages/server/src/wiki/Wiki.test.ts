@@ -32,6 +32,7 @@ import { SaveFailed } from "@upkeep/api/automations/Schema";
 import type { NewProposal } from "@upkeep/api/wiki/Schema";
 import { Service as Wiki } from "@upkeep/api/wiki/Service";
 import { DateTime, Effect, type Layer, Ref, type Scope } from "effect";
+import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
 import { AutomationHooks } from "../automations/Hooks.ts";
 import { definitionText } from "../automations/testing.ts";
@@ -111,6 +112,19 @@ const vaultRules = `// the vault's rules
     "MD024": false,
     "MD041": false,
   },
+}
+`;
+
+/** The vault's own wiki check, as `bun checks/wiki.ts` runs it: a finding per page holding `<broken>`, as `<file>: <what>`. */
+const vaultCheck = `const found = [];
+
+for (const file of new Bun.Glob("**/*.md").scanSync())
+  if ((await Bun.file(file).text()).includes("<broken>"))
+    found.push(\`\${file}: broken page\`);
+
+if (found.length > 0) {
+  console.error(found.join("\\n"));
+  process.exit(1);
 }
 `;
 
@@ -1249,6 +1263,237 @@ test("a row whose own page fails the wiki check is set aside like a lint failure
   );
 });
 
+test("the vault's own check refuses a row that brings a finding to its page: it's set aside, and the rest land", async () => {
+  await runWith(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const before = yield* commitCount;
+
+      const make = (at: string, heading: string, text: string) =>
+        wiki.propose(proposal({ path: path(at), kind: "fix", heading, text }));
+
+      const good = yield* make("repos/timmo001/kestrel", "Notes", "- fine");
+      const bad = yield* make("sources/bun", "Extra", "- <broken> here");
+      const also = yield* make("interests", "Extra", "- also fine");
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => p.id)).toEqual([good.id, also.id]);
+      expect(yield* commitCount).toBe(before + 2);
+      expect(yield* remoteHead).toBe(yield* checkoutHead);
+      expect(yield* dirty).toBe("");
+      expect(yield* read("sources/bun.md")).not.toContain("<broken>");
+      expect(yield* read("interests.md")).toContain("- also fine");
+      expect(yield* wiki.proposals()).toEqual([]);
+
+      const failures = yield* held.list({
+        kinds: ["failure"],
+        states: ["open"],
+        area: "all",
+      });
+
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.title).toBe(
+        "A wiki change to sources/bun Extra was set aside",
+      );
+      expect(failures[0]?.summary).toContain(bad.id);
+      expect(failures[0]?.summary).toContain("sources/bun.md: broken page");
+      expect(failures[0]?.summary).toContain("- <broken> here");
+    }),
+    { "checks/wiki.ts": vaultCheck },
+  );
+});
+
+test("a finding the vault already had doesn't hold a landing back, for its page or any other", async () => {
+  await runWith(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+      const before = yield* commitCount;
+
+      yield* pushElsewhere(
+        "sources/bun.md",
+        "---\ntitle: Bun\n---\n\nBun has <broken> words.\n",
+      );
+
+      const make = (at: string, heading: string, text: string) =>
+        wiki.propose(proposal({ path: path(at), kind: "fix", heading, text }));
+
+      const clean = yield* make("sources/bun", "Extra", "- clean entry");
+      const other = yield* make("repos/timmo001/kestrel", "Notes", "- fine");
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => p.id)).toEqual([clean.id, other.id]);
+      expect(yield* commitCount).toBe(before + 2);
+      expect(yield* lastMessage).toBe("Land 2 wiki changes");
+      expect(yield* read("sources/bun.md")).toContain("- clean entry");
+      expect(yield* read("sources/bun.md")).toContain("<broken>");
+      expect(yield* dirty).toBe("");
+      expect(
+        yield* held.list({ kinds: ["failure"], states: ["open"], area: "all" }),
+      ).toEqual([]);
+    }),
+    { "checks/wiki.ts": vaultCheck },
+  );
+});
+
+test("a new page can't be proposed over a page that's there, and a queued one is set aside rather than written over a page that has appeared", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const held = yield* Held;
+
+      const refused = yield* Effect.flip(
+        wiki.propose(
+          proposal({
+            path: path("repos/timmo001/kestrel"),
+            kind: "new-page",
+            text: newPage("Kestrel", "Over."),
+          }),
+        ),
+      );
+
+      expect(refused).toBeInstanceOf(ProposalInvalid);
+      expect(refused).toMatchObject({
+        findings: ["page exists: propose a fix or decision"],
+      });
+      expect(yield* wiki.proposals()).toEqual([]);
+
+      const late = yield* wiki.propose(
+        proposal({
+          path: path("notes/late"),
+          kind: "new-page",
+          text: newPage("Late"),
+        }),
+      );
+
+      const fix = yield* wiki.propose(
+        proposal({
+          path: path("repos/timmo001/kestrel"),
+          kind: "fix",
+          heading: "Notes",
+          text: "- fine",
+        }),
+      );
+
+      yield* pushElsewhere(
+        "notes/late.md",
+        "# Late\n\nSomeone else's words.\n",
+      );
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => p.id)).toEqual([fix.id]);
+      expect(yield* read("notes/late.md")).toBe(
+        "# Late\n\nSomeone else's words.\n",
+      );
+      expect(yield* wiki.proposals()).toEqual([]);
+
+      const failures = yield* held.list({
+        kinds: ["failure"],
+        states: ["open"],
+        area: "all",
+      });
+
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.title).toBe(
+        "A new wiki page at notes/late was set aside",
+      );
+      expect(failures[0]?.summary).toContain(late.id);
+      expect(failures[0]?.summary).toContain("Someone else's words.");
+      expect(failures[0]?.summary).toContain(late.text);
+    }),
+  );
+});
+
+test("the landing commit names only the rows that landed, in its subject and its Approved-by trailers", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+
+      const decision =
+        "Kind: design decision, set by him on 2026-12-19\nSays: Kept.";
+
+      // Each coordinator's urgent change is held at once in an item of its own
+      const late = yield* wiki.propose(
+        proposal(
+          {
+            path: path("notes/late"),
+            kind: "new-page",
+            text: newPage("Late", `### Born\n\n${decision}`),
+            urgent: true,
+          },
+          "kestrel",
+        ),
+      );
+
+      const kept = yield* wiki.propose(
+        proposal({
+          path: path("notes/kept"),
+          kind: "decision",
+          text: decision,
+          urgent: true,
+        }),
+      );
+
+      expect(late.held).toBeDefined();
+      expect(kept.held).toBeDefined();
+      expect(late.held).not.toBe(kept.held);
+
+      yield* wiki.approve({ proposal: late.id });
+      yield* wiki.approve({ proposal: kept.id });
+      yield* pushElsewhere(
+        "notes/late.md",
+        "# Late\n\nSomeone else's words.\n",
+      );
+
+      const landed = yield* wiki.land({});
+
+      expect(landed.proposals.map((p) => p.id)).toEqual([kept.id]);
+      expect(yield* lastMessage).toBe(
+        `Land 1 wiki changes\n\nApproved-by: held/${kept.held}`,
+      );
+    }),
+    ["notes/kept"],
+  );
+});
+
+test("approving a proposal that is rejected between the read and the flip fails, and doesn't answer with the rejected row", async () => {
+  await run(
+    Effect.gen(function* () {
+      const wiki = yield* Wiki;
+      const sql = yield* SqlClient.SqlClient;
+
+      const lone = yield* wiki.propose(
+        proposal({
+          path: path("notes/race"),
+          kind: "decision",
+          text: "Decision made.",
+          urgent: true,
+        }),
+      );
+
+      expect(lone.held).toBeDefined();
+
+      // The flip to queued finds the row rejected instead, as a reject landing between the approve's read and its write would leave it
+      yield* sql`CREATE TRIGGER rejected_first BEFORE UPDATE OF state ON wiki_proposals
+        WHEN NEW.state = 'queued'
+        BEGIN
+          UPDATE wiki_proposals SET state = 'rejected' WHERE id = OLD.id;
+          SELECT RAISE(IGNORE);
+        END`;
+
+      const failed = yield* Effect.flip(wiki.approve({ proposal: lone.id }));
+
+      expect(failed._tag).toBe("NotApproved");
+      expect(yield* wiki.proposals()).toEqual([]);
+    }),
+    ["notes/race"],
+  );
+});
+
 test("saving his automation lands the file as his own commit and reloads it", async () => {
   await run(
     Effect.gen(function* () {
@@ -1766,11 +2011,6 @@ test("a change that would alter a page's design decisions is held, however it's 
 
       const heldChanges = [
         proposal({ path: upkeep, kind: "fix", text: "Replaced whole page." }),
-        proposal({
-          path: upkeep,
-          kind: "new-page",
-          text: newPage("Upkeep", "Over."),
-        }),
         proposal({
           path: upkeep,
           kind: "fix",

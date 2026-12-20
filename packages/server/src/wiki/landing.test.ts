@@ -6,7 +6,8 @@
  * told as a check's (a row can fix it) or as git's or the remote's (none can)
  * by what it prints; a refusal is a row's to answer for only when every
  * finding in it names exactly that row's own page file; and a finding the page
- * already had, wherever its line has moved to, isn't new with the row.
+ * already had, wherever its line has moved to, isn't new with the row, and
+ * likewise for the whole vault's check, by the page each finding names.
  */
 import { gen, property } from "@anomaly/tear/pbt";
 import { propTest } from "@anomaly/tear/pbt/bun";
@@ -14,6 +15,7 @@ import { named, nextLanding } from "@upkeep/api/wiki/landing";
 import { rewrite } from "@upkeep/api/wiki/rewrite";
 import { expect } from "bun:test";
 import {
+  broughtFindings,
   findingOf,
   findingsOf,
   isCheckFailure,
@@ -288,6 +290,50 @@ propTest(
 
       expect(fresh.map((found) => found.what).toSorted()).toEqual(
         added.toSorted(),
+      );
+    },
+  ),
+);
+
+propTest(
+  "the findings a change brings to the vault are those its pages did not have, wherever their lines are",
+  property(
+    gen.array(
+      gen.tuple(gen.constantFrom("a", "b"), gen.constantFrom(...whats)),
+      {
+        minLength: 0,
+        maxLength: 4,
+      },
+    ),
+    gen.array(
+      gen.tuple(gen.constantFrom("a", "b"), gen.constantFrom(...whats)),
+      {
+        minLength: 0,
+        maxLength: 3,
+      },
+    ),
+    gen.int({ min: 1, max: 20 }),
+    gen.int({ min: 1, max: 20 }),
+    (before, added, was, now) => {
+      const printedAt = (
+        each: ReadonlyArray<readonly [string, string]>,
+        line: number,
+      ) =>
+        findingsOf(
+          each
+            .map(([page, what]) => `wiki/${page}.md:${line}:1 error ${what}`)
+            .join("\n"),
+        );
+
+      const brought = broughtFindings(
+        printedAt([...before, ...added], now),
+        printedAt(before, was),
+      );
+
+      expect(
+        brought.map((found) => `${found.file} ${found.what}`).toSorted(),
+      ).toEqual(
+        added.map(([page, what]) => `wiki/${page}.md ${what}`).toSorted(),
       );
     },
   ),

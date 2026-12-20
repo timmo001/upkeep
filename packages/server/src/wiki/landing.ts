@@ -73,6 +73,28 @@ export const ownFindings = (output: string, file: string) => {
     : undefined;
 };
 
+/** Each of `findings` that `before` doesn't account for, matched one for one by `key`. */
+const unmatched = <Found extends Finding>(
+  findings: ReadonlyArray<Found>,
+  before: ReadonlyArray<Finding>,
+  key: (found: Finding) => string,
+) => {
+  const left = new Map<string, number>();
+
+  for (const found of before)
+    left.set(key(found), (left.get(key(found)) ?? 0) + 1);
+
+  return findings.filter((found) => {
+    const count = left.get(key(found)) ?? 0;
+
+    if (count === 0) return true;
+
+    left.set(key(found), count - 1);
+
+    return false;
+  });
+};
+
 /**
  * The findings the page didn't already have: each of `findings` that `before`
  * (the page's findings without the row) doesn't account for, by what it says
@@ -81,19 +103,10 @@ export const ownFindings = (output: string, file: string) => {
 export const newFindings = <Found extends Finding>(
   findings: ReadonlyArray<Found>,
   before: ReadonlyArray<Finding>,
-) => {
-  const left = new Map<string, number>();
+) => unmatched(findings, before, (found) => found.what);
 
-  for (const found of before)
-    left.set(found.what, (left.get(found.what) ?? 0) + 1);
-
-  return findings.filter((found) => {
-    const count = left.get(found.what) ?? 0;
-
-    if (count === 0) return true;
-
-    left.set(found.what, count - 1);
-
-    return false;
-  });
-};
+/** The same across the whole vault, which names its pages: by file and what each says. */
+export const broughtFindings = <Found extends Finding>(
+  after: ReadonlyArray<Found>,
+  before: ReadonlyArray<Finding>,
+) => unmatched(after, before, (found) => `${found.file}\n${found.what}`);

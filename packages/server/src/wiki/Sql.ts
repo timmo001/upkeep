@@ -102,6 +102,7 @@ import { orDieSql } from "../store/Store.ts";
 import { GitFailed, make as makeGit } from "./Git.ts";
 import { baseHashOf } from "./hash.ts";
 import {
+  broughtFindings,
   CheckFailed,
   type Finding,
   findingOf,
@@ -244,6 +245,9 @@ const pullEvery = "30 minutes";
 /** The checkout's file for a page path or a saved file's path. */
 const fileOf = (dir: string, path: string) =>
   `${dir}/${path.endsWith(".md") ? path : `${path}.md`}`;
+
+/** What the vault's own check is called in a failure, and how a landing knows its findings are already new. */
+const wikiCheckCommand = "bun checks/wiki.ts";
 
 /** What a row that failed alone has to answer for: the findings new with it; that its page already fails without it; or why it isn't the row's at all. */
 type Answer =
@@ -827,6 +831,11 @@ export const layerSql = Layer.effect(
           if (raw.kind !== "new-page" && existing === undefined)
             return yield* new PageNotFound({ path });
 
+          if (raw.kind === "new-page" && existing !== undefined)
+            return yield* refusal(path, [
+              "page exists: propose a fix or decision",
+            ]);
+
           // An import says `<platform>` and means a placeholder: escape what
           // the lint would refuse rather than refusing the note
           const input: NewProposal =
@@ -970,6 +979,13 @@ export const layerSql = Layer.effect(
 
       const open = Option.isSome(item) && item.value.state === "open";
 
+      // Rejected between the read and the flip: nothing was approved
+      const lost = Effect.gen(function* () {
+        const now = yield* storedProposal(row.id);
+
+        return now.state === "rejected" ? yield* refused : proposalOf(now);
+      });
+
       // The item was answered `approve` and its settling hasn't reached this row yet
       if (!open) {
         if (!(yield* approvedBy(row))) return yield* refused;
@@ -977,7 +993,7 @@ export const layerSql = Layer.effect(
         const queued = yield* sql<ProposalRow>`UPDATE wiki_proposals
           SET state = 'queued' WHERE id = ${row.id} AND state = 'held' RETURNING *`;
 
-        return proposalOf(queued[0] ?? row);
+        return queued[0] === undefined ? yield* lost : proposalOf(queued[0]);
       }
 
       const flipped = yield* sql<ProposalRow>`UPDATE wiki_proposals
@@ -986,8 +1002,7 @@ export const layerSql = Layer.effect(
 
       const approved = flipped[0];
 
-      if (approved === undefined)
-        return proposalOf(yield* storedProposal(row.id));
+      if (approved === undefined) return yield* lost;
 
       const proposal = proposalOf(approved);
 
@@ -1097,33 +1112,82 @@ export const layerSql = Layer.effect(
     });
 
     /**
+     * The findings of the vault's own check (`bun checks/wiki.ts`, which
+     * `mise run check:wiki` runs) on the checkout's tree as it is: none
+     * when it passes, `undefined` when the repository has no such check.
+     * A check that fails without saying what about fails the step, as
+     * git does.
+     */
+    const wikiCheck = Effect.fnUntraced(function* () {
+      const top = (yield* git.run(["rev-parse", "--show-toplevel"])).trim();
+
+      if (!(yield* fs.exists(`${top}/checks/wiki.ts`))) return undefined;
+
+      const out = yield* git.exec(top, "bun", ["checks/wiki.ts"]);
+
+      if (out.exitCode === 0) return [];
+
+      const output = [out.stdout, out.stderr]
+        .flatMap((part) => (part.trim() === "" ? [] : [part.trim()]))
+        .join("\n");
+
+      const found = findingsOf(output);
+
+      return found.length > 0
+        ? found
+        : yield* new GitFailed({
+            command: wikiCheckCommand,
+            message: output.slice(-1000),
+          });
+    });
+
+    /**
      * Pulls, writes each change, and commits and pushes them as one commit;
      * undone if any step fails. A `probe` pushes with `--dry-run`, which still
-     * runs the push checks, and is undone even when it passes.
+     * runs the push checks, and is undone even when it passes. A `land` also
+     * runs the vault's own check on the written tree before committing: hk's
+     * pre-push doesn't run it, and it looks at the whole vault, so only the
+     * findings the changes bring count, as they would from a hook.
      */
     const commitChanges = Effect.fnUntraced(function* (
-      subject: string,
-      trailers: ReadonlyArray<string>,
+      describe: () => {
+        readonly subject: string;
+        readonly trailers: ReadonlyArray<string>;
+      },
       changes: (
         created: Array<string>,
       ) => Effect.Effect<ReadonlyArray<string>, Failure>,
-      probe = false,
+      mode: "land" | "save" | "probe" = "save",
     ) {
+      const probe = mode === "probe";
       const before = (yield* git.run(["rev-parse", "HEAD"])).trim();
       const created: Array<string> = [];
 
       const steps = Effect.gen(function* () {
         yield* git.run(["pull", "--rebase"]);
 
+        const known = mode === "land" ? yield* wikiCheck() : undefined;
         const touched = yield* changes(created);
 
         if (touched.length === 0) return undefined;
+
+        if (known !== undefined) {
+          const brought = broughtFindings((yield* wikiCheck()) ?? [], known);
+
+          if (brought.length > 0)
+            return yield* new CheckFailed({
+              command: wikiCheckCommand,
+              message: brought.map((found) => found.text).join("\n"),
+            });
+        }
 
         yield* git.run(["add", "-A", "--", ...touched]);
 
         const staged = yield* git.attempt(["diff", "--cached", "--quiet"]);
 
         if (staged.exitCode === 0) return undefined;
+
+        const { subject, trailers } = describe();
 
         yield* gated([
           "commit",
@@ -1154,14 +1218,22 @@ export const layerSql = Layer.effect(
     const landRows = (
       rows: ReadonlyArray<ProposalRow>,
       conflicts: Map<string, string>,
-    ) =>
-      commitChanges(
-        `Land ${rows.length} wiki changes`,
-        [
-          ...new Set(
-            rows.flatMap((row) => (row.held === null ? [] : [row.held])),
-          ),
-        ].map((id) => `Approved-by: held/${id}`),
+    ) => {
+      const skipped = new Set<string>();
+
+      return commitChanges(
+        () => {
+          const landing = rows.filter((row) => !skipped.has(row.id));
+
+          return {
+            subject: `Land ${landing.length} wiki changes`,
+            trailers: [
+              ...new Set(
+                landing.flatMap((row) => (row.held === null ? [] : [row.held])),
+              ),
+            ].map((id) => `Approved-by: held/${id}`),
+          };
+        },
         (created) =>
           Effect.gen(function* () {
             const touched = new Set<string>();
@@ -1171,13 +1243,22 @@ export const layerSql = Layer.effect(
               const exists = yield* fs.exists(file);
               const current = exists ? yield* fs.readFileString(file) : "";
 
+              // A new page is never written over one that's there now, and
+              // an entry changed since its proposer read it isn't either
               if (
-                row.kind !== "new-page" &&
-                row.heading !== null &&
-                row.base_hash !== null &&
-                (yield* baseHashOf(current, row.heading)) !== row.base_hash
+                (row.kind === "new-page" && exists) ||
+                (row.kind !== "new-page" &&
+                  row.heading !== null &&
+                  row.base_hash !== null &&
+                  (yield* baseHashOf(current, row.heading)) !== row.base_hash)
               ) {
-                conflicts.set(row.id, entryText(current, row.heading) ?? "");
+                conflicts.set(
+                  row.id,
+                  row.kind === "new-page" || row.heading === null
+                    ? current
+                    : (entryText(current, row.heading) ?? ""),
+                );
+                skipped.add(row.id);
                 continue;
               }
 
@@ -1207,7 +1288,9 @@ export const layerSql = Layer.effect(
 
             return [...touched];
           }),
+        "land",
       );
+    };
 
     const markLanded = (rows: ReadonlyArray<ProposalRow>) =>
       sql.withTransaction(
@@ -1238,8 +1321,7 @@ export const layerSql = Layer.effect(
 
       const probed = yield* Effect.result(
         commitChanges(
-          `Probe the checks on ${row.path}`,
-          [],
+          () => ({ subject: `Probe the checks on ${row.path}`, trailers: [] }),
           (created) =>
             Effect.gen(function* () {
               const file = fileOf(config.wikiDir, copy);
@@ -1252,7 +1334,7 @@ export const layerSql = Layer.effect(
 
               return [`${copy}.md`];
             }),
-          true,
+          "probe",
         ),
       );
 
@@ -1279,20 +1361,26 @@ export const layerSql = Layer.effect(
     });
 
     /**
-     * What a row that failed alone with `message` has to answer for: the
+     * What a row that failed alone with `failure` has to answer for: the
      * findings new with it, when every finding names exactly its own page
      * file (repo-relative, as the checks print it) and at least one is new; or
-     * why it isn't the row's to answer for.
+     * why it isn't the row's to answer for. The vault's own check, run here,
+     * gives only findings new with the changes, so they need no comparing.
      */
-    const answerFor = (row: ProposalRow, message: string) =>
+    const answerFor = (row: ProposalRow, failure: CheckFailed) =>
       Effect.gen(function* () {
         const prefix = (yield* git.run(["rev-parse", "--show-prefix"])).trim();
-        const own = ownFindings(message, `${prefix}${row.path}.md`);
+        const own = ownFindings(failure.message, `${prefix}${row.path}.md`);
 
         if (own === undefined)
-          return { failure: excerpt(findingOf(message), 600) } satisfies Answer;
+          return {
+            failure: excerpt(findingOf(failure.message), 600),
+          } satisfies Answer;
 
-        const fresh = newFindings(own, yield* findingsAtHead(row, prefix));
+        const fresh =
+          failure.command === wikiCheckCommand
+            ? own
+            : newFindings(own, yield* findingsAtHead(row, prefix));
 
         return fresh.length > 0
           ? ({ fresh } satisfies Answer)
@@ -1354,16 +1442,27 @@ export const layerSql = Layer.effect(
                 ],
               };
             })()
-          : {
-              log: `${entry} changed after it was proposed, so landing it would overwrite what its proposer never read`,
-              title: `A wiki change to ${entry} conflicts with the page`,
-              lines: [
-                `${proposal.id}, a ${proposal.kind} to ${entry} proposed by ${by}, was rejected and nothing of it landed: the entry changed after it was proposed, so landing it would have overwritten text its proposer never read.`,
-                `Why it was proposed: ${proposal.why}`,
-                `The entry as the page has it now:\n\n${reason.current === "" ? "(the entry isn't on the page)" : reason.current}`,
-                `The proposed text, to merge into it and propose again:\n\n${proposal.text}`,
-              ],
-            };
+          : row.kind === "new-page"
+            ? {
+                log: `${entry} was already a page when it landed, so landing it as a new page would overwrite it`,
+                title: `A new wiki page at ${entry} was set aside`,
+                lines: [
+                  `${proposal.id}, a new page at ${entry} proposed by ${by}, was rejected and nothing of it landed: the page exists now, and landing it would have overwritten text its proposer never read.`,
+                  `Why it was proposed: ${proposal.why}`,
+                  `The page as it is now:\n\n${reason.current}`,
+                  `The proposed text, to merge into it and propose as a fix:\n\n${proposal.text}`,
+                ],
+              }
+            : {
+                log: `${entry} changed after it was proposed, so landing it would overwrite what its proposer never read`,
+                title: `A wiki change to ${entry} conflicts with the page`,
+                lines: [
+                  `${proposal.id}, a ${proposal.kind} to ${entry} proposed by ${by}, was rejected and nothing of it landed: the entry changed after it was proposed, so landing it would have overwritten text its proposer never read.`,
+                  `Why it was proposed: ${proposal.why}`,
+                  `The entry as the page has it now:\n\n${reason.current === "" ? "(the entry isn't on the page)" : reason.current}`,
+                  `The proposed text, to merge into it and propose again:\n\n${proposal.text}`,
+                ],
+              };
 
       yield* note(`Set aside ${proposal.kind} to ${entry}: ${aside.log}`, {
         path: proposal.path,
@@ -1453,7 +1552,7 @@ export const layerSql = Layer.effect(
                   written.push({ row, commit: alone.success });
                 }
               } else if (alone.failure instanceof CheckFailed) {
-                const answer = yield* answerFor(row, alone.failure.message);
+                const answer = yield* answerFor(row, alone.failure);
 
                 if ("fresh" in answer) {
                   yield* setAside(row, { findings: answer.fresh });
@@ -1689,8 +1788,10 @@ export const layerSql = Layer.effect(
       yield* checkout
         .withPermit(
           commitChanges(
-            `Save ${input.path}`,
-            ["Saved-by: dashboard"],
+            () => ({
+              subject: `Save ${input.path}`,
+              trailers: ["Saved-by: dashboard"],
+            }),
             (created) =>
               Effect.gen(function* () {
                 const file = fileOf(config.wikiDir, input.path);

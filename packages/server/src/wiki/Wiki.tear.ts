@@ -77,14 +77,13 @@ type Kind = "fix" | "decision" | "new-page";
 const relies = {
   "notes/p0": ["upkeep", "kestrel"],
   "notes/p1": ["upkeep"],
-  "new/q0": ["kestrel"],
-  "new/q1": ["machines", "upkeep"],
 } as const satisfies Readonly<Record<string, ReadonlyArray<Person>>>;
 
 const reliesOn = (path: string): ReadonlyArray<Person> =>
   Object.entries(relies).find(([name]) => name === path)?.[1] ?? [];
 
-const tracked = ["notes/p0", "notes/p1", "new/q0", "new/q1"] as const;
+/** The new pages start absent: a new page is only proposed where there is none. */
+const tracked = ["notes/p0", "notes/p1", "new/n0", "new/n1"] as const;
 
 const page = (name: string) =>
   [
@@ -107,8 +106,6 @@ const page = (name: string) =>
 const files = {
   "notes/p0.md": page("P0"),
   "notes/p1.md": page("P1"),
-  "new/q0.md": "# Q0\n\nStart.\n",
-  "new/q1.md": "# Q1\n\nStart.\n",
 };
 
 type Act =
@@ -167,6 +164,8 @@ const Reply = Schema.Union([
   }),
   Schema.Struct({ op: Schema.Literal("answer"), ok: Schema.Boolean }),
   Schema.Struct({ op: Schema.Literal("push") }),
+  /** A new page proposed where a page already is. */
+  Schema.Struct({ op: Schema.Literal("refused") }),
 ]);
 
 type Reply = typeof Reply.Type;
@@ -256,9 +255,9 @@ const proposalOf = (
   const input: Mutable<NewProposal> =
     a.kind === "new-page"
       ? {
-          path: wikiPath(`new/q${a.page}`),
+          path: wikiPath(`new/n${a.page}`),
           kind: "new-page",
-          text: `---\ntitle: Q${a.page}\n---\n\nBody ${token}`,
+          text: `---\ntitle: N${a.page}\n---\n\nBody ${token}`,
           why: "a new page",
           by,
         }
@@ -288,8 +287,14 @@ const perform = async (app: App, a: Act): Promise<Reply> => {
 
       const made = await on(
         app,
-        Effect.flatMap(Wiki, (wiki) => wiki.propose(input)),
+        Effect.flatMap(Wiki, (wiki) => wiki.propose(input)).pipe(
+          Effect.catchTag("ProposalInvalid", (refused) =>
+            Effect.succeed(refused),
+          ),
+        ),
       );
+
+      if ("findings" in made) return { op: "refused" };
 
       return { op: "propose", key: a.key, proposal: viewOf(made) };
     }
@@ -689,7 +694,7 @@ export default test<Act, State, { wiki: typeof wikiHost }>({
   act(w, a) {
     w.hosts.wiki.send(a);
   },
-  reply(w, _sent, rawReply) {
+  reply(w, sent, rawReply) {
     const raw = decodeReply(rawReply);
 
     switch (raw.op) {
@@ -746,6 +751,15 @@ export default test<Act, State, { wiki: typeof wikiHost }>({
           if (raw.answered) w.state.approvedHelds.push(raw.held);
           else w.state.individual.push(raw.proposal);
         }
+
+        break;
+
+      case "refused":
+        assert(
+          sent.action.op === "propose" && sent.action.kind === "new-page",
+          "only-a-new-page-over-a-page-is-refused",
+          JSON.stringify(sent.action),
+        );
 
         break;
 
