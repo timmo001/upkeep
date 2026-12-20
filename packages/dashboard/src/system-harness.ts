@@ -258,96 +258,116 @@ export const page = browser<void, PageAction, Snap>({
         return;
     }
   },
-  observe: async (page) =>
-    decodeSnap(
-      await page.evaluate((tokenKeyInPage) => {
-        const root = document.documentElement;
-        const app = document.querySelector("upkeep-app")?.shadowRoot;
-        const chat = app?.querySelector("upkeep-chat");
+  observe: async (page) => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return decodeSnap(
+          await page.evaluate((tokenKeyInPage) => {
+            const root = document.documentElement;
 
-        // Each chat element drawn is marked once, so a second one shows the
-        // chat was thrown away and drawn again
-        if (chat != null && chat.getAttribute("data-tear-seen") === null) {
-          chat.setAttribute("data-tear-seen", "");
-          root.dataset["tearChatsSeen"] = String(
-            Number(root.dataset["tearChatsSeen"] ?? "0") + 1,
-          );
-        }
+            if (root === null) throw new Error("no document yet");
 
-        // The page is looked at after every step, so each column that moved
-        // between its dock and its sheet is counted once
-        const drawers = (app?.host.getAttribute("data-drawers") ?? "")
-          .split(" ")
-          .filter((side) => side !== "");
+            const app = document.querySelector("upkeep-app")?.shadowRoot;
+            const chat = app?.querySelector("upkeep-chat");
 
-        const before = root.dataset["tearDrawers"];
+            // Each chat element drawn is marked once, so a second one shows the
+            // chat was thrown away and drawn again
+            if (chat != null && chat.getAttribute("data-tear-seen") === null) {
+              chat.setAttribute("data-tear-seen", "");
+              root.dataset["tearChatsSeen"] = String(
+                Number(root.dataset["tearChatsSeen"] ?? "0") + 1,
+              );
+            }
 
-        if (before !== undefined && before !== drawers.join(" ")) {
-          const was = before.split(" ");
+            // The page is looked at after every step, so each column that moved
+            // between its dock and its sheet is counted once
+            const drawers = (app?.host.getAttribute("data-drawers") ?? "")
+              .split(" ")
+              .filter((side) => side !== "");
 
-          for (const side of ["left", "right"]) {
-            if (was.includes(side) === drawers.includes(side)) continue;
+            const before = root.dataset["tearDrawers"];
 
-            const key = side === "left" ? "tearLeftMoves" : "tearRightMoves";
+            if (before !== undefined && before !== drawers.join(" ")) {
+              const was = before.split(" ");
 
-            root.dataset[key] = String(Number(root.dataset[key] ?? "0") + 1);
-          }
-        }
+              for (const side of ["left", "right"]) {
+                if (was.includes(side) === drawers.includes(side)) continue;
 
-        root.dataset["tearDrawers"] = drawers.join(" ");
+                const key =
+                  side === "left" ? "tearLeftMoves" : "tearRightMoves";
 
-        const rawErrors: unknown = JSON.parse(
-          root.dataset["tearPageErrors"] ?? "[]",
+                root.dataset[key] = String(
+                  Number(root.dataset[key] ?? "0") + 1,
+                );
+              }
+            }
+
+            root.dataset["tearDrawers"] = drawers.join(" ");
+
+            const rawErrors: unknown = JSON.parse(
+              root.dataset["tearPageErrors"] ?? "[]",
+            );
+
+            const rawCalls: unknown = JSON.parse(
+              root.dataset["tearRpcCalls"] ?? "{}",
+            );
+
+            const header = app?.querySelector("upkeep-header");
+
+            const count = header?.shadowRoot
+              ?.querySelector("upkeep-search")
+              ?.shadowRoot?.querySelector("[data-held-count]");
+
+            return {
+              pageErrors: Array.isArray(rawErrors)
+                ? rawErrors.map((item) => String(item))
+                : [],
+              docScrollTop: document.scrollingElement?.scrollTop ?? 0,
+              docScrollHeight: root.scrollHeight,
+              windowHeight: window.innerHeight,
+              areas: [...(app?.querySelectorAll("[data-place] > *") ?? [])].map(
+                (element) => element.localName,
+              ),
+              chatsSeen: Number(root.dataset["tearChatsSeen"] ?? "0"),
+              leftMoves: Number(root.dataset["tearLeftMoves"] ?? "0"),
+              rightMoves: Number(root.dataset["tearRightMoves"] ?? "0"),
+              sheet: new URL(location.href).searchParams.get("sheet"),
+              remote: header?.getAttribute("data-remote") ?? null,
+              heldCount:
+                count?.textContent == null ? null : Number(count.textContent),
+              rpcCalls: rawCalls,
+              inputs: Number(root.dataset["tearInputs"] ?? "0"),
+              bridgeCalls: JSON.parse(
+                sessionStorage.getItem("tear.bridge") ?? '{"calls":[]}',
+              ).calls,
+              tokenStored: localStorage.getItem(tokenKeyInPage) !== null,
+              headerClipped: [
+                ...(header?.shadowRoot?.querySelectorAll(
+                  "gw-button, upkeep-search",
+                ) ?? []),
+              ].flatMap((control) => {
+                const box = control.getBoundingClientRect();
+
+                return box.width > 0 &&
+                  (box.left < 0 || box.right > window.innerWidth)
+                  ? [control.getAttribute("label") ?? control.localName]
+                  : [];
+              }),
+            };
+          }, tokenKey),
         );
+      } catch (error) {
+        // A page reloading itself (signing out) is read between documents: try again once the next has loaded
+        if (
+          attempt >= 5 ||
+          !/no document yet|Execution context was destroyed/.test(String(error))
+        )
+          throw error;
 
-        const rawCalls: unknown = JSON.parse(
-          root.dataset["tearRpcCalls"] ?? "{}",
-        );
-
-        const header = app?.querySelector("upkeep-header");
-
-        const count = header?.shadowRoot
-          ?.querySelector("upkeep-search")
-          ?.shadowRoot?.querySelector("[data-held-count]");
-
-        return {
-          pageErrors: Array.isArray(rawErrors)
-            ? rawErrors.map((item) => String(item))
-            : [],
-          docScrollTop: document.scrollingElement?.scrollTop ?? 0,
-          docScrollHeight: root.scrollHeight,
-          windowHeight: window.innerHeight,
-          areas: [...(app?.querySelectorAll("[data-place] > *") ?? [])].map(
-            (element) => element.localName,
-          ),
-          chatsSeen: Number(root.dataset["tearChatsSeen"] ?? "0"),
-          leftMoves: Number(root.dataset["tearLeftMoves"] ?? "0"),
-          rightMoves: Number(root.dataset["tearRightMoves"] ?? "0"),
-          sheet: new URL(location.href).searchParams.get("sheet"),
-          remote: header?.getAttribute("data-remote") ?? null,
-          heldCount:
-            count?.textContent == null ? null : Number(count.textContent),
-          rpcCalls: rawCalls,
-          inputs: Number(root.dataset["tearInputs"] ?? "0"),
-          bridgeCalls: JSON.parse(
-            sessionStorage.getItem("tear.bridge") ?? '{"calls":[]}',
-          ).calls,
-          tokenStored: localStorage.getItem(tokenKeyInPage) !== null,
-          headerClipped: [
-            ...(header?.shadowRoot?.querySelectorAll(
-              "gw-button, upkeep-search",
-            ) ?? []),
-          ].flatMap((control) => {
-            const box = control.getBoundingClientRect();
-
-            return box.width > 0 &&
-              (box.left < 0 || box.right > window.innerWidth)
-              ? [control.getAttribute("label") ?? control.localName]
-              : [];
-          }),
-        };
-      }, tokenKey),
-    ),
+        await page.waitForLoadState("load");
+      }
+    }
+  },
 });
 
 const hosts = <S>(options: ServerOptions<S>) => ({
