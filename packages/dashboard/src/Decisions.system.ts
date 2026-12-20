@@ -90,7 +90,11 @@ const seed = Effect.gen(function* () {
   yield* held.hold(
     item("review", "review", "Review the plan", {
       area: "work",
-      choices: choices("approve", "changes"),
+      choices: choices(
+        "approve",
+        "changes",
+        "send-it-back-to-the-reviewer-with-the-comments-from-the-last-three-rounds",
+      ),
       recommendation: "approve",
     }),
   );
@@ -240,6 +244,8 @@ const ViewSchema = Schema.Struct({
   split: Schema.NullOr(Schema.String),
   kind: Schema.NullOr(Schema.String),
   count: Schema.NullOr(Schema.Number),
+  /** Answer buttons drawn past the edge of their row. */
+  overflowing: Schema.Number,
   items: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -440,6 +446,21 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         split: valueOf(root?.querySelector("[data-split-bar]")),
         kind: valueOf(root?.querySelector("[data-kind-bar]")),
         count: count === null ? null : Number(count) - leaving,
+        overflowing: idleRows.flatMap((li) => {
+          const edge = li.getBoundingClientRect().right;
+
+          return [
+            ...(li
+              .querySelector("upkeep-held-card")
+              ?.shadowRoot?.querySelectorAll("[data-answer]") ?? []),
+          ].filter(
+            (each) =>
+              (
+                each.shadowRoot?.querySelector("[part=button]") ?? each
+              ).getBoundingClientRect().right >
+              edge + 1,
+          );
+        }).length,
         items: idleRows.map((li) => {
           const card = li.querySelector("upkeep-held-card")?.shadowRoot;
           const more = card?.querySelector("[data-more]");
@@ -860,6 +881,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           "send-failure-says-why",
         ).toEqual(true);
     }
+
+    expect(view.overflowing, "a-long-choice-wraps-inside-its-card").toEqual(0);
 
     // Feedback is a toast over the page, never a row added to the list
     expect(view.outcomeRows, "no-answered-list-moves-the-sheet").toEqual(0);

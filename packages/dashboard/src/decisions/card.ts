@@ -181,6 +181,20 @@ export class HeldCard extends LitElement {
       margin-inline-start: auto;
     }
 
+    /* A long choice wraps inside the card, never past its edge */
+    .answers gw-button {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .answers gw-button::part(button) {
+      height: auto;
+      padding-block: var(--gw-space-2, 0.5rem);
+      line-height: 1.25;
+      text-align: start;
+      white-space: normal;
+    }
+
     .ask {
       flex: 1 1 12rem;
       min-width: 0;
