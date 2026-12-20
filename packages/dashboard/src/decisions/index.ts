@@ -12,10 +12,13 @@
  *
  * Answering says so in a toast, never in the list: the answered card fades and
  * the ones after it close the gap, and focus moves on to the next card, so a
- * run of answers never shoves anything down. Keys, while the list has focus:
- * j, k or the arrows move between cards, Space opens or closes one, Enter
- * arms the recommended answer and a second Enter gives it, Esc backs out of
- * that first, then closes the open card, then the sheet.
+ * run of answers never shoves anything down. Opening it puts the focus on the
+ * first card (gw-sheet puts it on its close button, so it's moved on from
+ * there once), and the keys work from anywhere in the sheet but a field: j, k
+ * or the arrows move between cards, Space opens or closes one, Enter arms the
+ * recommended answer and a second Enter gives it, Esc backs out of that
+ * first, then closes the open card, then the sheet. In the search, Esc clears
+ * it, then leaves search mode on a phone, then the sheet closes.
  */
 import { ContextConsumer } from "@lit/context";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
@@ -26,6 +29,7 @@ import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import type { Segment } from "@timmo001/groundwork-ui/gw-segmented.ts";
 import { sheetQuery } from "@timmo001/groundwork-ui";
+import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import * as Infra from "@upkeep/api/infra/Service";
 import type { Held, InboxPayload } from "@upkeep/api/held/Schema";
 import type { HeldId } from "@upkeep/api/ids";
@@ -191,6 +195,11 @@ export class Decisions extends Sheet implements AnswerHost {
           display: inline-flex;
         }
 
+        /* The close button clears and leaves, so the field's own clear would be a second × beside it */
+        [data-searching] gw-input input::-webkit-search-cancel-button {
+          display: none;
+        }
+
         [data-searching] [data-split-bar] {
           display: none;
         }
@@ -284,6 +293,13 @@ export class Decisions extends Sheet implements AnswerHost {
   private readonly answers = new HeldAnswers(this);
   private armTimer: ReturnType<typeof setTimeout> | undefined;
   private handled: unknown;
+  private sheet: GwSheet | null = null;
+  /** Whether the focus still has to be put on a card, as it opens. */
+  private placing = true;
+  /** Whether gw-sheet is still to open, and put the focus on its close button, which the cards then take from it. */
+  private opening = false;
+  /** Whether a card had the focus before the last render. */
+  private hadFocus = false;
 
   private readonly entries = memoised(
     (items: ReadonlyArray<Held>, handovers: Roster["handovers"]) =>
@@ -310,6 +326,8 @@ export class Decisions extends Sheet implements AnswerHost {
     this.targeted = undefined;
     this.searching = false;
 
+    this.addEventListener("keydown", this.onKey);
+
     new ContextConsumer(this, {
       context: heldContext,
       subscribe: true,
@@ -324,8 +342,20 @@ export class Decisions extends Sheet implements AnswerHost {
     this.calls.run(remote, this.watchWorkTime());
   }
 
+  override connectedCallback() {
+    super.connectedCallback();
+    const sheet = this.closest("gw-sheet");
+
+    this.sheet = sheet instanceof GwSheet ? sheet : null;
+    this.opening = this.sheet !== null && !this.sheet.open;
+    this.sheet?.addEventListener("keydown", this.onSheetKey);
+    this.sheet?.addEventListener("focusin", this.onSheetFocus);
+  }
+
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.sheet?.removeEventListener("keydown", this.onSheetKey);
+    this.sheet?.removeEventListener("focusin", this.onSheetFocus);
     clearTimeout(this.armTimer);
   }
 
@@ -417,6 +447,64 @@ export class Decisions extends Sheet implements AnswerHost {
     });
   }
 
+  /** Puts the focus on the card he asked for, else the first, once the sheet has opened; a person who has already put it in the sheet keeps it. */
+  private place() {
+    if (!this.placing) return;
+
+    if (this.matches(":focus-within")) {
+      this.placing = false;
+
+      return;
+    }
+
+    const order = this.order();
+
+    const id =
+      this.focused !== undefined && order.includes(this.focused)
+        ? this.focused
+        : order[0];
+
+    const row = id === undefined ? null : this.card(id);
+
+    if (!(row instanceof HTMLElement)) return;
+
+    row.focus({ preventScroll: true });
+    this.placing = !this.matches(":focus-within");
+  }
+
+  /** gw-sheet puts the focus on its close button as it opens, so that is when the cards take it. */
+  private readonly onSheetFocus = (event: FocusEvent) => {
+    if (
+      !event
+        .composedPath()
+        .some((target) => target instanceof Element && target.matches(".close"))
+    )
+      return;
+
+    this.opening = false;
+    this.place();
+  };
+
+  /** Moves focus to the search button once the field behind it is gone. */
+  private focusSearchOpen() {
+    void this.updateComplete.then(() => {
+      const button = this.renderRoot.querySelector("[data-search-open]");
+
+      if (button instanceof HTMLElement) button.focus();
+    });
+  }
+
+  /** What Esc does in the search: clears it, then leaves search mode. False when there's nothing left to back out of, so the sheet closes. */
+  private backOutOfSearch() {
+    if (this.filter.query !== "") this.filter = { ...this.filter, query: "" };
+    else if (this.searching) {
+      this.searching = false;
+      this.focusSearchOpen();
+    } else return false;
+
+    return true;
+  }
+
   private arm(
     next: { readonly id: string; readonly choice: string } | undefined,
   ) {
@@ -479,7 +567,9 @@ export class Decisions extends Sheet implements AnswerHost {
     const id = item instanceof HTMLElement ? item.dataset["held"] : undefined;
 
     if (event.key === "Escape") {
-      if (this.armed !== undefined) this.arm(undefined);
+      if (inside("[data-search]")) {
+        if (!this.backOutOfSearch()) return;
+      } else if (this.armed !== undefined) this.arm(undefined);
       else if (this.openId !== undefined) this.openId = undefined;
       else return;
 
@@ -531,6 +621,11 @@ export class Decisions extends Sheet implements AnswerHost {
         this.answer(entry, { choice: recommended.id });
       } else this.arm({ id, choice: recommended.id });
     }
+  };
+
+  /** Keys from the sheet's own header (its close button), which are outside this element. */
+  private readonly onSheetKey = (event: KeyboardEvent) => {
+    if (!event.composedPath().includes(this)) this.onKey(event);
   };
 
   private cardFor(entry: Entry, order: ReadonlyArray<string>) {
@@ -590,6 +685,8 @@ export class Decisions extends Sheet implements AnswerHost {
 
   /** An item he asked for is shown: the filter changes to include it, and it opens, scrolls into view, takes the focus and is marked. */
   override willUpdate() {
+    this.hadFocus = this.matches(":focus-within");
+
     const target = this.open.value?.target;
 
     const wanted =
@@ -625,6 +722,16 @@ export class Decisions extends Sheet implements AnswerHost {
         if (this.targeted === wanted) this.targeted = undefined;
       }, 2500);
     });
+  }
+
+  override updated() {
+    if (this.opening) return;
+
+    // A card that lit moved in the list lost its focus
+    if (this.hadFocus && document.activeElement === document.body)
+      this.placing = true;
+
+    this.place();
   }
 
   private options(entries: ReadonlyArray<Entry>) {
@@ -767,6 +874,7 @@ export class Decisions extends Sheet implements AnswerHost {
             label-hidden
             placeholder="Search"
             icon=${phMagnifyingGlass}
+            data-search
             .value=${this.filter.query}
             @input=${(event: Event) => {
               this.filter = { ...this.filter, query: valueOf(event) };
@@ -785,6 +893,7 @@ export class Decisions extends Sheet implements AnswerHost {
             @click=${() => {
               this.searching = false;
               this.filter = { ...this.filter, query: "" };
+              this.focusSearchOpen();
             }}
           ></gw-button>
           <span slot="end" class="count" data-count role="status"
@@ -802,12 +911,7 @@ export class Decisions extends Sheet implements AnswerHost {
           ? html`<gw-empty-state heading="Nothing waiting on you"
               >Nothing is held under this view.</gw-empty-state
             >`
-          : html`<ul
-              class="list"
-              data-items
-              aria-busy=${!connected}
-              @keydown=${this.onKey}
-            >
+          : html`<ul class="list" data-items aria-busy=${!connected}>
               ${repeat(
                 groups,
                 (group) => group.category,

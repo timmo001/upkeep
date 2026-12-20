@@ -10,6 +10,7 @@
  * three scopes, that a chip says what an item is, that only an item that
  * asks gets a text box and one with no choices can always be answered, that
  * no answered list is added to the sheet (a toast says it over the page), that
+ * j, sent wherever the focus is, lands on a card, that
  * the Needs-you column holds exactly the open permissions with the same
  * answers on them (pressed from there too) and an All button, that assigning
  * an unowned session moves it, and that a change to the stream moves one row
@@ -265,6 +266,13 @@ const ViewSchema = Schema.Struct({
   ),
   /** The Answered list answers used to add to a card: gone, a toast says it instead. */
   outcomeRows: Schema.Number,
+  /** What the last j sent to the open sheet found: how many cards it had, and whether one had the focus after; null before one. */
+  jPress: Schema.NullOr(
+    Schema.Struct({ rows: Schema.Number, focused: Schema.Boolean }),
+  ),
+  /** How many cards the sheet draws, and whether one of them has the focus. */
+  cards: Schema.Number,
+  cardFocused: Schema.Boolean,
   /** The page's toasters; the toast is the page's one, kept on the body. */
   toasters: Schema.Number,
   /** The Needs-you column: its count and the permission prompts it holds at the top, each with its answers on it. */
@@ -297,6 +305,7 @@ const ViewSchema = Schema.Struct({
 
 type DriveAct =
   | { readonly kind: "rail-row" }
+  | { readonly kind: "key-j" }
   | { readonly kind: "pinned"; readonly held: string; readonly answer: string }
   | { readonly kind: "needs"; readonly held: string; readonly answer: string }
   | {
@@ -490,6 +499,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         }),
         outcomeRows:
           root?.querySelectorAll("[data-outcome], [data-answered]").length ?? 0,
+        jPress: JSON.parse(document.body.dataset["jPress"] ?? "null"),
+        cards: sheetRows.length,
+        cardFocused:
+          root?.activeElement?.matches("li.item[data-held]") === true,
         toasters: document.querySelectorAll("gw-toaster").length,
         needs: {
           present: needs != null,
@@ -545,6 +558,37 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       );
 
     switch (action.kind) {
+      case "key-j":
+        return page.evaluate(async () => {
+          const root = document
+            .querySelector("upkeep-app")
+            ?.shadowRoot?.querySelector("upkeep-decisions")?.shadowRoot;
+
+          const rows = root?.querySelectorAll("li.item[data-held]").length ?? 0;
+
+          // The key goes where the focus is, as a person's would
+          let target: Element | null = document.activeElement;
+
+          while (target?.shadowRoot?.activeElement)
+            target = target.shadowRoot.activeElement;
+
+          (target ?? document.body).dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "j",
+              bubbles: true,
+              composed: true,
+              cancelable: true,
+            }),
+          );
+
+          await new Promise((done) => setTimeout(done, 50));
+
+          document.body.dataset["jPress"] = JSON.stringify({
+            rows,
+            focused:
+              root?.activeElement?.matches("li.item[data-held]") === true,
+          });
+        });
       case "split":
         return page.evaluate((to) => {
           const bar = document
@@ -724,6 +768,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (!view.present) return out;
 
+    if (view.items.length > 0)
+      out.push(step(drive<DriveAct, Act>({ kind: "key-j" })));
+
     for (const card of view.needs.permissions)
       out.push(
         ...card.answers
@@ -883,6 +930,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     }
 
     expect(view.overflowing, "a-long-choice-wraps-inside-its-card").toEqual(0);
+
+    // j sent right after the sheet opens, or at any time, moves to a card: the focus is never left on the sheet's close button
+    if (view.jPress !== null && view.jPress.rows > 0)
+      expect(view.jPress.focused, "j-puts-the-focus-on-a-card").toEqual(true);
+
+    // Until a real press, the sheet is as it opened with the page: the focus on its first card, not left on the close button
+    if (snap.inputs === 0 && view.cards > 0)
+      expect(view.cardFocused, "the-sheet-opens-with-a-card-focused").toEqual(
+        true,
+      );
 
     // Feedback is a toast over the page, never a row added to the list
     expect(view.outcomeRows, "no-answered-list-moves-the-sheet").toEqual(0);
