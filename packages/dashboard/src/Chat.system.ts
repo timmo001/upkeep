@@ -150,7 +150,7 @@ export const seed = Effect.gen(function* () {
       kind: "decision",
       coordinator: coordinator("upkeep"),
       title: "Which colour should the bar be?",
-      summary: "A worker asked him",
+      summary: "A worker asked the user",
       recommendation: "Keep the default",
       choices: [],
       about: {},

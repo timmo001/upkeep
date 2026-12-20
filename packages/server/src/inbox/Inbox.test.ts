@@ -364,7 +364,7 @@ test("a reply that answers a held item answers it, and the other door's copy is 
   expect(result.answer).toMatchObject({ from: "inbox", choice: "yes" });
   expect(result.wakes).toBe(0);
   expect(result.rows).toContainEqual({
-    text: "He replied in the Inbox: Yes",
+    text: "The user replied in the Inbox: Yes",
     notable: true,
   });
 });

@@ -563,7 +563,7 @@ const logLines = Effect.fn("Import.logLines")(function* (
             "a line of a failed or needs-you run's raw log, kept for 7 days",
           )
         : exported(
-            "a line of a log whose run neither failed nor needs him, or is older than 7 days",
+            "a line of a log whose run neither failed nor needs the user, or is older than 7 days",
           ),
     ),
   );
@@ -748,7 +748,7 @@ const entries = Effect.fn("Import.entries")(function* (ctx: Ctx, tally: Tally) {
           repo,
         });
 
-        return imported("a need still open, held for his say");
+        return imported("a need still open, held for the user's say");
       }
 
       yield* logRow(ctx, {
@@ -822,7 +822,7 @@ const skillChanges = Effect.fn("Import.skillChanges")(function* (
             repo: row.repo,
           });
 
-          return imported("an open skill change, held for his say");
+          return imported("an open skill change, held for the user's say");
         }
 
         yield* logRow(ctx, {
@@ -887,7 +887,7 @@ const shepherdFixes = Effect.fn("Import.shepherdFixes")(function* (
           number: pr.number,
         });
 
-        return imported("a fix held for his answer");
+        return imported("a fix held for the user's answer");
       }
 
       yield* logRow(ctx, {

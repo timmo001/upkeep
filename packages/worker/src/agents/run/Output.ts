@@ -285,7 +285,7 @@ export const readOutput = (input: {
 export const parseOutput: ParseOutput = (input) =>
   Result.map(readOutput(input), (parsed) => parsed.outcome);
 
-const questionText = `Only when you can't go on without his decision, add "question": { "title": "...", "summary": "...", "choices": [{ "id": "...", "label": "..." }], "recommendation": "<the id of the choice you recommend>" }. Every question comes with a recommendation.`;
+const questionText = `Only when you can't go on without the user's decision, add "question": { "title": "...", "summary": "...", "choices": [{ "id": "...", "label": "..." }], "recommendation": "<the id of the choice you recommend>" }. Every question comes with a recommendation.`;
 
 /** What the prompt tells the agent about a contract: its instructions and an example block. */
 export const guide: Readonly<

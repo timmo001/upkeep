@@ -490,7 +490,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
         Option.isSome(answer) &&
         answer.value.state === "open"
       )
-        return nothing(`The fix for ${repo}#${number} is waiting on his say`);
+        return nothing(`The fix for ${repo}#${number} is waiting on the user's say`);
 
       const decision =
         Option.isSome(answer) && answer.value.state === "answered"
@@ -626,7 +626,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             heldFix.talk ?? [],
           );
 
-        yield* record("fixed", "Pushed the fix he approved", "fixed");
+        yield* record("fixed", "Pushed the fix the user approved", "fixed");
 
         if (live) yield* checkouts.release(base);
 
@@ -1041,7 +1041,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
           detail,
         });
 
-        yield* record("held", `Held a fix for him: ${decided.row}`, "held");
+        yield* record("held", `Held a fix for the user: ${decided.row}`, "held");
 
         const commit = yield* git
           .run(["rev-parse", "HEAD"], { cwd: landing.path })

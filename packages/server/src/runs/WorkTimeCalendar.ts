@@ -103,7 +103,7 @@ export const layerFrom = (command: string | undefined) =>
 
               yield* log.append({
                 kind: "system",
-                text: `The work-time command failed, so only his hours count: ${String(cause).slice(0, 200)}`,
+                text: `The work-time command failed, so only the user's hours count: ${String(cause).slice(0, 200)}`,
                 notable: true,
                 level: "warn",
               });

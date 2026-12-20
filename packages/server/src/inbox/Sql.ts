@@ -27,7 +27,7 @@
  *   `<asking message>/<question key>`, and each goes to the item that message
  *   asked. A permission's "Allow for" is one Inbox choice per scope.
  *
- * Log rows (`talk`, none of them notable but `He replied`): sends, replies,
+ * Log rows (`talk`, none of them notable but `The user replied`): sends, replies,
  * and the door change. Rows are written after the write they describe.
  */
 import {
@@ -979,7 +979,7 @@ export const layerSql = Layer.effect(
 
       yield* log.append(
         logEntry(
-          `He replied in the Inbox: ${clip(
+          `The user replied in the Inbox: ${clip(
             text === ""
               ? Object.values(reply.answers).join(", ") || "(an answer)"
               : text,

@@ -1852,7 +1852,7 @@ export const layerSql = Layer.effectContext(
 
       if (target === undefined || target === row.id)
         return yield* warn(
-          `A reply of his to ${row.title} had nowhere to go`,
+          `A reply from the user to ${row.title} had nowhere to go`,
           coordinator,
         );
 
@@ -1863,7 +1863,7 @@ export const layerSql = Layer.effectContext(
       }).pipe(
         Effect.catch((error) =>
           warn(
-            `A reply of his to ${row.title} wasn't delivered: ${error._tag}`,
+            `A reply from the user to ${row.title} wasn't delivered: ${error._tag}`,
             coordinator,
           ),
         ),

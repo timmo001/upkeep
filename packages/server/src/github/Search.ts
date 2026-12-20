@@ -184,7 +184,7 @@ export const layer = Layer.effect(
         onNone: () =>
           Effect.fail(
             new GitHubUnavailable({
-              message: "His GitHub token isn't configured",
+              message: "The user's GitHub token isn't configured",
             }),
           ),
         onSome: (token) => lookup(scope, token).pipe(Effect.catch(unavailable)),
