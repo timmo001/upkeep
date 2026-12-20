@@ -316,15 +316,10 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           : [],
         decisions: {
           count: count === null ? null : Number(count),
-          split: (() => {
-            const bar = decisions?.querySelector("[data-split-bar]");
-
-            return (
-              [...(bar?.shadowRoot?.querySelectorAll("input") ?? [])].find(
-                (input) => input.checked,
-              )?.value ?? null
-            );
-          })(),
+          split:
+            decisions
+              ?.querySelector("[data-area-menu]")
+              ?.getAttribute("data-split") ?? null,
         },
         wikiText: text(wiki),
         wikiHeadings: wiki?.querySelectorAll("article > h2").length ?? 0,
