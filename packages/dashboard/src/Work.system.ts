@@ -2,18 +2,23 @@
  * The Work sheet's browser suite, over a store seeded with two projects, three
  * goals and work with different stage sets and states, one of them owned by
  * another coordinator and one holding a branch. The sheet is as wide as the
- * window, with the list on the left and the picked work on the right (a page
- * of its own on a phone). Its actions filter the list (search, coordinator,
- * state chips, kind, repository), fold a group, pick work with a press, the
- * keys or a jump from the command menu, go back from a phone's detail page,
- * advance work, move it to a stage, move it to one it can't have, and (on the
- * server) advance, rename and create work and change its state. It checks that
- * the list is the server's own tree under the filters, in order, that each
+ * window, with the list or the board on the left and the picked work on the
+ * right (a page of its own on a phone). Its actions switch between the list
+ * and the board, filter them (search, coordinator, state chips, kind,
+ * repository), fold a group, pick work with a press (a row or a card), the
+ * keys (up and down, and across the board's columns) or a jump from the
+ * command menu, close the detail with Escape, go back from a phone's detail
+ * page, advance work, move it to a stage, move it to one it can't have, and
+ * (on the server) advance, rename and create work and change its state. It
+ * checks that the list is the server's own tree under the filters, in order,
+ * that the board holds the same work in a column for each state, that each
  * piece of work shows only the stages it has and sits on one of them, that
  * only the picked work has a detail and the page is the list or the detail
- * where the width makes them pages, that a refused move says which stages it
- * can take, and that a change on the server moves one row and loads nothing
- * again.
+ * where the width makes them pages, that a pick opens that work and keeps it
+ * in the address, that a key lands on the card the board's keys say and
+ * Escape closes the detail and returns the focus, that a refused move says
+ * which stages it can take, and that a change on the server moves one row or
+ * card and loads nothing again.
  *
  * Under tear-browser 0.4.0 an open stream stops reaching the page after a
  * real press, so the checks against the server's store hold while `inputs` is
@@ -34,7 +39,15 @@ import * as Work from "@upkeep/api/work/Service";
 import { Effect, Schema } from "effect";
 import { drive, sheetTest, step } from "./search/suite.ts";
 import { pickInMenu, serverView } from "./system-harness.ts";
-import { buildTree, everyWork, noFilter, shown, states } from "./work/tree.ts";
+import { boardStep, isBoardKey } from "./work/board.ts";
+import {
+  buildTree,
+  columnsOf,
+  everyWork,
+  noFilter,
+  shown,
+  states,
+} from "./work/tree.ts";
 
 const general = CoordinatorId.make("general");
 const homeAssistant = CoordinatorId.make("home-assistant");
@@ -205,6 +218,11 @@ const ViewSchema = Schema.Struct({
   loaded: Schema.Boolean,
   page: Schema.NullOr(Schema.String),
   selected: Schema.String,
+  /** The address's `work`, which is the picked work. */
+  address: Schema.String,
+  layout: Schema.String,
+  /** The board alone has the sheet, with the detail not beside it. */
+  alone: Schema.Boolean,
   query: Schema.String,
   coordinator: Schema.String,
   states: Schema.Array(Schema.String),
@@ -226,6 +244,25 @@ const ViewSchema = Schema.Struct({
       title: Schema.String,
       state: Schema.String,
       goal: Schema.NullOr(Schema.String),
+      current: Schema.Boolean,
+      focusable: Schema.Boolean,
+    }),
+  ),
+  /** The board's columns, with the count in each heading and the cards it holds. */
+  columns: Schema.Array(
+    Schema.Struct({
+      state: Schema.String,
+      count: Schema.Number,
+      cards: Schema.Array(Schema.String),
+    }),
+  ),
+  cards: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      title: Schema.String,
+      state: Schema.String,
+      column: Schema.String,
+      stage: Schema.String,
       current: Schema.Boolean,
       focusable: Schema.Boolean,
     }),
@@ -255,11 +292,13 @@ type DriveAct =
       readonly value: string;
     }
   | { readonly kind: "chip"; readonly state: State }
+  | { readonly kind: "view"; readonly value: "list" | "board" }
   | { readonly kind: "clear" }
   | { readonly kind: "fold"; readonly group: string }
   | { readonly kind: "pick"; readonly work: string }
   | { readonly kind: "jump"; readonly work: string }
   | { readonly kind: "back" }
+  | { readonly kind: "escape" }
   | { readonly kind: "key"; readonly key: string }
   | { readonly kind: "advance"; readonly work: string }
   | { readonly kind: "stage"; readonly work: string; readonly stage: Stage }
@@ -335,6 +374,9 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             ? (element.dataset["page"] ?? null)
             : null,
         selected: dataset("selected"),
+        address: new URL(location.href).searchParams.get("work") ?? "",
+        layout: dataset("view"),
+        alone: root?.querySelector(".split[data-alone]") != null,
         query: dataset("query"),
         coordinator: dataset("coordinator"),
         states: dataset("states")
@@ -368,6 +410,31 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             goal:
               li.closest("[data-goal]")?.getAttribute("data-goal") ??
               (li.closest("[data-group='loose']") === null ? null : "loose"),
+            current: li.getAttribute("aria-current") === "true",
+            focusable:
+              li.querySelector("[data-open]")?.getAttribute("tabindex") === "0",
+          }),
+        ),
+        columns: [...(root?.querySelectorAll("[data-column]") ?? [])].map(
+          (each) => ({
+            state: each.getAttribute("data-column") ?? "",
+            count: Number(
+              each.querySelector("[data-column-count]")?.textContent?.trim() ??
+                "0",
+            ),
+            cards: [...each.querySelectorAll("li.card[data-work]")].map(
+              (li) => li.getAttribute("data-work") ?? "",
+            ),
+          }),
+        ),
+        cards: [...(root?.querySelectorAll("li.card[data-work]") ?? [])].map(
+          (li) => ({
+            id: li.getAttribute("data-work") ?? "",
+            title: li.getAttribute("data-title") ?? "",
+            state: li.getAttribute("data-state") ?? "",
+            column:
+              li.closest("[data-column]")?.getAttribute("data-column") ?? "",
+            stage: li.getAttribute("data-stage") ?? "",
             current: li.getAttribute("aria-current") === "true",
             focusable:
               li.querySelector("[data-open]")?.getAttribute("tabindex") === "0",
@@ -445,7 +512,23 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         ),
       );
 
-    const pick = (work: string) => press(`[data-open="${work}"]`);
+    const pick = (work: string) =>
+      withRoot((handle) =>
+        handle.evaluate((root, selector) => {
+          const target = root?.querySelector(selector);
+
+          if (
+            target instanceof HTMLElement &&
+            !target.hasAttribute("disabled")
+          ) {
+            target.click();
+
+            return true;
+          }
+
+          return false;
+        }, `[data-open="${work}"]`),
+      );
 
     const picked = () =>
       page.evaluate(
@@ -455,6 +538,23 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             ?.shadowRoot?.querySelector("upkeep-work")
             ?.getAttribute("data-selected") ?? "",
       );
+
+    /** Whether the sheet shows this work as picked once it has drawn: a narrow screen swaps its pages a microtask later. Tear holds the page's timers while an action runs, so this waits on the sheet's own update, never a timeout. */
+    const selectedSoon = (work: string) =>
+      page.evaluate(async (wanted) => {
+        const element = document
+          .querySelector("upkeep-app")
+          ?.shadowRoot?.querySelector("upkeep-work");
+
+        for (let turn = 0; turn < 5; turn += 1) {
+          await Promise.resolve();
+
+          if (element != null && "updateComplete" in element)
+            await element.updateComplete;
+        }
+
+        return element?.getAttribute("data-selected") === wanted;
+      }, work);
 
     const open = async (work: string) => {
       if ((await picked()) !== work) await pick(work);
@@ -467,32 +567,139 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         return set(`[data-filter="${action.field}"]`, action.value, "change");
       case "chip":
         return press(`[data-filter-state="${action.state}"]`);
+      case "view":
+        return withRoot((handle) =>
+          handle.evaluate((root, value) => {
+            const segment = root
+              ?.querySelector("[data-view]")
+              ?.shadowRoot?.querySelector(`input[value="${value}"]`);
+
+            if (segment instanceof HTMLElement) segment.click();
+          }, action.value),
+        );
       case "clear":
         return press('[data-action="clear-filters"]');
       case "fold":
         return press(`[data-fold="${action.group}"]`);
-      case "pick":
-        return pick(action.work);
+      case "pick": {
+        if ((await pick(action.work)) && !(await selectedSoon(action.work)))
+          throw new Error(`Pressing ${action.work} didn't pick it`);
+
+        return;
+      }
+
       case "jump":
         return page.evaluate(pickInMenu, `work:${action.work}`);
       case "back":
         return press("[data-back]");
-      case "key":
-        return withRoot((handle) =>
+      case "escape": {
+        const before = await picked();
+
+        if (before === "") return;
+
+        const closed = await withRoot((handle) =>
+          handle.evaluate(async (root, work) => {
+            const element = document
+              .querySelector("upkeep-app")
+              ?.shadowRoot?.querySelector("upkeep-work");
+
+            const detail = root?.querySelector("[data-detail]");
+
+            if (root == null || detail == null) return "none";
+
+            detail.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Escape",
+                bubbles: true,
+                composed: true,
+                cancelable: true,
+              }),
+            );
+
+            // Narrow Escape goes back through history, which settles on a later task: only a wide board is held to it here
+            if (innerWidth < 960) return "none";
+
+            for (let turn = 0; turn < 5; turn += 1) {
+              await Promise.resolve();
+
+              if (element != null && "updateComplete" in element)
+                await element.updateComplete;
+            }
+
+            if (element?.getAttribute("data-selected") !== "")
+              return "stayed open";
+
+            const found = root.querySelector(
+              `[data-open="${CSS.escape(work)}"]`,
+            );
+
+            return found === null || root.activeElement === found
+              ? "closed"
+              : "lost the focus";
+          }, before),
+        );
+
+        if (closed !== "closed" && closed !== "none")
+          throw new Error(`Escape on ${before}: the detail ${closed}`);
+
+        return;
+      }
+
+      case "key": {
+        const keyed = await withRoot((handle) =>
           handle.evaluate((root, key) => {
             const from = root?.querySelector(
               "[data-open]:focus, [data-open][tabindex='0']",
             );
 
-            from?.dispatchEvent(
+            // A narrow detail page hides the board, and a hidden card can't take the focus
+            if (
+              root == null ||
+              from == null ||
+              from.getClientRects().length === 0
+            )
+              return null;
+
+            const columns = [...root.querySelectorAll("[data-column]")].map(
+              (column) =>
+                [...column.querySelectorAll("[data-open]")].map(
+                  (card) => card.getAttribute("data-open") ?? "",
+                ),
+            );
+
+            from.dispatchEvent(
               new KeyboardEvent("keydown", {
                 key,
                 bubbles: true,
                 composed: true,
+                cancelable: true,
               }),
             );
+
+            return {
+              columns,
+              from: from.getAttribute("data-open") ?? "",
+              after: root.activeElement?.getAttribute("data-open") ?? null,
+            };
           }, action.key),
         );
+
+        if (
+          keyed !== null &&
+          keyed.columns.length > 0 &&
+          isBoardKey(action.key)
+        ) {
+          const expected = boardStep(keyed.columns, keyed.from, action.key);
+
+          if (expected !== undefined && keyed.after !== expected)
+            throw new Error(
+              `${action.key} from ${keyed.from} landed on ${keyed.after}, not ${expected}`,
+            );
+        }
+
+        return;
+      }
+
       case "advance":
         await open(action.work);
 
@@ -618,6 +825,13 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     if (!view.present) return out;
 
     out.push(
+      ...(["list", "board"] as const).flatMap((value) =>
+        // The model spends most steps on rows and cards, so the view is offered
+        // often enough that a run is sure to move between the two
+        Array.from({ length: 8 }, () =>
+          step(drive<DriveAct, Act>({ kind: "view", value })),
+        ),
+      ),
       ...queries.map((value) =>
         step(drive<DriveAct, Act>({ kind: "query", value })),
       ),
@@ -645,9 +859,12 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ...[...view.groups.map((group) => group.id), ...groupIds].map((group) =>
         step(drive<DriveAct, Act>({ kind: "fold", group })),
       ),
-      ...["ArrowDown", "ArrowUp", "Home", "End"].map((key) =>
-        step(drive<DriveAct, Act>({ kind: "key", key })),
+      ...["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].map(
+        (key) => step(drive<DriveAct, Act>({ kind: "key", key })),
       ),
+      ...(view.selected !== "" && (view.layout === "board" || view.width < 960)
+        ? [step(drive<DriveAct, Act>({ kind: "escape" }))]
+        : []),
       ...(view.page === "detail"
         ? [
             step(drive<DriveAct, Act>({ kind: "back" })),
@@ -659,7 +876,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
     for (const found of server.work)
       out.push(step(drive<DriveAct, Act>({ kind: "jump", work: found.id })));
 
-    for (const row of view.rows) {
+    for (const row of [...view.rows, ...view.cards]) {
       out.push(
         step(drive<DriveAct, Act>({ kind: "pick", work: row.id })),
         step(drive<DriveAct, Act>({ kind: "advance", work: row.id })),
@@ -738,18 +955,42 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         );
     } else expect(view.page, "a-wide-screen-shows-both").toEqual("split");
 
-    // Only the picked row is current, and the keys land on a row of the list
-    for (const row of view.rows)
+    // Only the picked row or card is current, and the keys land on one of the list
+    for (const row of [...view.rows, ...view.cards])
       expect(row.current, "the-picked-row-is-the-current-one").toEqual(
         row.id === view.selected,
       );
 
     expect(
-      view.rows.filter((row) => row.focusable).length <= 1,
+      [...view.rows, ...view.cards].filter((row) => row.focusable).length <= 1,
       "one-row-takes-the-tab-stop",
     ).toEqual(true);
 
-    for (const row of view.rows) {
+    // The list or the board is drawn, never both, and a wide board has the whole sheet until something is picked
+    expect(
+      view.layout === "board"
+        ? view.rows.length === 0
+        : view.cards.length === 0 && view.columns.length === 0,
+      "the-list-and-the-board-are-not-both-drawn",
+    ).toEqual(true);
+
+    expect(
+      view.alone,
+      "a-wide-board-has-the-sheet-until-something-is-picked",
+    ).toEqual(
+      view.layout === "board" && view.width >= 960 && view.selected === "",
+    );
+
+    if (view.alone)
+      expect(view.details.length, "an-alone-board-has-no-detail").toEqual(0);
+
+    // Where the change is not a page swap, the address is the picked work
+    if (view.page === "split")
+      expect(view.address, "the-picked-work-is-in-the-address").toEqual(
+        view.selected,
+      );
+
+    for (const row of [...view.rows, ...view.cards]) {
       const found = stored.get(row.id);
 
       if (snap.inputs === 0)
@@ -791,10 +1032,36 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       ...(open("loose") ? under.loose.map((found) => found.id) : []),
     ];
 
-    expect(
-      view.rows.map((row) => row.id),
-      "the-list-holds-the-servers-work-under-the-filters-in-tree-order",
-    ).toEqual(wanted);
+    if (view.layout === "list")
+      expect(
+        view.rows.map((row) => row.id),
+        "the-list-holds-the-servers-work-under-the-filters-in-tree-order",
+      ).toEqual(wanted);
+
+    // The board holds the same work under the same filters, by state, in the chips' order
+    if (view.layout === "board" && everyWork(under).length > 0) {
+      const columns = columnsOf(everyWork(under), filter);
+
+      expect(
+        view.columns.map((column) => column.state),
+        "the-board-has-a-column-for-each-state-the-chips-allow",
+      ).toEqual(columns.map((column) => column.state));
+
+      expect(
+        view.columns.map((column) => column.cards),
+        "the-board-holds-the-servers-work-under-the-filters-by-state",
+      ).toEqual(columns.map((column) => column.work.map((found) => found.id)));
+
+      expect(
+        view.columns.map((column) => column.count),
+        "a-column-counts-its-cards",
+      ).toEqual(columns.map((column) => column.work.length));
+
+      for (const card of view.cards)
+        expect(card.column, "a-card-is-in-its-states-column").toEqual(
+          card.state,
+        );
+    }
 
     expect(
       view.count,

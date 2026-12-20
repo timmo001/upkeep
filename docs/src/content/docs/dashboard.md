@@ -162,10 +162,14 @@ and **All** is always there.
 
 ### Work
 
-**Work** is the tree, Project › Goal › work, and a board of the same work by
-state. Each piece of work shows only its own stages, its flow options, links and
-branch claims, and can be created, edited, moved on, linked and unlinked.
-Starting work is the coordinator's, never the dashboard's.
+**Work** is a list and the picked work's detail side by side, over the whole
+window. The list is the tree, Project › Goal › work, and a **Board** switch (kept
+on this device) shows the same filtered work as a column for each state instead,
+with a compact card for each piece of work. Pick a card and its detail opens
+beside the board; Escape closes it. Each piece of work shows only its own
+stages, its flow options, links and branch claims, and can be created, edited,
+moved on, linked and unlinked. Starting work is the coordinator's, never the
+dashboard's.
 
 ### Automations
 

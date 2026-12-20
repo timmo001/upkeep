@@ -1,17 +1,25 @@
 /**
  * The Work sheet, `<upkeep-work>`, as wide as the window and still over it:
- * the work on the left in a list, the picked piece on the right, and on a
- * narrow screen the list alone with the piece as a page of its own.
+ * the work on the left, the picked piece on the right, and on a narrow screen
+ * the list alone with the piece as a page of its own.
  *
- * The list holds every piece of work in a compact row (title, kind, its stage,
- * state, coordinator and how long since it changed), grouped by project and
- * goal under headings that stay in view and fold, with work that has no goal
- * last. Above it are a search of titles and ids, the coordinator, the five
- * state chips with how many each would show, the kind and the repository,
- * kept on this device (the search starts empty). The tree is loaded once with
- * `work.projects`, `work.goals` and `work.list`, then `work.changes` is applied
- * one piece of work at a time through `applyWork`, so a change moves one row
- * and nothing refetches or polls.
+ * The left pane is a list or a board, switched at its top and kept on this
+ * device. The list holds every piece of work in a compact row (title, kind,
+ * its stage, state, coordinator and how long since it changed), grouped by
+ * project and goal under headings that stay in view and fold, with work that
+ * has no goal last. The board has a column for each state with how many it
+ * holds, and a compact card for each piece of work (title, kind, stage,
+ * coordinator, age): with nothing picked it takes the whole sheet, picking a
+ * card opens the piece beside it and the board narrows to make room (its
+ * columns scroll across), and on a narrow screen its columns scroll across
+ * with one almost a screen wide. Above either are a search of titles and ids,
+ * the coordinator, the five state chips with how many each would show (with
+ * one on, the board has only that state's column), the kind and the
+ * repository, kept on this device (the search starts empty). Both draw from
+ * one memoised model: the tree is loaded once with `work.projects`,
+ * `work.goals` and `work.list`, then `work.changes` is applied one piece of
+ * work at a time through `applyWork`, so a change moves one row or card and
+ * nothing refetches or polls.
  *
  * The picked piece's side has its body, its own stages with Advance and a move
  * to another, its state, its links, the workers on it and why they are
@@ -19,8 +27,9 @@
  * as they start and end), its Inbox thread and its branch claims, and can be
  * edited, moved on, linked and unlinked. Starting work is the coordinator's,
  * never the dashboard's. A jump here (`open({ area: "work", params })`) picks
- * the piece. It is in the address (`work`), so on a narrow screen Back, the
- * chevron and Escape return to the list.
+ * the piece in either view. It is in the address (`work`), so on a narrow
+ * screen, or over a board, Back, the chevron and Escape return to the list or
+ * board.
  */
 import { CoordinatorId, type GoalId, RepoSlug, WorkId } from "@upkeep/api/ids";
 import type { Coordinator } from "@upkeep/api/coordinators/Schema";
@@ -62,6 +71,7 @@ import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-expansion.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
+import "@timmo001/groundwork-ui/define/gw-segmented.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { phCaretDown, phCaretRight } from "../icons.ts";
@@ -77,10 +87,12 @@ import {
 import { checkedOf, Sheet, valueOf } from "../search/sheet.ts";
 import { MasterDetail, masterDetailStyles } from "../shell/master-detail.ts";
 import type { Remote } from "../shell/remote.ts";
+import { boardStep, isBoardKey } from "./board.ts";
 import { linkKinds, type LinkKind, linkText, parseLink } from "./link.ts";
 import {
   applyWork,
   buildTree,
+  columnsOf,
   countsOf,
   everyWork,
   type Filter,
@@ -102,7 +114,23 @@ const storage = getStorage();
 
 const filtersKey = "upkeep.work.filters";
 const foldedKey = "upkeep.work.folded";
+const viewKey = "upkeep.work.view";
 const widthKey = "upkeep.work.list.width";
+
+const views = ["list", "board"] as const;
+
+type View = (typeof views)[number];
+
+const viewOptions = [
+  { value: "list", label: "List" },
+  { value: "board", label: "Board" },
+] satisfies ReadonlyArray<{ value: View; label: string }>;
+
+const storedView = (): View =>
+  Option.getOrElse(
+    Schema.decodeUnknownOption(Schema.Literals(views))(storage.get(viewKey)),
+    () => "list",
+  );
 
 /** What stays of the filters on this device: not the search, which starts empty. */
 const Stored = Schema.Struct({
@@ -182,6 +210,7 @@ export class WorkSheet extends Sheet {
     problem: { state: true },
     filters: { state: true },
     folded: { state: true },
+    layout: { state: true },
     coordinators: { state: true },
     claims: { state: true },
     workers: { state: true },
@@ -266,9 +295,114 @@ export class WorkSheet extends Sheet {
         }
       }
 
-      .item[data-stale] .title::after {
+      .item[data-stale] .title::after,
+      .card[data-stale] .title::after {
         content: " ·";
         color: var(--gw-color-text-warning, var(--gw-color-text-secondary));
+      }
+
+      .bar > gw-segmented {
+        flex: none;
+      }
+
+      .bar > gw-input[data-filter="query"] {
+        flex: 1 1 8rem;
+      }
+
+      /* The board scrolls across, and down, as one: a column's heading stays in view over its cards */
+      .list > .scroll[data-board] {
+        overflow: auto;
+        scroll-snap-type: x proximity;
+      }
+
+      .board {
+        display: flex;
+        gap: var(--gw-space-3);
+        align-items: stretch;
+        box-sizing: border-box;
+        min-block-size: 100%;
+        padding: var(--gw-space-1) var(--gw-space-3) var(--gw-space-4);
+      }
+
+      .column {
+        display: flex;
+        flex: 1 0 14rem;
+        flex-direction: column;
+        gap: var(--gw-space-2);
+        min-width: 14rem;
+      }
+
+      @container (width < 34rem) {
+        .column {
+          flex: 0 0 min(85cqw, 20rem);
+          scroll-snap-align: start;
+        }
+      }
+
+      .column > ul {
+        display: grid;
+        gap: var(--gw-space-2);
+      }
+
+      .column-heading {
+        position: sticky;
+        inset-block-start: 0;
+        z-index: 1;
+        display: flex;
+        gap: var(--gw-space-2);
+        align-items: center;
+        justify-content: space-between;
+        padding: var(--gw-space-1) var(--gw-space-2);
+        font-size: var(--gw-font-size-s);
+        font-weight: var(--gw-font-weight-strong);
+        color: var(--gw-color-text-secondary);
+        background: var(--gw-color-surface-overlay);
+        border-radius: var(--gw-radius-control);
+      }
+
+      .nothing {
+        padding: var(--gw-space-2);
+        text-align: center;
+      }
+
+      .card {
+        display: grid;
+        gap: var(--gw-space-1);
+        min-width: 0;
+        padding: var(--gw-space-1) var(--gw-space-2) var(--gw-space-2);
+        cursor: pointer;
+        background: var(--gw-color-surface-raised);
+        border: var(--gw-border-width) solid var(--gw-color-border-quiet);
+        border-radius: var(--gw-radius-panel);
+      }
+
+      .card:hover {
+        background: var(--gw-color-fill-neutral-hovered);
+      }
+
+      .card[aria-current="true"] {
+        background: var(--gw-color-fill-accent-quiet);
+      }
+
+      .card:has(.open:focus-visible) {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: calc(-1 * var(--gw-focus-width));
+      }
+
+      .card .title {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        line-clamp: 2;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+
+      .card .meta {
+        display: flex;
+        gap: var(--gw-space-2);
+        align-items: center;
+        min-width: 0;
       }
 
       .new {
@@ -312,6 +446,7 @@ export class WorkSheet extends Sheet {
   declare private problem: string | undefined;
   declare private filters: Filter;
   declare private folded: ReadonlyArray<string>;
+  declare private layout: View;
   declare private coordinators: ReadonlyArray<Coordinator>;
   declare private claims: ReadonlyArray<BranchClaim>;
   /** What is running for the picked work: its sessions, runs and checks, and why. */
@@ -328,6 +463,7 @@ export class WorkSheet extends Sheet {
   private goals: ReadonlyArray<Goal> = [];
   private createError: string | undefined;
   private seenTarget: unknown;
+  private revealed: WorkId | undefined;
   private feeding:
     { readonly work: WorkId; readonly fiber: Following } | undefined;
 
@@ -343,6 +479,7 @@ export class WorkSheet extends Sheet {
     (tree: Tree, filters: Filter, folded: ReadonlyArray<string>) => {
       const everyone = everyWork(tree);
       const rows = shown(tree, filters);
+      const columns = columnsOf(everyWork(rows), filters);
 
       const groups = [
         ...rows.projects.map((node) => ({
@@ -381,6 +518,10 @@ export class WorkSheet extends Sheet {
               goal.work.map((work) => String(work.id)),
             ),
           ),
+        columns,
+        board: columns.map((column) =>
+          column.work.map((work) => String(work.id)),
+        ),
       };
     },
   );
@@ -393,6 +534,7 @@ export class WorkSheet extends Sheet {
     this.problem = undefined;
     this.filters = storedFilters();
     this.folded = storedFolded();
+    this.layout = storedView();
     this.coordinators = [];
     this.claims = [];
     this.workers = [];
@@ -610,6 +752,42 @@ export class WorkSheet extends Sheet {
       : [...this.folded, id];
     storage.set(foldedKey, this.folded);
   }
+
+  private show(layout: View) {
+    this.layout = layout;
+    storage.set(viewKey, layout);
+  }
+
+  /** The arrow keys on the board: along a column, home and end to its ends, and across to the next column. */
+  private readonly onBoardKey = (event: KeyboardEvent) => {
+    if (
+      !isBoardKey(event.key) ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return;
+
+    const from = MasterDetail.openOf(event);
+
+    if (from === undefined) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    const to = boardStep(
+      this.view(this.tree, this.filters, this.folded).board,
+      from,
+      event.key,
+    );
+
+    if (to === undefined) return;
+
+    this.md.cursor = to;
+    this.md.focusOpen(to);
+    this.requestUpdate();
+  };
 
   private flag(id: WorkId, on: boolean) {
     const next = new Set(this.busy);
@@ -874,6 +1052,70 @@ export class WorkSheet extends Sheet {
     </section>`;
   }
 
+  private card(work: Work, now: number, tabbable: boolean) {
+    const id = String(work.id);
+
+    return html`<li
+      class="card"
+      data-work=${id}
+      data-kind=${work.kind}
+      data-state=${work.state}
+      data-stage=${work.stage ?? ""}
+      data-coordinator=${work.coordinator}
+      data-title=${work.title}
+      ?data-stale=${work.stale}
+      aria-current=${this.md.selected === work.id ? "true" : nothing}
+      @click=${() => this.md.pick(work.id)}
+    >
+      <button
+        type="button"
+        class="open"
+        data-open=${id}
+        tabindex=${tabbable ? 0 : -1}
+      >
+        <span class="title">${work.title}</span>
+      </button>
+      <span class="meta">
+        <gw-chip size="xs">${work.kind}</gw-chip>
+        <span class="quiet"
+          >${[work.stage ?? "no stage", this.nameOf(work.coordinator), ago(work, now)].join(" · ")}</span
+        >
+      </span>
+    </li>`;
+  }
+
+  private board(
+    columns: ReturnType<typeof this.view>["columns"],
+    now: number,
+    tabbable: string | undefined,
+  ) {
+    return html`<div class="board" data-board @keydown=${this.onBoardKey}>
+      ${columns.map(
+        (column) =>
+          html`<section class="column" data-column=${column.state}>
+            <h3 class="column-heading">
+              <span>${stateLabel[column.state]}</span>
+              <gw-chip size="xs" data-column-count
+                >${column.work.length}</gw-chip
+              >
+            </h3>
+            ${
+              column.work.length === 0
+                ? html`<p class="quiet nothing" data-nothing>Nothing here</p>`
+                : html`<ul>
+                    ${repeat(
+                      column.work,
+                      (work) => work.id,
+                      (work) =>
+                        this.card(work, now, String(work.id) === tabbable),
+                    )}
+                  </ul>`
+            }
+          </section>`,
+      )}
+    </div>`;
+  }
+
   private bar(view: ReturnType<typeof this.view>) {
     const { filters } = this;
     const { counts } = view;
@@ -884,6 +1126,15 @@ export class WorkSheet extends Sheet {
       aria-label="Work filters"
       data-bar
     >
+      <gw-segmented
+        size="small"
+        label="Show work as"
+        data-view
+        .value=${this.layout}
+        .options=${viewOptions}
+        @change=${(event: Event) =>
+          this.show(valueOf(event) === "board" ? "board" : "list")}
+      ></gw-segmented>
       <gw-input
         type="search"
         size="small"
@@ -1403,6 +1654,19 @@ export class WorkSheet extends Sheet {
   protected override updated(changed: PropertyValues) {
     super.updated(changed);
     this.jumped();
+
+    // The board narrows to make room for the detail, which can leave the picked card off to the side
+    if (this.layout === "board" && this.md.selected !== this.revealed) {
+      const picked = this.md.selected;
+
+      this.revealed = picked;
+
+      if (picked !== undefined)
+        this.md
+          .found(`[data-open="${CSS.escape(picked)}"]`)
+          ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+
     this.feed(this.md.selected);
     this.dataset["load"] = this.loaded ? "ready" : "loading";
     this.dataset["states"] = this.filters.states.join(",");
@@ -1410,6 +1674,7 @@ export class WorkSheet extends Sheet {
     this.dataset["kind"] = this.filters.kind ?? "";
     this.dataset["repo"] = this.filters.repo ?? "";
     this.dataset["query"] = this.filters.query;
+    this.dataset["view"] = this.layout;
   }
 
   override render() {
@@ -1418,7 +1683,9 @@ export class WorkSheet extends Sheet {
     const picked = this.md.selected;
     const work = picked === undefined ? undefined : this.tree.byId.get(picked);
 
-    this.md.stops = view.stops;
+    this.md.stops = this.layout === "board" ? view.board.flat() : view.stops;
+    this.md.listAlone = this.layout === "board";
+    this.md.listFallbackRem = this.layout === "board" ? 44 : undefined;
 
     const tabbable = this.md.tabbable();
 
@@ -1431,7 +1698,7 @@ export class WorkSheet extends Sheet {
             >`
       }
       ${this.newWork()}
-      <div class="scroll">
+      <div class="scroll" ?data-board=${this.layout === "board"}>
         ${
           view.shown === 0
             ? this.loaded
@@ -1457,7 +1724,9 @@ export class WorkSheet extends Sheet {
                   data-empty
                   aria-busy="true"
                 ></gw-skeleton-lines>`
-            : view.groups.map((group) => this.group(group, now, tabbable))
+            : this.layout === "board"
+              ? this.board(view.columns, now, tabbable)
+              : view.groups.map((group) => this.group(group, now, tabbable))
         }
       </div>`;
 
