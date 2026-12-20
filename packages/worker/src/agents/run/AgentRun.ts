@@ -16,6 +16,7 @@ import { Service as Held } from "@upkeep/api/held/Service";
 import type { Choice } from "@upkeep/api/held/Schema";
 import type { HeldKind } from "@upkeep/api/held/Schema";
 import type { RepoSlug, SessionId } from "@upkeep/api/ids";
+import { WikiPath } from "@upkeep/api/ids";
 import { Service as Infra } from "@upkeep/api/infra/Service";
 import { isHeal } from "@upkeep/api/runs/heal";
 import { Service as Sessions } from "@upkeep/api/sessions/Service";
@@ -48,6 +49,7 @@ import { Outages } from "./Outages.ts";
 import { type Parsed, type Question, readOutput, slug } from "./Output.ts";
 import { compose } from "./Prompt.ts";
 import { pushPolicy } from "./pushPolicy.ts";
+import { standingNotes } from "./Standing.ts";
 import { expiry, graceMinutes, minutesFor, Phase } from "./timebox.ts";
 import * as Workspaces from "./Workspace.ts";
 import type { Workspace } from "./Workspace.ts";
@@ -78,6 +80,8 @@ export interface AgentRequest {
   readonly force?: boolean;
   /** A `report`'s stable id, instead of `<automation>:<title slug>:<date>`. */
   readonly reportId?: string;
+  /** Start from the coordinator's standing notes for `repo`, as a heal's investigator always does. */
+  readonly standing?: boolean;
 }
 
 export interface AgentResult {
@@ -129,6 +133,8 @@ interface Spec {
   readonly findings: ReadonlyArray<Finding>;
   readonly edits: boolean;
   readonly minutes: number;
+  /** What the coordinator's page keeps about the repository, for the prompt. */
+  readonly standing?: string;
 }
 
 interface Conversation {
@@ -287,6 +293,7 @@ export const make = Effect.gen(function* () {
         edits: spec.edits,
         contract: spec.contract,
         hold: current.hold,
+        ...(spec.standing !== undefined && { standing: spec.standing }),
       });
 
       const attempt = Effect.gen(function* () {
@@ -413,6 +420,34 @@ export const make = Effect.gen(function* () {
 
   const checkoutFailed = (error: { readonly message: string }) =>
     failed(error.message);
+
+  /**
+   * The coordinator's standing notes for the request's repository, for a heal
+   * investigator or a request that asks for them (a Shepherd fix): from the
+   * `## Standing notes` of `coordinators/<id>`, nothing when the page, the
+   * section or the entry isn't there.
+   */
+  const standingFor = Effect.fnUntraced(function* (request: AgentRequest) {
+    const current = yield* CurrentRun;
+
+    if (
+      request.repo === undefined ||
+      !(request.standing === true || isHeal(current.run.fired))
+    )
+      return "";
+
+    const page = yield* wiki
+      .page({
+        path: Schema.decodeSync(WikiPath)(
+          `coordinators/${current.coordinator}`,
+        ),
+      })
+      .pipe(Effect.option);
+
+    return Option.isNone(page)
+      ? ""
+      : standingNotes(page.value.markdown, request.repo);
+  });
 
   /** The reviewer's points on the worktree's commits, in a session of its own that always ends. */
   const review = (
@@ -778,6 +813,8 @@ export const make = Effect.gen(function* () {
             return workspace.keep;
           });
 
+          const standing = yield* standingFor(request);
+
           const conversation = yield* converse(
             {
               key: request.key,
@@ -789,6 +826,7 @@ export const make = Effect.gen(function* () {
               findings: request.findings,
               edits: request.edits,
               minutes: minutesFor(request.role, request.minutes),
+              standing,
             },
             workspace,
           );

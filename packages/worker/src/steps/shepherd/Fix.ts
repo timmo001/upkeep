@@ -864,6 +864,7 @@ export const fix = Effect.fnUntraced(function* (input: FixInput) {
             ref: startRef,
             edits: true,
             push: "caller",
+            standing: true,
           })
         : undefined;
 

@@ -1,7 +1,8 @@
 /**
  * The prompt an agent starts from, a pure module: the same input always makes
  * the same text. In order: the role in one line, whose run it works for, the
- * step's own prompt, the findings as one JSON block (cut at 40 KB, with how
+ * step's own prompt, the coordinator's standing notes for the repository when
+ * it has any, the findings as one JSON block (cut at 40 KB, with how
  * many were left out), where the workspace is and what it may do there, and
  * the output contract's instructions with an example block.
  */
@@ -39,6 +40,8 @@ export interface PromptInput {
   readonly contract: OutputContract;
   /** Try it and the trial: nothing is pushed or posted. */
   readonly hold: boolean;
+  /** What the coordinator's page keeps about this repository (see `Standing.ts`); nothing when empty or absent. */
+  readonly standing?: string;
 }
 
 const encoder = new TextEncoder();
@@ -91,6 +94,11 @@ export const compose = (input: PromptInput) => {
     roleLine[input.role],
     `You are working for Upkeep run ${input.run} of automation ${input.automation}, under Coordinator: ${input.coordinator}.`,
     input.prompt,
+    ...(input.standing === undefined || input.standing === ""
+      ? []
+      : [
+          `Standing notes the owner keeps for this repository on ${input.coordinator}'s page. Follow them:\n\n${input.standing}`,
+        ]),
     findingsBlock(input.findings),
     workspaceLine(input),
     contract.instructions,
