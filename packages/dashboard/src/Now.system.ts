@@ -257,7 +257,10 @@ export default rightTest<never, Act>({
       choice<Action<never, Act>>({ page: { kind: "resize", to: "narrow" } }),
       choice<Action<never, Act>>({ page: { kind: "resize", to: "phone" } }),
       choice<Action<never, Act>>({
-        page: { kind: "press", selector: "upkeep-live header button" },
+        page: {
+          kind: "press",
+          selector: "upkeep-live header [data-scope] input:not(:checked)",
+        },
       }),
       ...coordinators.flatMap((name) =>
         name === snap.coordinator
@@ -272,7 +275,7 @@ export default rightTest<never, Act>({
         choice<Action<never, Act>>({
           page: {
             kind: "press",
-            selector: `upkeep-live [data-row="${row.row}"] button.link`,
+            selector: `upkeep-live [data-row="${row.row}"] [data-explain]`,
           },
         }),
       ),
@@ -282,7 +285,7 @@ export default rightTest<never, Act>({
             choice<Action<never, Act>>({
               page: {
                 kind: "press",
-                selector: `upkeep-live [data-row="${detail.row}"] button`,
+                selector: `upkeep-live [data-row="${detail.row}"] gw-button`,
               },
             }),
           ]),

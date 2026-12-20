@@ -200,7 +200,13 @@ const pageFor = (sheet: string | undefined, tab: string | undefined) =>
             .first()
             .evaluate(
               (element) => {
-                if (element instanceof HTMLElement) element.click();
+                // An expansion's summary lives in its own shadow root: press that
+                const target =
+                  element.localName === "gw-expansion"
+                    ? (element.shadowRoot?.querySelector("summary") ?? element)
+                    : element;
+
+                if (target instanceof HTMLElement) target.click();
               },
               undefined,
               { timeout: 3000 },

@@ -195,18 +195,4 @@ export const panel = css`
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-
-  button.link {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--gw-color-accent, LinkText);
-    font: inherit;
-    text-align: start;
-    cursor: pointer;
-  }
-
-  button.link:focus-visible {
-    outline: 2px solid var(--gw-color-focus, Highlight);
-  }
 `;

@@ -24,10 +24,15 @@ import * as Live from "@upkeep/api/live/Service";
 import type { WorkTimeStatus } from "@upkeep/api/runs/Schema";
 import * as Runs from "@upkeep/api/runs/Service";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { DateTime, Effect, Fiber, Stream } from "effect";
 import { html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
+import { valueOf } from "../search/sheet.ts";
 import {
   openContext,
   remoteContext,
@@ -377,13 +382,14 @@ export class LivePanel extends LitElement {
     >
       <div class="line">
         <gw-chip tone="neutral">${each.kind}</gw-chip>
-        <button
-          class="link grow"
-          type="button"
+        <gw-button
+          appearance="plain"
+          size="small"
+          class="grow"
+          data-explain
           @click=${() => this.explain(each.key)}
+          >${each.label}</gw-button
         >
-          ${each.label}
-        </button>
         <span class="quiet"
           >${since(DateTime.toEpochMillis(item.since), now)}</span
         >
@@ -423,9 +429,14 @@ export class LivePanel extends LitElement {
           )}
         </ul>`;
       case "loading":
-        return html`<p aria-busy="true">Loading</p>`;
+        return html`<gw-skeleton-lines
+          lines="3"
+          aria-busy="true"
+        ></gw-skeleton-lines>`;
       case "failed":
-        return html`<p>The server didn't answer for ${detail.key}.</p>`;
+        return html`<gw-alert tone="danger"
+          >The server didn't answer for ${detail.key}.</gw-alert
+        >`;
     }
   }
 
@@ -440,9 +451,12 @@ export class LivePanel extends LitElement {
     >
       <header>
         <h3>Why it's running</h3>
-        <button class="link" type="button" @click=${() => this.closeDetail()}>
-          Close
-        </button>
+        <gw-button
+          appearance="plain"
+          size="small"
+          @click=${() => this.closeDetail()}
+          >Close</gw-button
+        >
       </header>
       ${this.detailBody(detail, now)}
     </section>`;
@@ -457,17 +471,20 @@ export class LivePanel extends LitElement {
     return html`
       <header>
         <h2>Now</h2>
-        <button
-          class="link"
-          type="button"
-          aria-pressed=${this.everyone}
-          @click=${() => {
-            this.everyone = !this.everyone;
+        <gw-segmented
+          size="small"
+          label="Coordinators"
+          data-scope
+          .value=${this.everyone ? "all" : "this"}
+          .options=${[
+            { value: "this", label: "This one" },
+            { value: "all", label: "All" },
+          ]}
+          @change=${(event: Event) => {
+            this.everyone = valueOf(event) === "all";
             this.reopen();
           }}
-        >
-          ${this.everyone ? "Only this coordinator" : "All coordinators"}
-        </button>
+        ></gw-segmented>
       </header>
       ${
         away !== undefined && !away.workTime
@@ -490,29 +507,36 @@ export class LivePanel extends LitElement {
           ? nothing
           : html`<div class="line quiet" data-work-filter=${work}>
               Showing ${work}
-              <button
-                class="link"
-                type="button"
+              <gw-button
+                appearance="plain"
+                size="small"
                 @click=${() => {
                   this.workCleared = true;
                   this.reopen();
                 }}
+                >Clear</gw-button
               >
-                Clear
-              </button>
             </div>`
       }
       ${
         this.load === "unreachable"
-          ? html`<p role="alert">The server didn't answer. Trying again.</p>`
+          ? html`<gw-alert tone="warning" urgent
+              >The server didn't answer. Trying again.</gw-alert
+            >`
           : nothing
       }
       <div class="scroll">
         ${
           rows.length === 0
-            ? html`<p class="quiet" data-empty>
-                ${this.load === "loading" ? "Loading" : "Nothing is running."}
-              </p>`
+            ? this.load === "loading"
+              ? html`<gw-skeleton-lines
+                  lines="4"
+                  data-empty
+                  aria-busy="true"
+                ></gw-skeleton-lines>`
+              : html`<gw-empty-state data-empty heading="Nothing is running"
+                  >Runs and checks show here while they work.</gw-empty-state
+                >`
             : html`<ul>
                 ${repeat(
                   rows,

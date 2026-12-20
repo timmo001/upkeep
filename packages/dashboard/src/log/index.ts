@@ -17,7 +17,12 @@ import { VirtualizerController } from "@tanstack/lit-virtual";
 import type { AutomationId, LogEntryId, RunId } from "@upkeep/api/ids";
 import type { Entry, RawLog, Read } from "@upkeep/api/log/Schema";
 import * as Log from "@upkeep/api/log/Service";
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-segmented.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { DateTime, Effect, Fiber, Option, Schema, Stream } from "effect";
 import { html, css, LitElement, nothing, type PropertyValues } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
@@ -37,6 +42,7 @@ import {
   selectedContext,
 } from "../shell/contexts.ts";
 import type { Remote } from "../shell/remote.ts";
+import { valueOf } from "../search/sheet.ts";
 import { readOf } from "./filter.ts";
 import { cursorAfter, mergePage, mergeTail, talkOf } from "./merge.ts";
 
@@ -514,14 +520,13 @@ export class LogPanel extends LitElement {
       <div data-text>${entry.text}</div>
       ${
         run !== undefined && (entry.level === "error" || ended(entry))
-          ? html`<button
-              class="link"
-              type="button"
+          ? html`<gw-button
+              appearance="plain"
+              size="small"
               data-action="raw"
               @click=${() => this.openRaw(run)}
-            >
-              Raw log
-            </button>`
+              >Raw log</gw-button
+            >`
           : nothing
       }
     </div>`;
@@ -535,14 +540,19 @@ export class LogPanel extends LitElement {
             Kept until ${DateTime.toDate(raw.raw.until).toLocaleDateString()}.
           </p>`;
       case "loading":
-        return html`<p aria-busy="true">Loading</p>`;
+        return html`<gw-skeleton-lines
+          lines="3"
+          aria-busy="true"
+        ></gw-skeleton-lines>`;
       case "gone":
-        return html`<p>
+        return html`<gw-alert tone="neutral">
           The raw log for ${raw.run} is gone. Raw logs are kept for 7 days, and
           only for failed or needs-you runs.
-        </p>`;
+        </gw-alert>`;
       case "failed":
-        return html`<p>The server didn't answer for ${raw.run}.</p>`;
+        return html`<gw-alert tone="danger"
+          >The server didn't answer for ${raw.run}.</gw-alert
+        >`;
     }
   }
 
@@ -554,13 +564,12 @@ export class LogPanel extends LitElement {
     return html`<section data-row="raw" data-raw=${raw.kind}>
       <header>
         <h3>Raw log</h3>
-        <button
-          class="link"
-          type="button"
+        <gw-button
+          appearance="plain"
+          size="small"
           @click=${() => (this.raw = undefined)}
+          >Close</gw-button
         >
-          Close
-        </button>
       </header>
       ${this.rawBody(raw)}
     </section>`;
@@ -583,30 +592,34 @@ export class LogPanel extends LitElement {
       <header>
         <h2>Log</h2>
         <span class="line">
-          <button
-            class="link"
-            type="button"
+          <gw-segmented
+            size="small"
+            label="Rows"
             data-action="notable"
-            aria-pressed=${!this.notableOnly}
-            @click=${() => {
-              this.notableOnly = !this.notableOnly;
+            .value=${this.notableOnly ? "notable" : "every"}
+            .options=${[
+              { value: "notable", label: "Notable" },
+              { value: "every", label: "Every row" },
+            ]}
+            @change=${(event: Event) => {
+              this.notableOnly = valueOf(event) !== "every";
               this.reopen();
             }}
-          >
-            ${this.notableOnly ? "Show every row" : "Notable only"}
-          </button>
-          <button
-            class="link"
-            type="button"
+          ></gw-segmented>
+          <gw-segmented
+            size="small"
+            label="Coordinators"
             data-action="everyone"
-            aria-pressed=${this.everyone}
-            @click=${() => {
-              this.everyone = !this.everyone;
+            .value=${this.everyone ? "all" : "this"}
+            .options=${[
+              { value: "this", label: "This one" },
+              { value: "all", label: "All" },
+            ]}
+            @change=${(event: Event) => {
+              this.everyone = valueOf(event) === "all";
               this.reopen();
             }}
-          >
-            ${this.everyone ? "Only this coordinator" : "All coordinators"}
-          </button>
+          ></gw-segmented>
         </span>
       </header>
       ${
@@ -614,21 +627,22 @@ export class LogPanel extends LitElement {
           ? nothing
           : html`<div class="line quiet" data-filter>
               Showing ${filters.join(", ")}
-              <button
-                class="link"
-                type="button"
+              <gw-button
+                appearance="plain"
+                size="small"
                 @click=${() => {
                   this.cleared = true;
                   this.reopen();
                 }}
+                >Clear</gw-button
               >
-                Clear
-              </button>
             </div>`
       }
       ${
         this.load === "unreachable"
-          ? html`<p role="alert">The server didn't answer. Trying again.</p>`
+          ? html`<gw-alert tone="warning" urgent
+              >The server didn't answer. Trying again.</gw-alert
+            >`
           : nothing
       }
       <div
@@ -640,9 +654,15 @@ export class LogPanel extends LitElement {
       >
         ${
           this.shown.length === 0
-            ? html`<p class="quiet" data-empty>
-                ${this.load === "loading" ? "Loading" : "Nothing logged yet."}
-              </p>`
+            ? this.load === "loading"
+              ? html`<gw-skeleton-lines
+                  lines="4"
+                  data-empty
+                  aria-busy="true"
+                ></gw-skeleton-lines>`
+              : html`<gw-empty-state data-empty heading="Nothing logged yet"
+                  >Rows land here as work happens.</gw-empty-state
+                >`
             : html`<div
                 class="space"
                 style="height: ${virtualizer.getTotalSize()}px"
@@ -661,18 +681,17 @@ export class LogPanel extends LitElement {
         }
         ${
           this.next !== undefined && this.shown.length > 0
-            ? html`<button
-                class="link"
-                type="button"
+            ? html`<gw-button
+                appearance="plain"
+                size="small"
                 data-action="older"
-                ?disabled=${this.paging}
+                ?loading=${this.paging}
                 @click=${() => {
                   this.pageFailed = false;
                   this.older();
                 }}
-              >
-                ${this.paging ? "Loading" : "Older rows"}
-              </button>`
+                >Older rows</gw-button
+              >`
             : nothing
         }
       </div>

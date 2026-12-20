@@ -179,12 +179,15 @@ export default rightTest<never, Act>({
       choice<Action<never, Act>>({ page: { kind: "resize", to: "narrow" } }),
       choice<Action<never, Act>>({ page: { kind: "resize", to: "phone" } }),
       choice<Action<never, Act>>({
-        page: { kind: "press", selector: 'upkeep-log [data-action="notable"]' },
+        page: {
+          kind: "press",
+          selector: 'upkeep-log [data-action="notable"] input:not(:checked)',
+        },
       }),
       choice<Action<never, Act>>({
         page: {
           kind: "press",
-          selector: 'upkeep-log [data-action="everyone"]',
+          selector: 'upkeep-log [data-action="everyone"] input:not(:checked)',
         },
       }),
       choice<Action<never, Act>>({

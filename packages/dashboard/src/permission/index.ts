@@ -38,7 +38,7 @@ export class Permission extends LitElement {
       padding: var(--gw-space-3, 0.75rem);
       border: var(--gw-border-width, 1px) solid
         var(--gw-color-border-warning, var(--gw-color-border-normal));
-      border-radius: var(--gw-radius-card, 0.5rem);
+      border-radius: var(--gw-radius-panel, 0.5rem);
       background: var(--gw-color-surface-raised);
     }
 

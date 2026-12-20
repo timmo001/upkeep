@@ -14,7 +14,11 @@ import type { CoordinatorId, HeldId } from "@upkeep/api/ids";
 import type { AttentionChange, AttentionItem } from "@upkeep/api/github/Schema";
 import * as GitHub from "@upkeep/api/github/Service";
 import * as Held from "@upkeep/api/held/Service";
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
+import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
+import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
+import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import { DateTime, Effect, Fiber, Stream } from "effect";
 import { html, LitElement, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
@@ -278,39 +282,49 @@ export class GitHubPanel extends LitElement {
     return html`
       <header>
         <h2>GitHub</h2>
-        <button
-          class="link"
-          type="button"
+        <gw-button
+          appearance="plain"
+          size="small"
           data-action="refresh"
-          ?disabled=${this.refreshing}
+          ?loading=${this.refreshing}
           @click=${() => this.refresh()}
+          >Refresh</gw-button
         >
-          ${this.refreshing ? "Refreshing" : "Refresh"}
-        </button>
       </header>
       ${
         this.unavailable === undefined
           ? nothing
-          : html`<p role="alert" data-unavailable>
+          : html`<gw-alert tone="warning" data-unavailable>
               GitHub isn't available:
               ${this.unavailable.message}${
                 this.unavailable.retryAfter === undefined
                   ? ""
                   : html` Try again after ${this.unavailable.retryAfter}.`
               }
-            </p>`
+            </gw-alert>`
       }
       ${
         this.load === "unreachable"
-          ? html`<p role="alert">The server didn't answer. Trying again.</p>`
+          ? html`<gw-alert tone="warning" urgent
+              >The server didn't answer. Trying again.</gw-alert
+            >`
           : nothing
       }
       <div class="scroll">
         ${
           this.items.length === 0
-            ? html`<p class="quiet" data-empty>
-                ${this.load === "loading" ? "Loading" : "Nothing needs attention."}
-              </p>`
+            ? this.load === "loading"
+              ? html`<gw-skeleton-lines
+                  lines="4"
+                  data-empty
+                  aria-busy="true"
+                ></gw-skeleton-lines>`
+              : html`<gw-empty-state
+                  data-empty
+                  heading="Nothing needs attention"
+                  >Pull requests and issues that need a look show
+                  here.</gw-empty-state
+                >`
             : html`<ul>
                 ${repeat(
                   this.items,
@@ -350,14 +364,13 @@ export class GitHubPanel extends LitElement {
                       </div>
                       ${
                         item.asksYou
-                          ? html`<button
-                              class="link"
-                              type="button"
+                          ? html`<gw-button
+                              appearance="plain"
+                              size="small"
                               data-action="decisions"
                               @click=${() => this.toDecisions(item)}
-                            >
-                              Open in Decisions
-                            </button>`
+                              >Open in Decisions</gw-button
+                            >`
                           : nothing
                       }
                     </li>`,

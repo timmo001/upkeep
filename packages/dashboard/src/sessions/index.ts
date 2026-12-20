@@ -17,6 +17,7 @@
  * loads are applied over it, in the order they came. The permissions asked
  * come from the page's one held feed.
  */
+import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-nav-list.ts";
 import { ContextConsumer } from "@lit/context";
 import type { CoordinatorChange } from "@upkeep/api/coordinators/Schema";
@@ -152,8 +153,8 @@ export class Sessions extends LitElement {
     }
 
     .note {
+      display: block;
       margin: 0 0 var(--gw-space-2, 0.5rem);
-      color: var(--gw-color-text-secondary, GrayText);
     }
   `;
 
@@ -564,7 +565,7 @@ export class Sessions extends LitElement {
     return html`${
         note === undefined
           ? nothing
-          : html`<p class="note" role="status">${note}</p>`
+          : html`<gw-alert class="note" tone="neutral">${note}</gw-alert>`
       }
       <gw-nav-list
         label="Coordinators"
