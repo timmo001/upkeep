@@ -39,6 +39,7 @@ import { Category, type Subscribed } from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
 import { DateTime, Effect, Option, Predicate, Redacted, Schema } from "effect";
 import { patched } from "../search/patched.ts";
+import { pairingLink } from "./pairing.ts";
 import { css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
 import { ref } from "lit/directives/ref.js";
@@ -1198,6 +1199,11 @@ export class SettingsSheet extends Sheet {
           : html`<gw-pairing
               data-pairing
               code=${this.pairing.code}
+              link=${pairingLink(
+                new URL(location.href).searchParams.get("server") ??
+                  document.baseURI,
+                this.pairing.code,
+              )}
               expires=${DateTime.formatIso(this.pairing.expiresAt)}
               label=${`Pairing code for ${this.pairing.scope}`}
             ></gw-pairing>`
