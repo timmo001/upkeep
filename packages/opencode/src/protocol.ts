@@ -4,4 +4,4 @@
  * on another `effect`), so the CLI's tests check the two are the same. The
  * plugin refuses a binary whose manifest says another.
  */
-export const protocol = 16;
+export const protocol = 17;

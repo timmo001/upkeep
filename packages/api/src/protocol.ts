@@ -5,7 +5,17 @@
  * and a release ships in the same rollout so mise-installed workers can
  * catch up.
  */
-export const protocol = 16;
+export const protocol = 17;
+
+/**
+ * The dashboard's build version on every request, and the running server's on
+ * every response. A server that finds the dashboard behind answers 426 with
+ * the running version, and the dashboard shows a Reload prompt (release-17:
+ * 3l).
+ */
+export const clientVersionHeader = "x-upkeep-version";
+
+export const serverVersionHeader = "x-upkeep-server-version";
 
 /**
  * `ServerRpcs` for the dashboard, CLI and plugin: Effect RPC over HTTP POST
