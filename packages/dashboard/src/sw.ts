@@ -3,8 +3,10 @@
  * starts offline, and shows Web Push notifications for installed web PWAs and
  * opens their link on click. A button that carries an answer for a held item
  * (Allow once, Deny) answers it in place instead, as the dashboard, from what
- * the page last kept (`worker-session.ts`), and opens the dashboard at the
- * item only when that fails. Each notification closes itself once the
+ * the page last kept (`worker-session.ts`), and brings the dashboard forward at
+ * the item (in its open window, else a new one) only when that fails. The
+ * worker names no build version to the server, so one older than the server
+ * isn't refused with a 426 as it answers. Each notification closes itself once the
  * `data.expires` its push carried has passed. Each build's worker carries its
  * own version, so it replaces the last one and its cache, and takes over open
  * pages by itself.
@@ -42,6 +44,21 @@ declare const registration: {
 const live = ["api/", "push/"].map(
   (path) => new URL(path, self.location.href).href,
 );
+
+/** Opens the dashboard at `target`, in the window already open on it when there is one, as a tap on a plain notification does. */
+const bringForward = (target: string) =>
+  self.clients
+    .matchAll({ type: "window", includeUncontrolled: true })
+    .then(async (windows) => {
+      const base = new URL("./", self.location.href).href;
+      const existing = windows.find(({ url }) => url.startsWith(base));
+
+      if (existing === undefined) return self.clients.openWindow(target);
+
+      await existing.navigate(target);
+
+      return existing.focus();
+    });
 
 serveShell(self, config, {
   routes: [
@@ -83,7 +100,7 @@ self.addEventListener("notificationclick", (event) => {
       .then((outcome) =>
         outcome === "answered"
           ? undefined
-          : self.clients.openWindow(
+          : bringForward(
               new URL(action?.link ?? payload?.link ?? "./", self.location.href)
                 .href,
             ),

@@ -3,7 +3,9 @@
  * button (release-17: 3k). A worker can't read the page's `localStorage`, so
  * the page keeps its server and token in a cache of their own each time it
  * connects, and the worker reads them back and calls `held.answer` over HTTP
- * as the dashboard would. An item that was answered elsewhere meanwhile
+ * as the dashboard would. The cache goes when the page signs out and is
+ * rewritten when the stored token changes in another tab, so it never holds a
+ * token the page doesn't. An item that was answered elsewhere meanwhile
  * counts as answered; anything else that goes wrong is reported as failed, so
  * the worker opens the dashboard at the item instead.
  */
@@ -35,6 +37,21 @@ export const keepWorkerSession = (server: string, token: string) =>
           ),
         )
         .catch(() => undefined);
+
+/** Takes back what the page kept, for a token that's gone: the worker then answers nothing and opens the dashboard instead. */
+export const forgetWorkerSession = () =>
+  typeof caches === "undefined"
+    ? Promise.resolve()
+    : caches
+        .delete(cacheName)
+        .then(() => undefined)
+        .catch(() => undefined);
+
+/** Keeps the session for the token the page now holds, or takes it back when there's none. */
+export const syncWorkerSession = (server: string, token: string | undefined) =>
+  token === undefined
+    ? forgetWorkerSession()
+    : keepWorkerSession(server, token);
 
 /** What the page last kept, when it kept anything. */
 export const workerSession = () =>

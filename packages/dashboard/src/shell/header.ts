@@ -31,6 +31,7 @@ import { columnKeys, openContext } from "./contexts.ts";
 import { handoverContext, heldContext, needCount } from "./held.ts";
 import { tokenKey } from "./remote.ts";
 import { bindTheme } from "./theme.ts";
+import { forgetWorkerSession } from "./worker-session.ts";
 
 /** Where Groundwork's popups become sheets: a phone, upright or on its side. */
 const phone = unsafeCSS(sheetQuery());
@@ -151,12 +152,12 @@ export class Header extends LitElement {
     this.signOutPopover = element instanceof GwPopover ? element : undefined;
   };
 
-  /** Signs out once the confirmation's Sign out closed it: the token goes and the page starts again unpaired. */
+  /** Signs out once the confirmation's Sign out closed it: the token goes, with the copy the service worker answers notifications from, and the page starts again unpaired. */
   private readonly signOut = () => {
     if (this.signOutPopover?.returnValue !== "sign-out") return;
 
     localStorage.removeItem(tokenKey);
-    location.reload();
+    void forgetWorkerSession().then(() => location.reload());
   };
 
   /**
