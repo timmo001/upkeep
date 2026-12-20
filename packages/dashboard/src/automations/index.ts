@@ -780,7 +780,6 @@ export class AutomationsSheet extends LitElement {
     this.rows = {};
     this.forms = {};
     this.editor = undefined;
-    this.addEventListener("keydown", this.onKey);
   }
 
   /** The automation the address names. */
@@ -794,6 +793,7 @@ export class AutomationsSheet extends LitElement {
     super.connectedCallback();
     this.screen.addEventListener("change", this.onScreen);
     this.bottom.addEventListener("change", this.onScreen);
+    window.addEventListener("keydown", this.onKey, true);
     this.onScreen();
   }
 
@@ -801,6 +801,7 @@ export class AutomationsSheet extends LitElement {
     super.disconnectedCallback();
     this.screen.removeEventListener("change", this.onScreen);
     this.bottom.removeEventListener("change", this.onScreen);
+    window.removeEventListener("keydown", this.onKey, true);
     stop(this.following);
     this.following = undefined;
     this.followed = undefined;
@@ -1041,13 +1042,20 @@ export class AutomationsSheet extends LitElement {
     this.show(undefined);
   }
 
-  /** Escape closes the detail page before it closes the sheet, which hears the key after this. */
+  /** Escape closes the detail page before it closes the sheet, whose own handler hears the key after this, wherever the focus is in it: unless a menu or list is open, which the key closes first. */
   private readonly onKey = (event: KeyboardEvent) => {
     if (
       event.key !== "Escape" ||
       event.defaultPrevented ||
       !this.narrow ||
-      this.selected === undefined
+      this.selected === undefined ||
+      event
+        .composedPath()
+        .some(
+          (each) =>
+            each instanceof Element &&
+            each.getAttribute("aria-expanded") === "true",
+        )
     )
       return;
 
