@@ -26,6 +26,7 @@ import { css, html, nothing } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { phInfo } from "../icons.ts";
 import { Sheet } from "../search/sheet.ts";
+import { capitalised } from "../sessions/title.ts";
 
 /** The remit's non-empty parts, as facts. */
 export const remitFacts = (coordinator: Coordinator): ReadonlyArray<Fact> => {
@@ -211,7 +212,11 @@ export class About extends Sheet {
 
   override render() {
     const { coordinator, session } = this;
-    const name = session?.title ?? coordinator?.name ?? "";
+
+    const name =
+      session === undefined
+        ? (coordinator?.name ?? "")
+        : capitalised(session.title);
 
     return html`<gw-button
         size="small"

@@ -13,6 +13,7 @@ import type { NavItem } from "@timmo001/groundwork-ui/gw-nav-list.ts";
 import { CoordinatorId, type MessageId, SessionId } from "@upkeep/api/ids";
 import { since } from "../live/support.ts";
 import type { Branch, Node, Row } from "./tree.ts";
+import { capitalised } from "./title.ts";
 
 type Tone = NonNullable<NavItem["chipTone"]>;
 
@@ -72,16 +73,47 @@ export interface NavInput {
   readonly now: number;
 }
 
-const rowItem = (node: Node, input: NavInput): NavItem => {
+const squashed = (text: string) => text.toLowerCase().replaceAll(/[\s-]+/g, "");
+
+/**
+ * A title as the left column shows it: without its leading "<prefix>: " when
+ * the prefix is the name or id of the coordinator the row is listed under,
+ * which the group's heading already says, and with its first letter
+ * capitalised either way. Any other prefix stays, and so does the whole title
+ * when nothing would be left after the prefix.
+ */
+export const shown = (title: string, coordinator: Branch["coordinator"]) => {
+  const colon = title.indexOf(":");
+
+  if (colon <= 0) return capitalised(title);
+
+  const prefix = squashed(title.slice(0, colon));
+  const rest = title.slice(colon + 1).trim();
+
+  return capitalised(
+    rest !== "" &&
+      (prefix === squashed(coordinator.id) ||
+        prefix === squashed(coordinator.name))
+      ? rest
+      : title,
+  );
+};
+
+const rowItem = (
+  node: Node,
+  input: NavInput,
+  coordinator: Branch["coordinator"],
+): NavItem => {
   const { row } = node;
   const { chip, tone } = chipOf(row, input.asking.get(row.id) ?? 0, input.now);
+  const title = shown(row.title, coordinator);
 
   return {
-    label: row.unowned ? `${row.title} (unowned)` : row.title,
+    label: row.unowned ? `${title} (unowned)` : title,
     value: sessionKey(row.id),
     chip,
     chipTone: tone,
-    children: node.children.map((child) => rowItem(child, input)),
+    children: node.children.map((child) => rowItem(child, input, coordinator)),
     open: true,
   };
 };
@@ -125,8 +157,10 @@ export const navOf = (input: NavInput): NavItem[] =>
       label: coordinator.name,
       value: coordinatorKey(coordinator.id),
       children: [
-        ...(own?.children ?? []).map((child) => rowItem(child, input)),
-        ...rest.map((node) => rowItem(node, input)),
+        ...(own?.children ?? []).map((child) =>
+          rowItem(child, input, coordinator),
+        ),
+        ...rest.map((node) => rowItem(node, input, coordinator)),
       ],
       open: true,
     };

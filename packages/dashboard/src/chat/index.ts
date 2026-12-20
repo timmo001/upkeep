@@ -63,6 +63,7 @@ import {
 } from "../shell/contexts.ts";
 import type { Remote } from "../shell/remote.ts";
 import { reconnecting } from "../sessions/watch.ts";
+import { capitalised } from "../sessions/title.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { enrich } from "./rich.ts";
 import {
@@ -1114,7 +1115,7 @@ export class Chat extends LitElement {
       </header>`;
 
     return html`<header class="bar" data-view="worker">
-      <h2>${session?.title ?? "Worker"}</h2>
+      <h2>${session === undefined ? "Worker" : capitalised(session.title)}</h2>
       <upkeep-about
         .coordinator=${coordinator}
         .session=${session}

@@ -28,6 +28,7 @@ import {
   phTray,
   phUser,
 } from "../icons.ts";
+import { capitalised } from "../sessions/title.ts";
 
 /** The kinds of thing it finds, each a group, in the order they show. */
 type Kind =
@@ -336,7 +337,7 @@ export const searchOptions = (data: SearchData): ReadonlyArray<OptionItem> => {
           { kind: "session", id: session.id },
           "agents",
           {
-            label: session.title,
+            label: capitalised(session.title),
             icon: phRobot,
             description: `${session.role} · ${nameOf(session.owner.coordinator)}`,
             chip: session.state,
