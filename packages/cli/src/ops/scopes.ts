@@ -27,7 +27,7 @@ export const restricted: Readonly<
   "infra.backups": operators,
   "infra.backup": operators,
   "infra.checkRestore": operators,
-  "coordinators.send": people,
+  "coordinators.send": all,
   "coordinators.reply": people,
   "coordinators.accept": people,
   "coordinators.decline": people,
