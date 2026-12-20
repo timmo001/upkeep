@@ -2399,7 +2399,7 @@ export class Chat extends LitElement {
         @click=${(event: Event) =>
           this.confirm(event, {
             heading: `Start fresh with ${coordinator.name}?`,
-            text: `${coordinator.name} saves its state, then a new session takes over from it. Its running workers carry on.`,
+            text: `${coordinator.name} saves its state once its current turn ends, then a new session takes over. Running workers carry on; its idle sessions are archived.`,
             label: "Start fresh",
             run: () => this.startFresh(coordinator),
           })}
@@ -2416,7 +2416,7 @@ export class Chat extends LitElement {
         @click=${(event: Event) =>
           this.confirm(event, {
             heading: `Compact ${coordinator.name}'s session?`,
-            text: "OpenCode summarises the conversation so far and carries on in the same session.",
+            text: `OpenCode summarises the conversation so far and carries on in the same session. ${coordinator.name} gets its brief again.`,
             label: "Compact",
             run: () => this.compact(coordinator),
           })}
