@@ -191,7 +191,15 @@ export const Finished = Schema.Struct({
   key: Schema.NonEmptyString,
   run: RunId,
   machine: MachineId,
-  result: Schema.Literals(["nothing", "done", "held", "failed", "cancelled"]),
+  /** `interrupted` is a run he stopped from the dashboard (release-17: 4g). */
+  result: Schema.Literals([
+    "nothing",
+    "done",
+    "held",
+    "failed",
+    "cancelled",
+    "interrupted",
+  ]),
   summary: Schema.String,
   steps: Schema.Array(StepOutcome),
   outputs: Schema.Array(Output),

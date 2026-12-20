@@ -214,6 +214,8 @@ const verb = {
   held: "needs you",
   failed: "failed",
   cancelled: "was cancelled",
+  // release-17: Part D says who interrupted it and what was lost
+  interrupted: "was interrupted",
 } as const satisfies Record<Finished["result"], string>;
 
 export const layerSql = Layer.effect(
@@ -692,6 +694,7 @@ export const layerSql = Layer.effect(
           failed ||
           closing.result === "held" ||
           closing.result === "cancelled" ||
+          closing.result === "interrupted" ||
           closing.outputs.length > 0 ||
           wasWanted(run.fired),
         level: failed ? "error" : "info",
