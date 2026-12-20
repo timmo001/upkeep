@@ -70,7 +70,7 @@ propTest(
       let removed = 0;
 
       for (const hunk of hunks.filter((each) => each.startsWith("@@ "))) {
-        const [header = "", ...rows] = hunk.trimEnd().split("\n");
+        const [header = "", ...rows] = hunk.replace(/\n$/, "").split("\n");
         const counts = /^@@ -\d+,(\d+) \+\d+,(\d+) @@$/.exec(header);
 
         expect(rows.filter((row) => row[0] !== "+").length).toEqual(
