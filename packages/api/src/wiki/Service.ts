@@ -20,6 +20,7 @@ import type {
   PageNotFound,
   PathRef,
   Proposal,
+  ProposalInvalid,
   ProposalNotFound,
   ProposalRef,
   Rely,
@@ -35,7 +36,9 @@ export interface Interface {
   ) => Effect.Effect<ReadonlyArray<IndexEntry>>;
   readonly brief: (input: CoordinatorRef) => Effect.Effect<BriefPages>;
   /** Queues a fix to land, or holds a decision change for him. */
-  readonly propose: (input: NewProposal) => Effect.Effect<Proposal>;
+  readonly propose: (
+    input: NewProposal,
+  ) => Effect.Effect<Proposal, ProposalInvalid | PageNotFound>;
   readonly proposals: () => Effect.Effect<ReadonlyArray<Proposal>>;
   /** Lands a batch of what's queued or approved as one commit, then sends notices. */
   readonly land: (input: Land) => Effect.Effect<Landed, LandingFailed>;

@@ -771,7 +771,11 @@ export const make = Effect.gen(function* () {
                 session: conversation.session,
               },
             })
-            .pipe(Effect.tap(() => runLog.info(`Proposed ${proposal.path}`))),
+            // release-17: Part E handles a refused proposal (4a) instead of dying
+            .pipe(
+              Effect.orDie,
+              Effect.tap(() => runLog.info(`Proposed ${proposal.path}`)),
+            ),
         );
 
         return parsed.outcome;

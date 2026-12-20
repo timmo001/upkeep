@@ -1006,16 +1006,19 @@ const notes = Effect.fn("Import.notes")(function* (ctx: Ctx, tally: Tally) {
       (a, b) => a.at - b.at || a.id.localeCompare(b.id),
     );
 
-    yield* ctx.svc.wiki.propose({
-      key,
-      path: WikiPath.make(`coordinators/${entry.placed.coordinator}`),
-      kind: "decision",
-      heading: entry.placed.heading,
-      text: noteList(ordered.map((note) => note.text)),
-      why: `The old Upkeep's standing notes (scope ${[...entry.scopes].join(", ")}), held for review`,
-      by: { coordinator: CoordinatorId.make(entry.placed.coordinator) },
-      at: instant(ordered[0]?.at ?? ctx.now),
-    });
+    // release-17: Part E handles a refused proposal (4a) instead of dying
+    yield* ctx.svc.wiki
+      .propose({
+        key,
+        path: WikiPath.make(`coordinators/${entry.placed.coordinator}`),
+        kind: "decision",
+        heading: entry.placed.heading,
+        text: noteList(ordered.map((note) => note.text)),
+        why: `The old Upkeep's standing notes (scope ${[...entry.scopes].join(", ")}), held for review`,
+        by: { coordinator: CoordinatorId.make(entry.placed.coordinator) },
+        at: instant(ordered[0]?.at ?? ctx.now),
+      })
+      .pipe(Effect.orDie);
   }
 
   for (const { row, raw } of rows)

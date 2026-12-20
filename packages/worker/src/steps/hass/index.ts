@@ -288,14 +288,17 @@ export const act = Effect.fn("hass-scan.act")(function* (
     previous: Option.getOrUndefined(previous),
   });
 
-  yield* wiki.propose({
-    key: `${context.run}:hass-scan`,
-    path: pagePath,
-    kind: "fix",
-    text: pageText({ repo, history, markdown }),
-    why: line,
-    by: { coordinator: context.coordinator },
-  });
+  // release-17: Part E handles a refused proposal (4a) instead of dying
+  yield* wiki
+    .propose({
+      key: `${context.run}:hass-scan`,
+      path: pagePath,
+      kind: "fix",
+      text: pageText({ repo, history, markdown }),
+      why: line,
+      by: { coordinator: context.coordinator },
+    })
+    .pipe(Effect.orDie);
 
   yield* runLog.info(line);
   yield* log.append({

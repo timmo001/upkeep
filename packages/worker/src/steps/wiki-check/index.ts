@@ -268,16 +268,19 @@ export const act = Effect.fn("wiki-check.act")(function* (
       continue;
     }
 
-    yield* wiki.propose({
-      key: `${context.run}:wiki-check:${verdict.path}`,
-      path: verdict.path,
-      kind: verdict.verdict === "wrong" ? "fix" : "decision",
-      text: verdict.text,
-      ...(verdict.heading !== undefined && { heading: verdict.heading }),
-      why: verdict.why ?? `The wiki check found it ${verdict.verdict}`,
-      ...(verdict.verdict === "contradicts" && { urgent: false }),
-      by: { coordinator: by, session: result.session },
-    });
+    // release-17: Part E handles a refused proposal (4a) instead of dying
+    yield* wiki
+      .propose({
+        key: `${context.run}:wiki-check:${verdict.path}`,
+        path: verdict.path,
+        kind: verdict.verdict === "wrong" ? "fix" : "decision",
+        text: verdict.text,
+        ...(verdict.heading !== undefined && { heading: verdict.heading }),
+        why: verdict.why ?? `The wiki check found it ${verdict.verdict}`,
+        ...(verdict.verdict === "contradicts" && { urgent: false }),
+        by: { coordinator: by, session: result.session },
+      })
+      .pipe(Effect.orDie);
 
     yield* runLog.info(`${verdict.path} is ${verdict.verdict}, proposed`);
   }

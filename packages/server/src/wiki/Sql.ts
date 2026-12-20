@@ -132,6 +132,8 @@ interface ProposalRow {
   readonly held: string | null;
   readonly urgent: number;
   readonly at: string;
+  readonly base_hash: string | null;
+  readonly section: string | null;
 }
 
 interface NoticeRow {
@@ -186,6 +188,7 @@ const proposalOf = (row: ProposalRow): Proposal =>
       ["by", decodeJson(row.by)],
       ["state", row.state],
       ["held", row.held],
+      ["section", row.section],
       ["at", row.at],
     ]),
   );
@@ -787,11 +790,15 @@ export const layerSql = Layer.effect(
               ? "held"
               : "queued";
 
+          // release-17: Part E checks the text and the page here and fails
+          // `ProposalInvalid` or `PageNotFound` (4a), takes the base hash from
+          // the page when `input.baseHash` is left out (4b) and places the
+          // entry by `input.section` (4c)
           yield* sql`INSERT INTO wiki_proposals
-            (id, key, path, kind, text, heading, why, by, state, held, urgent, at)
+            (id, key, path, kind, text, heading, why, by, state, held, urgent, at, base_hash, section)
             VALUES (${id}, ${input.key ?? null}, ${path}, ${input.kind}, ${input.text},
               ${input.heading ?? null}, ${input.why}, ${encodeJson(input.by)}, ${state}, NULL,
-              ${input.urgent === true ? 1 : 0}, ${at})`;
+              ${input.urgent === true ? 1 : 0}, ${at}, ${input.baseHash ?? null}, ${input.section ?? null})`;
 
           const row = yield* storedProposal(id);
 
@@ -853,6 +860,8 @@ export const layerSql = Layer.effect(
       );
     });
 
+    // release-17: Part E approves one proposal ahead of its batch's Held item,
+    // setting `approved_individually` (1e)
     const approve = Effect.fn("Wiki.approve")(function* (input: ProposalRef) {
       const row = yield* requireProposal(input.proposal);
 

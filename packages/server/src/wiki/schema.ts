@@ -9,6 +9,8 @@
  * transaction as each write. `by` in `wiki_proposals` holds the proposer's
  * `{ coordinator, session?, handover? }` as JSON.
  */
+import type { Column } from "../store/baseline.ts";
+
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS wiki_pages (
     path TEXT PRIMARY KEY,
@@ -57,4 +59,18 @@ export const statements: ReadonlyArray<string> = [
     path TEXT NOT NULL,
     PRIMARY KEY (coordinator, path)
   ) STRICT`,
+];
+
+/** release-17: 1e, 4b and 4c. */
+export const columns: ReadonlyArray<Column> = [
+  /** An approval of this one proposal, ahead of its batch's Held item (1e). */
+  {
+    table: "wiki_proposals",
+    name: "approved_individually",
+    type: "INTEGER NOT NULL DEFAULT 0",
+  },
+  /** The section's hash as the proposer read it (4b). */
+  { table: "wiki_proposals", name: "base_hash", type: "TEXT" },
+  /** The `##` section a new `###` entry goes in (4c). */
+  { table: "wiki_proposals", name: "section", type: "TEXT" },
 ];

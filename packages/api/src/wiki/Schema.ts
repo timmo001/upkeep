@@ -89,6 +89,8 @@ export const Proposal = Schema.Struct({
   }),
   state: Schema.Literals(["queued", "held", "landed", "rejected"]),
   held: Schema.optionalKey(HeldId),
+  /** The `##` section a new `###` entry goes in (release-17: 4c). */
+  section: Schema.optionalKey(Schema.NonEmptyString),
   at: Instant,
 });
 
@@ -101,6 +103,18 @@ export const NewProposal = Schema.Struct({
   kind: ProposalKind,
   text: Schema.String,
   heading: Schema.optionalKey(Schema.String),
+  /**
+   * The `##` section a new `###` entry goes at the end of, such as
+   * `Decisions` or `Standing notes`; the end of the page when the section
+   * isn't there (release-17: 4c).
+   */
+  section: Schema.optionalKey(Schema.NonEmptyString),
+  /**
+   * The hash of the entry as the proposer read it, so landing can set the
+   * change aside when the entry moved on since; the server takes it from the
+   * page as it stands when this is left out (release-17: 4b).
+   */
+  baseHash: Schema.optionalKey(Schema.NonEmptyString),
   why: Schema.String,
   by: Proposal.fields.by,
   urgent: Schema.optionalKey(Schema.Boolean),
@@ -167,6 +181,20 @@ export class PageNotFound extends Schema.TaggedError<PageNotFound>()(
 export class ProposalNotFound extends Schema.TaggedError<ProposalNotFound>()(
   "ProposalNotFound",
   { proposal: Schema.NonEmptyString },
+) {}
+
+/**
+ * A proposal `wiki.propose` refuses: a path or text the wiki can't take.
+ * `findings` are the markdownlint findings, or the other reasons it was
+ * refused, one a line (release-17: 4a).
+ */
+export class ProposalInvalid extends Schema.TaggedError<ProposalInvalid>()(
+  "ProposalInvalid",
+  {
+    path: WikiPath,
+    findings: Schema.Array(Schema.String),
+    message: Schema.String,
+  },
 ) {}
 
 /** The landing guard: a decision change needs his approval first. */

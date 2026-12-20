@@ -21,6 +21,7 @@ import {
   PageNotFound,
   PathRef,
   Proposal,
+  ProposalInvalid,
   ProposalNotFound,
   ProposalRef,
   Rely,
@@ -40,7 +41,11 @@ export class Rpcs extends RpcGroup.make(
     success: Schema.Array(IndexEntry),
   }),
   Rpc.make("wiki.brief", { payload: CoordinatorRef, success: BriefPages }),
-  Rpc.make("wiki.propose", { payload: NewProposal, success: Proposal }),
+  Rpc.make("wiki.propose", {
+    payload: NewProposal,
+    success: Proposal,
+    error: Schema.Union([ProposalInvalid, PageNotFound]),
+  }),
   Rpc.make("wiki.proposals", { success: Schema.Array(Proposal) }),
   Rpc.make("wiki.land", {
     payload: Land,
