@@ -12,6 +12,26 @@ import {
   SessionId,
 } from "../ids.ts";
 
+export const Category = Schema.Literals([
+  "permissions",
+  "decisions",
+  "failures",
+  "live",
+  "reports",
+]);
+
+export type Category = typeof Category.Type;
+
+/** A button on a push that answers the held item in place (release-17: 3k). */
+export const NotificationAction = Schema.Struct({
+  id: Schema.NonEmptyString,
+  label: Schema.NonEmptyString,
+});
+
+export interface NotificationAction extends Schema.Schema.Type<
+  typeof NotificationAction
+> {}
+
 export const Notification = Schema.Struct({
   title: Schema.NonEmptyString,
   body: Schema.String,
@@ -24,6 +44,14 @@ export const Notification = Schema.Struct({
   active: Schema.Boolean,
   /** Notifications with the same key replace each other. */
   key: Schema.NonEmptyString,
+  /** The group a device's `categories` switch on or off (release-17: 3k). */
+  category: Schema.optionalKey(Category),
+  /** When the push stops being worth showing, sent as `data.expires` (3k). */
+  expires: Schema.optionalKey(Instant),
+  /** Buttons that answer in place (3k). */
+  actions: Schema.optionalKey(Schema.Array(NotificationAction)),
+  /** Take back the notification with this key instead of showing one (3k). */
+  close: Schema.optionalKey(Schema.Boolean),
 });
 
 export interface Notification extends Schema.Schema.Type<typeof Notification> {}
@@ -49,6 +77,8 @@ export const Subscription = Schema.Struct({
   endpoint: Schema.NonEmptyString,
   keys: Schema.Struct({ p256dh: Schema.String, auth: Schema.String }),
   label: Schema.String,
+  /** The groups this device wants; every one when left out (release-17: 3k). */
+  categories: Schema.optionalKey(Schema.Array(Category)),
 });
 
 export interface Subscription extends Schema.Schema.Type<typeof Subscription> {}
@@ -57,9 +87,20 @@ export const Subscribed = Schema.Struct({
   id: Schema.NonEmptyString,
   label: Schema.String,
   at: Instant,
+  categories: Schema.optionalKey(Schema.Array(Category)),
 });
 
 export interface Subscribed extends Schema.Schema.Type<typeof Subscribed> {}
+
+/** Changes which groups one device gets, without subscribing again. */
+export const SetCategories = Schema.Struct({
+  id: Schema.NonEmptyString,
+  categories: Schema.Array(Category),
+});
+
+export interface SetCategories extends Schema.Schema.Type<
+  typeof SetCategories
+> {}
 
 export const SubscriptionRef = Schema.Struct({ id: Schema.NonEmptyString });
 

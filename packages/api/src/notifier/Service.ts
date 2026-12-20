@@ -7,6 +7,7 @@ import { Context, type Effect } from "effect";
 import type {
   Decision,
   Notification,
+  SetCategories,
   Subscribed,
   Subscription,
   SubscriptionNotFound,
@@ -20,6 +21,10 @@ export interface Interface {
     input: SubscriptionRef,
   ) => Effect.Effect<void, SubscriptionNotFound>;
   readonly subscriptions: () => Effect.Effect<ReadonlyArray<Subscribed>>;
+  /** Changes the groups one device gets. */
+  readonly setCategories: (
+    input: SetCategories,
+  ) => Effect.Effect<Subscribed, SubscriptionNotFound>;
   /** The server's VAPID public key, for the dashboard to subscribe with. */
   readonly publicKey: () => Effect.Effect<string>;
 }

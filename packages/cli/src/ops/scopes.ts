@@ -88,6 +88,7 @@ export const restricted: Readonly<
   "notifier.notify": people,
   "notifier.subscribe": ["dashboard"],
   "notifier.unsubscribe": ["dashboard"],
+  "notifier.setCategories": ["dashboard"],
   "sessions.start": people,
   "sessions.link": people,
   "sessions.wake": people,

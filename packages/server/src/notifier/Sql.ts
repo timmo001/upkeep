@@ -13,6 +13,7 @@ import { Service as Machines } from "@upkeep/api/machines/Service";
 import { decide } from "@upkeep/api/notifier/decide";
 import {
   type Notification,
+  type SetCategories,
   type Subscribed,
   type Subscription,
   SubscriptionNotFound,
@@ -291,6 +292,16 @@ export const layerSql = Layer.effect(
       return (yield* vapid()).publicKey;
     });
 
+    // release-17: Part F stores the groups, filters `notify` by each device's
+    // categories and sends `expires`, `actions` and `close` in the payload (3k)
+    const setCategories = Effect.fn("Notifier.setCategories")(function* (
+      _input: SetCategories,
+    ) {
+      return yield* Effect.die(
+        "not built yet: Part F (notifier.setCategories)",
+      );
+    });
+
     const notified = new Set<string>();
 
     yield* held.changes().pipe(
@@ -342,6 +353,7 @@ export const layerSql = Layer.effect(
       subscribe,
       unsubscribe,
       subscriptions,
+      setCategories,
       publicKey,
     });
   }),

@@ -9,6 +9,7 @@ import { call } from "../remote.ts";
 import {
   Decision,
   Notification,
+  SetCategories,
   Subscribed,
   Subscription,
   SubscriptionNotFound,
@@ -27,6 +28,11 @@ export class Rpcs extends RpcGroup.make(
     error: SubscriptionNotFound,
   }),
   Rpc.make("notifier.subscriptions", { success: Schema.Array(Subscribed) }),
+  Rpc.make("notifier.setCategories", {
+    payload: SetCategories,
+    success: Subscribed,
+    error: SubscriptionNotFound,
+  }),
   Rpc.make("notifier.publicKey", { success: Schema.String }),
 ) {}
 
@@ -40,6 +46,7 @@ export const layerRemote = Layer.effect(
       subscribe: (input) => call(client["notifier.subscribe"](input)),
       unsubscribe: (input) => call(client["notifier.unsubscribe"](input)),
       subscriptions: () => call(client["notifier.subscriptions"]()),
+      setCategories: (input) => call(client["notifier.setCategories"](input)),
       publicKey: () => call(client["notifier.publicKey"]()),
     });
   }),

@@ -4,6 +4,8 @@
  * baseline runs these in its fixed order; no other service reads or writes
  * them.
  */
+import type { Column } from "../store/baseline.ts";
+
 export const statements: ReadonlyArray<string> = [
   `CREATE TABLE IF NOT EXISTS push_subscriptions (
     id TEXT PRIMARY KEY,
@@ -22,4 +24,9 @@ export const statements: ReadonlyArray<string> = [
     public_key TEXT NOT NULL,
     private_key TEXT NOT NULL
   ) STRICT`,
+];
+
+/** release-17: 3k. A device's groups as JSON; none stored means every one. */
+export const columns: ReadonlyArray<Column> = [
+  { table: "push_subscriptions", name: "categories", type: "TEXT" },
 ];

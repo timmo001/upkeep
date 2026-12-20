@@ -58,6 +58,17 @@ export const layer = Layer.mergeAll(
     }),
   ),
   ServerRpcs.toLayerHandler(
+    "notifier.setCategories",
+    Effect.gen(function* () {
+      const notifier = yield* Service;
+
+      return (input) =>
+        requireScope("dashboard").pipe(
+          Effect.andThen(() => notifier.setCategories(input)),
+        );
+    }),
+  ),
+  ServerRpcs.toLayerHandler(
     "notifier.publicKey",
     Effect.gen(function* () {
       const notifier = yield* Service;
