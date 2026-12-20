@@ -1,6 +1,7 @@
 /**
  * The dashboard's entry: the one page's shell, and its PWA connection,
- * which registers the service worker. A page pointed at another server
+ * which registers the service worker. Inside the Android app the shell waits
+ * for the app's token (`android-app.ts`). A page pointed at another server
  * (`?server=`, in tests and dev) is embedded: nothing to install or keep
  * offline.
  */

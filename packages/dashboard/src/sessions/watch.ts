@@ -6,7 +6,19 @@
  * snapshot at each start and clears nothing while it waits.
  */
 import { unauthorized } from "@upkeep/api/remote";
-import { type Cause, Effect, Option, Schedule } from "effect";
+import { type Cause, Effect, Match, Option, Schedule } from "effect";
+
+export type Connection =
+  "loading" | "connected" | "reconnecting" | "refused" | "unpaired";
+
+/** What the page says about a connection that isn't working, in the left column and the chat. */
+export const noteFor = (connection: Connection) =>
+  Match.value(connection).pipe(
+    Match.when("unpaired", () => "This page isn't paired with a server."),
+    Match.when("refused", () => "The server refused this page. Pair it again."),
+    Match.when("reconnecting", () => "Reconnecting to the server."),
+    Match.orElse(() => undefined),
+  );
 
 export const reconnecting = <R>(
   body: Effect.Effect<void, unknown, R>,

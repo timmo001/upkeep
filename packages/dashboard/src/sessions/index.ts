@@ -40,15 +40,7 @@ import type { Session, SessionState } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import type { Work } from "@upkeep/api/work/Schema";
 import * as WorkService from "@upkeep/api/work/Service";
-import {
-  type Cause,
-  Effect,
-  Fiber,
-  Match,
-  Option,
-  Predicate,
-  Stream,
-} from "effect";
+import { type Cause, Effect, Fiber, Option, Predicate, Stream } from "effect";
 import { css, html, LitElement, nothing, unsafeCSS } from "lit";
 import { createRef, ref } from "lit/directives/ref.js";
 import { Clock, memoised } from "../live/support.ts";
@@ -82,10 +74,7 @@ import {
   withCoordinators,
   withWork,
 } from "./tree.ts";
-import { reconnecting } from "./watch.ts";
-
-type Connection =
-  "loading" | "connected" | "reconnecting" | "refused" | "unpaired";
+import { type Connection, noteFor, reconnecting } from "./watch.ts";
 
 /** Where the popover is not a bottom sheet: Groundwork's sheet rule, turned round. */
 const beside = unsafeCSS(
@@ -124,14 +113,6 @@ const unreadOf = (
         new Set(),
       ],
     ),
-  );
-
-const noteFor = (connection: Connection) =>
-  Match.value(connection).pipe(
-    Match.when("unpaired", () => "This page isn't paired with a server."),
-    Match.when("refused", () => "The server refused this page. Pair it again."),
-    Match.when("reconnecting", () => "Reconnecting to the server."),
-    Match.orElse(() => undefined),
   );
 
 export class Sessions extends LitElement {

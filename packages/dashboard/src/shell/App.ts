@@ -57,6 +57,9 @@ import {
   transportOf,
   type Target,
 } from "./contexts.ts";
+// The app's token is in the page's storage before this module runs: its
+// top-level await holds this one back, as the shell reads the token once
+import "../android-app.ts";
 import "./header.ts";
 import "./reload.ts";
 import type { Reload } from "./reload.ts";

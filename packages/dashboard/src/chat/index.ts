@@ -89,7 +89,7 @@ import { heldContext, type OpenHeld } from "../shell/held.ts";
 import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
 import { askingBy } from "../sessions/nav.ts";
 import { fetchRepositories } from "../sessions/repositories.ts";
-import { reconnecting } from "../sessions/watch.ts";
+import { noteFor, reconnecting, type Connection } from "../sessions/watch.ts";
 import { capitalised } from "../sessions/title.ts";
 import { openWork } from "../sessions/tree.ts";
 import {
@@ -209,9 +209,6 @@ interface Rendered {
   readonly html: string;
   readonly renders: number;
 }
-
-type Connection =
-  "loading" | "connected" | "reconnecting" | "refused" | "unpaired";
 
 const none: View = {
   status: "none",
@@ -2299,6 +2296,11 @@ export class Chat extends LitElement {
     const { status, successor } = this.view;
     const selected = this.selectedConsumer.value;
 
+    if (this.connection === "unpaired")
+      return html`<p class="banner" role="status" data-banner="unpaired">
+        ${noteFor(this.connection)}
+      </p>`;
+
     if (status === "ended" || status === "missing")
       return html`<p class="banner" role="status" data-banner="ended">
         ${status === "missing" ? "This session isn't there any more." : "This session has ended."}
@@ -2361,7 +2363,8 @@ export class Chat extends LitElement {
     const loadingFirst =
       status === "loading" &&
       this.items.length === 0 &&
-      this.connection !== "refused";
+      this.connection !== "refused" &&
+      this.connection !== "unpaired";
 
     return html`<div class="frame">
       <div
