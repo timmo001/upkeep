@@ -84,7 +84,7 @@ export class ChatSettings extends LitElement {
       <h3>Chat</h3>
       <gw-setting-row
         heading="Thinking and tools"
-        description="How much of an assistant's work the chat shows. Hidden keeps only the Worked for row, Collapsed folds each call behind it, Expanded opens them all. Kept on this device."
+        description="How much of an assistant's work the chat shows. Hidden keeps only the Worked for row, Collapsed folds each call behind it once a turn is done, Expanded opens them all. A turn still at work shows its calls unless Hidden. Kept on this device."
       >
         <gw-segmented
           label="Thinking and tools"

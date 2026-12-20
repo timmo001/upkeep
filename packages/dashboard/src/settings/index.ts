@@ -1277,11 +1277,11 @@ export class SettingsSheet extends Sheet {
           ? nothing
           : this.modelsSection(this.profilesForm)
       }
+      <upkeep-chat-settings></upkeep-chat-settings>
       <section data-section="coordinators">
         <h3>Coordinators</h3>
         ${this.coordinators.map((found) => this.coordinatorBlock(found))}
       </section>
-      <upkeep-chat-settings></upkeep-chat-settings>
       ${this.accessSection()} ${this.machinesSection()} ${this.backupsSection()}
       ${this.notificationsSection()}
       <gw-popover
