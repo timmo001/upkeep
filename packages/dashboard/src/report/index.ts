@@ -1,36 +1,47 @@
 /**
- * The Reports sheet, `<upkeep-report>`: one report the Log keeps, at
- * `?sheet=report&id=<id>`, drawn as the page `@upkeep/report-page` makes of
- * it, in a frame so the page's own styles and script stay apart from the
- * dashboard's. It opens behind the dashboard's own sign-in, from the link in a
- * run's Log entry or the Inbox message. With no id it lists the newest reports
- * to pick from, 20 at a time with how many there are in all, as titles and
- * local times: a report's body loads only when it opens. Opening one from the
- * list takes a history entry of its own, so the header's Back to the list and
- * the browser's Back both return to it. A report has no page outside the
- * dashboard.
+ * The Reports sheet, `<upkeep-report>`: the reports the Log keeps, at
+ * `?sheet=report&id=<id>`, as wide as the window and still over it. The
+ * newest are a list on the left, 20 at a time with how many there are in all,
+ * as titles and local times, and the one picked is on the right, drawn as the
+ * page `@upkeep/report-page` makes of it, in a frame so the page's own styles
+ * and script stay apart from the dashboard's. A wide screen opens on the
+ * newest, or the one the link names; a narrow one shows the list, and the
+ * report as a page of its own. A report's body loads only when it is picked.
+ * It opens behind the dashboard's own sign-in, from the link in a run's Log
+ * entry or the Inbox message. On a narrow screen opening one from the list
+ * takes a history entry of its own, so the header's Back to the list, Esc and
+ * the browser's Back all return to it (`Picked` keeps that). A report has no
+ * page outside the dashboard.
  */
 import { ContextConsumer } from "@lit/context";
 import type { Report, ReportListing } from "@upkeep/api/log/Schema";
 import * as Log from "@upkeep/api/log/Service";
 import { render } from "@upkeep/report-page";
-import { DateTime, Effect, Fiber, Option, Schema } from "effect";
+import { DateTime, Effect, Fiber } from "effect";
 import { css, html, LitElement, nothing } from "lit";
 import "@timmo001/groundwork-ui/define/gw-alert.ts";
 import "@timmo001/groundwork-ui/define/gw-button.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
+import { GwSheet } from "@timmo001/groundwork-ui/gw-sheet.ts";
 import { phArrowLeft } from "../icons.ts";
 import { openContext, remoteContext } from "../shell/contexts.ts";
+import { Picked, within } from "../shell/picked.ts";
+import "../shell/split.ts";
 
-type Shown =
+type Listing =
   | { readonly kind: "loading" }
   | {
-      readonly kind: "list";
+      readonly kind: "ready";
       readonly reports: ReadonlyArray<ReportListing>;
       readonly total: number;
       readonly paging: boolean;
     }
+  | { readonly kind: "failed" };
+
+type Shown =
+  | { readonly kind: "none" }
+  | { readonly kind: "loading" }
   | {
       readonly kind: "report";
       readonly report: Report;
@@ -43,40 +54,89 @@ type Shown =
 /** How many reports the list adds at a time. */
 const listed = 20;
 
-/** Marks the history entry the list pushed on opening a report, so Back to the list can step back to it. */
-const fromList = "upkeepReportFromList";
-
-const pushedState = Schema.decodeUnknownOption(
-  Schema.Struct({ [fromList]: Schema.Literal(true) }),
-);
-
-/** Whether the current history entry is one the list pushed on opening a report. */
-const pushedByList = () => Option.isSome(pushedState(history.state));
-
 const when = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short",
 });
 
 export class ReportSheet extends LitElement {
-  static override readonly properties = { shown: { state: true } };
+  static override readonly properties = {
+    listing: { state: true },
+    shown: { state: true },
+  };
 
   static override readonly styles = css`
     :host {
-      display: block;
-      padding: 0 var(--gw-space-4) var(--gw-space-4);
+      display: flex;
+      flex: 1 1 auto;
+      flex-direction: column;
+      min-height: 0;
+      margin: calc(var(--gw-space-4) * -1);
+      padding: 0;
       color: var(--gw-color-text-primary);
     }
 
+    :host([data-bottom]) {
+      flex: none;
+      block-size: calc(min(var(--gw-sheet-height, 85vh), 100dvh) - 3.5rem);
+    }
+
+    upkeep-split {
+      flex: 1;
+    }
+
+    .list {
+      display: flex;
+      flex-direction: column;
+      block-size: 100%;
+      min-height: 0;
+    }
+
+    .count {
+      flex: none;
+      margin: 0;
+      padding: var(--gw-space-2) var(--gw-space-3);
+      border-block-end: var(--gw-border-width) solid
+        var(--gw-color-border-quiet);
+    }
+
+    .rows {
+      flex: 1;
+      min-height: 0;
+      overflow: hidden auto;
+      overscroll-behavior: contain;
+      padding: var(--gw-space-2) var(--gw-space-3) var(--gw-space-4);
+    }
+
+    ul {
+      margin: 0 0 var(--gw-space-3);
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: var(--gw-space-2);
+    }
+
+    .detail {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      block-size: 100%;
+      min-height: 0;
+    }
+
+    [data-detail] {
+      block-size: 100%;
+      min-height: 0;
+    }
+
     header {
-      position: sticky;
-      top: 0;
-      z-index: 1;
       display: flex;
       align-items: center;
       gap: var(--gw-space-3);
-      padding-block: var(--gw-space-2);
-      background: var(--gw-sheet-background, var(--gw-color-surface-overlay));
+      padding: var(--gw-space-2) 0;
+    }
+
+    :host([data-narrow]) header {
+      padding-inline: var(--gw-space-3);
     }
 
     header strong {
@@ -89,18 +149,11 @@ export class ReportSheet extends LitElement {
     iframe {
       display: block;
       width: 100%;
-      height: calc(100dvh - 11rem);
+      height: 100%;
+      min-height: 0;
       border: 1px solid var(--gw-color-border-normal);
       border-radius: var(--gw-radius-panel);
       background: var(--gw-color-surface-raised);
-    }
-
-    ul {
-      margin: 0 0 var(--gw-space-3);
-      padding: 0;
-      list-style: none;
-      display: grid;
-      gap: var(--gw-space-2);
     }
 
     gw-button.row {
@@ -126,36 +179,70 @@ export class ReportSheet extends LitElement {
       color: var(--gw-color-text-secondary);
       font-size: var(--gw-font-size-s);
     }
+
+    gw-alert,
+    gw-empty-state,
+    gw-skeleton-lines {
+      margin: var(--gw-space-3);
+    }
   `;
 
+  declare private listing: Listing;
   declare private shown: Shown;
 
-  private loading: Fiber.Fiber<void> | undefined;
+  private loadingList: Fiber.Fiber<void> | undefined;
+  private loadingReport: Fiber.Fiber<void> | undefined;
 
-  private loadedFor: string | undefined;
+  /** The report the frame was read for, so a redraw doesn't read it again. */
+  private shownFor: string | undefined;
 
-  /** The jump this sheet last read its report from, so a Back to the list isn't read as that jump again. */
+  /** The jump this sheet last took its report from, so a Back to the list isn't read as that jump again. */
   private handled: unknown;
+
+  private sheet: GwSheet | null = null;
+
+  private readonly picked = new Picked(this, {
+    param: "id",
+    sheet: "report",
+    mark: "upkeepReportFromList",
+    row: (id) => this.rowOf(id),
+    list: () => within(this, ".rows"),
+    enter: () => within(this, "[data-action=back]"),
+  });
 
   private readonly remote = new ContextConsumer(this, {
     context: remoteContext,
     subscribe: true,
-    callback: () => this.load(),
+    callback: () => {
+      this.loadList();
+      this.requestUpdate();
+    },
   });
 
   private readonly open = new ContextConsumer(this, {
     context: openContext,
     subscribe: true,
-    callback: () => this.load(),
+    callback: () => this.requestUpdate(),
   });
 
   constructor() {
     super();
-    this.shown = { kind: "loading" };
+    this.listing = { kind: "loading" };
+    this.shown = { kind: "none" };
+    this.addEventListener("keydown", this.onKey);
+  }
+
+  override connectedCallback() {
+    super.connectedCallback();
+    const sheet = this.closest("gw-sheet");
+
+    this.sheet = sheet instanceof GwSheet ? sheet : null;
+    this.sheet?.addEventListener("keydown", this.onSheetKey);
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.sheet?.removeEventListener("keydown", this.onSheetKey);
     this.cancel();
 
     // The address names the report only while its sheet is open
@@ -168,10 +255,11 @@ export class ReportSheet extends LitElement {
   }
 
   private cancel() {
-    if (this.loading !== undefined)
-      void Effect.runFork(Fiber.interrupt(this.loading));
+    for (const fiber of [this.loadingList, this.loadingReport])
+      if (fiber !== undefined) void Effect.runFork(Fiber.interrupt(fiber));
 
-    this.loading = undefined;
+    this.loadingList = undefined;
+    this.loadingReport = undefined;
     this.release();
   }
 
@@ -180,63 +268,81 @@ export class ReportSheet extends LitElement {
     if (this.shown.kind === "report") URL.revokeObjectURL(this.shown.url);
   }
 
-  /** The report asked for: by a jump that opened the sheet, else the address, else none. */
-  private wanted() {
-    const target = this.open.value?.target;
+  private rowOf(id: string) {
+    const found = this.renderRoot.querySelector(`[data-report-row="${id}"]`);
 
-    if (target?.area === "report" && target !== this.handled) {
-      this.handled = target;
-
-      return target.params.id;
-    }
-
-    return new URL(location.href).searchParams.get("id") ?? undefined;
+    return found instanceof HTMLElement ? found : undefined;
   }
 
-  private load() {
+  private rows() {
+    return this.listing.kind === "ready" ? this.listing.reports : [];
+  }
+
+  private loadList() {
     const remote = this.remote.value;
-    const id = this.wanted();
-    const key = id ?? "";
 
-    if (remote === undefined || this.loadedFor === key) return;
+    if (remote === undefined || this.loadingList !== undefined) return;
 
-    this.loadedFor = key;
-    this.cancel();
+    this.loadingList = remote.runFork(
+      Effect.flatMap(Log.Service, (log) => log.reports({ limit: listed })).pipe(
+        Effect.tap((found) =>
+          Effect.sync(() => {
+            this.listing = {
+              kind: "ready",
+              reports: found.reports,
+              total: found.total,
+              paging: false,
+            };
+          }),
+        ),
+        Effect.catchCause(() =>
+          Effect.sync(() => {
+            this.listing = { kind: "failed" };
+          }),
+        ),
+        Effect.asVoid,
+      ),
+    );
+  }
+
+  /** Reads the report picked, the first time it is picked. */
+  private loadReport(id: string | undefined) {
+    const remote = this.remote.value;
+
+    if (remote === undefined || this.shownFor === (id ?? "")) return;
+
+    this.shownFor = id ?? "";
+
+    if (this.loadingReport !== undefined)
+      void Effect.runFork(Fiber.interrupt(this.loadingReport));
+
+    this.loadingReport = undefined;
+    this.release();
+
+    if (id === undefined) {
+      this.shown = { kind: "none" };
+
+      return;
+    }
+
     this.shown = { kind: "loading" };
-
-    const url = new URL(location.href);
-
-    if (id === undefined) url.searchParams.delete("id");
-    else url.searchParams.set("id", id);
-
-    history.replaceState(history.state, "", url);
 
     const show = (shown: Shown) => {
       this.shown = shown;
     };
 
-    this.loading = remote.runFork(
-      Effect.flatMap(Log.Service, (log) =>
-        id === undefined
-          ? Effect.map(log.reports({ limit: listed }), (found): Shown => ({
-              kind: "list",
-              reports: found.reports,
-              total: found.total,
-              paging: false,
-            }))
-          : log.report({ id }).pipe(
-              Effect.match({
-                onSuccess: (report): Shown => ({
-                  kind: "report",
-                  report,
-                  url: URL.createObjectURL(
-                    new Blob([render(report)], { type: "text/html" }),
-                  ),
-                }),
-                onFailure: (): Shown => ({ kind: "missing", id }),
-              }),
+    this.loadingReport = remote.runFork(
+      Effect.flatMap(Log.Service, (log) => log.report({ id })).pipe(
+        Effect.match({
+          onSuccess: (report): Shown => ({
+            kind: "report",
+            report,
+            url: URL.createObjectURL(
+              new Blob([render(report)], { type: "text/html" }),
             ),
-      ).pipe(
+          }),
+          onFailure: (): Shown => ({ kind: "missing", id }),
+        }),
         Effect.tap((shown) => Effect.sync(() => show(shown))),
         Effect.catchCause(() => Effect.sync(() => show({ kind: "failed" }))),
         Effect.asVoid,
@@ -247,21 +353,22 @@ export class ReportSheet extends LitElement {
   /** Adds the next 20 to the list. */
   private more() {
     const remote = this.remote.value;
-    const shown = this.shown;
+    const listing = this.listing;
 
-    if (remote === undefined || shown.kind !== "list" || shown.paging) return;
+    if (remote === undefined || listing.kind !== "ready" || listing.paging)
+      return;
 
-    this.shown = { ...shown, paging: true };
+    this.listing = { ...listing, paging: true };
 
-    this.loading = remote.runFork(
+    this.loadingList = remote.runFork(
       Effect.flatMap(Log.Service, (log) =>
-        log.reports({ limit: listed, offset: shown.reports.length }),
+        log.reports({ limit: listed, offset: listing.reports.length }),
       ).pipe(
         Effect.tap((found) =>
           Effect.sync(() => {
-            this.shown = {
-              kind: "list",
-              reports: [...shown.reports, ...found.reports],
+            this.listing = {
+              kind: "ready",
+              reports: [...listing.reports, ...found.reports],
               total: found.total,
               paging: false,
             };
@@ -269,7 +376,7 @@ export class ReportSheet extends LitElement {
         ),
         Effect.catchCause(() =>
           Effect.sync(() => {
-            this.shown = { ...shown, paging: false };
+            this.listing = { ...listing, paging: false };
           }),
         ),
         Effect.asVoid,
@@ -277,49 +384,166 @@ export class ReportSheet extends LitElement {
     );
   }
 
-  /** A report from the list takes a history entry of its own, so Back returns to the list. */
-  private pick(id: string) {
-    const url = new URL(location.href);
-
-    url.searchParams.set("id", id);
-    history.pushState({ [fromList]: true }, "", url);
-    this.load();
-  }
-
-  /** Back to the list: a step back through history when the list pushed this report, else the list takes the entry's place. */
-  private back() {
-    if (pushedByList()) {
-      history.back();
+  private readonly onKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape") {
+      this.picked.escape(event);
 
       return;
     }
 
-    const url = new URL(location.href);
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
 
-    url.searchParams.delete("id");
-    history.replaceState(history.state, "", url);
-    this.load();
+    const from = event
+      .composedPath()
+      .find(
+        (target) =>
+          target instanceof HTMLElement &&
+          target.dataset["reportRow"] !== undefined,
+      );
+
+    if (!(from instanceof HTMLElement)) return;
+
+    const ids = this.rows().map((report) => report.id);
+    const at = ids.indexOf(from.dataset["reportRow"] ?? "");
+    const next = ids[at + (event.key === "ArrowDown" ? 1 : -1)];
+
+    event.preventDefault();
+
+    if (next !== undefined) this.rowOf(next)?.focus();
+  };
+
+  /** Keys from the sheet's own header (its close button), which are outside this element. */
+  private readonly onSheetKey = (event: KeyboardEvent) => {
+    if (!event.composedPath().includes(this)) this.onKey(event);
+  };
+
+  override willUpdate() {
+    const target = this.open.value?.target;
+
+    // A jump to a report: it is the one picked
+    if (target?.area === "report" && target !== this.handled) {
+      this.handled = target;
+
+      if (target.params.id !== undefined) this.picked.pick(target.params.id);
+    }
+
+    // A wide screen always has one to show: the newest
+    if (
+      this.picked.selected === undefined &&
+      !this.picked.narrow &&
+      this.listing.kind === "ready"
+    )
+      this.picked.select(this.listing.reports[0]?.id);
+
+    this.loadReport(this.picked.selected);
+  }
+
+  override updated() {
+    this.toggleAttribute("data-narrow", this.picked.narrow);
+    this.dataset["page"] = this.picked.page ?? "split";
   }
 
   private bar(title: string) {
     return html`<header>
-      <gw-button
-        appearance="outlined"
-        variant="neutral"
-        size="small"
-        data-action="back"
-        icon=${phArrowLeft}
-        @click=${() => this.back()}
-        >All reports</gw-button
-      >
+      ${
+        this.picked.narrow
+          ? html`<gw-button
+              appearance="outlined"
+              variant="neutral"
+              size="small"
+              data-action="back"
+              icon=${phArrowLeft}
+              @click=${() => this.picked.back()}
+              >All reports</gw-button
+            >`
+          : nothing
+      }
       <strong>${title}</strong>
     </header>`;
   }
 
-  override render() {
+  private rowsView() {
+    const listing = this.listing;
+
+    switch (listing.kind) {
+      case "loading":
+        return html`<gw-skeleton-lines
+          lines="6"
+          aria-busy="true"
+          aria-label="Loading the reports"
+        ></gw-skeleton-lines>`;
+      case "failed":
+        return html`<gw-alert tone="danger" urgent
+          >The server didn't answer for the reports.</gw-alert
+        >`;
+      case "ready":
+        return listing.reports.length === 0
+          ? html`<gw-empty-state heading="No reports yet"
+              >A report a run makes is kept here, and opens from its Log
+              entry.</gw-empty-state
+            >`
+          : html`<p class="muted count" data-count>
+                ${
+                  listing.total === 1 ? "1 report" : `${listing.total} reports`
+                }
+              </p>
+              <div class="rows">
+                <ul>
+                  ${listing.reports.map(
+                    (report) =>
+                      html`<li>
+                        <gw-button
+                          class="row"
+                          appearance=${
+                            this.picked.selected === report.id
+                              ? "filled"
+                              : "outlined"
+                          }
+                          variant=${
+                            this.picked.selected === report.id
+                              ? "brand"
+                              : "neutral"
+                          }
+                          aria-current=${
+                            this.picked.selected === report.id
+                              ? "true"
+                              : "false"
+                          }
+                          data-report-row=${report.id}
+                          @click=${() => this.picked.pick(report.id)}
+                          ><span
+                            ><strong>${report.title}</strong
+                            ><span class="muted"
+                              >${when.format(DateTime.toDate(report.at))}</span
+                            ></span
+                          ></gw-button
+                        >
+                      </li>`,
+                  )}
+                </ul>
+                ${
+                  listing.reports.length < listing.total
+                    ? html`<gw-button
+                        appearance="outlined"
+                        variant="neutral"
+                        size="small"
+                        data-action="more"
+                        ?loading=${listing.paging}
+                        @click=${() => this.more()}
+                        >Load more</gw-button
+                      >`
+                    : nothing
+                }
+              </div>`;
+    }
+  }
+
+  private reportView() {
     const shown = this.shown;
 
     switch (shown.kind) {
+      case "none":
+        return nothing;
       case "loading":
         return html`<gw-skeleton-lines
           lines="6"
@@ -327,63 +551,35 @@ export class ReportSheet extends LitElement {
           aria-label="Loading the report"
         ></gw-skeleton-lines>`;
       case "missing":
-        return html`${this.bar(shown.id)}<gw-alert tone="warning"
+        return html`<div class="detail">
+          ${this.bar(shown.id)}<gw-alert tone="warning"
             >${shown.id} isn't in the Log.</gw-alert
-          >`;
+          >
+        </div>`;
       case "failed":
         return html`<gw-alert tone="danger" urgent
           >The server didn't answer for the report.</gw-alert
         >`;
-      case "list":
-        return shown.reports.length === 0
-          ? html`<gw-empty-state heading="No reports yet"
-              >A report a run makes is kept here, and opens from its Log
-              entry.</gw-empty-state
-            >`
-          : html`<p class="muted" data-count>
-                ${shown.total === 1 ? "1 report" : `${shown.total} reports`}
-              </p>
-              <ul>
-                ${shown.reports.map(
-                  (report) =>
-                    html`<li>
-                      <gw-button
-                        class="row"
-                        appearance="outlined"
-                        variant="neutral"
-                        data-report-row=${report.id}
-                        @click=${() => this.pick(report.id)}
-                        ><span
-                          ><strong>${report.title}</strong
-                          ><span class="muted"
-                            >${when.format(DateTime.toDate(report.at))}</span
-                          ></span
-                        ></gw-button
-                      >
-                    </li>`,
-                )}
-              </ul>
-              ${
-                shown.reports.length < shown.total
-                  ? html`<gw-button
-                      appearance="outlined"
-                      variant="neutral"
-                      size="small"
-                      data-action="more"
-                      ?loading=${shown.paging}
-                      @click=${() => this.more()}
-                      >Load more</gw-button
-                    >`
-                  : nothing
-              }`;
       case "report":
-        return html`${this.bar(shown.report.title)}<iframe
+        return html`<div class="detail">
+          ${this.bar(shown.report.title)}<iframe
             data-report=${shown.report.id}
             title=${shown.report.title}
             sandbox="allow-scripts"
             src=${shown.url}
-          ></iframe>`;
+          ></iframe>
+        </div>`;
     }
+  }
+
+  override render() {
+    return html`<upkeep-split
+      page=${this.picked.page ?? nothing}
+      storage-key="upkeep.report.list.width"
+    >
+      <div class="list" slot="list" data-list>${this.rowsView()}</div>
+      <div slot="detail" data-detail>${this.reportView()}</div>
+    </upkeep-split>`;
   }
 }
 

@@ -1,18 +1,20 @@
 /**
  * The Reports sheet's browser suite, over 25 reports the Log keeps. The page
  * opens at the link a run's Log entry carries, so the sheet is
- * `?sheet=report&id=<the report's id>`: it draws the report as the page
+ * `?sheet=report&id=<the report's id>`: the list of reports beside the report
+ * (on a narrow screen one or the other), which it draws as the page
  * `@upkeep/report-page` makes, in a frame that can run the page's script but
  * not touch the dashboard. From there the model presses the header's Back to
  * the list, Load more, a row and the browser's Back, in any order.
  *
  * Invariants: the address names the sheet, and names the report only while
  * one is open; an open report's frame is titled with it and carries its
- * Markdown; its header offers Back to the list; the list counts every report
- * and shows 20 at a time, never more than it has asked for, with Load more
- * exactly while some are unshown; its times are local, not the stored UTC
- * form; no raw `<button>` sits in the sheet; the browser's Back returns from
- * a report opened from the list to that list, and the control does too.
+ * Markdown; on a narrow screen its page offers Back to the list; the list
+ * counts every report and shows 20 at a time, never more than it has asked
+ * for, with Load more exactly while some are unshown; its times are local,
+ * not the stored UTC form; no raw `<button>` sits in the sheet; the browser's
+ * Back returns from a report opened from the list to that list, and the
+ * control does too.
  */
 import { CoordinatorId, RunId } from "@upkeep/api/ids";
 import { reportLink } from "@upkeep/api/log/report";
@@ -73,6 +75,10 @@ const ViewSchema = Schema.Struct({
   id: Schema.NullOr(Schema.String),
   /** Whether the current history entry is one the list pushed on opening a report. */
   pushed: Schema.Boolean,
+  /** What fills the sheet: both side by side, the list, or the report. */
+  page: Schema.NullOr(Schema.String),
+  /** The row the list marks as the one picked. */
+  picked: Schema.NullOr(Schema.String),
 });
 
 type Action =
@@ -91,9 +97,11 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
   view: ViewSchema,
   look: (page) =>
     page.evaluate(async (needle) => {
-      const root = document
+      const host = document
         .querySelector("upkeep-app")
-        ?.shadowRoot?.querySelector("upkeep-report")?.shadowRoot;
+        ?.shadowRoot?.querySelector("upkeep-report");
+
+      const root = host?.shadowRoot;
 
       const frame = root?.querySelector("iframe");
       const url = new URL(location.href);
@@ -124,6 +132,11 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         sheet: url.searchParams.get("sheet"),
         id: url.searchParams.get("id"),
         pushed: Object.hasOwn(Object(history.state), "upkeepReportFromList"),
+        page: host instanceof HTMLElement ? (host.dataset["page"] ?? null) : null,
+        picked:
+          root
+            ?.querySelector("[data-report-row][aria-current=true]")
+            ?.getAttribute("data-report-row") ?? null,
       };
     }, body),
   drive: async (page, action) => {
@@ -172,16 +185,16 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
   },
   choices: (_w, _snap, view) => [
     step(drive<Action, never>({ kind: "look" })),
-    ...(view.mode === "report"
+    ...(view.page === "detail"
       ? [step(drive<Action, never>({ kind: "back" }))]
       : []),
-    ...(view.mode === "report" && view.pushed
+    ...(view.pushed
       ? [step(drive<Action, never>({ kind: "browser-back" }))]
       : []),
-    ...(view.mode === "list" && view.more
+    ...(view.more && view.page !== "detail"
       ? [step(drive<Action, never>({ kind: "more" }))]
       : []),
-    ...(view.mode === "list"
+    ...(view.rows.length > 0 && view.page !== "detail"
       ? [
           step(drive<Action, never>({ kind: "open", which: "first" })),
           step(drive<Action, never>({ kind: "open", which: "last" })),
@@ -210,7 +223,11 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
         "the-frame-runs-the-page-but-cannot-touch-the-dashboard",
       ).toEqual("allow-scripts");
 
-      expect(view.back, "an-open-report-offers-back-to-the-list").toEqual(true);
+      // On a narrow screen the report is a page of its own with a way back; beside the list there is nothing to go back to
+      expect(
+        view.back,
+        "a-report-page-offers-back-to-the-list-and-none-beside-it",
+      ).toEqual(view.page === "detail");
 
       expect(
         (snap.rpcCalls["log.report"] ?? 0) >= 1,
@@ -218,10 +235,18 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
       ).toEqual(true);
     }
 
-    if (view.mode === "list") {
+    if (view.page === "split" && view.id !== null && view.rows.length > 0)
+      expect(
+        view.picked === null || view.picked === view.id,
+        "the-list-marks-the-open-report",
+      ).toEqual(true);
+
+    if (view.rows.length > 0) {
       const asked = snap.rpcCalls["log.reports"] ?? 0;
 
-      expect(view.id, "the-list-has-no-report-in-the-address").toEqual(null);
+      if (view.page === "list")
+        expect(view.id, "the-list-has-no-report-in-the-address").toEqual(null);
+
       expect(view.count, "the-list-counts-every-report").toEqual(
         `${total} reports`,
       );
