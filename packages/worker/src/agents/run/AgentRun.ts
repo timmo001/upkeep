@@ -127,9 +127,12 @@ class Unavailable extends Schema.TaggedError<Unavailable>()("Unavailable", {
 const failed = (message: string, transient = false) =>
   new StepFailed({ step: "agent", message, transient });
 
+/** How a failure says OpenCode no longer has the session, for what recommends resuming it. */
+export const sessionVanished = "The session vanished";
+
 const problem = (error: OpenCodeProblem) =>
   error.kind === "gone"
-    ? failed(`The session vanished: ${error.message}`)
+    ? failed(`${sessionVanished}: ${error.message}`)
     : new Unavailable({
         message: error.message,
         transient: error.kind === "unavailable",
