@@ -28,10 +28,7 @@ afterEach(async () => {
  * A reader of the server's version that counts the questions in the step they
  * are asked, then answers `running()` once `gate` is open, at once by default.
  */
-const reader = (
-  running: () => string,
-  gate?: Deferred.Deferred<void>,
-) => {
+const reader = (running: () => string, gate?: Deferred.Deferred<void>) => {
   const asked = { count: 0 };
 
   const read = () =>
