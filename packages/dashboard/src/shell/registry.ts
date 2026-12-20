@@ -123,6 +123,14 @@ export const areas = [
     load: () => import("../review/index.ts"),
   },
   {
+    id: "report",
+    title: "Reports",
+    place: "sheet",
+    tag: "upkeep-report",
+    launcher: false,
+    load: () => import("../report/index.ts"),
+  },
+  {
     id: "wiki",
     title: "Wiki page",
     place: "sheet",

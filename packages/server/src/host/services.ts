@@ -34,6 +34,7 @@ import * as GitHub from "../github/Sql.ts";
 import * as GitHubTokens from "../github/Tokens.ts";
 import * as Held from "../held/Sql.ts";
 import * as Inbox from "../inbox/Sql.ts";
+import * as InboxReports from "../inbox/reports.ts";
 import * as Live from "../live/Live.ts";
 import * as Log from "../log/Sql.ts";
 import * as Machines from "../machines/Sql.ts";
@@ -48,7 +49,11 @@ import * as Wiki from "../wiki/Sql.ts";
 import * as Work from "../work/Sql.ts";
 import * as Rpc from "./rpc.ts";
 
-const services = Layer.mergeAll(GitHub.layerSql, Notifier.layerSql).pipe(
+const services = Layer.mergeAll(
+  GitHub.layerSql,
+  Notifier.layerSql,
+  InboxReports.layer,
+).pipe(
   Layer.provideMerge(
     Layer.mergeAll(GitHubTokens.layer, GitHubSearch.layer, Push.layerWebPush),
   ),

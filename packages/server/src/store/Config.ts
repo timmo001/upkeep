@@ -13,10 +13,12 @@ export class ServerConfig extends Context.Service<
     readonly wikiDir: string;
     readonly zone: DateTime.TimeZone;
     readonly hold: boolean;
+    /** The dashboard's address as people reach it, so a link can be absolute; empty when it isn't set. */
+    readonly publicUrl: string;
   }
 >()("@upkeep/server/store/ServerConfig") {}
 
-/** `UPKEEP_STATE_DIR`, `UPKEEP_WIKI_DIR`, `UPKEEP_ZONE` (the host's zone by default) and `UPKEEP_HOLD` (false). */
+/** `UPKEEP_STATE_DIR`, `UPKEEP_WIKI_DIR`, `UPKEEP_ZONE` (the host's zone by default), `UPKEEP_HOLD` (false) and `UPKEEP_PUBLIC_URL` (none). */
 export const layer = Layer.effect(
   ServerConfig,
   Effect.gen(function* () {
@@ -37,7 +39,11 @@ export const layer = Layer.effect(
           onSome: Effect.succeed,
         });
 
-    return ServerConfig.of({ stateDir, wikiDir, zone, hold });
+    const publicUrl = yield* Config.String("UPKEEP_PUBLIC_URL").pipe(
+      Config.withDefault(""),
+    );
+
+    return ServerConfig.of({ stateDir, wikiDir, zone, hold, publicUrl });
   }),
 );
 
@@ -56,6 +62,7 @@ export const layerStore = Layer.effect(
       wikiDir: "",
       zone: DateTime.zoneMakeLocal(),
       hold: false,
+      publicUrl: "",
     });
   }),
 );
@@ -69,6 +76,7 @@ export const layerTest = (overrides: Partial<ServerConfig["Service"]> = {}) =>
       wikiDir: "/tmp/upkeep-test/wiki",
       zone: DateTime.zoneMakeOffset(0),
       hold: false,
+      publicUrl: "",
       ...overrides,
     }),
   );

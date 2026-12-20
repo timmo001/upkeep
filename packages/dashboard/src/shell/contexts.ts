@@ -90,6 +90,7 @@ export interface Params {
   readonly work: { readonly work?: WorkId };
   readonly decisions: { readonly held?: HeldId };
   readonly review: { readonly held?: HeldId };
+  readonly report: { readonly id?: string };
   readonly wiki: { readonly path: WikiPath };
 }
 

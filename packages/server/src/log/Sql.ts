@@ -27,13 +27,14 @@ import {
   RawLogGone,
   type RawRef,
   type Read,
-  type Report,
+  Report,
   ReportNotFound,
   type ReportRef,
   type Reports,
   Rollup,
 } from "@upkeep/api/log/Schema";
 import { Service } from "@upkeep/api/log/Service";
+import { linkReports, reportsIn } from "@upkeep/api/log/report";
 import type { SearchQuery } from "@upkeep/api/search";
 import {
   DateTime,
@@ -81,6 +82,31 @@ interface RawRow {
   readonly text: string;
   readonly until: string;
 }
+
+interface ReportRow {
+  readonly id: string;
+  readonly run: string | null;
+  readonly coordinator: string | null;
+  readonly automation: string | null;
+  readonly title: string;
+  readonly markdown: string;
+  readonly at: string;
+}
+
+const decodeReport = Schema.decodeUnknownSync(Report);
+
+const toReport = (row: ReportRow): Report =>
+  decodeReport({
+    id: row.id,
+    title: row.title,
+    markdown: row.markdown,
+    at: row.at,
+    ...present({
+      run: row.run,
+      coordinator: row.coordinator,
+      automation: row.automation,
+    }),
+  });
 
 const maxText = 240;
 const rawDays = 7;
@@ -224,6 +250,12 @@ const make = Effect.gen(function* () {
       : rows.filter((row) => row.coordinator === coordinator);
 
   const append = Effect.fn("Log.append")(function* (input: NewEntry) {
+    // A run's reports are kept as well, so the dashboard can open them; the entry's own copy carries each one's link
+    const data =
+      input.kind === "run" && input.data !== undefined
+        ? linkReports(input.data, config.publicUrl)
+        : input.data;
+
     const written = yield* sql.withTransaction(
       Effect.gen(function* () {
         if (input.key !== undefined) {
@@ -254,7 +286,7 @@ const make = Effect.gen(function* () {
           message: input.message ?? null,
           check_id: input.check ?? null,
           wiki: input.wiki ?? null,
-          data: input.data === undefined ? null : encodeData(input.data),
+          data: data === undefined ? null : encodeData(data),
         };
 
         yield* sql`INSERT INTO log_entries (
@@ -270,6 +302,12 @@ const make = Effect.gen(function* () {
         if (input.notable) {
           yield* sql`INSERT INTO log_search (text, entry) VALUES (${row.text}, ${row.id})`;
         }
+
+        for (const report of input.kind === "run" ? reportsIn(data) : [])
+          yield* sql`INSERT OR REPLACE INTO log_reports
+            (id, run, coordinator, automation, title, markdown, at)
+            VALUES (${report.id}, ${row.run}, ${row.coordinator}, ${row.automation},
+              ${report.title}, ${report.markdown}, ${row.at})`;
 
         return { entry: toEntry(row), created: true };
       }),
@@ -441,14 +479,25 @@ const make = Effect.gen(function* () {
     return rows.map(toEntry);
   }, Effect.orDie);
 
-  // release-17: Part C reads `log_reports` here (3f); nothing writes it yet
   const report = Effect.fn("Log.report")(function* (input: ReportRef) {
-    return yield* new ReportNotFound({ id: input.id });
+    const [row] = yield* sql<ReportRow>`
+      SELECT * FROM log_reports WHERE id = ${input.id}`.pipe(Effect.orDie);
+
+    if (row === undefined) return yield* new ReportNotFound({ id: input.id });
+
+    return toReport(row);
   });
 
-  // release-17: Part C lists `log_reports` here (3f)
-  const reports = (_input: Reports): Effect.Effect<ReadonlyArray<Report>> =>
-    Effect.succeed([]);
+  const reports = Effect.fn("Log.reports")(function* (input: Reports) {
+    const rows = yield* sql<ReportRow>`
+      SELECT * FROM log_reports
+      WHERE ${input.coordinator === undefined ? sql`1 = 1` : sql`coordinator = ${input.coordinator}`}
+      ORDER BY at DESC, id DESC LIMIT ${clamp(input.limit ?? 50, 1, 200)}`.pipe(
+      Effect.orDie,
+    );
+
+    return rows.map(toReport);
+  });
 
   return Service.of({
     append,

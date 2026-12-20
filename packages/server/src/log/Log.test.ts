@@ -8,14 +8,17 @@ import {
   CoordinatorId,
   type LogEntryId,
   RunId,
+  WorkId,
 } from "@upkeep/api/ids";
 import {
   type Entry,
   type NewEntry,
   type Page,
   RawLogGone,
+  ReportNotFound,
 } from "@upkeep/api/log/Schema";
 import { Service } from "@upkeep/api/log/Service";
+import { Output } from "@upkeep/api/steps";
 import { expect, test } from "bun:test";
 import { DateTime, Effect, Fiber, Stream } from "effect";
 import { SqlClient } from "effect/sql";
@@ -248,6 +251,90 @@ test("raw logs are kept until they expire, then gone", async () => {
       expect(
         yield* log.raw({ run: RunId.make("never") }).pipe(Effect.flip),
       ).toBeInstanceOf(RawLogGone);
+    }),
+  );
+});
+
+test("a run's reports are kept by id, newest first, and each carries its sheet's link", async () => {
+  const report = (id: string, markdown: string) =>
+    Output.cases.Report.make({ id, title: `Report ${id}`, markdown });
+
+  await run(
+    Effect.gen(function* () {
+      const log = yield* Service;
+
+      const first = yield* log.append(
+        entry("Daily summary done", {
+          kind: "run",
+          coordinator: upkeep,
+          run: RunId.make("run_1"),
+          data: { outputs: [report("daily-summary:1", "# One")] },
+        }),
+      );
+
+      yield* TestClock.adjust(1000);
+
+      yield* log.append(
+        entry("Landing done", {
+          kind: "run",
+          data: {
+            outputs: [
+              report("landing:1", "# Two"),
+              Output.cases.Work.make({ work: WorkId.make("w") }),
+            ],
+          },
+        }),
+      );
+
+      yield* TestClock.adjust(1000);
+
+      // The same id again replaces the report
+      yield* log.append(
+        entry("Daily summary done again", {
+          kind: "run",
+          coordinator: upkeep,
+          data: { outputs: [report("daily-summary:1", "# One again")] },
+        }),
+      );
+
+      const kept = yield* log.reports({});
+
+      expect(kept.map((each) => [each.id, each.markdown])).toEqual([
+        ["daily-summary:1", "# One again"],
+        ["landing:1", "# Two"],
+      ]);
+
+      expect(
+        (yield* log.reports({ coordinator: upkeep, limit: 1 })).map(
+          (each) => each.id,
+        ),
+      ).toEqual(["daily-summary:1"]);
+
+      expect((yield* log.report({ id: "landing:1" })).title).toBe(
+        "Report landing:1",
+      );
+
+      expect(
+        yield* log.report({ id: "nothing" }).pipe(Effect.flip),
+      ).toBeInstanceOf(ReportNotFound);
+
+      expect(first.data).toMatchObject({
+        outputs: [
+          {
+            id: "daily-summary:1",
+            link: "/?sheet=report&id=daily-summary%3A1",
+          },
+        ],
+      });
+
+      // A system entry that happens to hold outputs isn't a run's
+      yield* log.append(
+        entry("Not a run", {
+          data: { outputs: [report("system:1", "# No")] },
+        }),
+      );
+
+      expect(yield* log.reports({})).toHaveLength(2);
     }),
   );
 });
