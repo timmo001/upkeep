@@ -39,15 +39,12 @@ const run = <A, E>(
     effect.pipe(Effect.provide(layer), Effect.provide(TestClock.layer())),
   );
 
-const start = 1_800_000_000_000;
-
 test("start-up takes a backup only when the newest good copy is more than 24 hours old", async () => {
   const counts = await run(
     Effect.gen(function* () {
       const infra = yield* Infra.Service;
       const count = Effect.map(infra.backups(), (listed) => listed.length);
 
-      yield* TestClock.setTime(start);
       yield* catchUp;
       const first = yield* count;
 
@@ -66,7 +63,7 @@ test("start-up takes a backup only when the newest good copy is more than 24 hou
 });
 
 test("a copy that failed its check doesn't count as a good backup", () => {
-  const now = DateTime.makeUnsafe(start);
+  const now = DateTime.makeUnsafe(1_800_000_000_000);
 
   const recent = (integrity: "ok" | "failed") => ({
     at: DateTime.subtract(now, { hours: 1 }),
@@ -103,7 +100,6 @@ test("a failing backup warns every time, holds one failure a day, and a good one
 
       // A file where the backups folder goes, so the copy can't be made
       yield* fs.writeFileString(`${stateDir}/backups`, "in the way");
-      yield* TestClock.setTime(start);
 
       yield* attempt;
       const firstOpen = yield* open;
