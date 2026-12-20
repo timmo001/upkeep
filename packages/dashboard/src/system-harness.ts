@@ -164,7 +164,7 @@ export const monitorScript = `
  * server was seeded with in its `localStorage`, as pairing leaves it in a
  * browser, so its calls are authenticated from the first one.
  */
-const initScript = `
+export const initScript = `
   localStorage.setItem(${JSON.stringify(tokenKey)}, ${JSON.stringify(dashboardSecret)});
   ${monitorScript}
 `;

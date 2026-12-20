@@ -66,6 +66,7 @@ import "./reload.ts";
 import type { Reload } from "./reload.ts";
 import { Roster } from "../decisions/roster.ts";
 import { emptyHeld, handoverContext, HeldFeed, heldContext } from "./held.ts";
+import { guardOf } from "./guard.ts";
 import {
   type Area,
   areaOf,
@@ -306,6 +307,11 @@ export class App extends LitElement {
     /* Activity holds lists and a log: wider than a drawer */
     gw-sheet[data-sheet="activity"] {
       --gw-sheet-width: 40rem;
+    }
+
+    /* The sheets with a list on the left and its detail on the right are as wide as the window, still over it */
+    gw-sheet[data-sheet="settings"] {
+      --gw-sheet-width: 100vw;
     }
   `;
 
@@ -565,11 +571,26 @@ export class App extends LitElement {
     if (event.target !== event.currentTarget || this.sheetId === undefined)
       return;
 
+    const sheet = this.sheets.get("sheet");
+    const guard = guardOf(sheet?.firstElementChild);
+
+    // A sheet holding unsaved edits stays until its own question is answered
+    if (guard?.unsaved === true) {
+      sheet?.show();
+      guard.leave(() => this.closeSheet());
+
+      return;
+    }
+
+    this.closeSheet();
+  };
+
+  private closeSheet() {
     this.target = undefined;
 
     this.leaveSheet();
     this.provideOpen();
-  };
+  }
 
   /** Back and Forward: the address says which chat and which sheet are open, and the history entry already is. */
   private readonly onPop = () => {

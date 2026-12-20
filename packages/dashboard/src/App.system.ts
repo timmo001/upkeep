@@ -125,12 +125,13 @@ const links: ReadonlyArray<{
   { to: "./?sheet=decisions", sheet: "decisions" },
   { to: "./?sheet=work", sheet: "work" },
   { to: "./?sheet=settings", sheet: "settings" },
+  { to: "./?sheet=settings&section=notifications", sheet: "settings" },
 ];
 
 export default sheetTest<Action, never, typeof ViewSchema.Type>({
   id: "app",
   maxSteps: 8,
-  initScript: appInitScript,
+  initScript: `${appInitScript}\n  document.startViewTransition = undefined;\n`,
   observe,
   view: ViewSchema,
   look: (page) =>
@@ -189,7 +190,7 @@ export default sheetTest<Action, never, typeof ViewSchema.Type>({
           push: bridge.push ?? "",
         },
         settings:
-          settings?.querySelector('[data-section="access"]') == null
+          settings?.querySelector('[data-section="notifications"]') == null
             ? null
             : {
                 address:

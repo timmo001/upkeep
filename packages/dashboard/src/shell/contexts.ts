@@ -24,6 +24,7 @@ import type {
   WikiPath,
   WorkId,
 } from "@upkeep/api/ids";
+import type { SectionId } from "../settings/sections.ts";
 import type { AreaId, SheetId } from "./registry.ts";
 import type { Remote } from "./remote.ts";
 
@@ -94,6 +95,7 @@ export interface Params {
     readonly entry?: LogEntryId;
   };
   readonly automations: { readonly automation?: AutomationId };
+  readonly settings: { readonly section?: SectionId };
   readonly work: { readonly work?: WorkId };
   readonly decisions: { readonly held?: HeldId };
   readonly review: { readonly held?: HeldId };

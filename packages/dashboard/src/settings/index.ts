@@ -1,17 +1,27 @@
 /**
  * The Settings sheet, `<upkeep-settings>`: every time and rule as a setting,
  * the model profiles, each coordinator's description and remit, tokens and
- * pairing, machines, backups and notification subscriptions. It loads what it
- * shows once when opened and writes through the server's own calls; nothing
- * here picks a model or invents a default. The fields hold text and are
- * decoded against the real schemas on save (`form.ts`), so a field can't say
- * more than the server accepts. A remit change shows where `coordinators.route`
- * sends a sample of repos, paths and machines now and after, and warns of a
- * clash before saving; `RemitClash` from the server shows too. An issued
- * token's secret shows once, in this element's memory only. Inside the Android
- * app it also shows the server address with Change address, and switches this
- * phone's notifications through the app (which subscribes with its own token)
- * where a browser subscribes itself.
+ * pairing, machines, backups and notification subscriptions. It is as wide as
+ * the window and still over it, with the sections in a list on the left (each
+ * with its icon, a line of what is in it and a count where one helps) and the
+ * picked one on the right; below 60rem the list fills the sheet and a section
+ * opens as a page of its own with a back chevron. A search above the list
+ * finds one setting by its label or help across every section, and jumps to
+ * it. The picked section is in the address (`?section=`) and is the sheet's
+ * own place in history, so Back steps out of it where it is a page.
+ *
+ * It loads what it shows once when opened and writes through the server's
+ * own calls; nothing here picks a model or invents a default. The fields hold
+ * text and are decoded against the real schemas on save (`form.ts`), so a
+ * field can't say more than the server accepts. Each form saves on its own; a
+ * section with edits that aren't saved has a dot in the list, and leaving it
+ * or closing the sheet asks first. A remit change shows where
+ * `coordinators.route` sends a sample of repos, paths and machines now and
+ * after, and warns of a clash before saving; `RemitClash` from the server
+ * shows too. An issued token's secret shows once, in this element's memory
+ * only. Inside the Android app Notifications also shows the server address
+ * with Change address, and switches this phone's notifications through the
+ * app (which subscribes with its own token) where a browser subscribes itself.
  */
 import type {
   Coordinator,
@@ -40,7 +50,15 @@ import type { Machine } from "@upkeep/api/machines/Schema";
 import * as Machines from "@upkeep/api/machines/Service";
 import { Category, type Subscribed } from "@upkeep/api/notifier/Schema";
 import * as Notifier from "@upkeep/api/notifier/Service";
-import { DateTime, Effect, Option, Predicate, Redacted, Schema } from "effect";
+import {
+  DateTime,
+  Effect,
+  Match,
+  Option,
+  Predicate,
+  Redacted,
+  Schema,
+} from "effect";
 import { patched } from "../search/patched.ts";
 import {
   androidApp,
@@ -49,6 +67,11 @@ import {
   changeAppAddress,
 } from "../android-app.ts";
 import type { ShellPushState } from "@timmo001/groundwork-mobile/view";
+import {
+  getStorage,
+  sheetQuery,
+  withViewTransition,
+} from "@timmo001/groundwork-ui";
 import { pairingLink } from "./pairing.ts";
 import { css, html, nothing } from "lit";
 import { live } from "lit/directives/live.js";
@@ -60,17 +83,24 @@ import "@timmo001/groundwork-ui/define/gw-checkbox.ts";
 import "@timmo001/groundwork-ui/define/gw-chip.ts";
 import "@timmo001/groundwork-ui/define/gw-control-group.ts";
 import "@timmo001/groundwork-ui/define/gw-copy.ts";
+import "@timmo001/groundwork-ui/define/gw-dot.ts";
 import "@timmo001/groundwork-ui/define/gw-empty-state.ts";
 import "@timmo001/groundwork-ui/define/gw-input.ts";
 import "@timmo001/groundwork-ui/define/gw-pairing.ts";
 import "@timmo001/groundwork-ui/define/gw-popover.ts";
+import "@timmo001/groundwork-ui/define/gw-resize-handle.ts";
 import "@timmo001/groundwork-ui/define/gw-select.ts";
 import "@timmo001/groundwork-ui/define/gw-skeleton.ts";
 import "@timmo001/groundwork-ui/define/gw-table.ts";
 import { GwPopover } from "@timmo001/groundwork-ui/gw-popover.ts";
+import { GwResizeHandle } from "@timmo001/groundwork-ui/gw-resize-handle.ts";
 import type { TableColumn } from "@timmo001/groundwork-ui/gw-table.ts";
+import { memoised } from "../live/support.ts";
+import { phCaretLeft } from "../icons.ts";
 import {
   checkedOf,
+  foundStyles,
+  markedMs,
   type Services,
   Sheet,
   sheetStyles,
@@ -78,6 +108,7 @@ import {
 } from "../search/sheet.ts";
 import { buildVersion } from "../shell/build-version.ts";
 import { serverUrl } from "../shell/contexts.ts";
+import type { Guard } from "../shell/guard.ts";
 import type { Remote } from "../shell/remote.ts";
 import { serverVersion } from "../shell/version.ts";
 import {
@@ -99,6 +130,16 @@ import {
   sameRemit,
   subjectText,
 } from "./remit.ts";
+import {
+  categoryHelp,
+  find,
+  isSection,
+  type SectionId,
+  sectionIds,
+  sections,
+  type Setting,
+  settingsOf,
+} from "./sections.ts";
 
 interface Note {
   readonly tone: "ok" | "bad";
@@ -195,7 +236,52 @@ interface Field {
   readonly multiline?: boolean;
 }
 
-export class SettingsSheet extends Sheet {
+const storage = getStorage();
+
+const widthKey = "upkeep.settings.list.width";
+
+/** Below this the sections and the one picked are pages, one at a time; the same width Automations turns its list and detail into pages at. */
+const narrowQuery = "(width < 60rem)";
+
+/** The list's width in rem: what it starts at, and what its handle moves between. */
+const listRem = { min: 16, fallback: 22, max: 34 } as const;
+
+/** How long a jump from the search waits for its setting to be drawn, or for the answer to the question before it. */
+const markWaitMs = 5000;
+
+/** What a section page leaves on its history entry, so Back returns to the list. */
+const fromList = "upkeepSettingsFromList";
+
+const pushedByList = () =>
+  Option.isSome(
+    Schema.decodeUnknownOption(
+      Schema.Struct({ [fromList]: Schema.Literal(true) }),
+    )(history.state),
+  );
+
+const storedWidth = () =>
+  Option.getOrUndefined(
+    Schema.decodeUnknownOption(Schema.Finite.check(Schema.isGreaterThan(0)))(
+      storage.get(widthKey),
+    ),
+  );
+
+const sectionIn = (url: URL) => {
+  const asked = url.searchParams.get("section");
+
+  return isSection(asked) ? asked : undefined;
+};
+
+/** The keys that move between the sections. */
+const moves: ReadonlyArray<string> = ["ArrowUp", "ArrowDown", "Home", "End"];
+
+const slide = (from: SectionId | undefined, to: SectionId | undefined) =>
+  to === undefined ||
+  (from !== undefined && sectionIds.indexOf(to) < sectionIds.indexOf(from))
+    ? "gw-back"
+    : "gw-forward";
+
+export class SettingsSheet extends Sheet implements Guard {
   static override readonly properties = {
     loaded: { state: true },
     saved: { state: true },
@@ -220,45 +306,255 @@ export class SettingsSheet extends Sheet {
     phonePush: { state: true },
     phoneBusy: { state: true },
     appUrl: { state: true },
+    section: { state: true },
+    coordinator: { state: true },
+    query: { state: true },
+    cursor: { state: true },
+    narrow: { state: true },
+    listWidth: { state: true },
   };
 
   static override readonly styles = [
     sheetStyles,
+    foundStyles,
     css`
+      :host {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        gap: var(--gw-space-3);
+        min-height: 0;
+        padding: 0;
+      }
+
+      /* A bottom sheet has no height of its own to fill: the panes scroll in what it allows */
+      :host([data-bottom]) {
+        flex: none;
+        block-size: calc(var(--gw-sheet-height, 85vh) - 6rem);
+      }
+
+      .split {
+        position: relative;
+        display: grid;
+        flex: 1;
+        grid-template-columns:
+          var(--list, 22rem)
+          minmax(0, 1fr);
+        min-height: 0;
+        --list: min(var(--list-width, 22rem), calc(100% - 24rem));
+      }
+
+      .split[data-page] {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .split[data-page="list"] > .detail,
+      .split[data-page="detail"] > .list {
+        display: none;
+      }
+
+      /* Named only while a section is changing, so no other transition
+         (the sheet's own) has this page in it */
+      :host([data-moving]) .split[data-page] {
+        view-transition-class: gw-page;
+      }
+
+      :host([data-moving]) .split[data-page] > .pane,
+      :host([data-moving]) .split:not([data-page]) > .detail {
+        view-transition-name: upkeep-settings-page;
+        view-transition-class: gw-page;
+      }
+
+      gw-resize-handle {
+        position: absolute;
+        inset-block: 0;
+        inset-inline-start: calc(
+          var(--list) - var(--gw-resize-handle-size, 1.5rem) / 2
+        );
+        z-index: 2;
+      }
+
+      .split:has(gw-resize-handle[dragging]) {
+        cursor: col-resize;
+        user-select: none;
+      }
+
+      .pane {
+        min-width: 0;
+        min-height: 0;
+        overflow: hidden auto;
+        overscroll-behavior: contain;
+      }
+
+      .list {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        border-inline-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
+      }
+
+      .split[data-page] > .list {
+        border-inline-end: 0;
+      }
+
+      .search {
+        flex: none;
+        padding: var(--gw-space-1) var(--gw-space-2) var(--gw-space-2);
+      }
+
+      .rows {
+        display: grid;
+        flex: 1;
+        gap: 2px;
+        align-content: start;
+        min-height: 0;
+        padding: 0 var(--gw-space-2) var(--gw-space-4);
+        overflow: hidden auto;
+        overscroll-behavior: contain;
+      }
+
+      .row {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-areas:
+          "icon title end"
+          "icon hint end";
+        column-gap: var(--gw-space-3);
+        align-items: center;
+        width: 100%;
+        min-height: var(--gw-target-min, 2.75rem);
+        padding: var(--gw-space-2) var(--gw-space-3);
+        font: inherit;
+        color: var(--gw-color-text-primary);
+        text-align: start;
+        cursor: pointer;
+        background: none;
+        border: 0;
+        border-radius: var(--gw-radius-control);
+      }
+
+      .row:hover {
+        background: var(--gw-color-fill-neutral-hovered);
+      }
+
+      .row[aria-current="true"] {
+        background: var(--gw-color-fill-accent-quiet);
+      }
+
+      .row:focus-visible {
+        outline: var(--gw-focus-width) solid var(--gw-color-focus);
+        outline-offset: calc(-1 * var(--gw-focus-width));
+      }
+
+      .row svg {
+        grid-area: icon;
+        inline-size: 1.25rem;
+        block-size: 1.25rem;
+        fill: currentColor;
+        color: var(--gw-color-text-secondary);
+      }
+
+      .row[aria-current="true"] svg {
+        color: var(--gw-color-accent);
+      }
+
+      .row .title {
+        grid-area: title;
+        min-width: 0;
+        overflow: hidden;
+        color: var(--gw-color-text-strong);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .row[aria-current="true"] .title {
+        font-weight: var(--gw-font-weight-strong);
+      }
+
+      .row .hint {
+        grid-area: hint;
+        min-width: 0;
+        overflow: hidden;
+        font-size: var(--gw-font-size-xs);
+        color: var(--gw-color-text-secondary);
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .row .end {
+        display: flex;
+        grid-area: end;
+        gap: var(--gw-space-2);
+        align-items: center;
+        font-size: var(--gw-font-size-s);
+        font-variant-numeric: tabular-nums;
+        color: var(--gw-color-text-secondary);
+      }
+
+      .none {
+        padding: var(--gw-space-4) var(--gw-space-3);
+        color: var(--gw-color-text-secondary);
+      }
+
+      .detail {
+        padding-inline: var(--gw-space-4);
+      }
+
+      .split[data-page] > .detail {
+        padding-inline: 0;
+      }
+
+      .page-title {
+        display: flex;
+        gap: var(--gw-space-2);
+        align-items: center;
+        padding-block: var(--gw-space-2);
+      }
+
+      .page-title h2 {
+        flex: 1;
+        min-width: 0;
+        margin: 0;
+        font-size: var(--gw-font-size-l);
+        color: var(--gw-color-text-strong);
+        overflow-wrap: anywhere;
+      }
+
+      .back {
+        flex: none;
+      }
+
       section {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
+        max-width: 56rem;
         container-type: inline-size;
-        gap: var(--gw-space-3);
-        padding: var(--gw-space-4);
-        background: var(--gw-color-surface-raised);
-        border: 1px solid var(--gw-color-border-normal);
-        border-radius: var(--gw-radius-panel);
+        gap: var(--gw-space-4);
       }
 
-      /* The days stay on one row at any width: equal buttons, and on a
-         narrow card single letters, the row running to the card's edges so
-         each is still big enough to press */
-      gw-control-group[data-days] {
+      h3 {
+        padding-block-start: var(--gw-space-2);
+      }
+
+      .group {
         display: grid;
-        grid-template-columns: repeat(7, minmax(0, 1fr));
-        max-width: 100%;
+        gap: var(--gw-space-3);
+        padding-block-end: var(--gw-space-3);
+        border-block-end: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
-      gw-control-group[data-days] gw-button {
-        min-width: 0;
+      .group:last-of-type {
+        border-block-end: 0;
       }
 
+      /* On a narrow page the days are single letters, so all seven fit on one row */
       .short {
         display: none;
       }
 
-      @container (max-width: 22rem) {
-        gw-control-group[data-days] {
-          margin-inline: calc(var(--gw-space-4) * -1);
-          max-width: none;
-        }
-
+      @container (max-width: 26rem) {
         .full {
           display: none;
         }
@@ -270,9 +566,24 @@ export class SettingsSheet extends Sheet {
 
       .fields {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
         gap: var(--gw-space-3);
-        align-items: end;
+        align-items: start;
+      }
+
+      /* Where Save is: in view as the form scrolls */
+      .save {
+        position: sticky;
+        inset-block-end: 0;
+        z-index: 1;
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--gw-space-2);
+        align-items: center;
+        padding-block: var(--gw-space-3);
+        background: var(--gw-sheet-background, var(--gw-color-surface-overlay));
+        border-block-start: var(--gw-border-width) solid
+          var(--gw-color-border-quiet);
       }
 
       .item {
@@ -292,11 +603,42 @@ export class SettingsSheet extends Sheet {
         gap: var(--gw-space-2) var(--gw-space-4);
       }
 
+      /* Coordinators: a list beside the one being edited, and a menu above it where there is no room */
+      .coordinators {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--gw-space-4);
+        align-items: start;
+      }
+
+      .coordinators > .picker {
+        display: none;
+      }
+
+      @container (min-width: 44rem) {
+        .coordinators {
+          grid-template-columns: 14rem minmax(0, 1fr);
+        }
+
+        .coordinators > .picker {
+          display: grid;
+          gap: 2px;
+        }
+
+        .coordinators > .menu {
+          display: none;
+        }
+      }
+
       .coordinator {
         display: grid;
         gap: var(--gw-space-3);
-        padding-top: var(--gw-space-3);
-        border-top: 1px solid var(--gw-color-border-normal);
+        min-width: 0;
+      }
+
+      .picker .row {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: "title end";
       }
     `,
   ];
@@ -326,18 +668,59 @@ export class SettingsSheet extends Sheet {
   declare private phoneBusy: boolean;
   /** The server address the Android app opens. */
   declare private appUrl: string | undefined;
+  /** The section the address names: none is the list of them, where there's no room to show both. */
+  declare private section: SectionId | undefined;
+  /** The coordinator being edited in Coordinators: the first until another is picked. */
+  declare private coordinator: CoordinatorId | undefined;
+  declare private query: string;
+  /** The row the arrow keys are on. */
+  declare private cursor: string | undefined;
+  declare private narrow: boolean;
+  declare private listWidth: number | undefined;
 
   private profiles: Profiles | undefined;
   private confirmation: GwPopover | undefined;
+  private rem = 16;
+  /** The row to put the focus back on once the list is shown again, and the list's scroll to restore. */
+  private returnTo: string | undefined;
+  private listScroll = 0;
+  private focusBack = false;
+  /** The target of the jump that was last read, so a jump is read once. */
+  private seenTarget: unknown;
+  /** The setting a search jumped to, once its section is drawn. */
+  private toMark: string | undefined;
+  private markedId: string | undefined;
+  private markUntil = 0;
+  private marking: ReturnType<typeof setTimeout> | undefined;
+
+  private readonly screen = window.matchMedia(narrowQuery);
+  private readonly bottom = window.matchMedia(sheetQuery());
+
+  /** Every setting there is, for the coordinators and kind of device, only when either changes. */
+  private readonly index = memoised(
+    (coordinators: ReadonlyArray<Coordinator>, app: boolean) => {
+      const all = settingsOf(coordinators, app);
+
+      return {
+        all,
+        byId: new Map(all.map((setting) => [setting.id, setting])),
+      };
+    },
+  );
 
   private readonly keepPopover = (element: Element | undefined) => {
     this.confirmation = element instanceof GwPopover ? element : undefined;
   };
 
-  /** Asks first, in a popover at the button that was pressed; the action runs only when its confirm button closed the popover. */
-  private confirm(event: Event, asking: Asking) {
+  /** Asks first, in a popover at `anchor` (in the middle without one); the action runs only when its confirm button closed the popover. */
+  private ask(asking: Asking, anchor?: Element) {
     this.asking = asking;
-    this.confirmation?.show(
+    this.confirmation?.show(anchor);
+  }
+
+  private confirm(event: Event, asking: Asking) {
+    this.ask(
+      asking,
       event.currentTarget instanceof Element ? event.currentTarget : undefined,
     );
   }
@@ -375,7 +758,46 @@ export class SettingsSheet extends Sheet {
     this.phonePush = undefined;
     this.phoneBusy = false;
     this.appUrl = undefined;
+    this.section = sectionIn(new URL(location.href));
+    this.coordinator = undefined;
+    this.query = "";
+    this.cursor = undefined;
+    this.narrow = this.screen.matches;
+    this.listWidth = storedWidth();
+    this.addEventListener("keydown", this.onKey);
   }
+
+  override connectedCallback() {
+    super.connectedCallback();
+    this.screen.addEventListener("change", this.onScreen);
+    this.bottom.addEventListener("change", this.onScreen);
+    window.addEventListener("popstate", this.onPop);
+    this.rem =
+      Number.parseFloat(getComputedStyle(document.documentElement).fontSize) ||
+      16;
+    this.onScreen();
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.screen.removeEventListener("change", this.onScreen);
+    this.bottom.removeEventListener("change", this.onScreen);
+    window.removeEventListener("popstate", this.onPop);
+    clearTimeout(this.marking);
+
+    // The address names the section only while the sheet is open
+    const url = new URL(location.href);
+
+    if (url.searchParams.get("sheet") !== "settings") {
+      url.searchParams.delete("section");
+      history.replaceState(history.state, "", url);
+    }
+  }
+
+  private readonly onScreen = () => {
+    this.narrow = this.screen.matches;
+    this.toggleAttribute("data-bottom", this.bottom.matches);
+  };
 
   protected override opened(remote: Remote) {
     // Inside the Android app, what it says of this phone: its address and its pushes
@@ -546,6 +968,7 @@ export class SettingsSheet extends Sheet {
     return html`<gw-input
       label=${label}
       data-field=${name}
+      data-find=${name}
       type=${extra.type ?? "text"}
       hint=${extra.hint ?? ""}
       ?multiline=${extra.multiline === true}
@@ -555,16 +978,38 @@ export class SettingsSheet extends Sheet {
     ></gw-input>`;
   }
 
-  private check(
-    name: string,
-    label: string,
-    checked: boolean,
-    set: (checked: boolean) => void,
+  /** What a setting is called and says it does, from the one list a search reads too. */
+  private about(id: string) {
+    const found = this.settingList().byId.get(id);
+
+    return { label: found?.label ?? id, help: found?.help ?? "" };
+  }
+
+  private settingList() {
+    return this.index(this.coordinators, androidApp !== undefined);
+  }
+
+  /** A text field of the settings or models, with its label and help from the list. */
+  private field(
+    id: string,
+    value: string,
+    set: (value: string) => void,
+    extra: Omit<Field, "hint"> = {},
   ) {
+    const { label, help } = this.about(id);
+
+    return this.text(id, label, value, set, { ...extra, hint: help });
+  }
+
+  private check(name: string, value: boolean, set: (checked: boolean) => void) {
+    const { label, help } = this.about(name);
+
     return html`<gw-switch
       label=${label}
+      hint=${help}
       data-field=${name}
-      .checked=${live(checked)}
+      data-find=${name}
+      .checked=${live(value)}
       @change=${(event: Event) => set(checkedOf(event))}
     ></gw-switch>`;
   }
@@ -605,86 +1050,101 @@ export class SettingsSheet extends Sheet {
     );
   }
 
-  private settingsSection(form: SettingsForm) {
-    const dirty =
-      this.saved === undefined ||
-      JSON.stringify(form) !== JSON.stringify(toForm(this.saved));
+  private settingsDirty() {
+    return (
+      this.form !== undefined &&
+      (this.saved === undefined ||
+        JSON.stringify(this.form) !== JSON.stringify(toForm(this.saved)))
+    );
+  }
 
-    return html`<section data-section="settings">
-      <h3>Times and rules</h3>
-      <div class="fields">
-        ${this.check(
-          "summary-on",
-          "Daily summary",
-          form.summaryOn,
-          (summaryOn) => this.edit({ summaryOn }),
-        )}
-        ${this.text("summary-at", "Summary time", form.summaryAt, (summaryAt) => this.edit({ summaryAt }), { type: "time" })}
-        ${this.check("check-on", "Decision check", form.checkOn, (checkOn) =>
-          this.edit({ checkOn }),
-        )}
-        ${this.text("check-cron", "Check schedule (cron)", form.checkCron, (checkCron) => this.edit({ checkCron }))}
-        ${this.text("batch-entries", "Wiki batch: entries", form.batchEntries, (batchEntries) => this.edit({ batchEntries }), { type: "number" })}
-        ${this.text("batch-hours", "Wiki batch: hours", form.batchHours, (batchHours) => this.edit({ batchHours }), { type: "number" })}
+  private settingsSection(form: SettingsForm) {
+    const dirty = this.settingsDirty();
+
+    return html`<section data-section="times">
+      <div class="group">
+        <h3>Summary and checks</h3>
+        <div class="fields">
+          ${this.check("summary-on", form.summaryOn, (summaryOn) =>
+            this.edit({ summaryOn }),
+          )}
+          ${this.field("summary-at", form.summaryAt, (summaryAt) => this.edit({ summaryAt }), { type: "time" })}
+          ${this.check("check-on", form.checkOn, (checkOn) =>
+            this.edit({ checkOn }),
+          )}
+          ${this.field("check-cron", form.checkCron, (checkCron) => this.edit({ checkCron }))}
+          ${this.field("batch-entries", form.batchEntries, (batchEntries) => this.edit({ batchEntries }), { type: "number" })}
+          ${this.field("batch-hours", form.batchHours, (batchHours) => this.edit({ batchHours }), { type: "number" })}
+        </div>
       </div>
-      ${this.check(
-        "follows",
-        "The personal and work split follows work time",
-        form.follows,
-        (follows) => this.edit({ follows }),
-      )}
-      <gw-control-group label="Work days" data-days>
-        ${weekdays.map(
-          (day) =>
-            html`<gw-button
-              toggle
-              size="small"
-              appearance="outlined"
-              variant="brand"
-              label=${day.name}
-              data-field=${`day-${day.id}`}
-              ?pressed=${form.days.includes(day.id)}
-              @click=${() =>
-                this.edit({
-                  days: weekdays
-                    .map((each) => each.id)
-                    .filter((id) =>
-                      id === day.id
-                        ? !form.days.includes(id)
-                        : form.days.includes(id),
-                    ),
-                })}
-              ><span class="full">${day.label}</span
-              ><span class="short" aria-hidden="true"
-                >${day.label.charAt(0)}</span
-              ></gw-button
-            >`,
+      <div class="group">
+        <h3>Work time</h3>
+        ${this.check("follows", form.follows, (follows) =>
+          this.edit({ follows }),
         )}
-      </gw-control-group>
-      <div class="fields">
-        ${this.text("start", "Work starts", form.start, (start) => this.edit({ start }), { type: "time" })}
-        ${this.text("end", "Work ends", form.end, (end) => this.edit({ end }), { type: "time" })}
-        ${this.text("opener", "Terminal opener (optional)", form.opener, (opener) => this.edit({ opener }))}
-        ${this.text("fresh", "Fresh session after (days)", form.fresh, (fresh) => this.edit({ fresh }), { type: "number" })}
-        ${this.text("kept", "Backups kept", form.kept, (kept) => this.edit({ kept }), { type: "number" })}
+        <gw-control-group label="Work days" data-days data-find="day-mon">
+          ${weekdays.map(
+            (day) =>
+              html`<gw-button
+                toggle
+                size="small"
+                appearance="outlined"
+                variant="brand"
+                label=${day.name}
+                data-field=${`day-${day.id}`}
+                ?pressed=${form.days.includes(day.id)}
+                @click=${() =>
+                  this.edit({
+                    days: weekdays
+                      .map((each) => each.id)
+                      .filter((id) =>
+                        id === day.id
+                          ? !form.days.includes(id)
+                          : form.days.includes(id),
+                      ),
+                  })}
+                ><span class="full">${day.label}</span
+                ><span class="short" aria-hidden="true"
+                  >${day.label.charAt(0)}</span
+                ></gw-button
+              >`,
+          )}
+        </gw-control-group>
+        <div class="fields">
+          ${this.field("start", form.start, (start) => this.edit({ start }), { type: "time" })}
+          ${this.field("end", form.end, (end) => this.edit({ end }), { type: "time" })}
+        </div>
       </div>
-      <div class="fields" data-spaces>
-        ${this.coordinators.map((found) =>
-          this.text(
-            `space-${found.id}`,
-            `${found.name}'s Herdr space`,
-            form.spaces[found.id] ?? "",
-            (space) =>
-              this.edit({ spaces: { ...form.spaces, [found.id]: space } }),
-          ),
-        )}
+      <div class="group">
+        <h3>Sessions and backups</h3>
+        <div class="fields">
+          ${this.field("opener", form.opener, (opener) => this.edit({ opener }))}
+          ${this.field("fresh", form.fresh, (fresh) => this.edit({ fresh }), { type: "number" })}
+          ${this.field("kept", form.kept, (kept) => this.edit({ kept }), { type: "number" })}
+        </div>
       </div>
-      <div class="fields">
-        ${this.text("repos", "Repositories Upkeep follows", form.repos, (repos) => this.edit({ repos }), { multiline: true, hint: "owner/repo, one per line" })}
-        ${this.text("push-first", "Push first, review after", form.pushFirst, (pushFirst) => this.edit({ pushFirst }), { multiline: true, hint: "owner/repo, one per line" })}
-        ${this.text("interests", "Catch-up interests", form.interests, (interests) => this.edit({ interests }), { multiline: true, hint: "one per line" })}
+      <div class="group">
+        <h3>Herdr spaces</h3>
+        <div class="fields" data-spaces>
+          ${this.coordinators.map((found) =>
+            this.field(
+              `space-${found.id}`,
+              form.spaces[found.id] ?? "",
+              (space) =>
+                this.edit({ spaces: { ...form.spaces, [found.id]: space } }),
+            ),
+          )}
+        </div>
       </div>
-      <div class="row">
+      <div class="group">
+        <h3>What Upkeep follows</h3>
+        <div class="fields">
+          ${this.field("repos", form.repos, (repos) => this.edit({ repos }), { multiline: true })}
+          ${this.field("push-first", form.pushFirst, (pushFirst) => this.edit({ pushFirst }), { multiline: true })}
+          ${this.field("interests", form.interests, (interests) => this.edit({ interests }), { multiline: true })}
+        </div>
+      </div>
+      <div class="save">
         <gw-button
           size="small"
           data-save="settings"
@@ -733,35 +1193,46 @@ export class SettingsSheet extends Sheet {
     );
   }
 
+  private modelsDirty() {
+    return (
+      this.profilesForm !== undefined &&
+      (this.profiles === undefined ||
+        JSON.stringify(this.profilesForm) !==
+          JSON.stringify(toProfilesForm(this.profiles)))
+    );
+  }
+
   private modelsSection(form: ProfilesForm) {
-    const dirty =
-      this.profiles === undefined ||
-      JSON.stringify(form) !== JSON.stringify(toProfilesForm(this.profiles));
+    const dirty = this.modelsDirty();
 
     return html`<section data-section="models">
-      <h3>Models</h3>
       <p class="muted">One model per role. Nothing here picks one for you.</p>
-      <div class="fields">
-        ${roles.map((role) =>
-          this.text(`role-${role}`, role, form.roles[role] ?? "", (value) =>
-            this.editModels({ roles: { ...form.roles, [role]: value } }),
-          ),
-        )}
+      <div class="group">
+        <h3>Roles</h3>
+        <div class="fields">
+          ${roles.map((role) =>
+            this.field(`role-${role}`, form.roles[role] ?? "", (value) =>
+              this.editModels({ roles: { ...form.roles, [role]: value } }),
+            ),
+          )}
+        </div>
       </div>
-      <div class="fields">
-        ${this.coordinators.map((found) =>
-          this.text(
-            `override-${found.id}`,
-            `${found.name} override (optional)`,
-            form.overrides[found.id] ?? "",
-            (value) =>
-              this.editModels({
-                overrides: { ...form.overrides, [found.id]: value },
-              }),
-          ),
-        )}
+      <div class="group">
+        <h3>Coordinator overrides</h3>
+        <div class="fields">
+          ${this.coordinators.map((found) =>
+            this.field(
+              `override-${found.id}`,
+              form.overrides[found.id] ?? "",
+              (value) =>
+                this.editModels({
+                  overrides: { ...form.overrides, [found.id]: value },
+                }),
+            ),
+          )}
+        </div>
       </div>
-      <div class="row">
+      <div class="save">
         <gw-button
           size="small"
           data-save="models"
@@ -912,6 +1383,22 @@ export class SettingsSheet extends Sheet {
     );
   }
 
+  /** Whether the coordinator's name, description or remit has been edited from what the server holds; a remit that doesn't parse counts. */
+  private coordinatorChanged(found: Coordinator) {
+    const form = this.coordForms.get(found.id);
+
+    if (form === undefined) return false;
+
+    const parsed = parseRemit(form.texts);
+
+    return (
+      form.name !== found.name ||
+      form.description !== found.description ||
+      parsed.remit === undefined ||
+      !sameRemit(parsed.remit, found.remit)
+    );
+  }
+
   private coordinatorBlock(found: Coordinator) {
     const form = this.coordForm(found);
     const parsed = parseRemit(form.texts);
@@ -928,7 +1415,6 @@ export class SettingsSheet extends Sheet {
       (parsed.remit !== undefined && !sameRemit(parsed.remit, found.remit));
 
     return html`<div class="coordinator" data-coordinator=${found.id}>
-      <h4>${found.name}</h4>
       <div class="fields">
         ${this.text("name", "Name", form.name, (name) => this.editCoordinator(found, { name }))}
         ${this.text("description", "Description", form.description, (description) => this.editCoordinator(found, { description }), { multiline: true })}
@@ -977,7 +1463,7 @@ export class SettingsSheet extends Sheet {
                 .rows=${preview.rows.map((row) => ({ ...row }))}
               ></gw-table>`
       }
-      <div class="row">
+      <div class="save">
         <gw-button
           size="small"
           data-save="coordinator"
@@ -988,6 +1474,60 @@ export class SettingsSheet extends Sheet {
         ${this.note(found.id)}
       </div>
     </div>`;
+  }
+
+  /** The coordinators as a list beside the one being edited, and as a menu above it where there is no room. */
+  private coordinatorsSection() {
+    const picked =
+      this.coordinators.find((found) => found.id === this.coordinator) ??
+      this.coordinators[0];
+
+    return html`<section data-section="coordinators">
+      <div class="coordinators">
+        <div class="picker" role="group" aria-label="Coordinators">
+          ${this.coordinators.map(
+            (found) =>
+              html`<button
+                type="button"
+                class="row"
+                data-find=${`coordinator-${found.id}`}
+                data-pick=${found.id}
+                aria-current=${found.id === picked?.id ? "true" : "false"}
+                @click=${() => {
+                  this.coordinator = found.id;
+                }}
+              >
+                <span class="title">${found.name}</span>
+                <span class="end"
+                  >${this.coordinatorChanged(found) ? this.unsavedDot() : nothing}</span
+                >
+              </button>`,
+          )}
+        </div>
+        <gw-select
+          class="menu"
+          label="Coordinator"
+          data-pick-menu
+          .value=${picked?.id ?? ""}
+          .options=${this.coordinators.map((found) => ({
+            value: found.id,
+            label: this.coordinatorChanged(found)
+              ? `${found.name} (unsaved)`
+              : found.name,
+          }))}
+          @change=${(event: Event) => {
+            this.coordinator = this.coordinators.find(
+              (found) => found.id === valueOf(event),
+            )?.id;
+          }}
+        ></gw-select>
+        ${picked === undefined ? nothing : this.coordinatorBlock(picked)}
+      </div>
+    </section>`;
+  }
+
+  private unsavedDot() {
+    return html`<gw-dot tone="accent" label="Unsaved changes"></gw-dot>`;
   }
 
   private tokenBody(scope: string, name: string, machine: string) {
@@ -1126,153 +1666,151 @@ export class SettingsSheet extends Sheet {
     const pair = this.pairForm;
 
     return html`<section data-section="access">
-      <h3>Tokens and pairing</h3>
-      ${
-        androidApp === undefined
-          ? nothing
-          : html`<div class="item" data-app-address>
-              <strong>Server address</strong>
-              <span class="muted">${this.appUrl ?? ""}</span>
-              <gw-button
-                size="xs"
-                appearance="outlined"
-                variant="neutral"
-                data-change-address
-                @click=${() => void changeAppAddress()}
-                >Change address</gw-button
-              >
-            </div>`
-      }
-      ${
-        this.issued === undefined
-          ? nothing
-          : html`<gw-alert
-              tone="success"
-              data-secret
-              heading=${`${this.issued.token.name}: copy this now`}
-            >
-              It won't be shown again.
-              <gw-copy value=${Redacted.value(this.issued.secret)}></gw-copy>
-              <gw-button
-                slot="actions"
-                size="small"
-                appearance="outlined"
-                variant="neutral"
-                data-secret-done
-                @click=${() => {
-                  this.issued = undefined;
-                }}
-                >Done</gw-button
-              >
-            </gw-alert>`
-      }
-      <ul data-tokens>
-        ${this.tokens.map(
-          (each) =>
-            html`<li class="item" data-token=${each.id}>
-              <strong>${each.name}</strong>
-              <gw-chip size="small">${each.scope}</gw-chip>
-              ${
-                each.machine === undefined
-                  ? nothing
-                  : html`<span class="muted">${each.machine}</span>`
-              }
-              <gw-button
-                size="xs"
-                appearance="outlined"
-                variant="danger"
-                data-revoke
-                @click=${(event: Event) =>
-                  this.confirm(event, {
-                    heading: `Revoke ${each.name}?`,
-                    text: "Anything using this token stops working.",
-                    label: "Revoke",
-                    run: () => this.revoke(each),
-                  })}
-                >Revoke</gw-button
-              >
-            </li>`,
-        )}
-      </ul>
-      <div class="fields">
-        ${this.text("token-name", "New token name", this.tokenName, (value) => {
-          this.tokenName = value;
-        })}
-        <gw-select
-          label="Scope"
-          data-field="token-scope"
-          .value=${token.scope}
-          .options=${scopeOptions}
-          @change=${(event: Event) => {
-            this.tokenForm = { ...token, scope: valueOf(event) };
-          }}
-        ></gw-select>
+      <div class="group">
+        <h3>Tokens</h3>
         ${
-          token.scope === "worker"
-            ? this.text(
-                "token-machine",
-                "Machine",
-                token.machine,
-                (machine) => {
-                  this.tokenForm = { ...token, machine };
-                },
-              )
-            : nothing
+          this.issued === undefined
+            ? nothing
+            : html`<gw-alert
+                tone="success"
+                data-secret
+                heading=${`${this.issued.token.name}: copy this now`}
+              >
+                It won't be shown again.
+                <gw-copy value=${Redacted.value(this.issued.secret)}></gw-copy>
+                <gw-button
+                  slot="actions"
+                  size="small"
+                  appearance="outlined"
+                  variant="neutral"
+                  data-secret-done
+                  @click=${() => {
+                    this.issued = undefined;
+                  }}
+                  >Done</gw-button
+                >
+              </gw-alert>`
+        }
+        <ul data-tokens data-find="tokens">
+          ${this.tokens.map(
+            (each) =>
+              html`<li class="item" data-token=${each.id}>
+                <strong>${each.name}</strong>
+                <gw-chip size="small">${each.scope}</gw-chip>
+                ${
+                  each.machine === undefined
+                    ? nothing
+                    : html`<span class="muted">${each.machine}</span>`
+                }
+                <gw-button
+                  size="xs"
+                  appearance="outlined"
+                  variant="danger"
+                  data-revoke
+                  @click=${(event: Event) =>
+                    this.confirm(event, {
+                      heading: `Revoke ${each.name}?`,
+                      text: "Anything using this token stops working.",
+                      label: "Revoke",
+                      run: () => this.revoke(each),
+                    })}
+                  >Revoke</gw-button
+                >
+              </li>`,
+          )}
+        </ul>
+        <div class="fields">
+          ${this.text(
+            "token-name",
+            "New token name",
+            this.tokenName,
+            (value) => {
+              this.tokenName = value;
+            },
+          )}
+          <gw-select
+            label="Scope"
+            data-field="token-scope"
+            .value=${token.scope}
+            .options=${scopeOptions}
+            @change=${(event: Event) => {
+              this.tokenForm = { ...token, scope: valueOf(event) };
+            }}
+          ></gw-select>
+          ${
+            token.scope === "worker"
+              ? this.text(
+                  "token-machine",
+                  "Machine",
+                  token.machine,
+                  (machine) => {
+                    this.tokenForm = { ...token, machine };
+                  },
+                )
+              : nothing
+          }
+        </div>
+        <div class="row">
+          <gw-button size="small" data-issue @click=${() => this.issue()}
+            >Issue token</gw-button
+          >
+          ${this.note("tokens")}
+        </div>
+      </div>
+      <div class="group">
+        <h3>Pair a phone or machine</h3>
+        <div class="fields">
+          <gw-select
+            label="Scope"
+            data-field="pair-scope"
+            data-find="pair-scope"
+            .value=${pair.scope}
+            .options=${scopeOptions}
+            @change=${(event: Event) => {
+              this.pairForm = { ...pair, scope: valueOf(event) };
+            }}
+          ></gw-select>
+          ${
+            pair.scope === "worker"
+              ? this.text(
+                  "pair-machine",
+                  "Machine",
+                  pair.machine,
+                  (machine) => {
+                    this.pairForm = { ...pair, machine };
+                  },
+                )
+              : nothing
+          }
+        </div>
+        <div class="row">
+          <gw-button size="small" data-pair @click=${() => this.pair()}
+            >Start pairing</gw-button
+          >
+          ${this.note("pairing")}
+        </div>
+        ${
+          this.pairing === undefined
+            ? nothing
+            : html`<gw-pairing
+                data-pairing
+                code=${this.pairing.code}
+                link=${pairingLink(
+                  new URL(location.href).searchParams.get("server") ??
+                    document.baseURI,
+                  this.pairing.code,
+                )}
+                expires=${DateTime.formatIso(this.pairing.expiresAt)}
+                label=${`Pairing code for ${this.pairing.scope}`}
+              ></gw-pairing>`
         }
       </div>
-      <div class="row">
-        <gw-button size="small" data-issue @click=${() => this.issue()}
-          >Issue token</gw-button
-        >
-        ${this.note("tokens")}
-      </div>
-      <h4>Pair a phone or machine</h4>
-      <div class="fields">
-        <gw-select
-          label="Scope"
-          data-field="pair-scope"
-          .value=${pair.scope}
-          .options=${scopeOptions}
-          @change=${(event: Event) => {
-            this.pairForm = { ...pair, scope: valueOf(event) };
-          }}
-        ></gw-select>
-        ${
-          pair.scope === "worker"
-            ? this.text("pair-machine", "Machine", pair.machine, (machine) => {
-                this.pairForm = { ...pair, machine };
-              })
-            : nothing
-        }
-      </div>
-      <div class="row">
-        <gw-button size="small" data-pair @click=${() => this.pair()}
-          >Start pairing</gw-button
-        >
-        ${this.note("pairing")}
-      </div>
-      ${
-        this.pairing === undefined
-          ? nothing
-          : html`<gw-pairing
-              data-pairing
-              code=${this.pairing.code}
-              link=${pairingLink(
-                new URL(location.href).searchParams.get("server") ??
-                  document.baseURI,
-                this.pairing.code,
-              )}
-              expires=${DateTime.formatIso(this.pairing.expiresAt)}
-              label=${`Pairing code for ${this.pairing.scope}`}
-            ></gw-pairing>`
-      }
     </section>`;
   }
 
   private machinesSection() {
     return html`<section data-section="machines">
-      <h3>Machines</h3>
-      <p class="muted" data-versions>
+      <p class="muted" data-versions data-find="machines">
         Server ${this.running ?? "unknown"}, this dashboard ${buildVersion}
       </p>
       <ul data-machines>
@@ -1298,14 +1836,17 @@ export class SettingsSheet extends Sheet {
 
   private backupsSection() {
     return html`<section data-section="backups">
-      <h3>Backups</h3>
       <div class="row">
-        <gw-button size="small" data-backup-now @click=${() => this.backUp()}
+        <gw-button
+          size="small"
+          data-backup-now
+          data-find="backup-now"
+          @click=${() => this.backUp()}
           >Back up now</gw-button
         >
         ${this.note("backups")}
       </div>
-      <ul data-backups>
+      <ul data-backups data-find="backups">
         ${this.backups.map(
           (backup) =>
             html`<li class="item" data-backup=${backup.id}>
@@ -1454,6 +1995,7 @@ export class SettingsSheet extends Sheet {
     return html`<div class="fields">
       <gw-button
         data-phone-push
+        data-find="phone-push"
         ?loading=${this.phoneBusy}
         ?disabled=${
           this.phonePush === undefined ||
@@ -1501,28 +2043,34 @@ export class SettingsSheet extends Sheet {
 
   private notificationsSection() {
     return html`<section data-section="notifications">
-      <h3>Notifications</h3>
       ${
         androidApp === undefined
           ? html`<div class="fields">
-              ${this.text(
-                "device-name",
-                "This device's name",
-                this.deviceName,
-                (value) => {
-                  this.deviceName = value;
-                },
-                { hint: "Shown in this list. Defaults to This browser." },
-              )}
+              ${this.field("device-name", this.deviceName, (value) => {
+                this.deviceName = value;
+              })}
               <gw-button
                 data-subscribe-here
+                data-find="subscribe-here"
                 @click=${() => this.subscribeHere()}
                 >Subscribe this device</gw-button
               >
             </div>`
-          : this.phoneControls()
+          : html`<div class="item" data-app-address data-find="app-address">
+                <strong>Server address</strong>
+                <span class="muted">${this.appUrl ?? ""}</span>
+                <gw-button
+                  size="xs"
+                  appearance="outlined"
+                  variant="neutral"
+                  data-change-address
+                  @click=${() => void changeAppAddress()}
+                  >Change address</gw-button
+                >
+              </div>
+              ${this.phoneControls()}`
       }
-      <ul data-subscriptions>
+      <ul data-subscriptions data-find="subscriptions">
         ${this.subscriptions.map(
           (subscription) =>
             html`<li class="item" data-subscription=${subscription.id}>
@@ -1549,7 +2097,9 @@ export class SettingsSheet extends Sheet {
                   (category) =>
                     html`<gw-switch
                       label=${categoryLabels[category]}
+                      hint=${categoryHelp[category]}
                       data-category=${category}
+                      data-find=${`category-${category}`}
                       .checked=${live(
                         (subscription.categories ?? []).includes(category),
                       )}
@@ -1577,6 +2127,507 @@ export class SettingsSheet extends Sheet {
     </section>`;
   }
 
+  /** The section being shown: where there is room for both, one is always picked. */
+  private shownSection(): SectionId | undefined {
+    return this.narrow ? this.section : (this.section ?? "times");
+  }
+
+  /** The sections with edits that aren't saved. */
+  private unsavedIn(): ReadonlyArray<SectionId> {
+    return sectionIds.filter((id) => {
+      switch (id) {
+        case "times":
+          return this.settingsDirty();
+        case "models":
+          return this.modelsDirty();
+        case "coordinators":
+          return this.coordinators.some((found) =>
+            this.coordinatorChanged(found),
+          );
+        default:
+          return false;
+      }
+    });
+  }
+
+  get unsaved() {
+    return this.unsavedIn().length > 0;
+  }
+
+  /** Puts a section's fields back to what the server holds. */
+  private discard(id: SectionId) {
+    if (id === "times" && this.saved !== undefined) {
+      this.form = toForm(this.saved);
+      this.say("settings", undefined);
+    }
+
+    if (id === "models" && this.profiles !== undefined) {
+      this.profilesForm = toProfilesForm(this.profiles);
+      this.say("models", undefined);
+    }
+
+    if (id === "coordinators") {
+      this.coordForms = new Map();
+      this.previews = new Map();
+
+      for (const found of this.coordinators) this.say(found.id, undefined);
+    }
+  }
+
+  /** Closing the sheet, asked of the shell's guard: edits that aren't saved are asked about first. */
+  leave(proceed: () => void) {
+    const held = this.unsavedIn();
+
+    if (held.length === 0) {
+      proceed();
+
+      return;
+    }
+
+    this.ask({
+      heading: "Close Settings?",
+      text: `Your changes to ${held.map((id) => sections[id].title).join(" and ")} aren't saved. Closing discards them.`,
+      label: "Discard",
+      run: () => {
+        for (const id of held) this.discard(id);
+
+        proceed();
+      },
+    });
+  }
+
+  /** Goes to a section, or back to the list: asks first when the one being left has edits that aren't saved. */
+  private select(id: SectionId | undefined, anchor?: Element) {
+    const left = this.shownSection();
+
+    if (left !== undefined && id !== left && this.unsavedIn().includes(left)) {
+      this.ask(
+        {
+          heading: `Leave ${sections[left].title}?`,
+          text: "Its changes aren't saved. Leaving discards them.",
+          label: "Discard",
+          run: () => {
+            this.discard(left);
+            this.go(id);
+          },
+        },
+        anchor,
+      );
+
+      return;
+    }
+
+    this.go(id);
+  }
+
+  private go(id: SectionId | undefined) {
+    // Confirmed after the search was used: the mark waits from now
+    if (this.toMark !== undefined) this.markUntil = Date.now() + markWaitMs;
+
+    if (id === undefined) this.back();
+    else this.pick(id);
+  }
+
+  /** What picking or leaving a section shows: the detail slides in, on a narrow screen as a page of its own. */
+  private show(id: SectionId | undefined, type: "gw-forward" | "gw-back") {
+    this.markedId = undefined;
+
+    if (this.narrow) {
+      if (id === undefined) this.returnTo = this.section;
+      else this.listScroll = this.found(".rows")?.scrollTop ?? this.listScroll;
+
+      this.focusBack = id !== undefined;
+    }
+
+    this.toggleAttribute("data-moving", true);
+
+    void withViewTransition(
+      async () => {
+        this.section = id;
+        await this.updateComplete;
+      },
+      { types: [type] },
+    ).finally(() => this.toggleAttribute("data-moving", false));
+  }
+
+  /** A section is picked: it is in the address, with an entry of its own to go back through on a narrow screen. */
+  private pick(id: SectionId) {
+    if (id === this.section) return;
+
+    const url = new URL(location.href);
+
+    url.searchParams.set("section", id);
+
+    if (this.narrow && this.section === undefined)
+      history.pushState({ [fromList]: true }, "", url);
+    else history.replaceState(history.state, "", url);
+
+    this.show(id, slide(this.shownSection(), id));
+  }
+
+  /** Back to the list: a step back through history when the list pushed the section, else the list takes the entry's place. */
+  private back() {
+    if (this.section === undefined) return;
+
+    if (pushedByList()) {
+      history.back();
+
+      return;
+    }
+
+    const url = new URL(location.href);
+
+    url.searchParams.delete("section");
+    history.replaceState(history.state, "", url);
+    this.show(undefined, "gw-back");
+  }
+
+  /** Back and Forward: the address says which section is open, and the history entry already is; edits that aren't saved are asked about first, over a step that is put back. */
+  private readonly onPop = () => {
+    const asked = sectionIn(new URL(location.href));
+
+    if (asked === this.section) return;
+
+    const left = this.shownSection();
+
+    if (
+      left !== undefined &&
+      asked !== left &&
+      this.unsavedIn().includes(left)
+    ) {
+      const url = new URL(location.href);
+
+      if (this.section === undefined) url.searchParams.delete("section");
+      else url.searchParams.set("section", this.section);
+
+      history.pushState({ [fromList]: true }, "", url);
+      this.ask({
+        heading: `Leave ${sections[left].title}?`,
+        text: "Its changes aren't saved. Leaving discards them.",
+        label: "Discard",
+        run: () => {
+          this.discard(left);
+          history.back();
+        },
+      });
+
+      return;
+    }
+
+    this.show(asked, slide(this.shownSection(), asked));
+  };
+
+  /** Escape closes a section's page before it closes the sheet, which hears the key after this. */
+  private readonly onKey = (event: KeyboardEvent) => {
+    if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      !this.narrow ||
+      this.section === undefined
+    )
+      return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    this.select(undefined);
+  };
+
+  /** A jump the shell made, such as to a section from the command menu, is read once. */
+  override willUpdate() {
+    const target = this.open.value?.target;
+
+    if (target === this.seenTarget) return;
+
+    this.seenTarget = target;
+
+    if (target?.area === "settings" && target.params.section !== undefined)
+      this.select(target.params.section);
+  }
+
+  /** The element in the sheet that matches, for the keys and focus to reach it. */
+  private found(selector: string) {
+    const found = this.renderRoot.querySelector(selector);
+
+    return found instanceof HTMLElement ? found : undefined;
+  }
+
+  /** What a setting is drawn as, in a section or in the Chat element's own root. */
+  private markTarget(id: string) {
+    const selector = `[data-find="${CSS.escape(id)}"]`;
+
+    const shown = (element: Element | null | undefined) =>
+      element instanceof HTMLElement && element.getClientRects().length > 0
+        ? element
+        : undefined;
+
+    return (
+      shown(this.found(selector)) ??
+      shown(
+        this.renderRoot
+          .querySelector("upkeep-chat-settings")
+          ?.shadowRoot?.querySelector(selector),
+      ) ??
+      (id.startsWith("coordinator-")
+        ? this.found("[data-pick-menu]")
+        : undefined)
+    );
+  }
+
+  /** Marks a setting a search jumped to for a moment, and puts the focus on it. */
+  private mark(element: HTMLElement) {
+    clearTimeout(this.marking);
+    this.renderRoot
+      .querySelector("[data-found]")
+      ?.removeAttribute("data-found");
+    element.setAttribute("data-found", "");
+    element.scrollIntoView({ block: "center" });
+
+    const control =
+      element.localName === "gw-setting-row"
+        ? element.querySelector("gw-segmented, gw-switch")
+        : null;
+
+    (control instanceof HTMLElement ? control : element).focus({
+      preventScroll: true,
+    });
+    this.marking = setTimeout(() => {
+      element.removeAttribute("data-found");
+    }, markedMs);
+  }
+
+  /** A setting is picked from the search: its section opens with it marked. */
+  private jump(setting: Setting, anchor?: Element) {
+    this.toMark = setting.id;
+    this.markUntil = Date.now() + markWaitMs;
+
+    if (setting.coordinator !== undefined)
+      this.coordinator = this.coordinators.find(
+        (found) => found.id === setting.coordinator,
+      )?.id;
+
+    this.select(setting.section, anchor);
+
+    // Already in that section: nothing changes, so it is drawn again to be marked
+    this.requestUpdate();
+  }
+
+  private readonly onFocus = (event: Event) => {
+    const row = event
+      .composedPath()
+      .find(
+        (each) => each instanceof HTMLElement && each.hasAttribute("data-key"),
+      );
+
+    if (row instanceof HTMLElement) this.cursor = row.dataset["key"];
+  };
+
+  private rowElements() {
+    return [...this.renderRoot.querySelectorAll(".rows > .row")].filter(
+      (each) => each instanceof HTMLElement,
+    );
+  }
+
+  /** The arrow keys move between the rows, Home and End to the ends; Enter opens the one the focus is on. */
+  private readonly onListKey = (event: KeyboardEvent) => {
+    if (!moves.includes(event.key)) return;
+
+    const rows = this.rowElements();
+    const at = rows.findIndex((row) => row === this.shadowRoot?.activeElement);
+    const last = rows.length - 1;
+    const step = event.key === "ArrowDown" ? 1 : -1;
+
+    const next = Match.value(event.key).pipe(
+      Match.when("Home", () => 0),
+      Match.when("End", () => last),
+      Match.orElse(() => Math.min(last, Math.max(0, at + step))),
+    );
+
+    event.preventDefault();
+    rows[next]?.focus();
+  };
+
+  /** Down from the search goes to the rows; Escape clears it first. */
+  private readonly onSearchKey = (event: KeyboardEvent) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      (
+        this.found('.rows > .row[tabindex="0"]') ?? this.rowElements()[0]
+      )?.focus();
+    } else if (event.key === "Escape" && this.query !== "") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.query = "";
+    }
+  };
+
+  private handled(event: Event) {
+    const handle = event.currentTarget;
+
+    return handle instanceof GwResizeHandle ? handle : undefined;
+  }
+
+  private readonly onHandleInput = (event: Event) => {
+    const handle = this.handled(event);
+
+    if (handle !== undefined) this.listWidth = handle.value;
+  };
+
+  private readonly onHandleChange = (event: Event) => {
+    const handle = this.handled(event);
+
+    if (handle === undefined) return;
+
+    this.listWidth = handle.value;
+    storage.set(widthKey, handle.value);
+  };
+
+  private readonly onHandleCancel = () => {
+    this.listWidth = storedWidth();
+  };
+
+  /** What each section's row shows at its end, where a number helps. */
+  private countOf(id: SectionId) {
+    switch (id) {
+      case "coordinators":
+        return this.coordinators.length;
+      case "access":
+        return this.tokens.length;
+      case "machines":
+        return this.machines.length;
+      case "backups":
+        return this.backups.length;
+      case "notifications":
+        return this.subscriptions.length;
+      default:
+        return undefined;
+    }
+  }
+
+  private readonly findings = memoised(
+    (query: string, all: ReadonlyArray<Setting>) => find(query, all),
+  );
+
+  private rows(unsaved: ReadonlyArray<SectionId>) {
+    const query = this.query.trim();
+
+    const hits =
+      query === "" ? undefined : this.findings(query, this.settingList().all);
+
+    const shown = this.shownSection();
+    const keys = hits?.map((hit) => hit.id) ?? sectionIds;
+
+    const tabbable =
+      keys.find((key) => key === this.cursor) ??
+      keys.find((key) => key === shown) ??
+      keys[0];
+
+    if (hits !== undefined)
+      return html`<div
+        class="rows"
+        data-results
+        role="group"
+        aria-label="Settings found"
+        @keydown=${this.onListKey}
+        @focusin=${this.onFocus}
+      >
+        ${hits.map(
+          (hit) =>
+            html`<button
+              type="button"
+              class="row"
+              data-key=${hit.id}
+              data-result=${hit.id}
+              tabindex=${hit.id === tabbable ? 0 : -1}
+              @click=${(event: Event) =>
+                this.jump(
+                  hit,
+                  event.currentTarget instanceof Element
+                    ? event.currentTarget
+                    : undefined,
+                )}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d=${sections[hit.section].icon}></path>
+              </svg>
+              <span class="title">${hit.label}</span>
+              <span class="hint">${hit.help}</span>
+              <span class="end"
+                ><gw-chip size="xs"
+                  >${sections[hit.section].title}</gw-chip
+                ></span
+              >
+            </button>`,
+        )}
+        ${
+          hits.length === 0
+            ? html`<p class="none" data-none>No setting matches “${query}”.</p>`
+            : nothing
+        }
+      </div>`;
+
+    return html`<nav
+      class="rows"
+      aria-label="Settings sections"
+      @keydown=${this.onListKey}
+      @focusin=${this.onFocus}
+    >
+      ${sectionIds.map((id) => {
+        const info = sections[id];
+        const count = this.countOf(id);
+
+        return html`<button
+          type="button"
+          class="row"
+          data-key=${id}
+          data-row=${id}
+          tabindex=${id === tabbable ? 0 : -1}
+          aria-current=${!this.narrow && id === shown ? "true" : "false"}
+          @click=${(event: Event) =>
+            this.select(
+              id,
+              event.currentTarget instanceof Element
+                ? event.currentTarget
+                : undefined,
+            )}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d=${info.icon}></path>
+          </svg>
+          <span class="title">${info.title}</span>
+          <span class="hint">${info.hint}</span>
+          <span class="end"
+            >${unsaved.includes(id) ? this.unsavedDot() : nothing}${count === undefined ? nothing : html`<span data-count>${count}</span>`}</span
+          >
+        </button>`;
+      })}
+    </nav>`;
+  }
+
+  private body(id: SectionId) {
+    switch (id) {
+      case "times":
+        return this.form === undefined
+          ? nothing
+          : this.settingsSection(this.form);
+      case "models":
+        return this.profilesForm === undefined
+          ? nothing
+          : this.modelsSection(this.profilesForm);
+      case "chat":
+        return html`<upkeep-chat-settings></upkeep-chat-settings>`;
+      case "coordinators":
+        return this.coordinatorsSection();
+      case "access":
+        return this.accessSection();
+      case "machines":
+        return this.machinesSection();
+      case "backups":
+        return this.backupsSection();
+      case "notifications":
+        return this.notificationsSection();
+    }
+  }
+
   override render() {
     if (!this.loaded)
       return html`<gw-skeleton-lines
@@ -1584,20 +2635,80 @@ export class SettingsSheet extends Sheet {
         aria-busy="true"
       ></gw-skeleton-lines>`;
 
-    return html`<div class="stack">
-      ${this.form === undefined ? nothing : this.settingsSection(this.form)}
-      ${
-        this.profilesForm === undefined
-          ? nothing
-          : this.modelsSection(this.profilesForm)
-      }
-      <upkeep-chat-settings></upkeep-chat-settings>
-      <section data-section="coordinators">
-        <h3>Coordinators</h3>
-        ${this.coordinators.map((found) => this.coordinatorBlock(found))}
-      </section>
-      ${this.accessSection()} ${this.machinesSection()} ${this.backupsSection()}
-      ${this.notificationsSection()}
+    const shown = this.shownSection();
+    const rem = this.rem;
+
+    const page = this.narrow
+      ? this.section === undefined
+        ? "list"
+        : "detail"
+      : undefined;
+
+    return html`<div
+        class="split"
+        data-page=${page ?? nothing}
+        style=${this.listWidth === undefined ? nothing : `--list-width: ${this.listWidth}px`}
+      >
+        <div class="pane list" data-pane="list">
+          <gw-input
+            class="search"
+            type="search"
+            size="small"
+            label="Search settings"
+            label-hidden
+            placeholder="Search settings"
+            data-search
+            .value=${this.query}
+            @input=${(event: Event) => {
+              this.query = valueOf(event);
+            }}
+            @keydown=${this.onSearchKey}
+          ></gw-input>
+          ${this.rows(this.unsavedIn())}
+        </div>
+        ${
+          this.narrow
+            ? nothing
+            : html`<gw-resize-handle
+                label="Resize the sections"
+                grow="end"
+                min=${listRem.min * rem}
+                max=${listRem.max * rem}
+                default-value=${listRem.fallback * rem}
+                .value=${this.listWidth ?? listRem.fallback * rem}
+                @input=${this.onHandleInput}
+                @change=${this.onHandleChange}
+                @cancel=${this.onHandleCancel}
+              ></gw-resize-handle>`
+        }
+        <div class="pane detail" data-pane="detail">
+          ${
+            shown === undefined
+              ? nothing
+              : html`<div class="page-title">
+                    ${
+                      this.narrow
+                        ? html`<gw-button
+                            class="back"
+                            size="small"
+                            appearance="plain"
+                            variant="neutral"
+                            labels="hide"
+                            label="Back to the sections"
+                            title="Back to the sections"
+                            icon=${phCaretLeft}
+                            data-back
+                            @click=${() => this.select(undefined)}
+                            >Back to the sections</gw-button
+                          >`
+                        : nothing
+                    }
+                    <h2>${sections[shown].title}</h2>
+                  </div>
+                  ${this.body(shown)}`
+          }
+        </div>
+      </div>
       <gw-popover
         confirm
         heading=${this.asking?.heading ?? ""}
@@ -1613,8 +2724,61 @@ export class SettingsSheet extends Sheet {
           data-confirm
           >${this.asking?.label ?? "Confirm"}</gw-button
         >
-      </gw-popover>
-    </div>`;
+      </gw-popover>`;
+  }
+
+  override updated() {
+    this.dataset["section"] = this.shownSection() ?? "";
+    this.dataset["page"] = this.narrow
+      ? this.section === undefined
+        ? "list"
+        : "detail"
+      : "split";
+    this.dataset["query"] = this.query;
+    this.dataset["unsaved"] = this.unsavedIn().join(",");
+    this.dataset["asking"] = String(this.asking !== undefined);
+
+    if (this.markedId === undefined) delete this.dataset["marked"];
+    else this.dataset["marked"] = this.markedId;
+
+    if (this.toMark !== undefined && Date.now() > this.markUntil)
+      this.toMark = undefined;
+
+    // A setting a search jumped to is marked as soon as it is drawn
+    if (this.toMark !== undefined) {
+      const element = this.markTarget(this.toMark);
+
+      if (element !== undefined) {
+        this.markedId = this.toMark;
+        this.dataset["marked"] = this.markedId;
+        this.toMark = undefined;
+        this.focusBack = false;
+        this.mark(element);
+
+        return;
+      }
+    }
+
+    // The list was hidden behind a page: its scroll and its row come back with it
+    if (
+      this.narrow &&
+      this.section === undefined &&
+      this.returnTo !== undefined
+    ) {
+      const rows = this.found(".rows");
+
+      if (rows !== undefined) rows.scrollTop = this.listScroll;
+
+      this.cursor = this.returnTo;
+      this.found(`.rows > [data-key="${this.returnTo}"]`)?.focus();
+      this.returnTo = undefined;
+    }
+
+    // The page holds the focus, so Escape reaches it
+    if (this.focusBack && this.narrow && this.section !== undefined) {
+      this.focusBack = false;
+      this.found("[data-back]")?.focus();
+    }
   }
 }
 

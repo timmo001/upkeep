@@ -186,3 +186,34 @@ export const sheetStyles = css`
     border-radius: var(--gw-radius-control);
   }
 `;
+
+/** How long a setting a search jumped to stays marked. */
+export const markedMs = 1600;
+
+/** What a search jumped to, marked with `data-found` until it fades. */
+export const foundStyles = css`
+  [data-found] {
+    border-radius: var(--gw-radius-control);
+    animation: found 1600ms var(--gw-motion-easing);
+  }
+
+  @keyframes found {
+    from {
+      background: var(--gw-color-fill-accent-quiet);
+      outline: var(--gw-focus-width) solid var(--gw-color-accent);
+    }
+
+    to {
+      background: transparent;
+      outline: var(--gw-focus-width) solid transparent;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    [data-found] {
+      background: var(--gw-color-fill-accent-quiet);
+      outline: var(--gw-focus-width) solid var(--gw-color-accent);
+      animation: none;
+    }
+  }
+`;

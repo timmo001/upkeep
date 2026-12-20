@@ -3,12 +3,24 @@
  * profiles set. Its actions change one setting and save it, change a model,
  * edit a coordinator's remit and press Save (which shows the routing preview,
  * then saves), issue a token and dismiss its secret, revoke a token this suite
- * issued, and take a backup. It checks that every field the page shows is what
- * the server holds once saved, that the routing preview says where the
+ * issued, and take a backup. Each of those first goes to the section that holds
+ * the setting, from the list of sections, and a section with edits that aren't
+ * saved is discarded to get there. It checks that every field the page shows is
+ * what the server holds once saved, that the routing preview says where the
  * server's own routing sends each sample now, that a remit that shares an
  * entry warns with the other coordinator named and a refused save names the
  * entry and its owner, that a token's secret is only ever in the element that
  * issued it, and that the page's tokens and backups are the server's.
+ *
+ * The sheet's own navigation is driven too: picking a section, searching
+ * across all of them and jumping to a result, going back from a section's page
+ * with the chevron, Escape or the browser's Back, the arrow keys on the list,
+ * and closing the sheet. After each the page must be where it says it is: a
+ * section with unsaved edits is never left or closed without asking first, a
+ * section is in the address while it is shown, a search finds what the
+ * setting list holds for it, a jump marks its setting in its own section, and
+ * the sections are a list and a page of their own below the width where they
+ * don't fit side by side.
  *
  * Every check here is on what an answer to the page's own call put on it, so
  * all of them hold whatever has been pressed. Two seeded devices each have
@@ -33,10 +45,16 @@ import * as Notifier from "@upkeep/api/notifier/Service";
 import { roles } from "./settings/form.ts";
 import { patched } from "./search/patched.ts";
 import { parseRemit } from "./settings/remit.ts";
+import {
+  find,
+  sectionIds,
+  type SectionId,
+  settingsOf,
+} from "./settings/sections.ts";
 import * as Coordinators from "@upkeep/api/coordinators/Service";
 import { Effect, Option, Schema } from "effect";
 import { drive, sheetTest, step } from "./search/suite.ts";
-import { serverView } from "./system-harness.ts";
+import { initScript, serverView } from "./system-harness.ts";
 
 const slug = Schema.decodeUnknownOption(RepoSlug);
 
@@ -150,6 +168,27 @@ const ViewSchema = Schema.Struct({
   ),
   /** Whether any of the Android app's own controls (Change address, this phone's push switch) is drawn: none outside the app. */
   appControls: Schema.Boolean,
+  /** The section shown (none on a list), the page it is on and whether the width puts them on pages of their own. */
+  section: Schema.String,
+  page: Schema.String,
+  narrow: Schema.Boolean,
+  back: Schema.Boolean,
+  /** The sections the sheet says have edits that aren't saved, and which of the list's rows show the dot. */
+  unsaved: Schema.Array(Schema.String),
+  dots: Schema.Array(Schema.String),
+  asking: Schema.Boolean,
+  /** What each row of the list counts. */
+  counts: Schema.Record(Schema.String, Schema.Number),
+  query: Schema.String,
+  /** The settings the search found, in order; none while there's no search. */
+  results: Schema.NullOr(Schema.Array(Schema.String)),
+  address: Schema.NullOr(Schema.String),
+  /** Whether the page's own history entry was pushed by the list. */
+  pushed: Schema.Boolean,
+  marked: Schema.NullOr(Schema.String),
+  focusKey: Schema.NullOr(Schema.String),
+  /** Where the last navigation action said the page would be. */
+  expect: Schema.NullOr(Schema.String),
 });
 
 type Scope = string;
@@ -176,7 +215,237 @@ type DriveAct =
       readonly device: string;
       readonly category: string;
       readonly on: boolean;
-    };
+    }
+  | { readonly kind: "pick"; readonly id: SectionId }
+  | { readonly kind: "search"; readonly query: string }
+  | {
+      readonly kind: "jump";
+      readonly id: string;
+      readonly section: SectionId;
+    }
+  | { readonly kind: "back" }
+  | { readonly kind: "escape" }
+  | { readonly kind: "history" }
+  | {
+      readonly kind: "arrow";
+      readonly key: "ArrowDown" | "ArrowUp" | "Home" | "End";
+    }
+  | { readonly kind: "answer"; readonly yes: boolean }
+  | { readonly kind: "closeSheet" }
+  | { readonly kind: "coordinator"; readonly id: string };
+
+const arrowKeys: ReadonlyArray<Extract<DriveAct, { kind: "arrow" }>["key"]> = [
+  "ArrowDown",
+  "ArrowUp",
+  "Home",
+  "End",
+];
+
+const searches = [
+  "backup",
+  "work time",
+  "daily summary",
+  "pairing",
+  "address",
+  "stream",
+  "kestrel",
+  "zzzz",
+  "",
+];
+
+/** Carries out one of the sheet's navigation actions in the page, and says in `data-tear-settings-expect` where it should leave it. */
+const navigate = (action: {
+  readonly kind: string;
+  readonly id?: string;
+  readonly section?: string;
+  readonly query?: string;
+  readonly key?: string;
+  readonly yes?: boolean;
+  readonly coordinator?: string;
+}) => {
+  const sheet = () => {
+    const found = document
+      .querySelector("upkeep-app")
+      ?.shadowRoot?.querySelector("upkeep-settings");
+
+    return found instanceof HTMLElement ? found : undefined;
+  };
+
+  const data = (name: string) => sheet()?.dataset[name] ?? "";
+
+  const unsaved = () =>
+    data("unsaved")
+      .split(",")
+      .filter((each) => each !== "");
+
+  const click = (selector: string) => {
+    const target = sheet()?.shadowRoot?.querySelector(selector);
+
+    if (target instanceof HTMLElement) target.click();
+
+    return target instanceof HTMLElement;
+  };
+
+  const expecting = (value: string) => {
+    document.documentElement.dataset["tearSettingsExpect"] = value;
+  };
+
+  const cancel = () => {
+    const popover = sheet()?.shadowRoot?.querySelector("gw-popover");
+
+    if (
+      popover != null &&
+      "close" in popover &&
+      popover.close instanceof Function
+    )
+      popover.close.call(popover);
+  };
+
+  const search = (query: string) => {
+    const input = sheet()?.shadowRoot?.querySelector("[data-search]");
+
+    if (!(input instanceof HTMLElement)) return;
+
+    Object.assign(input, { value: query });
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
+  /** What leaving the section shown for `to` does: it asks when edits aren't saved. */
+  const leaving = (to: string) => {
+    const shown = data("section");
+
+    return shown !== "" && shown !== to && unsaved().includes(shown);
+  };
+
+  switch (action.kind) {
+    case "coordinator": {
+      const menu = sheet()?.shadowRoot?.querySelector("[data-pick-menu]");
+      const id = action.coordinator ?? "";
+
+      if (menu instanceof HTMLElement && "value" in menu && menu.value !== id) {
+        Object.assign(menu, { value: id });
+        menu.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+
+      return;
+    }
+
+    case "pick": {
+      const id = action.id ?? "";
+      const asks = leaving(id);
+
+      if (data("query") !== "") return;
+
+      cancel();
+      expecting(asks ? `ask:${data("section")}` : `section:${id}`);
+      click(`.rows > [data-row="${id}"]`);
+
+      return;
+    }
+
+    case "search":
+      search(action.query ?? "");
+
+      return;
+
+    case "jump": {
+      const id = action.id ?? "";
+      const asks = leaving(action.section ?? "");
+
+      cancel();
+      expecting(asks ? `ask:${data("section")}` : `marked:${id}`);
+      click(`[data-result="${id}"]`);
+
+      return;
+    }
+
+    case "back":
+    case "escape":
+    case "history": {
+      const shown = data("section");
+      const dirty = unsaved().includes(shown);
+
+      cancel();
+      expecting(dirty ? `ask:${shown}` : "list");
+
+      if (action.kind === "back") click("[data-back]");
+      else if (action.kind === "history") history.back();
+      else
+        sheet()?.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+          }),
+        );
+
+      return;
+    }
+
+    case "arrow": {
+      const root = sheet()?.shadowRoot;
+
+      const rows = [...(root?.querySelectorAll(".rows > .row") ?? [])].filter(
+        (each) => each instanceof HTMLElement,
+      );
+
+      const current =
+        root?.querySelector('.rows > .row[tabindex="0"]') ?? rows[0];
+
+      if (!(current instanceof HTMLElement)) return;
+
+      current.focus();
+
+      const last = rows.length - 1;
+      const at = rows.indexOf(current);
+      const key = action.key ?? "ArrowDown";
+
+      let next = Math.min(
+        last,
+        Math.max(0, at + (key === "ArrowDown" ? 1 : -1)),
+      );
+
+      if (key === "Home") next = 0;
+
+      if (key === "End") next = last;
+
+      expecting(`focus:${rows[next]?.getAttribute("data-key") ?? ""}`);
+      current.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+        }),
+      );
+
+      return;
+    }
+
+    case "answer":
+      if (action.yes === true) click("[data-confirm]");
+      else cancel();
+
+      return;
+
+    case "prepareClose": {
+      let active = document.activeElement;
+
+      while (active?.shadowRoot?.activeElement != null)
+        active = active.shadowRoot.activeElement;
+
+      if (active instanceof HTMLElement) active.blur();
+
+      cancel();
+      expecting(unsaved().length > 0 ? "ask-close" : "closed");
+
+      return;
+    }
+  }
+};
+
+type Nav = Parameters<typeof navigate>[0];
 
 type Edit = readonly [field: string, values: ReadonlyArray<string>];
 
@@ -233,6 +502,52 @@ const suiteToken = "Suite token";
 const weekdays = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 const lines = (list: ReadonlyArray<string>) => list.join("\n");
+
+type View = typeof ViewSchema.Type;
+
+/** The sheet's own navigation, from where it is now: only what can be pressed. */
+const navigation = (
+  view: View,
+  coordinators: ReadonlyArray<typeof Coordinator.Type>,
+) => {
+  const out: Array<ReturnType<typeof step<DriveAct, Act>>> = [];
+
+  const add = (action: DriveAct) =>
+    out.push(step(drive<DriveAct, Act>(action)));
+
+  if (view.asking) {
+    add({ kind: "answer", yes: true });
+    add({ kind: "answer", yes: false });
+  }
+
+  if (view.results === null)
+    for (const id of sectionIds) add({ kind: "pick", id });
+
+  for (const query of searches) add({ kind: "search", query });
+
+  const all = settingsOf(coordinators, false);
+
+  for (const id of view.results?.slice(0, 8) ?? []) {
+    const setting = all.find((each) => each.id === id);
+
+    if (setting !== undefined)
+      add({ kind: "jump", id, section: setting.section });
+  }
+
+  if (view.narrow && view.page === "detail") {
+    add({ kind: "back" });
+    add({ kind: "escape" });
+  }
+
+  if (view.pushed && view.page === "detail") add({ kind: "history" });
+
+  if (view.page !== "detail")
+    for (const key of arrowKeys) add({ kind: "arrow", key });
+
+  add({ kind: "closeSheet" });
+
+  return out;
+};
 
 const settingsFields = (
   settings: typeof Settings.Type,
@@ -301,8 +616,123 @@ const lowered = (list: ReadonlyArray<string>) =>
 
 const refusedAs = /^Refused: (.+) is already in (.+)'s remit\.$/;
 
+/** What the sheet's own navigation must always hold, and where the last navigation action said it would be. */
+const expectNavigation = (view: View, server: typeof ServerView.Type) => {
+  if (view.narrow) {
+    expect(
+      view.page === "list" || view.page === "detail",
+      "a-narrow-sheet-is-the-list-or-a-section-as-a-page",
+    ).toEqual(true);
+    expect(view.page === "list", "the-list-page-has-no-section-open").toEqual(
+      view.section === "",
+    );
+  } else {
+    expect(view.page, "a-wide-sheet-shows-both-side-by-side").toEqual("split");
+    expect(view.section === "", "a-wide-sheet-always-has-a-section").toEqual(
+      false,
+    );
+  }
+
+  expect(
+    view.back,
+    "the-back-chevron-is-on-a-section-page-and-nowhere-else",
+  ).toEqual(view.page === "detail");
+
+  if (view.address !== null)
+    expect(view.section, "the-section-shown-is-the-one-in-the-address").toEqual(
+      view.address,
+    );
+
+  if (view.settings !== null)
+    expect(
+      view.unsaved.includes("times"),
+      "a-times-form-with-edits-is-marked-unsaved",
+    ).toEqual(!view.settings.saveDisabled);
+
+  if (view.models !== null)
+    expect(
+      view.unsaved.includes("models"),
+      "a-models-form-with-edits-is-marked-unsaved",
+    ).toEqual(!view.models.saveDisabled);
+
+  if (view.coordinators.some((block) => !block.saveDisabled))
+    expect(
+      view.unsaved.includes("coordinators"),
+      "a-coordinator-with-edits-is-marked-unsaved",
+    ).toEqual(true);
+
+  const all = settingsOf(server.coordinators, false);
+
+  if (view.query.trim() === "")
+    expect(view.results, "no-search-shows-the-sections").toEqual(null);
+  else
+    expect(view.results, "a-search-finds-what-the-settings-say-of-it").toEqual(
+      find(view.query.trim(), all).map((setting) => setting.id),
+    );
+
+  if (view.results === null) {
+    expect(
+      view.dots.toSorted(),
+      "the-list-marks-the-sections-with-unsaved-edits",
+    ).toEqual(view.unsaved.toSorted());
+
+    const counts = {
+      coordinators: server.coordinators.length,
+      access: server.tokens.length,
+      backups: server.backups.length,
+      notifications: server.subscriptions.length,
+    };
+
+    for (const [id, count] of Object.entries(counts))
+      expect(view.counts[id], `the-list-counts-${id}`).toEqual(count);
+  }
+
+  if (view.marked !== null) {
+    const markedIn: string =
+      all.find((setting) => setting.id === view.marked)?.section ?? "";
+
+    expect(markedIn, "a-marked-setting-is-in-the-section-shown").toEqual(
+      view.section,
+    );
+  }
+
+  if (view.expect === null) return;
+
+  const [kind = "", arg = ""] = view.expect.split(/:(.*)/s);
+
+  switch (kind) {
+    case "section":
+      expect(view.section, "a-picked-section-is-shown").toEqual(arg);
+      expect(view.asking, "a-clean-section-is-left-without-asking").toEqual(
+        false,
+      );
+      break;
+    case "ask":
+      expect(
+        view.asking,
+        "a-section-with-unsaved-edits-is-not-left-without-asking",
+      ).toEqual(true);
+      expect(view.section, "the-section-stays-until-the-answer").toEqual(arg);
+      break;
+    case "list":
+      expect(view.page, "back-returns-to-the-list").toEqual("list");
+      break;
+    case "focus":
+      expect(
+        view.focusKey,
+        "the-arrow-keys-move-the-focus-on-the-list",
+      ).toEqual(arg);
+      break;
+    case "marked":
+      expect(view.marked, "a-search-result-is-marked-where-it-is").toEqual(arg);
+      break;
+  }
+};
+
 export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
   id: "settings",
+  // The harness holds frames while an action runs, so a page change can't run as a View Transition there: it changes straight away, as it does with none
+  initScript: `${initScript}\n  document.startViewTransition = undefined;\n`,
   maxSteps: 14,
   sheet: "settings",
   seed,
@@ -354,7 +784,7 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
             };
       };
 
-      const formOf = (name: string) => {
+      const formOf = (name: string, save: string) => {
         const section = root?.querySelector(`[data-section="${name}"]`);
 
         return section == null
@@ -363,16 +793,28 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
               fields: fieldsOf(section),
               saveDisabled:
                 section
-                  .querySelector(`[data-save="${name}"]`)
+                  .querySelector(`[data-save="${save}"]`)
                   ?.hasAttribute("disabled") ?? true,
               note: noteOf(section),
             };
       };
 
+      const host = root?.host;
+      const data = (name: string) => host?.getAttribute(`data-${name}`) ?? "";
+
+      const results =
+        root?.querySelector(".rows[data-results]") == null
+          ? null
+          : [...(root?.querySelectorAll("[data-result]") ?? [])].map(
+              (each) => each.getAttribute("data-result") ?? "",
+            );
+
+      const active = root?.activeElement;
+
       return {
         present: root != null,
-        settings: formOf("settings"),
-        models: formOf("models"),
+        settings: formOf("times", "settings"),
+        models: formOf("models", "models"),
         coordinators: [
           ...(root?.querySelectorAll("[data-coordinator]") ?? []),
         ].map((block) => {
@@ -442,19 +884,67 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
         appControls:
           root?.querySelector("[data-change-address], [data-phone-push]") !=
           null,
+        section: data("section"),
+        page: data("page"),
+        narrow: window.matchMedia("(width < 60rem)").matches,
+        back: root?.querySelector("[data-back]") != null,
+        unsaved: data("unsaved")
+          .split(",")
+          .filter((each) => each !== ""),
+        dots: [
+          ...(root?.querySelectorAll("nav.rows > [data-row]") ?? []),
+        ].flatMap((row) =>
+          row.querySelector("gw-dot") == null
+            ? []
+            : [row.getAttribute("data-row") ?? ""],
+        ),
+        asking: data("asking") === "true",
+        counts: Object.fromEntries(
+          [...(root?.querySelectorAll("nav.rows > [data-row]") ?? [])].flatMap(
+            (row) => {
+              const count = row.querySelector("[data-count]");
+
+              return count === null
+                ? []
+                : [
+                    [
+                      row.getAttribute("data-row") ?? "",
+                      Number(count.textContent),
+                    ],
+                  ];
+            },
+          ),
+        ),
+        query: data("query"),
+        results,
+        address: new URL(location.href).searchParams.get("section"),
+        pushed: history.state?.upkeepSettingsFromList === true,
+        marked: host?.getAttribute("data-marked") ?? null,
+        focusKey: active?.getAttribute("data-key") ?? null,
+        expect: (() => {
+          // Said once, right after the action that set it
+          const said = document.documentElement.dataset["tearSettingsExpect"];
+
+          delete document.documentElement.dataset["tearSettingsExpect"];
+
+          return said ?? null;
+        })(),
       };
     }),
   drive: async (page, action) => {
     const scopeOf = (scope: Scope) =>
       scope === "settings" || scope === "models"
         ? {
-            section: `[data-section="${scope}"]`,
+            section: `[data-section="${scope === "settings" ? "times" : scope}"]`,
             save: `[data-save="${scope}"]`,
           }
         : {
             section: `[data-coordinator="${scope}"]`,
             save: '[data-save="coordinator"]',
           };
+
+    const nav = (kind: Nav["kind"], more: Omit<Nav, "kind"> = {}) =>
+      page.evaluate(navigate, { kind, ...more });
 
     const set = (section: string, field: string, value: string) =>
       page.evaluate(
@@ -563,9 +1053,37 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
           Object.assign(target, { checked: on });
           target.dispatchEvent(new Event("change", { bubbles: true }));
         }, action);
+
+      case "coordinator":
+        return nav("coordinator", { coordinator: action.id });
+
+      case "pick":
+        return nav("pick", { id: action.id });
+
+      case "search":
+        return nav("search", { query: action.query });
+
+      case "jump":
+        return nav("jump", { id: action.id, section: action.section });
+
+      case "back":
+      case "escape":
+      case "history":
+        return nav(action.kind);
+
+      case "answer":
+        return nav("answer", { yes: action.yes });
+
+      case "arrow":
+        return nav("arrow", { key: action.key });
+
+      case "closeSheet":
+        await nav("prepareClose");
+
+        return page.keyboard.press("Escape");
     }
   },
-  choices: (_w, _snap, view) => {
+  choices: (w, _snap, view) => {
     const out: Array<ReturnType<typeof step<DriveAct, Act>>> = [
       step({ page: { kind: "resize", to: "wide" } }),
       step({ page: { kind: "resize", to: "narrow" } }),
@@ -576,117 +1094,70 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
 
     if (!view.present) return out;
 
-    const clashing = view.coordinators.find(
-      (block) => block.warnings.length > 0,
-    );
+    out.push(...navigation(view, serverView(w, ServerView).coordinators));
 
-    if (clashing !== undefined)
-      return [
-        ...out,
-        step(drive<DriveAct, Act>({ kind: "save", scope: clashing.id })),
-        step(drive<DriveAct, Act>({ kind: "save", scope: clashing.id })),
-        ...remitEdits.flatMap(([scope, values]) =>
-          values.map((value) =>
-            step(drive<DriveAct, Act>({ kind: "remit", scope, value })),
-          ),
-        ),
-      ];
+    const add = (action: DriveAct, times = 1) => {
+      for (let each = 0; each < times; each += 1)
+        out.push(step(drive<DriveAct, Act>(action)));
+    };
 
-    const pending = view.coordinators.filter((block) => !block.saveDisabled);
+    if (view.section === "coordinators") {
+      const block = view.coordinators[0];
 
-    if (pending.length > 0)
-      return [
-        ...out,
-        ...pending.flatMap((block) =>
-          [1, 2, 3].map(() =>
-            step(drive<DriveAct, Act>({ kind: "save", scope: block.id })),
-          ),
-        ),
-        ...remitEdits.flatMap(([scope, values]) =>
-          values.map((value) =>
-            step(drive<DriveAct, Act>({ kind: "remit", scope, value })),
-          ),
-        ),
-      ];
+      for (const [scope] of remitEdits) add({ kind: "coordinator", id: scope });
 
-    for (const [field, values] of settingEdits)
-      for (const value of values)
-        out.push(
-          step(
-            drive<DriveAct, Act>({
-              kind: "change",
-              scope: "settings",
-              field,
-              value,
-            }),
-          ),
-        );
+      if (block !== undefined) {
+        for (const [scope, values] of remitEdits)
+          if (scope === block.id)
+            for (const value of values) add({ kind: "remit", scope, value }, 6);
 
-    for (const [field, values] of modelEdits)
-      for (const value of values)
-        out.push(
-          step(
-            drive<DriveAct, Act>({
-              kind: "change",
-              scope: "models",
-              field,
-              value,
-            }),
-          ),
-        );
+        if (!block.saveDisabled || block.warnings.length > 0)
+          add({ kind: "save", scope: block.id }, 3);
+      }
+    }
 
-    for (const [scope, values] of remitEdits)
-      for (const value of values)
-        out.push(
-          ...Array.from({ length: 6 }, () =>
-            step(drive<DriveAct, Act>({ kind: "remit", scope, value })),
-          ),
-        );
+    if (view.section === "times")
+      for (const [field, values] of settingEdits)
+        for (const value of values)
+          add({ kind: "change", scope: "settings", field, value });
 
-    for (const block of view.coordinators)
-      if (!block.saveDisabled)
-        out.push(step(drive<DriveAct, Act>({ kind: "save", scope: block.id })));
+    if (view.section === "models")
+      for (const [field, values] of modelEdits)
+        for (const value of values)
+          add({ kind: "change", scope: "models", field, value });
 
-    for (const scope of tokenScopes)
-      out.push(
-        step(
-          drive<DriveAct, Act>({
-            kind: "issue",
-            name: `${suiteToken} ${scope}`,
-            scope,
-          }),
-        ),
-      );
+    if (view.section === "access") {
+      for (const scope of tokenScopes)
+        add({ kind: "issue", name: `${suiteToken} ${scope}`, scope });
 
-    if (view.secret !== null)
-      out.push(step(drive<DriveAct, Act>({ kind: "done" })));
+      if (view.secret !== null) add({ kind: "done" });
 
-    for (const token of view.tokens)
-      if (token.name.startsWith(suiteToken))
-        out.push(
-          step(drive<DriveAct, Act>({ kind: "revoke", token: token.id })),
-        );
+      for (const token of view.tokens)
+        if (token.name.startsWith(suiteToken))
+          add({ kind: "revoke", token: token.id });
+    }
 
-    out.push(step(drive<DriveAct, Act>({ kind: "backup" })));
+    if (view.section === "backups") add({ kind: "backup" });
 
-    for (const device of view.devices)
-      for (const category of Category.literals)
-        for (const on of [true, false])
-          out.push(
-            step(
-              drive<DriveAct, Act>({
-                kind: "category",
-                device: device.id,
-                category,
-                on,
-              }),
-            ),
-          );
+    if (view.section === "notifications")
+      for (const device of view.devices)
+        for (const category of Category.literals)
+          for (const on of [true, false])
+            add({ kind: "category", device: device.id, category, on });
 
     return out;
   },
   check: (w, _snap, view) => {
     const server = serverView(w, ServerView);
+
+    if (view.expect === "ask-close")
+      expect(
+        view.present && view.asking,
+        "a-sheet-with-unsaved-edits-is-not-closed-without-asking",
+      ).toEqual(true);
+
+    if (view.expect === "closed")
+      expect(view.present, "a-clean-sheet-closes").toEqual(false);
 
     if (!view.present) return;
 
@@ -694,6 +1165,8 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       view.appControls,
       "the-apps-own-controls-are-not-in-a-browser",
     ).toEqual(false);
+
+    expectNavigation(view, server);
 
     if (view.settings?.saveDisabled === true)
       expect(
@@ -845,10 +1318,11 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       }
     }
 
-    expect(
-      view.tokens.map((token) => token.id).toSorted(),
-      "tokens-shown-are-the-servers",
-    ).toEqual(server.tokens.map((token) => token.id).toSorted());
+    if (view.section === "access")
+      expect(
+        view.tokens.map((token) => token.id).toSorted(),
+        "tokens-shown-are-the-servers",
+      ).toEqual(server.tokens.map((token) => token.id).toSorted());
 
     if (view.secret !== null) {
       expect(
@@ -858,14 +1332,16 @@ export default sheetTest<DriveAct, Act, typeof ViewSchema.Type>({
       expect(view.secret.length > 8, "the-secret-is-shown-whole").toEqual(true);
     }
 
-    expect(view.backups, "backups-shown-are-the-servers").toEqual(
-      server.backups.length,
-    );
+    if (view.section === "backups")
+      expect(view.backups, "backups-shown-are-the-servers").toEqual(
+        server.backups.length,
+      );
 
-    expect(
-      view.devices.map((device) => device.id).toSorted(),
-      "devices-shown-are-the-servers",
-    ).toEqual(server.subscriptions.map((each) => each.id).toSorted());
+    if (view.section === "notifications")
+      expect(
+        view.devices.map((device) => device.id).toSorted(),
+        "devices-shown-are-the-servers",
+      ).toEqual(server.subscriptions.map((each) => each.id).toSorted());
 
     for (const device of view.devices) {
       const held = server.subscriptions.find((each) => each.id === device.id);

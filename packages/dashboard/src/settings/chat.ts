@@ -50,10 +50,6 @@ export class ChatSettings extends LitElement {
       section {
         display: grid;
         gap: var(--gw-space-3);
-        padding: var(--gw-space-4);
-        background: var(--gw-color-surface-raised);
-        border: 1px solid var(--gw-color-border-normal);
-        border-radius: var(--gw-radius-panel);
       }
     `,
   ];
@@ -106,9 +102,9 @@ export class ChatSettings extends LitElement {
 
   override render() {
     return html`<section data-section="chat">
-      <h3>Chat</h3>
       <gw-setting-row
         heading="Thinking and tools"
+        data-find="chat-display"
         description="How much of an assistant's work the chat shows. Hidden keeps only the Worked for row, Collapsed folds each call behind it once a turn is done, Expanded opens them all. A turn still at work shows its calls unless Hidden. Kept on this device."
       >
         <gw-segmented
@@ -121,6 +117,7 @@ export class ChatSettings extends LitElement {
       </gw-setting-row>
       <gw-setting-row
         heading="Stream replies live"
+        data-find="chat-stream"
         description="Show a reply as it is written, instead of once it is complete. It asks the server for the text as it comes, so leave it off on a slow connection. Kept on this device."
       >
         <gw-switch
