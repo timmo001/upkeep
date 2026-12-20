@@ -25,6 +25,7 @@ import { CoordinatorId, type MessageId, type SessionId } from "@upkeep/api/ids";
 import type { LiveChange } from "@upkeep/api/live/Schema";
 import * as Live from "@upkeep/api/live/Service";
 import { unauthorized } from "@upkeep/api/remote";
+import type { Repository } from "@upkeep/api/repositories";
 import type { SessionState } from "@upkeep/api/sessions/Schema";
 import * as SessionsService from "@upkeep/api/sessions/Service";
 import type { State as WorkState, Work } from "@upkeep/api/work/Schema";
@@ -41,9 +42,14 @@ import {
 import { css, html, LitElement, nothing } from "lit";
 import { Clock, memoised } from "../live/support.ts";
 import { heldContext, type OpenHeld } from "../shell/held.ts";
-import { remoteContext, selectedContext } from "../shell/contexts.ts";
-import type { Remote } from "../shell/remote.ts";
+import {
+  remoteContext,
+  selectedContext,
+  serverContext,
+} from "../shell/contexts.ts";
+import { type Remote, storedToken, tokenKey } from "../shell/remote.ts";
 import { coordinatorKey, navOf, parseKey, sessionKey } from "./nav.ts";
+import { fetchRepositories, refreshEvery, sameList } from "./repositories.ts";
 import {
   applyLive,
   applySession,
@@ -107,6 +113,7 @@ export class Sessions extends LitElement {
     unread: { state: true },
     connection: { state: true },
     held: { state: true },
+    repositories: { state: true },
   };
 
   static override readonly styles = css`
@@ -120,7 +127,9 @@ export class Sessions extends LitElement {
     }
 
     /* The chips carry the state and the time: give them room to read. A name
-       comes first: it wraps to two lines, and a chip that has no room beside
+       comes first: it wraps to three lines, the first of them the repository's
+       name when the row has one (a line break in the label), so the topic
+       keeps a line however long that is, and a chip that has no room beside
        it drops under it rather than cutting the name */
     gw-nav-list {
       --gw-nav-list-chip-scale: 0.7;
@@ -136,8 +145,8 @@ export class Sessions extends LitElement {
       flex: 1 1 6rem;
       display: -webkit-box;
       -webkit-box-orient: vertical;
-      -webkit-line-clamp: 2;
-      white-space: normal;
+      -webkit-line-clamp: 3;
+      white-space: pre-line;
       overflow-wrap: anywhere;
       text-overflow: clip;
     }
@@ -152,10 +161,12 @@ export class Sessions extends LitElement {
   declare private unread: Unread;
   declare private connection: Connection;
   declare private held: OpenHeld;
+  declare private repositories: ReadonlyArray<Repository>;
 
   private loaded = false;
   private remote: Remote | undefined;
   private watching: Fiber.Fiber<void> | undefined;
+  private refreshing: ReturnType<typeof setInterval> | undefined;
   /** The coordinator whose chat is open, and whether its unread messages have been read for this opening. */
   private opened: CoordinatorId | undefined;
   private read: CoordinatorId | undefined;
@@ -166,12 +177,18 @@ export class Sessions extends LitElement {
     callback: (selected) => this.open(selected.coordinator),
   });
 
+  private readonly serverConsumer = new ContextConsumer(this, {
+    context: serverContext,
+    subscribe: true,
+  });
+
   constructor() {
     super();
     this.tree = emptyTree;
     this.unread = new Map();
     this.connection = "unpaired";
     this.held = { items: [], connection: "unpaired" };
+    this.repositories = [];
     new Clock(this);
 
     new ContextConsumer(this, {
@@ -189,9 +206,33 @@ export class Sessions extends LitElement {
     });
   }
 
+  override connectedCallback() {
+    super.connectedCallback();
+    this.refreshing = setInterval(() => void this.refresh(), refreshEvery);
+  }
+
   override disconnectedCallback() {
     super.disconnectedCallback();
+    clearInterval(this.refreshing);
+    this.refreshing = undefined;
     this.stop();
+  }
+
+  /**
+   * The repositories the rows are named after, asked of the server when the
+   * page connects and every quarter of an hour, so a rename in dotfiles shows
+   * without a reload. The last answer stays when the server can't be asked.
+   */
+  private async refresh() {
+    const server = this.serverConsumer.value;
+    const token = storedToken(localStorage.getItem(tokenKey));
+
+    if (server === undefined || token === undefined) return;
+
+    const listed = await fetchRepositories(server, token);
+
+    if (listed !== undefined && !sameList(listed, this.repositories))
+      this.repositories = listed;
   }
 
   private stop() {
@@ -314,6 +355,7 @@ export class Sessions extends LitElement {
     }
 
     this.connection = this.loaded ? "reconnecting" : "loading";
+    void this.refresh();
 
     const failed = (cause: Cause.Cause<unknown>) => {
       this.connection = Option.isSome(unauthorized(cause))
@@ -494,10 +536,20 @@ export class Sessions extends LitElement {
   private readonly nav = memoised(
     (
       branches: Tree["branches"],
+      work: Tree["work"],
       unread: Unread,
       asking: ReadonlyMap<SessionId, number>,
+      repositories: ReadonlyArray<Repository>,
       minute: number,
-    ) => navOf({ branches, unread, asking, now: minute * 60_000 }),
+    ) =>
+      navOf({
+        branches,
+        work,
+        unread,
+        asking,
+        repositories,
+        now: minute * 60_000,
+      }),
   );
 
   override render() {
@@ -520,8 +572,10 @@ export class Sessions extends LitElement {
         current=${current}
         .items=${this.nav(
           this.tree.branches,
+          this.tree.work,
           this.unread,
           this.askingOf(this.held),
+          this.repositories,
           Math.floor(Date.now() / 60_000),
         )}
         @pick=${this.onPick}

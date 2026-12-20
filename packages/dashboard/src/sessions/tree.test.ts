@@ -12,7 +12,13 @@ import { LiveChange, LiveItem } from "@upkeep/api/live/Schema";
 import { Session } from "@upkeep/api/sessions/Schema";
 import { Work } from "@upkeep/api/work/Schema";
 import { Schema } from "effect";
-import { applyLive, buildTree, placed, type Tree } from "./tree.ts";
+import {
+  applyLive,
+  applySession,
+  buildTree,
+  placed,
+  type Tree,
+} from "./tree.ts";
 
 const remit = {
   repos: [],
@@ -193,8 +199,59 @@ const apply = (sessions: ReadonlyMap<string, Session>, op: Op): Applied => {
   return { change, sessions: next };
 };
 
+/**
+ * What the column does with a live change: the stream doesn't carry a
+ * session's directory, so one the tree didn't know is completed from the
+ * server's own record of it.
+ */
+const live = (
+  tree: Tree,
+  step: Applied,
+  id: string,
+  before: ReadonlyMap<string, Session>,
+) => {
+  const next = applyLive(tree, step.change);
+  const session = step.sessions.get(id);
+
+  return before.has(id) || session === undefined
+    ? next
+    : applySession(next, session);
+};
+
 const rows = (tree: Tree) =>
   [...tree.rows.values()].toSorted((a, b) => a.id.localeCompare(b.id));
+
+propTest(
+  "a live change to a session the snapshot had keeps its directory",
+  property(snapshotGen, gen.constantFrom(...states), (snapshot, state) => {
+    const sessions = new Map(
+      initial(snapshot).map((session) => [session.id, session]),
+    );
+
+    let tree = buildTree(coordinators, works, [...sessions.values()]);
+
+    for (const [id, session] of sessions) {
+      tree = applyLive(
+        tree,
+        apply(sessions, {
+          kind: "upsert",
+          id,
+          value: {
+            title: session.title,
+            role: session.role,
+            state,
+            until: null,
+            coordinator: session.owner.coordinator,
+            work: session.owner.work ?? null,
+            parent: session.owner.parent ?? null,
+          },
+        }).change,
+      );
+    }
+
+    for (const row of tree.rows.values()) expect(row.directory).toBe("/work");
+  }),
+);
 
 propTest(
   "applying live changes one by one gives the tree built from the final snapshot",
@@ -213,7 +270,7 @@ propTest(
       for (const op of ops) {
         const step = apply(sessions, op);
 
-        tree = applyLive(tree, step.change);
+        tree = live(tree, step, op.id, sessions);
         sessions = step.sessions;
       }
 

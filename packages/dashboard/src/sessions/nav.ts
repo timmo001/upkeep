@@ -7,11 +7,21 @@
  * is on exactly one row. A state chip names what an agent is doing and for
  * how long it has run; one waiting on a permission shows that instead, so
  * the thing he has to answer is never hidden in the list. Descriptions are
- * not here: they're behind the chat header's About.
+ * not here: they're behind the chat header's About. An agent's row is named
+ * for its repository, as the server lists it (see `names.ts`), with the
+ * repository's name above the topic when it isn't the group's own.
  */
 import type { NavItem } from "@timmo001/groundwork-ui/gw-nav-list.ts";
-import { CoordinatorId, type MessageId, SessionId } from "@upkeep/api/ids";
+import {
+  CoordinatorId,
+  type MessageId,
+  SessionId,
+  type WorkId,
+} from "@upkeep/api/ids";
+import type { Repository } from "@upkeep/api/repositories";
+import type { Work } from "@upkeep/api/work/Schema";
 import { since } from "../live/support.ts";
+import { badgeOf, repositoryOf, unprefixed } from "./names.ts";
 import type { Branch, Node, Row } from "./tree.ts";
 import { capitalised } from "./title.ts";
 
@@ -70,6 +80,10 @@ export interface NavInput {
   readonly unread: ReadonlyMap<CoordinatorId, ReadonlySet<MessageId>>;
   /** How many open permission prompts each session has asked. */
   readonly asking: ReadonlyMap<SessionId, number>;
+  /** The repositories the server lists, which agent rows are named after; none when it lists none. */
+  readonly repositories: ReadonlyArray<Repository>;
+  /** The open work, for the repository a session's work touches. */
+  readonly work: ReadonlyArray<Work>;
   readonly now: number;
 }
 
@@ -99,21 +113,42 @@ export const shown = (title: string, coordinator: Branch["coordinator"]) => {
   );
 };
 
+/**
+ * A row's label: the topic, and the repository's name above it when it isn't
+ * the group's own. Groundwork's nav list has one chip per row, taken by the
+ * state, and no slot for a second, so the name is the label's first line.
+ */
+const labelWith = (badge: string | undefined, topic: string) =>
+  badge === undefined ? topic : `${badge}\n${topic}`;
+
 const rowItem = (
   node: Node,
   input: NavInput,
   coordinator: Branch["coordinator"],
+  slugs: ReadonlyMap<WorkId, ReadonlyArray<string>>,
 ): NavItem => {
   const { row } = node;
   const { chip, tone } = chipOf(row, input.asking.get(row.id) ?? 0, input.now);
-  const title = shown(row.title, coordinator);
+
+  const repository = repositoryOf(input.repositories, {
+    title: row.title,
+    directory: row.directory,
+    slugs: (row.work === undefined ? undefined : slugs.get(row.work)) ?? [],
+  });
+
+  const title = shown(unprefixed(row.title, repository), coordinator);
 
   return {
-    label: row.unowned ? `${title} (unowned)` : title,
+    label: labelWith(
+      badgeOf(repository, coordinator.name),
+      row.unowned ? `${title} (unowned)` : title,
+    ),
     value: sessionKey(row.id),
     chip,
     chipTone: tone,
-    children: node.children.map((child) => rowItem(child, input, coordinator)),
+    children: node.children.map((child) =>
+      rowItem(child, input, coordinator, slugs),
+    ),
     open: true,
   };
 };
@@ -138,8 +173,10 @@ const rootsOf = (branch: Branch): ReadonlyArray<Node> =>
     (a, b) => a.row.since - b.row.since || a.row.id.localeCompare(b.row.id),
   );
 
-export const navOf = (input: NavInput): NavItem[] =>
-  input.branches.map((branch): NavItem => {
+export const navOf = (input: NavInput): NavItem[] => {
+  const slugs = new Map(input.work.map((item) => [item.id, item.repos]));
+
+  return input.branches.map((branch): NavItem => {
     const { coordinator } = branch;
     const roots = rootsOf(branch);
     // The coordinator's own session gives its row the state; its agents come under the row
@@ -158,15 +195,16 @@ export const navOf = (input: NavInput): NavItem[] =>
       value: coordinatorKey(coordinator.id),
       children: [
         ...(own?.children ?? []).map((child) =>
-          rowItem(child, input, coordinator),
+          rowItem(child, input, coordinator, slugs),
         ),
-        ...rest.map((node) => rowItem(node, input, coordinator)),
+        ...rest.map((node) => rowItem(node, input, coordinator, slugs)),
       ],
       open: true,
     };
 
     return counted(stated(item, state), unread);
   });
+};
 
 /** The ids of every session on the rows, in the order the list shows them. */
 export const sessionsOn = (

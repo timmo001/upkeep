@@ -27,6 +27,11 @@ export interface Row {
   readonly parent: SessionId | undefined;
   /** Set by the server when nothing owned the session and it went to General. */
   readonly unowned: boolean;
+  /**
+   * Where the session runs. The live stream doesn't carry it: it comes from
+   * the snapshot or the session's own record, and a live change keeps it.
+   */
+  readonly directory: string | undefined;
   /** When it started, in milliseconds, which orders the rows. */
   readonly since: number;
 }
@@ -69,6 +74,7 @@ const rowOf = (session: Session): Row => ({
   work: session.owner.work,
   parent: session.owner.parent,
   unowned: session.owner.flagged === "unowned",
+  directory: session.directory,
   since: DateTime.toEpochMillis(session.startedAt),
 });
 
@@ -83,6 +89,7 @@ const sameRow = (a: Row, b: Row) =>
   a.work === b.work &&
   a.parent === b.parent &&
   a.unowned === b.unowned &&
+  a.directory === b.directory &&
   a.since === b.since;
 
 const order = (coordinators: ReadonlyArray<Coordinator>) =>
@@ -285,6 +292,7 @@ export const applyLive = (tree: Tree, change: LiveChange): Tree => {
     work: item.work,
     parent: item.parent,
     unowned: item.coordinator === general ? (known?.unowned ?? false) : false,
+    directory: known?.directory,
     since: known?.since ?? DateTime.toEpochMillis(item.since),
   };
 

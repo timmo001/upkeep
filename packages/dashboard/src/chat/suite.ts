@@ -60,6 +60,8 @@ const SessionRow = Schema.Struct({
   state: Schema.String,
   /** The session whose row this one is drawn inside. */
   nestedUnder: Schema.NullOr(Schema.String),
+  /** What the row says: its repository's name when it has a badge, then its topic. */
+  label: Schema.String,
   unowned: Schema.Boolean,
   mark: Schema.Boolean,
 });
@@ -415,6 +417,7 @@ const extra = (page: Page) =>
                 nestedUnder: parentKey.startsWith("session:")
                   ? parentKey.slice("session:".length)
                   : null,
+                label,
                 unowned: label.endsWith("(unowned)"),
                 mark: label.endsWith("(unowned)"),
               },

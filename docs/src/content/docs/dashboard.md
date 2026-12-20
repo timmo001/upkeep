@@ -85,6 +85,13 @@ The left column loads once, then each change touches one row. A session nothing
 owned shows under General with a mark. A row's chip says what its agent is
 doing and for how long; an agent waiting on a permission says so in red.
 
+An agent's row says its topic: the session's title without its prefix, with a
+capital. Where the agent works in a repository, found from its folder (a
+worktree counts) or the title's prefix, the row has the repository's name above
+the topic, as `dot repo list` names it, unless that is the coordinator's own
+name. The server asks `dot` for the list at most every 15 minutes, so a rename
+shows within that with no restart, and without `dot` the rows are plain titles.
+
 ### Needs you
 
 Every open permission prompt sits at the very top of the right column, with the

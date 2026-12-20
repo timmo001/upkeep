@@ -42,13 +42,14 @@ const link = (
     readonly work?: WorkId;
     readonly parent?: string;
   },
+  directory = "/work",
 ) =>
   Effect.flatMap(SessionsService.Service, (sessions) =>
     sessions.link({
       session: session(id),
       machine,
       runner: "headless",
-      directory: "/work",
+      directory,
       title,
       role,
       ...(owner.coordinator !== undefined && {
@@ -78,9 +79,13 @@ const seed = Effect.gen(function* () {
   yield* link("ses_up_coord", "Upkeep coordinator", "coordinator", {
     coordinator: "upkeep",
   });
-  yield* link("ses_up_build", "Build the column", "builder", {
-    work: upkeepWork.id,
-  });
+  yield* link(
+    "ses_up_build",
+    "Upkeep: build the column",
+    "builder",
+    { work: upkeepWork.id },
+    "/work/upkeep/src",
+  );
   yield* link("ses_up_quick", "Fix a label", "quick", {
     parent: "ses_up_build",
   });
@@ -88,9 +93,13 @@ const seed = Effect.gen(function* () {
     work: upkeepWork.id,
     parent: "ses_up_build",
   });
-  yield* link("ses_ke_res", "Camera research", "researcher", {
-    work: kestrelWork.id,
-  });
+  yield* link(
+    "ses_ke_res",
+    "xt: camera research",
+    "researcher",
+    { work: kestrelWork.id },
+    "/work/xx/thing",
+  );
   yield* link("ses_ma_build", "Check the disks", "builder", {
     work: machinesWork.id,
   });
@@ -361,6 +370,32 @@ export default areaTest<Server>({
           expect(row.mark, "owned-is-not-marked").toEqual(false);
         }
       }
+    }
+
+    // A row's repository is its folder's, named in the badge unless it is its
+    // group's own; the topic is the title without its prefix, capitalised
+    const rowOf = (id: string) =>
+      sections
+        .flatMap((section) => section.sessions)
+        .find((row) => row.id === id);
+
+    const built = rowOf("ses_up_build");
+    const researched = rowOf("ses_ke_res");
+
+    if (built !== undefined)
+      expect(
+        built.label,
+        "the-groups-own-repository-has-no-badge-and-no-prefix",
+      ).toEqual("Build the column");
+
+    if (researched !== undefined)
+      expect(
+        researched.label,
+        "another-repository-is-the-badge-above-the-topic",
+      ).toEqual("[XX] Thing Camera research");
+
+    for (const row of sections.flatMap((section) => section.sessions)) {
+      expect(row.label !== "", "a-row-always-says-something").toEqual(true);
     }
 
     // The left column moving between its dock and its sheet starts its areas
